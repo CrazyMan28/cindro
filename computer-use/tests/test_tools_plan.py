@@ -1,5 +1,6 @@
 """Plan Mode tools (present_plan/enter_plan_mode/exit_plan_mode), over a
-mocked daemon_client/ask_bus (no real daemon / UI)."""
+mocked daemon_client (no real daemon / UI). present_plan asks through the
+E44.03 daemon approval registry, so the fake daemon speaks approval.*."""
 
 import json
 
@@ -29,108 +30,100 @@ def tools(monkeypatch):
     return m.tools
 
 
-def test_present_plan_approve_grants_session_scoped_override(tools, monkeypatch):
-    """Approve & Build must call plan.exit (clears any self-initiated flag) AND
-    plan.approve (grants a SESSION-SCOPED override) — and must NEVER touch the
-    global settings.set, regardless of what the global agent_mode currently is.
-    Approving one session's plan flipping the shared global setting would
-    silently unblock a different, concurrently-running plan-restricted session
-    whose own plan was never shown to the user (Codex review, PR #130/#132 —
-    this test guards the fix)."""
-    calls = []
-    monkeypatch.setattr(daemon_client, "call",
-                         lambda method, params=None, timeout=15.0: calls.append((method, params)))
-    monkeypatch.setattr(ask_bus, "ask",
-                         lambda q, opts, timeout=180.0, kind="": {"answer": "Approve & Build",
-                                                          "answered": True, "timed_out": False})
+class FakeRegistry:
+    """A daemon that speaks the E44.03 approval registry: approval.request
+    returns an unguessable id; approval.status reports `decision` (set by the
+    test, i.e. what a structured admin/device approval.respond would do)."""
+
+    def __init__(self, decision="allow", note=""):
+        self.decision = decision
+        self.note = note
+        self.calls = []
+        self.requests = []
+
+    def __call__(self, method, params=None, timeout=15.0):
+        self.calls.append((method, params))
+        if method == "approval.request":
+            self.requests.append(params)
+            return {"approval_id": "plan-" + "a" * 32}
+        if method == "approval.status":
+            out = {"state": self.decision}
+            if self.note:
+                out["note"] = self.note
+            return out
+        return {}
+
+
+@pytest.fixture
+def fast_poll(monkeypatch):
+    monkeypatch.setattr(ask_bus, "_POLL_INTERVAL", 0.01)
+
+
+def test_present_plan_approve_goes_through_daemon_registry(tools, monkeypatch, fast_poll):
+    """E44.03: Approve & Build is a DAEMON registry approval. The engine never
+    calls plan.approve (admin-only now) or settings.set — the daemon grants the
+    session-scoped override itself when the user's structured allow arrives,
+    so approving one session's plan never touches the global agent_mode
+    (Codex review, PR #130/#132)."""
+    fake = FakeRegistry("allow")
+    monkeypatch.setattr(daemon_client, "call", fake)
+    monkeypatch.setattr(ask_bus, "ask", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("present_plan must not use the file ask-bus")))
     busted = []
     monkeypatch.setattr(policy, "bust_plan_cache", lambda sid="": busted.append(sid))
 
     result = json.loads(tools["present_plan"]("Title", "body", todos=None))
     assert result == {"decision": "approve", "note": ""}
-    assert ("plan.exit", {"session_id": "sess-1"}) in calls
-    assert ("plan.approve", {"session_id": "sess-1"}) in calls
-    assert not any(m == "settings.set" for m, _ in calls), \
-        "present_plan must never touch the global agent_mode setting"
-    assert not any(m == "settings.get" for m, _ in calls)
+    req = fake.requests[0]
+    assert req["kind"] == "plan" and req["session_id"] == "sess-1"
+    assert req["options"] == ["Approve & Build", "Request Changes"]
+    methods = [m for m, _ in fake.calls]
+    assert "plan.approve" not in methods, "the engine must not approve its own plan"
+    assert "settings.set" not in methods
     assert busted == ["sess-1"]
 
 
-def test_present_plan_approve_calls_plan_approve_for_self_initiated_too(tools, monkeypatch):
-    # A self-initiated (enter_plan_mode) session approving its own plan also
-    # calls plan.approve — the RPC is per-session and harmless regardless of
-    # whether the global setting was ever "plan".
-    calls = []
-
-    def fake_call(method, params=None, timeout=15.0):
-        calls.append((method, params))
-        return {}
-
-    monkeypatch.setattr(daemon_client, "call", fake_call)
-    monkeypatch.setattr(ask_bus, "ask",
-                         lambda q, opts, timeout=180.0, kind="": {"answer": "Approve & Build",
-                                                          "answered": True, "timed_out": False})
-    monkeypatch.setattr(policy, "bust_plan_cache", lambda sid="": None)
-
-    result = json.loads(tools["present_plan"]("Title", "body"))
-    assert result["decision"] == "approve"
-    assert ("plan.exit", {"session_id": "sess-1"}) in calls
-    assert ("plan.approve", {"session_id": "sess-1"}) in calls
-
-
-def test_present_plan_writes_todos_when_given(tools, monkeypatch):
+def test_present_plan_writes_todos_when_given(tools, monkeypatch, fast_poll):
     written = []
     monkeypatch.setattr(tools_plan, "write_todos", lambda items: written.append(items))
-    monkeypatch.setattr(daemon_client, "call", lambda method, params=None, timeout=15.0:
-                         {"agent_mode": "coworker"})
-    monkeypatch.setattr(ask_bus, "ask",
-                         lambda q, opts, timeout=180.0, kind="": {"answer": "Request Changes",
-                                                          "answered": True, "timed_out": False})
+    monkeypatch.setattr(daemon_client, "call", FakeRegistry("deny"))
     monkeypatch.setattr(policy, "bust_plan_cache", lambda sid="": None)
 
     tools["present_plan"]("Title", "body", todos=["step 1", "step 2"])
     assert written == [["step 1", "step 2"]]
 
 
-def test_present_plan_revise_returns_user_note(tools, monkeypatch):
-    monkeypatch.setattr(daemon_client, "call", lambda method, params=None, timeout=15.0: {})
-    monkeypatch.setattr(ask_bus, "ask",
-                         lambda q, opts, timeout=180.0, kind="": {"answer": "make it shorter",
-                                                          "answered": True, "timed_out": False})
-
+def test_present_plan_revise_returns_user_note(tools, monkeypatch, fast_poll):
+    monkeypatch.setattr(daemon_client, "call", FakeRegistry("deny", note="make it shorter"))
     result = json.loads(tools["present_plan"]("Title", "body"))
     assert result == {"decision": "revise", "note": "make it shorter"}
 
 
-def test_present_plan_timeout(tools, monkeypatch):
-    monkeypatch.setattr(daemon_client, "call", lambda method, params=None, timeout=15.0: {})
-    monkeypatch.setattr(ask_bus, "ask",
-                         lambda q, opts, timeout=180.0, kind="": {"answer": "", "answered": False,
-                                                          "timed_out": True})
+def test_present_plan_free_text_affirmative_is_not_an_approval(tools, monkeypatch, fast_poll):
+    """A revision note that starts like a yes ("yes but shorten the intro") or
+    is a bare "yes" arrives as a DENY with a note — never an approval."""
+    for note in ("yes", "ok", "yeah but shorten the intro"):
+        monkeypatch.setattr(daemon_client, "call", FakeRegistry("deny", note=note))
+        result = json.loads(tools["present_plan"]("Title", "body"))
+        assert result == {"decision": "revise", "note": note}
 
+
+def test_present_plan_timeout(tools, monkeypatch, fast_poll):
+    monkeypatch.setattr(daemon_client, "call", FakeRegistry("expired"))
     result = json.loads(tools["present_plan"]("Title", "body"))
     assert result == {"decision": "timeout", "note": ""}
 
 
-def test_present_plan_question_includes_title_and_markdown(tools, monkeypatch):
-    seen = {}
-
-    def fake_ask(question, opts, timeout=180.0, kind=""):
-        seen["question"] = question
-        seen["opts"] = opts
-        seen["kind"] = kind
-        return {"answer": "Request Changes", "answered": True, "timed_out": False}
-
-    monkeypatch.setattr(daemon_client, "call", lambda method, params=None, timeout=15.0: {})
-    monkeypatch.setattr(ask_bus, "ask", fake_ask)
-
+def test_present_plan_question_includes_title_and_markdown(tools, monkeypatch, fast_poll):
+    fake = FakeRegistry("deny")
+    monkeypatch.setattr(daemon_client, "call", fake)
     tools["present_plan"]("My Plan", "- step one\n- step two")
-    assert "My Plan" in seen["question"]
-    assert "step one" in seen["question"]
-    assert seen["opts"] == ["Approve & Build", "Request Changes"]
-    # Code review (PR #132): the UI now detects a plan card via this explicit
-    # tag instead of string-matching the option labels in two separate files.
-    assert seen["kind"] == "plan"
+    req = fake.requests[0]
+    assert "My Plan" in req["question"]
+    assert "step one" in req["question"]
+    assert req["options"] == ["Approve & Build", "Request Changes"]
+    # The UI detects a plan card via this explicit tag (PR #132).
+    assert req["kind"] == "plan"
 
 
 def test_enter_plan_mode_calls_plan_enter_and_busts_cache(tools, monkeypatch):
@@ -187,6 +180,8 @@ def test_present_plan_never_raises_on_daemon_error(tools, monkeypatch):
     def boom(method, params=None, timeout=15.0):
         raise RuntimeError("daemon unreachable")
 
-    monkeypatch.setattr(ask_bus, "ask", boom)
+    monkeypatch.setattr(daemon_client, "call", boom)
     result = json.loads(tools["present_plan"]("Title", "body"))
-    assert "error" in result
+    # Fails CLOSED (no approval) and never raises into the tool path.
+    assert result["decision"] == "timeout"
+    assert "approval unavailable" in result["note"]

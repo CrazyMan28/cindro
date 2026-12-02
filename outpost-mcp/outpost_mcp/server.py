@@ -40,10 +40,23 @@ mcp_app = mcp.streamable_http_app()
 _OPEN_PREFIXES = ("/pair/", "/agent/download/")
 
 
+async def _offline_sweep() -> None:
+    """E04.02: 3 missed heartbeats (agent pings every 20 s) => offline, and the
+    dead socket is dropped so its tools stop being offered."""
+    while True:
+        await asyncio.sleep(registry.HEARTBEAT_S)
+        for mid in registry.sweep_offline():
+            await hub.drop(mid)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with mcp.session_manager.run():
-        yield
+    sweeper = asyncio.create_task(_offline_sweep())
+    try:
+        async with mcp.session_manager.run():
+            yield
+    finally:
+        sweeper.cancel()
 
 
 app = FastAPI(title="Outpost MCP", version=__version__, lifespan=lifespan)
@@ -58,13 +71,42 @@ app.add_middleware(
 )
 
 
+def _pairing_peer_ok(request: Request) -> bool:
+    """E04.06: the open bootstrap routes (install script, agent binary, redeem)
+    are served only over TLS or to a peer ON the tailnet / this host — never as
+    plain-HTTP curl|bash to the LAN or the internet. `tailscale serve` (TLS)
+    proxies from loopback, so it passes; X-Forwarded-Proto is NOT trusted
+    (any client could send it)."""
+    import ipaddress
+    if request.scope.get("scheme") == "https":
+        return True
+    host = request.client.host if request.client else ""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host in ("testclient", "localhost")
+    return (ip.is_loopback or ip in ipaddress.ip_network("100.64.0.0/10")
+            or ip in ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+
+
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
-    if (path == "/health" or request.method == "OPTIONS"
-            or any(path.startswith(p) for p in _OPEN_PREFIXES)):
+    if any(path.startswith(p) for p in _OPEN_PREFIXES):
+        if not _pairing_peer_ok(request):
+            return JSONResponse(status_code=403, content={
+                "error": "pairing_needs_tailnet",
+                "message": "pair over the tailnet or https (tailscale serve)"})
         return await call_next(request)
-    if not auth.request_ok(request):
+    if path == "/health" or request.method == "OPTIONS":
+        return await call_next(request)
+    # The model-facing token has no route to operator primitives or enrollment.
+    if path == "/api/fleet" and request.method == "GET":
+        authenticated = auth.operator_ok(request) or auth.request_ok(request)
+    else:
+        authenticated = auth.operator_ok(request) if path.startswith("/api/") else (
+            auth.request_ok(request) or auth.operator_ok(request))
+    if not authenticated:
         return JSONResponse(status_code=401,
                             content={"error": "Unauthorized",
                                      "message": "Invalid or missing bearer token"})
@@ -85,7 +127,9 @@ async def api_pair_start(request: Request):
         body = await request.json()
     except Exception:
         body = {}
-    return pairing.start(body.get("name", ""), body.get("os_hint", ""))
+    name = body.get("name", "")
+    previous = registry.get(name) if name else None
+    return pairing.start(name, body.get("os_hint", ""), replacement_id=previous["id"] if previous else "")
 
 
 @app.get("/api/pair/status/{bootstrap_id}")
@@ -146,16 +190,25 @@ async def pair_complete(bootstrap_id: str, request: Request):
         body = await request.json()
     except Exception:
         body = {}
-    b = pairing.redeem(bootstrap_id)
+    b = pairing.redeem(bootstrap_id, body.get("pairing_code", ""))
     if b is None:
         return JSONResponse({"error": "invalid_or_used"}, status_code=403)
     name = body.get("name") or b.get("name") or ""
-    # Re-pairing replaces: drop any existing same-name row (and its live
-    # socket) first, or the old dead row would shadow the new one forever in
-    # get()-by-name lookups (get() returns the FIRST id-or-name match).
-    while name and registry.get(name):
-        _revoke_machine(name)
-    created = registry.add(name=name, os_name=body.get("os", ""))
+    previous = registry.get(name) if name else None
+    replacement_id = b.get("replacement_id")
+    if previous and previous.get("enrolled") and replacement_id != previous["id"]:
+        return JSONResponse({"error": "operator_repair_required"}, status_code=409)
+    if replacement_id and (not previous or previous["id"] != replacement_id):
+        return JSONResponse({"error": "replacement_target_changed"}, status_code=409)
+    if previous and previous.get("enrolled"):
+        created = registry.repair(previous["id"], body.get("os", ""))
+        if created is None:
+            return JSONResponse({"error": "replacement_target_changed"}, status_code=409)
+        await hub.drop(previous["id"])
+    else:
+        if previous:
+            _revoke_machine(previous["id"])
+        created = registry.add(name=name, os_name=body.get("os", ""))
     row = created["row"]
     pairing.mark_paired(bootstrap_id, row["id"])
     return {"machine_id": row["id"], "token": created["token"],
@@ -168,6 +221,41 @@ async def pair_complete(bootstrap_id: str, request: Request):
 async def api_machines():
     return {"machines": registry.list()}
 
+
+
+@app.get("/api/fleet")
+async def api_fleet(request: Request):
+    machines = registry.fleet(include_production=auth.operator_ok(request))
+    for machine in machines:
+        if not hub.online(machine["id"]):
+            machine["status"] = "offline"
+            machine["headroom"] = None
+    return {"machines": machines}
+
+
+@app.put("/api/fleet/{machine_id}")
+async def api_fleet_enroll(machine_id: str, request: Request):
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("enrollment metadata must be an object")
+        row = registry.enroll(machine_id, purpose=body.get("purpose"), domain=body.get("domain"),
+                              labels=body.get("labels", []), groups=body.get("groups", []),
+                              approved_dirs=body.get("approved_dirs", []))
+    except KeyError:
+        return JSONResponse({"error": "unknown_machine"}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": "invalid_enrollment", "message": str(exc)}, status_code=400)
+    except OSError:
+        return JSONResponse({"error": "enrollment_write_failed"}, status_code=500)
+    return {"machine": row}
+
+
+@app.delete("/api/fleet/{machine_id}")
+async def api_fleet_unenroll(machine_id: str):
+    if not registry.unenroll(machine_id):
+        return JSONResponse({"error": "unknown_machine"}, status_code=404)
+    return {"unenrolled": True}
 
 def _revoke_machine(machine: str) -> bool:
     """Shared by both revoke routes: look the machine up (by id OR name),
@@ -187,6 +275,16 @@ async def api_revoke_id(machine_id: str):
     return {"ok": ok, "revoked": ok}
 
 
+def _fleet_target_changed(body):
+    scope = body.get("fleet_scope")
+    if scope is None:  # The native operator console has its own authorization.
+        return False
+    row = registry.get(body.get("machine", ""))
+    return (not isinstance(scope, dict) or row is None or not row.get("enrolled") or
+            body.get("machine") != row["id"] or scope.get("domain") != row.get("domain") or
+            scope.get("groups") != row.get("groups"))
+
+
 @app.post("/api/exec")
 async def api_exec(request: Request):
     try:
@@ -199,6 +297,8 @@ async def api_exec(request: Request):
     if not body.get("cmd"):
         return JSONResponse({"error": "bad_request", "message": "missing 'cmd'"},
                              status_code=400)
+    if _fleet_target_changed(body):
+        return JSONResponse({"error": "fleet_target_changed"}, status_code=409)
     return await hub.exec(body["machine"], body["cmd"],
                           float(body.get("timeout", 30.0)), body.get("shell", "auto"))
 
@@ -212,6 +312,8 @@ async def api_screenshot(request: Request):
     if not body.get("machine"):
         return JSONResponse({"error": "bad_request", "message": "missing 'machine'"},
                              status_code=400)
+    if _fleet_target_changed(body):
+        return JSONResponse({"error": "fleet_target_changed"}, status_code=409)
     return await hub.screenshot(body["machine"])
 
 
@@ -246,9 +348,15 @@ async def agent_ws(ws: WebSocket):
             if kind in ("exec_result", "screenshot_result"):
                 conn.resolve(msg.get("req_id", ""), msg)
             elif kind == "hello":
-                registry.set_status(m["id"], "online")
+                # E04.02: the agent advertises what it can do and what it lends.
+                registry.set_meta(m["id"], caps=msg.get("caps"), version=msg.get("version"),
+                                  lend=msg.get("lend"), os_name=msg.get("os"))
+                registry.heartbeat(m["id"], headroom=msg.get("headroom"))
             elif kind == "ping":
-                await ws.send_text(json.dumps({"type": "pong"}))
+                if not hub.online(m["id"]):
+                    hub.register(conn)  # e.g. swept while the socket survived a sleep
+                registry.heartbeat(m["id"], pinged=True, headroom=msg.get("headroom"))
+                await ws.send_text(json.dumps({"type": "pong", "ts": msg.get("ts")}))
     except WebSocketDisconnect:
         pass
     except Exception as exc:
@@ -264,6 +372,8 @@ app.mount("/", mcp_app)
 def main() -> None:
     h, p = config.host(), config.port()
     config.get_bearer_token()  # generate + print the token path on first start
+    if not config.get_operator_bearer_token():
+        raise SystemExit("Outpost operator credential must be private and non-empty")
     print(f"outpost-mcp v{__version__} starting on {h}:{p}/mcp "
           f"(advertise {config.advertise_base_url()})")
     uvicorn.run(app, host=h, port=p, log_level="info")

@@ -1,6 +1,9 @@
 #include "Bridge.h"
+#include <algorithm>
 #include "FrameProvider.h"
+#include "jarvis/CliResolve.h"
 #include "jarvis/DataPaths.h"
+#include "jarvis/DesktopFrame.h"
 
 #include <QWebSocket>
 #include <QSet>
@@ -9,12 +12,20 @@
 #include <QJsonArray>
 #include <QJsonValue>
 #include <QFile>
+#include <QSaveFile>
 #include <QDir>
+#include <QSettings>
+#include <QSysInfo>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include "jarvis/CliResolve.h"
 #include <QTimer>
+#include <QRegularExpression>
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QNetworkReply>
@@ -22,12 +33,19 @@
 #include <QProcess>
 #include <QStandardPaths>
 #include <QDateTime>
+#include <QTimeZone>
 #include <QtMath>
 #include <QDebug>
 #include <QGuiApplication>
 #include <QScreen>
 #include <QBuffer>
 #include <QImage>
+#include <QImageReader>
+#include <QColor>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTextFragment>
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QClipboard>
@@ -52,13 +70,192 @@
 #include <iphlpapi.h>
 #endif
 
+namespace { QString jarvisConfigDir(); } // defined below
+
+namespace {
+
+bool isChatWebLink(const QString &value)
+{
+    const QUrl url(value, QUrl::StrictMode);
+    return url.isValid() && !url.host().isEmpty() && url.userInfo().isEmpty()
+        && (url.scheme() == QStringLiteral("https") || url.scheme() == QStringLiteral("http"));
+}
+
+// Decode a sized raster only. In particular neither an SVG nor an original
+// file URL can become a preview source. The allocation cap also covers files
+// whose declared size does not match their decoded dimensions.
+QString rasterPreview(const QByteArray &base64, int maxEncodedSize)
+{
+    if (base64.isEmpty() || base64.size() > maxEncodedSize)
+        return {};
+    QByteArray bytes = QByteArray::fromBase64(base64, QByteArray::AbortOnBase64DecodingErrors);
+    QBuffer input(&bytes);
+    input.open(QIODevice::ReadOnly);
+    QImageReader reader(&input);
+    reader.setDecideFormatFromContent(true);
+    const QByteArray format = reader.format();
+    if (format != "png" && format != "jpeg" && format != "webp")
+        return {};
+    const QSize size = reader.size();
+    if (!size.isValid() || size.isEmpty() || qint64(size.width()) * size.height() > 16000000)
+        return {};
+    if (size.width() > 1440 || size.height() > 1080)
+        reader.setScaledSize(size.scaled(1440, 1080, Qt::KeepAspectRatio));
+    const QImage image = reader.read();
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    output.open(QIODevice::WriteOnly);
+    const bool alpha = image.hasAlphaChannel();
+    if (image.isNull() || !image.save(&output, alpha ? "PNG" : "JPEG", alpha ? -1 : 88))
+        return {};
+    return (alpha ? QStringLiteral("data:image/png;base64,")
+                  : QStringLiteral("data:image/jpeg;base64,"))
+        + QString::fromLatin1(encoded.toBase64());
+}
+
+} // namespace
+
+QString Bridge::formatChatMarkdown(const QString &markdown, const QColor &linkColor) const
+{
+    constexpr int maxDisplayChars = 12000;
+    QTextDocument document;
+    auto features = QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub);
+    features.setFlag(QTextDocument::MarkdownNoHTML);
+    document.setMarkdown(markdown.left(maxDisplayChars), features);
+
+    // Qt's Markdown parser understands reference links and entities. Inspect its
+    // normalized formats instead of filtering Markdown with a URL regex.
+    struct Rewrite { int start; int length; QTextCharFormat format; QString replacement; };
+    QList<Rewrite> rewrites;
+    for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            QTextCharFormat format = fragment.charFormat();
+            if (format.isImageFormat()) {
+                auto image = format.toImageFormat();
+                const QString source = image.name();
+                static const QRegularExpression inlineRaster(
+                    QStringLiteral("^data:image/(?:png|jpeg|webp);base64,"));
+                const auto prefix = inlineRaster.match(source);
+                const QString preview = prefix.hasMatch()
+                    ? rasterPreview(source.mid(prefix.capturedEnd()).toLatin1(), 12000) : QString();
+                if (!preview.isEmpty()) {
+                    image.setName(preview);
+                    rewrites.push_back({fragment.position(), fragment.length(), image, {}});
+                    continue;
+                }
+                const QString alt = image.stringProperty(QTextFormat::ImageAltText);
+                QTextCharFormat replacement;
+                if (isChatWebLink(source)) {
+                    replacement.setAnchor(true);
+                    replacement.setAnchorHref(source);
+                    replacement.setForeground(linkColor);
+                    replacement.setFontUnderline(true);
+                }
+                rewrites.push_back({fragment.position(), fragment.length(), replacement,
+                                    alt.isEmpty() ? tr("Image") : alt});
+            } else if (format.isAnchor()) {
+                if (isChatWebLink(format.anchorHref())) {
+                    format.setForeground(linkColor);
+                    format.setFontUnderline(true);
+                } else {
+                    format.setAnchor(false);
+                    format.setAnchorHref({});
+                    format.clearForeground();
+                    format.setFontUnderline(false);
+                }
+                rewrites.push_back({fragment.position(), fragment.length(), format, {}});
+            }
+        }
+    }
+    for (auto it = rewrites.crbegin(); it != rewrites.crend(); ++it) {
+        QTextCursor cursor(&document);
+        cursor.setPosition(it->start);
+        cursor.setPosition(it->start + it->length, QTextCursor::KeepAnchor);
+        if (it->replacement.isEmpty())
+            cursor.setCharFormat(it->format);
+        else
+            cursor.insertText(it->replacement, it->format);
+    }
+    if (markdown.size() > maxDisplayChars) {
+        QTextCursor cursor(&document);
+        cursor.movePosition(QTextCursor::End);
+        cursor.insertBlock(QTextBlockFormat{}, QTextCharFormat{});
+        cursor.insertText(tr("… This message was shortened for display."));
+    }
+    const QString html = document.toHtml();
+    const auto start = html.indexOf(QLatin1String("<body"));
+    const auto content = html.indexOf(QLatin1Char('>'), start) + 1;
+    const auto end = html.lastIndexOf(QLatin1String("</body>"));
+    return start >= 0 && content > start && end >= content
+        ? html.mid(content, end - content) : markdown.left(maxDisplayChars).toHtmlEscaped();
+}
+
+void Bridge::loadChatAttachment(const QString &sessionId, const QString &fileId)
+{
+    static const QRegularExpression idPattern(QStringLiteral("\\Ashot_[a-f0-9]{32}\\z"));
+    if (!m_connected || sessionId.isEmpty()
+        || (sessionId != m_sessionId && sessionId != m_onboardingSession)
+        || !idPattern.match(fileId).hasMatch()) {
+        emit chatAttachmentLoaded(fileId, {}, tr("The attachment is unavailable."));
+        return;
+    }
+    const QString key = sessionId + QLatin1Char('/') + fileId;
+    if (const auto *preview = m_chatAttachmentPreviews.object(key)) {
+        emit chatAttachmentLoaded(fileId, *preview, {});
+        return;
+    }
+    if (m_chatAttachmentRequests.contains(key))
+        return;
+    m_chatAttachmentRequests.insert(key);
+    callWith(QStringLiteral("attachment.get"),
+             {{QStringLiteral("session_id"), sessionId}, {QStringLiteral("file_id"), fileId}},
+             [this, key, fileId](bool ok, const QVariantMap &result, const QString &) {
+        m_chatAttachmentRequests.remove(key);
+        const QString preview = ok && result.value(QStringLiteral("file_id")).toString() == fileId
+            ? rasterPreview(result.value(QStringLiteral("b64")).toString().toLatin1(), 8 * 1024 * 1024)
+            : QString();
+        if (!preview.isEmpty())
+            m_chatAttachmentPreviews.insert(key, new QString(preview), preview.size() * sizeof(QChar));
+        emit chatAttachmentLoaded(fileId, preview,
+                                  preview.isEmpty() ? tr("The image could not be loaded.") : QString());
+    });
+}
+
 Bridge::Bridge(QObject *parent)
     : QObject(parent)
     , m_socket(new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this))
+    , m_outbox(jarvis::dataDir() + QStringLiteral("/desktop_outbox.json"))
+    , m_remote(jarvisConfigDir())
 {
+    // E05.05: anything typed while the server was unreachable survives an app
+    // restart and is sent once on the next connection.
+    m_outbox.load();
+    m_reconnectTimer = new QTimer(this);
+    m_reconnectTimer->setSingleShot(true);
+    connect(m_reconnectTimer, &QTimer::timeout, this, &Bridge::connectToDaemon);
+    // E43.03: latency to a remote server (ping) and the device heartbeat.
+    m_liveTimer = new QTimer(this);
+    m_liveTimer->setInterval(10000);
+    connect(m_liveTimer, &QTimer::timeout, this, [this] {
+        if (!m_connected || !m_remoteMode)
+            return;
+        m_pingSentMs = QDateTime::currentMSecsSinceEpoch();
+        request(QStringLiteral("ping"), {}, QStringLiteral("__latency__"));
+        if (++m_liveTicks % 3 == 0)
+            request(QStringLiteral("device.heartbeat"), laptopCaps(), QStringLiteral("__heartbeat__"));
+    });
     connect(m_socket, &QWebSocket::connected, this, &Bridge::onConnected);
     connect(m_socket, &QWebSocket::disconnected, this, &Bridge::onDisconnected);
     connect(m_socket, &QWebSocket::textMessageReceived, this, &Bridge::onTextMessageReceived);
+    connect(m_socket, &QWebSocket::binaryMessageReceived, this, &Bridge::handleDesktopFrame);
+    connect(this, &Bridge::sessionIdChanged, this, [this] {
+        ++m_browserEndpointGeneration;
+        m_browserShotPending = false;
+        m_browserStatusPending = false;
+        m_browserTabId = -1;
+        emit browserReadyChanged();
+    });
     connect(m_socket, QOverload<QAbstractSocket::SocketError>::of(&QWebSocket::errorOccurred),
             this, &Bridge::onSocketError);
 
@@ -350,13 +547,22 @@ QString Bridge::readControlToken()
     //   * Windows: QStandardPaths::ConfigLocation == %APPDATA%\... which is a DIFFERENT
     //     directory than $HOME/.config → "control_token not found", the whole HUD stays
     //     offline, and setup re-runs every launch. Reading $HOME/.config fixes it.
-    const QString path = jarvisConfigDir() + QStringLiteral("/control_token");
-
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
-        return QString();
-    QString tok = QString::fromUtf8(f.readAll()).trimmed();
-    return tok;
+    //
+    // E44.01: the desktop is an ADMIN client. jarvisd keeps the admin token in
+    // <config>/admin/admin_token (dir 0700); <config>/control_token now holds
+    // the restricted ENGINE token (computer-use / anything a model can reach).
+    // Fall back to control_token only for a pre-E44 daemon that has no admin
+    // dir yet (there it is still the single full-power token).
+    for (const QString &path : {jarvisConfigDir() + QStringLiteral("/admin/admin_token"),
+                                jarvisConfigDir() + QStringLiteral("/control_token")}) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+            continue;
+        const QString tok = QString::fromUtf8(f.readAll()).trimmed();
+        if (!tok.isEmpty())
+            return tok;
+    }
+    return QString();
 }
 
 QString Bridge::computeUseBearer()
@@ -419,23 +625,202 @@ void Bridge::setStatus(const QString &s)
 
 void Bridge::connectToDaemon()
 {
-    if (m_connected) {
+    // Never re-open a socket that is still connecting / handshaking (a backoff
+    // tick during pairing used to drop the pairing socket mid-flight).
+    if (m_connected || m_socket->state() != QAbstractSocket::UnconnectedState)
+        return;
+    if (m_remoteBlocked && m_pairCode.isEmpty())
+        return; // refused or identity changed: wait until the user re-pairs/forgets
+    setStatus(QStringLiteral("connecting"));
+    // E43.03: a paired remote cindro-core wins over the local daemon; a pairing
+    // in progress dials the URL being paired.
+    m_remoteAuthed = false;
+    const bool wasRemote = m_remoteMode;
+    if (!m_pairCode.isEmpty()) {
+        m_remoteMode = true;
+        m_socket->open(QUrl(m_pairUrl));
+    } else if (m_remote.load()) {
+        m_remoteMode = true;
+        m_socket->open(QUrl(m_remote.url()));
+    } else {
+        m_remoteMode = false;
+        if (readControlToken().isEmpty()) {
+            setStatus(QStringLiteral("no token"));
+            emit connectionErrorOccurred(QStringLiteral("admin token not found at ~/.config/jarvis/admin/admin_token "
+                                                        "(is jarvisd running?)"), false);
+            // Still attempt connect; daemon may reject, which surfaces a clear error.
+        }
+        m_socket->open(QUrl(controlUrl()));
+    }
+    if (wasRemote != m_remoteMode)
+        emit serverChanged();
+}
+
+QString Bridge::serverLabel() const
+{
+    if (!m_remoteMode)
+        return QStringLiteral("This computer");
+    const QString name = m_remote.serverName().isEmpty() ? QStringLiteral("cindro-core")
+                                                         : m_remote.serverName();
+    if (!m_connected)
+        return QStringLiteral("cindro-core unreachable");
+    return m_latencyMs >= 0 ? QStringLiteral("Streaming from %1 · %2 ms").arg(name).arg(m_latencyMs)
+                            : QStringLiteral("Streaming from %1").arg(name);
+}
+
+void Bridge::pairWithServer(const QString &url, const QString &code)
+{
+    const QString u = RemoteServer::normalizeUrl(url);
+    static const QRegularExpression codeRe(QStringLiteral("^\\d{6}$"));
+    if (u.isEmpty() || !codeRe.match(code.trimmed()).hasMatch()) {
+        emit pairingResult(false, QStringLiteral("Enter the server address and the 6-digit code."));
         return;
     }
-    const QString tok = readControlToken();
-    if (tok.isEmpty()) {
-        setStatus(QStringLiteral("no token"));
-        emit errorOccurred(QStringLiteral("control_token not found at ~/.config/jarvis/control_token"));
-        // Still attempt connect; daemon may reject, which surfaces a clear error.
+    m_pairUrl = u;
+    m_pairCode = code.trimmed();
+    m_remoteBlocked = false;
+    m_reconnectTimer->stop();
+    if (m_socket->state() != QAbstractSocket::UnconnectedState)
+        m_socket->abort();
+    m_connected = false;
+    m_chatAttachmentPreviews.clear();
+    m_actions.clear();
+    m_approvalOutcomes.clear();
+    emit approvalsChanged();
+    m_inspectedActions.clear();
+    m_actionInspections.clear();
+    m_actionHistoryError.clear();
+    emit actionHistoryChanged();
+    emit connectedChanged();
+    connectToDaemon();
+}
+
+void Bridge::forgetServer()
+{
+    m_remote.forget();
+    m_remoteBlocked = false;
+    m_reconnectTimer->stop();
+    if (m_socket->state() != QAbstractSocket::UnconnectedState)
+        m_socket->abort();
+    m_remoteMode = false;
+    m_actions.clear();
+    m_approvalOutcomes.clear();
+    emit approvalsChanged();
+    m_inspectedActions.clear();
+    m_actionInspections.clear();
+    m_actionHistoryError.clear();
+    emit actionHistoryChanged();
+    emit serverChanged();
+    QTimer::singleShot(0, this, &Bridge::connectToDaemon);
+}
+
+// E43.03: the device-channel handshake for a remote client. Returns true when
+// the frame was a handshake frame (consumed).
+bool Bridge::handleRemoteHandshake(const QJsonObject &obj)
+{
+    if (obj.contains(QStringLiteral("challenge"))) {
+        // Before signing anything, the SERVER proves it holds the key we pinned
+        // at pairing (signature over our nonce + its challenge). An unpinned or
+        // wrong server is refused (review fix: the fp string alone proved nothing).
+        if (!m_remote.verifyServer(obj.value(QStringLiteral("server_sig")).toString(),
+                                   obj.value(QStringLiteral("challenge")).toString())) {
+            m_remoteBlocked = true;
+            setStatus(QStringLiteral("server identity not proven — re-pair"));
+            emit connectionErrorOccurred(QStringLiteral("cindro-core could not prove it is the server you paired "
+                                                        "with; not connecting (re-pair in Settings → Server)"), true);
+            m_socket->close();
+            return true;
+        }
+        QJsonObject sig;
+        sig.insert(QStringLiteral("sig"),
+                   m_remote.signChallengeB64(obj.value(QStringLiteral("challenge")).toString()));
+        m_socket->sendTextMessage(QString::fromUtf8(QJsonDocument(sig).toJson(QJsonDocument::Compact)));
+        return true;
     }
-    setStatus(QStringLiteral("connecting"));
-    m_socket->open(QUrl(controlUrl()));
+    if (obj.value(QStringLiteral("paired")).toBool()) {
+        const QString host = QUrl(m_pairUrl).host();
+        m_remote.savePaired(m_pairUrl, obj.value(QStringLiteral("device_id")).toString(),
+                            obj.value(QStringLiteral("fp")).toString(), host,
+                            obj.value(QStringLiteral("server_pk")).toString());
+        m_pairCode.clear();
+        m_pairUrl.clear();
+        emit pairingResult(true, QStringLiteral("Paired with ") + host);
+        // Reconnect as a normal client (challenge/sign) on the saved URL.
+        m_socket->close();
+        return true;
+    }
+    if (obj.value(QStringLiteral("authed")).toBool()) {
+        // Pin: the server identity must be the one we paired with.
+        const QString fp = obj.value(QStringLiteral("fp")).toString();
+        if (m_remote.pinnedFingerprint().isEmpty() || fp != m_remote.pinnedFingerprint()) {
+            m_remoteBlocked = true;
+            setStatus(QStringLiteral("server identity changed — re-pair"));
+            emit connectionErrorOccurred(QStringLiteral("cindro-core's identity changed since pairing; "
+                                                        "refusing to connect (re-pair in Settings)"), true);
+            m_socket->close();
+            return true;
+        }
+        m_remoteAuthed = true;
+        onSessionReady();
+        return true;
+    }
+    // Only a handshake-level refusal (no request id) ends the attempt; a stray
+    // reply to some request is not a pairing failure.
+    if (obj.contains(QStringLiteral("error")) && obj.value(QStringLiteral("id")).toInt(0) == 0) {
+        const QString code = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString();
+        if (code == QStringLiteral("not_paired") || code == QStringLiteral("bad_signature"))
+            m_remoteBlocked = true; // revoked / wrong key: needs a re-pair, not a retry loop
+        const QString msg = obj.value(QStringLiteral("error")).toObject()
+                                .value(QStringLiteral("message")).toString(QStringLiteral("refused"));
+        if (!m_pairCode.isEmpty()) {
+            m_pairCode.clear();
+            m_pairUrl.clear();
+            emit pairingResult(false, msg);
+        }
+        setStatus(QStringLiteral("server refused: ") + msg);
+        if (m_remoteBlocked)
+            emit connectionErrorOccurred(msg, true);
+        return true;
+    }
+    return false;
 }
 
 void Bridge::onConnected()
 {
+    if (m_remoteMode) {
+        // E43.03: prove this machine's device key first; the session starts on
+        // {"authed":true} (onSessionReady).
+        setStatus(QStringLiteral("signing in to cindro-core"));
+        const QJsonObject hello = m_remote.hello(m_pairCode);
+        m_socket->sendTextMessage(QString::fromUtf8(QJsonDocument(hello).toJson(QJsonDocument::Compact)));
+        return;
+    }
+    onSessionReady();
+}
+
+void Bridge::onSessionReady()
+{
+    const bool resumed = m_everConnected;
+    m_everConnected = true;
+    if (!m_remoteMode)
+        QSettings().setValue(QStringLiteral("everConnectedLocal"), true);
     m_connected = true;
+    m_reconnectDelayMs = 1000;
     emit connectedChanged();
+    refreshCoworkerBrowser();
+    request(QStringLiteral("ui.prefs.get"), {}); // E18.01
+    loadUiManifest();                             // E18.15
+    if (!botFolders().isEmpty()) {                // E21.09: catch up both ways, then every 30 s
+        QTimer::singleShot(1500, this, &Bridge::syncAllFolders);
+        if (!m_syncTimer) {
+            m_syncTimer = new QTimer(this);
+            m_syncTimer->setInterval(30 * 1000);
+            connect(m_syncTimer, &QTimer::timeout, this, &Bridge::syncAllFolders);
+            m_syncTimer->start();
+        }
+    }
+    request(QStringLiteral("approval.list"), {});
+    refreshActionHistory();
     setStatus(QStringLiteral("connected"));
     // Liveness check per Contract A.
     request(QStringLiteral("ping"), {});
@@ -445,10 +830,98 @@ void Bridge::onConnected()
             QVariantMap{{QStringLiteral("on"), true}});
     // Declare our (currently empty) session view so the daemon scopes event delivery
     // to us from the start — a foreign session's events are never sent here.
-    syncSubscriptions();
+    // E05.05: after a drop, resume each viewed session from the last seq we
+    // rendered (the daemon replays exactly the missed events), then send what
+    // was held in the outbox.
+    syncSubscriptions(resumed);
+    for (auto it = m_widgetViewers.cbegin(); it != m_widgetViewers.cend(); ++it)
+        sendWidgetViewing(it.key(), true, it.value());
+    flushOutbox();
+    // A first message typed offline into a fresh chat: its session.create was
+    // dropped while unreachable — create it now; the reply flushes the text.
+    if (m_sessionId.isEmpty() && !m_pendingText.isEmpty())
+        createSession(QString(), QString(), QString());
+    if (m_remoteMode) {
+        m_liveTicks = 0;
+        m_pingSentMs = QDateTime::currentMSecsSinceEpoch();
+        request(QStringLiteral("ping"), {}, QStringLiteral("__latency__"));
+        probeLaptopClaude();
+        request(QStringLiteral("device.heartbeat"), laptopCaps(), QStringLiteral("__heartbeat__"));
+        m_liveTimer->start();
+    }
+    emit serverChanged();
 }
 
-void Bridge::syncSubscriptions()
+// E14.02 / E14.09: what THIS laptop's Claude Code can do, advertised to the
+// server (it never reads the laptop's credentials itself): version, whether it
+// is signed in, and the models it accepts (its own aliases resolve to the
+// newest models that version supports).
+void Bridge::probeLaptopClaude()
+{
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus) {
+        const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+        m_laptopClaudeVersion = code == 0 ? out.section(QLatin1Char(' '), 0, 0) : QString();
+        if (m_connected && m_remoteAuthed)
+            request(QStringLiteral("device.heartbeat"), laptopCaps(), QStringLiteral("__heartbeat__"));
+        proc->deleteLater();
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart)
+            return;
+        m_laptopClaudeVersion.clear();
+        if (m_connected && m_remoteAuthed)
+            request(QStringLiteral("device.heartbeat"), laptopCaps(), QStringLiteral("__heartbeat__"));
+        proc->deleteLater();
+    });
+    QString program = QStringLiteral("claude");
+    QStringList args{QStringLiteral("--version")};
+    jarvis::resolveCliLaunch(program, args);
+    proc->start(program, args);
+}
+
+QVariantMap Bridge::laptopCaps() const
+{
+    if (m_laptopClaudeVersion.isEmpty())
+        return {{QStringLiteral("caps"), QVariantMap{}}};
+    const QString cfg = qEnvironmentVariable("CLAUDE_CONFIG_DIR", QDir::homePath() + QStringLiteral("/.claude"));
+    const bool signedIn = QFileInfo::exists(cfg + QStringLiteral("/.credentials.json"))
+                          || !qEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN").isEmpty()
+                          || !qEnvironmentVariable("ANTHROPIC_API_KEY").isEmpty();
+    return QVariantMap{
+        {QStringLiteral("caps"),
+         QVariantMap{{QStringLiteral("claude_version"), m_laptopClaudeVersion},
+                     {QStringLiteral("claude_models"), QVariantList{QStringLiteral("sonnet"), QStringLiteral("opus"), QStringLiteral("haiku")}},
+                     {QStringLiteral("claude_auth"),
+                      QVariantMap{{QStringLiteral("ok"), signedIn},
+                                  {QStringLiteral("detail"), signedIn ? QStringLiteral("signed in on the laptop")
+                                                                      : QStringLiteral("not signed in — run claude on the laptop")}}}}}};
+}
+
+void Bridge::flushOutbox()
+{
+    if (!m_connected)
+        return;
+    for (const jarvis::OutboxItem &it : m_outbox.items()) {
+        if (std::find(m_inflightRequestIds.cbegin(), m_inflightRequestIds.cend(), it.requestId)
+            != m_inflightRequestIds.cend())
+            continue; // already on the wire on this connection
+        const int id = nextId();
+        m_pending.insert(id, it.method);
+        m_inflightRequestIds.insert(id, it.requestId);
+        send(it.method, it.params.toVariantMap(), id);
+    }
+}
+
+void Bridge::scheduleReconnect()
+{
+    if (m_reconnectTimer->isActive() || (m_remoteBlocked && m_pairCode.isEmpty()))
+        return;
+    m_reconnectTimer->start(m_reconnectDelayMs);
+    m_reconnectDelayMs = qMin(m_reconnectDelayMs * 2, 30000);
+}
+
+void Bridge::syncSubscriptions(bool resume)
 {
     if (!m_connected)
         return;
@@ -462,8 +935,19 @@ void Bridge::syncSubscriptions()
         ids << m_coworkerSessionId;
     if (!m_voiceSessionId.isEmpty() && !ids.contains(m_voiceSessionId))
         ids << m_voiceSessionId;
+    if (!m_onboardingSession.isEmpty() && !ids.contains(m_onboardingSession))
+        ids << m_onboardingSession;
+    for (const QString &session : std::as_const(m_poppedWidgetSessions))
+        if (!ids.contains(session)) ids << session;
     QVariantMap params;
     params.insert(QStringLiteral("session_ids"), ids);
+    // The list is our whole view (the device channel defaults to "add").
+    params.insert(QStringLiteral("mode"), QStringLiteral("replace"));
+    if (resume) {
+        const QJsonObject since = m_outbox.sinceSeqFor(ids);
+        if (!since.isEmpty())
+            params.insert(QStringLiteral("since_seq"), since.toVariantMap());
+    }
     request(QStringLiteral("session.subscribe"), params);
 }
 
@@ -471,15 +955,77 @@ void Bridge::onDisconnected()
 {
     const bool was = m_connected;
     m_connected = false;
+    m_chatAttachmentPreviews.clear();
+    if (!m_daemonAsks.isEmpty()) {
+        m_daemonAsks.clear();
+        emit approvalsChanged();
+    }
+    m_actionInspections.clear();
+    setCoworkerBrowserEndpoint(0, {});
+    m_remoteAuthed = false;
+    m_mirrorRelayWatch.clear();
+    m_mirrorRelaySession.clear();
+    m_mirrorRelayPending = 0;
+    m_mirrorRetryAfter = 0;
+    if (m_remoteMode)
+        clearMirrorFrame();
+    for (auto desk = m_botDesks.begin(); desk != m_botDesks.end(); ++desk) {
+        desk->relayWatch.clear();
+        desk->relayPending = 0;
+        desk->relayLastFrame = 0;
+        if (m_frameProvider)
+            m_frameProvider->clearSlot(QStringLiteral("bot/") + desk.key());
+        if (desk->up) {
+            desk->up = false;
+            emit botDesktopChanged(desk.key(), false);
+        }
+    }
+    m_voiceOpening = false;
+    if (!m_voiceSessionId.isEmpty()) {
+        m_voiceSessionId.clear();
+        emit voiceSessionIdChanged();
+    }
+    // E21.09 review fix: replies to in-flight callback requests will never come;
+    // fail them so a folder sync finishes (and isn't stuck "busy" forever).
+    if (!m_callbacks.isEmpty()) {
+        const auto pending = std::exchange(m_callbacks, {});
+        for (auto it = pending.begin(); it != pending.end(); ++it) {
+            m_pending.remove(it.key());
+            m_pendingCtx.remove(it.key());
+            it.value()(false, {}, QStringLiteral("disconnected"));
+        }
+    }
+
+    m_liveTimer->stop();
+    m_latencyMs = -1;
+    emit serverChanged();
+    // Answers for in-flight requests on the dead socket will never come; the
+    // outbox still holds them and re-sends with the same request_id.
+    for (auto it = m_inflightRequestIds.cbegin(); it != m_inflightRequestIds.cend(); ++it)
+        m_pending.remove(it.key());
+    m_inflightRequestIds.clear();
     if (was)
         emit connectedChanged();
-    setStatus(QStringLiteral("disconnected"));
+    // E05.05: keep the cached view, say so, and keep trying.
+    setStatus(m_outbox.size() > 0
+                  ? QStringLiteral("server unreachable · %1 waiting to send").arg(m_outbox.size())
+                  : QStringLiteral("server unreachable · showing cached view"));
+    scheduleReconnect();
 }
 
 void Bridge::onSocketError()
 {
-    setStatus(QStringLiteral("error"));
-    emit errorOccurred(m_socket->errorString());
+    // A refused/failed connect never reached connected: keep retrying (E05.05)
+    // but don't toast every attempt once we have already said it is unreachable.
+    const bool quiet = m_everConnected && !m_connected;
+    if (!m_connected) {
+        setStatus(QStringLiteral("server unreachable · showing cached view"));
+        scheduleReconnect();
+    } else {
+        setStatus(QStringLiteral("error"));
+    }
+    if (!quiet && !m_remoteBlocked)
+        emit connectionErrorOccurred(m_socket->errorString(), false);
 }
 
 int Bridge::nextId()
@@ -496,7 +1042,8 @@ void Bridge::send(const QString &method, const QVariantMap &params, int id)
     obj.insert(QStringLiteral("params"), QJsonObject::fromVariantMap(params));
 
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
-    if (m_socket->state() != QAbstractSocket::ConnectedState) {
+    if (m_socket->state() != QAbstractSocket::ConnectedState
+        || (m_remoteMode && !m_remoteAuthed)) {   // no Contract A frames before sign-in
         // Best-effort telemetry (viewer-lease heartbeats, pins) must NEVER spam
         // the chat with "dropped" errors during a reconnect — they're fire-and-
         // forget and the next heartbeat re-establishes them. Only surface drops
@@ -507,7 +1054,7 @@ void Bridge::send(const QString &method, const QVariantMap &params, int id)
             QStringLiteral("widget.unpin")
         };
         if (!kQuiet.contains(method))
-            emit errorOccurred(QStringLiteral("not connected: dropped ") + method);
+            emit connectionErrorOccurred(QStringLiteral("not connected: dropped ") + method, m_remoteBlocked);
         return;
     }
     m_socket->sendTextMessage(QString::fromUtf8(payload));
@@ -566,9 +1113,15 @@ void Bridge::sendMessageWithImages(const QString &text, const QVariantList &imag
         setStatus(QStringLiteral("starting session…"));
         return;
     }
+    queueMessageFor(m_sessionId, text, images);
+}
+
+void Bridge::queueMessageFor(const QString &sessionId, const QString &text, const QVariantList &images)
+{
     QVariantMap params;
-    params.insert(QStringLiteral("session_id"), m_sessionId);
+    params.insert(QStringLiteral("session_id"), sessionId);
     params.insert(QStringLiteral("text"), text);
+    params.insert(QStringLiteral("time_zone"), QString::fromUtf8(QTimeZone::systemTimeZoneId()));
     if (!images.isEmpty()) {
         // Strip the QML-only preview thumbnails — the daemon wants {mime,b64}.
         QVariantList wire;
@@ -581,7 +1134,18 @@ void Bridge::sendMessageWithImages(const QString &text, const QVariantList &imag
         }
         params.insert(QStringLiteral("images"), wire);
     }
-    request(QStringLiteral("session.send"), params);
+    // E05.05: every send goes through the outbox with a request_id. Offline it is
+    // held here; online it is sent now and stays queued until answered, so a
+    // drop mid-flight is retried once on reconnect and deduplicated by the
+    // daemon (E05.02).
+    m_outbox.enqueue(QStringLiteral("session.send"), QJsonObject::fromVariantMap(params));
+    emit outboxChanged();
+    if (!m_connected) {
+        setStatus(QStringLiteral("server unreachable · %1 waiting to send").arg(m_outbox.size()));
+        scheduleReconnect();
+        return;
+    }
+    flushOutbox();
 }
 
 bool Bridge::clipboardHasImage() const
@@ -647,6 +1211,12 @@ bool Bridge::supportsVision(const QString &brain, const QString &model) const
 
 void Bridge::cancelSession()
 {
+    // Stop means stop: drop the "Cindro is driving" state + overlay immediately
+    // instead of leaving it armed (it used to linger up to 180s, the auto-arm
+    // backstop, so the UI claimed Cindro was driving after the user stopped it).
+    if (m_realIdleTimer)
+        m_realIdleTimer->stop();
+    setDriving(false);
     if (m_sessionId.isEmpty())
         return;
     QVariantMap params;
@@ -664,7 +1234,8 @@ void Bridge::respondApproval(const QString &approvalId, const QString &decision)
     params.insert(QStringLiteral("session_id"), m_sessionId);
     params.insert(QStringLiteral("approval_id"), approvalId);
     params.insert(QStringLiteral("decision"), decision);
-    request(QStringLiteral("approval.respond"), params);
+    // E10.06: an allow is forwarded to the phone (approvalForwarded), never executed here.
+    request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + approvalId);
 }
 
 void Bridge::listModels(const QString &brain)
@@ -681,6 +1252,14 @@ void Bridge::listVoices()
     request(QStringLiteral("voice.list_voices"), {});
 }
 
+void Bridge::voiceConfig(const QString &action, const QString &key)
+{
+    QVariantMap params{{QStringLiteral("action"), action}};
+    if (action == QStringLiteral("mistral"))
+        params.insert(QStringLiteral("api_key"), key);
+    request(QStringLiteral("voice.config"), params, action);
+}
+
 // ---- Contract A v2 ---------------------------------------------------------
 
 void Bridge::openSession(const QString &sessionId)
@@ -688,15 +1267,66 @@ void Bridge::openSession(const QString &sessionId)
     if (sessionId.isEmpty())
         return;
     m_sessionId = sessionId;
+    refreshRemoteMirror();
     emit sessionIdChanged();
     syncSubscriptions();   // start receiving THIS session's events (and only it)
     setStatus(QStringLiteral("session ready"));
+    // Forget the previous chat's paging cursor + brain/model before the reply lands.
+    setHistoryPaging(false, false, -1);
+    setSessionMeta(QString(), QString());
     emit sessionOpened(sessionId);
-    // Load this session's history so the Chat page can replay it.
+    // Load this session's history so the Chat page can replay it — WINDOWED: only
+    // the newest page of render-ready items (older pages stream in on scroll-up).
     m_openingSession = true;
+    requestHistoryPage(sessionId, -1, sessionId);
+}
+
+// How many render items one history page holds, and the per-field char cap the
+// daemon applies (the delegates display ≤6k chars of any field anyway — shipping
+// multi-MB tool outputs / base64 screenshots over the socket only to cut them in
+// QML was a big part of the slow open).
+static constexpr int kHistoryPageItems = 60;
+static constexpr int kHistoryFieldChars = 16000;
+
+void Bridge::requestHistoryPage(const QString &sessionId, int beforeSeq, const QString &ctx)
+{
     QVariantMap params;
     params.insert(QStringLiteral("session_id"), sessionId);
-    request(QStringLiteral("session.history"), params, sessionId);
+    params.insert(QStringLiteral("compact"), true);
+    params.insert(QStringLiteral("limit"), kHistoryPageItems);
+    params.insert(QStringLiteral("max_field_chars"), kHistoryFieldChars);
+    if (beforeSeq >= 0)
+        params.insert(QStringLiteral("before_seq"), beforeSeq);
+    request(QStringLiteral("session.history"), params, ctx);
+}
+
+void Bridge::loadOlderHistory()
+{
+    if (m_sessionId.isEmpty() || !m_historyHasMore || m_historyLoadingOlder
+        || m_historyOldestSeq <= 0)
+        return;
+    setHistoryPaging(m_historyHasMore, true, m_historyOldestSeq);
+    requestHistoryPage(m_sessionId, m_historyOldestSeq,
+                       QStringLiteral("__older__:") + m_sessionId);
+}
+
+void Bridge::setHistoryPaging(bool hasMore, bool loadingOlder, int oldestSeq)
+{
+    m_historyOldestSeq = oldestSeq;
+    if (hasMore == m_historyHasMore && loadingOlder == m_historyLoadingOlder)
+        return;
+    m_historyHasMore = hasMore;
+    m_historyLoadingOlder = loadingOlder;
+    emit historyPagingChanged();
+}
+
+void Bridge::setSessionMeta(const QString &brain, const QString &model)
+{
+    if (brain == m_sessionBrain && model == m_sessionModel)
+        return;
+    m_sessionBrain = brain;
+    m_sessionModel = model;
+    emit sessionMetaChanged();
 }
 
 void Bridge::deleteSession(const QString &sessionId)
@@ -720,6 +1350,8 @@ void Bridge::newSession()
     // any queued first-turn text so it can't land in a future unrelated session.
     m_pendingText.clear();
     m_pendingImages.clear();
+    setHistoryPaging(false, false, -1);
+    setSessionMeta(QString(), QString());
     if (!m_sessionId.isEmpty()) {
         m_sessionId.clear();
         emit sessionIdChanged();
@@ -962,11 +1594,53 @@ void Bridge::listSessions()
     request(QStringLiteral("session.list"), {});
 }
 
+void Bridge::onboarding(const QString &method, const QVariantMap &params)
+{
+    if (method.startsWith(QStringLiteral("onboarding.")))
+        request(method, params, QStringLiteral("__onb__"));
+}
+
+void Bridge::watchOnboarding(const QString &sessionId)
+{
+    if (m_onboardingSession == sessionId)
+        return;
+    if (!m_onboardingSession.isEmpty() && m_onboardingSession != m_pageScope)
+        removeWidgetViewer(m_onboardingSession);
+    m_onboardingSession = sessionId;
+    syncSubscriptions();
+    if (!sessionId.isEmpty() && sessionId != m_pageScope)
+        addWidgetViewer(sessionId, QStringLiteral("chat"));
+}
+
+void Bridge::onboardingHistory(int sinceSeq)
+{
+    if (!m_onboardingSession.isEmpty())
+        request(QStringLiteral("session.history"), {{QStringLiteral("session_id"), m_onboardingSession},
+            {QStringLiteral("since_seq"), sinceSeq}, {QStringLiteral("limit"), 500}},
+            QStringLiteral("__onb_history__:") + m_onboardingSession);
+}
+
+void Bridge::sendOnboarding(const QString &text)
+{
+    if (m_onboardingSession.isEmpty() || text.trimmed().isEmpty())
+        return;
+    m_outbox.enqueue(QStringLiteral("session.send"), QJsonObject{
+        {QStringLiteral("session_id"), m_onboardingSession}, {QStringLiteral("text"), text},
+        {QStringLiteral("time_zone"), QString::fromUtf8(QTimeZone::systemTimeZoneId())}});
+    emit outboxChanged();
+    flushOutbox();
+}
+
+void Bridge::stopOnboarding()
+{
+    if (!m_onboardingSession.isEmpty())
+        request(QStringLiteral("session.cancel"), {{QStringLiteral("session_id"), m_onboardingSession}},
+                QStringLiteral("__onb__"));
+}
+
 void Bridge::loadSessionHistory(const QString &sessionId)
 {
-    QVariantMap params;
-    params.insert(QStringLiteral("session_id"), sessionId);
-    request(QStringLiteral("session.history"), params, sessionId);
+    requestHistoryPage(sessionId, -1, sessionId);
 }
 
 void Bridge::loadReplay(const QString &sessionId)
@@ -1040,6 +1714,81 @@ void Bridge::verifyPin(const QString &challengeId, const QString &pin)
     params.insert(QStringLiteral("challenge_id"), challengeId);
     params.insert(QStringLiteral("pin"), pin);
     request(QStringLiteral("auth.verify_pin"), params, QStringLiteral("__pin__"));
+}
+
+void Bridge::approveWithRecoveryPin(const QString &approvalId, const QString &pin)
+{
+    const auto it = m_daemonAsks.constFind(approvalId);
+    QVariantMap params;
+    params.insert(QStringLiteral("session_id"), it != m_daemonAsks.constEnd() ? it->sessionId : m_sessionId);
+    params.insert(QStringLiteral("approval_id"), approvalId);
+    params.insert(QStringLiteral("decision"), QStringLiteral("allow"));
+    params.insert(QStringLiteral("recovery_pin"), pin);
+    request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + approvalId);
+}
+
+void Bridge::emergencyStop(const QString &reason)
+{
+    request(QStringLiteral("emergency.stop"), QVariantMap{{QStringLiteral("reason"), reason}});
+}
+
+void Bridge::emergencyResume()
+{
+    request(QStringLiteral("emergency.resume"), {});
+}
+
+void Bridge::killSwitch(const QString &scope, const QString &id, bool stop)
+{
+    request(stop ? QStringLiteral("killswitch.set") : QStringLiteral("killswitch.clear"),
+            QVariantMap{{QStringLiteral("scope"), scope}, {QStringLiteral("id"), id},
+                        {QStringLiteral("reason"), QStringLiteral("from Policy Studio")}});
+}
+
+void Bridge::vaultList()
+{
+    request(QStringLiteral("vault.list"), {});
+    request(QStringLiteral("browser.profile.list"), {});
+}
+
+void Bridge::vaultAdd(const QString &origin, const QString &username, const QString &password,
+                      const QString &profileId, const QString &mode)
+{
+    // Straight to the daemon (never the offline outbox, never a chat event).
+    request(QStringLiteral("vault.add"),
+            QVariantMap{{QStringLiteral("origin"), origin}, {QStringLiteral("username"), username},
+                        {QStringLiteral("password"), password}, {QStringLiteral("profile_id"), profileId},
+                        {QStringLiteral("mode"), mode}});
+}
+
+void Bridge::vaultRemove(const QString &id)
+{
+    request(QStringLiteral("vault.remove"), QVariantMap{{QStringLiteral("id"), id}});
+}
+
+void Bridge::loadSecurity()
+{
+    request(QStringLiteral("killswitch.list"), {});
+    request(QStringLiteral("incidents.list"), QVariantMap{{QStringLiteral("limit"), 100}});
+}
+
+void Bridge::loadRecoveryPinStatus()
+{
+    request(QStringLiteral("recovery_pin.status"), {});
+}
+
+void Bridge::setRecoveryPin(const QString &pin, const QString &currentPin)
+{
+    request(QStringLiteral("recovery_pin.set"),
+            QVariantMap{{QStringLiteral("pin"), pin}, {QStringLiteral("current_pin"), currentPin}});
+}
+
+void Bridge::setupRecoveryPin(const QString &challengeId, const QString &pin)
+{
+    m_pinSetupChallenge = challengeId;
+    m_pinSetupPin = pin;
+    QVariantMap patch{{QStringLiteral("desktop_pin"), pin}};
+    request(QStringLiteral("settings.set"), QVariantMap{{QStringLiteral("patch"), patch}},
+            QStringLiteral("__pinsetup__"));
 }
 
 // ---- Memory (Contract A v3) ------------------------------------------------
@@ -1274,6 +2023,14 @@ void Bridge::agentDispatch(const QString &name, const QString &task)
 void Bridge::scheduleList()
 {
     request(QStringLiteral("schedule.list"), {});
+}
+
+QStringList Bridge::availableTimeZones() const
+{
+    QStringList zones;
+    for (const QByteArray &zone : QTimeZone::availableTimeZoneIds())
+        zones.append(QString::fromLatin1(zone));
+    return zones;
 }
 
 void Bridge::scheduleCreate(const QVariantMap &spec)
@@ -1555,6 +2312,218 @@ void Bridge::auditList(int limit)
     request(QStringLiteral("audit.list"), params);
 }
 
+// ---- E06.10 Tasks -----------------------------------------------------------
+
+void Bridge::taskList()
+{
+    request(QStringLiteral("task.list"), QVariantMap{{QStringLiteral("limit"), 200}});
+}
+
+static bool isIntelMethodName(const QString &m)
+{
+    return m.startsWith(QStringLiteral("profile.")) || m.startsWith(QStringLiteral("usage."))
+           || m.startsWith(QStringLiteral("capacity.")) || m.startsWith(QStringLiteral("admission."))
+           || m == QStringLiteral("models.overview") || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health")
+           || m.startsWith(QStringLiteral("auth.chatgpt."))
+           // E15 / E17 / E45
+           || m.startsWith(QStringLiteral("briefing.")) || m.startsWith(QStringLiteral("checkin."))
+           || m.startsWith(QStringLiteral("notify.")) || m.startsWith(QStringLiteral("proactive."))
+           || m.startsWith(QStringLiteral("review.")) || m.startsWith(QStringLiteral("mode."))
+           || m.startsWith(QStringLiteral("connector.")) || m == QStringLiteral("command.center")
+           || m == QStringLiteral("events.list")
+           || m == QStringLiteral("emergency.status") || m == QStringLiteral("audit.verify")
+           || m == QStringLiteral("snapshot.list")
+           // E16 layered memory (the legacy memory.list/search/add/remove keep their own signals)
+           || m == QStringLiteral("memory.get") || m == QStringLiteral("memory.edit")
+           || m == QStringLiteral("memory.supersede") || m == QStringLiteral("memory.revisions")
+           || m == QStringLiteral("memory.pin") || m == QStringLiteral("memory.share")
+           || m == QStringLiteral("memory.timeline") || m == QStringLiteral("memory.usage")
+           || m == QStringLiteral("memory.compactions") || m == QStringLiteral("memory.expand")
+           || m == QStringLiteral("memory.life") || m == QStringLiteral("memory.life.set")
+           || m.startsWith(QStringLiteral("memory.settings.")) || m == QStringLiteral("memory.export")
+           || m == QStringLiteral("memory.bots") || m == QStringLiteral("history.expand")
+           || m == QStringLiteral("context.budget") || m == QStringLiteral("session.switch_brain");
+}
+
+// E45.07: connect Google from THIS computer for the (maybe headless) server:
+// a one-shot loopback listener here catches Google's redirect; the code goes to
+// the server, which exchanges it and keeps the refresh token. Nothing secret
+// stays on the laptop.
+void Bridge::connectGithubApp(const QUrl &keyFile, const QString &appId,
+                              const QStringList &installationIds, const QStringList &repositories)
+{
+    const QString method = QStringLiteral("connector.github.app.set");
+    QFile pem(keyFile.toLocalFile());
+    if (!keyFile.isLocalFile() || !pem.open(QIODevice::ReadOnly) || pem.size() > 64 * 1024) {
+        emit intelResult(method, {}, QStringLiteral("Choose the PEM private key downloaded from your GitHub App."));
+        return;
+    }
+    intelCall(method, {{QStringLiteral("app_id"), appId},
+        {QStringLiteral("private_key"), QString::fromUtf8(pem.readAll())},
+        {QStringLiteral("installation_ids"), installationIds}, {QStringLiteral("watch_repos"), repositories}});
+}
+
+void Bridge::connectGoogle(const QStringList &services, const QString &clientId, const QString &clientSecret)
+{
+    auto *srv = new QTcpServer(this);
+    if (!srv->listen(QHostAddress::LocalHost, 0)) {
+        emit intelResult(QStringLiteral("connector.google.oauth.finish"), {}, QStringLiteral("could not open a local port"));
+        srv->deleteLater();
+        return;
+    }
+    const QString redirect = QStringLiteral("http://127.0.0.1:%1/cb").arg(srv->serverPort());
+    m_googleOAuthServer = srv;
+    QTimer::singleShot(5 * 60 * 1000, srv, [srv] { srv->close(); srv->deleteLater(); });
+    connect(srv, &QTcpServer::newConnection, this, [this, srv] {
+        QTcpSocket *sock = srv->nextPendingConnection();
+        connect(sock, &QTcpSocket::readyRead, sock, [this, sock, srv] {
+            const QByteArray line = sock->readLine();
+            const QUrl u(QStringLiteral("http://127.0.0.1") + QString::fromLatin1(line.split(' ').value(1)));
+            const QUrlQuery q(u);
+            const QString code = q.queryItemValue(QStringLiteral("code"));
+            const QString state = q.queryItemValue(QStringLiteral("state"));
+            sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                        "<html><body style='font-family:sans-serif;background:#000;color:#eee'>"
+                        "<h2>Cindro is connected.</h2><p>You can close this tab.</p></body></html>");
+            sock->disconnectFromHost();
+            if (!code.isEmpty())
+                request(QStringLiteral("connector.google.oauth.finish"),
+                        QVariantMap{{QStringLiteral("state"), state}, {QStringLiteral("code"), code}});
+            srv->close();
+            srv->deleteLater();
+        });
+    });
+    QVariantMap p{{QStringLiteral("services"), services}, {QStringLiteral("redirect_uri"), redirect}};
+    if (!clientId.isEmpty()) {
+        p.insert(QStringLiteral("client_id"), clientId);
+        p.insert(QStringLiteral("client_secret"), clientSecret);
+    }
+    request(QStringLiteral("connector.google.oauth.begin"), p);
+}
+
+void Bridge::setUiPrefs(const QVariantMap &patch)
+{
+    // optimistic: the UI flips at once; the server's answer (and every other
+    // device's change) arrives as ui.prefs.changed / the set result.
+    QVariantMap next = m_uiPrefs;
+    for (auto it = patch.cbegin(); it != patch.cend(); ++it)
+        next.insert(it.key(), it.value());
+    applyUiPrefs(next);
+    request(QStringLiteral("ui.prefs.set"), QVariantMap{{QStringLiteral("prefs"), patch}});
+}
+
+QString Bridge::detailFor(const QString &screen) const
+{
+    const QString o = m_uiPrefs.value(QStringLiteral("screens")).toMap().value(screen).toString();
+    return o.isEmpty() ? m_uiPrefs.value(QStringLiteral("detail"), QStringLiteral("simple")).toString() : o;
+}
+
+void Bridge::applyUiPrefs(const QVariantMap &prefs)
+{
+    if (prefs.isEmpty() || prefs == m_uiPrefs)
+        return;
+    m_uiPrefs = prefs;
+    emit uiPrefsChanged();
+}
+
+void Bridge::intelCall(const QString &method, const QVariantMap &params)
+{
+    if (!isIntelMethodName(method)) {
+        emit intelResult(method, {}, QStringLiteral("not an intelligence method"));
+        return;
+    }
+    request(method, params);
+}
+
+namespace {
+bool desktopBudgetMethod(const QString &method)
+{
+    return method == QStringLiteral("desktop.budget.get") || method == QStringLiteral("desktop.budget.set") ||
+           method == QStringLiteral("desktop.list");
+}
+} // namespace
+
+void Bridge::desktopBudgetCall(const QString &method, const QVariantMap &params)
+{
+    if (desktopBudgetMethod(method))
+        request(method, params);
+}
+
+void Bridge::teamCall(const QString &method, const QVariantMap &params)
+{
+    if (!(method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
+          || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team.")))) {
+        emit teamResult(method, {}, QStringLiteral("not a team method"));
+        return;
+    }
+    request(method, params);
+}
+
+void Bridge::policyCall(const QString &method, const QVariantMap &params)
+{
+    static const QStringList allowed = {
+        QStringLiteral("policy.rules.list"), QStringLiteral("policy.rules.add"),
+        QStringLiteral("policy.rules.remove"), QStringLiteral("policy.explain"),
+        QStringLiteral("policy.dry_run"), QStringLiteral("policy.mode.get"),
+        QStringLiteral("policy.mode.set"), QStringLiteral("policy.profile.set"),
+        QStringLiteral("policy.profile.remove"), QStringLiteral("policy.rev"),
+        QStringLiteral("grants.list"), QStringLiteral("grants.add"),
+        QStringLiteral("grants.revoke"), QStringLiteral("grants.set_agent"),
+        // E09
+        QStringLiteral("policy.decisions"), QStringLiteral("judge.status"), QStringLiteral("judge.profile.set"),
+        QStringLiteral("judge.check"), QStringLiteral("judge.profile.test"),
+        QStringLiteral("intent.active"),
+        QStringLiteral("judge.promote"), QStringLiteral("judge.demote"), QStringLiteral("constitution.list"),
+        QStringLiteral("constitution.set"), QStringLiteral("constitution.remove"), QStringLiteral("constitution.rollback"),
+        // E24.07 MCP Studio
+        QStringLiteral("mcp.studio.matrix"), QStringLiteral("mcp.studio.native"),
+        QStringLiteral("mcp.pins.approve"), QStringLiteral("mcp.pins.list")};
+    if (!allowed.contains(method)) {
+        emit policyResult(method, {}, QStringLiteral("not a policy method"));
+        return;
+    }
+    request(method, params);
+}
+
+void Bridge::taskAction(const QString &action, const QString &id)
+{
+    static const QStringList allowed = {QStringLiteral("hold"), QStringLiteral("resume"),
+                                        QStringLiteral("retry"), QStringLiteral("cancel")};
+    if (!allowed.contains(action) || id.isEmpty())
+        return;
+    request(QStringLiteral("task.") + action, QVariantMap{{QStringLiteral("id"), id}});
+}
+
+void Bridge::taskReassign(const QString &id, const QString &affinity)
+{
+    request(QStringLiteral("task.reassign"),
+            QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("device_affinity"), affinity}});
+}
+
+void Bridge::taskCreate(const QString &title, const QString &prompt)
+{
+    if (prompt.trimmed().isEmpty())
+        return;
+    // Placement comes from the words in the prompt (E06.11) — no target picker.
+    // request_id: a double-click or a reconnect replay creates ONE task (E05.02).
+    request(QStringLiteral("task.create"),
+            QVariantMap{{QStringLiteral("title"), title}, {QStringLiteral("prompt"), prompt},
+                        {QStringLiteral("request_id"), jarvis::ClientOutbox::newRequestId()}});
+}
+
+// ---- E04.07 Devices card ------------------------------------------------------
+
+void Bridge::devicesOverview()
+{
+    request(QStringLiteral("devices.overview"), {});
+}
+
+void Bridge::lendSet(const QString &deviceId, const QVariantMap &patch)
+{
+    request(QStringLiteral("devices.lend.set"),
+            QVariantMap{{QStringLiteral("device_id"), deviceId}, {QStringLiteral("patch"), patch}});
+}
+
 // ---- Diff review actions ---------------------------------------------------
 
 void Bridge::diffStage(const QString &path)
@@ -1735,15 +2704,18 @@ void Bridge::setNotificationsEnabled(bool enabled)
 
 void Bridge::notify(const QString &title, const QString &body)
 {
-    if (!m_notify)
-        return;
-    if (!hasExecutable(QStringLiteral("notify-send")))
-        return;
+    postDesktopNotification(title, body);
+}
+
+bool Bridge::postDesktopNotification(const QString &title, const QString &body)
+{
+    if (!m_notify || !hasExecutable(QStringLiteral("notify-send")))
+        return false;
     QStringList args;
-    args << QStringLiteral("-a") << QStringLiteral("Cindro")
+    args << QStringLiteral("-a") << QStringLiteral("Cindro") << QStringLiteral("--")
          << (title.isEmpty() ? QStringLiteral("Cindro") : title)
          << body;
-    QProcess::startDetached(QStringLiteral("notify-send"), args);
+    return QProcess::startDetached(QStringLiteral("notify-send"), args);
 }
 
 // ---- Voice dictation (pw-record -> voice.stt; voice.tts -> playback) --------
@@ -1918,8 +2890,6 @@ void Bridge::finishDictationWav(const QByteArray &wav)
     QVariantMap params;
     params.insert(QStringLiteral("audio_b64"), QString::fromLatin1(wav.toBase64()));
     params.insert(QStringLiteral("mime"), QStringLiteral("audio/wav"));
-    if (!m_sttProvider.isEmpty())
-        params.insert(QStringLiteral("provider"), m_sttProvider);
     request(QStringLiteral("voice.stt"), params);
 }
 
@@ -2146,7 +3116,7 @@ void Bridge::voiceSpeak(const QString &text)
     // replies never overlap or jump order (one request in flight at a time).
     if (text.trimmed().isEmpty())
         return;
-    m_ttsReqQueue.append(TtsReq{text.trimmed(), /*voiceMode=*/false});
+    m_ttsReqQueue.append(TtsReq{text.trimmed(), /*voiceMode=*/false, m_sessionId});
     pumpTtsRequests();
 }
 
@@ -2162,28 +3132,36 @@ void Bridge::setVoiceState(const QString &s)
 
 void Bridge::ensureVoiceSession()
 {
-    // A dedicated coworker session so the model can use the computer-use tools
-    // (e.g. real_screen screenshot for "what's on my screen"). If we already have
-    // a current session, adopt it as the voice session; otherwise create one.
-    if (!m_voiceSessionId.isEmpty())
+    if (!m_connected || !m_voiceSessionId.isEmpty() || m_voiceOpening)
         return;
-    if (!m_sessionId.isEmpty()) {
-        m_voiceSessionId = m_sessionId;
-        syncSubscriptions();   // keep the voice session subscribed if chat moves on
+    m_voiceOpening = true;
+    request(QStringLiteral("bots.standing"), {{QStringLiteral("id"), QStringLiteral("exec")}},
+            QStringLiteral("__voice_conversation__"));
+}
+
+void Bridge::loadVoiceWidgets()
+{
+    if (!m_connected)
+        return;
+    if (m_voiceSessionId.isEmpty()) {
+        ensureVoiceSession();
         return;
     }
-    // No session yet: spin one up with the voice-mode brain/model selection
-    // (empty = daemon defaults). createSession() stashes the id on the
-    // session.create reply (m_sessionId); we adopt it lazily when it arrives.
-    createSession(QStringLiteral("coworker"), m_voiceBrain, m_voiceModel);
+    const QVariantMap params{{QStringLiteral("session_id"), m_voiceSessionId},
+                             {QStringLiteral("latest_widget"), true},
+                             {QStringLiteral("compact"), true}, {QStringLiteral("limit"), 80}};
+    request(QStringLiteral("session.history"), params, QStringLiteral("__voice_widgets__:") + m_voiceSessionId);
 }
 
 void Bridge::resetVoiceSession()
 {
-    // Drop the current voice session so the NEXT startConversation creates a fresh
-    // one with the currently-selected brain/model.
-    m_voiceSessionId.clear();
-    newSession();
+    if (m_voiceSessionId.isEmpty()) {
+        ensureVoiceSession();
+        return;
+    }
+    request(QStringLiteral("session.switch_brain"),
+            {{QStringLiteral("session_id"), m_voiceSessionId},
+             {QStringLiteral("brain"), m_voiceBrain}, {QStringLiteral("model"), m_voiceModel}});
 }
 
 QByteArray Bridge::pcmToWav(const QByteArray &pcm, int sampleRate, int channels) const
@@ -2290,8 +3268,6 @@ void Bridge::stopListening()
     QVariantMap params;
     params.insert(QStringLiteral("audio_b64"), QString::fromLatin1(wav.toBase64()));
     params.insert(QStringLiteral("mime"), QStringLiteral("audio/wav"));
-    if (!m_sttProvider.isEmpty())
-        params.insert(QStringLiteral("provider"), m_sttProvider);
     request(QStringLiteral("voice.stt"), params, QStringLiteral("__voicemode__"));
 }
 
@@ -2518,8 +3494,6 @@ void Bridge::handsFreeFeed(const QByteArray &chunk)
     QVariantMap params;
     params.insert(QStringLiteral("audio_b64"), QString::fromLatin1(wav.toBase64()));
     params.insert(QStringLiteral("mime"), QStringLiteral("audio/wav"));
-    if (!m_sttProvider.isEmpty())
-        params.insert(QStringLiteral("provider"), m_sttProvider);
     request(QStringLiteral("voice.stt"), params, QStringLiteral("__voicemode__"));
     if (m_vadWatchdog)
         m_vadWatchdog->start(20000);     // resume if no TTS arrives within 20s
@@ -2533,7 +3507,7 @@ void Bridge::speak(const QString &text)
     // the single shared player guarantees no two clips ever overlap.
     if (text.trimmed().isEmpty())
         return;
-    m_ttsReqQueue.append(TtsReq{text.trimmed(), /*voiceMode=*/true});
+    m_ttsReqQueue.append(TtsReq{text.trimmed(), /*voiceMode=*/true, m_sessionId});
     pumpTtsRequests();
 }
 
@@ -2548,10 +3522,8 @@ void Bridge::pumpTtsRequests()
     m_ttsRequested = true;
     QVariantMap params;
     params.insert(QStringLiteral("text"), req.text);
-    if (req.voiceMode && !m_ttsVoice.isEmpty())
-        params.insert(QStringLiteral("voice"), m_ttsVoice);
-    if (!m_ttsProvider.isEmpty())
-        params.insert(QStringLiteral("provider"), m_ttsProvider);
+    if (!req.sessionId.isEmpty())
+        params.insert(QStringLiteral("session_id"), req.sessionId);
     params.insert(QStringLiteral("format"), QStringLiteral("mp3"));
     // Voice mode tags __voicemode__ so the reply drives the orb + hands-free
     // resume; the chat "Speak replies" path uses no ctx.
@@ -2689,58 +3661,82 @@ void Bridge::playNextTtsClip()
 
 // ---- In-app browser (per-session engine bridge) ----------------------------
 
-QString Bridge::engineBase() const
+void Bridge::setCoworkerBrowserEndpoint(int port, const QString &bearer)
 {
-    QString base = m_videoBase;
-    if (base.isEmpty())
-        base = QStringLiteral("http://127.0.0.1:8810");
-    if (base.endsWith(QLatin1Char('/')))
-        base.chop(1);
-    return base;
+    if (m_browserPort == port && m_browserBearer == bearer)
+        return;
+    m_browserPort = port;
+    m_browserBearer = bearer;
+    ++m_browserEndpointGeneration;
+    m_browserShotPending = false;
+    m_browserStatusPending = false;
+    emit browserReadyChanged();
+}
+
+void Bridge::refreshCoworkerBrowser()
+{
+    if (!m_connected || m_remoteMode || m_coworkerSessionId.isEmpty())
+        return;
+    request(QStringLiteral("agent_desktop.info"),
+            {{QStringLiteral("session_id"), m_coworkerSessionId},
+             {QStringLiteral("viewing"), m_pageScope == m_coworkerSessionId}},
+            QStringLiteral("__browserdesk__:") + m_coworkerSessionId);
 }
 
 void Bridge::engineBrowserCall(const QString &tag, const QVariantMap &body)
 {
-    // The desktop never embeds QtWebEngine — it asks the per-session computer-use
-    // engine to drive its controlled Chrome tab and renders the returned image.
-    // The engine exposes /browser/<op>; tag routes the async reply.
-    QString op = tag;
-    QUrl url(engineBase() + QStringLiteral("/browser/") + op);
-    QNetworkRequest req(url);
-    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    if (!m_videoBearer.isEmpty())
-        req.setRawHeader("Authorization", QByteArray("Bearer ") + m_videoBearer.toUtf8());
-    req.setTransferTimeout(5000);
-    const QByteArray payload = QJsonDocument(QJsonObject::fromVariantMap(body)).toJson(QJsonDocument::Compact);
-    QNetworkReply *reply = m_net->post(req, payload);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, tag]() {
-        reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) {
-            // Engine may not implement the browser bridge yet; stay quiet so the
-            // page shows an empty preview rather than a transport error toast.
-            return;
-        }
-        const QByteArray b = reply->readAll();
-        const QJsonDocument d = QJsonDocument::fromJson(b);
-        const QJsonObject o = d.object();
-        if (tag == QStringLiteral("screenshot")) {
-            const QString shot = o.value(QStringLiteral("image_b64")).toString(
-                o.value(QStringLiteral("screenshot")).toString());
-            if (!shot.isEmpty())
-                emit browserShot(shot);
+    if (!browserReady()) return;
+    const bool shot = tag == QStringLiteral("screenshot");
+    const bool status = tag == QStringLiteral("status");
+    if ((shot && m_browserShotPending) || (status && m_browserStatusPending)) return;
+    m_browserShotPending |= shot;
+    m_browserStatusPending |= status;
+    const QString session = m_sessionId;
+    QVariantMap arguments = body;
+    if (m_browserTabId >= 0 && tag != QStringLiteral("tabs") && tag != QStringLiteral("tab_new") && !arguments.contains(QStringLiteral("tab_id")))
+        arguments.insert(QStringLiteral("tab_id"), m_browserTabId);
+    callWith(QStringLiteral("desktop.browser"),
+             {{QStringLiteral("session_id"), session}, {QStringLiteral("operation"), tag},
+              {QStringLiteral("arguments"), arguments}},
+             [this, session, tag, shot, status](bool ok, const QVariantMap &result, const QString &error) {
+        if (session != m_sessionId) return;
+        if (shot) m_browserShotPending = false;
+        if (status) m_browserStatusPending = false;
+        if (!ok) { emit browserRequestFailed(tag, error); return; }
+        if (shot) {
+            const auto image = result.value(QStringLiteral("image_b64")).toString();
+            if (image.isEmpty()) emit browserRequestFailed(tag, QStringLiteral("The browser returned no image."));
+            else emit browserShot(image);
+        } else if (tag == QStringLiteral("tabs")) {
+            emit browserTabsReady(result.value(QStringLiteral("tabs")).toList());
         } else if (tag == QStringLiteral("snapshot")) {
-            emit browserSnapshotReady(o.value(QStringLiteral("nodes")).toArray().toVariantList());
+            emit browserSnapshotReady(result.value(QStringLiteral("nodes")).toList());
         } else {
-            // navigate/back/forward/reload/click + status all report status fields.
-            emit browserStatusReady(o.value(QStringLiteral("url")).toString(),
-                                    o.value(QStringLiteral("title")).toString(),
-                                    o.value(QStringLiteral("can_back")).toBool(),
-                                    o.value(QStringLiteral("can_forward")).toBool());
-            // A navigation usually changes the page; pull a fresh screenshot.
-            if (tag != QStringLiteral("status"))
-                browserScreenshot();
+            emit browserStatusReady(result.value(QStringLiteral("url")).toString(),
+                result.value(QStringLiteral("title")).toString(),
+                result.value(QStringLiteral("can_back")).toBool(), result.value(QStringLiteral("can_forward")).toBool());
+            if (!status) { browserStatus(); browserScreenshot(); browserOperation(QStringLiteral("tabs")); }
         }
     });
+}
+
+void Bridge::personalDesktopCall(const QString &method, const QString &botId, const QVariantMap &arguments)
+{
+    if (!method.startsWith(QStringLiteral("desktop.takeover.")) && method != QStringLiteral("desktop.input") && method != QStringLiteral("desktop.apps")) return;
+    QVariantMap params = arguments;
+    if (!botId.isEmpty()) params.insert(QStringLiteral("bot_id"), botId);
+    else if (!params.contains(QStringLiteral("session_id"))) params.insert(QStringLiteral("session_id"), m_sessionId);
+    callWith(method, params, [this, method, botId](bool ok, const QVariantMap &result, const QString &error) {
+        emit personalDesktopResult(botId, method, result, ok ? QString() : error);
+    });
+}
+
+void Bridge::browserOperation(const QString &operation, const QVariantMap &arguments)
+{
+    if (operation == QStringLiteral("tab_activate"))
+        m_browserTabId = arguments.value(QStringLiteral("tab_id"), -1).toInt();
+    if (operation == QStringLiteral("tab_close") || operation == QStringLiteral("tab_new")) m_browserTabId = -1;
+    engineBrowserCall(operation, arguments);
 }
 
 void Bridge::browserStatus()
@@ -2882,8 +3878,12 @@ void Bridge::refreshAgentDesktop()
         setHasAgentDesktop(false);
         return;
     }
+    if (m_remoteMode && m_mirroring)
+        refreshRemoteMirror();
     QVariantMap params;
     params.insert(QStringLiteral("session_id"), m_sessionId);
+    if (!m_remoteMode && m_pageScope == m_sessionId)
+        params.insert(QStringLiteral("viewing"), true);
     // Tag the request with the session it's for, so a late/out-of-order reply
     // that lands AFTER the user switched sessions can be dropped instead of
     // repainting the peek/mirror with the WRONG session's nested desktop.
@@ -2895,8 +3895,10 @@ void Bridge::setCoworkerSessionId(const QString &id)
 {
     if (m_coworkerSessionId == id)
         return;
+    setCoworkerBrowserEndpoint(0, {});
     m_coworkerSessionId = id;
     emit coworkerSessionIdChanged();
+    refreshCoworkerBrowser();
     syncSubscriptions();   // (un)subscribe the COMPUTER page's co-worker session
 }
 
@@ -3053,18 +4055,58 @@ QString Bridge::videoFrameUrl() const
     return base + QStringLiteral("/video/frame?which=agent");
 }
 
+void Bridge::stopDesktopRelay(const QString &watch)
+{
+    if (m_connected && !watch.isEmpty())
+        request(QStringLiteral("desktop.unwatch"), {{QStringLiteral("watch_id"), watch}}, QStringLiteral("__heartbeat__"));
+}
+
+QString Bridge::remoteMirrorSession() const
+{
+    return m_pageScope == m_coworkerSessionId && !m_coworkerSessionId.isEmpty() ? m_coworkerSessionId : m_sessionId;
+}
+
+void Bridge::clearMirrorFrame()
+{
+    if (m_frameProvider)
+        m_frameProvider->clear();
+    m_mirrorLastFrame = 0;
+    if (std::exchange(m_frameSeq, 0) != 0)
+        emit frameReady(0);
+}
+
+void Bridge::refreshRemoteMirror()
+{
+    if (!m_mirroring || !m_connected)
+        return;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    const QString session = remoteMirrorSession();
+    if (session != m_mirrorRelaySession) {
+        stopDesktopRelay(m_mirrorRelayWatch);
+        m_mirrorRelayWatch.clear();
+        m_mirrorRelaySession = session;
+        m_mirrorRelayPending = 0;
+        m_mirrorRetryAfter = 0;
+        clearMirrorFrame();
+    }
+    if (m_mirrorLastFrame > 0 && now - m_mirrorLastFrame > 6000) {
+        stopDesktopRelay(m_mirrorRelayWatch);
+        m_mirrorRelayWatch.clear();
+        m_mirrorRetryAfter = now + 1000;
+        clearMirrorFrame();
+    }
+    if (session.isEmpty() || !m_mirrorRelayWatch.isEmpty() || m_mirrorRelayPending || now < m_mirrorRetryAfter)
+        return;
+    m_mirrorRelayPending = request(QStringLiteral("desktop.watch"), {{QStringLiteral("session_id"), session},
+                                                                      {QStringLiteral("mode"), QStringLiteral("live")}},
+                                   QStringLiteral("__deskmirror__"));
+}
+
 void Bridge::mirrorStart()
 {
     if (m_mirroring)
         return;
     setMirroring(true);
-    // Ask the daemon to begin mirroring on the device channel too (biometric
-    // gated there); locally we just poll the engine for the preview.
-    if (!m_coworkerSessionId.isEmpty()) {
-        QVariantMap params;
-        params.insert(QStringLiteral("session_id"), m_coworkerSessionId);
-        request(QStringLiteral("mirror.start"), params);
-    }
     m_frameTimer->start();
     pollFrame();
 }
@@ -3078,32 +4120,144 @@ void Bridge::mirrorStop()
         m_frameReply->abort();
         m_frameReply = nullptr;
     }
-    if (!m_coworkerSessionId.isEmpty()) {
-        QVariantMap params;
-        params.insert(QStringLiteral("session_id"), m_coworkerSessionId);
-        request(QStringLiteral("mirror.stop"), params);
-    }
-    if (m_frameProvider)
-        m_frameProvider->clear();
+    stopDesktopRelay(m_mirrorRelayWatch);
+    m_mirrorRelayWatch.clear();
+    m_mirrorRelaySession.clear();
+    m_mirrorRelayPending = 0;
+    m_mirrorRetryAfter = 0;
+    clearMirrorFrame();
     setMirroring(false);
 }
 
 void Bridge::pollFrame()
 {
-    // Skip if a request is already in flight (avoid pile-up on a slow engine).
-    if (m_frameReply)
+    refreshRemoteMirror();
+}
+
+void Bridge::watchBotDesktop(const QString &botId, bool on, bool wake)
+{
+    if (botId.isEmpty())
         return;
-    QNetworkRequest req{ QUrl(videoFrameUrl()) };
-    if (!m_videoBearer.isEmpty())
-        req.setRawHeader("Authorization",
-                         QByteArray("Bearer ") + m_videoBearer.toUtf8());
-    req.setTransferTimeout(2000);
-    m_frameReply = m_net->get(req);
-    connect(m_frameReply, &QNetworkReply::finished, this, [this]() {
-        QNetworkReply *r = m_frameReply;
-        m_frameReply = nullptr;
-        onFrameReplyFinished(r);
-    });
+    const QString scope = QStringLiteral("desktop-bot:") + botId;
+    auto it = m_botDesks.find(botId);
+    if (!on) {
+        if (it == m_botDesks.end())
+            return;
+        if (wake)
+            --it->wakeRefs;
+        if (--it->refs > 0)
+            return;
+        if (!m_remoteMode)
+            removeWidgetViewer(scope);
+        if (it->timer) it->timer->deleteLater();
+        if (it->reply) it->reply->abort();
+        stopDesktopRelay(it->relayWatch);
+        if (m_frameProvider) m_frameProvider->clearSlot(QStringLiteral("bot/") + botId);
+        const bool wasUp = it->up;
+        m_botDesks.erase(it);
+        if (wasUp) emit botDesktopChanged(botId, false);
+        return;
+    }
+    if (it != m_botDesks.end()) {
+        ++it->refs;
+        if (wake) {
+            ++it->wakeRefs;
+            it->idleTicks = 0;
+        }
+        return;
+    }
+    if (!m_remoteMode)
+        addWidgetViewer(scope, QStringLiteral("desktop"));
+    BotDesk d;
+    d.refs = 1;
+    d.wakeRefs = wake ? 1 : 0;
+    d.timer = new QTimer(this);
+    d.timer->setInterval(250);   // ~4 fps per bot: thumbnails + BigView
+    connect(d.timer, &QTimer::timeout, this, [this, botId] { botDeskTick(botId); });
+    m_botDesks.insert(botId, d);
+    m_botDesks[botId].timer->start();
+    botDeskTick(botId);
+}
+
+bool Bridge::uiVerb(const QString &verb, const QVariantMap &params, const QString &tag)
+{
+    // Only what the server's own manifest declares; anything else is refused here.
+    if (!m_uiVerbs.contains(verb)) {
+        emit uiVerbResult(tag, verb, {}, QStringLiteral("not a manifest verb"));
+        return false;
+    }
+    request(verb, params, QStringLiteral("__uiverb__:") + tag);
+    return true;
+}
+
+bool Bridge::botDesktopUp(const QString &botId) const
+{
+    auto it = m_botDesks.constFind(botId);
+    return it != m_botDesks.constEnd() && it->up;
+}
+
+void Bridge::setBotDesktopQuality(const QString &botId, int width, int fps)
+{
+    auto desk = m_botDesks.find(botId);
+    if (desk == m_botDesks.end()) return;
+    desk->liveWidth = qBound(320, width, 960);
+    desk->liveFps = qBound(1, fps, 4);
+    stopDesktopRelay(desk->relayWatch);
+    desk->relayWatch.clear();
+    desk->idleTicks = 0;
+    botDeskTick(botId);
+}
+
+void Bridge::botDeskTick(const QString &botId)
+{
+    auto it = m_botDesks.find(botId);
+    if (it == m_botDesks.end() || !m_connected || it->relayPending) return;
+    const bool stale = it->relayLastFrame > 0 &&
+        QDateTime::currentMSecsSinceEpoch() - it->relayLastFrame > 6000;
+    if (it->up && stale) {
+        it->up = false;
+        if (m_frameProvider) m_frameProvider->clearSlot(QStringLiteral("bot/") + botId);
+        emit botDesktopChanged(botId, false);
+    }
+    const bool live = it->wakeRefs > 0;
+    if (!it->relayWatch.isEmpty() && it->relayLive == live && !stale) return;
+    stopDesktopRelay(it->relayWatch);
+    it->relayWatch.clear();
+    if (it->idleTicks++ % 12 != 0) return;
+    it->relayPending = request(QStringLiteral("desktop.watch"),
+        {{QStringLiteral("bot_id"), botId},
+         {QStringLiteral("mode"), live ? QStringLiteral("live") : QStringLiteral("thumb")},
+         {QStringLiteral("width"), live ? it->liveWidth : 320}, {QStringLiteral("fps"), live ? it->liveFps : 1}},
+        QStringLiteral("__deskbot__:") + botId);
+}
+
+void Bridge::handleDesktopFrame(const QByteArray &payload)
+{
+    if (!m_connected || !m_frameProvider)
+        return;
+    const auto frame = jarvis::DesktopFrame::decode(payload);
+    if (frame.image.isEmpty())
+        return;
+    if (frame.watchId == m_mirrorRelayWatch && m_mirroring && remoteMirrorSession() == m_mirrorRelaySession) {
+        if (m_frameProvider->setFrame(frame.image)) {
+            m_mirrorLastFrame = QDateTime::currentMSecsSinceEpoch();
+            emit frameReady(++m_frameSeq);
+        }
+        return;
+    }
+    for (auto desk = m_botDesks.begin(); desk != m_botDesks.end(); ++desk) {
+        if (desk->relayWatch != frame.watchId)
+            continue;
+        if (m_frameProvider->setSlotFrame(QStringLiteral("bot/") + desk.key(), frame.image)) {
+            desk->relayLastFrame = QDateTime::currentMSecsSinceEpoch();
+            if (!desk->up) {
+                desk->up = true;
+                emit botDesktopChanged(desk.key(), true);
+            }
+            emit botFrameReady(desk.key(), ++desk->seq);
+        }
+        return;
+    }
 }
 
 void Bridge::onFrameReplyFinished(QNetworkReply *reply)
@@ -3217,10 +4371,185 @@ void Bridge::scanQuestions()
     }
 }
 
+QVariantList Bridge::pendingApprovals() const
+{
+    QVariantList out;
+    for (auto it = m_daemonAsks.cbegin(); it != m_daemonAsks.cend(); ++it) {
+        if (it->kind == QStringLiteral("plan"))
+            continue; // plans render in their chat
+        out.append(QVariantMap{{QStringLiteral("id"), it.key()}, {QStringLiteral("session_id"), it->sessionId},
+                               {QStringLiteral("kind"), it->kind}, {QStringLiteral("question"), it->question},
+                               {QStringLiteral("card"), it->card}, {QStringLiteral("at"), it->at},
+                               {QStringLiteral("waiting"), it->waitingFinger}});
+    }
+    std::sort(out.begin(), out.end(), [](const QVariant &a, const QVariant &b) {
+        return a.toMap().value(QStringLiteral("at")).toLongLong() > b.toMap().value(QStringLiteral("at")).toLongLong();
+    });
+    return out;
+}
+
+QVariantList Bridge::actionHistory() const
+{
+    QVariantList rows;
+    rows.reserve(m_actions.size());
+    for (const auto &action : m_actions)
+        rows.append(action);
+    std::sort(rows.begin(), rows.end(), [](const QVariant &left, const QVariant &right) {
+        const auto a = left.toMap(), b = right.toMap();
+        const bool waitingA = a.value(QStringLiteral("status")) == QStringLiteral("awaiting_approval");
+        const bool waitingB = b.value(QStringLiteral("status")) == QStringLiteral("awaiting_approval");
+        if (waitingA != waitingB)
+            return waitingA;
+        const auto timeA = a.value(QStringLiteral("created_at")).toLongLong();
+        const auto timeB = b.value(QStringLiteral("created_at")).toLongLong();
+        if (timeA != timeB)
+            return timeA > timeB;
+        return a.value(QStringLiteral("action_id")).toString() < b.value(QStringLiteral("action_id")).toString();
+    });
+    return rows;
+}
+
+void Bridge::refreshActionHistory()
+{
+    if (m_connected)
+        request(QStringLiteral("action.list"), {});
+}
+
+void Bridge::cancelAction(const QString &actionId)
+{
+    if (m_connected && m_actions.value(actionId).value(QStringLiteral("can_cancel")).toBool())
+        request(QStringLiteral("action.cancel"), {{QStringLiteral("action_id"), actionId}});
+}
+
+QVariantMap Bridge::cachedAction(const QString &actionId) const
+{
+    return m_actions.value(actionId, m_inspectedActions.value(actionId));
+}
+
+void Bridge::inspectAction(const QString &actionId)
+{
+    if (!m_connected || actionId.isEmpty() || !cachedAction(actionId).isEmpty() || m_actionInspections.contains(actionId))
+        return;
+    m_actionInspections.insert(actionId);
+    request(QStringLiteral("action.get"), {{QStringLiteral("action_id"), actionId}}, actionId);
+}
+
+bool Bridge::updateAction(const QVariantMap &action)
+{
+    const QString id = action.value(QStringLiteral("action_id")).toString();
+    if (id.isEmpty() || action.value(QStringLiteral("status")).toString().isEmpty())
+        return false;
+    auto it = m_actions.constFind(id);
+    if (it != m_actions.cend() &&
+        (it.value() == action || it->value(QStringLiteral("updated_at")).toLongLong() >
+         action.value(QStringLiteral("updated_at")).toLongLong()))
+        return false;
+    m_actions.insert(id, action);
+    if (m_inspectedActions.contains(id))
+        m_inspectedActions.insert(id, action);
+    constexpr qsizetype kHistorySize = 200;
+    if (m_actions.size() > kHistorySize) {
+        const auto rows = actionHistory();
+        for (qsizetype i = kHistorySize; i < rows.size(); ++i)
+            m_actions.remove(rows.at(i).toMap().value(QStringLiteral("action_id")).toString());
+    }
+    return true;
+}
+
+void Bridge::decideApproval(const QString &approvalId, const QString &choice, const QString &note)
+{
+    const auto it = m_daemonAsks.find(approvalId);
+    if (!m_connected || it == m_daemonAsks.end())
+        return;
+    const bool allow = choice != QStringLiteral("deny");
+    QVariantMap params{{QStringLiteral("session_id"), it->sessionId}, {QStringLiteral("approval_id"), approvalId},
+                       {QStringLiteral("decision"), allow ? QStringLiteral("allow") : QStringLiteral("deny")}};
+    if (allow && choice != QStringLiteral("once"))
+        params.insert(QStringLiteral("scope"), choice);
+    if (!note.isEmpty())
+        params.insert(QStringLiteral("note"), note);
+    if (allow)
+        it->waitingFinger = true;  // forwarded to the phone; resolved event removes it
+    emit approvalsChanged();
+    request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + approvalId);
+}
+
+void Bridge::surfaceDaemonAsk(const QJsonObject &data, bool announce)
+{
+    const QString id = data.value(QStringLiteral("approval_id")).toString();
+    if (id.isEmpty() || m_daemonAsks.contains(id))
+        return;
+    QStringList options;
+    for (const QJsonValue &v : data.value(QStringLiteral("options")).toArray())
+        options << v.toString();
+    if (options.size() < 2)
+        options = {QStringLiteral("Allow"), QStringLiteral("Deny")};
+    const QString kind = data.value(QStringLiteral("kind")).toString();
+    DaemonAsk ask{data.value(QStringLiteral("session_id")).toString(),
+                  options.value(0), options.value(1), kind, {}, {}, data.value(QStringLiteral("question")).toString(),
+                  [&]() { qint64 t = data.value(QStringLiteral("created_at")).toVariant().toLongLong();
+                          if (t > 0 && t < 100000000000LL) t *= 1000; // seconds -> ms
+                          return t > 0 ? t : QDateTime::currentMSecsSinceEpoch(); }(),
+                  false};
+    // E08.09: a bound policy ask carries the ONE card every surface renders;
+    // its choices become the buttons (same labels on Android).
+    const QJsonObject card = data.value(QStringLiteral("card")).toObject();
+    if (!card.isEmpty()) {
+        ask.card = card.toVariantMap();
+        options.clear();
+        for (const QJsonValue &c : card.value(QStringLiteral("choices")).toArray()) {
+            const QString scope = c.toString();
+            const QString label = scope == QStringLiteral("once") ? QStringLiteral("Allow once")
+                                  : scope == QStringLiteral("task") ? QStringLiteral("Allow for this task")
+                                  : scope == QStringLiteral("standing") ? QStringLiteral("Always allow")
+                                                                         : QStringLiteral("Deny");
+            options << label;
+            ask.labelScope.insert(label, scope);
+        }
+        ask.allowLabel = QStringLiteral("Allow once");
+        ask.denyLabel = QStringLiteral("Deny");
+    }
+    m_daemonAsks.insert(id, ask);
+    emit approvalsChanged();
+    if (!announce || data.value(QStringLiteral("chat_transcript")).toBool())
+        return; // transcript-backed asks arrive through session.event / history
+    // "plan" keeps the plan card (Markdown + Request Changes note); every other
+    // registry ask is an "approval" card (tap Allow/Deny; no free-text approve).
+    emit agentQuestion(id, data.value(QStringLiteral("question")).toString(), options,
+                       kind == QStringLiteral("plan") ? QStringLiteral("plan")
+                                                      : QStringLiteral("approval"));
+}
+
 void Bridge::answerQuestion(const QString &id, const QString &answer)
 {
     if (id.isEmpty())
         return;
+    // E44.03: a daemon registry ask is answered with a STRUCTURED decision. Only
+    // the exact approve button label (options[0]) allows; anything else —
+    // the decline button or typed text — is a deny (typed text travels as the
+    // note, e.g. present_plan's revision feedback).
+    if (const auto it = m_daemonAsks.constFind(id); it != m_daemonAsks.constEnd()) {
+        const QString scope = it->labelScope.value(answer);
+        const bool allow = scope.isEmpty() ? (answer == it->allowLabel) : scope != QStringLiteral("deny");
+        QVariantMap params;
+        if (allow && !scope.isEmpty() && scope != QStringLiteral("once"))
+            params.insert(QStringLiteral("scope"), scope);
+        params.insert(QStringLiteral("session_id"), it->sessionId);
+        params.insert(QStringLiteral("approval_id"), id);
+        params.insert(QStringLiteral("decision"),
+                      allow ? QStringLiteral("allow") : QStringLiteral("deny"));
+        if (!allow && answer != it->denyLabel)
+            params.insert(QStringLiteral("note"), answer);
+        // E10.06: an allow is FORWARDED to the phone by the daemon; keep the ask
+        // so the card can wait / resend / take the recovery PIN.
+        if (!allow)
+            m_daemonAsks.remove(id);
+        else
+            m_daemonAsks[id].waitingFinger = true;
+        emit approvalsChanged();
+        request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + id);
+        return;
+    }
     QDir d(questionsDir());
     QFile f(d.filePath(id + QStringLiteral(".answer")));
     if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -3274,7 +4603,7 @@ void Bridge::startWidgetWatch()
 
 void Bridge::sendWidgetViewing(const QString &scope, bool active, const QString &kind)
 {
-    if (scope.isEmpty())
+    if (scope.isEmpty() || !m_connected)
         return;
     QVariantMap params;
     params.insert(QStringLiteral("scope"), scope);
@@ -3288,18 +4617,25 @@ void Bridge::setPageViewing(const QString &scope, const QString &kind)
     // The single "currently visible page" lease. Swapping pages drops the old one
     // and asserts the new one (empty scope == no page lease, e.g. Settings).
     if (scope == m_pageScope) {
-        if (!scope.isEmpty())
+        if (!scope.isEmpty()) {
+            m_widgetViewers.insert(scope, kind);
             sendWidgetViewing(scope, true, kind); // refresh
+        }
         return;
     }
-    if (!m_pageScope.isEmpty()) {
+    if (!m_pageScope.isEmpty() && m_pageScope != m_onboardingSession) {
         sendWidgetViewing(m_pageScope, false, m_widgetViewers.value(m_pageScope));
         m_widgetViewers.remove(m_pageScope);
     }
     m_pageScope = scope;
+    refreshRemoteMirror();
     if (!scope.isEmpty()) {
         m_widgetViewers.insert(scope, kind);
         sendWidgetViewing(scope, true, kind);
+        if (scope == m_sessionId)
+            refreshAgentDesktop();
+        if (scope == m_coworkerSessionId)
+            refreshCoworkerBrowser();
     }
 }
 
@@ -3441,9 +4777,17 @@ void Bridge::replaySessionWidgets(const QString &sessionId)
         return;
     QStringList order;
     QHash<QString, QVariantMap> byId;
+    // Cheap byte pre-filter before the JSON parse: the bus holds EVERY session's
+    // renders (live widgets re-render constantly, so it grows large), and fully
+    // parsing each line on the GUI thread stalled every session open. A line can
+    // only matter if it names this session or is a remove/clear marker.
+    const QByteArray sidBytes = sessionId.toUtf8();
     while (!f.atEnd()) {
         const QByteArray line = f.readLine().trimmed();
         if (line.isEmpty())
+            continue;
+        if (!line.contains(sidBytes) && !line.contains("\"clear\"")
+            && !line.contains("\"remove\""))
             continue;
         const QJsonDocument d = QJsonDocument::fromJson(line);
         if (!d.isObject())
@@ -3477,7 +4821,8 @@ void Bridge::replaySessionWidgets(const QString &sessionId)
         emit widgetRendered(byId.value(id));
 }
 
-void Bridge::popOutWidget(const QString &id, const QString &title, const QVariant &spec)
+void Bridge::popOutWidget(const QString &id, const QString &title, const QVariant &spec,
+                          const QString &sessionId, const QVariantMap &liveValues, const QVariantMap &draft)
 {
     // Package {id,title,spec} and let QML own the standalone Window's lifetime
     // (Main.qml's Instantiator over a ListModel, mirroring the driving-overlay
@@ -3487,7 +4832,26 @@ void Bridge::popOutWidget(const QString &id, const QString &title, const QVarian
     widget.insert(QStringLiteral("id"), id);
     widget.insert(QStringLiteral("title"), title);
     widget.insert(QStringLiteral("spec"), spec);
+    widget.insert(QStringLiteral("sessionId"), sessionId);
+    widget.insert(QStringLiteral("live"), liveValues);
+    widget.insert(QStringLiteral("draft"), draft);
     emit spawnStandaloneWidget(widget);
+}
+
+void Bridge::watchPoppedWidget(const QString &widgetId, const QString &sessionId, bool watching)
+{
+    if (widgetId.isEmpty() || sessionId.isEmpty())
+        return;
+    const QString scope = QStringLiteral("widget:") + widgetId;
+    if (watching) {
+        m_poppedWidgetSessions.insert(widgetId, sessionId);
+        syncSubscriptions(true);
+        addWidgetViewer(scope, QStringLiteral("popout"));
+    } else {
+        m_poppedWidgetSessions.remove(widgetId);
+        removeWidgetViewer(scope);
+        syncSubscriptions();
+    }
 }
 
 // ---- Canvas + saved-widget management (file-backed, shared with the engine) --
@@ -3526,16 +4890,15 @@ static QJsonArray readSavedWidgetsArr()
     return {};
 }
 
-static void writeSavedWidgetsArr(const QJsonArray &arr)
+static bool writeSavedWidgetsArr(const QJsonArray &arr)
 {
-    QDir().mkpath(jarvisDataDir());
+    if (!QDir().mkpath(jarvisDataDir()))
+        return false;
     QJsonObject root;
     root.insert(QStringLiteral("widgets"), arr);
-    QFile f(savedWidgetsFile());
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-        f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-        f.close();
-    }
+    const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    QSaveFile f(savedWidgetsFile());
+    return f.open(QIODevice::WriteOnly) && f.write(json) == json.size() && f.commit();
 }
 
 void Bridge::appendWidgetBusRecord(const QJsonObject &record)
@@ -3611,7 +4974,7 @@ void Bridge::refreshSavedWidgets()
     emit savedWidgetsListed(out);
 }
 
-void Bridge::saveWidget(const QString &name, const QVariant &spec)
+bool Bridge::saveWidget(const QString &name, const QVariant &spec)
 {
     QJsonArray arr = readSavedWidgetsArr();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -3637,8 +5000,10 @@ void Bridge::saveWidget(const QString &name, const QVariant &spec)
         w.insert(QStringLiteral("updated"), now);
         arr.append(w);
     }
-    writeSavedWidgetsArr(arr);
+    if (!writeSavedWidgetsArr(arr))
+        return false;
     refreshSavedWidgets();
+    return true;
 }
 
 void Bridge::deleteSavedWidget(const QString &id)
@@ -3799,7 +5164,9 @@ bool Bridge::handleComputerEvent(const QString &sessionId, const QVariantMap &ev
             if (ev.value(QStringLiteral("active")).toBool()) {
                 if (!m_mirroring)
                     mirrorStart();
+                refreshCoworkerBrowser();
             } else {
+                setCoworkerBrowserEndpoint(0, {});
                 mirrorStop();
             }
         }
@@ -3817,6 +5184,10 @@ void Bridge::onTextMessageReceived(const QString &message)
         return;
     }
     const QJsonObject obj = doc.object();
+
+    // E43.03: device-channel handshake frames before the session is ready.
+    if (m_remoteMode && !m_remoteAuthed && handleRemoteHandshake(obj))
+        return;
 
     // Unsolicited 2FA unlock event: the daemon fanned out a challenge state change
     // (a paired phone approved/denied). The LockGate listens on authStateChanged
@@ -3836,6 +5207,196 @@ void Bridge::onTextMessageReceived(const QString &message)
         return;
     }
 
+    // E44.03: a security ask from the daemon approval registry (trust-policy
+    // ask, phone permission, command scanner, TUI log path, present_plan,
+    // install approval). Rendered with the same card as ask_user.
+    // E09.07: cindro-core asks this laptop's Claude CLI to judge one action
+    // (tool-less, one shot). Report a verdict or a bounded diagnostic to Core.
+    {
+        const QString evn = obj.value(QStringLiteral("event")).toString();
+        if (evn == QStringLiteral("onboarding.changed")) {
+            emit onboardingState(obj.value(QStringLiteral("data")).toObject().toVariantMap(), QString());
+            return;
+        }
+        if (evn == QStringLiteral("ui.manifest.changed")) {
+            loadUiManifest();
+            return;
+        }
+        if (evn == QStringLiteral("workspace.changed")) {
+            // the server side changed: sync that bot's folder soon (debounced)
+            const QString bot = obj.value(QStringLiteral("data")).toObject().value(QStringLiteral("bot")).toString();
+            if (botFolders().contains(bot) && m_folderSync && !m_folderSync->busy(bot))
+                QTimer::singleShot(800, this, [this, bot] { syncBotFolder(bot); });
+            return;
+        }
+        if (evn == QStringLiteral("ui.prefs.changed")) {
+            applyUiPrefs(obj.value(QStringLiteral("data")).toObject().toVariantMap());
+            return;
+        }
+        if (evn == QStringLiteral("policy.changed")) {
+            emit policyChanged();
+            return;
+        }
+        if (evn == QStringLiteral("desktop.changed")) {
+            emit teamChanged();
+            return;
+        }
+        if (evn == QStringLiteral("bots.changed") || evn == QStringLiteral("inbox.message")
+            || evn == QStringLiteral("inbox.delivered")) {
+            emit teamChanged();
+            return;
+        }
+        if (evn == QStringLiteral("notify.event")) {
+            const auto notice = obj.value(QStringLiteral("data")).toObject();
+            const qint64 id = notice.value(QStringLiteral("id")).toInteger();
+            if (id > 0 && notice.value(QStringLiteral("kind")) == QStringLiteral("reminder")) {
+                const auto payload = notice.value(QStringLiteral("payload")).toObject();
+                const QString schedule = payload.value(QStringLiteral("schedule_id")).toString();
+                const QString occurrence = schedule.isEmpty() ? QString()
+                    : schedule + QLatin1Char(':') + QString::number(payload.value(QStringLiteral("scheduled_at")).toInteger());
+                QSettings settings;
+                const QString key = QStringLiteral("reminders/shown/") +
+                    (m_remoteMode ? m_remote.pinnedFingerprint() : QStringLiteral("local"));
+                QStringList shown = settings.value(key).toStringList();
+                const QString receipt = QStringLiteral("%1:%2").arg(id).arg(notice.value(QStringLiteral("created")).toInteger());
+                const QString delivery = occurrence.isEmpty() ? receipt : occurrence;
+                const bool delivered = shown.contains(delivery) || shown.contains(receipt) ||
+                    (!occurrence.isEmpty() && settings.value(QStringLiteral("reminders/delivered")).toStringList().contains(occurrence));
+                bool accepted = !m_notify || delivered;
+                if (!accepted) {
+                    const QString title = notice.value(QStringLiteral("title")).toString();
+                    const QString body = notice.value(QStringLiteral("body")).toString();
+                    accepted = m_reminderPresenter ? m_reminderPresenter(title, body) : postDesktopNotification(title, body);
+                    if (accepted) {
+                        shown.append(delivery);
+                        while (shown.size() > 128)
+                            shown.removeFirst();
+                        settings.setValue(key, shown);
+                    }
+                }
+                if (accepted)
+                    request(QStringLiteral("notify.ack"), {{QStringLiteral("id"), id}});
+            }
+            emit intelChanged();
+            return;
+        }
+        if (evn == QStringLiteral("auth.health") || evn == QStringLiteral("profile.changed")
+            || evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("mode.changed")
+            || evn == QStringLiteral("auth.chatgpt.login")
+            || evn == QStringLiteral("models.changed") || evn == QStringLiteral("usage.chatgpt.limits")) {
+            if (evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("auth.chatgpt.login")
+                || evn == QStringLiteral("usage.chatgpt.limits"))
+                emit intelResult(evn, obj.value(QStringLiteral("data")).toObject().toVariantMap(), QString());
+            emit intelChanged();
+            return;
+        }
+    }
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("judge.request")) {
+        const QJsonObject d = obj.value(QStringLiteral("data")).toObject();
+        const QString rid = d.value(QStringLiteral("request_id")).toString();
+        const auto report = [this, rid](const QString &text, const QString &failure) {
+            const QString error = failure == QStringLiteral("startup") ? QStringLiteral("launch_failed")
+                : failure == QStringLiteral("provider") ? QStringLiteral("provider_failed") : failure;
+            request(QStringLiteral("judge.result"), {{QStringLiteral("request_id"), rid},
+                    {QStringLiteral("text"), text.left(4000)}, {QStringLiteral("failure"), failure},
+                    {QStringLiteral("error"), error}},
+                    QStringLiteral("__heartbeat__"));
+        };
+        const QString model = d.value(QStringLiteral("model")).toString();
+        static const QRegularExpression modelName(QRegularExpression::anchoredPattern(QStringLiteral("[a-zA-Z0-9_.:/-]{1,128}")));
+        if (!model.isEmpty() && !modelName.match(model).hasMatch()) {
+            report({}, QStringLiteral("provider"));
+            return;
+        }
+        auto *proc = new QProcess(this);
+        QString program = QStringLiteral("claude");
+        // Run without tools, settings sources, MCP servers, or session persistence.
+        // The empty working directory also excludes project context.
+        QStringList args{QStringLiteral("-p"), QStringLiteral("--output-format"), QStringLiteral("text"),
+                         QStringLiteral("--tools="), QStringLiteral("--setting-sources="),
+                         QStringLiteral("--no-session-persistence"),
+                         QStringLiteral("--strict-mcp-config"), QStringLiteral("--disallowedTools"),
+                         QStringLiteral("Bash,Write,Edit,MultiEdit,NotebookEdit,Task,Agent,WebFetch,WebSearch,"
+                                        "Read,Glob,Grep,LS,TodoWrite")};
+        const QString effort = d.value(QStringLiteral("effort")).toString();
+        if (!model.isEmpty() && model != QStringLiteral("claude"))
+            args << QStringLiteral("--model=") + model;
+        if (QStringList{QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high")}.contains(effort))
+            args << QStringLiteral("--effort=") + effort;
+        jarvis::resolveCliLaunch(program, args);
+        proc->setProgram(program);
+        proc->setArguments(args);
+        const auto cwd = std::make_shared<QTemporaryDir>();
+        if (!cwd->isValid()) {
+            proc->deleteLater();
+            report({}, QStringLiteral("startup"));
+            return;
+        }
+        proc->setWorkingDirectory(cwd->path());
+        auto *timer = new QTimer(proc);
+        timer->setSingleShot(true);
+        const auto timedOut = std::make_shared<bool>(false);
+        connect(timer, &QTimer::timeout, proc, [proc, timedOut] {
+            *timedOut = true;
+            jarvis::killProcessTree(proc);
+        });
+        connect(proc, &QProcess::errorOccurred, this, [proc, timer, report](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart)
+                return;
+            timer->stop();
+            proc->deleteLater();
+            report({}, QStringLiteral("startup"));
+        });
+        connect(proc, &QProcess::finished, this, [proc, timer, report, timedOut, cwd](int code, QProcess::ExitStatus st) {
+            timer->stop();
+            const QString out = QString::fromUtf8(proc->readAllStandardOutput());
+            proc->deleteLater();
+            if (!*timedOut && st == QProcess::NormalExit && code == 0 && !out.trimmed().isEmpty())
+                report(out, {});
+            else
+                report({}, *timedOut ? QStringLiteral("timeout") : QStringLiteral("provider"));
+        });
+        connect(proc, &QProcess::started, proc, [proc, d] {
+            proc->write((d.value(QStringLiteral("system")).toString() + QStringLiteral("\n\n")
+                         + d.value(QStringLiteral("payload")).toString()).toUtf8());
+            proc->closeWriteChannel();
+        });
+        timer->start(23000);
+        proc->start();
+        return;
+    }
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("approval.requested")) {
+        surfaceDaemonAsk(obj.value(QStringLiteral("data")).toObject());
+        return;
+    }
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("action.updated")) {
+        const QVariantMap data = obj.value(QStringLiteral("data")).toObject().toVariantMap();
+        const auto action = data.value(QStringLiteral("action"), data).toMap();
+        if (updateAction(action))
+            emit actionHistoryChanged();
+        return;
+    }
+    const QString approvalEvent = obj.value(QStringLiteral("event")).toString();
+    if (approvalEvent == QStringLiteral("approval.resolved") || approvalEvent == QStringLiteral("approval.withdrawn")) {
+        // Answered elsewhere (phone, another window) or withdrawn: forget it so
+        // a late tap here is a no-op instead of an error toast.
+        const auto data = obj.value(QStringLiteral("data")).toObject();
+        const auto approvalId = data.value(QStringLiteral("approval_id")).toString();
+        QString decision = data.value(QStringLiteral("decision")).toString();
+        if (!data.value(QStringLiteral("apply_error")).toString().isEmpty())
+            decision = QStringLiteral("failed");
+        if (decision.isEmpty() && approvalEvent == QStringLiteral("approval.withdrawn"))
+            decision = QStringLiteral("cancelled");
+        if (!approvalId.isEmpty() && !decision.isEmpty()) {
+            if (m_approvalOutcomes.size() >= 200 && !m_approvalOutcomes.contains(approvalId))
+                m_approvalOutcomes.erase(m_approvalOutcomes.begin());
+            m_approvalOutcomes.insert(approvalId, decision);
+        }
+        m_daemonAsks.remove(approvalId);
+        emit approvalsChanged();
+        return;
+    }
+
     // Unsolicited "a session was opened" event: the daemon fanned out a session.create
     // from SOME surface (this desktop, the phone, Chrome co-work, MCP, scheduler).
     //
@@ -3847,6 +5408,12 @@ void Bridge::onTextMessageReceived(const QString &message)
     // Sessions list; the user switches between them there. Here we only RAISE the
     // window so "a new session opened" still surfaces Jarvis. Our own create's echo
     // is ignored entirely via m_creatingSession.
+    // E04.05/E04.07: a device came online / went offline / changed what it lends.
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("devices.changed")) {
+        emit devicesChanged();
+        return;
+    }
+
     if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("session.opened")) {
         const QJsonObject data = obj.value(QStringLiteral("data")).toObject();
         const QString sid = data.value(QStringLiteral("session_id")).toString();
@@ -3863,8 +5430,31 @@ void Bridge::onTextMessageReceived(const QString &message)
         const QJsonObject data = obj.value(QStringLiteral("data")).toObject();
         const QString sid = data.value(QStringLiteral("session_id")).toString();
         const QJsonObject ev = data.value(QStringLiteral("ev")).toObject();
+        // E05.05: remember the newest seq rendered per session for since_seq resume.
+        if (data.contains(QStringLiteral("seq")))
+            m_outbox.noteSeq(sid, data.value(QStringLiteral("seq")).toInt(-1));
 
         QVariantMap evMap = ev.toVariantMap();
+        const QString eventKind = ev.value(QStringLiteral("kind")).toString();
+        const QString cardId = ev.value(QStringLiteral("card_id")).toString();
+        if (!sid.isEmpty() && m_poppedWidgetSessions.value(cardId) == sid
+            && (eventKind == QStringLiteral("widget_state")
+                || (eventKind == QStringLiteral("chat_card")
+                    && ev.value(QStringLiteral("card_type")).toString() == QStringLiteral("widget"))))
+            emit poppedWidgetEvent(sid, evMap);
+        if (sid == m_onboardingSession && !sid.isEmpty()) {
+            evMap.insert(QStringLiteral("session_id"), sid);
+            evMap.insert(QStringLiteral("seq"), data.value(QStringLiteral("seq")).toInt(-1));
+            emit onboardingEvent(evMap);
+            if (sid != m_sessionId && sid != m_voiceSessionId)
+                return;
+        }
+        // A detached widget can keep a second chat subscribed. Only its widget
+        // events belong in this window; the other chat must not clear an active
+        // desktop overlay or produce turn notifications through this route.
+        if (sid != m_sessionId && sid != m_voiceSessionId && sid != m_coworkerSessionId
+            && m_poppedWidgetSessions.values().contains(sid))
+            return;
         // COMPUTER-page events (agent_pointer / driving.state / mirror.state) are
         // consumed by the overlay + video poller and are NOT chat transcript rows.
         if (handleComputerEvent(sid, evMap))
@@ -3888,6 +5478,7 @@ void Bridge::onTextMessageReceived(const QString &message)
         }
         // Fold the session id in so the UI can route by session.
         evMap.insert(QStringLiteral("session_id"), sid);
+        evMap.insert(QStringLiteral("seq"), data.value(QStringLiteral("seq")).toInt(-1));
         // ONLY route to the chat transcript if it belongs to THIS desktop's active
         // session (or its voice session). With the session manager the daemon already
         // scopes delivery to our subscribed ids (session.subscribe), so foreign events
@@ -3918,20 +5509,263 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
 {
     const QString method = m_pending.take(id);
     const QString ctx = m_pendingCtx.take(id);
+    if (qEnvironmentVariableIsSet("CINDRO_TRACE_RPC"))
+        qInfo("rpc-trace: id=%d method=%s ctx=%s ok=%d", id, qPrintable(method), qPrintable(ctx), ok);
+    // E05.05: a definite answer (accepted, replayed, or refused) clears the
+    // held request; only a lost connection keeps it for the next flush.
+    if (const QString rid = m_inflightRequestIds.take(id); !rid.isEmpty()) {
+        if (!ok && method == QStringLiteral("session.send") && !m_onboardingSession.isEmpty())
+            emit onboardingState({}, error.value(QStringLiteral("message")).toString());
+        m_outbox.ack(rid);
+        emit outboxChanged();
+    }
+    if (auto cb = m_callbacks.take(id)) {
+        cb(ok, result, ok ? QString() : (error.value(QStringLiteral("code")).toString() + QStringLiteral(": ")
+                                         + error.value(QStringLiteral("message")).toString()));
+        return;
+    }
+    if (method == QStringLiteral("desktop.watch")) {
+        const QString watch = result.value(QStringLiteral("watch_id")).toString();
+        if (ctx.startsWith(QStringLiteral("__deskbot__:"))) {
+            const QString botId = ctx.mid(QStringLiteral("__deskbot__:").size());
+            auto desk = m_botDesks.find(botId);
+            if (desk == m_botDesks.end() || desk->relayPending != id) {
+                stopDesktopRelay(watch);
+            } else {
+                desk->relayPending = 0;
+                if (ok) {
+                    const bool live = result.value(QStringLiteral("mode")).toString() == QStringLiteral("live");
+                    const bool qualityMatches = !live ||
+                        (result.value(QStringLiteral("width")).toInt() == desk->liveWidth &&
+                         result.value(QStringLiteral("fps")).toInt() == desk->liveFps);
+                    if ((desk->wakeRefs > 0) == live && qualityMatches) {
+                        stopDesktopRelay(desk->relayWatch);
+                        desk->relayWatch = watch;
+                        desk->relayLive = live;
+                        desk->relayLastFrame = QDateTime::currentMSecsSinceEpoch();
+                    } else {
+                        stopDesktopRelay(watch);
+                        desk->idleTicks = 0;
+                    }
+                }
+            }
+            return;
+        }
+        if (ctx == QStringLiteral("__deskmirror__")) {
+            if (!m_mirroring || id != m_mirrorRelayPending || remoteMirrorSession() != m_mirrorRelaySession) {
+                stopDesktopRelay(watch);
+            } else {
+                m_mirrorRelayPending = 0;
+                if (ok) {
+                    stopDesktopRelay(m_mirrorRelayWatch);
+                    m_mirrorRelayWatch = watch;
+                    m_mirrorLastFrame = QDateTime::currentMSecsSinceEpoch();
+                } else {
+                    m_mirrorRetryAfter = QDateTime::currentMSecsSinceEpoch() + 4000;
+                }
+            }
+            return;
+        }
+    }
+    if (ctx == QStringLiteral("__lendget__")) {
+        if (ok)
+            emit thisLendLoaded(result.value(QStringLiteral("lend")).toMap());
+        return;
+    }
+    if (ctx == QStringLiteral("__lend__")) {
+        if (ok)
+            emit thisLendLoaded(result.value(QStringLiteral("lend")).toMap());
+        emit lendSaved(ok, ok ? QString() : error.value(QStringLiteral("message")).toString());
+        return;
+    }
+    if (ctx == QStringLiteral("__latency__")) {
+        m_latencyMs = int(QDateTime::currentMSecsSinceEpoch() - m_pingSentMs);
+        emit serverChanged();
+        return;
+    }
+    if (ctx == QStringLiteral("__heartbeat__"))
+        return;
+    if (ctx.startsWith(QStringLiteral("__onb_history__:"))) {
+        if (ok && ctx == QStringLiteral("__onb_history__:") + m_onboardingSession)
+            emit onboardingEvents(result.value(QStringLiteral("events")).toList());
+        return;
+    }
+    if (ctx.startsWith(QStringLiteral("__voice_widgets__:"))) {
+        if (ok && !m_voiceSessionId.isEmpty() && ctx == QStringLiteral("__voice_widgets__:") + m_voiceSessionId)
+            emit voiceWidgetHistory(result.value(QStringLiteral("events")).toList());
+        return;
+    }
+    if (ctx == QStringLiteral("__onb__")) {
+        emit onboardingState(ok ? result : QVariantMap(), ok ? QString() : error.value(QStringLiteral("message")).toString());
+        return;
+    }
+    if (method == QStringLiteral("voice.config")) {
+        emit voiceConfigResult(ctx, ok ? result : QVariantMap(),
+                               ok ? QString() : error.value(QStringLiteral("message")).toString());
+        return;
+    }
+    if (ctx == QStringLiteral("__manifest__")) {
+        if (ok) {
+            m_uiManifest = result;
+            m_uiVerbs.clear();
+            // collect every verb the manifest names: data.list/search, row/page/input actions
+            const auto addVerb = [this](const QVariant &v) {
+                const QString verb = v.toMap().value(QStringLiteral("verb")).toString();
+                if (!verb.isEmpty()) m_uiVerbs.insert(verb);
+            };
+            for (const QVariant &pv : result.value(QStringLiteral("pages")).toList()) {
+                const QVariantMap pg = pv.toMap();
+                const QVariantMap data = pg.value(QStringLiteral("data")).toMap();
+                for (auto it = data.cbegin(); it != data.cend(); ++it) addVerb(it.value());
+                for (const char *k : {"row_actions", "page_actions", "input_actions"})
+                    for (const QVariant &a : pg.value(QString::fromLatin1(k)).toList()) addVerb(a);
+            }
+            emit uiManifestChanged();
+        }
+        return;
+    }
+    if (ctx.startsWith(QStringLiteral("__uiverb__:"))) {
+        emit uiVerbResult(ctx.mid(QStringLiteral("__uiverb__:").size()), method, ok ? result : QVariantMap(),
+                          ok ? QString() : error.value(QStringLiteral("message")).toString());
+        return;
+    }
+    if (ctx == QStringLiteral("__boot__")) {
+        if (ok)
+            emit bootStatusLoaded(result.value(QStringLiteral("boot")).toMap());
+        return;
+    }
 
+    if (method == QStringLiteral("approval.list") && ok) {
+        for (const QVariant &v : result.value(QStringLiteral("approvals")).toList())
+            surfaceDaemonAsk(QJsonObject::fromVariantMap(v.toMap()), false);
+        return;
+    }
+    if (method == QStringLiteral("action.list") || method == QStringLiteral("action.cancel")) {
+        QString message;
+        if (ok) {
+            if (method == QStringLiteral("action.list")) {
+                // The snapshot is produced synchronously on the server and
+                // ordered with its pushed updates on this socket.
+                m_actions.clear();
+                for (const QVariant &item : result.value(QStringLiteral("actions")).toList())
+                    updateAction(item.toMap());
+            } else {
+                updateAction(result.value(QStringLiteral("action")).toMap());
+            }
+        } else {
+            message = error.value(QStringLiteral("code")) == QStringLiteral("unknown_method")
+                ? tr("Action history requires a newer version of Cindro Core.")
+                : error.value(QStringLiteral("message")).toString();
+            if (message.isEmpty())
+                message = tr("Cindro Core could not load or change this action.");
+        }
+        m_actionHistoryError = message;
+        emit actionHistoryChanged();
+        return;
+    }
+    if (method == QStringLiteral("action.get")) {
+        m_actionInspections.remove(ctx);
+        const auto action = result.value(QStringLiteral("action")).toMap();
+        if (ok && action.value(QStringLiteral("action_id")).toString() == ctx) {
+            if (m_inspectedActions.size() >= 200)
+                m_inspectedActions.erase(m_inspectedActions.begin());
+            m_inspectedActions.insert(ctx, action);
+            emit actionHistoryChanged();
+        }
+        return;
+    }
+    if (method == QStringLiteral("ui.prefs.get") || method == QStringLiteral("ui.prefs.set")) {
+        if (ok)
+            applyUiPrefs(result);
+        else if (method == QStringLiteral("ui.prefs.set"))
+            request(QStringLiteral("ui.prefs.get"), {}); // undo the optimistic flip
+        return;
+    }
     if (!ok) {
         const QString msg = error.value(QStringLiteral("message")).toString();
         const QString code = error.value(QStringLiteral("code")).toString();
-        if (method == QStringLiteral("session.history"))
-            m_openingSession = false;
+        if (isIntelMethodName(method)) {
+            emit intelResult(method, {}, code == QStringLiteral("unknown_method")
+                                             ? QStringLiteral("This server does not support this action yet.")
+                                             : msg);
+            return;
+        }
+        if (ctx == QStringLiteral("__voice_conversation__")) {
+            m_voiceOpening = false;
+            setVoiceState(QStringLiteral("idle"));
+            emit errorOccurred(msg);
+            return;
+        }
+        if (desktopBudgetMethod(method)) {
+            emit desktopBudgetResult(method, {}, msg);
+            return;
+        }
+        if (method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
+            || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team."))) {
+            emit teamResult(method, {}, code == QStringLiteral("unknown_method")
+                                            ? QStringLiteral("This server has no team support yet.")
+                                            : msg);
+            return;
+        }
+        // E08.10: Policy Studio errors show on the page, never as a chat toast.
+        if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
+            || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
+            || method == QStringLiteral("intent.active")
+            || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))) {
+            emit policyResult(method, {}, code == QStringLiteral("unknown_method")
+                                              ? QStringLiteral("This server has no policy engine yet.")
+                                              : msg);
+            return;
+        }
+        // E06.10: a refused task action (bad_state, an older daemon) shows on the
+        // Tasks page and the list re-syncs; never a chat error toast.
+        if (method.startsWith(QStringLiteral("task."))) {
+            emit taskActionFailed(code == QStringLiteral("unknown_method")
+                                      ? QStringLiteral("This server has no task fabric yet.")
+                                      : msg);
+            if (method != QStringLiteral("task.list"))
+                taskList();
+            return;
+        }
+        if (method == QStringLiteral("session.history")) {
+            if (ctx.startsWith(QStringLiteral("__older__:")))
+                setHistoryPaging(m_historyHasMore, false, m_historyOldestSeq);
+            else if (!ctx.startsWith(QStringLiteral("__replay__:")))
+                m_openingSession = false;
+        }
         // session.subscribe against an OLDER daemon that predates the session manager:
         // swallow unknown_method. We keep the existing client-side session filter, so
         // delivery is just unscoped (the pre-fix behavior) rather than an error toast.
         if (method == QStringLiteral("session.subscribe"))
             return;
+        // Older device servers may push call events without a subscription RPC.
+        if (method == QStringLiteral("phone.event.subscribe") &&
+            code == QStringLiteral("unknown_method"))
+            return;
+        // approval.list against a pre-E44 daemon (no registry): nothing to replay.
+        if (method == QStringLiteral("approval.list") &&
+            code == QStringLiteral("unknown_method"))
+            return;
         // agent_desktop.info "no_agent_desktop" just means this session isn't
         // driving a nested desktop — clear the flag quietly (no error toast) and
         // revert the video bearer to the global engine's.
+        if (method == QStringLiteral("agent_desktop.info")
+            && ctx.startsWith(QStringLiteral("__browserdesk__:"))) {
+            if (ctx.mid(QStringLiteral("__browserdesk__:").size()) == m_coworkerSessionId)
+                setCoworkerBrowserEndpoint(0, {});
+            return;
+        }
+        if (method == QStringLiteral("agent_desktop.info")
+            && ctx.startsWith(QStringLiteral("__botdesk__:"))) {
+            const QString bid = ctx.mid(QStringLiteral("__botdesk__:").size());
+            auto it = m_botDesks.find(bid);
+            if (it != m_botDesks.end() && it->up) {
+                it->up = false; it->url.clear();
+                if (m_frameProvider) m_frameProvider->clearSlot(QStringLiteral("bot/") + bid);
+                emit botDesktopChanged(bid, false);
+            }
+            return;
+        }
         if (method == QStringLiteral("agent_desktop.info")) {
             // Same stale-reply guard as the success branch: ignore a
             // no_agent_desktop that arrives for a session we already left.
@@ -3944,7 +5778,31 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         }
         // Wrong PIN → tell the LockGate to shake/clear the field (no error toast).
         if (method == QStringLiteral("auth.verify_pin")) {
-            emit pinRejected();
+            emit pinRejected(code == QStringLiteral("locked_out") ? msg : QString());
+            return;
+        }
+        if (method.startsWith(QStringLiteral("vault.")) || method.startsWith(QStringLiteral("browser.profile."))) {
+            emit vaultListed(m_vaultEntries, m_vaultProfiles, msg);
+            return;
+        }
+        if (method == QStringLiteral("recovery_pin.set") || method == QStringLiteral("recovery_pin.status")) {
+            emit recoveryPinResult(false, msg);
+            return;
+        }
+        // E10.06: Approve from the desktop goes to the phone — not an error toast.
+        if (method == QStringLiteral("approval.respond") && ctx.startsWith(QStringLiteral("__approve__:"))) {
+            const QString approvalId = ctx.mid(12);
+            auto ask = m_daemonAsks.find(approvalId);
+            if (ask != m_daemonAsks.end() && code != QStringLiteral("forwarded_to_phone") && ask->waitingFinger) {
+                ask->waitingFinger = false;
+                emit approvalsChanged();
+            }
+            emit approvalForwarded(approvalId, code, msg);
+            return;
+        }
+        if (method == QStringLiteral("settings.set") && ctx == QStringLiteral("__pinsetup__")) {
+            m_pinSetupPin.clear();
+            emit pinRejected(msg);
             return;
         }
         // mcp.test failures surface through mcpTested, not a generic error toast.
@@ -4027,6 +5885,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                 emit auditListed(QVariantList());
                 return;
             }
+
             if (method.startsWith(QStringLiteral("diff."))) {
                 emit diffActionResult(method.mid(5), ctx, false,
                                       QStringLiteral("not available yet"));
@@ -4199,6 +6058,30 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     // the live preview at its per-session engine and flag it so the in-chat peek
     // (and Home/Computer) can mirror it even for a plain chat (not just explicit
     // co-work). This is what makes "watch it live" work for ordinary sessions.
+    if (method == QStringLiteral("agent_desktop.info")
+        && ctx.startsWith(QStringLiteral("__browserdesk__:"))) {
+        if (m_connected && !m_remoteMode && !m_coworkerSessionId.isEmpty()
+            && ctx.mid(QStringLiteral("__browserdesk__:").size()) == m_coworkerSessionId
+            && result.value(QStringLiteral("session_id")).toString() == m_coworkerSessionId)
+            setCoworkerBrowserEndpoint(result.value(QStringLiteral("port")).toInt(),
+                                      result.value(QStringLiteral("bearer")).toString());
+        return;
+    }
+    if (method == QStringLiteral("agent_desktop.info")
+        && ctx.startsWith(QStringLiteral("__botdesk__:"))) {
+        const QString bid = ctx.mid(QStringLiteral("__botdesk__:").size());
+        auto it = m_botDesks.find(bid);
+        if (it == m_botDesks.end())
+            return;   // nobody watches it any more
+        const QString url = result.value(QStringLiteral("video_frame")).toString();
+        it->url = url;
+        it->bearer = result.value(QStringLiteral("bearer")).toString();
+        const bool was = it->up;
+        it->up = !url.isEmpty();
+        if (was != it->up)
+            emit botDesktopChanged(bid, it->up);
+        return;
+    }
     if (method == QStringLiteral("agent_desktop.info")) {
         // Drop a stale/out-of-order reply: if the user switched sessions while
         // this query was in flight, applying it would point the peek/mirror at
@@ -4279,16 +6162,6 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             result.value(QStringLiteral("tts_providers")).toList(),
             result.value(QStringLiteral("voices_by_provider")).toMap());
     } else if (method == QStringLiteral("settings.get")) {
-        // Cache the preferred TTS voice slug so Voice Mode's speak() can pass it.
-        m_ttsVoice = result.value(QStringLiteral("tts_voice")).toString();
-        // Cache the STT/TTS provider so runtime voice calls pass it explicitly
-        // (defense in depth — the daemon already defaults from settings).
-        m_sttProvider = result.contains(QStringLiteral("stt_provider"))
-                            ? result.value(QStringLiteral("stt_provider")).toString()
-                            : QStringLiteral("voxtral");
-        m_ttsProvider = result.contains(QStringLiteral("tts_provider"))
-                            ? result.value(QStringLiteral("tts_provider")).toString()
-                            : QStringLiteral("voxtral");
         // Cache the agent mode (plan|build|coworker) for the live HUD chip.
         {
             const QString am = result.contains(QStringLiteral("agent_mode"))
@@ -4309,6 +6182,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             }
         }
         emit settingsLoaded(result);
+    } else if (method == QStringLiteral("settings.set") && ctx == QStringLiteral("__pinsetup__")) {
+        const QString pin = m_pinSetupPin;
+        m_pinSetupPin.clear();
+        if (!pin.isEmpty())
+            verifyPin(m_pinSetupChallenge, pin); // unlock with the PIN just set
     } else if (method == QStringLiteral("settings.set")) {
         emit settingsSaved();
     } else if (method == QStringLiteral("update.check")) {
@@ -4370,6 +6248,10 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     } else if (method == QStringLiteral("connectors.add")) {
         emit connectorsChanged();
         connectorsList(); // refresh the list after a mutation
+    } else if (method == QStringLiteral("approval.list")) {
+        // E44.03: re-surface pending registry asks after a (re)connect.
+        for (const QVariant &v : result.value(QStringLiteral("approvals")).toList())
+            surfaceDaemonAsk(QJsonObject::fromVariantMap(v.toMap()));
     } else if (method == QStringLiteral("plugins.catalog")) {
         emit pluginsListed(result.value(QStringLiteral("plugins")).toList());
     } else if (method == QStringLiteral("plugins.install")
@@ -4398,6 +6280,23 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             events << evm;
         }
         emit replayLoaded(result.value(QStringLiteral("session")).toMap(), events);
+    } else if (method == QStringLiteral("session.history")
+               && ctx.startsWith(QStringLiteral("__older__:"))) {
+        // An OLDER page of the open chat ("load earlier" / scrolled to the top).
+        const QString sid = ctx.mid(QStringLiteral("__older__:").size());
+        if (sid != m_sessionId)
+            return; // user moved on; the new chat has its own cursor
+        QVariantList events;
+        for (const QVariant &v : result.value(QStringLiteral("events")).toList()) {
+            const QVariantMap row = v.toMap();
+            QVariantMap evm = row.value(QStringLiteral("ev")).toMap();
+            evm.insert(QStringLiteral("seq"), row.value(QStringLiteral("seq")));
+            evm.insert(QStringLiteral("ts"), row.value(QStringLiteral("ts")));
+            events << evm;
+        }
+        setHistoryPaging(result.value(QStringLiteral("has_more")).toBool(), false,
+                         result.value(QStringLiteral("oldest_seq"), -1).toInt());
+        emit sessionHistoryOlder(sid, events);
     } else if (method == QStringLiteral("session.history")) {
         // events: [{seq,ts,ev:{kind,...}}] — fold the inner ev out for QML.
         QVariantList events;
@@ -4405,6 +6304,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             const QVariantMap row = v.toMap();
             QVariantMap evm = row.value(QStringLiteral("ev")).toMap();
             evm.insert(QStringLiteral("seq"), row.value(QStringLiteral("seq")));
+            evm.insert(QStringLiteral("ts"), row.value(QStringLiteral("ts")));
             events << evm;
         }
         const QString sid = ctx.isEmpty()
@@ -4421,6 +6321,18 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                   qPrintable(sid), qPrintable(m_sessionId));
             return;
         }
+        // Paging cursor for "load earlier" (an older daemon without the windowed
+        // mode returns the whole log and no has_more -> no paging, still correct).
+        setHistoryPaging(result.value(QStringLiteral("has_more")).toBool(), false,
+                         result.value(QStringLiteral("oldest_seq"), -1).toInt());
+        // The session's own brain/model so the composer pickers show what THIS chat
+        // runs on (a reopened Sonnet chat used to show the default brain's gpt-5.5).
+        const QVariantMap sess = result.value(QStringLiteral("session")).toMap();
+        setSessionMeta(sess.value(QStringLiteral("brain")).toString(),
+                       sess.value(QStringLiteral("model")).toString());
+        // E05.05: the history we just painted is the resume cursor for this chat.
+        for (const QVariant &v : events)
+            m_outbox.noteSeq(sid, v.toMap().value(QStringLiteral("seq"), -1).toInt());
         emit sessionHistory(sid, events);
     } else if (method == QStringLiteral("memory.list")) {
         emit memoriesListed(result.value(QStringLiteral("memories")).toList(), false);
@@ -4558,6 +6470,67 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit proxmoxPingedRemoveResult(ctx, true, QString());
     } else if (method == QStringLiteral("audit.list")) {
         emit auditListed(result.value(QStringLiteral("entries")).toList());
+    } else if (method == QStringLiteral("emergency.stop") || method == QStringLiteral("emergency.resume")) {
+        QVariantMap rep = result.value(QStringLiteral("report")).toMap();
+        if (rep.isEmpty())
+            rep = result.value(QStringLiteral("last_report")).toMap();
+        emit emergencyReport(rep, result.value(QStringLiteral("engaged")).toBool());
+    } else if (method == QStringLiteral("vault.list")) {
+        m_vaultEntries = result.value(QStringLiteral("entries")).toList();
+        emit vaultListed(m_vaultEntries, m_vaultProfiles, QString());
+    } else if (method == QStringLiteral("browser.profile.list")) {
+        m_vaultProfiles = result.value(QStringLiteral("profiles")).toList();
+        emit vaultListed(m_vaultEntries, m_vaultProfiles, QString());
+    } else if (method == QStringLiteral("vault.add") || method == QStringLiteral("vault.remove")) {
+        vaultList();
+    } else if (method == QStringLiteral("killswitch.list")) {
+        m_lastSwitches = result.value(QStringLiteral("switches")).toList();
+        m_lastGlobalStop = result.value(QStringLiteral("global")).toBool();
+        emit securityLoaded(m_lastSwitches, m_lastIncidents, m_lastGlobalStop);
+    } else if (method == QStringLiteral("incidents.list")) {
+        m_lastIncidents = result.value(QStringLiteral("incidents")).toList();
+        emit securityLoaded(m_lastSwitches, m_lastIncidents, m_lastGlobalStop);
+    } else if (method == QStringLiteral("killswitch.set") || method == QStringLiteral("killswitch.clear")) {
+        loadSecurity();
+    } else if (method == QStringLiteral("recovery_pin.status")) {
+        emit recoveryPinStatus(result);
+    } else if (method == QStringLiteral("recovery_pin.set")) {
+        emit recoveryPinResult(true, QStringLiteral("Recovery PIN saved"));
+        loadRecoveryPinStatus();
+    } else if (method == QStringLiteral("task.list")) {
+        emit tasksListed(result.value(QStringLiteral("tasks")).toList());
+    } else if (desktopBudgetMethod(method)) {
+        emit desktopBudgetResult(method, result, QString());
+    } else if (method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
+               || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team."))) {
+        if (ctx == QStringLiteral("__voice_conversation__")) {
+            m_voiceOpening = false;
+            m_voiceSessionId = result.value(QStringLiteral("session_id")).toString();
+            syncSubscriptions();
+            if (!m_voiceSessionId.isEmpty())
+                emit voiceSessionIdChanged();
+            const QString text = std::exchange(m_pendingVoiceText, {});
+            if (!text.isEmpty() && !m_voiceSessionId.isEmpty())
+                queueMessageFor(m_voiceSessionId, text, {});
+        } else {
+            emit teamResult(method, result, QString());
+        }
+    } else if (isIntelMethodName(method)) {
+        if (method == QStringLiteral("connector.google.oauth.begin"))
+            QDesktopServices::openUrl(QUrl(result.value(QStringLiteral("auth_url")).toString()));
+        emit intelResult(method, result, QString());
+    } else if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
+               || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
+               || method == QStringLiteral("intent.active")
+               || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))) {
+        emit policyResult(method, result, QString());
+    } else if (method == QStringLiteral("devices.overview")) {
+        emit devicesOverviewLoaded(result);
+    } else if (method == QStringLiteral("devices.lend.set")) {
+        devicesOverview();
+    } else if (method.startsWith(QStringLiteral("task."))) {
+        taskList(); // any task mutation: show the new state
+
     } else if (method == QStringLiteral("diff.stage")
                || method == QStringLiteral("diff.revert")
                || method == QStringLiteral("diff.commit")
@@ -4583,9 +6556,12 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             m_voiceModeStt = false;
             emit sttText(text);
             if (!text.trimmed().isEmpty()) {
-                if (m_voiceSessionId.isEmpty())
-                    m_voiceSessionId = m_sessionId;
-                sendMessage(text.trimmed());
+                if (m_voiceSessionId.isEmpty()) {
+                    m_pendingVoiceText = text.trimmed();
+                    ensureVoiceSession();
+                } else {
+                    queueMessageFor(m_voiceSessionId, text.trimmed(), {});
+                }
             } else if (m_handsFree) {
                 resumeListening();
             } else {
@@ -4642,9 +6618,6 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             setVoiceCloneState(QStringLiteral("idle"));
             m_voiceClipBytes.clear(); // consumed
         }
-        // Keep the cached default in sync so Voice Mode's speak() uses the new one.
-        if (result.contains(QStringLiteral("default")))
-            m_ttsVoice = result.value(QStringLiteral("default")).toString();
         emit voiceLibraryChanged(result.value(QStringLiteral("voices")).toList(),
                                  result.value(QStringLiteral("default")).toString());
         emit voiceCloneResult(true, QString());
@@ -4701,4 +6674,236 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit twilioVerifyResult(ctx, result);
     }
     // ping / session.send / session.cancel / approval.respond: ack only.
+}
+
+// ---- E21.09: bot folders on this laptop <-> the bot's server workspace -------
+
+int Bridge::callWith(const QString &method, const QVariantMap &params, FolderSync::Reply reply)
+{
+    if (!m_connected) { // never registered => can't wedge waiting for a reply that won't come
+        reply(false, {}, QStringLiteral("not connected"));
+        return -1;
+    }
+    const int id = request(method, params, QStringLiteral("__cb__"));
+    m_callbacks.insert(id, std::move(reply));
+    return id;
+}
+
+static FolderSync *ensureFolderSync(Bridge *b, FolderSync *&fs, QVariantMap &status,
+                                    std::function<int(const QString &, const QVariantMap &, FolderSync::Reply)> call)
+{
+    if (fs)
+        return fs;
+    fs = new FolderSync(b);
+    fs->setRpc([call](const QString &m, const QVariantMap &p, FolderSync::Reply r) { call(m, p, std::move(r)); });
+    QObject::connect(fs, &FolderSync::status, b, [b, &status](const QString &bot, const QString &text, bool ok) {
+        status.insert(bot, QVariantMap{{QStringLiteral("text"), text}, {QStringLiteral("ok"), ok},
+                                       {QStringLiteral("at"), QDateTime::currentMSecsSinceEpoch()}});
+        emit b->syncStatusChanged();
+    });
+    return fs;
+}
+
+QVariantMap Bridge::botFolders() const
+{
+    QSettings s;
+    s.beginGroup(QStringLiteral("botFolders"));
+    QVariantMap out;
+    for (const QString &k : s.childKeys())
+        out.insert(k, s.value(k));
+    return out;
+}
+
+QString Bridge::defaultBotFolder(const QString &botName) const
+{
+    QString n = botName.trimmed();
+    n.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]")), QStringLiteral("_"));
+    return QDir::homePath() + QStringLiteral("/Cindro/") + (n.isEmpty() ? QStringLiteral("Bot") : n);
+}
+
+void Bridge::setBotFolder(const QString &bot, const QString &path)
+{
+    if (bot.isEmpty())
+        return;
+    QString local = path;
+    if (local.startsWith(QStringLiteral("file://")))
+        local = QUrl(local).toLocalFile();
+    QSettings s;
+    s.beginGroup(QStringLiteral("botFolders"));
+    if (local.isEmpty())
+        s.remove(bot);
+    else
+        s.setValue(bot, QDir::cleanPath(local));
+    s.endGroup();
+    s.sync();
+    emit botFoldersChanged();
+    // Tell the server which folder on which machine (per OS) mirrors the bot.
+    request(QStringLiteral("workspace.folder.set"),
+            QVariantMap{{QStringLiteral("bot"), bot}, {QStringLiteral("host"), QSysInfo::machineHostName()},
+                        {QStringLiteral("os"), QSysInfo::productType()}, {QStringLiteral("path"), local}},
+            QStringLiteral("__heartbeat__"));
+    if (!local.isEmpty())
+        syncBotFolder(bot);
+    if (!m_syncTimer) {
+        m_syncTimer = new QTimer(this);
+        m_syncTimer->setInterval(30 * 1000);
+        connect(m_syncTimer, &QTimer::timeout, this, &Bridge::syncAllFolders);
+        m_syncTimer->start();
+    }
+}
+
+void Bridge::syncBotFolder(const QString &bot)
+{
+    const QString dir = botFolders().value(bot).toString();
+    if (dir.isEmpty() || !m_connected)
+        return;
+    syncFolderNow(bot, dir, {});
+}
+
+void Bridge::workspaceReviewCall(const QString &method, const QVariantMap &params, const QString &tag)
+{
+    static const QSet<QString> allowed{QStringLiteral("workspace.list"), QStringLiteral("workspace.sync_status"),
+                                      QStringLiteral("workspace.conflicts"), QStringLiteral("workspace.conflict.inspect"),
+                                      QStringLiteral("workspace.resolve_conflict")};
+    if (allowed.contains(method))
+        callWith(method, params, [this, tag](bool, const QVariantMap &result, const QString &error) {
+            emit workspaceReviewResult(tag, result, error);
+        });
+}
+
+void Bridge::syncFolderNow(const QString &bot, const QString &dir, FolderSync::Done done)
+{
+    ensureFolderSync(this, m_folderSync, m_syncStatus,
+                     [this](const QString &m, const QVariantMap &p, FolderSync::Reply r) { return callWith(m, p, std::move(r)); })
+        ->sync(bot, dir, std::move(done));
+}
+
+void Bridge::syncAllFolders()
+{
+    if (!m_connected)
+        return;
+    const QVariantMap f = botFolders();
+    for (auto it = f.begin(); it != f.end(); ++it)
+        if (!m_folderSync || !m_folderSync->busy(it.key()))
+            syncBotFolder(it.key());
+}
+
+// ---- E21.06: laptop / PC setup ------------------------------------------------
+
+// Find cindro-core on the tailnet: every online peer from `tailscale status
+// --json`, probed on the device port (8796). Reachable ones first.
+void Bridge::discoverServers()
+{
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus) {
+        const QJsonObject st = QJsonDocument::fromJson(proc->readAllStandardOutput()).object();
+        proc->deleteLater();
+        if (code != 0 || st.isEmpty()) {
+            emit serversFound({}, QStringLiteral("Tailscale isn't running or signed in on this computer. Sign in, or type the server's address."));
+            return;
+        }
+        struct Peer { QString name, dns, ip, os; bool online; };
+        QList<Peer> peers;
+        const QJsonObject pm = st.value(QStringLiteral("Peer")).toObject();
+        for (auto it = pm.begin(); it != pm.end(); ++it) {
+            const QJsonObject p = it.value().toObject();
+            const QJsonArray ips = p.value(QStringLiteral("TailscaleIPs")).toArray();
+            if (ips.isEmpty())
+                continue;
+            QString dns = p.value(QStringLiteral("DNSName")).toString();
+            if (dns.endsWith(QLatin1Char('.')))
+                dns.chop(1);
+            peers.append({p.value(QStringLiteral("HostName")).toString(), dns, ips.first().toString(),
+                          p.value(QStringLiteral("OS")).toString(), p.value(QStringLiteral("Online")).toBool()});
+        }
+        if (peers.isEmpty()) {
+            emit serversFound({}, QStringLiteral("No other computers on your tailnet yet."));
+            return;
+        }
+        auto rows = std::make_shared<QVariantList>();
+        auto left = std::make_shared<int>(int(peers.size()));
+        for (const Peer &p : std::as_const(peers)) {
+            auto *sock = new QTcpSocket(this);
+            auto *timer = new QTimer(sock);
+            timer->setSingleShot(true);
+            auto finish = [this, sock, rows, left, p](bool reachable) {
+                if (!sock->property("done").toBool()) {
+                    sock->setProperty("done", true);
+                    rows->append(QVariantMap{{QStringLiteral("name"), p.name}, {QStringLiteral("dns"), p.dns},
+                                             {QStringLiteral("ip"), p.ip}, {QStringLiteral("os"), p.os},
+                                             {QStringLiteral("online"), p.online}, {QStringLiteral("reachable"), reachable},
+                                             {QStringLiteral("url"), (p.dns.isEmpty() ? p.ip : p.dns) + QStringLiteral(":8796")}});
+                    sock->deleteLater();
+                    if (--*left == 0) {
+                        std::sort(rows->begin(), rows->end(), [](const QVariant &a, const QVariant &b) {
+                            return a.toMap().value(QStringLiteral("reachable")).toBool() > b.toMap().value(QStringLiteral("reachable")).toBool();
+                        });
+                        emit serversFound(*rows, QString());
+                    }
+                }
+            };
+            connect(sock, &QTcpSocket::connected, sock, [finish] { finish(true); });
+            connect(sock, &QTcpSocket::errorOccurred, sock, [finish] { finish(false); });
+            connect(timer, &QTimer::timeout, sock, [finish] { finish(false); });
+            timer->start(1500);
+            if (p.online)
+                sock->connectToHost(p.ip, 8796);
+            else
+                QTimer::singleShot(0, sock, [finish] { finish(false); });
+        }
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
+            emit serversFound({}, QStringLiteral("Tailscale isn't installed on this computer. Install it and sign in, or type the server's address."));
+            proc->deleteLater();
+        }
+    });
+    proc->start(QStringLiteral("tailscale"), {QStringLiteral("status"), QStringLiteral("--json")});
+}
+
+// What this computer lends (files, apps in an isolated desktop, Claude Code,
+// the real screen: ask | never) — the device's OWN lend settings on the server.
+void Bridge::setThisLend(const QVariantMap &patch)
+{
+    const QString id = m_remote.deviceId();
+    if (id.isEmpty()) {
+        emit lendSaved(false, QStringLiteral("Pair with your server first."));
+        return;
+    }
+    request(QStringLiteral("devices.lend.set"), QVariantMap{{QStringLiteral("device_id"), id}, {QStringLiteral("patch"), patch}},
+            QStringLiteral("__lend__"));
+}
+
+void Bridge::loadThisLend()
+{
+    const QString id = m_remote.deviceId();
+    if (!id.isEmpty())
+        request(QStringLiteral("devices.lend.get"), QVariantMap{{QStringLiteral("device_id"), id}}, QStringLiteral("__lendget__"));
+}
+
+// The installer's answers to "what may bots use here?" (Windows: the Inno page
+// writes %APPDATA%\Cindro\lend-defaults.ini; Linux: ~/.config/Cindro/...).
+QVariantMap Bridge::lendDefaults() const
+{
+#ifdef Q_OS_WIN
+    const QString base = qEnvironmentVariable("APPDATA");
+#else
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+#endif
+    QSettings ini(base + QStringLiteral("/Cindro/lend-defaults.ini"), QSettings::IniFormat);
+    ini.beginGroup(QStringLiteral("lend"));
+    QVariantMap out{{QStringLiteral("files"), true}, {QStringLiteral("desktop"), true},
+                    {QStringLiteral("claude"), true}, {QStringLiteral("real"), QStringLiteral("ask")}};
+    for (const char *k : {"files", "desktop", "claude"})
+        if (ini.contains(QLatin1String(k)))
+            out.insert(QLatin1String(k), ini.value(QLatin1String(k)).toString() == QStringLiteral("true"));
+    if (ini.contains(QStringLiteral("real")))
+        out.insert(QStringLiteral("real"), ini.value(QStringLiteral("real")).toString() == QStringLiteral("never")
+                                               ? QStringLiteral("never") : QStringLiteral("ask"));
+    return out;
+}
+
+bool Bridge::everConnected() const
+{
+    return m_everConnected || QSettings().value(QStringLiteral("everConnectedLocal")).toBool();
 }

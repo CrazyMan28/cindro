@@ -1,11 +1,26 @@
 #pragma once
 
 #include <QObject>
+#include <QPointer>
+#include <QCache>
+#include <QNetworkReply>
+#include <QTimer>
+#include <QUrl>
+class QTcpServer;
 #include <QHash>
+#include <QJsonObject>
 #include <QSet>
 #include <QString>
+#include <QColor>
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
+
+#include <functional>
+#include <utility>
+
+#include "jarvis/ClientOutbox.h"
+#include "RemoteServer.h"
+#include "FolderSync.h"
 
 class QJsonObject;
 class QWebSocket;
@@ -40,11 +55,35 @@ class Bridge : public QObject
     Q_PROPERTY(bool connected READ isConnected NOTIFY connectedChanged)
     Q_PROPERTY(QString sessionId READ sessionId NOTIFY sessionIdChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    // E05.05: messages typed while the server is unreachable, held on this device
+    // and sent once (same request_id) after reconnecting.
+    Q_PROPERTY(int outboxCount READ outboxCount NOTIFY outboxChanged)
+    // M4 / E18.01: interface prefs kept on the server, synced across devices.
+    Q_PROPERTY(QVariantMap uiPrefs READ uiPrefs NOTIFY uiPrefsChanged)
+    // M4 / E18.02: every pending approval / decision the daemon holds (the SAME
+    // asks the chat cards use: approval.list seeds it once, then
+    // approval.requested / resolved keep it current — no second listing RPC).
+    Q_PROPERTY(QVariantList pendingApprovals READ pendingApprovals NOTIFY approvalsChanged)
+    Q_PROPERTY(QVariantMap approvalOutcomes READ approvalOutcomes NOTIFY approvalsChanged)
+    Q_PROPERTY(QVariantList actionHistory READ actionHistory NOTIFY actionHistoryChanged)
+    Q_PROPERTY(QString actionHistoryError READ actionHistoryError NOTIFY actionHistoryChanged)
+    // E43.03: connected to a REMOTE cindro-core as a paired client (device key),
+    // and the title-bar label "Streaming from cindro-core · 23 ms".
+    Q_PROPERTY(bool remote READ isRemote NOTIFY serverChanged)
+    Q_PROPERTY(QString serverLabel READ serverLabel NOTIFY serverChanged)
+    // Windowed chat history (fast open): an older page exists / is being fetched.
+    Q_PROPERTY(bool historyHasMore READ historyHasMore NOTIFY historyPagingChanged)
+    Q_PROPERTY(bool historyLoadingOlder READ historyLoadingOlder NOTIFY historyPagingChanged)
+    // The OPEN session's stored brain/model (empty for a fresh, sessionless chat),
+    // so the composer's pickers show what this chat actually runs on.
+    Q_PROPERTY(QString sessionBrain READ sessionBrain NOTIFY sessionMetaChanged)
+    Q_PROPERTY(QString sessionModel READ sessionModel NOTIFY sessionMetaChanged)
     // Agent mode (plan|build|coworker) — live for the HUD chip; WRITE persists it.
     Q_PROPERTY(QString agentMode READ agentMode WRITE setAgentMode NOTIFY agentModeChanged)
 
     // ---- COMPUTER page (Wave 5 co-worker / take-over) ----------------------
     // The active co-worker (target="agent") session driving the nested desktop.
+    Q_PROPERTY(bool browserReady READ browserReady NOTIFY browserReadyChanged)
     Q_PROPERTY(QString coworkerSessionId READ coworkerSessionId NOTIFY coworkerSessionIdChanged)
     // True while a REAL-screen take-over (target="real") is authorized & active.
     // The distinct-cursor overlay binds its visibility to this.
@@ -65,6 +104,7 @@ class Bridge : public QObject
     // Voice MODE orb state: "idle" | "listening" | "thinking" | "speaking".
     // Drives the VoiceMode.qml glowing orb's animation.
     Q_PROPERTY(QString voiceState READ voiceState NOTIFY voiceStateChanged)
+    Q_PROPERTY(QString voiceSessionId READ voiceSessionId NOTIFY voiceSessionIdChanged)
     // Hands-free conversation mode: true while continuous listen (no hold-to-talk)
     // is active. Drives the VoiceMode button label.
     Q_PROPERTY(bool handsFree READ handsFree NOTIFY handsFreeChanged)
@@ -98,9 +138,36 @@ public:
     void setFrameProvider(FrameProvider *provider) { m_frameProvider = provider; }
 
     bool isConnected() const { return m_connected; }
+    int outboxCount() const { return m_outbox.size(); }
+    bool isRemote() const { return m_remoteMode; }
+    QString serverLabel() const;
+
+    // E43.03: pair this desktop app with a remote cindro-core as a CLIENT
+    // (code from devices.pair_start{role:"client"} on the server). On success the
+    // app reconnects to it with its own device key; forgetServer() goes back to
+    // the local daemon.
+    Q_INVOKABLE void pairWithServer(const QString &url, const QString &code);
+    Q_INVOKABLE void forgetServer();
+    // E21.06: the laptop / PC setup — find cindro-core on the tailnet, pair, then
+    // "what may bots use on this computer?" (this device's own lend settings).
+    Q_PROPERTY(bool remoteConfigured READ remoteConfigured NOTIFY serverChanged)
+    Q_PROPERTY(bool everConnected READ everConnected NOTIFY connectedChanged)
+    bool remoteConfigured() const { return m_remote.configured(); }
+    // Persisted: once this app has reached a LOCAL daemon it is the server's app,
+    // and the laptop connect setup never opens on its own again.
+    bool everConnected() const;
+    Q_INVOKABLE void discoverServers();
+    Q_INVOKABLE void setThisLend(const QVariantMap &patch);
+    Q_INVOKABLE void loadThisLend();   // -> thisLendLoaded(lend) (E22.02 Settings › This computer)
+    Q_INVOKABLE QVariantMap lendDefaults() const;
+    bool historyHasMore() const { return m_historyHasMore; }
+    bool historyLoadingOlder() const { return m_historyLoadingOlder; }
+    QString sessionBrain() const { return m_sessionBrain; }
+    QString sessionModel() const { return m_sessionModel; }
     QString sessionId() const { return m_sessionId; }
     QString status() const { return m_status; }
     QString agentMode() const { return m_agentMode; }
+    bool browserReady() const { return m_connected && !m_sessionId.isEmpty(); }
     QString coworkerSessionId() const { return m_coworkerSessionId; }
     bool driving() const { return m_driving; }
     bool mirroring() const { return m_mirroring; }
@@ -169,6 +236,7 @@ public:
     // voice.list_voices -> emits voicesListed(QVariantList) on response. Each row
     // is {id, label}; used by the Settings TTS voice picker.
     Q_INVOKABLE void listVoices();
+    Q_INVOKABLE void voiceConfig(const QString &action, const QString &key = {});
 
     // ---- Contract A v2 ------------------------------------------------------
     // session.create with explicit profile/title plus optional callback routing.
@@ -254,6 +322,10 @@ public:
     Q_INVOKABLE void listSessions();
     // session.history { session_id } -> sessionHistory(sessionId, events).
     Q_INVOKABLE void loadSessionHistory(const QString &sessionId);
+    // Fetch the next OLDER page of the open chat (scrolled to the top / "Load
+    // earlier") -> sessionHistoryOlder(sessionId, events). No-op when there's
+    // nothing older or a fetch is already in flight.
+    Q_INVOKABLE void loadOlderHistory();
     // Mission Control Replay (jarvis#66): load ANY session's full timeline
     // (ungated + keeps per-event ts) -> replayLoaded(session, events).
     Q_INVOKABLE void loadReplay(const QString &sessionId);
@@ -282,6 +354,24 @@ public:
     // auth.verify_pin { challenge_id, pin } -> authStateChanged(...,"approved") on
     // success, pinRejected() on a wrong PIN. The reliable local unlock fallback.
     Q_INVOKABLE void verifyPin(const QString &challengeId, const QString &pin);
+    // E10.12: first run with no reachable phone — set the recovery PIN, then unlock with it.
+    Q_INVOKABLE void setupRecoveryPin(const QString &challengeId, const QString &pin);
+    // E10.06: approve a pending ask with the recovery PIN (only works while no
+    // phone has approval keys — the daemon enforces it).
+    Q_INVOKABLE void approveWithRecoveryPin(const QString &approvalId, const QString &pin);
+    // E10.14 Settings: recovery PIN + approval phones -> recoveryPinStatus(map) / recoveryPinResult(ok, msg).
+    Q_INVOKABLE void loadRecoveryPinStatus();
+    // E11.07: stop everything (no fingerprint) / resume; scoped switches; incidents.
+    Q_INVOKABLE void emergencyStop(const QString &reason = QStringLiteral("stopped from the desktop"));
+    Q_INVOKABLE void emergencyResume();
+    Q_INVOKABLE void killSwitch(const QString &scope, const QString &id, bool stop);
+    Q_INVOKABLE void loadSecurity();
+    // E12.07 Passwords: typed here, never in a transcript, never queued offline.
+    Q_INVOKABLE void vaultList();
+    Q_INVOKABLE void vaultAdd(const QString &origin, const QString &username, const QString &password,
+                              const QString &profileId, const QString &mode);
+    Q_INVOKABLE void vaultRemove(const QString &id);
+    Q_INVOKABLE void setRecoveryPin(const QString &pin, const QString &currentPin);
 
     // ---- Memory (Contract A v3) --------------------------------------------
     // memory.list { limit? } -> memoriesListed(QVariantList).
@@ -352,6 +442,7 @@ public:
     // `when` is an optional natural cadence ("every day 09:00"); if `cron` is set it
     // wins. On success the list is refreshed.
     Q_INVOKABLE void scheduleCreate(const QVariantMap &spec);
+    Q_INVOKABLE QStringList availableTimeZones() const;
     // schedule.set_enabled{id,enabled}; refreshes the list on success.
     Q_INVOKABLE void scheduleSetEnabled(const QString &id, bool enabled);
     // schedule.remove{id}; refreshes the list on success.
@@ -437,6 +528,80 @@ public:
     //   {ts,tool,ok,risk,summary}.
     Q_INVOKABLE void auditList(int limit = 100);
 
+    // ---- E06.10 Tasks (durable task fabric) ---------------------------------
+    // task.list -> tasksListed(QVariantList of task objects).
+    Q_INVOKABLE void taskList();
+    // E08.10 Policy Studio: policy.* / grants.* only -> policyResult(method, result, error).
+    Q_INVOKABLE void policyCall(const QString &method, const QVariantMap &params = {});
+    // E13 the team: bots.* / inbox.* / ledger.* / team.* -> teamResult(method, result, error).
+    Q_INVOKABLE void teamCall(const QString &method, const QVariantMap &params = {});
+    Q_INVOKABLE void desktopBudgetCall(const QString &method, const QVariantMap &params = {});
+    // E14: profiles / usage / capacity / admission / capabilities / auth health
+    // -> intelResult(method, result, error).
+    Q_INVOKABLE void intelCall(const QString &method, const QVariantMap &params = {});
+    Q_INVOKABLE void connectGithubApp(const QUrl &keyFile, const QString &appId,
+                                       const QStringList &installationIds, const QStringList &repositories);
+    // E18.01: patch the interface prefs (detail, screens, motion, boot, pins).
+    Q_INVOKABLE void setUiPrefs(const QVariantMap &patch);
+    // E18.12: the boot sequence's real status (status.get {boot:true}).
+    // E18.15: the server's surface manifest (ui.manifest.get). ManifestPage
+    // renders its "table" pages and settings knobs generically. uiVerb only
+    // calls verbs the manifest itself declares (list/search/row/page/input).
+    Q_PROPERTY(QVariantMap uiManifest READ uiManifest NOTIFY uiManifestChanged)
+    QVariantMap uiManifest() const { return m_uiManifest; }
+    Q_INVOKABLE void loadUiManifest() { request(QStringLiteral("ui.manifest.get"), {}, QStringLiteral("__manifest__")); }
+    Q_INVOKABLE bool uiVerb(const QString &verb, const QVariantMap &params, const QString &tag);
+    Q_INVOKABLE void onboarding(const QString &method, const QVariantMap &params = {});
+    Q_INVOKABLE void watchOnboarding(const QString &sessionId);
+    Q_INVOKABLE void onboardingHistory(int sinceSeq);
+    Q_INVOKABLE QString formatChatMarkdown(const QString &markdown, const QColor &linkColor) const;
+    Q_INVOKABLE void loadChatAttachment(const QString &sessionId, const QString &fileId);
+    Q_INVOKABLE void sendOnboarding(const QString &text);
+    Q_INVOKABLE void stopOnboarding();
+    // E21.09: each bot's folder on THIS laptop (per OS: the settings live in this
+    // OS's install), synced both ways with the bot's server workspace.
+    Q_PROPERTY(QVariantMap botFolders READ botFolders NOTIFY botFoldersChanged)
+    Q_PROPERTY(QVariantMap syncStatus READ syncStatus NOTIFY syncStatusChanged)
+    QVariantMap botFolders() const;
+    QVariantMap syncStatus() const { return m_syncStatus; }
+    Q_INVOKABLE void setBotFolder(const QString &bot, const QString &path);
+    Q_INVOKABLE void syncBotFolder(const QString &bot);
+    Q_INVOKABLE void workspaceReviewCall(const QString &method, const QVariantMap &params, const QString &tag);
+    Q_INVOKABLE QString defaultBotFolder(const QString &botName) const;
+    // FolderDialog URL <-> local path (percent-decoding, Windows drive letters)
+    Q_INVOKABLE QString localPath(const QString &urlOrPath) const {
+        return urlOrPath.startsWith(QStringLiteral("file:")) ? QUrl(urlOrPath).toLocalFile() : urlOrPath; }
+    Q_INVOKABLE QString folderUrl(const QString &path) const { return QUrl::fromLocalFile(path).toString(); }
+    // One sync of bot <-> dir, outside the saved folders (the --sync-once smoke).
+    void syncFolderNow(const QString &bot, const QString &dir, FolderSync::Done done);
+    Q_INVOKABLE void bootStatus() { request(QStringLiteral("status.get"), QVariantMap{{QStringLiteral("boot"), true}}, QStringLiteral("__boot__")); }
+    // E18.10: decide one ask from any card. choice: once | task | standing | deny.
+    // An allow is forwarded to the phone (E10.06): the card then waits.
+    Q_INVOKABLE void decideApproval(const QString &approvalId, const QString &choice, const QString &note = QString());
+    QVariantList pendingApprovals() const;
+    QVariantMap approvalOutcomes() const { return m_approvalOutcomes; }
+    QVariantList actionHistory() const;
+    QString actionHistoryError() const { return m_actionHistoryError; }
+    Q_INVOKABLE void refreshActionHistory();
+    Q_INVOKABLE void cancelAction(const QString &actionId);
+    Q_INVOKABLE QVariantMap cachedAction(const QString &actionId) const;
+    Q_INVOKABLE void inspectAction(const QString &actionId);
+    // the effective Simple/Detailed level for one screen (override > global)
+    Q_INVOKABLE QString detailFor(const QString &screen) const;
+    QVariantMap uiPrefs() const { return m_uiPrefs; }
+    // E45.07: connect Google for the server from this computer's browser.
+    Q_INVOKABLE void connectGoogle(const QStringList &services, const QString &clientId = QString(),
+                                   const QString &clientSecret = QString());
+    // action: hold | resume | retry | cancel. Refreshes the list after.
+    Q_INVOKABLE void taskAction(const QString &action, const QString &id);
+    // affinity: "" (any) | server | laptop | phone
+    Q_INVOKABLE void taskReassign(const QString &id, const QString &affinity);
+    Q_INVOKABLE void taskCreate(const QString &title, const QString &prompt);
+
+    // ---- E04.07 Devices card ---------------------------------------------------
+    Q_INVOKABLE void devicesOverview();
+    Q_INVOKABLE void lendSet(const QString &deviceId, const QVariantMap &patch);
+
     // ---- Diff review actions (chat diff panel) -----------------------------
     // diff.stage / diff.commit / diff.revert / diff.open_pr {path?,message?} for the
     // active session. Best-effort: the daemon/brain may not implement these yet, so
@@ -494,9 +659,10 @@ public:
     // Speak arbitrary text via voice.tts (voice = tts_voice setting or empty -> the
     // daemon default). Same QMediaPlayer playback path as the STT round-trip reply.
     Q_INVOKABLE void speak(const QString &text);
-    // Ensure a dedicated voice coworker/coder session exists (so "what's on my
-    // screen" can use the computer-use screenshot tool). Reuses createSession.
+    // Resolve the executive's permanent conversation for voice.
     Q_INVOKABLE void ensureVoiceSession();
+    Q_INVOKABLE void loadVoiceWidgets();
+    QString voiceSessionId() const { return m_voiceSessionId; }
     // Ask the chat UI to start a fresh chat (emitted on launch/toggle-to-visible).
     void requestNewChat() { emit newChatRequested(); }
     // Voice MODE brain/model selection (mirrors the chat picker). Set before the
@@ -516,6 +682,8 @@ public:
     // The desktop never embeds QtWebEngine; it drives the engine's browser tools
     // over the per-session computer-use engine and renders the returned screenshot.
     // browser.status -> browserStatus(url,title,canBack,canForward).
+    Q_INVOKABLE void personalDesktopCall(const QString &method, const QString &botId, const QVariantMap &arguments = {});
+    Q_INVOKABLE void browserOperation(const QString &operation, const QVariantMap &arguments = {});
     Q_INVOKABLE void browserStatus();
     // browser.navigate{url}; browser.back/forward/reload; refreshes status+shot.
     Q_INVOKABLE void browserNavigate(const QString &url);
@@ -602,6 +770,10 @@ public:
     // Fire a desktop notification now (notify-send), used for client-side attention
     // cues (approval needed / schedule done) when the daemon does not push them.
     Q_INVOKABLE void notify(const QString &title, const QString &body);
+    void setReminderPresenter(std::function<bool(const QString &, const QString &)> presenter)
+    {
+        m_reminderPresenter = std::move(presenter);
+    }
 
     // ---- COMPUTER page (co-worker session + take-over + live video) --------
     // Start a co-worker session: session.create{profile:"coworker",target:"agent"}.
@@ -651,6 +823,13 @@ public:
     // from QML for an on-demand refresh).
     Q_INVOKABLE void pollFrame();
 
+    // E18.04: per-bot computer streams, one FrameProvider slot each
+    // ("image://jarvisframe/bot/<id>?<seq>"), so two bots stream at once.
+    // Ref-counted: every watcher calls watchBotDesktop(id, true) / (id, false).
+    Q_INVOKABLE void watchBotDesktop(const QString &botId, bool on, bool wake = false);
+    Q_INVOKABLE bool botDesktopUp(const QString &botId) const;
+    Q_INVOKABLE void setBotDesktopQuality(const QString &botId, int width, int fps);
+
     // ---- Generative widgets (CANVAS page) ----------------------------------
     // "Pop out" a rendered widget into a standalone frameless always-on-top
     // desktop window. Packages {id,title,spec} and emits spawnStandaloneWidget so
@@ -658,7 +837,9 @@ public:
     // mirroring the driving-overlay Instantiator). Routing through Bridge keeps a
     // single owner and lets a future engine-driven "pop out" reuse the same path.
     Q_INVOKABLE void popOutWidget(const QString &id, const QString &title,
-                                  const QVariant &spec);
+                                  const QVariant &spec, const QString &sessionId = {},
+                                  const QVariantMap &liveValues = {}, const QVariantMap &draft = {});
+    Q_INVOKABLE void watchPoppedWidget(const QString &widgetId, const QString &sessionId, bool watching);
 
     // Canvas management (writes the append-only bus the desktop + engine share).
     // canvasDelete appends {op:"remove",id}; canvasClear appends {op:"clear"}.
@@ -696,12 +877,42 @@ public:
     Q_INVOKABLE void removeWidgetViewer(const QString &scope);
 
     Q_INVOKABLE void refreshSavedWidgets();
-    Q_INVOKABLE void saveWidget(const QString &name, const QVariant &spec);
+    Q_INVOKABLE bool saveWidget(const QString &name, const QVariant &spec);
     Q_INVOKABLE void deleteSavedWidget(const QString &id);
     Q_INVOKABLE void renderSavedWidget(const QString &id, const QString &target);
 
+    // E08.09: the structured approval card for a pending ask (empty if none).
+    Q_INVOKABLE QVariantMap approvalCard(const QString &approvalId) const
+    {
+        return m_daemonAsks.value(approvalId).card;
+    }
+
 signals:
+    void policyResult(const QString &method, const QVariantMap &result, const QString &error);
+    void teamResult(const QString &method, const QVariantMap &result, const QString &error);
+    void desktopBudgetResult(const QString &method, const QVariantMap &result, const QString &error);
+    void teamChanged();
+    void intelResult(const QString &method, const QVariantMap &result, const QString &error);
+    void uiPrefsChanged();
+    void approvalsChanged();
+    void actionHistoryChanged();
+    void bootStatusLoaded(const QVariantMap &boot);
+    void uiManifestChanged();
+    void botFoldersChanged();
+    void workspaceReviewResult(const QString &tag, const QVariantMap &result, const QString &error);
+    void serversFound(const QVariantList &servers, const QString &error);
+    void lendSaved(bool ok, const QString &error);
+    void thisLendLoaded(const QVariantMap &lend);
+    void syncStatusChanged();
+    void onboardingState(const QVariantMap &state, const QString &error);
+    void onboardingEvent(const QVariantMap &event);
+    void onboardingEvents(const QVariantList &events);
+    void uiVerbResult(const QString &tag, const QString &verb, const QVariantMap &result, const QString &error);
+    void intelChanged();
     void connectedChanged();
+    void serverChanged();
+    void pairingResult(bool ok, const QString &message);
+    void outboxChanged();
     void sessionIdChanged();
     void statusChanged();
     void agentModeChanged();
@@ -714,6 +925,7 @@ signals:
 
     // Result of voice.list_voices: rows of {id, label} for the TTS picker.
     void voicesListed(const QVariantList &voices);
+    void voiceConfigResult(const QString &action, const QVariantMap &state, const QString &error);
     // Per-provider extras from voice.list_voices (emitted from the same reply):
     // STT/TTS provider rows ({id,label,available}) and a {provider: [voices]} map
     // so the picker can switch provider client-side without a round-trip.
@@ -756,6 +968,12 @@ signals:
     void connectorsChanged(); // emitted after connectors.add so the UI refreshes
     void sessionsListed(const QVariantList &sessions);
     void sessionHistory(const QString &sessionId, const QVariantList &events);
+    // An older page for the open chat, ascending; the panel PREPENDS it.
+    void sessionHistoryOlder(const QString &sessionId, const QVariantList &events);
+    void chatAttachmentLoaded(const QString &fileId, const QString &preview,
+                              const QString &error);
+    void historyPagingChanged();
+    void sessionMetaChanged();
     // Mission Control Replay: {session metadata map} + [{seq,ts,kind,...}].
     void replayLoaded(const QVariantMap &session, const QVariantList &events);
     // Fired when openSession finishes wiring a chosen session as current.
@@ -789,7 +1007,15 @@ signals:
     // auth.event push. "approved" unlocks the gate; "denied"/"expired" -> retry.
     void authStateChanged(const QString &challengeId, const QString &state);
     // A PIN unlock attempt was rejected (wrong PIN) — the LockGate shakes/clears.
-    void pinRejected();
+    void pinRejected(const QString &message = QString());
+    // E10.06: an Approve from this app went to the phone (code forwarded_to_phone)
+    // or needs the recovery PIN (no_approver) / was refused (bad_pin, locked_out).
+    void approvalForwarded(const QString &approvalId, const QString &code, const QString &message);
+    void recoveryPinStatus(const QVariantMap &status);
+    void emergencyReport(const QVariantMap &report, bool engaged);
+    void vaultListed(const QVariantList &entries, const QVariantList &profiles, const QString &error);
+    void securityLoaded(const QVariantList &switches, const QVariantList &incidents, bool globalStop);
+    void recoveryPinResult(bool ok, const QString &message);
 
     // ---- Memory results (Contract A v3) ------------------------------------
     // memory.list / memory.search both resolve here. `isSearch` lets the UI tell
@@ -874,6 +1100,9 @@ signals:
 
     // ---- Audit results ------------------------------------------------------
     void auditListed(const QVariantList &entries);
+    void tasksListed(const QVariantList &tasks);
+    void devicesOverviewLoaded(const QVariantMap &overview);
+    void taskActionFailed(const QString &message);
 
     // ---- Diff review results ------------------------------------------------
     void diffActionResult(const QString &action, const QString &path,
@@ -890,6 +1119,8 @@ signals:
     // ---- Voice MODE (orb) ---------------------------------------------------
     // Orb state changed: idle|listening|thinking|speaking.
     void voiceStateChanged();
+    void voiceSessionIdChanged();
+    void voiceWidgetHistory(const QVariantList &events);
     void handsFreeChanged();
     void voiceLevelChanged();
     // The transcript of a push-to-talk capture (also auto-sent to the session).
@@ -900,7 +1131,10 @@ signals:
                             bool canBack, bool canForward);
     // Latest browser screenshot as a base64 PNG (no data: prefix).
     void browserShot(const QString &b64Png);
+    void browserRequestFailed(const QString &operation, const QString &message);
+    void personalDesktopResult(const QString &botId, const QString &method, const QVariantMap &result, const QString &error);
     void browserSnapshotReady(const QVariantList &nodes);
+    void browserTabsReady(const QVariantList &tabs);
 
     // ---- Sub-agent tree -----------------------------------------------------
     // Flattened, ordered tree rows: {id,title,brain,status,depth,parent}.
@@ -948,6 +1182,7 @@ signals:
 
     // ---- COMPUTER page signals ---------------------------------------------
     void coworkerSessionIdChanged();
+    void browserReadyChanged();
     void drivingChanged();
     void mirroringChanged();
     // Fired when a co-worker session is fully created (nested desktop spawning).
@@ -957,6 +1192,8 @@ signals:
     // A new agent-desktop frame is in the FrameProvider; QML bumps its Image
     // source to "image://jarvisframe/agent?<seq>" to render it.
     void frameReady(int seq);
+    void botFrameReady(const QString &botId, int seq);
+    void botDesktopChanged(const QString &botId, bool up);
     // The agent's intended pointer (Wave 5 event bus): screen-normalized x,y in
     // [0,1] plus the action ("move"|"click"|"drag"|"scroll") and button. The
     // distinct-cursor overlay tracks this while `driving`.
@@ -1001,9 +1238,11 @@ signals:
     // for it (frameless, always-on-top), which also live-updates when a later
     // widgetRendered() arrives with the same id.
     void spawnStandaloneWidget(const QVariantMap &widget);
+    void poppedWidgetEvent(const QString &sessionId, const QVariantMap &event);
 
     // Surfaced protocol/transport errors for the UI.
     void errorOccurred(const QString &message);
+    void connectionErrorOccurred(const QString &message, bool trustFailure);
 
 private slots:
     void onConnected();
@@ -1012,6 +1251,17 @@ private slots:
     void onSocketError();
 
 private:
+    QPointer<QTcpServer> m_googleOAuthServer;
+
+    void probeLaptopClaude();
+    QVariantMap laptopCaps() const;
+    QString m_laptopClaudeVersion;
+
+    QString m_pinSetupChallenge, m_pinSetupPin; // E10.12: unlock right after the first PIN is set
+    QVariantList m_lastSwitches, m_lastIncidents; // E11
+    QVariantList m_vaultEntries, m_vaultProfiles; // E12
+    bool m_lastGlobalStop = false;
+
     int nextId();
     // Append one record (widget or {op:...}) to the widgets bus file.
     void appendWidgetBusRecord(const QJsonObject &record);
@@ -1028,7 +1278,7 @@ private:
     // change; on a fresh, sessionless chat the set is empty (we receive nothing).
     // Older daemons answer unknown_method, which is swallowed (we then rely on the
     // existing client-side session filter as before).
-    void syncSubscriptions();
+    void syncSubscriptions(bool resume = false);
 
     // COMPUTER page helpers.
     void setDriving(bool d);
@@ -1100,7 +1350,8 @@ private:
     // ---- Browser helpers (per-session engine HTTP) --------------------------
     // POST a browser tool to the engine and route the reply to a handler tag.
     void engineBrowserCall(const QString &tag, const QVariantMap &body);
-    QString engineBase() const;
+    void refreshCoworkerBrowser();
+    void setCoworkerBrowserEndpoint(int port, const QString &bearer);
 
     static QString readControlToken();
     static QString controlUrl();
@@ -1108,8 +1359,30 @@ private:
 
     QWebSocket *m_socket = nullptr;
     bool m_connected = false;
+    // E05.05 server-unreachable state: held outbox, per-session seq cursor,
+    // auto-reconnect with backoff, resume with since_seq.
+    jarvis::ClientOutbox m_outbox;
+    QHash<int, QString> m_inflightRequestIds; // message id -> outbox request_id
+    QTimer *m_reconnectTimer = nullptr;
+    int m_reconnectDelayMs = 1000;
+    bool m_everConnected = false;
+    void flushOutbox();
+    void scheduleReconnect();
+    // E43.03 remote client state.
+    RemoteServer m_remote;
+    bool m_remoteMode = false;
+    bool m_remoteAuthed = false;
+    bool m_remoteBlocked = false;    // refused / identity changed: wait for re-pair
+    QString m_pairUrl, m_pairCode;   // a pairing in progress
+    QTimer *m_liveTimer = nullptr;   // latency ping + heartbeat
+    qint64 m_pingSentMs = 0;
+    int m_latencyMs = -1;
+    int m_liveTicks = 0;
+    void onSessionReady();
+    bool handleRemoteHandshake(const QJsonObject &obj);
     int m_idCounter = 0;
     QString m_sessionId;
+    QString m_onboardingSession;
     QString m_status = QStringLiteral("disconnected");
     // A chat message typed before any session existed; the auto-created session's
     // session.create response flushes it (no-buttons first-turn send).
@@ -1118,12 +1391,28 @@ private:
 
     // Maps request id -> the method that originated it, so responses can be routed.
     QHash<int, QString> m_pending;
+    // E21.09: request -> callback (FolderSync's workspace.* calls)
+    QHash<int, FolderSync::Reply> m_callbacks;
+    int callWith(const QString &method, const QVariantMap &params, FolderSync::Reply reply);
+    FolderSync *m_folderSync = nullptr;
+    QVariantMap m_syncStatus;
+    QTimer *m_syncTimer = nullptr;
+    void syncAllFolders();
     // Optional per-request context (e.g. the mcp id for mcp.test, the session id
     // for session.history) so async results can be tagged on completion.
     QHash<int, QString> m_pendingCtx;
     // True while a session opened from the Sessions page is being loaded, so the
     // history response can be surfaced as a chat load rather than a list refresh.
     bool m_openingSession = false;
+    // Windowed history cursor for the open session (see session.history compact).
+    bool m_historyHasMore = false;
+    bool m_historyLoadingOlder = false;
+    int m_historyOldestSeq = -1;
+    QString m_sessionBrain;
+    QString m_sessionModel;
+    void setHistoryPaging(bool hasMore, bool loadingOlder, int oldestSeq);
+    void setSessionMeta(const QString &brain, const QString &model);
+    void requestHistoryPage(const QString &sessionId, int beforeSeq, const QString &ctx);
     // True between our OWN session.create request and its reply, so the daemon's
     // session.opened broadcast (which arrives BEFORE the reply) isn't mistaken for a
     // foreign session and doesn't hijack/navigate the active chat.
@@ -1135,6 +1424,31 @@ private:
     bool m_mirroring = false;
     bool m_hasAgentDesktop = false;
     int m_frameSeq = 0;
+    struct BotDesk {
+        QString url, bearer, relayWatch;
+        qint64 relayLastFrame = 0;
+        int relayPending = 0;
+        bool relayLive = false;
+        int liveWidth = 960, liveFps = 4;
+        QTimer *timer = nullptr;
+        QPointer<QNetworkReply> reply;
+        int seq = 0, refs = 0, wakeRefs = 0, idleTicks = 0;
+        bool up = false;
+    };
+    QHash<QString, BotDesk> m_botDesks;
+    QVariantMap m_uiManifest;
+    QSet<QString> m_uiVerbs;   // verbs the manifest declares (uiVerb allowlist)
+    void botDeskTick(const QString &botId);
+    void stopDesktopRelay(const QString &watch);
+    QString remoteMirrorSession() const;
+    void clearMirrorFrame();
+    void refreshRemoteMirror();
+    void handleDesktopFrame(const QByteArray &frame);
+    QString m_mirrorRelayWatch;
+    QString m_mirrorRelaySession;
+    int m_mirrorRelayPending = 0;
+    qint64 m_mirrorRetryAfter = 0;
+    qint64 m_mirrorLastFrame = 0;
 
     // Live-video poller (per-session computer-use engine GET /video/frame).
     FrameProvider *m_frameProvider = nullptr;
@@ -1143,6 +1457,12 @@ private:
     QTimer *m_frameTimer = nullptr;
     QString m_videoBase;     // engine base url, e.g. http://127.0.0.1:8810
     QString m_videoBearer;   // cached computer-use bearer (from config.yaml)
+    int m_browserTabId = -1;
+    int m_browserPort = 0;
+    QString m_browserBearer;
+    quint64 m_browserEndpointGeneration = 0;
+    bool m_browserShotPending = false;
+    bool m_browserStatusPending = false;
 
     // ---- System stats (real, polled) ---------------------------------------
     void pollStats();           // read /proc, kick the async GPU probe
@@ -1178,6 +1498,31 @@ private:
     // ask_user question files watcher (+ ids already surfaced, to dedupe).
     QFileSystemWatcher *m_questionWatcher = nullptr;
     QSet<QString> m_seenQuestions;
+    // E44.03: SECURITY asks (trust-policy/phone/command-scan/plan/install
+    // approvals) come from the DAEMON approval registry (approval.requested /
+    // approval.list), not the file bus. They render through the same
+    // agentQuestion card; answerQuestion() turns the tapped option into a
+    // structured approval.respond allow/deny — free text can only ever deny.
+    struct DaemonAsk {
+        QString sessionId;
+        QString allowLabel; // options[0]
+        QString denyLabel;  // options[1]
+        QString kind;
+        // E08.09: the server's structured card + label -> once|task|standing|deny.
+        QVariantMap card;
+        QHash<QString, QString> labelScope;
+        QString question;
+        qint64 at = 0;
+        bool waitingFinger = false; // E10.06: allowed here, waiting for the phone
+    };
+    QHash<QString, DaemonAsk> m_daemonAsks;
+    QVariantMap m_approvalOutcomes;
+    void surfaceDaemonAsk(const QJsonObject &data, bool announce = true);
+    QHash<QString, QVariantMap> m_actions;
+    QHash<QString, QVariantMap> m_inspectedActions;
+    QSet<QString> m_actionInspections;
+    QString m_actionHistoryError;
+    bool updateAction(const QVariantMap &action);
 
     // render_widget file-bus poller (widgets.jsonl) + last byte offset.
     QTimer *m_widgetTimer = nullptr;
@@ -1188,6 +1533,9 @@ private:
     // m_pageScope is the single visible page's lease (swapped on navigation);
     // popped-out widget windows add their own "widget:<id>" entries.
     QHash<QString, QString> m_widgetViewers;
+    QHash<QString, QString> m_poppedWidgetSessions;
+    QCache<QString, QString> m_chatAttachmentPreviews{8 * 1024 * 1024};
+    QSet<QString> m_chatAttachmentRequests;
     QString m_pageScope;
     QTimer *m_viewerHeartbeat = nullptr;
     void sendWidgetViewing(const QString &scope, bool active, const QString &kind);
@@ -1233,9 +1581,6 @@ private:
     // ---- Voice MODE (QtMultimedia capture + playback, orb state) ------------
     QString m_voiceState = QStringLiteral("idle");
     QString m_agentMode = QStringLiteral("coworker"); // plan|build|coworker (settings.get)
-    QString m_ttsVoice;                 // preferred TTS slug (from settings.get)
-    QString m_sttProvider = QStringLiteral("voxtral"); // STT provider (settings.get)
-    QString m_ttsProvider = QStringLiteral("voxtral"); // TTS provider (settings.get)
     // Capture: QAudioSource pulls int16 mono 16k PCM into m_voiceIo's buffer.
     QAudioSource *m_audioSource = nullptr;
     QIODevice *m_voiceIo = nullptr;     // the QAudioSource pull device (owned by it)
@@ -1254,14 +1599,17 @@ private:
     // Pending TTS REQUESTS (text not yet sent), drained one at a time so the
     // generated audio is appended to m_ttsQueue in strict order. `voiceMode`
     // tags the voice-mode path (drives orb + hands-free resume).
-    struct TtsReq { QString text; bool voiceMode; };
+    struct TtsReq { QString text; bool voiceMode; QString sessionId; };
     QList<TtsReq> m_ttsReqQueue;
     bool m_ttsReqInFlight = false;     // a voice.tts request is awaiting its reply
     bool m_ttsPlaying = false;         // a clip is currently on the player
     int m_ttsTmpSeq = 0;               // ping-pong temp-file index (avoid rewriting in-use path)
     // The dedicated voice session id (coworker/coder), so "what's on my screen"
     // works. Mirrors m_sessionId once created; we (re)use createSession.
+    void queueMessageFor(const QString &sessionId, const QString &text, const QVariantList &images);
     QString m_voiceSessionId;
+    QString m_pendingVoiceText;
+    bool m_voiceOpening = false;
     QString m_voiceBrain;   // preferred brain for the voice session (codex/claude)
     QString m_voiceModel;   // preferred model for the voice session
     // True while a voice-mode STT turn is in flight, so the transcript reply is
@@ -1281,4 +1629,8 @@ private:
 
     // ---- Notifications ------------------------------------------------------
     bool m_notify = true;               // mirror of settings.notifications.enabled
+    std::function<bool(const QString &, const QString &)> m_reminderPresenter;
+    bool postDesktopNotification(const QString &title, const QString &body);
+    QVariantMap m_uiPrefs;
+    void applyUiPrefs(const QVariantMap &prefs);
 };

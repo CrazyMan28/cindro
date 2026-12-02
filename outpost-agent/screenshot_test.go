@@ -76,6 +76,12 @@ func TestCaptureScreenConcurrent(t *testing.T) {
 	if runtime.GOOS != "windows" && chooseLinuxTool(exec.LookPath) == nil {
 		t.Skip("no screenshot tool available in this environment")
 	}
+	// A capture tool on PATH is not enough on Linux: headless CI boxes (and
+	// GitHub's ubuntu-latest) ship ImageMagick's `import` with no X/Wayland
+	// display, so every capture exits 1. Skip instead of failing there.
+	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+		t.Skip("no X11/Wayland display to capture in this environment")
+	}
 
 	const n = 4
 	var wg sync.WaitGroup

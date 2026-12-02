@@ -72,11 +72,13 @@ if ( set -e
         --distpath "$APPDIR/usr/bin/engine" --workpath "$BUILD/pyi-appimg" \
         --collect-data jsonschema_specifications --collect-data jsonschema \
         --copy-metadata mcp \
+        --add-data "$REPO/computer-use/extension:extension" \
         --collect-all faster_whisper --collect-all ctranslate2 --collect-all av \
         --collect-all onnxruntime \
         --collect-data huggingface_hub --copy-metadata huggingface_hub \
         --copy-metadata tokenizers \
         --collect-submodules yt_dlp --collect-data yt_dlp \
+        --collect-data computer_use_mcp --collect-submodules pywayland \
         --collect-submodules computer_use_mcp "$BUILD/engine_entry.py" >/dev/null
    ); then
   say "engine bundled."
@@ -131,8 +133,8 @@ HERE="$(dirname "$(readlink -f "${0}")")"
 unset PYTHONPATH
 L="$HERE/usr/lib"
 # global computer-use engine (:8794) — PyInstaller, brings its own libs.
-if [ -x "$HERE/usr/bin/engine/jarvis-engine" ] && ! pgrep -f computer_use_mcp >/dev/null 2>&1; then
-  "$HERE/usr/bin/engine/jarvis-engine" >/dev/null 2>&1 &
+if [ -x "$HERE/usr/bin/engine/jarvis-engine/jarvis-engine" ] && ! pgrep -f 'computer_use_mcp|jarvis-engine' >/dev/null 2>&1; then
+  "$HERE/usr/bin/engine/jarvis-engine/jarvis-engine" >/dev/null 2>&1 &
 fi
 # outpost-mcp (:8798, pair/exec/screenshot remote machines) — PyInstaller,
 # self-contained. Its own bundled agent-bin/ (Go outpost-agent binaries for
@@ -262,6 +264,15 @@ for n in libpipewire-0.3 libpulse libpulsecommon libasound libudev libsystemd; d
   for f in "$APPDIR"/usr/lib/"$n"*; do [ -e "$f" ] && { rm -f "$f"; pruned=$((pruned+1)); }; done
 done
 say "pruned $pruned host-provided libs"
+
+# appimagetool's continuous build (2026-10-29+) refuses an AppDir whose .DirIcon is
+# missing, a symlink, or broken ("No valid .DirIcon"), and only resolves the desktop
+# file's Icon= as .png/.xpm. linuxdeploy only symlinks the SVG, so ship real files:
+# cindro.png is packaging/cindro.svg rendered at 256x256
+# (rsvg-convert -w 256 -h 256 packaging/cindro.svg -o packaging/cindro.png).
+install -m644 "$REPO/packaging/cindro.png" "$APPDIR/cindro.png"
+rm -f "$APPDIR/.DirIcon"
+install -m644 "$REPO/packaging/cindro.png" "$APPDIR/.DirIcon"
 
 # Package the pruned AppDir with appimagetool.
 say "Packaging with appimagetool..."

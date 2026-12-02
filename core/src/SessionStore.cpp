@@ -1,6 +1,7 @@
 #include "jarvis/SessionStore.h"
 #include "jarvis/DataPaths.h"
 #include "jarvis/FtsQuery.h"
+#include "jarvis/SchemaMigrator.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -8,6 +9,8 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
+#include <algorithm>
+#include <limits>
 
 namespace jarvis {
 
@@ -62,6 +65,7 @@ QJsonObject SessionRow::toJson() const
     obj.insert(QStringLiteral("target_ref"), targetRef);
     obj.insert(QStringLiteral("created"), created);
     obj.insert(QStringLiteral("updated"), updated);
+    obj.insert(QStringLiteral("standing_bot_id"), standingBotId);
     return obj;
 }
 
@@ -102,6 +106,7 @@ bool SessionStore::open(const QString &dbPath, const QString &connectionName)
     // Pragmas for durability + concurrent readers.
     exec(QStringLiteral("PRAGMA journal_mode=WAL"));
     exec(QStringLiteral("PRAGMA foreign_keys=ON"));
+    exec(QStringLiteral("PRAGMA busy_timeout=3000"));
 
     return migrate();
 }
@@ -137,108 +142,152 @@ bool SessionStore::exec(const QString &sql, QString *err)
 
 bool SessionStore::migrate()
 {
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS sessions ("
-            " id TEXT PRIMARY KEY,"
-            " title TEXT,"
-            " profile TEXT,"
-            " brain TEXT,"
-            " model TEXT,"
-            " thread_id TEXT,"
-            " state TEXT,"
-            " created INTEGER,"
-            " updated INTEGER)")))
-        return false;
-    // Subagent support migration: link a child session to its parent + record
-    // the custom-agent name it runs as. SQLite has no "ADD COLUMN IF NOT EXISTS";
-    // a duplicate-column error on an already-migrated DB is expected and ignored.
-    exec(QStringLiteral("ALTER TABLE sessions ADD COLUMN parent_session_id TEXT DEFAULT ''"));
-    exec(QStringLiteral("ALTER TABLE sessions ADD COLUMN agent TEXT DEFAULT ''"));
-    // Persistent goals / auto-continuation (jarvis#76 item 9) — additive, same
-    // ignore-duplicate-column pattern as above.
-    exec(QStringLiteral("ALTER TABLE sessions ADD COLUMN goals TEXT DEFAULT ''"));
-    exec(QStringLiteral("ALTER TABLE sessions ADD COLUMN continuation_count INTEGER DEFAULT 0"));
-    // Proxmox workload manager: a session fired by a schedule inherits that
-    // schedule's targetRef (e.g. "proxmox-<hostname>") so makeBrain() can route
-    // the api brain at the right remote MCP endpoint. Same ignore-duplicate-
-    // column pattern as the migrations above.
-    exec(QStringLiteral("ALTER TABLE sessions ADD COLUMN target_ref TEXT DEFAULT ''"));
+    // E06.01: versioned migrations (component "sessions"). Step 1 is the
+    // baseline and is idempotent, so a jarvis.db created by any older build --
+    // whichever subset of the old ad-hoc ALTER TABLEs it went through -- is
+    // brought to the current shape and adopted as version 1. Add new schema
+    // changes as step 2, 3, ... (one-shot, transactional), never by editing
+    // step 1.
+    SchemaMigrator mig(m_db, QStringLiteral("sessions"));
+    mig.setBaselineProbeTable(QStringLiteral("sessions"));
+    mig.addStep(1, QStringLiteral("baseline: sessions, events, mcp_servers, plugins, tasks, push_tokens"),
+                [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        if (!M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS sessions ("
+                " id TEXT PRIMARY KEY,"
+                " title TEXT,"
+                " profile TEXT,"
+                " brain TEXT,"
+                " model TEXT,"
+                " thread_id TEXT,"
+                " state TEXT,"
+                " created INTEGER,"
+                " updated INTEGER)"), err))
+            return false;
+        // Columns added over time by the old ad-hoc ALTERs (subagents,
+        // persistent goals, proxmox target_ref). Same names/defaults as before.
+        if (!M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("parent_session_id"), QStringLiteral("TEXT DEFAULT ''"), err) ||
+            !M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("agent"), QStringLiteral("TEXT DEFAULT ''"), err) ||
+            !M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("goals"), QStringLiteral("TEXT DEFAULT ''"), err) ||
+            !M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("continuation_count"), QStringLiteral("INTEGER DEFAULT 0"), err) ||
+            !M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("target_ref"), QStringLiteral("TEXT DEFAULT ''"), err))
+            return false;
 
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS events ("
-            " session_id TEXT,"
-            " seq INTEGER,"
-            " json TEXT,"
-            " ts INTEGER,"
-            " PRIMARY KEY(session_id, seq))")))
-        return false;
+        if (!M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS events ("
+                " session_id TEXT,"
+                " seq INTEGER,"
+                " json TEXT,"
+                " ts INTEGER,"
+                " PRIMARY KEY(session_id, seq))"), err))
+            return false;
+        if (!M::exec(db, QStringLiteral(
+                "CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, seq)"), err))
+            return false;
 
-    exec(QStringLiteral(
-        "CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, seq)"));
+        if (!M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS mcp_servers ("
+                " id TEXT PRIMARY KEY,"
+                " name TEXT,"
+                " transport TEXT,"
+                " endpoint TEXT,"
+                " token TEXT,"
+                " enabled INTEGER,"
+                " builtin INTEGER,"
+                " risk TEXT,"
+                " created INTEGER)"), err))
+            return false;
+        // Google-connectors framework: brain-injectable env-var map.
+        if (!M::addColumnIfMissing(db, QStringLiteral("mcp_servers"), QStringLiteral("env"), QStringLiteral("TEXT DEFAULT ''"), err))
+            return false;
+
+        if (!M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS plugins ("
+                " id TEXT PRIMARY KEY,"
+                " installed INTEGER,"
+                " enabled INTEGER,"
+                " verified INTEGER DEFAULT 0,"
+                " granted_perms TEXT DEFAULT '',"
+                " updated INTEGER)"), err))
+            return false;
+        // Wave 7: verification verdict + granted permissions.
+        if (!M::addColumnIfMissing(db, QStringLiteral("plugins"), QStringLiteral("verified"), QStringLiteral("INTEGER DEFAULT 0"), err) ||
+            !M::addColumnIfMissing(db, QStringLiteral("plugins"), QStringLiteral("granted_perms"), QStringLiteral("TEXT DEFAULT ''"), err))
+            return false;
+
+        // Contract C: queued tasks (task.queue / task.list).
+        if (!M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS tasks ("
+                " id TEXT PRIMARY KEY,"
+                " device_id TEXT,"
+                " text TEXT,"
+                " when_at INTEGER,"
+                " state TEXT,"
+                " session_id TEXT,"
+                " created INTEGER,"
+                " updated INTEGER)"), err))
+            return false;
+
+        // Contract C: per-device FCM push tokens (push.register).
+        return M::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS push_tokens ("
+                " device_id TEXT PRIMARY KEY,"
+                " fcm_token TEXT,"
+                " updated INTEGER)"), err);
+    });
+    mig.addStep(2, QStringLiteral("canonical bot conversations"), [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        return M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("standing_bot_id"),
+                                     QStringLiteral("TEXT"), err)
+            && M::exec(db, QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_standing_bot"
+                                          " ON sessions(standing_bot_id) WHERE standing_bot_id IS NOT NULL"), err);
+    });
+    mig.addStep(3, QStringLiteral("idempotent user message IDs"), [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        return M::addColumnIfMissing(db, QStringLiteral("events"), QStringLiteral("message_id"), QStringLiteral("TEXT"), err)
+            && M::exec(db, QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_user_message"
+                                          " ON events(session_id,message_id) WHERE message_id IS NOT NULL"), err);
+    });
+    mig.addStep(4, QStringLiteral("indexed chat widgets and attachments"), [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        return M::addColumnIfMissing(db, QStringLiteral("events"), QStringLiteral("widget_id"), QStringLiteral("TEXT"), err)
+            && M::addColumnIfMissing(db, QStringLiteral("events"), QStringLiteral("widget_live"), QStringLiteral("INTEGER DEFAULT 0"), err)
+            && M::addColumnIfMissing(db, QStringLiteral("events"), QStringLiteral("attachment_id"), QStringLiteral("TEXT"), err)
+            && M::exec(db, QStringLiteral("CREATE INDEX IF NOT EXISTS idx_events_widget"
+                                          " ON events(session_id,widget_id,seq) WHERE widget_id IS NOT NULL"), err)
+            && M::exec(db, QStringLiteral("CREATE INDEX IF NOT EXISTS idx_events_live_widgets"
+                                          " ON events(session_id,widget_id,seq) WHERE widget_live=1"), err)
+            && M::exec(db, QStringLiteral("CREATE INDEX IF NOT EXISTS idx_events_widget_public"
+                                          " ON events(widget_id,session_id) WHERE widget_id IS NOT NULL"), err)
+            && M::exec(db, QStringLiteral("CREATE INDEX IF NOT EXISTS idx_events_widget_time"
+                                          " ON events(session_id,ts) WHERE widget_id IS NOT NULL"), err)
+            && M::exec(db, QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_attachment"
+                                          " ON events(session_id,attachment_id) WHERE attachment_id IS NOT NULL"), err);
+    });
+    mig.addStep(5, QStringLiteral("idempotent teammate messages"), [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        return M::addColumnIfMissing(db, QStringLiteral("events"), QStringLiteral("inbox_message_id"),
+                                     QStringLiteral("INTEGER"), err)
+            && M::exec(db, QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_teammate_message"
+                                          " ON events(session_id,inbox_message_id) WHERE inbox_message_id IS NOT NULL"), err);
+    });
+    const SchemaMigrator::Result mr = mig.run();
+    if (!mr.ok) {
+        m_lastError = mr.error;
+        return false;
+    }
 
     // Cross-session full-text search (jarvis#76 item 1): FTS5 mirror of the
     // searchable text of each event, kept in sync manually like memories_fts.
-    // Soft-fail: if FTS5 is unavailable searchEvents() degrades to LIKE.
+    // Soft-fail: if FTS5 is unavailable searchEvents() degrades to LIKE, so it
+    // stays OUTSIDE the versioned steps (a build without FTS5 must not be stuck
+    // at a lower version forever).
     if (exec(QStringLiteral(
             "CREATE VIRTUAL TABLE IF NOT EXISTS events_fts"
             " USING fts5(session_id UNINDEXED, seq UNINDEXED, body)"))) {
         backfillEventsFts();
     }
-
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS mcp_servers ("
-            " id TEXT PRIMARY KEY,"
-            " name TEXT,"
-            " transport TEXT,"
-            " endpoint TEXT,"
-            " token TEXT,"
-            " enabled INTEGER,"
-            " builtin INTEGER,"
-            " risk TEXT,"
-            " created INTEGER)")))
-        return false;
-    // Google-connectors framework migration: add the brain-injectable env-var
-    // map column to an mcp_servers table created before it existed. SQLite has
-    // no "ADD COLUMN IF NOT EXISTS"; a duplicate-column error on an already-
-    // migrated DB is expected and ignored (like the plugins ALTERs below).
-    exec(QStringLiteral("ALTER TABLE mcp_servers ADD COLUMN env TEXT DEFAULT ''"));
-
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS plugins ("
-            " id TEXT PRIMARY KEY,"
-            " installed INTEGER,"
-            " enabled INTEGER,"
-            " verified INTEGER DEFAULT 0,"
-            " granted_perms TEXT DEFAULT '',"
-            " updated INTEGER)")))
-        return false;
-    // Wave 7 migration: add the verification verdict + granted-permissions
-    // columns to a plugins table created before they existed. SQLite has no
-    // "ADD COLUMN IF NOT EXISTS"; a duplicate-column error on an already-migrated
-    // DB is expected and ignored.
-    exec(QStringLiteral("ALTER TABLE plugins ADD COLUMN verified INTEGER DEFAULT 0"));
-    exec(QStringLiteral("ALTER TABLE plugins ADD COLUMN granted_perms TEXT DEFAULT ''"));
-
-    // Contract C: queued tasks (task.queue / task.list).
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS tasks ("
-            " id TEXT PRIMARY KEY,"
-            " device_id TEXT,"
-            " text TEXT,"
-            " when_at INTEGER,"
-            " state TEXT,"
-            " session_id TEXT,"
-            " created INTEGER,"
-            " updated INTEGER)")))
-        return false;
-
-    // Contract C: per-device FCM push tokens (push.register).
-    if (!exec(QStringLiteral(
-            "CREATE TABLE IF NOT EXISTS push_tokens ("
-            " device_id TEXT PRIMARY KEY,"
-            " fcm_token TEXT,"
-            " updated INTEGER)")))
-        return false;
 
     // Seed the built-in computer-use MCP server exactly once (idempotent).
     {
@@ -270,15 +319,15 @@ bool SessionStore::migrate()
     return true;
 }
 
-bool SessionStore::create(const SessionRow &row)
+bool SessionStore::create(const SessionRow &row, const QString &standingBotId)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
         "INSERT INTO sessions"
         " (id,title,profile,brain,model,thread_id,state,parent_session_id,agent,"
-        "  goals,continuation_count,target_ref,created,updated)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
+        "  goals,continuation_count,target_ref,created,updated,standing_bot_id)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"));
     q.addBindValue(row.id);
     q.addBindValue(row.title);
     q.addBindValue(row.profile);
@@ -293,6 +342,7 @@ bool SessionStore::create(const SessionRow &row)
     q.addBindValue(row.targetRef);
     q.addBindValue(row.created != 0 ? row.created : now);
     q.addBindValue(row.updated != 0 ? row.updated : now);
+    q.addBindValue(standingBotId.isEmpty() ? QString() : standingBotId);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return false;
@@ -300,10 +350,67 @@ bool SessionStore::create(const SessionRow &row)
     return true;
 }
 
+QString SessionStore::standingSession(const QString &botId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT id FROM sessions WHERE standing_bot_id=?"));
+    q.addBindValue(botId);
+    return q.exec() && q.next() ? q.value(0).toString() : QString();
+}
+
+bool SessionStore::promoteExecutiveSession(const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE sessions SET standing_bot_id='exec' WHERE id=?"
+                             " AND target_ref='executive-onboarding' AND standing_bot_id IS NULL"
+                             " AND NOT EXISTS (SELECT 1 FROM sessions WHERE standing_bot_id='exec')"));
+    q.addBindValue(sessionId);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return q.numRowsAffected() == 1 || !standingSession(QStringLiteral("exec")).isEmpty();
+}
+
+bool SessionStore::restoreStandingExecutiveSession(const QString &setupId, const QString &standingId)
+{
+    if (!m_db.transaction()) {
+        m_lastError = m_db.lastError().text();
+        return false;
+    }
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE sessions SET standing_bot_id=NULL WHERE id=?"
+                             " AND target_ref='executive-onboarding' AND standing_bot_id='exec'"));
+    q.addBindValue(setupId);
+    if (q.exec() && q.numRowsAffected() == 1 &&
+        adoptStandingSession(QStringLiteral("exec"), standingId) && m_db.commit())
+        return true;
+    m_db.rollback();
+    return false;
+}
+
+QString SessionStore::standingBot(const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT standing_bot_id FROM sessions WHERE id=?"));
+    q.addBindValue(sessionId);
+    return q.exec() && q.next() ? q.value(0).toString() : QString();
+}
+
+bool SessionStore::adoptStandingSession(const QString &botId, const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE sessions SET standing_bot_id=? WHERE id=?"
+                             " AND standing_bot_id IS NULL AND coalesce(parent_session_id,'')=''"));
+    q.addBindValue(botId);
+    q.addBindValue(sessionId);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
 namespace {
 constexpr const char *kSessionCols =
     "id,title,profile,brain,model,thread_id,state,parent_session_id,agent,"
-    "goals,continuation_count,target_ref,created,updated";
+    "goals,continuation_count,target_ref,created,updated,standing_bot_id";
 
 SessionRow sessionRowFromQuery(const QSqlQuery &q)
 {
@@ -322,6 +429,7 @@ SessionRow sessionRowFromQuery(const QSqlQuery &q)
     row.targetRef = q.value(11).toString();
     row.created = q.value(12).toLongLong();
     row.updated = q.value(13).toLongLong();
+    row.standingBotId = q.value(14).toString();
     return row;
 }
 } // namespace
@@ -397,6 +505,21 @@ bool SessionStore::updateThreadId(const QString &id, const QString &threadId)
     return true;
 }
 
+bool SessionStore::updateBrain(const QString &id, const QString &brain, const QString &model)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE sessions SET brain=?, model=?, thread_id='', updated=? WHERE id=?"));
+    q.addBindValue(brain);
+    q.addBindValue(model.isNull() ? QStringLiteral("") : model);
+    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    q.addBindValue(id);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return q.numRowsAffected() > 0;
+}
+
 bool SessionStore::setGoals(const QString &id, const QString &goals)
 {
     QSqlQuery q(m_db);
@@ -464,7 +587,8 @@ bool SessionStore::deleteSession(const QString &id)
     return true;
 }
 
-int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEvent &ev)
+int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEvent &ev,
+                              qint64 *tsOut)
 {
     // Compute next seq for this session.
     int seq = 0;
@@ -486,15 +610,36 @@ int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEve
 
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
-        "INSERT INTO events (session_id,seq,json,ts) VALUES (?,?,?,?)"));
+        "INSERT INTO events (session_id,seq,json,ts,message_id,widget_id,widget_live,attachment_id,inbox_message_id)"
+        " VALUES (?,?,?,?,?,?,?,?,?)"));
     q.addBindValue(sessionId);
     q.addBindValue(seq);
     q.addBindValue(QString::fromUtf8(json));
-    q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    q.addBindValue(nowMs);
+    const QString role = ev.fields.value(QStringLiteral("role")).toString();
+    const bool trackedMessage = ev.kind == NormalizedBrainEvent::Kind::Message &&
+        (role == QStringLiteral("user") || role == QStringLiteral("teammate") ||
+         (role == QStringLiteral("assistant") && ev.fields.value(QStringLiteral("source")) == QStringLiteral("reminder")));
+    const QString messageId = trackedMessage ? ev.fields.value(QStringLiteral("message_id")).toString() : QString();
+    q.addBindValue(messageId.isEmpty() ? QString() : messageId);
+    const bool widget = ev.kind == NormalizedBrainEvent::Kind::ChatCard &&
+        ev.fields.value(QStringLiteral("card_type")) == QStringLiteral("widget");
+    q.addBindValue(widget ? ev.fields.value(QStringLiteral("card_id")).toString() : QString());
+    q.addBindValue(widget && !ev.fields.value(QStringLiteral("spec")).toObject()
+                                      .value(QStringLiteral("bindings")).toObject().isEmpty());
+    q.addBindValue(ev.kind == NormalizedBrainEvent::Kind::Attachment
+        ? ev.fields.value(QStringLiteral("file_id")).toString() : QString());
+    const qint64 inboxId = ev.kind == NormalizedBrainEvent::Kind::Message &&
+        ev.fields.value(QStringLiteral("role")) == QStringLiteral("teammate")
+        ? ev.fields.value(QStringLiteral("inbox_message_id")).toInteger() : 0;
+    q.addBindValue(inboxId > 0 ? QVariant(inboxId) : QVariant());
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return -1;
     }
+    if (tsOut)
+        *tsOut = nowMs;
 
     // Keep the FTS mirror in sync. Unlike memories_fts (upserts by id), seq
     // was freshly allocated above so no prior FTS row can exist — a plain
@@ -510,6 +655,91 @@ int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEve
         ins.exec(); // soft: base row already written; search just won't see it
     }
     return seq;
+}
+
+std::optional<SessionStore::WidgetHistory> SessionStore::widgetHistory(const QString &sessionId, const QString &widgetId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT (SELECT MIN(seq) FROM events WHERE session_id=:session AND widget_id=:widget),ts,json "
+                             "FROM events WHERE session_id=:session AND widget_id=:widget ORDER BY seq DESC LIMIT 1"));
+    q.bindValue(QStringLiteral(":session"), sessionId);
+    q.bindValue(QStringLiteral(":widget"), widgetId);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return std::nullopt;
+    }
+    if (!q.next())
+        return WidgetHistory{};
+    return WidgetHistory{q.value(0).toInt(), q.value(1).toLongLong(),
+        QJsonDocument::fromJson(q.value(2).toString().toUtf8()).object()};
+}
+
+std::optional<StoredEvent> SessionStore::latestWidgetEvent(const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT seq,ts,json FROM events WHERE session_id=:session AND seq=("
+                             "SELECT MAX(seq) FROM events WHERE session_id=:session AND widget_id IS NOT NULL)"));
+    q.bindValue(QStringLiteral(":session"), sessionId);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return std::nullopt;
+    }
+    if (!q.next())
+        return std::nullopt;
+    const auto event = NormalizedBrainEvent::fromJson(
+        QJsonDocument::fromJson(q.value(2).toString().toUtf8()).object());
+    if (!event)
+        return std::nullopt;
+    return StoredEvent{sessionId, q.value(0).toInt(), *event, q.value(1).toLongLong()};
+}
+
+int SessionStore::recentWidgetEventCount(const QString &sessionId, qint64 since)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM events WHERE session_id=? AND ts>=? AND widget_id IS NOT NULL"));
+    q.addBindValue(sessionId);
+    q.addBindValue(since);
+    if (!q.exec() || !q.next()) {
+        m_lastError = q.lastError().text();
+        return -1;
+    }
+    return q.value(0).toInt();
+}
+
+QHash<QString, QJsonObject> SessionStore::liveWidgetBindings(const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT e.widget_id,e.json FROM events e WHERE e.session_id=? AND e.widget_live=1 "
+                             "AND e.seq=(SELECT MAX(r.seq) FROM events r WHERE r.session_id=e.session_id AND r.widget_id=e.widget_id)"));
+    q.addBindValue(sessionId);
+    QHash<QString, QJsonObject> result;
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return result;
+    }
+    while (q.next()) {
+        const auto event = QJsonDocument::fromJson(q.value(1).toString().toUtf8()).object();
+        result.insert(q.value(0).toString(), event.value(QStringLiteral("spec")).toObject()
+                     .value(QStringLiteral("bindings")).toObject());
+    }
+    return result;
+}
+
+QString SessionStore::chatWidgetSession(const QString &widgetId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT session_id FROM events WHERE widget_id=? LIMIT 1"));
+    q.addBindValue(widgetId);
+    return q.exec() && q.next() ? q.value(0).toString() : QString();
+}
+
+bool SessionStore::hasAttachment(const QString &sessionId, const QString &fileId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM events WHERE session_id=? AND attachment_id=?"));
+    q.addBindValue(sessionId);
+    q.addBindValue(fileId);
+    return q.exec() && q.next();
 }
 
 void SessionStore::backfillEventsFts()
@@ -658,6 +888,75 @@ QVector<SessionSearchHit> SessionStore::searchEvents(const QString &query, int l
     return out;
 }
 
+QVector<StoredEvent> SessionStore::eventsSince(const QString &sessionId, int sinceSeq,
+                                               int limit, bool *hasMore)
+{
+    QVector<StoredEvent> out;
+    const int lim = qBound(1, limit, 5000);
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral(
+        "SELECT session_id,seq,json,ts FROM events WHERE session_id=? AND seq>?"
+        " ORDER BY seq ASC LIMIT ?"));
+    q.addBindValue(sessionId);
+    q.addBindValue(sinceSeq);
+    q.addBindValue(lim + 1); // one extra row tells us whether more remain
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        if (hasMore)
+            *hasMore = false;
+        return out;
+    }
+    while (q.next()) {
+        StoredEvent se;
+        se.sessionId = q.value(0).toString();
+        se.seq = q.value(1).toInt();
+        const QJsonObject obj =
+            QJsonDocument::fromJson(q.value(2).toString().toUtf8()).object();
+        if (auto ev = NormalizedBrainEvent::fromJson(obj))
+            se.ev = *ev;
+        se.ts = q.value(3).toLongLong();
+        out.push_back(se);
+    }
+    const bool more = out.size() > lim;
+    if (more)
+        out.resize(lim);
+    if (hasMore)
+        *hasMore = more;
+    return out;
+}
+
+bool SessionStore::hasUserMessage(const QString &sessionId, const QString &messageId)
+{
+    if (messageId.isEmpty())
+        return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM events WHERE session_id=? AND message_id=?"));
+    q.addBindValue(sessionId);
+    q.addBindValue(messageId);
+    return q.exec() && q.next();
+}
+
+bool SessionStore::hasTeammateMessage(const QString &sessionId, qint64 messageId)
+{
+    if (messageId <= 0)
+        return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM events WHERE session_id=? AND inbox_message_id=?"));
+    q.addBindValue(sessionId);
+    q.addBindValue(messageId);
+    return q.exec() && q.next();
+}
+
+int SessionStore::lastSeq(const QString &sessionId)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT COALESCE(MAX(seq), -1) FROM events WHERE session_id=?"));
+    q.addBindValue(sessionId);
+    if (!q.exec() || !q.next())
+        return -1;
+    return q.value(0).toInt();
+}
+
 QVector<StoredEvent> SessionStore::listEvents(const QString &sessionId, int limit)
 {
     QVector<StoredEvent> out;
@@ -695,6 +994,154 @@ QVector<StoredEvent> SessionStore::listEvents(const QString &sessionId, int limi
         std::reverse(out.begin(), out.end());
     }
     return out;
+}
+
+namespace {
+// Cut one string field of an event to `maxChars`, tagging the event so a client
+// can say "(N chars, truncated)". No-op when the field is short or maxChars<=0.
+void capField(QJsonObject &fields, const QString &key, int maxChars)
+{
+    if (maxChars <= 0)
+        return;
+    const QJsonValue v = fields.value(key);
+    if (!v.isString())
+        return;
+    const QString s = v.toString();
+    if (s.size() <= maxChars)
+        return;
+    fields.insert(key, s.left(maxChars));
+    fields.insert(QStringLiteral("truncated"), true);
+    // Keep the LARGEST original length if several fields were cut.
+    const int prev = fields.value(QStringLiteral("full_chars")).toInt(0);
+    fields.insert(QStringLiteral("full_chars"), qMax(prev, int(s.size())));
+}
+} // namespace
+
+SessionStore::HistoryPage SessionStore::historyPage(const QString &sessionId, int beforeSeq,
+                                                    int maxItems, int maxFieldChars,
+                                                    NormalizedBrainEvent (*project)(NormalizedBrainEvent))
+{
+    using K = NormalizedBrainEvent::Kind;
+    HistoryPage page;
+    if (maxItems <= 0)
+        maxItems = 100;
+    // Newest-first accumulation; reversed to ascending at the end.
+    QVector<StoredEvent> rev;
+    rev.reserve(maxItems);
+    constexpr int kBatch = 512;
+    int cursor = beforeSeq < 0 ? std::numeric_limits<int>::max() : beforeSeq;
+    bool stopped = false;
+    bool exhausted = false;
+
+    while (!stopped && !exhausted) {
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral(
+            "SELECT seq,json,ts FROM events WHERE session_id=? AND seq<?"
+            " ORDER BY seq DESC LIMIT ?"));
+        q.addBindValue(sessionId);
+        q.addBindValue(cursor);
+        q.addBindValue(kBatch);
+        if (!q.exec()) {
+            m_lastError = q.lastError().text();
+            break;
+        }
+        int rows = 0;
+        while (q.next()) {
+            ++rows;
+            const int seq = q.value(0).toInt();
+            cursor = seq;
+            const QJsonObject obj =
+                QJsonDocument::fromJson(q.value(1).toString().toUtf8()).object();
+            auto ev = NormalizedBrainEvent::fromJson(obj);
+            if (!ev) {
+                page.oldestSeq = seq;
+                continue;
+            }
+            switch (ev->kind) {
+            case K::Usage:
+            case K::ThreadStarted:
+            case K::DrivingState:
+            case K::Unknown:
+                page.oldestSeq = seq; // consumed, nothing to render
+                continue;
+            default:
+                break;
+            }
+            if (ev->kind == K::ChatCard && ev->fields.value(QStringLiteral("card_type")) == QStringLiteral("widget")) {
+                if (ev->fields.contains(QStringLiteral("origin_seq"))) {
+                    page.oldestSeq = seq; // revisions render at the original card's position
+                    continue;
+                }
+                QSqlQuery latest(m_db);
+                latest.prepare(QStringLiteral("SELECT json FROM events WHERE session_id=? AND widget_id=? ORDER BY seq DESC LIMIT 1"));
+                latest.addBindValue(sessionId);
+                latest.addBindValue(ev->fields.value(QStringLiteral("card_id")).toString());
+                if (latest.exec() && latest.next()) {
+                    const QJsonObject content = QJsonDocument::fromJson(latest.value(0).toString().toUtf8()).object();
+                    if (auto revision = NormalizedBrainEvent::fromJson(content)) {
+                        revision->fields.remove(QStringLiteral("origin_seq"));
+                        ev = std::move(revision);
+                    }
+                }
+            }
+            // Coalesce a run of thinking chunks: walking DESC, this (older) chunk
+            // goes IN FRONT of the newer block we already hold. Merging never adds
+            // an item, so a long reasoning block is kept whole across the limit.
+            if (ev->kind == K::Thinking && !rev.isEmpty()
+                && rev.last().ev.kind == K::Thinking) {
+                StoredEvent &blk = rev.last();
+                blk.ev.fields.insert(
+                    QStringLiteral("text"),
+                    ev->fields.value(QStringLiteral("text")).toString()
+                        + blk.ev.fields.value(QStringLiteral("text")).toString());
+                blk.seq = seq;
+                blk.ts = q.value(2).toLongLong();
+                page.oldestSeq = seq;
+                continue;
+            }
+            if (rev.size() >= maxItems) {
+                // Page full: leave this row for the next page.
+                stopped = true;
+                break;
+            }
+            StoredEvent se;
+            se.sessionId = sessionId;
+            se.seq = seq;
+            se.ev = *ev;
+            se.ts = q.value(2).toLongLong();
+            rev.push_back(se);
+            page.oldestSeq = seq;
+        }
+        if (rows < kBatch)
+            exhausted = true;
+    }
+
+    // hasMore: we stopped on a full page, or there are rows older than the cursor
+    // we consumed (exhausted==true means the last batch came back short).
+    page.hasMore = stopped;
+
+    std::reverse(rev.begin(), rev.end());
+    for (StoredEvent &se : rev) {
+        if (project)
+            se.ev = project(std::move(se.ev));
+        QJsonObject &f = se.ev.fields;
+        switch (se.ev.kind) {
+        case K::Message:
+        case K::Thinking:
+            capField(f, QStringLiteral("text"), maxFieldChars);
+            break;
+        case K::ToolResult:
+            capField(f, QStringLiteral("output"), maxFieldChars);
+            break;
+        case K::Diff:
+            capField(f, QStringLiteral("patch"), maxFieldChars);
+            break;
+        default:
+            break;
+        }
+    }
+    page.events = std::move(rev);
+    return page;
 }
 
 // --- MCP servers -----------------------------------------------------------

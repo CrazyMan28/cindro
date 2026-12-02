@@ -14,32 +14,80 @@ Item {
 
     property string currentUrl: ""
     property string pageTitle: ""
+    property string controlSession: ""
+    property bool heldByYou: false
+    property bool userControl: false
     property bool canBack: false
     property bool canForward: false
     property string shotData: ""        // data: URI built from the b64 PNG
     property bool snapshotOpen: false
+    property string browserError: ""
+    property bool previewError: false
     ListModel { id: snapModel }
+    ListModel { id: tabModel }
 
     Timer {
         id: poll
         interval: 1200
         repeat: true
-        running: page.visible && bridge.connected && bridge.coworkerSessionId.length > 0
-        onTriggered: bridge.browserScreenshot()
+        running: page.visible && bridge.browserReady
+        onTriggered: {
+            bridge.personalDesktopCall("desktop.takeover.status", "", {})
+            bridge.browserOperation("tabs", {})
+            bridge.browserScreenshot()
+            if (!page.browserError.length || page.previewError) bridge.browserStatus()
+        }
     }
 
     function refreshNow() {
-        if (!bridge.connected) return
+        if (!bridge.browserReady) return
+        bridge.personalDesktopCall("desktop.takeover.status", "", {})
+        bridge.browserOperation("tabs", {})
         bridge.browserStatus()
         bridge.browserScreenshot()
     }
     Component.onCompleted: refreshNow()
+    Component.onDestruction: if (heldByYou && controlSession.length) bridge.personalDesktopCall("desktop.takeover.end", "", {session_id: controlSession})
+    onVisibleChanged: if (visible) refreshNow()
 
     Connections {
         target: bridge
-        function onConnectedChanged() { if (bridge.connected) page.refreshNow() }
-        function onCoworkerSessionIdChanged() { if (bridge.coworkerSessionId.length) page.refreshNow() }
+        function onPersonalDesktopResult(id, method, result, error) {
+            if (id !== "") return
+            if (error.length) { page.browserError = error; return }
+            if (method === "desktop.takeover.status") {
+                page.heldByYou = result.held_by_you === true
+                page.userControl = result.user_control === true
+            } else if (method === "desktop.takeover.begin" || method === "desktop.takeover.end") {
+                bridge.personalDesktopCall("desktop.takeover.status", "", {})
+            }
+        }
+        function onBrowserTabsReady(tabs) {
+            tabModel.clear()
+            for (var i = 0; i < tabs.length; i++) tabModel.append({tabId: tabs[i].id, title: tabs[i].title || tabs[i].url || "Tab", isActive: tabs[i].active === true})
+        }
+        function onSessionIdChanged() {
+            if (page.heldByYou && page.controlSession.length)
+                bridge.personalDesktopCall("desktop.takeover.end", "", {session_id: page.controlSession})
+            page.heldByYou = false; page.userControl = false; page.controlSession = ""
+            page.refreshNow()
+        }
+        function onBrowserReadyChanged() {
+            page.shotData = ""
+            page.browserError = ""
+            page.previewError = false
+            page.snapshotOpen = false
+            urlField.text = ""
+            page.currentUrl = ""
+            page.pageTitle = ""
+            page.canBack = false
+            page.canForward = false
+            snapModel.clear()
+            if (bridge.browserReady) page.refreshNow()
+        }
         function onBrowserStatusReady(url, title, canBack, canForward) {
+            page.browserError = ""
+            page.previewError = false
             page.currentUrl = url
             page.pageTitle = title
             page.canBack = canBack
@@ -50,6 +98,16 @@ Item {
         function onBrowserShot(b64Png) {
             if (b64Png.length === 0) return
             page.shotData = "data:image/png;base64," + b64Png
+            if (page.previewError) page.browserError = ""
+            page.previewError = false
+        }
+        function onBrowserRequestFailed(operation, message) {
+            if (operation === "screenshot") {
+                page.shotData = ""
+                if (page.browserError.length && !page.previewError) return
+            }
+            page.previewError = operation === "screenshot"
+            page.browserError = message
         }
         function onBrowserSnapshotReady(nodes) {
             snapModel.clear()
@@ -73,7 +131,7 @@ Item {
         PageHeader {
             Layout.fillWidth: true
             title: "Browser"
-            subtitle: "Live view of the agent's controlled tab. Navigate, or click an element from the snapshot."
+            subtitle: page.heldByYou ? "You control the selected bot’s browser. Return control when finished." : "Live view of the selected bot’s browser on Cindro Core."
         }
 
         // ---- nav bar --------------------------------------------------------
@@ -81,24 +139,34 @@ Item {
             Layout.fillWidth: true
             spacing: 8
 
-            NavBtn { glyph: "back";    enabledBtn: page.canBack;    onActivated: bridge.browserBack() }
-            NavBtn { glyph: "forward"; enabledBtn: page.canForward; onActivated: bridge.browserForward() }
-            NavBtn { glyph: "reload";  enabledBtn: true;            onActivated: bridge.browserReload() }
+            NavBtn { glyph: "back";    enabledBtn: page.canBack && page.heldByYou;    onActivated: bridge.browserBack() }
+            NavBtn { glyph: "forward"; enabledBtn: page.canForward && page.heldByYou; onActivated: bridge.browserForward() }
+            NavBtn { glyph: "reload";  enabledBtn: bridge.browserReady && page.heldByYou; onActivated: bridge.browserReload() }
 
             Widgets.StyledField {
                 id: urlField
                 Layout.fillWidth: true
                 placeholder: "https://…"
+                enabled: bridge.browserReady && page.heldByYou
                 onAccepted: page.go()
             }
             Widgets.PillButton {
                 label: "Go"
                 primary: true
-                enabledBtn: bridge.connected && urlField.text.trim().length > 0
+                enabledBtn: bridge.browserReady && page.heldByYou && urlField.text.trim().length > 0
                 onClicked: page.go()
             }
             Widgets.PillButton {
+                label: page.userControl ? "Return control" : "Control bot browser"
+                enabledBtn: bridge.browserReady
+                onClicked: {
+                    page.controlSession = bridge.sessionId
+                    bridge.personalDesktopCall(page.userControl ? "desktop.takeover.end" : "desktop.takeover.begin", "", {})
+                }
+            }
+            Widgets.PillButton {
                 label: page.snapshotOpen ? "Hide DOM" : "Snapshot"
+                enabledBtn: bridge.browserReady
                 onClicked: {
                     if (page.snapshotOpen) page.snapshotOpen = false
                     else bridge.browserSnapshot()
@@ -106,10 +174,37 @@ Item {
             }
         }
 
+        ScrollView {
+            Layout.fillWidth: true; Layout.preferredHeight: 38; clip: true
+            ScrollBar.vertical.policy: ScrollBar.AlwaysOff
+            Row {
+                spacing: 6
+                Repeater {
+                    model: tabModel
+                    delegate: Row {
+                        id: tabRow
+                        required property int tabId
+                        required property string title
+                        required property bool isActive
+                        spacing: 2
+                        Widgets.PillButton {
+                            label: tabRow.title.length > 28 ? tabRow.title.slice(0, 28) + "…" : tabRow.title
+                            primary: tabRow.isActive; enabledBtn: page.heldByYou
+                            onClicked: bridge.browserOperation("tab_activate", {tab_id: tabRow.tabId})
+                        }
+                        Widgets.PillButton { label: "×"; enabledBtn: page.heldByYou; onClicked: bridge.browserOperation("tab_close", {tab_id: tabRow.tabId}) }
+                    }
+                }
+                Widgets.PillButton { label: "+ Tab"; enabledBtn: page.heldByYou; onClicked: bridge.browserOperation("tab_new", {url: "about:blank"}) }
+            }
+        }
+
         // ---- title strip ----------------------------------------------------
         Text {
             Layout.fillWidth: true
-            text: page.pageTitle.length ? page.pageTitle : (page.currentUrl.length ? page.currentUrl : "—")
+            textFormat: Text.PlainText
+            text: page.browserError.length ? page.browserError
+                  : page.pageTitle.length ? page.pageTitle : (page.currentUrl.length ? page.currentUrl : "—")
             color: Theme.textMuted
             font.family: Theme.fontSans
             font.pixelSize: 12
@@ -123,11 +218,14 @@ Item {
             spacing: 12
 
             // screenshot preview
-            HudFrame {
+            Rectangle {
+                // plain black-first panel (was HudFrame)
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                fill: Theme.surfaceDeep
-                active: bridge.connected
+                color: Tokens.s2
+                radius: Tokens.radiusR2
+                border.width: 1
+                border.color: Tokens.line2
 
                 Item {
                     anchors.fill: parent
@@ -150,15 +248,15 @@ Item {
                         width: parent.width - 60
                         spacing: 14
                         visible: page.shotData.length === 0
-                        ArcReactor {
+                        BotFace {
                             Layout.alignment: Qt.AlignHCenter
-                            size: 96; tint: Theme.accent
-                            thinking: !bridge.connected
+                            size: 96
+                            state: bridge.connected ? "idle" : "offline"
                         }
                         Text {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
-                            text: bridge.coworkerSessionId.length > 0 ? "NO PAGE LOADED" : "NO ACTIVE BROWSER"
+                            text: !bridge.connected ? "Cindro Core is offline" : bridge.sessionId.length > 0 ? "Waiting for browser" : "Choose a bot conversation"
                             color: Theme.accentBright
                             font.family: Theme.fontDisplay
                             font.pixelSize: 15
@@ -169,9 +267,9 @@ Item {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.WordWrap
-                            text: bridge.coworkerSessionId.length > 0
-                                  ? "Type a URL above and hit Go to drive the agent's tab."
-                                  : "Start a co-worker session on the Computer page, then a browser tab appears here."
+                            text: !bridge.connected ? "The selected bot’s browser appears when Cindro Core reconnects."
+                                  : bridge.sessionId.length > 0 ? "The browser preview appears after the bot’s computer and extension are ready."
+                                  : "Open a bot’s permanent conversation to select its browser on Cindro Core."
                             color: Theme.textFaint
                             font.family: Theme.fontSans
                             font.pixelSize: 13
@@ -210,7 +308,7 @@ Item {
                         spacing: 5
                         model: snapModel
                         boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar {
+                        ScrollBar.vertical: CindroScrollBar {
                             policy: ScrollBar.AsNeeded; width: 4
                             background: Item {}
                             contentItem: Rectangle { implicitWidth: 3; radius: 2; color: Theme.hairline; opacity: 0.5 }
@@ -234,6 +332,7 @@ Item {
                                 spacing: 0
                                 Text {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: srow.label.length ? srow.label : srow.role
                                     color: Theme.text
                                     font.family: Theme.fontSans
@@ -241,6 +340,7 @@ Item {
                                     elide: Text.ElideRight
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: srow.role + "  #" + srow.ref
                                     color: Theme.textFaint
                                     font.family: Theme.fontMono
@@ -252,6 +352,7 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
+                                enabled: page.heldByYou
                                 onClicked: bridge.browserClick(srow.ref)
                             }
                         }

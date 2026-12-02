@@ -7,6 +7,12 @@ unit for the daemon, and adds a Sway keybind to toggle the sidebar.
 
 Everything installs under `$HOME`. **No `sudo` is used or required.**
 
+> **cindro-core (the server VM on the Proxmox host)** has its own installer:
+> `packaging/cindro-core-install.sh` (system units under an unprivileged `cindro` user,
+> `/srv/cindro`, Tailscale, Codex, the pinned Claude Code guard, pairing). See
+> [docs/CINDRO_CORE_INSTALL.md](../docs/CINDRO_CORE_INSTALL.md). This page is the
+> per-user desktop/laptop install.
+
 ## Contents
 
 | File                | Purpose                                                                 |
@@ -14,9 +20,18 @@ Everything installs under `$HOME`. **No `sudo` is used or required.**
 | `install.sh`        | Builds the superbuild and installs all of the below. Idempotent.        |
 | `cindro.desktop`    | XDG launcher entry (`__HOME__` is replaced with your `$HOME` on install). |
 | `cindro.svg`        | App icon (glowing hex "C" emblem with an orbit-ring reticle, embedded as a raster PNG in an SVG wrapper). |
-| `jarvisd.service`   | `systemd --user` unit that runs the daemon headless.                    |
+| `jarvisd.service`   | `systemd --user` unit that runs the daemon headless (`Type=notify`, `WatchdogSec=90`, `StartLimitBurst=5`/10 min, `OnFailure=` alert). |
+| `cindro-watchdog` + `.service`/`.timer` | No-LLM health check every 2 min: `ping` RPC, bounded restarts with backoff, crash-loop stop + phone alert (`cindro-watchdog status/reset/alert/emergency-stop`). |
+| `cindro-watchdog-alert.service` | Started by `jarvisd.service` `OnFailure=` when systemd gives up. |
+| `cindro-backup` + `.service`/`.timer` | Nightly age-encrypted backup with manifest, verify, retention, secrets excluded. Contract for the phone: `docs/BACKUP_PULL_CONTRACT.md`. |
+| `tests/`            | `env -u PYTHONPATH python3 -m pytest packaging/tests -q` (uses a real jarvisd when built). |
 | `sway-cindro.conf`  | Reference Sway snippet (the installer writes its own `config.d/90-cindro.conf`). |
 | `mako/config`       | mako notification styling (used in later waves).                        |
+| `cindro-core-install.sh` | cindro-core one-prompt installer (Proxmox host or inside the VM). See docs/CINDRO_CORE_INSTALL.md. |
+| `cindro-core/`      | cindro-core system units, the server Claude guard, headless bot desktop helper, pairing + migration tools. |
+| `tailnet-acl.hujson` | Tailnet policy template for `tag:cindro-core`.                         |
+| `check-glibc-baseline.sh`, `appimage-distro-smoke.sh` | AppImage glibc ≤ 2.41 gate and the Debian trixie / Fedora run check (E03.09). |
+| `tests/`            | pytest + fakes for the cindro-core installer (`python3 -m pytest packaging/tests`). |
 
 ## Install
 
@@ -53,8 +68,11 @@ journalctl --user -u jarvisd -f           # follow its logs
 ```
 
 The daemon serves the Contract A control WebSocket on
-`ws://127.0.0.1:8795/control/ws` and auto-generates its `0600` control token at
-`~/.config/jarvis/control_token` on first start. It runs under
+`ws://127.0.0.1:8795/control/ws` and auto-generates two `0600` tokens on first start
+(E44.01): the admin token `~/.config/jarvis/admin/admin_token` (desktop and other
+user clients) and the restricted engine token `~/.config/jarvis/control_token`
+(computer-use engine, cindro-mcp). The first start after upgrading from a single-token
+build rotates the old token — re-pair the Chrome extension. It runs under
 `QT_QPA_PLATFORM=offscreen` (no GUI).
 
 ## KDE — pin Cindro to the taskbar

@@ -25,7 +25,7 @@ def paste(which: str = "active") -> str:
     )
     if proc.returncode != 0:
         err = proc.stderr.decode(errors="replace").strip()
-        if "nothing is copied" in err.lower():
+        if "nothing is copied" in err.lower() or "no selection" in err.lower():
             return ""
         raise RuntimeError(f"wl-paste failed: {err}")
     return proc.stdout.decode(errors="replace")

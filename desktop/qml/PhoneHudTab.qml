@@ -97,7 +97,7 @@ Item {
     Flickable {
         anchors.fill: parent
         contentWidth: width; contentHeight: _hudCol.implicitHeight + 24; clip: true
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
 
         ColumnLayout {
             id: _hudCol; width: parent.width; spacing: 14
@@ -105,7 +105,7 @@ Item {
             // header row
             RowLayout {
                 Layout.fillWidth: true
-                ArcReactor { size: 22; tint: Theme.accent; spinning: true; Layout.alignment: Qt.AlignVCenter }
+                BotFace { size: 22; Layout.alignment: Qt.AlignVCenter; state: "idle" }
                 Item { width: 8 }
                 Text { text: "OPS HUD"; color: Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: 2.0; font.weight: Font.DemiBold; Layout.fillWidth: true }
                 Rectangle {
@@ -298,7 +298,12 @@ Item {
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
                     spacing: 8
                     RowLayout {
-                        ArcReactor { size: 18; tint: Theme.danger; Layout.alignment: Qt.AlignVCenter }
+                        Rectangle {
+                            // semantic red marker (a face would invent an "alert" state)
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: 8; implicitHeight: 8; radius: 4
+                            color: Tokens.red
+                        }
                         Item { width: 6 }
                         Text {
                             text: "RED ALERT broadcasts to every agent and opens a war-room thread."
@@ -308,7 +313,7 @@ Item {
                     }
                     RowLayout {
                         Layout.fillWidth: true; spacing: 8
-                        TextField {
+                        CindroTextField {
                             id: _hudAlertField; Layout.fillWidth: true; placeholderText: "Alert message…"
                             background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _hudAlertField.activeFocus ? Theme.danger : Theme.hairlineSoft; border.width: 1 }
                             color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; height: 32

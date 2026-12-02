@@ -196,6 +196,39 @@ opted into per-session).
    the machine in the daemon's `proxmox_machines.json` so agent questions and
    fired pinged rules ping your inbox (see below).
 
+## Read-only fleet inventory
+
+`proxmox-inventory.service` runs the `proxmox_inventory` MCP tool as an unprivileged
+systemd user on `127.0.0.1:8802`. It lists QEMU VMs and LXC containers visible to
+its Proxmox API token and reads current CPU and memory usage through HTTPS.
+
+On cindro-core, set up the service once you have approved its scope:
+
+1. In Proxmox, create a dedicated API user and a privilege-separated token. Give
+   the user and token a custom role with `VM.Audit` on the VM or pool paths that
+   the inventory should include. Select propagation only for the paths intended
+   to include their children. Leave VM write and power privileges unassigned.
+2. Save a mode `0600` `inventory-token.json` under `/etc/jarvis-proxmox-agent`
+   with `token_id` (`user@realm!token`) and `secret` (the issued token value).
+   Store a separate random MCP bearer in `inventory-mcp-token` with mode `0600`.
+   Save the CA that signed the PVE endpoint certificate as `inventory-ca.pem` in
+   the same directory. In `inventory.env`, set `PROXMOX_INVENTORY_URL` to the
+   endpoint's `https://<certificate-hostname>:8006/api2/json` URL.
+3. From a checkout containing the inventory package, as the host administrator
+   run `python3 -m venv /opt/cindro-inventory/.venv` and then
+   `/opt/cindro-inventory/.venv/bin/pip install ./proxmox-mcp`. Install the unit
+   from `proxmox-mcp/packaging/`, reload systemd and start
+   `proxmox-inventory.service`.
+4. Give jarvisd a copy of the MCP bearer in `admin/proxmox_inventory_token`
+   under its configuration directory, owned by its service user with mode
+   `0600`. Call `proxmox.inventory` from an authenticated Cindro app. Verify that
+   the results include the authorized guests and omit a guest outside the token's
+   scope. The inventory-only MCP service exposes port 8802 on loopback and
+   accepts the bearer in the `Authorization` header.
+
+The existing workload-manager and operator services retain their current
+configuration and are independent of the inventory service.
+
 ## MCP tools
 
 ### On the Proxmox host (`proxmox-mcp`, called by the scheduled brain)
@@ -378,4 +411,33 @@ default (all VMs in scope).
    symlink, and quarantine the whole bundled glib family together (a half
    bundled/half system glib mix aborts with `undefined symbol:
    g_string_copy`). The real fix is pinning the CI AppImage build to an older
-   baseline image.
+   baseline image. **Done in E03.09:** releases are now built on fedora:42
+   (glibc 2.41), gated by `packaging/check-glibc-baseline.sh` (highest need in
+   the F42 build: 2.39) and run unpatched on debian:trixie in CI
+   (`appimage-distro-smoke`). The quarantine above is only for older releases.
+
+### R710 CI reservations
+
+The optional `[ci_protection]` table in the workload manager's `/etc/jarvis-proxmox-agent/ci_protection.toml`
+guards automatic tuning and is preserved by the installer. Set `cindro_vmid` to the actual Cindro Core guest and
+leave `cindro_max_cores = 4` unless a higher cap, up to 6, has been authorized.
+For each CI guest, add a `[ci_protection.profiles."<vmid>"]` table with its
+approved CPU and memory floors and a user-facing `label`. Choose those values
+from the existing allocations and measured CI demand. An optional exact
+`service` name and `os` (`linux` or `windows`) enable a read-only guest service
+check.
+
+The autonomous tuner counts QEMU and LXC allocations, reserves any shortfall
+under the declared CI floors, and defers increases when host CPU or available
+RAM reaches its configured threshold or telemetry is missing. It refuses
+automatic tuning, service changes, and unrestricted guest commands against
+the listed CI guests. Status reports active incidents and emits one Pinged
+event per incident until a successful check clears the condition.
+
+To verify on the R710, an operator can set the guest IDs and floors, call
+`proxmox_status`, and compare its host telemetry and guest allocations with the
+Proxmox console while an ordinary CI job runs. A tuning request against a listed
+CI guest should immediately return `CI guest is protected from automated tuning`.
+Check that consecutive reads of an existing incident keep the same
+`first_seen` and create one Pinged event. This procedure requires neither
+restarting a CI guest nor changing its existing allocation.

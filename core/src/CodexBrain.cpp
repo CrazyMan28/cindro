@@ -1,13 +1,19 @@
 #include "jarvis/CodexBrain.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
+
 #include "jarvis/CliResolve.h"
 #include "jarvis/CodexParser.h"
+#include "jarvis/ControlTokens.h"
+#include "jarvis/Redactor.h"
 
 #include <QProcessEnvironment>
 #include <QStringList>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 
 #ifdef Q_OS_WIN
 #include <filesystem>
@@ -16,15 +22,13 @@
 
 namespace jarvis {
 
-QString CodexBrain::ensureIsolatedHome() const
+QString CodexBrain::prepareIsolatedHome(const QString &home, bool copyConfig, bool copyAuth)
 {
-    if (m_opts.codexHome.isEmpty())
+    if (home.isEmpty())
         return QString();
 
-    const QString home = m_opts.codexHome;
     QDir().mkpath(home);
-
-    const QString realCodex = QDir::homePath() + QStringLiteral("/.codex");
+    const QString realCodex = qEnvironmentVariable("CODEX_HOME", QDir::homePath() + QStringLiteral("/.codex"));
 
     // Mirror auth so the logged-in account still works. POSIX: a symlink, so
     // token refresh writes through to the real file. Windows: QFile::link()
@@ -55,8 +59,20 @@ QString CodexBrain::ensureIsolatedHome() const
             }
         }
 #else
-        if (QFile::exists(src) && !QFileInfo::exists(dst))
+        if (copyAuth) {
+            // The worker cannot see the host login directory. Give its CLI
+            // process a private provider snapshot; refresh cannot edit host auth.
+            QFile input(src);
+            QSaveFile output(dst);
+            if (input.open(QIODevice::ReadOnly) && output.open(QIODevice::WriteOnly) &&
+                output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
+                const QByteArray bytes = input.readAll();
+                if (output.write(bytes) == bytes.size())
+                    output.commit();
+            }
+        } else if (QFile::exists(src) && !QFileInfo::exists(dst)) {
             QFile::link(src, dst);
+        }
 #endif
     }
 
@@ -66,7 +82,7 @@ QString CodexBrain::ensureIsolatedHome() const
     // Preserve all non-MCP settings (model provider, base instructions, etc.).
     QString out;
     QFile in(realCodex + QStringLiteral("/config.toml"));
-    if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (copyConfig && in.open(QIODevice::ReadOnly | QIODevice::Text)) {
         bool inMcpTable = false;
         const QByteArray raw = in.readAll();
         in.close();
@@ -101,18 +117,34 @@ QString CodexBrain::sandboxForProfile(const QString &profile)
     return QStringLiteral("workspace-write");
 }
 
+QStringList CodexBrain::nativeExecOverrides(const Options &o)
+{
+    QStringList overrides{QStringLiteral("features.apps=false"),
+                          QStringLiteral("features.plugins=false"),
+                          QStringLiteral("features.plugin_hooks=false"),
+                          QStringLiteral("features.hooks=false"),
+                          QStringLiteral("features.browser_use=false"),
+                          QStringLiteral("features.browser_use_external=false"),
+                          QStringLiteral("features.in_app_browser=false"),
+                          QStringLiteral("features.computer_use=false"),
+                          QStringLiteral("features.image_generation=false"),
+                          QStringLiteral("features.multi_agent=false"),
+                          QStringLiteral("features.goals=false"),
+                          QStringLiteral("features.skill_mcp_dependency_install=false"),
+                          QStringLiteral("web_search=\"disabled\"")};
+    if (!o.nativeExec || o.sandboxMode == QStringLiteral("read-only"))
+        overrides << QStringLiteral("features.shell_tool=false")
+                  << QStringLiteral("include_apply_patch_tool=false")
+                  << QStringLiteral("features.unified_exec=false")
+                  << QStringLiteral("features.view_image=false");
+    return overrides;
+}
+
 CodexBrain::CodexBrain(Options opts, QObject *parent)
     : Brain(parent), m_opts(std::move(opts))
 {
     if (m_opts.sandboxMode.isEmpty())
         m_opts.sandboxMode = sandboxForProfile(m_opts.profile);
-    // Driving the computer-use MCP headless requires danger-full-access; any
-    // narrower sandbox makes codex auto-cancel every MCP tool call. The caller
-    // (daemon) only ever sets driveMcp for a coworker+agent session that drives
-    // the agent's OWN isolated nested desktop, so this never loosens access to
-    // the user's real machine.
-    if (m_opts.driveMcp)
-        m_opts.sandboxMode = QStringLiteral("danger-full-access");
     // Resume an existing conversation (e.g. after a daemon restart re-spawned
     // this brain for a session that already has a codex thread) instead of
     // starting cold — the resume branch in buildArgs() fires as soon as
@@ -126,7 +158,7 @@ CodexBrain::~CodexBrain()
     if (m_proc) {
         m_proc->disconnect(this);
         if (m_proc->state() != QProcess::NotRunning) {
-            m_proc->kill();
+            jarvis::killProcessTree(m_proc);
             m_proc->waitForFinished(2000);
         }
     }
@@ -135,6 +167,12 @@ CodexBrain::~CodexBrain()
 bool CodexBrain::isBusy() const
 {
     return m_busy;
+}
+
+void CodexBrain::setSystemPromptAppend(const QString &text)
+{
+    if (!text.isEmpty())
+        m_systemGuidance += (m_systemGuidance.isEmpty() ? QString() : QStringLiteral("\n\n")) + text;
 }
 
 QStringList CodexBrain::buildArgs(const QString &prompt, const QStringList &images) const
@@ -159,30 +197,30 @@ QStringList CodexBrain::buildArgs(const QString &prompt, const QStringList &imag
     // Verified gpt-5.5 still resolves via auth.json under the isolated home.
     args << QStringLiteral("--ignore-user-config");
     if (resuming) {
-        // `codex exec resume` does NOT accept --sandbox or -C (it keeps the
-        // resumed session's cwd). When driving the computer-use MCP, bypass
-        // approvals+sandbox — the resume-supported equivalent of
-        // `--sandbox danger-full-access -c approval_policy=never` — so codex
-        // doesn't auto-cancel MCP tool calls headless.
-        if (m_opts.driveMcp)
-            args << QStringLiteral("--dangerously-bypass-approvals-and-sandbox");
+        // The resume subcommand takes sandbox_mode through configuration.
+        args << QStringLiteral("-c") << QStringLiteral("sandbox_mode=\"%1\"").arg(m_opts.sandboxMode);
     } else {
-        // First turn: the sandbox mode constrains writes; danger-full-access is
-        // forced by the ctor when driving (codex auto-cancels MCP calls otherwise).
         args << QStringLiteral("--sandbox") << m_opts.sandboxMode;
-        // `codex exec` has NO -a/--ask-for-approval flag, so approval_policy MUST
-        // go through `-c`.
-        if (m_opts.driveMcp)
-            args << QStringLiteral("-c") << QStringLiteral("approval_policy=\"never\"");
         if (!m_opts.cwd.isEmpty())
             args << QStringLiteral("-C") << m_opts.cwd;
+    }
+    if (m_opts.driveMcp)
+        args << QStringLiteral("-c") << QStringLiteral("approval_policy=\"never\"");
+    for (const QString &o : nativeExecOverrides(m_opts))
+        args << QStringLiteral("-c") << o;
+    if (!m_opts.codexHome.isEmpty() && (!m_botInstructions.isEmpty() || !m_systemGuidance.isEmpty())) {
+        const QString path = QDir(m_opts.codexHome).filePath(QStringLiteral("cindro-instructions.md"));
+        const QByteArray encoded = QJsonDocument(QJsonArray{path}).toJson(QJsonDocument::Compact);
+        args << QStringLiteral("-c") << QStringLiteral("model_instructions_file=") +
+            QString::fromUtf8(encoded.mid(1, encoded.size() - 2));
     }
     if (!m_opts.model.isEmpty())
         args << QStringLiteral("-m") << m_opts.model;
     // Default to the deepest reasoning effort Codex's config schema supports.
     // Placed BEFORE m_opts.configOverrides so an explicit user override of the
     // same key (unlikely, but possible via Settings) still wins.
-    args << QStringLiteral("-c") << QStringLiteral("model_reasoning_effort=\"high\"");
+    if (!m_opts.effort.isEmpty())
+        args << QStringLiteral("-c") << QStringLiteral("model_reasoning_effort=\"%1\"").arg(m_opts.effort);
     for (const QString &override : m_opts.configOverrides)
         args << QStringLiteral("-c") << override;
     // Multimodal: attach each image file so the vision model SEES it. `codex exec`
@@ -222,21 +260,43 @@ void CodexBrain::send(const QString &text, const QStringList &images)
     if (m_proc) {
         m_proc->disconnect(this);
         if (m_proc->state() != QProcess::NotRunning) {
-            m_proc->kill();
+            jarvis::killProcessTree(m_proc);
             m_proc->waitForFinished(2000);
         }
         m_proc->deleteLater();
         m_proc = nullptr;
     }
 
+    const QString isoHome = prepareIsolatedHome(m_opts.codexHome, false, m_opts.workspace.enabled());
+    if (!isoHome.isEmpty() && (!m_botInstructions.isEmpty() || !m_systemGuidance.isEmpty())) {
+        QSaveFile file(QDir(isoHome).filePath(QStringLiteral("cindro-instructions.md")));
+        const QByteArray instructions = (m_botInstructions + QStringLiteral("\n\n") + m_systemGuidance).trimmed().toUtf8();
+        if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+            file.write(instructions) != instructions.size() || !file.commit()) {
+            emitEvent(NormalizedBrainEvent::error(QStringLiteral("Could not prepare the Cindro bot instructions.")));
+            emit turnFinished(sessionId());
+            return;
+        }
+    }
+
     m_stdoutBuf.clear();
-    m_sawUsage = false;
+    m_stderrTail.clear();
+    m_protocolFailed = false;
     m_busy = true;
 
     m_proc = new QProcess(this);
     QString program = m_opts.program;
     QStringList args = buildArgs(text, images);
     jarvis::resolveCliLaunch(program, args);
+    QString scopeError;
+    if (!m_opts.workspace.wrap(*m_proc, program, args, m_opts.workspace.attachments(images, m_sessionId), &scopeError)) {
+        m_proc->deleteLater();
+        m_proc = nullptr;
+        m_busy = false;
+        emitEvent(NormalizedBrainEvent::error(scopeError));
+        emit turnFinished(m_sessionId);
+        return;
+    }
     m_proc->setProgram(program);
     m_proc->setArguments(args);
     m_proc->setProcessChannelMode(QProcess::SeparateChannels);
@@ -245,9 +305,10 @@ void CodexBrain::send(const QString &text, const QStringList &images)
     // reach the user's global MCP servers / real desktop). Without the bearers,
     // codex starts the HTTP MCP server with no Authorization header and the engine
     // rejects every tool call.
-    const QString isoHome = ensureIsolatedHome();
-    if (!m_opts.extraEnv.isEmpty() || !isoHome.isEmpty()) {
+    {
+        // E44.01: a brain never inherits an admin control credential.
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        ControlTokens::scrubChildEnvironment(env);
         for (auto it = m_opts.extraEnv.constBegin(); it != m_opts.extraEnv.constEnd(); ++it)
             env.insert(it.key(), it.value());
         if (!isoHome.isEmpty())
@@ -283,11 +344,7 @@ void CodexBrain::send(const QString &text, const QStringList &images)
 
 void CodexBrain::cancel()
 {
-    if (m_proc && m_proc->state() != QProcess::NotRunning) {
-        m_proc->terminate();
-        if (!m_proc->waitForFinished(2000))
-            m_proc->kill();
-    }
+    jarvis::killProcessTree(m_proc);
     if (m_busy) {
         m_busy = false;
         emit turnFinished(m_sessionId);
@@ -307,26 +364,18 @@ void CodexBrain::onReadyReadStderr()
     if (!m_proc)
         return;
     const QByteArray chunk = m_proc->readAllStandardError();
-    // codex writes diagnostics line-by-line on stderr. Surface them as error
-    // events, but filter benign/noisy lines that are not real turn failures:
-    //   - "Reading additional input from stdin..." (informational; emitted
-    //     even though we close stdin — never a failure),
-    //   - rmcp transport worker errors for the user's GLOBAL ~/.codex MCP
-    //     servers being unreachable (orthogonal to this turn).
-    for (const QByteArray &rawLine : chunk.split('\n')) {
-        const QByteArray line = rawLine.trimmed();
-        if (line.isEmpty())
-            continue;
-        if (line.contains("Reading additional input from stdin"))
-            continue;
-        if (line.contains("rmcp::transport") || line.contains("worker quit with fatal"))
-            continue;
-        emitEvent(NormalizedBrainEvent::error(QString::fromUtf8(line)));
-    }
+    constexpr qsizetype maxBytes = 8192;
+    // Codex also writes routine logs here, including after turn.completed.
+    // Keep a bounded tail to explain a failed process exit.
+    m_stderrTail += chunk.right(maxBytes);
+    if (m_stderrTail.size() > maxBytes)
+        m_stderrTail = m_stderrTail.right(maxBytes);
 }
 
 void CodexBrain::drainBuffer(bool flushIncomplete)
 {
+    if (flushIncomplete && !m_stdoutBuf.isEmpty() && !m_stdoutBuf.endsWith('\n'))
+        m_stdoutBuf.append('\n');
     int nl;
     while ((nl = m_stdoutBuf.indexOf('\n')) >= 0) {
         const QByteArray line = m_stdoutBuf.left(nl);
@@ -338,42 +387,41 @@ void CodexBrain::drainBuffer(bool flushIncomplete)
                 if (!tid.isEmpty())
                     m_threadId = tid;
             }
+            if (ev->kind == NormalizedBrainEvent::Kind::Error)
+                m_protocolFailed = true;
+            else if (ev->kind == NormalizedBrainEvent::Kind::Usage)
+                m_protocolFailed = false;
             emitEvent(*ev);
-            if (ev->kind == NormalizedBrainEvent::Kind::Usage && !m_sawUsage) {
-                m_sawUsage = true;
-                emitEvent(NormalizedBrainEvent::final_());
-            }
         }
-    }
-    if (flushIncomplete && !m_stdoutBuf.trimmed().isEmpty()) {
-        if (auto ev = parseCodexLine(m_stdoutBuf)) {
-            emitEvent(*ev);
-            if (ev->kind == NormalizedBrainEvent::Kind::Usage && !m_sawUsage) {
-                m_sawUsage = true;
-                emitEvent(NormalizedBrainEvent::final_());
-            }
-        }
-        m_stdoutBuf.clear();
     }
 }
 
 void CodexBrain::onFinished(int exitCode, QProcess::ExitStatus status)
 {
-    // Flush any trailing partial line.
+    // Wait for process completion before publishing a successful turn.
+    if (m_proc)
+        m_stdoutBuf += m_proc->readAllStandardOutput();
+    onReadyReadStderr();
     drainBuffer(/*flushIncomplete=*/true);
 
-    if (status == QProcess::CrashExit) {
-        emitEvent(NormalizedBrainEvent::error(
-            QStringLiteral("codex crashed (exit ") + QString::number(exitCode) +
-            QStringLiteral(")")));
-    } else if (exitCode != 0 && !m_sawUsage) {
-        emitEvent(NormalizedBrainEvent::error(
-            QStringLiteral("codex exited with code ") + QString::number(exitCode)));
-    }
-
-    // Guarantee a terminal `final` if codex ended without a usage/final.
-    if (!m_sawUsage)
+    if (status == QProcess::CrashExit || exitCode != 0) {
+        QString message = (status == QProcess::CrashExit ? QStringLiteral("codex crashed (exit %1)")
+                                                         : QStringLiteral("codex exited with code %1")).arg(exitCode);
+        QStringList diagnostics;
+        for (const QByteArray &rawLine : m_stderrTail.split('\n')) {
+            const QByteArray line = rawLine.trimmed();
+            if (line.isEmpty() || line.contains("Reading additional input from stdin") ||
+                line.startsWith("WARNING: proceeding, even though we could not update PATH:") ||
+                line.contains("rmcp::transport") || line.contains("worker quit with fatal"))
+                continue;
+            diagnostics.append(Redactor::redact(QString::fromUtf8(line)));
+        }
+        if (!diagnostics.isEmpty())
+            message += QLatin1Char('\n') + diagnostics.join(QLatin1Char('\n')).right(4000);
+        emitEvent(NormalizedBrainEvent::error(message));
+    } else if (!m_protocolFailed) {
         emitEvent(NormalizedBrainEvent::final_());
+    }
 
     m_busy = false;
     emit turnFinished(m_sessionId);

@@ -29,3 +29,17 @@ def request_ok(request: Request) -> bool:
     if _token_ok(_bearer_from_header(request.headers.get("Authorization"))):
         return True
     return _token_ok(request.query_params.get("token"))
+
+
+def request_scope(request: Request):
+    """E24.05: ("full", None) for the owner token, ("scoped", {agent, repo, ...})
+    for a scoped token, (None, None) when neither is valid."""
+    from jarvis_mcp import scope
+
+    tok = _bearer_from_header(request.headers.get("Authorization")) or request.query_params.get("token")
+    if _token_ok(tok):
+        return "full", None
+    rec = scope.lookup(tok)
+    if rec:
+        return "scoped", rec
+    return None, None

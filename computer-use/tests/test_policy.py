@@ -22,10 +22,23 @@ def _default_plan_mode_unrestricted(monkeypatch):
 
     policy._PLAN_CACHE.clear()
     monkeypatch.setattr(daemon_client, "current_session_id", lambda default="": "autouse-session")
-    monkeypatch.setattr(daemon_client, "call",
-                         lambda method, params=None, timeout=15.0: {"restricted": False, "source": ""})
+    def _old_daemon(method, params=None, timeout=15.0):
+        if method == "policy.decide":  # a pre-E08 daemon: the legacy v1 gate decides
+            raise RuntimeError("unknown method: policy.decide")
+        return {"restricted": False, "source": ""}
+
+    monkeypatch.setattr(daemon_client, "call", _old_daemon)
     yield
     policy._PLAN_CACHE.clear()
+
+
+def _old_daemon_returning(reply):
+    """A fake pre-E08 daemon: no policy.decide, so the legacy gates decide."""
+    def call(method, params=None, timeout=15.0):
+        if method == "policy.decide":
+            raise RuntimeError("unknown method: policy.decide")
+        return reply
+    return call
 
 
 def write_rules(tmp_path, monkeypatch, rules, default="allow"):
@@ -113,30 +126,35 @@ def test_ask_exempt_tools_skip_ask_but_not_deny(tmp_path, monkeypatch):
 
 
 def test_ask_flow_allow_and_deny(tmp_path, monkeypatch):
+    """E44.03: an 'ask' rule goes through the DAEMON approval registry
+    (approval.request -> poll approval.status); only a structured "allow"
+    passes, a "deny" raises."""
+    from computer_use_mcp import ask_bus, daemon_client
+
     write_rules(tmp_path, monkeypatch, [
         {"id": "ask-shell", "tool": "mouse_*", "app": "*", "action": "ask",
          "note": "clicks are risky"}])
-    monkeypatch.setenv("JARVIS_QUESTIONS_DIR", str(tmp_path / "q"))
+    monkeypatch.setattr(ask_bus, "_POLL_INTERVAL", 0.01)
+    state = {"decision": "allow", "requests": []}
 
-    def answer(with_text):
-        qdir = tmp_path / "q"
-        deadline = time.time() + 5
-        while time.time() < deadline:
-            pending = [p for p in qdir.glob("*.json")] if qdir.exists() else []
-            if pending:
-                qid = pending[0].stem
-                (qdir / f"{qid}.answer").write_text(json.dumps({"answer": with_text}))
-                return
-            time.sleep(0.02)
+    def fake_call(method, params=None, timeout=15.0):
+        if method == "policy.decide":  # pre-E08 daemon: the legacy gate decides
+            raise RuntimeError("unknown method: policy.decide")
+        if method == "approval.request":
+            state["requests"].append(params)
+            return {"approval_id": "ask-" + "b" * 32}
+        if method == "approval.status":
+            return {"state": state["decision"]}
+        return {"restricted": False, "source": ""}
 
-    t = threading.Thread(target=answer, args=("Allow",)); t.start()
+    monkeypatch.setattr(daemon_client, "call", fake_call)
     policy.gate("mouse_click")  # approved -> no raise
-    t.join()
+    assert state["requests"][0]["kind"] == "tool"
+    assert "clicks are risky" in state["requests"][0]["question"]
 
-    t = threading.Thread(target=answer, args=("Deny",)); t.start()
+    state["decision"] = "deny"
     with pytest.raises(PermissionError):
         policy.gate("mouse_move")
-    t.join()
 
 
 def test_decisions_are_logged(tmp_path, monkeypatch):
@@ -195,25 +213,25 @@ def test_cmd_scanner_gates_free_form_commands(tmp_path, monkeypatch):
         risky=True, reason="fork bomb", cues=["fork bomb"], severity="high"))
 
     # Deny -> PermissionError from the scanner (the detached runner never spawns).
-    monkeypatch.setattr(ask_bus, "ask", lambda *a, **k: {"answer": "Deny"})
+    monkeypatch.setattr(ask_bus, "request_approval", lambda *a, **k: {"approved": False, "decision": "deny"})
     with pytest.raises(PermissionError) as e:
         asyncio.run(call("bg_start", {"command": fork}))
     assert "blocked by scanner" in str(e.value)
 
     # Allow -> proceeds to the real tool.
-    monkeypatch.setattr(ask_bus, "ask", lambda *a, **k: {"answer": "Allow"})
+    monkeypatch.setattr(ask_bus, "request_approval", lambda *a, **k: {"approved": True, "decision": "allow"})
     assert asyncio.run(call("monitor", {"command": fork})) == "ran:monitor"
 
     # A timeout / no-answer is treated as deny.
-    monkeypatch.setattr(ask_bus, "ask", lambda *a, **k: {"answer": ""})
+    monkeypatch.setattr(ask_bus, "request_approval", lambda *a, **k: {"approved": False, "decision": "timeout"})
     with pytest.raises(PermissionError):
         asyncio.run(call("watch", {"command": fork}))
 
     # Escape hatch: JARVIS_CMD_SCAN=0 skips scanning (ask must NOT be consulted).
     def _boom(*a, **k):
-        raise AssertionError("ask_bus.ask called while scanning disabled")
+        raise AssertionError("approval requested while scanning disabled")
 
-    monkeypatch.setattr(ask_bus, "ask", _boom)
+    monkeypatch.setattr(ask_bus, "request_approval", _boom)
     monkeypatch.setenv("JARVIS_CMD_SCAN", "0")
     assert asyncio.run(call("bg_start", {"command": fork})) == "ran:bg_start"
 
@@ -261,6 +279,8 @@ def test_plan_status_session_scoped_and_cached(monkeypatch):
         return "sess-a"
 
     def fake_call(method, params=None, timeout=15.0):
+        if method == "policy.decide":  # pre-E08 daemon: the legacy gate decides
+            raise RuntimeError("unknown method: policy.decide")
         calls.append((method, params))
         return {"restricted": True, "source": "settings"}
 
@@ -297,23 +317,42 @@ def test_plan_status_fails_closed(monkeypatch):
     assert policy._plan_status() == (True, "unreachable")
 
 
-def test_plan_status_fails_closed_on_ambiguous_session(monkeypatch):
-    # Codex review (PR #130): an empty current_session_id() (0 or 2+ sessions
-    # running on the shared global engine) must not query plan.status with ""
-    # — some other session's cached state (or lack of it) could read back as
-    # unrestricted and get cached under the empty key for this call too.
+def test_plan_status_ambiguous_session_uses_global_mode(monkeypatch):
+    # When current_session_id() returns "" (0 or 2+ sessions on the shared
+    # global engine), we can't enforce per-session self-plan-mode. But we CAN
+    # enforce the global Settings-driven mode by calling plan.status with
+    # session_id="" — the daemon skips approved/self checks for empty ids and
+    # returns only agentMode(). Build/cowork must not fail closed.
     from computer_use_mcp import daemon_client
 
     _reset_plan_cache()
     monkeypatch.setattr(daemon_client, "current_session_id", lambda default="": "")
 
+    # Global mode is build/cowork → must NOT restrict
     calls = []
     monkeypatch.setattr(daemon_client, "call",
                          lambda method, params=None, timeout=15.0:
                          calls.append((method, params)) or {"restricted": False, "source": ""})
 
-    assert policy._plan_status() == (True, "ambiguous_session")
-    assert not calls, "must fail closed WITHOUT querying plan.status for an ambiguous session"
+    assert policy._plan_status() == (False, "")
+    assert calls == [("plan.status", {"session_id": ""})], \
+        "must query plan.status with empty session_id for the global Settings mode"
+
+    # Global mode is plan → must restrict
+    _reset_plan_cache()
+    calls.clear()
+    monkeypatch.setattr(daemon_client, "call",
+                         lambda method, params=None, timeout=15.0:
+                         calls.append((method, params)) or {"restricted": True, "source": "settings"})
+
+    assert policy._plan_status() == (True, "settings")
+
+    # Daemon unreachable → fail closed
+    _reset_plan_cache()
+    def boom(method, params=None, timeout=15.0):
+        raise RuntimeError("unreachable")
+    monkeypatch.setattr(daemon_client, "call", boom)
+    assert policy._plan_status() == (True, "unreachable")
 
 
 def test_bust_plan_cache_forces_refetch(monkeypatch):
@@ -343,9 +382,7 @@ def test_plan_mode_gate_denies_unsafe_allows_safe(tmp_path, monkeypatch):
     _reset_plan_cache()
     write_rules(tmp_path, monkeypatch, [])  # trust gate: allow all
     monkeypatch.setattr(daemon_client, "current_session_id", lambda default="": "sess-plan")
-    monkeypatch.setattr(daemon_client, "call",
-                         lambda method, params=None, timeout=15.0:
-                         {"restricted": True, "source": "settings"})
+    monkeypatch.setattr(daemon_client, "call", _old_daemon_returning({"restricted": True, "source": "settings"}))
 
     class Mgr:
         async def call_tool(self, name, arguments, *a, **kw):
@@ -386,9 +423,7 @@ def test_plan_mode_gate_noop_when_unrestricted(tmp_path, monkeypatch):
     _reset_plan_cache()
     write_rules(tmp_path, monkeypatch, [])  # isolate from this machine's real trust policy
     monkeypatch.setattr(daemon_client, "current_session_id", lambda default="": "sess-free")
-    monkeypatch.setattr(daemon_client, "call",
-                         lambda method, params=None, timeout=15.0:
-                         {"restricted": False, "source": ""})
+    monkeypatch.setattr(daemon_client, "call", _old_daemon_returning({"restricted": False, "source": ""}))
 
     class Mgr:
         async def call_tool(self, name, arguments, *a, **kw):
@@ -417,13 +452,12 @@ def test_plan_mode_gate_runs_before_trust_policy(tmp_path, monkeypatch):
     write_rules(tmp_path, monkeypatch, [
         {"id": "ask-first", "tool": "mouse_click", "app": "*", "action": "ask"}])
     monkeypatch.setattr(daemon_client, "current_session_id", lambda default="": "sess-priority")
-    monkeypatch.setattr(daemon_client, "call",
-                         lambda method, params=None, timeout=15.0:
-                         {"restricted": True, "source": "self"})
+    monkeypatch.setattr(daemon_client, "call", _old_daemon_returning({"restricted": True, "source": "self"}))
 
     def _boom(*a, **k):
-        raise AssertionError("ask_bus.ask called -- trust-policy gate ran before the plan gate")
+        raise AssertionError("approval requested -- trust-policy gate ran before the plan gate")
 
+    monkeypatch.setattr(ask_bus, "request_approval", _boom)
     monkeypatch.setattr(ask_bus, "ask", _boom)
 
     class Mgr:

@@ -8,6 +8,7 @@
 // with stdin closed immediately (EOF) so codex never blocks reading stdin.
 
 #include "jarvis/Brain.h"
+#include "jarvis/WorkspaceProcess.h"
 #include "jarvis/Protocol.h"
 
 #include <QByteArray>
@@ -21,29 +22,18 @@ class CodexBrain : public Brain {
     Q_OBJECT
 public:
     struct Options {
+        WorkspaceProcess workspace;
         QString cwd;                                  // -C <cwd>
         QString model;                                // -m <model>
         QString sandboxMode = QStringLiteral("workspace-write"); // --sandbox
         QString profile = QStringLiteral("coder");    // "coder" | "coworker"
         QString program = QStringLiteral("codex");     // executable name/path
-        // When true, the brain is expected to DRIVE the computer-use MCP (i.e.
-        // call MCP tools) headless. codex 0.135 AUTO-CANCELS MCP tool calls
-        // ("user cancelled MCP tool call") under any sandbox other than
-        // danger-full-access when running non-interactively (no human to approve
-        // the per-call escalation) — empirically verified. So when driving we
-        // force `--sandbox danger-full-access` + `-c approval_policy="never"`.
-        // This is safe ONLY because the driving session targets the agent's OWN
-        // isolated nested desktop (never the user's real screen) — the daemon
-        // gates this on coworker+agent, exactly as ClaudeBrain uses
-        // bypassPermissions for the same case.
+        // E14.01: model_reasoning_effort from the bot's profile (default = the old "high").
+        QString effort = QStringLiteral("high");
+        // MCP runs through the configured server. Keep the Codex sandbox in place.
         bool driveMcp = false;
-        // When non-empty, run codex under an ISOLATED CODEX_HOME at this path so it
-        // sees ONLY the daemon-injected computer-use MCP — NOT the user's global
-        // ~/.codex/config.toml servers (hand-desktop / desktop-use / vm-*), which
-        // would let the model drive the user's REAL desktop instead of the nested
-        // agent desktop. Auth (auth.json) is symlinked so the logged-in account
-        // still works; the user's non-MCP settings are preserved (only
-        // [mcp_servers.*] tables are stripped).
+        bool nativeExec = false;
+        // Separate runtime state and auth link for a daemon-managed session.
         QString codexHome;
         // Extra config overrides passed as `-c key=value` (e.g. MCP injection).
         QStringList configOverrides;
@@ -63,19 +53,22 @@ public:
     // Map a session profile to the codex sandbox mode.
     // coder -> workspace-write, coworker -> workspace-write.
     static QString sandboxForProfile(const QString &profile);
+    // Disable provider tools that run outside Cindro policy.
+    static QStringList nativeExecOverrides(const Options &o);
 
     explicit CodexBrain(Options opts, QObject *parent = nullptr);
     ~CodexBrain() override;
 
     void send(const QString &text, const QStringList &images = {}) override;
     void cancel() override;
+    void setSystemPromptAppend(const QString &text) override;
     bool isBusy() const override;
 
-    // Build the `codex exec` argv for a one-shot turn. Public so a ctest can
-    // assert the DRIVE-mode contract: when Options.driveMcp is set the args must
-    // force `--sandbox danger-full-access` and `-c approval_policy="never"`
-    // (codex auto-cancels MCP tool calls under any narrower sandbox headless).
+    // Build the `codex exec` argv for a one-shot turn.
     QStringList buildArgs(const QString &prompt, const QStringList &images = {}) const;
+
+    // Share credentials across isolated Codex runtimes without loading user MCPs.
+    static QString prepareIsolatedHome(const QString &home, bool copyConfig = true, bool copyAuth = false);
 
 private slots:
     void onReadyReadStdout();
@@ -86,15 +79,14 @@ private slots:
 private:
     void emitEvent(const NormalizedBrainEvent &ev);
     void drainBuffer(bool flushIncomplete);
-    // Build the isolated CODEX_HOME (symlink auth, copy config.toml minus
-    // [mcp_servers.*]); returns the path, or empty if m_opts.codexHome is unset.
-    QString ensureIsolatedHome() const;
 
+    QString m_systemGuidance;
     Options m_opts;
     QProcess *m_proc = nullptr;
     QByteArray m_stdoutBuf;
+    QByteArray m_stderrTail;
     bool m_busy = false;
-    bool m_sawUsage = false; // ensure we synthesize final after usage exactly once
+    bool m_protocolFailed = false;
     // The codex conversation/thread id from the first turn's `thread.started`.
     // Subsequent turns spawn `codex exec resume <id>` so the model KEEPS the
     // conversation context instead of starting fresh every message.

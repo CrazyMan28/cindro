@@ -1,0 +1,11 @@
+[Unit]
+Description=Cindro encrypted backup (jarvis.db + state, secrets excluded)
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=
+EnvironmentFile=-%h/.config/jarvis/backup.env
+ExecStart=%h/.local/bin/cindro-backup run
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3600

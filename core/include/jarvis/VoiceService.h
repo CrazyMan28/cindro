@@ -9,7 +9,7 @@
 //   [language=<code>]. Response JSON: {text, language?, segments[], usage}.
 //
 // TTS (text -> speech):  POST https://api.mistral.ai/v1/audio/speech
-//   JSON: {model:voxtral-mini-tts-latest, input:<text>, voice:<slug>,
+//   JSON: {model:voxtral-mini-tts-latest, input:<text>, voice_id:<slug>,
 //   response_format:"pcm"|"wav"|"mp3"|"flac"|"opus"}. A voice (or ref_audio) is
 //   REQUIRED. Non-streaming response JSON: {audio_data:<base64>}.
 //
@@ -17,6 +17,8 @@
 // blocking-helper pattern in the daemon (McpRegistry::test, ollama model list).
 
 #include <QByteArray>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QString>
 
 namespace jarvis {
@@ -41,6 +43,12 @@ public:
     // the SettingsStore "mistral" secret). Empty defaults are used for model/
     // voice/format when the caller passes empty strings.
     explicit VoiceService(QString apiKey);
+
+    // The authenticated catalog tells us what this particular key can access.
+    // An empty result indicates that the corresponding request failed.
+    QJsonObject models(int timeoutMs = 8000) const;
+    QJsonObject presetVoices(int timeoutMs = 8000) const;
+    static QJsonObject speechModels(const QJsonArray &modelCards);
 
     // Speech -> text. `audio` is the raw audio bytes; `mime` hints the file
     // extension/content type (default audio/mpeg). `lang` is an optional BCP-47

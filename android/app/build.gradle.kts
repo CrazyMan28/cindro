@@ -22,10 +22,10 @@ android {
 
     defaultConfig {
         applicationId = "com.cindro.app"
-        minSdk = 26
+        minSdk = 30 // E10.09: Keystore user-auth keys for approvals (no degraded path)
         targetSdk = 36
-        versionCode = 55
-        versionName = "0.16.5"
+        versionCode = 83
+        versionName = "0.26.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -45,6 +45,9 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isMinifyEnabled = false
+            if (providers.gradleProperty("includeEmulatorAbi").isPresent) {
+                ndk { abiFilters.addAll(listOf("arm64-v8a", "x86_64")) }
+            }
         }
         release {
             isMinifyEnabled = false
@@ -63,6 +66,28 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    testOptions {
+        // Assets (face-spec.json) for the opt-in Robolectric face render test.
+        unitTests.isIncludeAndroidResources = true
+        // FaceRenderPngTest (Robolectric native graphics → PNG parity sheets) downloads an
+        // android-all jar, so it only runs with -PfaceRender; the default run stays pure JVM.
+        unitTests.all {
+            (project.findProperty("faceRenderOut") as String?)?.let { out -> it.systemProperty("faceRenderOut", out) }
+            // Optional pre-fetched android-all jars (robolectric.offline) for flaky networks.
+            (project.findProperty("robolectricDeps") as String?)?.let { dir ->
+                it.systemProperty("robolectric.offline", "true")
+                it.systemProperty("robolectric.dependency.dir", dir)
+            }
+        }
+    }
+
+    // FaceRenderPngTest needs Robolectric (native graphics, ~200 MB android-all jar), so it
+    // lives in its own source dir and is only compiled with -PfaceRender. The default unit-test
+    // run (and CI) never resolves Robolectric.
+    if (project.hasProperty("faceRender")) {
+        sourceSets.getByName("test").java.srcDir("src/testFaceRender/java")
     }
 
     packaging {
@@ -131,6 +156,8 @@ dependencies {
 
     // Image loading for chat photo attachments / previews.
     implementation(libs.coil.compose)
+    implementation("org.commonmark:commonmark:0.24.0")
+    implementation("org.commonmark:commonmark-ext-gfm-tables:0.24.0")
 
     // FCM push (project "the FCM project"). Resolved regardless; the google-services
     // plugin is only applied when google-services.json is present.
@@ -138,4 +165,8 @@ dependencies {
     implementation(libs.firebase.messaging)
 
     testImplementation(libs.junit)
+    // Only for the opt-in FaceRenderPngTest (-PfaceRender, see sourceSets above).
+    if (project.hasProperty("faceRender")) {
+        testImplementation("org.robolectric:robolectric:4.14.1")
+    }
 }

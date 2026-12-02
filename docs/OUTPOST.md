@@ -7,6 +7,26 @@ allow-list + exec console with a dial-out WebSocket relay, so there's no
 inbound firewall/NAT change needed on the target and pairing survives the
 target roaming networks.
 
+## Fleet enrollment
+
+Pairing registers the machine’s connection. Fleet enrollment gives it a purpose,
+trust domain, labels, fleet groups and approved directories. A paired-only
+machine is omitted from the agent’s fleet listing and refuses agent exec and
+screenshot calls. The host operator can still manage the paired connection.
+
+Outpost generates a separate operator bearer in
+`$OUTPOST_CONFIG_DIR/admin/outpost_operator_token`. The configuration directory
+defaults to `~/.config/jarvis`. Use the operator bearer in the `Authorization`
+header to `PUT /api/fleet/<machine-id>` with
+`purpose`, `domain`, `labels`, `groups` and `approved_dirs`. Obtain the exact
+machine ID from the operator’s paired-machine list. Eligible groups are `ci`,
+`dev`, `school`, `business`, `lab` and `production`. Each approved directory is
+an absolute path for the machine’s OS. The regular Outpost bearer can read the
+enrolled list at `GET /api/fleet`. `DELETE /api/fleet/<machine-id>` with the
+operator credential revokes enrollment while retaining the pairing. The operator
+also uses this bearer for the paired-machine REST API. Existing MCP clients keep
+their current bearer, which only grants the agent surface.
+
 ## Bringing up outpost-mcp
 
 Outpost is a standalone MCP service, `outpost-mcp` (port `8798`), that owns
@@ -108,9 +128,9 @@ front end kicks it off:
    web page, which polls automatically) — status moves
    `pending` → `paired` (or `expired` if the 10 minutes lapse first).
 
-Once paired, the machine appears in `outpost_list_machines`, and exec /
-screenshot can target it by name or id from any surface — web, TUI, or an
-MCP-calling agent session.
+Once paired, the machine appears in the native operator's paired-machine list.
+Enroll it before it appears in an agent's `outpost_list_machines` or accepts an
+agent exec or screenshot call.
 
 **Re-pairing an already-paired machine is supported and is the upgrade
 path** — just run a fresh one-liner on it. The install script stages the
@@ -120,7 +140,8 @@ installed path — the old in-place download failed with
 -xf`, never substring `-f`), and starts the new one in the foreground.
 Server-side, `/pair/complete` **replaces** any existing same-name registry
 row (and drops its live socket) instead of appending a duplicate that
-would shadow the new machine in by-name lookups forever. On Windows the
+would shadow the new machine in by-name lookups forever. The replacement has a
+new ID and starts without fleet enrollment. On Windows the
 download is staged *before* the old agent is touched, so a failed download
 leaves the old, working agent running rather than an agentless machine.
 
@@ -168,13 +189,28 @@ workload manager installed.
   pairing time; only its SHA-256 hash is persisted in
   `~/.config/jarvis/outpost_machines.json` (0600). Losing that file doesn't
   leak usable tokens.
-- **Full-trust exec once paired — no post-pairing command allow-list.**
-  This is a deliberate design choice, not an oversight: the old SSH tab's
-  allow-list gave a false sense of safety while still letting through
-  anything expressible via allowed binaries + shell metacharacters. Outpost
-  instead puts all the control at the *pairing* boundary — only pair
-  machines you trust an agent to fully control, and use `outpost_revoke`
-  the moment that trust should end.
+- **Pairing grants nothing (M1, E04.04).** A freshly paired machine lends no
+  shell exec. The agent advertises what it lends in its `hello`
+  (`caps: ["screenshot"]` by default) and refuses `exec` itself unless the
+  user sets `"allow_exec": true` in that machine's own
+  `~/.config/outpost-agent/agent.json` (`%APPDATA%\outpost-agent\agent.json`
+  on Windows); the relay refuses `exec` for a machine that did not advertise it
+  before anything is sent. The Proxmox host that runs `install_workload` is
+  given the grant explicitly at install time:
+  `OUTPOST_ALLOW_EXEC=1 curl -fsSL …/pair/<id>/sh | bash`. Which commands may
+  run is then the policy engine's decision (M2, E08/E24) — not full trust.
+- **The pairing code is checked (E04.06).** The install script asks for the
+  6-digit code shown in Cindro (or reads `OUTPOST_PAIR_CODE`); the install URL
+  alone cannot pair a machine, and 5 wrong codes burn the bootstrap.
+- **Tailnet or TLS only (E04.06).** `/pair/*` and `/agent/download/*` are served
+  only to tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48) or loopback peers, or over
+  https (`tailscale serve`; set `OUTPOST_ADVERTISE_URL=https://…ts.net` so the
+  one-liners use it). `X-Forwarded-Proto` is not trusted.
+- **Heartbeat (E04.02).** The agent pings every 20 s with exponential reconnect
+  backoff (1 s → 60 s); three missed pings mark the machine offline and drop
+  its socket.
+- **Windows agent runs unelevated.** The Scheduled Task uses `RunLevel Limited`
+  unless `OUTPOST_ELEVATED=1` is set when installing.
 - **Output is capped.** `outpost-agent`'s exec path buffers stdout+stderr
   into a bounded buffer capped at **256 KB** (`maxOutputBytes` in
   `outpost-agent/exec.go`); anything captured beyond the cap is discarded
@@ -219,3 +255,20 @@ If pairing or exec isn't working:
    holding a WebSocket to outpost-mcp — check the agent's systemd unit
    (`systemctl --user status outpost-agent`) or Scheduled Task on that
    machine.
+
+### Fleet routing
+
+A bot needs an explicit grant for an enrolled fleet group. Set the grant with
+the existing `grants.set_agent` control method, using the bot's stable ID as
+`agent` and a group such as `fleet:dev`, `fleet:ci` or `fleet:production`.
+The existing grant modes are `y` (allow), `a` (requires approval for operations),
+and `n` (deny). A production machine requires the production grant even when
+it also has a development label or group. Trust-domain rules still apply.
+
+The session tool `fleet__route` selects a compatible machine using the requested
+capability, an optional required machine ID or affinity, and recent Outpost
+health and headroom. It only returns a destination. A required machine never
+falls back to another device. An awake machine that sends load and memory
+measurements is ranked ahead of an otherwise equivalent machine with unknown
+headroom. Operators can test a bot's grants with `fleet.route`, supplying its
+`bot_id`.

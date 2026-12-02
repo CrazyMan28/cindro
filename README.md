@@ -125,7 +125,7 @@ claude JSONL) is parsed into one **normalized event stream** (`thinking`, `messa
 
 | Port | Channel | Bind | Auth |
 |---|---|---|---|
-| `8795` | control WS (desktop ↔ daemon) | loopback | shared token (`~/.config/jarvis/control_token`) |
+| `8795` | control WS (desktop ↔ daemon) | loopback | admin token (`~/.config/jarvis/admin/admin_token`); restricted engine token (`~/.config/jarvis/control_token`) |
 | `8796` | device WS (phone ↔ daemon) | tailnet | ed25519 pairing handshake |
 | `8794` | computer-use engine (MCP) | loopback | bearer token (per-session engines on `8810+`) |
 
@@ -237,6 +237,12 @@ Honest about the rough edges (full status in [`docs/STATUS.md`](docs/STATUS.md))
 **Start here:**
 - [`AGENTS.md`](AGENTS.md) — read first if you're contributing to this repo
 - [`docs/STATUS.md`](docs/STATUS.md) — where the project actually is (done vs partial vs next)
+- **Redesign (in progress):** [`docs/redesign/CINDRO_PLAN.md`](docs/redesign/CINDRO_PLAN.md) (what) · [`docs/redesign/IMPLEMENTATION_PLAN.md`](docs/redesign/IMPLEMENTATION_PLAN.md) (build order) · [`docs/redesign/DECISIONS.md`](docs/redesign/DECISIONS.md). The **UI reference** is the interactive prototype in [`docs/redesign/prototype/`](docs/redesign/prototype/) (open `index.html`; all its data is simulated), with per-surface parity in [`docs/redesign/PARITY_CHECKLIST.md`](docs/redesign/PARITY_CHECKLIST.md). The **acceptance suite** in [`scripts/acceptance/`](scripts/acceptance/) checks every prototype scenario against a real jarvisd (`python3 scripts/acceptance/run.py --static` without a daemon; `trace.py` maps every plan acceptance item to a test). Simulated prototype passes are not evidence; real verification uses live smoke scripts, tests and hardware.
+- **Redesign scope:** the redesign covers the Linux desktop app, the Windows desktop app, Android and the server (cindro-core / jarvisd); `web/`, `tui/` and `cli/` stay as they are (no deletions, no new features or docs).
+- [`docs/STATUS.md`](docs/STATUS.md) — **where the project actually is** (done vs partial vs next)
+- [`docs/PHONE.md`](docs/PHONE.md) — **native phone** subsystem: the full agent-phone UI on desktop (QML), Android (Compose v0.10.6+), and Chrome (MV3) — Calls (real dialpad + ext chips), Inbox (text-an-agent), per-agent voice/model config, call screening, Bluetooth relay, SMS agent, setup wizard. Jarvis = ext 101. Two daemon proxies: `phone.mcp` (MCP tools) + `phone.http` (REST API, bearer in daemon). Feature inventory: [`docs/AGENT_PHONE_FEATURE_MAP.md`](docs/AGENT_PHONE_FEATURE_MAP.md)
+- [`docs/BACKGROUND_JOBS.md`](docs/BACKGROUND_JOBS.md) — background jobs, `monitor`, sleep/wake (auto session-wake)
+- [`docs/HOOKS.md`](docs/HOOKS.md) — Claude-Code-style lifecycle hooks · [`docs/MODES.md`](docs/MODES.md) — plan/build/co-worker modes
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — system design + Contract A/B/C protocols
 
 **Features & subsystems:**

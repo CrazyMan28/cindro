@@ -67,6 +67,9 @@ else()
     set(SODIUM_TARGET jarvis_sodium)
 endif()
 
+# E10.03: OpenSSL (vcpkg openssl) for ECDSA P-256 approval proofs.
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+
 find_path(QRENCODE_INCLUDE_DIR qrencode.h REQUIRED)
 find_library(QRENCODE_LIBRARY NAMES qrencode libqrencode REQUIRED)
 add_library(jarvis_qrencode INTERFACE)
@@ -90,6 +93,7 @@ endif()
 add_library(jarvis-core STATIC
     ${CORE_DIR}/src/Protocol.cpp
     ${CORE_DIR}/src/Config.cpp
+    ${CORE_DIR}/src/ControlTokens.cpp      # E44.01 admin/engine tokens (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/SessionStore.cpp
     ${CORE_DIR}/src/SettingsStore.cpp
     ${CORE_DIR}/src/McpRegistry.cpp
@@ -117,6 +121,13 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/AuthChallengeStore.cpp
     ${CORE_DIR}/src/FcmSender.cpp
     ${SHELL_DIR}/AgentDesktop.cpp            # COPY (nested-Sway -> Windows Sandbox v2)
+    ${CORE_DIR}/src/DesktopLease.cpp
+    ${CORE_DIR}/src/WorkspaceRegistry.cpp
+    ${CORE_DIR}/src/WorkspaceProcess.cpp
+    ${CORE_DIR}/src/WorkspaceRecipe.cpp
+    ${CORE_DIR}/src/DesktopWorkspace.cpp
+    ${CORE_DIR}/src/SyncManager.cpp
+    ${CORE_DIR}/src/FleetRouter.cpp
     ${RELAY_DIR}/ReverseTunnel.cpp           # v2 gap #2 reverse tunnel (host side)
     ${RELAY_DIR}/ReverseTunnel.h
     ${CORE_DIR}/src/VoiceService.cpp
@@ -131,6 +142,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/OsvAdvisory.cpp
     ${CORE_DIR}/src/NotifyService.cpp
     ${CORE_DIR}/src/WidgetLeaseRegistry.cpp
+    ${CORE_DIR}/src/WidgetSpec.cpp
     # File-backed CRUD for the TUI's custom (non-builtin) page layout — Jarvis
     # can add/edit/remove/reorder terminal pages via MCP without touching code
     # (must match core/CMakeLists.txt).
@@ -144,9 +156,43 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/UiManifest.cpp
     # Dynamic model-discovery parse/merge helpers (must match core/CMakeLists.txt).
     ${CORE_DIR}/src/ModelCatalog.cpp
+    # Truthful bot-face state mapping, used by session.list face_state (must match
+    # core/CMakeLists.txt).
+    ${CORE_DIR}/src/BotFaceState.cpp
+    # E06.01 schema migrations + E07 redaction/sd_notify/emergency stop (must
+    # match core/CMakeLists.txt; SdNotify compiles to a no-op on Windows).
+    ${CORE_DIR}/src/SchemaMigrator.cpp
+    ${CORE_DIR}/src/Redactor.cpp
+    ${CORE_DIR}/src/SdNotify.cpp
+    ${CORE_DIR}/src/EmergencyStop.cpp
+    ${CORE_DIR}/src/ActionStore.cpp
+    ${CORE_DIR}/src/ApprovalStore.cpp   # M1 E05 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/EventLog.cpp   # M1 E05 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/TaskRouter.cpp   # M1 E06 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/LendPolicyStore.cpp   # M1 E04 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/WorktreeManager.cpp   # M1 E06 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/ActionCanon.cpp   # M2 E08 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/PolicyEngine.cpp   # M2 E08 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/ApprovalProof.cpp  # M2 E10 (OpenSSL P-256)
+    ${CORE_DIR}/src/RecoveryPin.cpp    # M2 E10 (Argon2id via libsodium)
+    ${CORE_DIR}/src/ApprovalKeyStore.cpp # M2 E10
+    ${CORE_DIR}/src/SecurityStores.cpp # M2 E11
+    ${CORE_DIR}/src/Judge.cpp          # M2 E09
+    ${CORE_DIR}/src/VaultStore.cpp     # M2 E12
+    ${CORE_DIR}/src/TeamStore.cpp      # M3 E13
+    ${CORE_DIR}/src/ToolLabeler.cpp    # M3 E13
+    ${CORE_DIR}/src/Intelligence.cpp   # M3 E14
+    ${CORE_DIR}/src/CodexAppServerBrain.cpp # M3 E14.14
+    ${CORE_DIR}/src/Proactive.cpp      # M3 E15
+    ${CORE_DIR}/src/ConnectorBroker.cpp # M3 E45
+    ${CORE_DIR}/src/Modes.cpp          # M3 E17
+    ${CORE_DIR}/src/ContextCompiler.cpp # M3 E16
+    ${CORE_DIR}/src/PolicyStore.cpp   # M2 E08 (must match core/CMakeLists.txt)
+    ${CORE_DIR}/src/ClientOutbox.cpp   # M1 E05 (must match core/CMakeLists.txt)
     # Headers (AUTOMOC) — same set as core/CMakeLists.txt.
     ${CORE_DIR}/include/jarvis/Protocol.h
     ${CORE_DIR}/include/jarvis/Config.h
+    ${CORE_DIR}/include/jarvis/ControlTokens.h
     ${CORE_DIR}/include/jarvis/DataPaths.h
     ${CORE_DIR}/include/jarvis/SessionStore.h
     ${CORE_DIR}/include/jarvis/SettingsStore.h
@@ -158,6 +204,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/include/jarvis/CodexParser.h
     ${CORE_DIR}/include/jarvis/Brain.h
     ${CORE_DIR}/include/jarvis/CodexBrain.h
+    ${CORE_DIR}/include/jarvis/CodexAppServerBrain.h
     ${CORE_DIR}/include/jarvis/ClaudeParser.h
     ${CORE_DIR}/include/jarvis/ClaudeBrain.h
     ${CORE_DIR}/include/jarvis/ApiBrain.h
@@ -181,6 +228,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/include/jarvis/InjectionGuard.h
     ${CORE_DIR}/include/jarvis/NotifyService.h
     ${CORE_DIR}/include/jarvis/WidgetLeaseRegistry.h
+    ${CORE_DIR}/include/jarvis/SdNotify.h
 )
 
 target_include_directories(jarvis-core
@@ -190,7 +238,7 @@ target_link_libraries(jarvis-core
     PUBLIC  Qt6::Core Qt6::Sql Qt6::WebSockets Qt6::Network
     # Crypt32: DPAPI (CryptProtectData/CryptUnprotectData) for SecretCipher —
     # ships with every Windows SDK install, no vcpkg package needed.
-    PRIVATE ${SODIUM_TARGET} jarvis_qrencode Crypt32)
+    PRIVATE ${SODIUM_TARGET} jarvis_qrencode Crypt32 OpenSSL::Crypto)
 target_compile_features(jarvis-core PUBLIC cxx_std_20)
 target_compile_options(jarvis-core PRIVATE ${FORCE_INCLUDE_FLAGS})
 
@@ -217,13 +265,33 @@ target_compile_definitions(jarvis-core PUBLIC
 qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/main.cpp
     ${DAEMON_DIR}/src/ControlServer.cpp
+    ${DAEMON_DIR}/src/ControlServerDesktopGateway.cpp
+    ${DAEMON_DIR}/src/ControlServerDesktopWorkers.cpp
+    ${DAEMON_DIR}/src/ControlServerDesktop.cpp
+    ${DAEMON_DIR}/src/ControlServerTeam.cpp
+    ${DAEMON_DIR}/src/ControlServerIntel.cpp
+    ${DAEMON_DIR}/src/ControlServerProactive.cpp
+    ${DAEMON_DIR}/src/ControlServerConnectors.cpp
+    ${DAEMON_DIR}/src/ControlServerModes.cpp
+    ${DAEMON_DIR}/src/ControlServerUi.cpp
+    ${DAEMON_DIR}/src/ControlServerOnboarding.cpp
+    ${DAEMON_DIR}/src/ControlServerWidgets.cpp
+    ${DAEMON_DIR}/skills.qrc
+    ${DAEMON_DIR}/src/ControlServerPhoneIdentity.cpp
+    ${DAEMON_DIR}/src/ControlServerWorkspace.cpp
+    ${DAEMON_DIR}/src/DesktopRelay.cpp
+    ${DAEMON_DIR}/src/ControlServerMemory.cpp
+    ${DAEMON_DIR}/src/ControlServerNativeTools.cpp
+    ${DAEMON_DIR}/src/ControlServerCoding.cpp
+    ${DAEMON_DIR}/src/ControlServerGitHubCoding.cpp
+    ${DAEMON_DIR}/src/ControlServerActions.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h
     ${DAEMON_DIR}/src/DeviceServer.h
 )
 target_include_directories(jarvisd PRIVATE ${DAEMON_DIR}/src)
 target_link_libraries(jarvisd PRIVATE
-    jarvis-core Qt6::Core Qt6::Network Qt6::Sql Qt6::WebSockets ${SODIUM_TARGET})
+    jarvis-core Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql Qt6::WebSockets ${SODIUM_TARGET})
 target_compile_features(jarvisd PRIVATE cxx_std_20)
 target_compile_options(jarvisd PRIVATE ${FORCE_INCLUDE_FLAGS})
 
@@ -255,8 +323,15 @@ qt_add_executable(cindro-sidebar
     ${SHELL_DIR}/WindowController.cpp
     ${SHELL_DIR}/WindowController.h
     ${DESKTOP_DIR}/src/Bridge.cpp
+    ${DESKTOP_DIR}/src/FolderSync.cpp
+    ${CORE_DIR}/src/ClientOutbox.cpp   # E05.05 offline outbox (sidebar does not link jarvis-core)
+    ${DESKTOP_DIR}/src/RemoteServer.cpp   # E43.03 remote client (device key)
     ${DESKTOP_DIR}/src/Bridge.h
     ${DESKTOP_DIR}/src/FrameProvider.h
+)
+qt_add_resources(cindro-sidebar "cindro_windows_brand"
+    PREFIX "/"
+    FILES jarvis.ico
 )
 
 # ── shared QML, AOT-compiled by qmlcachegen (the fix for the Qt6Qml.dll crash) ──
@@ -266,26 +341,20 @@ qt_add_executable(cindro-sidebar
 # Windows (access violation c0000005 -> no window: the sister's v0.12.5 bug). The
 # Linux build AOT-compiles these exact files and is rock solid. Fix: COPY every
 # .qml into the build tree (no ".." path) and let qmlcachegen compile them,
-# identical to Linux. ArcReactor.qml's `var long` is renamed in the copy (a no-op
-# under cachegen, but kept so a future NO_CACHEGEN fallback still parses).
+# identical to Linux. The generated FaceSpec.js / FaceMotion.js (.pragma library,
+# imported by BotFace.qml) and the bundled Geist fonts ride along at the same
+# in-module paths as Linux (qml/*.js, fonts/*).
 set(_qml_src_dir "${CMAKE_CURRENT_BINARY_DIR}/qml-src")
 file(MAKE_DIRECTORY "${_qml_src_dir}")
-file(GLOB _jarvis_qml CONFIGURE_DEPENDS ${DESKTOP_DIR}/qml/*.qml)
+file(GLOB _jarvis_qml CONFIGURE_DEPENDS ${DESKTOP_DIR}/qml/*.qml ${DESKTOP_DIR}/qml/*.js)
 set(_jarvis_qml_copied "")
 foreach(_q IN LISTS _jarvis_qml)
     get_filename_component(_qn "${_q}" NAME)
     set(_dst "${_qml_src_dir}/${_qn}")
-    if(_qn STREQUAL "ArcReactor.qml")
-        file(READ "${_q}" _src)
-        string(REPLACE "var long =" "var lng =" _src "${_src}")
-        string(REPLACE "(long ?"    "(lng ?"    _src "${_src}")
-        file(WRITE "${_dst}" "${_src}")
-    else()
-        configure_file("${_q}" "${_dst}" COPYONLY)
-    endif()
+    configure_file("${_q}" "${_dst}" COPYONLY)
     # Same in-module path the Linux build uses, so loadFromModule("CindroSidebar","Main") is identical.
     set_source_files_properties("${_dst}" PROPERTIES QT_RESOURCE_ALIAS "qml/${_qn}")
-    if(_qn STREQUAL "Theme.qml" OR _qn STREQUAL "Widgets.qml")
+    if(_qn STREQUAL "Theme.qml" OR _qn STREQUAL "Widgets.qml" OR _qn STREQUAL "Tokens.qml")
         set_source_files_properties("${_dst}" PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
     endif()
     list(APPEND _jarvis_qml_copied "${_dst}")
@@ -293,10 +362,22 @@ endforeach()
 
 # Reuse the shared UI verbatim — same URI + same files as the Linux build, now
 # AOT-compiled (NO_CACHEGEN removed). loadFromModule("CindroSidebar","Main").
+# Geist + Geist Mono (SIL OFL) — Theme.qml's FontLoaders read ../fonts/*.
+set(_jarvis_fonts "")
+file(GLOB _jarvis_font_src CONFIGURE_DEPENDS ${DESKTOP_DIR}/fonts/*.ttf ${DESKTOP_DIR}/fonts/OFL.txt)
+foreach(_fs IN LISTS _jarvis_font_src)
+    get_filename_component(_f "${_fs}" NAME)
+    set(_dst "${_qml_src_dir}/fonts/${_f}")
+    configure_file("${_fs}" "${_dst}" COPYONLY)
+    set_source_files_properties("${_dst}" PROPERTIES QT_RESOURCE_ALIAS "fonts/${_f}")
+    list(APPEND _jarvis_fonts "${_dst}")
+endforeach()
+
 qt_add_qml_module(cindro-sidebar
     URI CindroSidebar
     VERSION 1.0
     QML_FILES ${_jarvis_qml_copied}
+    RESOURCES ${_jarvis_fonts}
 )
 
 # The generated QML type-registration unit includes the QML_ELEMENT headers by
@@ -314,6 +395,7 @@ target_include_directories(cindro-sidebar PRIVATE
 target_link_libraries(cindro-sidebar PRIVATE
     Qt6::Core Qt6::Gui Qt6::Quick Qt6::Qml Qt6::QuickControls2
     Qt6::WebSockets Qt6::Network Qt6::Multimedia
+    ${SODIUM_TARGET}   # E43.03 ed25519 client key
     # GetIfTable2/FreeMibTable (Bridge::pollStats' Windows NET-stats path).
     iphlpapi)
 target_compile_features(cindro-sidebar PRIVATE cxx_std_20)

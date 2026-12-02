@@ -2,6 +2,7 @@
 
 #include "jarvis/CliResolve.h"
 #include "jarvis/ClaudeParser.h"
+#include "jarvis/ControlTokens.h"
 
 #include <QDir>
 #include <QFile>
@@ -84,12 +85,13 @@ ClaudeBrain::~ClaudeBrain()
     if (m_proc) {
         m_proc->disconnect(this);
         if (m_proc->state() != QProcess::NotRunning) {
-            m_proc->kill();
+            jarvis::killProcessTree(m_proc);
             m_proc->waitForFinished(2000);
         }
     }
     if (!m_mcpConfigPath.isEmpty())
         QFile::remove(m_mcpConfigPath);
+    clearSystemPromptFile();
 }
 
 bool ClaudeBrain::isBusy() const
@@ -112,7 +114,51 @@ void ClaudeBrain::setSystemPromptAppend(const QString &text)
         m_opts.systemPromptAppend += QStringLiteral("\n") + text;
 }
 
-QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &images) const
+void ClaudeBrain::clearSystemPromptFile()
+{
+    if (m_sysPromptPath.isEmpty())
+        return;
+    QFile::remove(m_sysPromptPath);
+    m_sysPromptPath.clear();
+}
+
+QString ClaudeBrain::writeSystemPromptFile(const QString &text)
+{
+    clearSystemPromptFile(); // never leave the previous turn's file behind
+
+    const QString dir = m_opts.workspace.enabled() ? m_opts.workspace.privateState
+        : QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    const QString path = dir + QStringLiteral("/jarvis-claude-sysprompt-") +
+                         m_claudeSessionId + QStringLiteral(".txt");
+    // This lands in a shared temp dir and spells out the user's tool grants and
+    // permission policy, so lock it to 0600 on the EMPTY file before the text goes
+    // in — same order as the MCP config above.
+    // NOT QIODevice::Text: the model must get the prompt byte-for-byte, and Text
+    // would rewrite every newline to CRLF on Windows.
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return QString();
+    f.close();
+    if (!QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
+        QFile::remove(path);
+        return QString();
+    }
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QFile::remove(path);
+        return QString();
+    }
+    const QByteArray payload = text.toUtf8();
+    const bool ok = f.write(payload) == payload.size();
+    f.close();
+    if (!ok) {
+        QFile::remove(path);
+        return QString();
+    }
+    m_sysPromptPath = path;
+    return path;
+}
+
+QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &images)
 {
     QStringList args;
     args << QStringLiteral("-p")
@@ -127,7 +173,8 @@ QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &ima
     // appears to be a Claude Code default for that model, not something this flag
     // controls), but it's still the correct default: it raises actual reasoning
     // depth/tool-use rigor for every model that does respect it.
-    args << QStringLiteral("--effort") << QStringLiteral("xhigh");
+    if (!m_opts.effort.isEmpty())
+        args << QStringLiteral("--effort") << m_opts.effort;
     // NOTE: `--add-dir` is VARIADIC in the claude CLI (it accepts one or more
     // directories), so the separate-token form `--add-dir <dir> "<prompt>"`
     // greedily swallows the trailing positional prompt as a second "directory"
@@ -161,17 +208,47 @@ QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &ima
     // no --mcp-config, --strict-mcp-config alone yields ZERO MCP servers — the
     // correct, safe default for a Jarvis session.
     args << QStringLiteral("--strict-mcp-config");
+    if (m_opts.conversationOnly)
+        args << QStringLiteral("--tools=") << QStringLiteral("--setting-sources=")
+             << QStringLiteral("--include-partial-messages");
     if (!m_opts.permissionMode.isEmpty())
         args << QStringLiteral("--permission-mode") << m_opts.permissionMode;
     if (!m_opts.disallowedTools.isEmpty())
         args << QStringLiteral("--disallowedTools") << m_opts.disallowedTools.join(QStringLiteral(","));
+    if (!m_opts.settingsPath.isEmpty())
+        args << QStringLiteral("--settings") << m_opts.settingsPath;
     // See Options::systemPromptAppend's doc comment: this is the REAL
     // system-prompt channel (as opposed to prepending into the user-turn
     // prompt text below), which Claude actually trusts as a genuine
     // developer/system instruction rather than flagging it as a likely
     // prompt injection.
-    if (!m_opts.systemPromptAppend.isEmpty())
-        args << QStringLiteral("--append-system-prompt") << m_opts.systemPromptAppend;
+    //
+    // Pass it by FILE, never inline. The daemon's guide + policy preamble is ~17 KB,
+    // and `--append-system-prompt <17 KB>` overflowed the command line: on Windows
+    // CliResolve launches a `claude.cmd` shim through `cmd.exe /c`, which hard-caps
+    // the WHOLE command line at 8191 chars, so every turn died with "The command line
+    // is too long." + "claude exited with code 1" before reaching the model. A path
+    // keeps argv bounded however much guidance accumulates. Inline stays as the
+    // fallback for the (unexpected) case where the temp file can't be written —
+    // dropping the text instead would make Claude treat its own identity/tool grants
+    // as an unsigned injection and refuse them.
+    QString systemPrompt = m_botInstructions;
+    if (!systemPrompt.isEmpty() && !m_opts.systemPromptAppend.isEmpty())
+        systemPrompt += QStringLiteral("\n\n");
+    systemPrompt += m_opts.systemPromptAppend;
+    if (!systemPrompt.isEmpty()) {
+        const QString sysPath = writeSystemPromptFile(systemPrompt);
+        if (!sysPath.isEmpty()) {
+            args << QStringLiteral("--append-system-prompt-file") << sysPath;
+        } else {
+            qWarning() << "ClaudeBrain: cannot write system-prompt temp file;"
+                       << "falling back to the inline flag (may overflow the command"
+                       << "line on Windows)";
+            args << QStringLiteral("--append-system-prompt") << systemPrompt;
+        }
+    } else {
+        clearSystemPromptFile();
+    }
     // The prompt is NOT passed as a positional arg — it is fed via stdin in send()
     // (quoting-safe on every platform; a Windows claude.cmd + cmd.exe would otherwise
     // mangle a multi-word command-line prompt, leaving claude with none). `prompt` is
@@ -192,7 +269,7 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
     if (m_proc) {
         m_proc->disconnect(this);
         if (m_proc->state() != QProcess::NotRunning) {
-            m_proc->kill();
+            jarvis::killProcessTree(m_proc);
             m_proc->waitForFinished(2000);
         }
         m_proc->deleteLater();
@@ -205,7 +282,8 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
 
     // Write the MCP config (computer-use etc.) to a temp file claude reads.
     if (!m_opts.mcpConfigJson.isEmpty()) {
-        const QString dir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+        const QString dir = m_opts.workspace.enabled() ? m_opts.workspace.privateState
+            : QStandardPaths::writableLocation(QStandardPaths::TempLocation);
         m_mcpConfigPath = dir + QStringLiteral("/jarvis-claude-mcp-") +
                           m_sessionId + QStringLiteral(".json");
         QFile f(m_mcpConfigPath);
@@ -252,6 +330,17 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
     QString program = m_opts.program;
     QStringList args = buildArgs(promptText, images);
     jarvis::resolveCliLaunch(program, args);
+    QStringList files = m_opts.workspace.attachments(images, m_sessionId);
+    files << m_opts.settingsPath;
+    QString scopeError;
+    if (!m_opts.workspace.wrap(*m_proc, program, args, files, &scopeError)) {
+        m_proc->deleteLater();
+        m_proc = nullptr;
+        m_busy = false;
+        emitEvent(NormalizedBrainEvent::error(scopeError));
+        emit turnFinished(m_sessionId);
+        return;
+    }
     m_proc->setProgram(program);
     m_proc->setArguments(args);
     if (!m_opts.cwd.isEmpty())
@@ -261,7 +350,16 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
     // never accidentally uses the Max account from the ambient environment.
     {
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        // E44.01: a brain never inherits an admin control credential.
+        ControlTokens::scrubChildEnvironment(env);
         env.insert(QStringLiteral("CLAUDE_CONFIG_DIR"), m_opts.configDir);
+        if (m_opts.workspace.enabled()) {
+            env.insert(QStringLiteral("CINDRO_GUARD_CLAUDE_DIR"), m_opts.configDir);
+            env.insert(QStringLiteral("CINDRO_GUARD_AUDIT_LOG"),
+                       m_opts.workspace.privateState + QStringLiteral("/claude-guard.jsonl"));
+        }
+        for (auto it = m_opts.extraEnv.cbegin(); it != m_opts.extraEnv.cend(); ++it)
+            env.insert(it.key(), it.value());
         m_proc->setProcessEnvironment(env);
     }
     m_proc->setProcessChannelMode(QProcess::SeparateChannels);
@@ -291,11 +389,7 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
 
 void ClaudeBrain::cancel()
 {
-    if (m_proc && m_proc->state() != QProcess::NotRunning) {
-        m_proc->terminate();
-        if (!m_proc->waitForFinished(2000))
-            m_proc->kill();
-    }
+    jarvis::killProcessTree(m_proc);
     if (m_busy) {
         m_busy = false;
         emit turnFinished(m_sessionId);
@@ -328,6 +422,17 @@ void ClaudeBrain::onReadyReadStderr()
 
 void ClaudeBrain::handleLine(const QByteArray &line)
 {
+    if (m_opts.conversationOnly) {
+        const QJsonObject frame = QJsonDocument::fromJson(line).object();
+        if (frame.value(QStringLiteral("type")).toString() == QStringLiteral("stream_event")) {
+            const QJsonObject delta = frame.value(QStringLiteral("event")).toObject()
+                                           .value(QStringLiteral("delta")).toObject();
+            const QString text = delta.value(QStringLiteral("text")).toString();
+            if (delta.value(QStringLiteral("type")).toString() == QStringLiteral("text_delta") && !text.isEmpty())
+                emitEvent(NormalizedBrainEvent(NormalizedBrainEvent::Kind::MessageDelta, {{QStringLiteral("text"), text}}));
+            return;
+        }
+    }
     for (const NormalizedBrainEvent &ev : parseClaudeLine(line)) {
         emitEvent(ev);
         if (ev.kind == NormalizedBrainEvent::Kind::Final)
@@ -370,6 +475,9 @@ void ClaudeBrain::onFinished(int exitCode, QProcess::ExitStatus status)
         QFile::remove(m_mcpConfigPath);
         m_mcpConfigPath.clear();
     }
+    // The spawned claude read this at startup; it is safe (and required) to drop it
+    // now rather than leave the guide + policy text sitting in the temp dir.
+    clearSystemPromptFile();
 
     // After the first non-crash turn the session exists; resume it from now on so
     // the conversation context carries forward.

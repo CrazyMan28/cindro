@@ -3,12 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import CindroSidebar
 
-// A transparent overlay that floats DRAGGABLE widget cards the model renders via
-// render_widget (-> bridge.widgetRendered). Dropped into BOTH the Chat transcript
-// and Voice Mode so Jarvis can "pop up" a duck / calendar / anything right in
-// context (in voice mode they spawn next to the orb), and the user can drag each
-// card anywhere by its title strip. The CANVAS tab keeps the full persistent list
-// separately; this layer is the in-the-moment pop-up.
+// Floating display for legacy widget events from the current voice conversation.
 //
 // Same-id re-render updates a card in place; a new id spawns a fresh card
 // (cascaded so they don't stack exactly). Cards cap at maxCards (oldest drops).
@@ -18,24 +13,20 @@ Item {
     // {wid, title, spec, px, py}
     ListModel { id: cards }
 
+    property string sessionId: ""
     property int maxCards: 5
     property int cascade: 0
 
     // Clear all floating cards (e.g. a "new chat").
     function clear() { cards.clear(); layer.cascade = 0 }
+    onSessionIdChanged: clear()
 
     Connections {
         target: bridge
         function onWidgetRendered(w) {
-            if (!w || w.spec === undefined)
+            if (!w || w.spec === undefined || !layer.visible || !layer.sessionId || w.session_id !== layer.sessionId)
                 return
-            // The live plan/checklist (id "__todo__:<session>") is session-private
-            // and owned by the chat PLAN panel — never float it here. (Non-plan
-            // widgets are deliberately NOT session-scoped in this layer: it floats
-            // over BOTH the chat and the independent voice session, and QML can't
-            // see the voice session id, so a chat-session guard here would wrongly
-            // drop live voice widgets — cf. the C++ router's
-            // m_sessionId||m_voiceSessionId check in Bridge.cpp.)
+            // The chat plan panel owns its checklist.
             var wid0 = (w.id !== undefined) ? ("" + w.id) : ""
             if (wid0.indexOf("__todo__") === 0)
                 return

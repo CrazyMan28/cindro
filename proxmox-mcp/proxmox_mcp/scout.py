@@ -239,7 +239,7 @@ def _service_dangerous(service: str) -> bool:
 
 
 def guest_service(vmid: int, service: str, verb: str, *, kind: str = "qemu",
-                  os_family: str = "linux", blocklist: frozenset | set = frozenset()) -> dict:
+                  os_family: str = "linux", blocklist: frozenset | set = frozenset(), timeout: float = 60.0) -> dict:
     """start/restart/status a service INSIDE a guest. The argv is built here
     from a validated service name (no shell, no quoting surface) and a closed
     verb set — that is what makes bypassing the free-form denylist safe.
@@ -271,5 +271,5 @@ def guest_service(vmid: int, service: str, verb: str, *, kind: str = "qemu",
         argv = ["systemctl", verb, service]
 
     if kind == "lxc":
-        return _pct_exec_unchecked(vmid, argv, timeout=60.0)
-    return proxmox_ops._exec_via_agent_unchecked(vmid, argv, timeout=60.0)
+        return _pct_exec_unchecked(vmid, argv, timeout=timeout)
+    return proxmox_ops._exec_via_agent_unchecked(vmid, argv, timeout=timeout)

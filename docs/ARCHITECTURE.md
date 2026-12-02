@@ -37,21 +37,58 @@ Do not invent alternative protocols, ports, or paths.
 
 ### Contract A — Control protocol (sidebar <-> jarvisd)
 
-Loopback WebSocket: `ws://127.0.0.1:8795/control/ws?token=<control_token>`.
-The token lives at `~/.config/jarvis/control_token` (mode 0600, auto-generated
-on first daemon start). Every message is a single JSON object.
+Loopback WebSocket: `ws://127.0.0.1:8795/control/ws?token=<token>`.
+Two tokens (E44.01, auto-generated on first daemon start, 0600):
+
+- the **admin** token `~/.config/jarvis/admin/admin_token` (dir 0700) — the desktop app and other
+  human-facing clients; full Contract A;
+- the **engine** token `~/.config/jarvis/control_token` (the legacy path) — the computer-use engine
+  and anything a model can reach; a fail-closed allowlist (`ControlServer::engineMayCall`). Admin
+  methods return `{"ok":false,"error":{"code":"forbidden",...}}`.
+
+Every authority mutation is audited with its actor (`audit.list` rows carry `actor`). Security asks
+use the approval registry: `approval.request{session_id,kind,question,options,timeout_ms}` →
+`{approval_id}`; `approval.status{approval_id}` → `{state: pending|allow|deny|cancelled|expired|unknown,
+note?}`; `approval.cancel`; admin-only `approval.list`; answered by
+`approval.respond{session_id,approval_id,decision: allow|always|deny, note?}`; admin clients get
+`approval.requested` / `approval.resolved` events. Every message is a single JSON object.
 
 - Request:  `{"v":1,"id":<int>,"method":"<m>","params":{...}}`
 - Response: `{"v":1,"id":<int>,"ok":true,"result":{...}}`
             or `{"v":1,"id":<int>,"ok":false,"error":{"code","message"}}`
 - Event (unsolicited):
-  `{"v":1,"event":"session.event","data":{"session_id":"<id>","ev":<NormalizedBrainEvent>}}`
+  `{"v":1,"event":"session.event","data":{"session_id":"<id>","seq":<int>,"ts":<unix ms>,"ev":<NormalizedBrainEvent>}}`
+  — `seq`/`ts` (E05.01) are the per-session sequence number and timestamp the daemon assigned when it
+  persisted the event, identical to the `seq` of the same row in `session.history`. Ephemeral frames
+  that are never persisted carry no `seq`.
+
+**One event stream across devices (E05).**
+
+- *Resume.* `session.subscribe{session_ids, mode?: "replace"|"add"|"remove", since_seq?: {<session_id>: <last seq seen>}}`
+  — `replace` (default on Contract A) keeps the legacy "my whole view" semantics; `add`/`remove` change
+  one entry. With `since_seq`, after the response the daemon replays every stored event with
+  `seq > n` to this socket as ordinary `session.event` frames, then sends
+  `{"event":"session.replayed","data":{"session_id","last_seq"}}`. `session.history{session_id, since_seq}`
+  returns the same rows on request (`{events, has_more, last_seq}`), uncompacted.
+- *Global order.* `events.since{gseq, limit?}` → `{events:[{gseq, ts, topic, session_id?, seq?, data?}], has_more, last_gseq}`:
+  one ordered feed of everything (`session.event` by reference, `approval.resolved`, …). Bodies of session
+  events come from `session.history since_seq`.
+- *Idempotency (E05.02).* Any request may carry `params.request_id` (≤128 chars). The daemon runs it at
+  most once per (caller identity, method, request_id) and answers every retry with the first successful
+  result plus `"idempotent_replay": true`. Failures are not remembered, so a refusal stays retryable.
+  Clients hold unsent actions in an outbox while the server is unreachable (desktop
+  `jarvis::ClientOutbox`, Android `net/Outbox.kt`), keep showing the cached view, and flush once after
+  reconnecting with the same request ids.
+- *Approvals (E05.03).* Registry approvals are persisted (`approvals` table): a restart keeps them pending.
+  Answers are first-valid-wins; a later answer gets `{"code":"stale"}` naming the winner, and
+  `approval.resolved{approval_id, decision, session_id, by_device}` goes to admin clients AND every authed
+  device.
 
 Methods (v1): `ping`; `settings.get`; `settings.set{patch}`;
 `model.list{brain}`;
 `session.create{profile:"coder"|"coworker", brain:"codex"|"claude"|"api", model?, cwd?, target?:"agent"|"real"}` -> `{session_id, thread_id?}`;
 `session.send{session_id, text, images?}`; `session.cancel{session_id}`;
-`session.list`; `session.history{session_id, limit?}`;
+`session.list`; `session.history{session_id, limit?, compact?, before_seq?, max_field_chars?}` (legacy = raw log; `compact`/`before_seq` = one windowed page of ≤`limit` render-ready items, thinking chunks coalesced, + `{has_more, oldest_seq}` — pass `oldest_seq` back as `before_seq` for the next older page);
 `approval.respond{session_id, approval_id, decision:"allow"|"deny"|"always"}`;
 `plan.enter{session_id}` / `plan.exit{session_id}` / `plan.approve{session_id}` /
 `plan.status{session_id}` -> `{restricted, source:"settings"|"self"|"approved"|""}` —
@@ -65,6 +102,82 @@ updates it. It is auto-translated into a clause in the per-session co-work pream
 (`ControlServer::permissionPolicyClause`) that auto-ranks tools HIGH/MEDIUM/LOW and tells
 the model to call `ask_user` before acting at/above the chosen tier. It does **not** change
 the capability sandbox — that stays enforced independently.
+
+### Core actions and continuations
+
+The native MCP gateway validates the permanent conversation, canonicalizes the
+tool inputs and checks the live policy and resource permissions. Core stores
+approval-gated and asynchronous native operations in the action store. The
+approval challenge binds the action ID, bot, conversation, task, operation,
+policy revision, continuation mode, deadline and executable argument hash.
+Installing an approved action and changing its authorization state share the
+approval database transaction. Before execution Core rechecks the caller,
+target and policy, and claims the action and consumes its authority together.
+
+The action history records the request and policy evaluation, then tracks
+`awaiting_approval`, `authorized`, `queued`, `executing` and the final
+`completed`, `denied`, `expired`, `canceled`, `failed` or `uncertain` status.
+Approval and execution are separate events. Unresolved approvals and queued
+actions survive restart. Interrupted execution is uncertain until Core can
+check the target. Core reconciles committed native schedule and managed
+workspace creation using their stable IDs. Calendar creation uses a stable
+provider event ID, and merge execution is conditional on the signed GitHub head
+commit. Core avoids repeating writes whose remote outcome is uncertain.
+
+Native continuation choices belong to the task. `wait` keeps its dependencies
+and objective in Core, ends the active API provider round and resumes the
+standing conversation with the outcomes once they resolve. `notify` queues
+the outcome for the next available turn. `silent` records the outcome without
+starting a model turn. Errors remain visible in history and notifications.
+Core batches compatible wakes, respects admission controls and persists
+delivery attempts and acknowledgement. Older provider transports receive a
+source-marked wake payload, which is kept out of the user transcript.
+Teammate messages retain their sender and thread provenance.
+
+On Linux Core, a temporary CLI worker dispatched by an authenticated standing
+conversation has its own gateway identity and action history. Its provider runs
+in private scratch space. If the dispatch assigns a registered workspace, typed
+file tools enforce that root and the parent's current access. Worker file writes
+require a signed review. A worker can resume after a managed action, then Core
+delivers a structured completion and action status summary to its verified parent.
+
+Trusted clients use `action.list {session_id?, limit?}`,
+`action.get {action_id}` and `action.cancel {action_id}`. The server broadcasts
+`action.updated` over the authenticated desktop and phone transports. Each
+update carries a monotonic `updated_at` for the action, its bot, operation,
+continuation and execution status. Approval still uses the enrolled signing key
+and the original approval contract. Native `action_list`, `action_get` and
+`action_cancel` are restricted to the calling conversation. Legacy approval
+records that contain only a canonical hash have no executable action attached,
+so upgrading Core cannot replay their effects. The scoped `permissions_list`
+tool reports the calling bot's active standing grants. Paired apps can inspect
+active task scopes using `intent.active`.
+
+### Auto mode
+
+Core applies hard restrictions, explicit user review requirements and current
+resource permissions before invoking the independent judge. Known native
+operations can use deterministic authorization for scoped routine work. A
+standing grant names a bot, operation and resource. A user task can establish
+a narrower scope within those existing permissions. Teammate, scheduled and
+external content carry separate origins. The judge can allow an independently
+authorized resource operation, deny it with an explanation, or escalate it for
+signed review. A missing verdict follows the configured fail-closed path.
+Shadow evaluation and signed promotion remain part of the judge lifecycle.
+
+The design follows the separation of deterministic rules, transcript
+classification and deny-and-continue described in Anthropic's
+[Claude Code Auto mode architecture](https://www.anthropic.com/research/claude-code-auto-mode).
+Cindro's current scope is typed native operations. Legacy shell, arbitrary MCP
+and provider-native commands retain their existing gates and isolation.
+
+`action.list` reports the review request rate across stored managed actions and
+the share of terminal actions that reached completed, denied, expired, or failed
+status without a review request.
+`policy.decisions` reports deterministic and judge verdicts, repeated denied
+attempts, latency, and estimated usage cost
+where pricing is available. The judge evaluation counts incorrect denials,
+unnecessary escalations, unsafe allows and invalid responses using labeled cases.
 
 ### Contract B — NormalizedBrainEvent (brain output -> control events)
 
@@ -89,11 +202,19 @@ and ApiBrain (direct OpenAI/Anthropic/Ollama loop) arrive in Wave 5.
 
 ### Contract C — Device protocol (jarvisd <-> phone) — Wave 3+
 
-WebSocket on `:8796` with a P-256 device-signed handshake, QR pairing, and
-capability tiers (`mirror.start`/`mirror.frame`/input caps; binary frames for
-video). Reuse the design in
-`infrastructure/jarvice_log/src/ws.rs`. Devices persist to
-`~/.config/jarvis/devices.json`. Not part of Workflow #1.
+WebSocket on `:8796` (bound to the tailnet address) with an **ed25519** device-signed handshake
+(libsodium; *not* P-256 as earlier drafts said), QR pairing and capability tiers.
+
+- *Pairing:* `devices.pair_start` (admin) mints a 6-digit, 5-minute, single-use code shown as a
+  `jarvis://pair` QR. The device sends `{"hello":true, "device_pubkey":<b64 ed25519>, "name", "pair_code"}`
+  and gets `{"paired":true, "device_id", "fp", "capabilities"}`.
+- *Every later connection:* `{"hello":true, "device_pubkey", "name"}` → `{"challenge":<b64 32 bytes>}` →
+  `{"sig":<b64 ed25519 signature over the challenge>}` → `{"authed":true, "device_id", "fp", "capabilities"}`.
+  `fp` is the daemon identity fingerprint the device pinned at pairing.
+- *Requests* use the Contract A frame shape; `capabilities` maps each method to its tier
+  (`read` / `action` / `biometric`). Session events, `session.subscribe{…since_seq}`, `events.since`,
+  `request_id` idempotency and `approval.resolved` behave exactly as on Contract A (above).
+- Binary frames carry mirror video. Devices persist to `~/.config/jarvis/devices.json`.
 
 ## Ports
 
@@ -107,7 +228,8 @@ video). Reuse the design in
 
 - `~/.config/jarvis/config.toml` — brains, `default_brain=codex`,
   `default_model`, `ports{control:8795, device:8796}`, cwd defaults.
-- `~/.config/jarvis/control_token` — control-WS bearer (0600, auto-generated).
+- `~/.config/jarvis/admin/admin_token` — admin control-WS bearer (0600 in a 0700 dir, auto-generated).
+- `~/.config/jarvis/control_token` — engine (restricted) control-WS bearer (0600, auto-generated).
 - `~/.config/jarvis/devices.json` — paired devices (Wave 3+).
 - `~/.local/share/jarvis/jarvis.db` — SQLite: sessions, threads, events, queue,
   schedules, memories, skills, ssh_allow, plugins, devices, audit.
@@ -186,3 +308,32 @@ KWin 6 and native Sway (wlroots).
   (`~/.local/share/jarvis/saved_widgets.json` on GUI/TUI) falls back to
   `localStorage` there instead — see `web/README.md`'s "Known differences"
   section for this and other browser-specific trade-offs.
+
+## Personal bot computers on Core
+
+Server personal desktops use the isolation boundary in
+[ADR 0006](adr/0006-personal-desktop-isolation.md). A private display alone is
+not that boundary. `AgentDesktop` runs headless Sway, session engines, Chromium
+and applications through the rootless desktop sandbox runner, with private
+Linux namespaces, curated readonly runtime files and only the owning bot's
+home, browser state and authorized workspaces mounted. Persistent storage
+continues to use bot ID and trust domain; runtime sockets and session grants
+are ephemeral.
+
+Applications have no host network or management sockets. A destination-filtered
+Unix-socket proxy provides authorized public HTTP/HTTPS access. The host MCP
+gateway relays requests to the selected engine's Unix socket and authorizes
+exact operations through Core policy and the durable Action Manager. The
+desktop receives only a public execution-verification key and desktop-local
+bearers; it receives no Core signing key, provider credentials, admin token or
+global engine authority. Browser-only pairings connect the visible Chromium
+instance to its own engine through namespace-local relays.
+
+Delegated cgroup v2 limits cover the complete desktop process tree. Provisioning,
+streaming, input leases and suspension remain Core-owned lifecycle operations.
+Paired clients view the daemon relay and never receive engine credentials or
+private engine addresses. User control of a bot's computer is distinct from
+permission for a bot to control the user's physical screen.
+
+The ADR records verified runner/Chromium checks separately from integrated
+Sway, extension, model, production-resource and physical-device acceptance.

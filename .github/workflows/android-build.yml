@@ -45,17 +45,18 @@ concurrency:
 jobs:
   build:
     timeout-minutes: 30
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-latest  # GitHub-hosted; self-hosted copy in .github/workflows-selfhosted/
 
     steps:
-      # This runner's _work dir is shared with linux-ci.yml/linux-release.yml, which run inside
-      # a Docker container (as root) — files that container writes land root-owned on the host,
-      # which the unprivileged runner user then can't unlink, and actions/checkout@v4 fails
-      # outright instead of falling back to a fresh clone. Force-clear it first every run.
-      - name: Clear any root-owned files left by a container-based job on this runner
-        run: sudo rm -rf "$GITHUB_WORKSPACE" && mkdir -p "$GITHUB_WORKSPACE"
-
       - uses: actions/checkout@v4
+
+      # E19.08: a shippable Android change must bump versionCode + versionName.
+      - name: Version bumped (PRs)
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=200 origin "${{ github.base_ref }}"
+          git fetch --no-tags --deepen=200 origin "${{ github.head_ref }}" || true
+          scripts/check_android_version_bump.sh "origin/${{ github.base_ref }}"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -71,16 +72,16 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           cmdline-tools-version: 12266719
+          # The action's default ("tools platform-tools") asks for the legacy
+          # 'tools' package, which the SDK repository no longer serves:
+          # sdkmanager exits 1 ("Failed to find package 'tools'").
+          packages: 'platform-tools'
 
-      # Gradle wrapper + dependency caching: on this SELF-HOSTED fleet ~/.gradle
-      # already persists on the runner VM's disk, so the action's GitHub-hosted
-      # remote cache is pure overhead (multi-hundred-MB restore/save round-trips
-      # over the WAN every run) — disable it and rely on the local caches.
+      # Gradle wrapper + dependency caching (GitHub cache: a hosted VM starts empty).
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           build-root-directory: android
-          cache-disabled: true
 
       # android/app/build.gradle.kts references libs/sherpa-onnx-1.13.2.aar
       # (on-device TTS) as a local file dependency, but the ~56MB AAR is
@@ -110,7 +111,12 @@ jobs:
 
       - name: Build debug APK + run unit tests
         working-directory: android
-        run: ./gradlew assembleDebug testDebugUnitTest --stacktrace
+        run: |
+          gradle_args=()
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            gradle_args+=(-PincludeEmulatorAbi)
+          fi
+          ./gradlew assembleDebug testDebugUnitTest --stacktrace "${gradle_args[@]}"
 
       - name: Upload test report
         if: always()
@@ -144,3 +150,59 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: release-out/*.apk
+
+  onboarding-ui:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    needs: build
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Cindro-*-debug.apk
+          merge-multiple: true
+          path: ui-test-apk
+
+      - name: Build isolated test daemon
+        run: |
+          mkdir -p android-ui-captures
+          docker run -d --name cindro-android-test --network host \
+            -v "$PWD:/src:ro" -v "$ANDROID_HOME/platform-tools:/adb:ro" \
+            -v "$PWD/android-ui-captures:/captures" fedora:44 sleep infinity
+          docker exec cindro-android-test dnf -y install --setopt=install_weak_deps=False \
+            gcc-c++ cmake ninja-build pkgconf-pkg-config qt6-qtbase-devel qt6-qtwebsockets-devel \
+            libsodium-devel qrencode-devel openssl-devel python3 python3-websockets \
+            python3-pynacl python3-cryptography
+          docker exec cindro-android-test cmake -S /src/daemon -B /build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          docker exec cindro-android-test cmake --build /build --target jarvisd --parallel 4
+
+      - name: Enable accelerated Android emulator
+        run: sudo chmod a+rw /dev/kvm
+
+      - name: Run calendar specialist flow in Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: >-
+            docker exec -e ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 cindro-android-test
+            python3 -u /src/scripts/android_onboarding_ui_smoke.py
+            --jarvisd /build/jarvisd --apk /src/ui-test-apk/app-debug.apk --adb /adb/adb
+            --captures /captures
+
+      - name: Upload Android workflow captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-onboarding-visual-review
+          path: android-ui-captures/
+          if-no-files-found: ignore
+          retention-days: 7

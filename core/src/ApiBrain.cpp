@@ -1,4 +1,8 @@
 #include "jarvis/ApiBrain.h"
+#include "jarvis/ContextCompiler.h"
+
+#include <QPointer>
+#include <memory>
 
 #include <QEventLoop>
 #include <QFile>
@@ -109,6 +113,12 @@ std::optional<QJsonObject> mcpExtractRpcResult(const QByteArray &body, int wantI
 constexpr int kMcpTimeoutMs = 7200 * 1000;
 // Max tool-loop iterations per turn before we stop and tell the user.
 constexpr int kMaxToolIterations = 12;
+// Tool-image messages that keep their pixels (older screenshots are stale and
+// expensive: each is ~1-2k tokens, resent on every request).
+constexpr int kKeepToolImageMessages = 2;
+// Token weight of one image part for estimateHistoryTokens (its base64 bytes
+// would wildly overstate it and trigger compression on every screenshot).
+constexpr qint64 kImagePartBytes = 1600 * 4;
 
 } // namespace
 
@@ -117,11 +127,9 @@ ApiBrain::ApiBrain(Options opts, QObject *parent)
 {
     m_nam = new QNetworkAccessManager(this);
     m_provider = resolveProvider(m_opts);
-    // The function-calling loop covers the OpenAI-compatible providers
-    // (openai/mistral/ollama). Anthropic uses a different tool format and stays
-    // chat-only; ollama with no key still works (the loop is endpoint-gated).
-    m_toolsEnabled = !m_opts.mcpEndpoint.isEmpty() &&
-                     m_provider != QStringLiteral("anthropic");
+    m_toolsEnabled = !m_opts.mcpEndpoint.isEmpty();
+    m_toolImages = m_toolsEnabled && m_opts.toolImages &&
+                   m_provider != QStringLiteral("mistral");
 }
 
 ApiBrain::~ApiBrain()
@@ -370,6 +378,8 @@ void ApiBrain::send(const QString &text, const QStringList &images)
             QStringLiteral("brain is busy; cancel the current turn first")));
         return;
     }
+    m_toolsFetched = false;
+    m_toolsCatalog = {};
     m_busy = true;
     m_emittedFinal = false;
     m_anySent = false;
@@ -406,10 +416,7 @@ void ApiBrain::send(const QString &text, const QStringList &images)
     // before it ever reaches the wire.
     compressIfNeeded();
 
-    if (m_provider == QStringLiteral("anthropic"))
-        startAnthropic(text);
-    else
-        startOpenAi(text);
+    startRequest();
 }
 
 // --- context compression (jarvis#76 item 6) ---------------------------------
@@ -417,9 +424,175 @@ void ApiBrain::send(const QString &text, const QStringList &images)
 int ApiBrain::estimateHistoryTokens(const QJsonArray &history)
 {
     qint64 bytes = 0;
-    for (const QJsonValue &v : history)
-        bytes += QJsonDocument(v.toObject()).toJson(QJsonDocument::Compact).size();
+    for (const QJsonValue &v : history) {
+        QJsonObject m = v.toObject();
+        const QJsonValue content = m.value(QStringLiteral("content"));
+        if (content.isArray()) {
+            // Count image parts at a flat per-image weight, not their base64 size.
+            QJsonArray parts;
+            for (const QJsonValue &pv : content.toArray()) {
+                const QString type = pv.toObject().value(QStringLiteral("type")).toString();
+                if (type == QStringLiteral("image_url") || type == QStringLiteral("image"))
+                    bytes += kImagePartBytes;
+                else
+                    parts.append(pv);
+            }
+            m.insert(QStringLiteral("content"), parts);
+        }
+        bytes += QJsonDocument(m).toJson(QJsonDocument::Compact).size();
+    }
     return int(bytes / 4);
+}
+
+// --- tool-result images ------------------------------------------------------
+
+const QString ApiBrain::kToolImageMarker = QStringLiteral("[tool image output");
+
+QJsonArray ApiBrain::mcpImageParts(const QJsonArray &mcpContent)
+{
+    QJsonArray out;
+    for (const QJsonValue &cv : mcpContent) {
+        const QJsonObject c = cv.toObject();
+        if (c.value(QStringLiteral("type")).toString() != QStringLiteral("image"))
+            continue;
+        const QString data = c.value(QStringLiteral("data")).toString();
+        if (data.isEmpty())
+            continue;
+        QJsonObject img;
+        img.insert(QStringLiteral("data"), data);
+        img.insert(QStringLiteral("mimeType"),
+                   c.value(QStringLiteral("mimeType")).toString(QStringLiteral("image/png")));
+        out.append(img);
+    }
+    return out;
+}
+
+QJsonObject ApiBrain::toolImagesMessage(const QStringList &toolNames, const QJsonArray &images,
+                                       bool anthropic)
+{
+    QJsonArray content;
+    QJsonObject t;
+    t.insert(QStringLiteral("type"), QStringLiteral("text"));
+    t.insert(QStringLiteral("text"),
+             kToolImageMarker + QStringLiteral(" from %1 — images for your own inspection and coordinate measurements. "
+                                               "Receiving these images does not attach them in the user's chat.]")
+                                    .arg(toolNames.join(QStringLiteral(", "))));
+    content.append(t);
+    for (const QJsonValue &iv : images) {
+        const QJsonObject img = iv.toObject();
+        if (anthropic) {
+            content.append(QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("image")},
+                {QStringLiteral("source"), QJsonObject{
+                    {QStringLiteral("type"), QStringLiteral("base64")},
+                    {QStringLiteral("media_type"), img.value(QStringLiteral("mimeType"))},
+                    {QStringLiteral("data"), img.value(QStringLiteral("data"))}}}});
+            continue;
+        }
+        QJsonObject url;
+        url.insert(QStringLiteral("url"),
+                   QStringLiteral("data:") + img.value(QStringLiteral("mimeType")).toString() +
+                       QStringLiteral(";base64,") + img.value(QStringLiteral("data")).toString());
+        QJsonObject part;
+        part.insert(QStringLiteral("type"), QStringLiteral("image_url"));
+        part.insert(QStringLiteral("image_url"), url);
+        content.append(part);
+    }
+    QJsonObject msg;
+    msg.insert(QStringLiteral("role"), QStringLiteral("user"));
+    msg.insert(QStringLiteral("content"), content);
+    return msg;
+}
+
+namespace {
+bool isToolImageMessage(const QJsonObject &m)
+{
+    if (m.value(QStringLiteral("role")).toString() != QStringLiteral("user"))
+        return false;
+    const QJsonValue c = m.value(QStringLiteral("content"));
+    QString first;
+    if (c.isArray())
+        first = c.toArray().first().toObject().value(QStringLiteral("text")).toString();
+    else
+        first = c.toString();
+    return first.startsWith(ApiBrain::kToolImageMarker);
+}
+} // namespace
+
+bool ApiBrain::historyHasToolImages(const QJsonArray &history)
+{
+    for (const QJsonValue &v : history) {
+        const QJsonObject m = v.toObject();
+        if (isToolImageMessage(m) && m.value(QStringLiteral("content")).isArray())
+            return true;
+    }
+    return false;
+}
+
+int ApiBrain::pruneToolImages(QJsonArray &history, int keepLatest, bool removeAll)
+{
+    int changed = 0;
+    int seen = 0;
+    for (int i = history.size() - 1; i >= 0; --i) {
+        const QJsonObject m = history.at(i).toObject();
+        if (!isToolImageMessage(m))
+            continue;
+        if (removeAll) {
+            history.removeAt(i);
+            ++changed;
+            continue;
+        }
+        if (!m.value(QStringLiteral("content")).isArray())
+            continue; // already collapsed
+        if (++seen <= keepLatest)
+            continue;
+        QJsonObject collapsed = m;
+        const QString note = m.value(QStringLiteral("content")).toArray().first().toObject()
+                                 .value(QStringLiteral("text")).toString();
+        collapsed.insert(QStringLiteral("content"),
+                         note + QStringLiteral(" (older screenshot omitted)"));
+        history.replace(i, collapsed);
+        ++changed;
+    }
+    return changed;
+}
+
+QString ApiBrain::systemText() const
+{
+    QStringList blocks{m_botInstructions, m_opts.systemPrompt, m_opts.immutableRules};
+    blocks.removeAll(QString());
+    return blocks.join(QStringLiteral("\n\n"));
+}
+
+QJsonArray ApiBrain::historyFromTranscript(const QJsonArray &transcript)
+{
+    QJsonArray out;
+    for (const QJsonValue &v : transcript) {
+        const QJsonObject t = v.toObject();
+        const QString role = t.value(QStringLiteral("role")).toString();
+        const QString text = t.value(QStringLiteral("text")).toString();
+        if ((role != QStringLiteral("user") && role != QStringLiteral("assistant")) || text.trimmed().isEmpty())
+            continue;
+        if (out.isEmpty() && role == QStringLiteral("assistant"))
+            continue; // a conversation starts with the user
+        if (!out.isEmpty() && out.last().toObject().value(QStringLiteral("role")).toString() == role) {
+            QJsonObject last = out.last().toObject();
+            last.insert(QStringLiteral("content"), last.value(QStringLiteral("content")).toString() + QStringLiteral("\n\n") + text);
+            out.replace(out.size() - 1, last);
+            continue;
+        }
+        out.append(QJsonObject{{QStringLiteral("role"), role}, {QStringLiteral("content"), text}});
+    }
+    if (!out.isEmpty() && out.last().toObject().value(QStringLiteral("role")).toString() == QStringLiteral("user"))
+        out.removeLast();
+    return out;
+}
+
+void ApiBrain::seedHistory(const QJsonArray &transcript)
+{
+    if (m_busy)
+        return;
+    m_history = historyFromTranscript(transcript);
 }
 
 int ApiBrain::compressHistory(QJsonArray &history, int keepTail, const QString &digest)
@@ -453,6 +626,14 @@ int ApiBrain::compressHistory(QJsonArray &history, int keepTail, const QString &
 
     QString summary = digest.trimmed();
     if (summary.isEmpty()) {
+        // E16.15 compaction contract: decisions, constraints, unfinished work
+        // and evidence references survive verbatim; the rest becomes a gist.
+        QJsonArray dropped;
+        for (int i = 0; i < cut; ++i)
+            dropped.append(history.at(i));
+        summary = Compactor::compact(dropped, 6000).digest;
+    }
+    if (summary.isEmpty()) {
         // Built-in heuristic digest: one clipped line per dropped entry. A
         // PreCompact hook can replace this with a real LLM summary.
         QStringList lines;
@@ -484,7 +665,8 @@ int ApiBrain::compressHistory(QJsonArray &history, int keepTail, const QString &
     digestMsg.insert(QStringLiteral("content"),
                      QStringLiteral("[CONTEXT DIGEST — %1 earlier message(s) were "
                                     "compressed to stay within the context budget. "
-                                    "Summary of what happened:]\n%2")
+                                    "Summary of what happened (history_expand "
+                                    "returns the exact original turns):]\n%2")
                          .arg(cut).arg(summary));
     kept.append(digestMsg);
     for (int i = cut; i < history.size(); ++i)
@@ -519,15 +701,38 @@ void ApiBrain::compressIfNeeded()
         hookDigest = ho.injectedContext;
     }
 
-    const int dropped = compressHistory(m_history, 8, hookDigest);
-    if (dropped > 0)
+    // One compaction pass (the contract's digest) used for both the history and
+    // the record — the Compactor is not cheap on big tool outputs.
+    CompactionResult cr;
+    if (hookDigest.isEmpty()) {
+        QJsonArray gone;
+        for (int i = 0; i + 8 < m_history.size(); ++i)
+            gone.append(m_history.at(i));
+        cr = Compactor::compact(gone, 6000);
+    }
+    const int dropped = compressHistory(m_history, 8, hookDigest.isEmpty() ? cr.digest : hookDigest);
+    if (dropped > 0) {
         qInfo("ApiBrain: compressed %d old message(s) (~%d tokens > %d budget)",
               dropped, estimated, m_opts.contextMaxTokens);
+        if (m_opts.onCompacted)
+            m_opts.onCompacted(QJsonObject{{QStringLiteral("before_tokens"), estimated},
+                                           {QStringLiteral("after_tokens"), estimateHistoryTokens(m_history)},
+                                           {QStringLiteral("dropped"), dropped},
+                                           {QStringLiteral("kept"), cr.keptJson()},
+                                           {QStringLiteral("summary"), hookDigest.isEmpty() ? cr.digest : hookDigest}});
+    }
 }
 
-void ApiBrain::startOpenAi(const QString &text)
+void ApiBrain::startRequest()
 {
-    Q_UNUSED(text);
+    if (m_provider == QStringLiteral("anthropic"))
+        startAnthropic();
+    else
+        startOpenAi();
+}
+
+void ApiBrain::startOpenAi()
+{
     const QString base = m_opts.baseUrl.isEmpty() ? defaultBaseUrl(m_provider)
                                                    : m_opts.baseUrl;
     QNetworkRequest rq(QUrl(base + QStringLiteral("/chat/completions")));
@@ -537,10 +742,10 @@ void ApiBrain::startOpenAi(const QString &text)
         rq.setRawHeader("Authorization", QByteArray("Bearer ") + key.toUtf8());
 
     QJsonArray messages;
-    if (!m_opts.systemPrompt.isEmpty()) {
+    if (!systemText().isEmpty()) {
         QJsonObject sys;
         sys.insert(QStringLiteral("role"), QStringLiteral("system"));
-        sys.insert(QStringLiteral("content"), m_opts.systemPrompt);
+        sys.insert(QStringLiteral("content"), systemText());
         messages.append(sys);
     }
     for (const QJsonValue &m : m_history)
@@ -548,6 +753,8 @@ void ApiBrain::startOpenAi(const QString &text)
 
     QJsonObject body;
     body.insert(QStringLiteral("model"), m_opts.model);
+    if (m_provider == QStringLiteral("openai") && !m_opts.effort.isEmpty())
+        body.insert(QStringLiteral("reasoning_effort"), m_opts.effort);
     body.insert(QStringLiteral("messages"), messages);
     body.insert(QStringLiteral("stream"), true);
     // Advertise the computer-use tool catalog so the model can call it. Fetched +
@@ -573,19 +780,66 @@ void ApiBrain::startOpenAi(const QString &text)
     connect(m_reply, &QNetworkReply::finished, this, &ApiBrain::onFinished);
 }
 
-void ApiBrain::startAnthropic(const QString &text)
+QJsonArray ApiBrain::anthropicMessages() const
 {
-    Q_UNUSED(text);
+    QJsonArray messages;
+    for (qsizetype i = 0; i < m_history.size(); ++i) {
+        QJsonObject message = m_history.at(i).toObject();
+        if (!message.contains(QStringLiteral("anthropic_blocks"))) {
+            messages.append(message);
+            continue;
+        }
+        const QJsonArray blocks = message.take(QStringLiteral("anthropic_blocks")).toArray();
+        const QJsonArray calls = message.take(QStringLiteral("tool_calls")).toArray();
+        message.insert(QStringLiteral("content"), blocks);
+        messages.append(message);
+
+        QMap<QString, QJsonObject> results;
+        while (i + 1 < m_history.size()) {
+            const QJsonObject result = m_history.at(i + 1).toObject();
+            if (result.value(QStringLiteral("role")) != QStringLiteral("tool"))
+                break;
+            results.insert(result.value(QStringLiteral("tool_call_id")).toString(), result);
+            ++i;
+        }
+        QJsonArray content;
+        for (const QJsonValue &call : calls) {
+            const QString id = call.toObject().value(QStringLiteral("id")).toString();
+            const auto result = results.constFind(id);
+            const bool missing = result == results.constEnd();
+            content.append(QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("tool_result")},
+                {QStringLiteral("tool_use_id"), id},
+                {QStringLiteral("content"), missing ? QStringLiteral("Tool call was cancelled.")
+                                                      : result->value(QStringLiteral("content")).toString()},
+                {QStringLiteral("is_error"), missing || result->value(QStringLiteral("is_error")).toBool()}});
+        }
+        if (i + 1 < m_history.size() && isToolImageMessage(m_history.at(i + 1).toObject())) {
+            const QJsonValue imageContent = m_history.at(++i).toObject().value(QStringLiteral("content"));
+            if (imageContent.isArray()) {
+                for (const QJsonValue &part : imageContent.toArray())
+                    content.append(part);
+            } else {
+                content.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                           {QStringLiteral("text"), imageContent}});
+            }
+        }
+        messages.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                   {QStringLiteral("content"), content}});
+    }
+    return messages;
+}
+
+void ApiBrain::startAnthropic()
+{
+    m_anthropicBlocks.clear();
+    m_anthropicMessageStopped = false;
     const QString base = m_opts.baseUrl.isEmpty() ? defaultBaseUrl(m_provider)
                                                    : m_opts.baseUrl;
     QNetworkRequest rq(QUrl(base + QStringLiteral("/messages")));
     rq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     rq.setRawHeader("x-api-key", activeApiKey().toUtf8());
     rq.setRawHeader("anthropic-version", "2023-06-01");
-
-    QJsonArray messages;
-    for (const QJsonValue &m : m_history)
-        messages.append(m);
 
     QJsonObject body;
     body.insert(QStringLiteral("model"), m_opts.model);
@@ -609,10 +863,22 @@ void ApiBrain::startAnthropic(const QString &text)
         thinking.insert(QStringLiteral("display"), QStringLiteral("summarized"));
         body.insert(QStringLiteral("thinking"), thinking);
     }
-    body.insert(QStringLiteral("messages"), messages);
+    body.insert(QStringLiteral("messages"), anthropicMessages());
     body.insert(QStringLiteral("stream"), true);
-    if (!m_opts.systemPrompt.isEmpty())
-        body.insert(QStringLiteral("system"), m_opts.systemPrompt);
+    if (!systemText().isEmpty())
+        body.insert(QStringLiteral("system"), systemText());
+    if (m_toolsEnabled) {
+        QJsonArray tools;
+        for (const QJsonValue &tool : fetchMcpTools()) {
+            QJsonObject definition = tool.toObject().value(QStringLiteral("function")).toObject();
+            definition.insert(QStringLiteral("input_schema"), definition.take(QStringLiteral("parameters")));
+            tools.append(definition);
+        }
+        if (!tools.isEmpty())
+            body.insert(QStringLiteral("tools"), tools);
+    }
+    if (m_cancelled)
+        return;
 
     m_reply = m_nam->post(rq, QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(m_reply, &QNetworkReply::readyRead, this, &ApiBrain::onReadyRead);
@@ -654,42 +920,7 @@ void ApiBrain::handleSseData(const QByteArray &data)
     const QJsonObject obj = doc.object();
 
     if (m_provider == QStringLiteral("anthropic")) {
-        const QString type = obj.value(QStringLiteral("type")).toString();
-        if (type == QStringLiteral("content_block_delta")) {
-            const QJsonObject delta = obj.value(QStringLiteral("delta")).toObject();
-            const QString dtype = delta.value(QStringLiteral("type")).toString();
-            if (dtype == QStringLiteral("text_delta")) {
-                const QString t = delta.value(QStringLiteral("text")).toString();
-                if (!t.isEmpty()) {
-                    m_anySent = true;
-                    // Buffer, don't emit: Kind::Message means one COMPLETE chat
-                    // bubble, so per-delta emits fragment every reply downstream
-                    // (UI bubbles, history rows, TTS). Flushed in finishTurn().
-                    m_pendingText += t;
-                }
-            } else if (dtype == QStringLiteral("thinking_delta")) {
-                const QString t = delta.value(QStringLiteral("thinking")).toString();
-                if (!t.isEmpty())
-                    emitEvent(NormalizedBrainEvent::thinking(t));
-            }
-        } else if (type == QStringLiteral("message_delta")) {
-            const QJsonObject usage = obj.value(QStringLiteral("usage")).toObject();
-            if (!usage.isEmpty())
-                m_lastUsage = usage;
-        } else if (type == QStringLiteral("message_start")) {
-            const QJsonObject msg = obj.value(QStringLiteral("message")).toObject();
-            const QJsonObject usage = msg.value(QStringLiteral("usage")).toObject();
-            if (!usage.isEmpty())
-                m_lastUsage = usage;
-        } else if (type == QStringLiteral("error")) {
-            // Keep the old streaming order: partial text renders BEFORE the error.
-            flushPendingText();
-            const QJsonObject e = obj.value(QStringLiteral("error")).toObject();
-            emitEvent(NormalizedBrainEvent::error(
-                e.value(QStringLiteral("message")).toString(QStringLiteral("api error"))));
-        } else if (type == QStringLiteral("message_stop")) {
-            finishTurn();
-        }
+        handleAnthropicEvent(obj);
         return;
     }
 
@@ -711,6 +942,9 @@ void ApiBrain::handleSseData(const QByteArray &data)
             m_anySent = true;
             // Buffer, don't emit (see the anthropic text_delta note above).
             m_pendingText += content;
+            if (m_opts.streamTextDeltas)
+                emitEvent(NormalizedBrainEvent(NormalizedBrainEvent::Kind::MessageDelta,
+                    {{QStringLiteral("text"), content}}));
         }
         // reasoning_content (some OpenAI-compatible reasoning models / Ollama).
         const QString reasoning = delta.value(QStringLiteral("reasoning_content")).toString();
@@ -732,6 +966,68 @@ void ApiBrain::handleSseData(const QByteArray &data)
     const QJsonObject usage = obj.value(QStringLiteral("usage")).toObject();
     if (!usage.isEmpty())
         m_lastUsage = usage;
+}
+
+void ApiBrain::handleAnthropicEvent(const QJsonObject &event)
+{
+    const QString type = event.value(QStringLiteral("type")).toString();
+    const int index = event.value(QStringLiteral("index")).toInt();
+    if (type == QStringLiteral("content_block_start") && m_toolsEnabled) {
+        const QJsonObject block = event.value(QStringLiteral("content_block")).toObject();
+        m_anthropicBlocks.insert(index, block);
+        if (block.value(QStringLiteral("type")) == QStringLiteral("tool_use")) {
+            auto &call = m_toolAccum[index];
+            call.id = block.value(QStringLiteral("id")).toString();
+            call.name = block.value(QStringLiteral("name")).toString();
+        }
+    } else if (type == QStringLiteral("content_block_delta")) {
+        const QJsonObject delta = event.value(QStringLiteral("delta")).toObject();
+        const QString dtype = delta.value(QStringLiteral("type")).toString();
+        QString field;
+        if (dtype == QStringLiteral("text_delta"))
+            field = QStringLiteral("text");
+        else if (dtype == QStringLiteral("thinking_delta"))
+            field = QStringLiteral("thinking");
+        else if (dtype == QStringLiteral("signature_delta"))
+            field = QStringLiteral("signature");
+        else if (dtype == QStringLiteral("input_json_delta") && m_toolAccum.contains(index))
+            m_toolAccum[index].arguments += delta.value(QStringLiteral("partial_json")).toString();
+        if (field.isEmpty())
+            return;
+        const QString fragment = delta.value(field).toString();
+        if (m_anthropicBlocks.contains(index)) {
+            QJsonObject &block = m_anthropicBlocks[index];
+            block.insert(field, block.value(field).toString() + fragment);
+        }
+        if (field == QStringLiteral("text") && !fragment.isEmpty()) {
+            m_anySent = true;
+            m_pendingText += fragment;
+            if (m_opts.streamTextDeltas)
+                emitEvent(NormalizedBrainEvent(NormalizedBrainEvent::Kind::MessageDelta,
+                    {{QStringLiteral("text"), fragment}}));
+        } else if (field == QStringLiteral("thinking") && !fragment.isEmpty()) {
+            emitEvent(NormalizedBrainEvent::thinking(fragment));
+        }
+    } else if (type == QStringLiteral("message_delta")) {
+        const QJsonObject delta = event.value(QStringLiteral("delta")).toObject();
+        if (delta.value(QStringLiteral("stop_reason")) == QStringLiteral("tool_use"))
+            m_finishReason = QStringLiteral("tool_calls");
+        const QJsonObject usage = event.value(QStringLiteral("usage")).toObject();
+        for (auto it = usage.constBegin(); it != usage.constEnd(); ++it)
+            m_lastUsage.insert(it.key(), it.value());
+    } else if (type == QStringLiteral("message_start")) {
+        m_lastUsage = event.value(QStringLiteral("message")).toObject()
+                          .value(QStringLiteral("usage")).toObject();
+    } else if (type == QStringLiteral("error")) {
+        m_finishReason.clear();
+        flushPendingText();
+        emitEvent(NormalizedBrainEvent::error(event.value(QStringLiteral("error")).toObject()
+            .value(QStringLiteral("message")).toString(QStringLiteral("api error"))));
+    } else if (type == QStringLiteral("message_stop")) {
+        m_anthropicMessageStopped = true;
+        if (!m_toolsEnabled || m_finishReason != QStringLiteral("tool_calls"))
+            finishTurn();
+    }
 }
 
 void ApiBrain::onFinished()
@@ -758,10 +1054,7 @@ void ApiBrain::onFinished()
                 m_buf.clear();
                 m_toolAccum.clear();
                 m_finishReason.clear();
-                if (m_provider == QStringLiteral("anthropic"))
-                    startAnthropic(QString());
-                else
-                    startOpenAi(QString());
+                startRequest();
                 return;
             }
             // Backoff retry (jarvis-proxmox-agent): the credential pool is
@@ -803,13 +1096,27 @@ void ApiBrain::onFinished()
                     connect(m_backoffTimer, &QTimer::timeout, this, [this]() {
                         if (m_cancelled)
                             return;
-                        if (m_provider == QStringLiteral("anthropic"))
-                            startAnthropic(QString());
-                        else
-                            startOpenAi(QString());
+                        startRequest();
                     });
                 }
                 m_backoffTimer->start(int(delay));
+                return;
+            }
+            // A backend that can't take images (non-vision model, or a strict
+            // dialect) rejects the forwarded tool screenshots: drop them for the
+            // rest of this brain's life and retry the same round once without.
+            if ((httpStatus == 400 || httpStatus == 413 || httpStatus == 422) &&
+                !m_cancelled && m_toolImages && historyHasToolImages(m_history)) {
+                m_toolImages = false;
+                pruneToolImages(m_history, 0, /*removeAll=*/true);
+                qWarning("ApiBrain: HTTP %d with tool images attached — retrying without "
+                         "them (model/backend likely lacks vision)", httpStatus);
+                m_reply->deleteLater();
+                m_reply = nullptr;
+                m_buf.clear();
+                m_toolAccum.clear();
+                m_finishReason.clear();
+                startRequest();
                 return;
             }
             const QByteArray body = m_reply->readAll();
@@ -844,7 +1151,8 @@ void ApiBrain::onFinished()
     // re-issue the chat request (handled entirely in runToolCallsAndContinue,
     // which either re-posts — no final yet — or finishTurn()s at the cap).
     if (!hadError && !m_cancelled && m_toolsEnabled &&
-        m_finishReason == QStringLiteral("tool_calls") && !m_toolAccum.isEmpty()) {
+        m_finishReason == QStringLiteral("tool_calls") && !m_toolAccum.isEmpty() &&
+        (m_provider != QStringLiteral("anthropic") || m_anthropicMessageStopped)) {
         runToolCallsAndContinue();
         return;
     }
@@ -857,6 +1165,25 @@ void ApiBrain::runToolCallsAndContinue()
     // and lands in m_history so the attach-to-last-assistant logic below sees it.
     flushPendingText();
 
+    QJsonArray anthropicBlocks;
+    if (m_provider == QStringLiteral("anthropic")) {
+        for (auto it = m_toolAccum.begin(); it != m_toolAccum.end(); ++it) {
+            QJsonObject &block = m_anthropicBlocks[it.key()];
+            if (it->arguments.isEmpty())
+                it->arguments = QString::fromUtf8(QJsonDocument(block.value(QStringLiteral("input")).toObject())
+                                                       .toJson(QJsonDocument::Compact));
+            const QJsonDocument input = QJsonDocument::fromJson(it->arguments.toUtf8());
+            if (it->id.isEmpty() || it->name.isEmpty() || !input.isObject()) {
+                emitEvent(NormalizedBrainEvent::error(QStringLiteral("Invalid Anthropic tool call")));
+                finishTurn();
+                return;
+            }
+            block.insert(QStringLiteral("input"), input.object());
+        }
+        // The thinking and signature blocks must return in their original order.
+        for (const QJsonObject &block : std::as_const(m_anthropicBlocks))
+            anthropicBlocks.append(block);
+    }
     const QJsonArray toolCalls = finalizeToolCalls(m_toolAccum);
     if (toolCalls.isEmpty()) {
         finishTurn();
@@ -882,58 +1209,143 @@ void ApiBrain::runToolCallsAndContinue()
     if (assistantMsg.value(QStringLiteral("content")).toString().isEmpty())
         assistantMsg.insert(QStringLiteral("content"), QJsonValue(QJsonValue::Null));
     assistantMsg.insert(QStringLiteral("tool_calls"), toolCalls);
+    if (!anthropicBlocks.isEmpty())
+        assistantMsg.insert(QStringLiteral("anthropic_blocks"), anthropicBlocks);
     if (replaceLast)
         m_history.replace(m_history.size() - 1, assistantMsg);
     else
         m_history.append(assistantMsg);
 
     // Execute each call against the computer-use MCP endpoint, threading results
-    // back into history as {role:"tool",tool_call_id,content}.
-    for (const QJsonValue &tcv : toolCalls) {
+    // back into history as {role:"tool",tool_call_id,content}. One call at a
+    // time (runNextToolCall) so an async permission gate can pause the round.
+    m_roundCalls = toolCalls;
+    m_roundIdx = 0;
+    m_roundSuspended = false;
+    m_roundImages = QJsonArray();
+    m_roundImageTools.clear();
+    ++m_roundGen;
+    runNextToolCall();
+}
+
+void ApiBrain::runNextToolCall()
+{
+    while (m_roundIdx < m_roundCalls.size()) {
         if (m_cancelled)
             return;
-        const QJsonObject tc = tcv.toObject();
-        const QString id = tc.value(QStringLiteral("id")).toString();
+        const QJsonObject tc = m_roundCalls.at(m_roundIdx).toObject();
         const QJsonObject fn = tc.value(QStringLiteral("function")).toObject();
         const QString name = fn.value(QStringLiteral("name")).toString();
-        const QString argStr = fn.value(QStringLiteral("arguments")).toString();
-        QJsonParseError perr{};
-        const QJsonDocument argDoc = QJsonDocument::fromJson(argStr.toUtf8(), &perr);
+        const QJsonDocument argDoc = QJsonDocument::fromJson(fn.value(QStringLiteral("arguments")).toString().toUtf8());
         const QJsonObject args = argDoc.isObject() ? argDoc.object() : QJsonObject{};
-
-        emitEvent(NormalizedBrainEvent::toolCall(id, name, args,
+        emitEvent(NormalizedBrainEvent::toolCall(tc.value(QStringLiteral("id")).toString(), name, args,
                                                  QStringLiteral("computer-use")));
-        QString output;
-        // Permission gate (daemon-owned, e.g. the Proxmox operator): consulted
-        // synchronously before the tool runs and MAY BLOCK asking the user.
-        // Non-zero == deny -> the model gets a denial result and moves on; the
-        // tool is never executed. Null gate = ungated (today's behavior).
-        if (m_opts.approveTool && m_opts.approveTool(name, args) != 0) {
-            if (m_cancelled)
-                return; // cancel() raced in while the gate was blocking
-            output = QStringLiteral(
-                "{\"status\":\"denied\",\"reason\":\"blocked by the permission "
-                "policy or denied by the user\"}");
-            emitEvent(NormalizedBrainEvent::toolResult(id, false, output, name, args,
-                                                       QStringLiteral("computer-use")));
-            QJsonObject deniedMsg;
-            deniedMsg.insert(QStringLiteral("role"), QStringLiteral("tool"));
-            deniedMsg.insert(QStringLiteral("tool_call_id"), id);
-            deniedMsg.insert(QStringLiteral("content"), output);
-            m_history.append(deniedMsg);
-            continue;
+        if (m_opts.approveToolAsync) {
+            // Permission gate (daemon-owned, e.g. the Proxmox operator): it may
+            // ask the user; the round resumes when it answers.
+            const quint64 gen = m_roundGen;
+            QPointer<ApiBrain> self(this);
+            auto answered = std::make_shared<bool>(false);
+            m_opts.approveToolAsync(name, args, [self, gen, tc, answered](int decision) {
+                if (*answered)
+                    return;
+                *answered = true;
+                // Always continue from the event loop, never inside the caller.
+                if (!self)
+                    return; // the brain is gone (session closed) — nothing to resume
+                QMetaObject::invokeMethod(self.data(), [self, gen, tc, decision] {
+                    if (!self || self->m_cancelled || gen != self->m_roundGen)
+                        return;
+                    self->runGatedToolCall(tc, decision);
+                    ++self->m_roundIdx;
+                    self->runNextToolCall();
+                }, Qt::QueuedConnection);
+            });
+            return; // paused until the gate answers
         }
-        const bool ok = callMcpTool(name, args, &output);
+        // Synchronous gate (legacy); non-zero == deny. Null gate = ungated.
+        const int decision = m_opts.approveTool ? m_opts.approveTool(name, args) : 0;
         if (m_cancelled)
-            return; // cancel() raced in during the (blocking) MCP call
-        emitEvent(NormalizedBrainEvent::toolResult(id, ok, output, name, args,
-                                                   QStringLiteral("computer-use")));
+            return; // cancel() raced in while the gate was blocking
+        runGatedToolCall(tc, decision);
+        ++m_roundIdx;
+    }
+    finishToolRound();
+}
 
-        QJsonObject toolMsg;
-        toolMsg.insert(QStringLiteral("role"), QStringLiteral("tool"));
-        toolMsg.insert(QStringLiteral("tool_call_id"), id);
-        toolMsg.insert(QStringLiteral("content"), output);
-        m_history.append(toolMsg);
+void ApiBrain::runGatedToolCall(const QJsonObject &tc, int gateDecision)
+{
+    const QString id = tc.value(QStringLiteral("id")).toString();
+    const QJsonObject fn = tc.value(QStringLiteral("function")).toObject();
+    const QString name = fn.value(QStringLiteral("name")).toString();
+    const QJsonDocument argDoc = QJsonDocument::fromJson(fn.value(QStringLiteral("arguments")).toString().toUtf8());
+    const QJsonObject args = argDoc.isObject() ? argDoc.object() : QJsonObject{};
+    QString output;
+    if (gateDecision != 0) {
+        // The model gets a denial result and moves on; the tool never runs.
+        output = QStringLiteral(
+            "{\"status\":\"denied\",\"reason\":\"blocked by the permission "
+            "policy or denied by the user\"}");
+        emitEvent(NormalizedBrainEvent::toolResult(id, false, output, name, args,
+                                                   QStringLiteral("computer-use")));
+        QJsonObject deniedMsg;
+        deniedMsg.insert(QStringLiteral("role"), QStringLiteral("tool"));
+        deniedMsg.insert(QStringLiteral("tool_call_id"), id);
+        deniedMsg.insert(QStringLiteral("content"), output);
+        if (m_provider == QStringLiteral("anthropic"))
+            deniedMsg.insert(QStringLiteral("is_error"), true);
+        m_history.append(deniedMsg);
+        return;
+    }
+    QJsonArray images;
+    const bool ok = callMcpTool(name, args, &output, m_toolImages ? &images : nullptr);
+    if (m_cancelled)
+        return; // cancel() raced in during the (blocking) MCP call
+    if (!images.isEmpty()) {
+        for (const QJsonValue &iv : std::as_const(images))
+            m_roundImages.append(iv);
+        m_roundImageTools << name;
+        if (output.isEmpty())
+            output = QStringLiteral("[image returned for model inspection only]");
+    }
+    if (ok && m_opts.coreNativeGateway && (name.startsWith(QStringLiteral("native__")) ||
+        name.startsWith(QStringLiteral("computer_use__")))) {
+        const auto action = QJsonDocument::fromJson(output.toUtf8()).object();
+        const auto status = action.value(QStringLiteral("status")).toString();
+        if (action.value(QStringLiteral("action_id")).toString().startsWith(QStringLiteral("act_")) &&
+            action.value(QStringLiteral("continuation")).toString() == QStringLiteral("wait") &&
+            (status == QStringLiteral("awaiting_approval") || status == QStringLiteral("authorized") ||
+             status == QStringLiteral("queued") || status == QStringLiteral("executing")))
+            m_roundSuspended = true;
+    }
+    emitEvent(NormalizedBrainEvent::toolResult(id, ok, output, name, args,
+                                               QStringLiteral("computer-use")));
+    QJsonObject toolMsg;
+    toolMsg.insert(QStringLiteral("role"), QStringLiteral("tool"));
+    toolMsg.insert(QStringLiteral("tool_call_id"), id);
+    toolMsg.insert(QStringLiteral("content"), output);
+    if (m_provider == QStringLiteral("anthropic"))
+        toolMsg.insert(QStringLiteral("is_error"), !ok);
+    m_history.append(toolMsg);
+}
+
+void ApiBrain::finishToolRound()
+{
+    if (m_cancelled)
+        return;
+    // `tool` messages are text-only on the OpenAI wire: hand the round's images
+    // to the model in one follow-up user message so it can actually SEE them.
+    if (m_toolImages && !m_roundImages.isEmpty()) {
+        pruneToolImages(m_history, kKeepToolImageMessages - 1);
+        m_history.append(toolImagesMessage(m_roundImageTools, m_roundImages,
+                                           m_provider == QStringLiteral("anthropic")));
+    }
+
+    // All tools in this round have returned, including any other dependencies.
+    // The persisted Core action owns the next turn; release this request now.
+    if (m_roundSuspended) {
+        finishTurn();
+        return;
     }
 
     // Iteration cap: stop runaway loops.
@@ -952,7 +1364,7 @@ void ApiBrain::runToolCallsAndContinue()
     m_toolAccum.clear();
     m_buf.clear();
     m_anySent = false;
-    startOpenAi(QString());
+    startRequest();
 }
 
 void ApiBrain::flushPendingText()
@@ -1076,7 +1488,8 @@ QJsonArray ApiBrain::fetchMcpTools()
     return m_toolsCatalog;
 }
 
-bool ApiBrain::callMcpTool(const QString &name, const QJsonObject &args, QString *output)
+bool ApiBrain::callMcpTool(const QString &name, const QJsonObject &args, QString *output,
+                           QJsonArray *images)
 {
     if (!ensureMcpInitialized()) {
         if (output)
@@ -1106,13 +1519,16 @@ bool ApiBrain::callMcpTool(const QString &name, const QJsonObject &args, QString
     const QJsonObject r = result->value(QStringLiteral("result")).toObject();
     // Concatenate the text parts of the MCP content[] block.
     QString text;
-    for (const QJsonValue &cv : r.value(QStringLiteral("content")).toArray()) {
+    const QJsonArray content = r.value(QStringLiteral("content")).toArray();
+    for (const QJsonValue &cv : content) {
         const QJsonObject c = cv.toObject();
         if (c.value(QStringLiteral("type")).toString() == QStringLiteral("text"))
             text += c.value(QStringLiteral("text")).toString();
     }
     if (output)
         *output = text;
+    if (images)
+        *images = mcpImageParts(content);
     // MCP marks a tool-level failure with isError:true (result still 200/no error).
     return !r.value(QStringLiteral("isError")).toBool(false);
 }
@@ -1120,6 +1536,7 @@ bool ApiBrain::callMcpTool(const QString &name, const QJsonObject &args, QString
 void ApiBrain::cancel()
 {
     m_cancelled = true;
+    ++m_roundGen; // E08.08: a gate answer arriving later resumes nothing
     if (m_backoffTimer)
         m_backoffTimer->stop();
     if (m_reply) {

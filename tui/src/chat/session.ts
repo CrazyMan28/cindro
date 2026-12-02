@@ -3,7 +3,7 @@
 // cli/jarvis_cli/tui/chat.py, same verbs and event kinds):
 //   session.create {profile:"coworker"} → subscribe IMMEDIATELY → pump the
 //   per-session AsyncQueue into a solid store of transcript items.
-// Also folds session-scoped widget.render broadcasts into the transcript
+// Folds Core-persisted widget cards and legacy widget.render broadcasts into the transcript
 // (the GUI's ChatDelegate "widget" kind) and watches the file-based
 // ask_user question bus (<dataDir>/questions/<id>.json ⇄ <id>.answer —
 // the same contract Bridge::answerQuestion uses).
@@ -17,6 +17,7 @@ import { createStore, produce } from "solid-js/store"
 
 import { dataDir } from "../config"
 import type { ControlClient } from "../control/client"
+import { readOnlyWidget, safeText } from "../widgets/read-only"
 
 export type ChatItem =
   | { id: number; kind: "user"; text: string }
@@ -47,7 +48,7 @@ export type ChatItem =
       options: string[]
       answered?: string
     }
-  | { id: number; kind: "widget"; title: string; spec: Record<string, unknown> }
+  | { id: number; kind: "widget"; title: string; spec: Record<string, unknown>; readOnly?: boolean }
   | {
       id: number
       kind: "thinking"
@@ -81,6 +82,12 @@ export type ChatItem =
 let nextId = 1
 const mkId = () => nextId++
 
+interface PublishedWidget {
+  itemId: number
+  spec: Record<string, unknown>
+  live: Record<string, unknown>
+}
+
 export function questionsDir(): string {
   // Must match the engine's ask_bus.py / DataPaths.h EXACTLY on every OS.
   return join(dataDir(), "questions")
@@ -110,6 +117,10 @@ export class SessionController {
   private questionWatcher?: FSWatcher
   private answeredQuestions = new Set<string>()
   private currentThinkingId: number | null = null
+  private publishedWidgets = new Map<string, PublishedWidget>()
+  private widgetViewing = false
+  private widgetSession = ""
+  private releaseWidgetViewer?: () => void
 
   constructor(private client: ControlClient) {
     const [items, setItems] = createStore<ChatItem[]>([])
@@ -167,12 +178,14 @@ export class SessionController {
 
   dispose(): void {
     this.pumpGen++
+    this.unwatchWidgets()
     // Release the daemon subscription for the session we were viewing — otherwise
     // it keeps streaming this session's events to the client indefinitely.
     const cur = this.sessionId()
     if (cur) void this.client.unsubscribe(cur)
     this.offWidget?.()
     this.questionWatcher?.close()
+    this.publishedWidgets.clear()
   }
 
   private push(item: ChatItem): void {
@@ -188,6 +201,78 @@ export class SessionController {
   /** Render a widget spec inline in the transcript (Widgets page "→ Chat"). */
   injectWidget(title: string, spec: Record<string, unknown>): void {
     this.push({ id: mkId(), kind: "widget", title, spec })
+  }
+
+  setWidgetViewing(visible: boolean): void {
+    this.widgetViewing = visible
+    this.updateWidgetViewing()
+  }
+
+  private updateWidgetViewing(): void {
+    const liveWidget = () => {
+      for (const { spec } of this.publishedWidgets.values()) {
+        const bindings = spec.bindings
+        if (bindings && typeof bindings === "object" && !Array.isArray(bindings)
+            && Object.keys(bindings).length > 0) return true
+      }
+      return false
+    }
+    if (this.widgetViewing && this.widgetSession && liveWidget()) {
+      this.releaseWidgetViewer ??= this.client.watchChatWidgets(this.widgetSession)
+    } else {
+      this.releaseWidgetViewer?.()
+      this.releaseWidgetViewer = undefined
+    }
+  }
+
+  private unwatchWidgets(): void {
+    this.widgetSession = ""
+    this.updateWidgetViewing()
+  }
+
+  private publishWidget(event: Record<string, unknown>): void {
+    const cardId = event.card_id
+    const incoming = event.spec
+    if (typeof cardId !== "string" || !cardId || cardId.length > 128 ||
+        !incoming || typeof incoming !== "object" || Array.isArray(incoming)) return
+    const spec = incoming as Record<string, unknown>
+    if (typeof spec.type !== "string") return
+    const title = safeText(event.title, 160) || "Widget"
+    const existing = this.publishedWidgets.get(cardId)
+    if (existing) {
+      const oldBindings = (existing.spec.bindings ?? {}) as Record<string, unknown>
+      const newBindings = (spec.bindings ?? {}) as Record<string, unknown>
+      existing.live = Object.fromEntries(Object.entries(existing.live)
+        .filter(([key]) => oldBindings[key] === newBindings[key]))
+      existing.spec = spec
+      this.updatePublishedWidget(existing, title)
+    } else {
+      const itemId = mkId()
+      this.publishedWidgets.set(cardId, { itemId, spec, live: {} })
+      this.push({ id: itemId, kind: "widget", title, spec: readOnlyWidget(spec), readOnly: true })
+    }
+    this.updateWidgetViewing()
+  }
+
+  private updatePublishedWidget(widget: PublishedWidget, title?: string): void {
+    const preview = readOnlyWidget(widget.spec, widget.live)
+    this.setItems((items) => {
+      const item = items.find((row) => row.id === widget.itemId)
+      if (item?.kind === "widget") {
+        if (title !== undefined) item.title = title
+        item.spec = preview
+      }
+    })
+  }
+
+  private applyWidgetReading(event: Record<string, unknown>): void {
+    const widget = typeof event.card_id === "string" ? this.publishedWidgets.get(event.card_id) : undefined
+    const values = event.values
+    if (!widget || !values || typeof values !== "object" || Array.isArray(values)) return
+    const bindings = (widget.spec.bindings ?? {}) as Record<string, unknown>
+    widget.live = Object.fromEntries(Object.entries(values).filter(([key]) =>
+      Object.prototype.hasOwnProperty.call(bindings, key)))
+    this.updatePublishedWidget(widget)
   }
 
   /** All diff files seen this session, de-duped by path (newest patch wins)
@@ -220,31 +305,35 @@ export class SessionController {
     // openSession/newSession bumps pumpGen (or changes sessionId) and we must NOT
     // dump THIS session's history into the view that now belongs to another chat.
     const gen = ++this.pumpGen
+    this.unwatchWidgets()
     // Release the session we're leaving so the daemon stops streaming it to us.
     if (prev && prev !== sessionId) void this.client.unsubscribe(prev)
     this.setSessionId(sessionId)
     this.setPendingApproval(null)
     this.setBusy(false)
+    this.publishedWidgets.clear()
     this.setItems((items) => {
       items.length = 0
     })
     this.notice(`— session ${title || sessionId} —`, "info")
+    let cursor: number | undefined
     try {
       const hist = await this.client.call(
         "session.history",
-        { session_id: sessionId, limit: 40 },
+        { session_id: sessionId, limit: 40, compact: true, max_field_chars: 16000 },
         20000,
       )
       if (gen !== this.pumpGen || this.sessionId() !== sessionId) return
       for (const raw of (hist.events ?? []) as Array<Record<string, unknown>>) {
         this.applyEvent((raw.ev ?? raw) as Record<string, unknown>, true)
       }
+      if (typeof hist.last_seq === "number" && Number.isSafeInteger(hist.last_seq)) cursor = hist.last_seq
     } catch (e) {
       if (gen !== this.pumpGen || this.sessionId() !== sessionId) return
       this.notice(`history unavailable: ${String(e)}`, "warn")
     }
     if (gen !== this.pumpGen || this.sessionId() !== sessionId) return
-    await this.client.subscribe(sessionId)
+    await this.client.subscribe(sessionId, cursor)
     if (gen !== this.pumpGen || this.sessionId() !== sessionId) return
     this.startPump(sessionId)
     this.watchQuestions()
@@ -253,12 +342,14 @@ export class SessionController {
   async newSession(): Promise<void> {
     const prev = this.sessionId()
     this.pumpGen++
+    this.unwatchWidgets()
     // Release the session we're leaving (see openSession) before minting a new one.
     if (prev) void this.client.unsubscribe(prev)
     this.setSessionId("")
     this.setPendingApproval(null)
     this.setBusy(false)
     this.setStatus("")
+    this.publishedWidgets.clear()
     this.setItems((items) => {
       items.length = 0
     })
@@ -268,6 +359,8 @@ export class SessionController {
 
   private startPump(sessionId: string): void {
     const gen = ++this.pumpGen
+    this.widgetSession = sessionId
+    this.updateWidgetViewing()
     const loop = async () => {
       while (gen === this.pumpGen && this.sessionId() === sessionId) {
         const q = this.client.queueFor(sessionId)
@@ -387,6 +480,17 @@ export class SessionController {
   applyEvent(ev: Record<string, unknown>, replay = false): void {
     const kind = String(ev.kind ?? "")
     switch (kind) {
+      case "chat_card":
+        if (ev.card_type === "widget") this.publishWidget(ev)
+        return
+      case "widget_state":
+        if (!replay) this.applyWidgetReading(ev)
+        return
+      case "attachment":
+        // An attachment descriptor is authoritative; its bytes remain in Core.
+        if (typeof ev.file_id === "string" && ev.file_id.startsWith("shot_"))
+          this.notice("Desktop screenshot · View it in the desktop or Android app.", "info")
+        return
       case "thinking": {
         const chunk = String(ev.text ?? "")
         if (!chunk.trim()) return

@@ -68,6 +68,19 @@
 
         <!-- Debug design-preview activity (renders Home with sample data, no pairing).
              Launched only via adb for screenshots; not in the launcher. -->
+        <!-- E10.05: approvals on the lock screen (fingerprint-signed). -->
+        <activity
+            android:name=".approvals.ApprovalActivity"
+            android:exported="false"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Jarvis" />
+        <receiver
+            android:name=".approvals.ApprovalActionReceiver"
+            android:exported="false" />
+
         <activity
             android:name=".ui.PreviewActivity"
             android:exported="false"
@@ -96,6 +109,19 @@
             android:name=".net.JarvisConnectionService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- E01.05: the executive's living face as a home-screen widget. -->
+        <receiver
+            android:name=".widget.BotFaceWidgetProvider"
+            android:exported="false"
+            android:label="Cindro face">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/bot_face_appwidget_info" />
+        </receiver>
 
         <!-- Real home-screen widget: renders a pinned Jarvis canvas/widget (drawn to
              a bitmap) and updates live over the device WS (push-driven, no polling). -->
@@ -137,6 +163,18 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider"
                 android:resource="@xml/jarvis_appwidget_info_xtall" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.WidgetPreviewProvider"
+            android:exported="false"
+            android:label="@string/widget_preview_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_preview_info" />
         </receiver>
 
         <!-- Config screen shown when the widget is added from the OS picker (the

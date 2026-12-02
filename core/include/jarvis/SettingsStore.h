@@ -105,6 +105,12 @@ public:
     bool letJarvisUseComputer() const { return m_letJarvisUseComputer; }
     void setLetJarvisUseComputer(bool v) { m_letJarvisUseComputer = v; }
 
+    // E44.05 recovery switch: run lifecycle hooks UNCONFINED when this box has
+    // no hook sandbox backend (bwrap / systemd --user). Default OFF (fail
+    // closed). Admin-only to change (settings.set is admin-scoped).
+    bool hooksAllowUnsandboxed() const { return m_hooksAllowUnsandboxed; }
+    void setHooksAllowUnsandboxed(bool v) { m_hooksAllowUnsandboxed = v; }
+
     // "Require phone+fingerprint to open Jarvis" (2FA + fingerprint cross-device
     // unlock; default ON — no-brick). When set, the desktop shows a LockGate
     // overlay on launch that runs auth.request (FCM push to the paired phone +
@@ -269,6 +275,7 @@ private:
     QString m_defaultModel = QStringLiteral("gpt-5.5");
     QString m_claudeAccount = QStringLiteral("pro"); // default: Pro (~/.claude)
     bool m_letJarvisUseComputer = true; // default ON (auto computer-use in chat)
+    bool m_hooksAllowUnsandboxed = false; // E44.05: default fail closed
     bool m_authLockEnabled = true;      // default ON (require phone+fingerprint)
     QString m_permissionLevel = QStringLiteral("medium"); // ask-before-risky policy
     QString m_agentMode = QStringLiteral("coworker");      // plan|build|coworker (soft)

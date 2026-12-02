@@ -1,0 +1,133 @@
+// E13: TeamStore (bots, standing sessions, inbox exactly-once, links, holds,
+// held queues) and ToolLabeler (every built-in tool maps).
+#include "jarvis/TeamStore.h"
+#include "jarvis/ToolLabeler.h"
+
+#include <QCoreApplication>
+#include <QFile>
+#include <QTemporaryDir>
+#include <cstdio>
+
+using namespace jarvis;
+
+namespace {
+int g_fail = 0;
+void check(bool c, const QString &m)
+{
+    if (!c) { std::fprintf(stderr, "FAIL: %s\n", qPrintable(m)); ++g_fail; }
+}
+}
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    QTemporaryDir td;
+    const QString db = td.filePath("team.db");
+    {
+        TeamStore t;
+        check(t.open(db), "open: " + t.lastError());
+        const BotRow ex = t.ensureExecutive();
+        check(ex.id == "exec" && ex.kind == "executive", "one executive");
+        check(t.ensureExecutive().created == ex.created, "ensureExecutive is idempotent");
+        check(!t.setArchived("exec", true), "the executive cannot be archived");
+
+        BotRow s;
+        s.name = "Scout";
+        s.slug = "scout";
+        s.parentId = "exec";
+        s.voiceId = "en_paul_neutral";
+        check(t.upsertBot(s), "specialist saved");
+        const auto sc = t.bot("scout");
+        check(sc && sc->id.startsWith("b_") && sc->stage == "supervised", "new bots are supervised, id is stable");
+        check(sc && sc->memoryScope == "bot:" + sc->id, "private memory scope per bot");
+        // rename keeps id + sessions linked
+        t.bindSession("sess_a", sc->id, "standing");
+        BotRow renamed = *sc;
+        renamed.name = "Ranger";
+        t.upsertBot(renamed);
+        check(t.bot(sc->id)->name == "Ranger" && t.botForSession("sess_a") == sc->id, "rename keeps history linked");
+        check(t.bot(sc->id)->voiceId == "en_paul_neutral", "renaming preserves the bot’s voice");
+        check(t.standingSession(sc->id) == "sess_a", "one standing session");
+
+        BotRow w;
+        w.kind = "worker";
+        w.parentId = sc->id;
+        w.name = "worker";
+        t.upsertBot(w);
+        check(t.activeWorkers(sc->id) == 1, "worker counted against its parent");
+        check(t.bots(false, false).size() == 2, "workers hidden from the roster list");
+        check(t.bots(false, true).size() == 3, "…but listed when asked (Detailed)");
+
+        // inbox: dedupe + exactly-once delivery
+        InboxMessage m;
+        m.toAgent = sc->id;
+        m.from = "exec";
+        m.thread = "T1";
+        m.body = "check the CI";
+        m.dedupeKey = "k1";
+        const qint64 id = t.send(m);
+        bool dup = false;
+        check(id > 0 && t.send(m, &dup) == 0 && dup, "dedupe_key blocks a duplicate");
+        check(t.queued().size() == 1, "one queued");
+        check(!t.ack(id, sc->id), "an unstarted inbox turn cannot be acknowledged by a bot");
+        check(t.markDelivered(id) && !t.markDelivered(id), "delivered exactly once");
+        check(t.ack(id, sc->id) && t.ack(id, sc->id), "repeat acknowledgements are idempotent");
+        check(!t.ack(id, QStringLiteral("exec")), "another bot cannot acknowledge this receipt");
+        check(t.threads(sc->id).size() == 1, "thread listed");
+        check(t.threadBetween("T1", sc->id, "exec") && t.threadBetween("T1", "exec", sc->id) &&
+              !t.threadBetween("T1", sc->id, "other"), "the thread can only be used by its participants");
+        m.dedupeKey = "inflight";
+        const qint64 inFlight = t.send(m);
+        check(!t.claimDelivery(inFlight, "other") && t.claimDelivery(inFlight, sc->id) &&
+              !t.claimDelivery(inFlight, sc->id), "a queued delivery has at most one owner");
+        check(!t.ack(inFlight, "other") && t.ack(inFlight, sc->id), "only the recipient may acknowledge an in-flight message");
+        check(t.finishDelivery(inFlight, sc->id, false) == "acked" && t.message(inFlight)->deliveredAt > 0,
+              "an explicitly acknowledged message is not retried after a later provider failure");
+
+        // links
+        check(!t.linked("a", "b") && t.link("b", "a") && t.linked("a", "b"), "links are symmetric");
+        check(t.unlink("a", "b") && !t.linked("a", "b"), "unlink");
+
+        // holds
+        const qint64 h = t.hold(PriorityHold{0, "user", sc->id, "repo:cindro", QDateTime::currentMSecsSinceEpoch() + 60000, "you are coding"});
+        check(h > 0 && t.holds(sc->id).size() == 1, "priority hold active");
+        check(t.holds(sc->id, QDateTime::currentMSecsSinceEpoch() + 120000).isEmpty(), "hold expires");
+
+        t.putHeld("pending_turn", "sess_a", QJsonObject{{"text", "hi"}});
+        // queue a message that must survive a restart
+        InboxMessage m2 = m;
+        m2.dedupeKey = "k2";
+        const auto interrupted = t.send(m2);
+        check(t.claimDelivery(interrupted, sc->id), "claim a message before simulated restart");
+    }
+    {
+        TeamStore t;
+        check(t.open(db, "team-2"), "reopen");
+        check(t.held("pending_turn").size() == 1, "held turns survive a restart");
+        check(t.recoverDeliveries(), "interrupted deliveries are recovered on restart");
+        check(t.queued().size() == 1, "queued inbox message survives a restart");
+        check(t.bot("scout")->voiceId == "en_paul_neutral" && t.ensureExecutive().voiceId.isEmpty(),
+              "the specialist’s voice survives restart independently of the executive");
+    }
+
+    // ToolLabeler: every built-in tool maps; unknown falls back to the name.
+    QFile f(QStringLiteral(JARVIS_SOURCE_FIXTURES "/builtin_tools.txt"));
+    check(f.open(QIODevice::ReadOnly), "fixture");
+    int n = 0;
+    for (const QByteArray &line : f.readAll().split('\n')) {
+        const QString tool = QString::fromUtf8(line).trimmed();
+        if (tool.isEmpty())
+            continue;
+        ++n;
+        check(ToolLabeler::known(tool), "no label for built-in tool: " + tool);
+    }
+    check(n > 200, "fixture lists the built-ins");
+    check(ToolLabeler::label("mcp__computer-use__list_schedules") == "Checking your schedule", "mcp prefix stripped");
+    check(ToolLabeler::label("Read", QJsonObject{{"file_path", "/x/y/notes.md"}}) == "Reading notes.md", "file detail");
+    check(ToolLabeler::label("WebFetch", QJsonObject{{"url", "https://www.example.com/a"}}) == "Reading example.com", "host detail");
+    check(ToolLabeler::label("frobnicate") == "frobnicate", "unknown falls back to the name");
+
+    if (g_fail == 0)
+        std::fprintf(stderr, "team_store_test: all checks passed\n");
+    return g_fail == 0 ? 0 : 1;
+}

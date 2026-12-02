@@ -21,6 +21,8 @@ find_package(Qt6 REQUIRED COMPONENTS Core Sql WebSockets Network)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
 pkg_check_modules(QRENCODE REQUIRED IMPORTED_TARGET libqrencode)
+# E10.03: ECDSA P-256 verification for phone approval proofs (libsodium has no P-256).
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 # libsecret (freedesktop Secret Service client) — OPTIONAL: SecretCipher uses it
 # to OS-protect secrets.json (see core/include/jarvis/SecretCipher.h), but a
@@ -33,7 +35,27 @@ pkg_check_modules(LIBSECRET QUIET IMPORTED_TARGET libsecret-1)
 
 add_library(jarvis-core STATIC
     src/Protocol.cpp
+    # E10.03/E10.08 approval proofs (OpenSSL P-256) + recovery PIN (Argon2id).
+    src/ApprovalProof.cpp
+    src/ApprovalKeyStore.cpp
+    # E11 trust domains, kill switches, pre-change snapshots.
+    src/SecurityStores.cpp
+    # E09 intent envelope, security judge, constitution.
+    src/Judge.cpp
+    # E12 model-blind vault + browser profiles.
+    src/VaultStore.cpp
+    src/TeamStore.cpp
+    src/ToolLabeler.cpp
+    src/Intelligence.cpp
+    src/CodexAppServerBrain.cpp
+    src/Proactive.cpp
+    src/ConnectorBroker.cpp
+    src/Modes.cpp
+    src/ContextCompiler.cpp
+    src/RecoveryPin.cpp
     src/Config.cpp
+    # E44.01 admin vs engine control tokens (admin/admin_token vs control_token).
+    src/ControlTokens.cpp
     src/SessionStore.cpp
     src/SettingsStore.cpp
     src/McpRegistry.cpp
@@ -63,6 +85,15 @@ add_library(jarvis-core STATIC
     src/AuthChallengeStore.cpp
     src/FcmSender.cpp
     src/AgentDesktop.cpp
+    src/WorkspaceRegistry.cpp
+    src/FleetRouter.cpp
+    src/DesktopPool.cpp
+    src/DesktopLease.cpp
+    src/FileBroker.cpp
+    src/WorkspaceProcess.cpp
+    src/WorkspaceRecipe.cpp
+    src/DesktopWorkspace.cpp
+    src/SyncManager.cpp
     src/VoiceService.cpp
     src/VoiceProvider.cpp
     # Cross-platform self-update: runs packaging/update.sh (Linux) /
@@ -78,11 +109,22 @@ add_library(jarvis-core STATIC
     src/InjectionGuard.cpp
     src/ToolLoopGuard.cpp
     src/KanbanStore.cpp
+    src/ApprovalStore.cpp
+    src/ActionStore.cpp
+    src/EventLog.cpp
+    src/ClientOutbox.cpp
+    src/TaskRouter.cpp
+    src/LendPolicyStore.cpp
+    src/WorktreeManager.cpp
+    src/ActionCanon.cpp
+    src/PolicyEngine.cpp
+    src/PolicyStore.cpp
     src/OsvAdvisory.cpp
     src/NotifyService.cpp
     # Live-widget viewer-lease registry (battery gating: a live widget only runs
     # while a desktop/phone viewer or a home-screen pin is watching it).
     src/WidgetLeaseRegistry.cpp
+    src/WidgetSpec.cpp
     # File-backed CRUD for the TUI's custom (non-builtin) page layout — Jarvis
     # can add/edit/remove/reorder terminal pages via MCP without touching code.
     src/TuiLayoutStore.cpp
@@ -98,10 +140,20 @@ add_library(jarvis-core STATIC
     # `debug models --bundled` + Anthropic /v1/models catalogs) — kept here so
     # they're unit-testable without a full ControlServer instance.
     src/ModelCatalog.cpp
+    # Truthful bot-face state mapping (E01.04): real agent signals -> one of
+    # design/face-spec.json "states", rules applied first-match-wins. Pure.
+    src/BotFaceState.cpp
+    # E06.01 versioned schema migrations for the jarvis.db stores.
+    src/SchemaMigrator.cpp
+    # E07: secret redaction (audit), sd_notify readiness/watchdog, emergency-stop latch.
+    src/Redactor.cpp
+    src/SdNotify.cpp
+    src/EmergencyStop.cpp
     # Headers listed so AUTOMOC processes the Q_OBJECT types (Brain, CodexBrain),
     # generating their staticMetaObject + vtable into this static lib.
     include/jarvis/Protocol.h
     include/jarvis/Config.h
+    include/jarvis/ControlTokens.h
     include/jarvis/DataPaths.h
     include/jarvis/SessionStore.h
     include/jarvis/SettingsStore.h
@@ -113,6 +165,7 @@ add_library(jarvis-core STATIC
     include/jarvis/CodexParser.h
     include/jarvis/Brain.h
     include/jarvis/CodexBrain.h
+    include/jarvis/CodexAppServerBrain.h
     include/jarvis/ClaudeParser.h
     include/jarvis/ClaudeBrain.h
     include/jarvis/ApiBrain.h
@@ -135,6 +188,7 @@ add_library(jarvis-core STATIC
     include/jarvis/InjectionGuard.h
     include/jarvis/NotifyService.h
     include/jarvis/WidgetLeaseRegistry.h
+    include/jarvis/SdNotify.h
 )
 
 target_include_directories(jarvis-core
@@ -153,6 +207,7 @@ target_link_libraries(jarvis-core
     PRIVATE
         PkgConfig::SODIUM
         PkgConfig::QRENCODE
+        OpenSSL::Crypto
 )
 
 if(LIBSECRET_FOUND)
@@ -279,6 +334,20 @@ add_executable(tool_loop_guard_test tests/tool_loop_guard_test.cpp)
 target_link_libraries(tool_loop_guard_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME tool_loop_guard_test COMMAND tool_loop_guard_test)
 
+# BotFaceState (E01.04): one case per face-spec.json truthfulStates rule,
+# priority order, the 30 s happy / 1 s surprised windows, and a drift check
+# that the C++ state list + rule order equal design/face-spec.json (read at
+# test time). Pure logic.
+set(JARVIS_FACE_SPEC
+    "${CMAKE_CURRENT_SOURCE_DIR}/../design/face-spec.json"
+    CACHE FILEPATH "Bot face spec checked by bot_face_state_test")
+add_executable(bot_face_state_test tests/bot_face_state_test.cpp)
+target_link_libraries(bot_face_state_test PRIVATE jarvis-core Qt6::Core)
+target_compile_definitions(bot_face_state_test
+    PRIVATE JARVIS_FACE_SPEC="${JARVIS_FACE_SPEC}")
+add_test(NAME bot_face_state_test
+         COMMAND bot_face_state_test "${JARVIS_FACE_SPEC}")
+
 # ModelCatalog: codex/claude live-catalog parse + merge (pure logic) — real
 # response shapes pinned, fail-open on any mismatch.
 add_executable(model_catalog_test tests/model_catalog_test.cpp)
@@ -286,9 +355,116 @@ target_link_libraries(model_catalog_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME model_catalog_test COMMAND model_catalog_test)
 
 # KanbanStore: durable work queue — enqueue/claim/heartbeat/reclaim (temp DB).
+# E06.02 TaskStore (the evolved work queue).
+add_executable(task_store_test tests/task_store_test.cpp)
+target_link_libraries(task_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME task_store_test COMMAND task_store_test)
+
 add_executable(kanban_store_test tests/kanban_store_test.cpp)
 target_link_libraries(kanban_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
 add_test(NAME kanban_store_test COMMAND kanban_store_test)
+
+# E06.01: schema_version + migration runner, legacy-schema fixtures adopted as
+# baseline, transactional rollback of a failing step.
+add_executable(schema_migrator_test tests/schema_migrator_test.cpp)
+target_link_libraries(schema_migrator_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+target_compile_definitions(schema_migrator_test PRIVATE
+    JARVIS_SOURCE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+add_test(NAME schema_migrator_test COMMAND schema_migrator_test)
+
+# E05.02/E05.03: persisted approvals (first-valid-wins) + global event log/idempotency.
+add_executable(approval_store_test tests/approval_store_test.cpp)
+target_link_libraries(approval_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME approval_store_test COMMAND approval_store_test)
+
+add_executable(action_store_test tests/action_store_test.cpp)
+target_link_libraries(action_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME action_store_test COMMAND action_store_test)
+
+# E05.05 client outbox (held requests + since_seq cursor).
+add_executable(client_outbox_test tests/client_outbox_test.cpp)
+target_link_libraries(client_outbox_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME client_outbox_test COMMAND client_outbox_test)
+
+# E06.04 TaskRouter: prototype routeWork cases + laptop-only Claude + dual boot.
+add_executable(task_router_test tests/task_router_test.cpp)
+target_link_libraries(task_router_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME task_router_test COMMAND task_router_test)
+
+# E06.05 WorktreeManager locks.
+add_executable(worktree_manager_test tests/worktree_manager_test.cpp)
+target_link_libraries(worktree_manager_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME worktree_manager_test COMMAND worktree_manager_test)
+
+# E08.01/E08.02 PolicyEngine precedence table + ActionCanon shared vectors.
+add_executable(policy_engine_test tests/policy_engine_test.cpp)
+target_link_libraries(policy_engine_test PRIVATE jarvis-core Qt6::Core)
+target_compile_definitions(policy_engine_test PRIVATE
+    JARVIS_SOURCE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+add_test(NAME policy_engine_test COMMAND policy_engine_test)
+
+# M3 E13: the team (bots, inboxes, links, holds) + tool activity labels
+add_executable(team_store_test tests/team_store_test.cpp)
+target_link_libraries(team_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+target_compile_definitions(team_store_test PRIVATE
+    JARVIS_SOURCE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+add_test(NAME team_store_test COMMAND team_store_test)
+
+# M3 E14: model profiles, capabilities, usage ledger, admission controller
+add_executable(intelligence_test tests/intelligence_test.cpp)
+target_link_libraries(intelligence_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME intelligence_test COMMAND intelligence_test)
+add_executable(codex_app_server_test tests/codex_app_server_test.cpp)
+target_link_libraries(codex_app_server_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME codex_app_server_test COMMAND codex_app_server_test)
+# M3 E15: event bus, notification router, briefings, proposals
+add_executable(proactive_test tests/proactive_test.cpp)
+target_link_libraries(proactive_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME proactive_test COMMAND proactive_test)
+# M3 E45: the connector broker
+add_executable(connector_broker_test tests/connector_broker_test.cpp)
+target_link_libraries(connector_broker_test PRIVATE jarvis-core Qt6::Core OpenSSL::Crypto)
+add_test(NAME connector_broker_test COMMAND connector_broker_test)
+# M3 E17: personal modes
+add_executable(modes_test tests/modes_test.cpp)
+target_link_libraries(modes_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME modes_test COMMAND modes_test)
+# E08.11 negative test pack (injection, confused deputy, path escape, schema
+# change, lost connectivity, delegation, direct CLI bypass).
+add_executable(policy_negative_test tests/policy_negative_test.cpp)
+target_link_libraries(policy_negative_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME policy_negative_test COMMAND policy_negative_test)
+# E10.03/E10.08 approval proofs + recovery PIN.
+add_executable(approval_proof_test tests/approval_proof_test.cpp)
+target_link_libraries(approval_proof_test PRIVATE jarvis-core Qt6::Core OpenSSL::Crypto)
+add_test(NAME approval_proof_test COMMAND approval_proof_test)
+# E09 intent narrowing, judge parsing/egress, constitution.
+add_executable(judge_test tests/judge_test.cpp)
+target_link_libraries(judge_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME judge_test COMMAND judge_test)
+add_executable(vault_store_test tests/vault_store_test.cpp)
+target_link_libraries(vault_store_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME vault_store_test COMMAND vault_store_test)
+
+# E07.01: audit hash chain (tamper detection), redaction, JSONL export/verify.
+add_executable(audit_chain_test tests/audit_chain_test.cpp)
+target_link_libraries(audit_chain_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME audit_chain_test COMMAND audit_chain_test)
+
+# E07.01: secret redaction patterns.
+add_executable(redactor_test tests/redactor_test.cpp)
+target_link_libraries(redactor_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME redactor_test COMMAND redactor_test)
+
+# E07.02: sd_notify datagrams (READY/WATCHDOG) over a real AF_UNIX socket.
+add_executable(sd_notify_test tests/sd_notify_test.cpp)
+target_link_libraries(sd_notify_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME sd_notify_test COMMAND sd_notify_test)
+
+# E07.05: emergency-stop latch persistence (fail closed) + scheduler pause.
+add_executable(emergency_stop_test tests/emergency_stop_test.cpp)
+target_link_libraries(emergency_stop_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME emergency_stop_test COMMAND emergency_stop_test)
 
 # OsvAdvisory: npx/uvx package extraction + offline fail-open (no live OSV).
 add_executable(osv_advisory_test tests/osv_advisory_test.cpp)
@@ -394,6 +570,10 @@ add_executable(widget_lease_test tests/widget_lease_test.cpp)
 target_link_libraries(widget_lease_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME widget_lease_test COMMAND widget_lease_test)
 
+add_executable(chat_widget_test tests/chat_widget_test.cpp)
+target_link_libraries(chat_widget_test PRIVATE jarvis-core)
+add_test(NAME chat_widget_test COMMAND chat_widget_test)
+
 # TuiLayoutStore: file-backed CRUD for the TUI's custom page layout —
 # add/edit/remove/reorder + reserved-id guard + persistence across instances.
 add_executable(tui_layout_store_test tests/tui_layout_store_test.cpp)
@@ -442,3 +622,71 @@ target_link_libraries(settings_modes_comprehensive_test
     PRIVATE jarvis-core Qt6::Core)
 add_test(NAME settings_modes_comprehensive_test
          COMMAND settings_modes_comprehensive_test)
+
+# E44 (close today's bypass paths): admin vs engine control tokens + rotation of
+# the pre-E44 single token, audit actor stamping/migration, the hook sandbox
+# argv, and the done-when proof that a hook cannot write outside its allowed
+# paths (a REAL bwrap run when bubblewrap is installed; fail-closed otherwise).
+add_executable(e44_security_test tests/e44_security_test.cpp)
+target_link_libraries(e44_security_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME e44_security_test COMMAND e44_security_test)
+
+# E03.11: role=server launches Claude Code only through the pinned 2.1.112 guard;
+# a missing guard refuses (no PATH fallback); clients are unchanged.
+add_executable(server_claude_policy_test tests/server_claude_policy_test.cpp)
+target_link_libraries(server_claude_policy_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME server_claude_policy_test COMMAND server_claude_policy_test)
+
+add_executable(memory_layers_test tests/memory_layers_test.cpp)
+target_link_libraries(memory_layers_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME memory_layers_test COMMAND memory_layers_test)
+
+# E16.26: token benchmark on real session transcripts (not a ctest: needs input files)
+add_executable(memory_bench tests/memory_bench.cpp)
+target_link_libraries(memory_bench PRIVATE jarvis-core Qt6::Core)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(jarvis-core PRIVATE src/DesktopResources.cpp)
+    add_executable(desktop_resources_test tests/desktop_resources_test.cpp)
+    target_link_libraries(desktop_resources_test PRIVATE jarvis-core)
+    add_test(NAME desktop_resources_test COMMAND desktop_resources_test)
+
+    add_executable(agent_desktop_test tests/agent_desktop_test.cpp)
+    target_link_libraries(agent_desktop_test PRIVATE jarvis-core)
+    add_test(NAME agent_desktop_test COMMAND agent_desktop_test)
+endif()
+add_executable(workspace_registry_test tests/workspace_registry_test.cpp)
+target_link_libraries(workspace_registry_test PRIVATE jarvis-core)
+add_test(NAME workspace_registry_test COMMAND workspace_registry_test)
+
+add_executable(desktop_pool_test tests/desktop_pool_test.cpp)
+target_link_libraries(desktop_pool_test PRIVATE jarvis-core)
+add_test(NAME desktop_pool_test COMMAND desktop_pool_test)
+
+add_executable(desktop_lease_test tests/desktop_lease_test.cpp)
+target_link_libraries(desktop_lease_test PRIVATE jarvis-core)
+add_test(NAME desktop_lease_test COMMAND desktop_lease_test)
+
+add_executable(workspace_excludes_test tests/workspace_excludes_test.cpp)
+target_link_libraries(workspace_excludes_test PRIVATE jarvis-core)
+add_test(NAME workspace_excludes_test COMMAND workspace_excludes_test)
+if(UNIX)
+    add_executable(file_broker_test tests/file_broker_test.cpp)
+    target_link_libraries(file_broker_test PRIVATE jarvis-core)
+    add_test(NAME file_broker_test COMMAND file_broker_test)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(desktop_workspace_test tests/desktop_workspace_test.cpp)
+    target_link_libraries(desktop_workspace_test PRIVATE jarvis-core)
+    add_test(NAME desktop_workspace_test COMMAND desktop_workspace_test)
+    add_executable(workspace_process_test tests/workspace_process_test.cpp)
+    target_link_libraries(workspace_process_test PRIVATE jarvis-core)
+    add_test(NAME workspace_process_test COMMAND workspace_process_test)
+    set_tests_properties(workspace_process_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+
+add_executable(fleet_router_test tests/fleet_router_test.cpp)
+target_link_libraries(fleet_router_test PRIVATE jarvis-core)
+add_test(NAME fleet_router_test COMMAND fleet_router_test)

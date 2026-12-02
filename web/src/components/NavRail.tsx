@@ -25,7 +25,7 @@ export function NavRail(props: { current: () => string; onNavigate: (id: string)
   const pinned = createMemo(() => getPages().find((p) => p.id === PINNED_ID))
 
   return (
-    <nav class="nav-rail">
+    <nav class="nav-rail" aria-label="Main navigation">
       <div class="nav-rail-brand">
         <ArcReactor size={30} />
         <span class="hud-label">CINDRO</span>
@@ -41,6 +41,9 @@ export function NavRail(props: { current: () => string; onNavigate: (id: string)
                   <button
                     type="button"
                     class="nav-rail-item"
+                    aria-label={item.label}
+                    aria-current={props.current() === item.id ? "page" : undefined}
+                    title={item.label}
                     classList={{ active: props.current() === item.id }}
                     onClick={() => props.onNavigate(item.id)}
                     data-page-id={item.id}
@@ -51,7 +54,7 @@ export function NavRail(props: { current: () => string; onNavigate: (id: string)
                       color={props.current() === item.id ? theme.accent : theme.textMuted}
                       glow={props.current() === item.id}
                     />
-                    <span>{item.label}</span>
+                    <span class="nav-rail-item-label">{item.label}</span>
                   </button>
                 )}
               </For>
@@ -65,6 +68,9 @@ export function NavRail(props: { current: () => string; onNavigate: (id: string)
             <button
               type="button"
               class="nav-rail-item"
+              aria-label={page().label}
+              aria-current={props.current() === page().id ? "page" : undefined}
+              title={page().label}
               classList={{ active: props.current() === page().id }}
               onClick={() => props.onNavigate(page().id)}
               data-page-id={page().id}
@@ -74,7 +80,7 @@ export function NavRail(props: { current: () => string; onNavigate: (id: string)
                 color={props.current() === page().id ? theme.accent : theme.textMuted}
                 glow={props.current() === page().id}
               />
-              <span>{page().label}</span>
+              <span class="nav-rail-item-label">{page().label}</span>
             </button>
           </div>
         )}

@@ -21,12 +21,13 @@ import kotlinx.coroutines.withContext
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cindro.app.ui.ConnectionPill
 import com.cindro.app.ui.theme.GlowCard
 import com.cindro.app.ui.theme.JarvisPalette
+import com.cindro.app.ui.theme.ChoiceField
 import com.cindro.app.ui.util.Biometric
 import com.cindro.app.voice.WakeService
 import kotlinx.coroutines.launch
@@ -75,7 +77,9 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     activity: FragmentActivity,
     onUnpaired: () -> Unit,
-    onOpenDrawer: () -> Unit,
+    onBack: () -> Unit,
+    // M4 / E19.10: phone tools, files, modes and the rest live inside Settings
+    onNavigate: (String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val conn by viewModel.connection.collectAsStateWithLifecycle()
@@ -145,8 +149,8 @@ fun SettingsScreen(
             TopAppBar(
                 title = { Text("Settings") },
                 navigationIcon = {
-                    IconButton(onClick = onOpenDrawer) {
-                        Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -176,7 +180,7 @@ fun SettingsScreen(
                         ConnectionPill(conn)
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text(state.hostPort, color = JarvisPalette.Accent, style = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace))
+                    Text(state.hostPort, color = JarvisPalette.Accent, style = MaterialTheme.typography.bodyLarge.copy(fontFamily = com.cindro.app.ui.theme.GeistMono))
                     lastError?.let {
                         Spacer(Modifier.height(6.dp))
                         Text(it, color = JarvisPalette.Error, style = MaterialTheme.typography.bodySmall)
@@ -459,7 +463,7 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(10.dp))
 
-                    fun actionColor(a: String) = when (a) {
+                    @Composable fun actionColor(a: String) = when (a) {
                         "deny" -> JarvisPalette.Error
                         "ask" -> JarvisPalette.Warning
                         else -> JarvisPalette.Success
@@ -693,7 +697,7 @@ fun SettingsScreen(
             // --- Voice ---
             GlowCard(modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    Text("Voice (Mistral Voxtral)", style = MaterialTheme.typography.titleMedium, color = JarvisPalette.TextPrimary)
+                    Text("Voice", style = MaterialTheme.typography.titleMedium, color = JarvisPalette.TextPrimary)
                     Spacer(Modifier.height(10.dp))
                     ToggleRow(
                         title = "\"Hey Cindro\" wake",
@@ -711,21 +715,24 @@ fun SettingsScreen(
                     Spacer(Modifier.height(10.dp))
                     ToggleRow(
                         title = "Speak replies",
-                        subtitle = "Read assistant answers aloud via voice.tts",
+                        subtitle = "Read assistant answers aloud",
                         checked = state.readBackEnabled,
                         onChange = viewModel::setReadBack,
                     )
                     Spacer(Modifier.height(10.dp))
                     var voice by remember(state.ttsVoice) { mutableStateOf(state.ttsVoice) }
-                    OutlinedTextField(
-                        value = voice,
-                        onValueChange = { voice = it },
-                        label = { Text("TTS voice id (blank = default)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    TextButton(onClick = { viewModel.setTtsVoice(voice) }) { Text("Save voice") }
+                    val voices = listOf("" to "Use the default voice") + state.voiceLibrary.map { it.id to it.label }
+                    ChoiceField(
+                        "Voice for spoken replies", voices, voice, searchable = true,
+                        placeholder = "Current voice",
+                    ) { voice = it }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val sample = voice.ifBlank { state.defaultVoice.orEmpty() }
+                        TextButton(onClick = { viewModel.previewVoice(sample) }, enabled = sample.isNotBlank() && !state.voiceBusy) {
+                            Text("Play voice sample")
+                        }
+                        TextButton(onClick = { viewModel.setTtsVoice(voice) }, enabled = voice != state.ttsVoice) { Text("Save voice") }
+                    }
 
                     Spacer(Modifier.height(14.dp))
                     Text("Default voice", style = MaterialTheme.typography.titleSmall, color = JarvisPalette.TextPrimary)
@@ -763,7 +770,7 @@ fun SettingsScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                     )
                                 }
-                                TextButton(onClick = { viewModel.previewVoice(v.id) }) { Text("Preview") }
+                                TextButton(onClick = { viewModel.previewVoice(v.id) }) { Text("Play sample") }
                                 if (!v.isDefault) {
                                     TextButton(onClick = { viewModel.setDefaultVoice(v.id) }) { Text("Set default") }
                                 }
@@ -855,11 +862,11 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Key fingerprint", style = MaterialTheme.typography.labelLarge, color = JarvisPalette.TextSecondary)
-                    Text(state.deviceFingerprint, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+                    Text(state.deviceFingerprint, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = com.cindro.app.ui.theme.GeistMono))
                     state.daemonFingerprint?.let {
                         Spacer(Modifier.height(8.dp))
                         Text("Daemon fingerprint", style = MaterialTheme.typography.labelLarge, color = JarvisPalette.TextSecondary)
-                        Text(it, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+                        Text(it, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = com.cindro.app.ui.theme.GeistMono))
                     }
                 }
             }

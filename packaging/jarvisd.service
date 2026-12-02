@@ -1,5 +1,12 @@
 [Unit]
 Description=Jarvis daemon
+# E07.02 crash-loop cap: more than 5 starts in 10 minutes and systemd gives up
+# (the unit enters "failed"), which starts the alert unit below. The
+# cindro-watchdog timer then makes a few more, backed-off attempts before it
+# also stops and alerts (packaging/cindro-watchdog).
+StartLimitIntervalSec=600
+StartLimitBurst=5
+OnFailure=cindro-watchdog-alert.service
 
 [Service]
 # %h expands to the user's home directory. jarvisd reads
@@ -7,9 +14,19 @@ Description=Jarvis daemon
 # control_token on first start, per Contract A) and writes
 # ~/.local/share/jarvis/jarvis.db. It runs headless, so force the offscreen
 # Qt platform plugin.
+#
+# Type=notify: jarvisd sends READY=1 once both WebSocket servers listen, and
+# WATCHDOG=1 every WatchdogSec/2 from its main event loop (core SdNotify, no
+# libsystemd). A wedged event loop stops the pings; systemd then kills the
+# daemon and Restart=on-failure brings it back.
+Type=notify
+NotifyAccess=main
 ExecStart=%h/.local/bin/jarvisd
 Restart=on-failure
-RestartSec=2
+RestartSec=5
+WatchdogSec=90
+TimeoutStartSec=120
+TimeoutStopSec=30
 Environment=QT_QPA_PLATFORM=offscreen
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 

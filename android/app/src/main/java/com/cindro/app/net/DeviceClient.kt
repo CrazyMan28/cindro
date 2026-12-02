@@ -3,7 +3,10 @@ package com.cindro.app.net
 import android.util.Log
 import com.google.gson.JsonObject
 import com.cindro.app.crypto.DeviceIdentity
+import com.cindro.app.crypto.WidgetPreviewProof
 import com.cindro.app.data.PairingStore
+import com.cindro.app.protocol.ActionRecord
+import com.cindro.app.protocol.ApprovalCardEvent
 import com.cindro.app.protocol.AuthChallenge
 import com.cindro.app.protocol.Protocol
 import com.cindro.app.protocol.FileOfferEvent
@@ -15,13 +18,16 @@ import com.cindro.app.protocol.SessionOpened
 import com.cindro.app.protocol.SessionOpenedEvent
 import com.cindro.app.protocol.WsResponse
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,6 +35,8 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -53,7 +61,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class DeviceClient(
     private val identity: DeviceIdentity,
     private val pairingStore: PairingStore? = null,
-    private val onAuthFailure: () -> Unit = {},
+    private val onPairingAccessLost: (String) -> Unit = {},
 ) {
     enum class State { DISCONNECTED, CONNECTING, HANDSHAKING, CONNECTED, ERROR }
 
@@ -91,6 +99,79 @@ class DeviceClient(
     private val _sessionOpened = MutableSharedFlow<SessionOpened>(extraBufferCapacity = 16)
     val sessionOpened: SharedFlow<SessionOpened> = _sessionOpened.asSharedFlow()
 
+    /** E08.09: bound policy asks (approval.requested) — the same card as the desktop. */
+    private val _approvalCards = MutableSharedFlow<ApprovalCardEvent>(extraBufferCapacity = 16)
+    val approvalCards: SharedFlow<ApprovalCardEvent> = _approvalCards.asSharedFlow()
+
+    /** E10.04: approval.resolved — other prompts for that id are stale. */
+    private val _approvalResolved = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val approvalResolved: SharedFlow<String> = _approvalResolved.asSharedFlow()
+    private val _approvalOutcomes = MutableStateFlow<Map<String, String>>(emptyMap())
+    val approvalOutcomes = _approvalOutcomes.asStateFlow()
+
+    private val _pendingApprovals = MutableStateFlow<Map<String, ApprovalCardEvent>>(emptyMap())
+    val pendingApprovals = _pendingApprovals.asStateFlow()
+    private val _pendingApprovalCount = MutableStateFlow(0)
+    val pendingApprovalCount: StateFlow<Int> = _pendingApprovalCount.asStateFlow()
+    private fun publishApprovals(cards: Map<String, ApprovalCardEvent>) {
+        _pendingApprovals.value = cards
+        _pendingApprovalCount.value = cards.size
+    }
+
+    private val _actions = MutableStateFlow<List<ActionRecord>>(emptyList())
+    val actions = _actions.asStateFlow()
+    private val actionOrder = compareByDescending<ActionRecord> { it.status == "awaiting_approval" }
+        .thenByDescending { it.createdAt ?: 0L }.thenBy { it.id }
+
+    private fun applyAction(action: ActionRecord) {
+        val current = _actions.value
+        val previous = current.firstOrNull { it.id == action.id }
+        if (previous == action || (previous?.updatedAt ?: 0L) > (action.updatedAt ?: 0L)) return
+        _actions.value = (current.filterNot { it.id == action.id } + action)
+            .sortedWith(actionOrder).take(200)
+    }
+
+    private val _onboarding = MutableStateFlow<JsonObject?>(null)
+    val onboarding: StateFlow<JsonObject?> = _onboarding.asStateFlow()
+
+    private val _uiPrefs = MutableStateFlow<JsonObject?>(null)
+    val uiPrefs: StateFlow<JsonObject?> = _uiPrefs.asStateFlow()
+    fun setUiPrefs(p: JsonObject) { _uiPrefs.value = p }
+
+    // E19.07: phone.event frames (the Agent Phone's incoming_call / call_state /
+    // call_message / screening_*), relayed by the daemon to every authed device.
+    // Exposed as a flow instead of falling through as an unknown frame; the Agent
+    // Phone screens (PhoneLaunchScreen) own the call UI and subscribe when open.
+    private val _phoneEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 16)
+    val phoneEvents: SharedFlow<JsonObject> = _phoneEvents.asSharedFlow()
+
+    // E19.09: routed notifications (briefings, check-ins, done…), live or replayed
+    // on reconnect ("replay": true). The service posts them and acks.
+    // Core can replay up to 100 rows while Android is bringing up the service.
+    // Keep the batch available if the service restarts on the same connection.
+    private val notificationFrames = MutableSharedFlow<JsonObject>(
+        replay = 128, onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val notifyEvents = notificationFrames.asSharedFlow()
+
+    @Synchronized
+    private fun queueNotification(listener: Listener, frame: JsonObject) {
+        if (activeListener === listener) notificationFrames.tryEmit(frame)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun clearNotificationFrames() {
+        notificationFrames.resetReplayCache()
+    }
+
+    private val _modelEvents = MutableSharedFlow<Pair<String, JsonObject>>(extraBufferCapacity = 24)
+    val modelEvents = _modelEvents.asSharedFlow()
+
+    private val _devicesChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    val devicesChanged: SharedFlow<Unit> = _devicesChanged.asSharedFlow()
+    private val _policyGeneration = MutableStateFlow(0L)
+    val policyGeneration: StateFlow<Long> = _policyGeneration.asStateFlow()
+
     /** `auth.challenge` events: a desktop/Chrome unlock request (the no-Firebase path). */
     private val _authChallenges = MutableSharedFlow<AuthChallenge>(extraBufferCapacity = 8)
     val authChallenges: SharedFlow<AuthChallenge> = _authChallenges.asSharedFlow()
@@ -109,10 +190,19 @@ class DeviceClient(
     fun dismissIdentityWarning() { _identityWarning.value = null }
 
     private val nextId = AtomicInteger(1)
-    private val pending = ConcurrentHashMap<Int, CompletableDeferred<WsResponse>>()
+    private data class PendingRequest(
+        val method: String,
+        val globalList: Boolean,
+        val response: CompletableDeferred<WsResponse>,
+    )
+    private val pending = ConcurrentHashMap<Int, PendingRequest>()
 
     @Volatile private var socket: WebSocket? = null
+    @Volatile private var activeListener: Listener? = null
     @Volatile private var authed = false
+    /** E10: this phone's device id (from the auth ack) — part of every approval proof. */
+    @Volatile var deviceId: String? = null
+        private set
     @Volatile private var deviceName: String = "Android phone"
 
     @Volatile private var shouldRun = false
@@ -123,23 +213,41 @@ class DeviceClient(
     @Volatile private var authReady: CompletableDeferred<Boolean>? = null
 
     /** Start (or retarget) the connection. Safe to call repeatedly. */
+    @Synchronized
     fun connect(url: String, name: String) {
+        if (wsUrl != url) {
+            clearNotificationFrames()
+            _actions.value = emptyList()
+            _approvalOutcomes.value = emptyMap()
+            publishApprovals(emptyMap())
+        }
+        if (wsUrl != url && socket != null) {
+            activeListener = null
+            socket?.close(1000, "client retargeted")
+            socket = null
+            authReady?.complete(false)
+            failAllPending("client retargeted")
+        }
         wsUrl = url
         deviceName = name
         shouldRun = true
-        // Synchronize the check-then-open on `this` — the SAME monitor the reconnect
-        // thread ([scheduleReconnect]) uses — so a caller thread and the reconnect
-        // thread can't both see socket==null and open TWO WebSockets (TOCTOU).
-        synchronized(this) { if (socket == null) openSocket() }
+        if (socket == null) openSocket()
     }
 
     /** Permanently stop reconnecting and close the socket. */
+    @Synchronized
     fun shutdown() {
         shouldRun = false
         authed = false
+        activeListener = null
+        clearNotificationFrames()
         socket?.close(1000, "client shutdown")
         socket = null
+        authReady?.complete(false)
         failAllPending("client shutdown")
+        publishApprovals(emptyMap())
+        _approvalOutcomes.value = emptyMap()
+        _actions.value = emptyList()
         _state.value = State.DISCONNECTED
     }
 
@@ -149,7 +257,9 @@ class DeviceClient(
         authed = false
         authReady = CompletableDeferred()
         val req = Request.Builder().url(url).build()
-        socket = http.newWebSocket(req, Listener())
+        val listener = Listener()
+        activeListener = listener
+        socket = http.newWebSocket(req, listener)
     }
 
     /**
@@ -166,7 +276,7 @@ class DeviceClient(
         val ws = socket ?: throw IllegalStateException("not connected")
         val id = nextId.getAndIncrement()
         val deferred = CompletableDeferred<WsResponse>()
-        pending[id] = deferred
+        pending[id] = PendingRequest(method, method == "action.list" && params.size() == 0, deferred)
         val sent = ws.send(Protocol.request(id, method, params))
         if (!sent) {
             pending.remove(id)
@@ -191,23 +301,60 @@ class DeviceClient(
     private fun failAllPending(reason: String) {
         val snapshot = pending.values.toList()
         pending.clear()
-        snapshot.forEach { it.completeExceptionally(IllegalStateException(reason)) }
+        snapshot.forEach { it.response.completeExceptionally(IllegalStateException(reason)) }
     }
 
     private inner class Listener : WebSocketListener() {
+        private val previewNonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        private val previewDevice = identity.fingerprint
+        private val previewAnchor = pairingStore?.previewAnchor(previewDevice)
+        private val previewPin = pairingStore?.daemonFingerprint
+        private var previewChallenge: ByteArray? = null
+        private var previewKey: String? = null
+
+        private fun applyPreviewGrant(ack: JsonObject) {
+            val anchor = previewAnchor ?: return
+            val pin = previewPin ?: return
+            val challenge = previewChallenge
+            val granted = ack.stringField("device_id") == previewDevice && ack.stringField("fp") == pin &&
+                challenge != null && WidgetPreviewProof.verify(
+                    pin, previewDevice, previewNonce, challenge, previewKey, ack.stringField("launcher_preview_sig"),
+                )
+            synchronized(this@DeviceClient) {
+                if (activeListener !== this) return
+                if (granted) pairingStore?.allowWidgetPreviews(previewDevice, anchor)
+                else withdrawPreviewGrant()
+            }
+        }
+
+        private fun withdrawPreviewGrant() {
+            val anchor = previewAnchor ?: return
+            synchronized(this@DeviceClient) {
+                if (activeListener !== this) return
+                pairingStore?.withdrawWidgetPreviews(previewDevice, anchor)?.let(onPairingAccessLost)
+            }
+        }
 
         override fun onOpen(ws: WebSocket, response: Response) {
             // Step 2 (handshake): send hello for an already-paired device.
-            _state.value = State.HANDSHAKING
+            synchronized(this@DeviceClient) {
+                if (activeListener !== this) return
+                _state.value = State.HANDSHAKING
+            }
             val hello = JsonObject().apply {
                 addProperty("hello", true)
                 addProperty("device_pubkey", identity.publicKeyB64)
                 addProperty("name", deviceName)
+                // E04.01: say what this device is (one device model on the server).
+                addProperty("kind", "phone")
+                addProperty("platform", "android")
+                addProperty("client_nonce", Base64.getEncoder().encodeToString(previewNonce))
             }
             ws.send(hello.toString())
         }
 
         override fun onMessage(ws: WebSocket, text: String) {
+            if (activeListener !== this) return
             val obj = Protocol.parse(text) ?: return
 
             // --- handshake frames (no envelope) ---
@@ -219,8 +366,11 @@ class DeviceClient(
                         // throwing out of asString (which tears the socket down).
                         return
                     }
-                    val nonce = android.util.Base64.decode(challengeEl.asString, android.util.Base64.NO_WRAP)
-                    val sig = identity.sign(nonce)
+                    val challenge = runCatching { Base64.getDecoder().decode(challengeEl.asString) }
+                        .getOrNull() ?: return
+                    previewChallenge = challenge
+                    previewKey = obj.stringField("server_pk")
+                    val sig = identity.sign(challenge)
                     ws.send(JsonObject().apply { addProperty("sig", sig) }.toString())
                     return
                 }
@@ -237,22 +387,25 @@ class DeviceClient(
                     } else {
                         true
                     }
-                    if (okAuth) {
+                    if (okAuth) synchronized(this@DeviceClient) {
+                        if (activeListener !== this) return
                         checkIdentityFingerprint(obj)
+                        applyPreviewGrant(obj)
+                        obj.get("device_id")?.takeIf { it.isJsonPrimitive }?.asString?.let { deviceId = it }
                         authed = true
                         reconnectAttempts = 0
                         _state.value = State.CONNECTED
                         _lastError.value = null
                         authReady?.complete(true)
                     } else {
-                        handleAuthRejected(ws, "daemon rejected device")
+                        handleAuthRejected(this, ws, "daemon rejected device")
                     }
                     return
                 }
                 if (obj.has("error") && obj.get("error").isJsonObject) {
                     val msg = obj.getAsJsonObject("error").get("message")
                         ?.takeIf { it.isJsonPrimitive }?.asString ?: "handshake error"
-                    handleAuthRejected(ws, msg)
+                    handleAuthRejected(this, ws, msg)
                     return
                 }
                 // Unrecognized pre-auth frame: drop it, don't fall through to the
@@ -277,17 +430,99 @@ class DeviceClient(
                 _sessionOpened.tryEmit(it.opened)
                 return
             }
+            ApprovalCardEvent.from(obj)?.let {
+                publishApprovals(_pendingApprovals.value + (it.approvalId to it))
+                _approvalCards.tryEmit(it)
+                return
+            }
+            // E10.04: on reconnect the daemon pushes every still-pending approval once.
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "approval.pending") {
+                val all = ApprovalCardEvent.fromPending(obj)
+                publishApprovals(all.associateBy { it.approvalId })
+                all.forEach { _approvalCards.tryEmit(it) }
+                return
+            }
+            val approvalEvent = obj.stringField("event")
+            if (approvalEvent == "approval.resolved" || approvalEvent == "approval.withdrawn") {
+                val data = obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject ?: return
+                val id = data.stringField("approval_id")
+                if (!id.isNullOrBlank()) {
+                    val decision = when {
+                        !data.stringField("apply_error").isNullOrBlank() -> "failed"
+                        approvalEvent == "approval.withdrawn" -> "cancelled"
+                        else -> data.stringField("decision")
+                    }
+                    if (!decision.isNullOrBlank()) {
+                        _approvalOutcomes.value = ((_approvalOutcomes.value - id) + (id to decision))
+                            .toList().takeLast(200).toMap()
+                    }
+                    publishApprovals(_pendingApprovals.value - id)
+                    _approvalResolved.tryEmit(id)
+                }
+                return
+            }
+            ActionRecord.parseEvent(obj)?.let { applyAction(it); return }
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "onboarding.changed") {
+                _onboarding.value = obj.getAsJsonObject("data")
+                return
+            }
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "ui.prefs.changed") {
+                obj.getAsJsonObject("data")?.let { _uiPrefs.value = it }
+                return
+            }
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "notify.event") {
+                obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.let { queueNotification(this, it) }
+                return
+            }
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "phone.event") {
+                obj.getAsJsonObject("data")?.let { _phoneEvents.tryEmit(it) }
+                return
+            }
+            when (val event = obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString) {
+                "profile.changed", "profile.test.result", "models.changed", "bots.changed",
+                "auth.health", "auth.chatgpt.login", "usage.chatgpt.limits", "desktop.changed" -> {
+                    _modelEvents.tryEmit(event to (obj.getAsJsonObject("data") ?: JsonObject()))
+                    return
+                }
+            }
+            if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "devices.changed") {
+                _devicesChanged.tryEmit(Unit)
+                return
+            }
+            if (obj.stringField("event") == "policy.changed") {
+                _policyGeneration.update { it + 1 }
+                return
+            }
             AuthChallenge.from(obj)?.let {
                 _authChallenges.tryEmit(it)
                 return
             }
             WsResponse.from(obj)?.let { resp ->
-                pending.remove(resp.id)?.complete(resp)
+                val call = pending.remove(resp.id) ?: return
+                if (resp.ok) resp.result?.let { result ->
+                    // RPC snapshots and updates share the same ordered socket.
+                    // Apply the snapshot here before resuming its caller.
+                    when (call.method) {
+                        "action.list" -> if (call.globalList) {
+                            _actions.value = ActionRecord.parseSnapshot(result).distinctBy { it.id }
+                                .sortedWith(actionOrder).take(200)
+                        }
+                        "action.cancel", "action.get" -> ActionRecord.parse(result)?.let(::applyAction)
+                        "approval.pending" -> {
+                            val rows = result.get("approvals")?.takeIf { it.isJsonArray }?.asJsonArray
+                            if (rows != null) publishApprovals(rows.mapNotNull {
+                                it.takeIf { row -> row.isJsonObject }?.asJsonObject?.let(ApprovalCardEvent::fromData)
+                            }.associateBy { it.approvalId })
+                        }
+                    }
+                }
+                call.response.complete(resp)
                 return
             }
         }
 
         override fun onMessage(ws: WebSocket, bytes: ByteString) {
+            if (activeListener !== this) return
             // Binary frame layout (Contract C video):
             //   [4-byte BE header length][header JSON utf8][JPEG bytes]
             //   header = {"t":"mirror.frame","session_id":..,"ts":..,"len":..}
@@ -295,17 +530,20 @@ class DeviceClient(
         }
 
         override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+            if (code == 1008 && reason in PREVIEW_ACCESS_CLOSE_REASONS) withdrawPreviewGrant()
             ws.close(1000, null)
         }
 
         override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-            onDown("closed: $reason", retry = code != 1000)
+            onDown(this, "closed: $reason", retry = code != 1000)
         }
 
         override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
             Log.w(TAG, "ws failure: ${t.message}")
-            onDown(t.message ?: "connection failed", retry = true)
+            onDown(this, t.message ?: "connection failed", retry = true)
         }
+
+        fun onAuthFailure() = withdrawPreviewGrant()
     }
 
     /**
@@ -328,20 +566,34 @@ class DeviceClient(
         }
     }
 
-    private fun handleAuthRejected(ws: WebSocket, msg: String) {
+    @Synchronized
+    private fun handleAuthRejected(listener: Listener, ws: WebSocket, msg: String) {
+        if (activeListener !== listener) return
+        listener.onAuthFailure()
+        activeListener = null
+        clearNotificationFrames()
         _lastError.value = msg
         authed = false
+        publishApprovals(emptyMap())
+        _approvalOutcomes.value = emptyMap()
+        _actions.value = emptyList()
         authReady?.complete(false)
         _state.value = State.ERROR
         shouldRun = false
         ws.close(1000, "auth rejected")
         socket = null
-        onAuthFailure()
     }
 
-    private fun onDown(reason: String, retry: Boolean) {
+    private fun JsonObject.stringField(name: String): String? = get(name)
+        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+
+    @Synchronized
+    private fun onDown(listener: Listener, reason: String, retry: Boolean) {
+        if (activeListener !== listener) return
+        activeListener = null
         val wasAuthed = authed
         authed = false
+        publishApprovals(emptyMap())
         socket = null
         authReady?.takeIf { !it.isCompleted }?.complete(false)
         failAllPending(reason)
@@ -362,12 +614,14 @@ class DeviceClient(
         Thread {
             try { Thread.sleep(delay) } catch (_: InterruptedException) { return@Thread }
             if (shouldRun && socket == null) {
-                synchronized(this) { if (socket == null) openSocket() }
+                synchronized(this) { if (shouldRun && socket == null) openSocket() }
             }
         }.apply { isDaemon = true }.start()
     }
 
     companion object {
         private const val TAG = "DeviceClient"
+        private val PREVIEW_ACCESS_CLOSE_REASONS =
+            setOf("device revoked", "device stopped by a kill switch", "not paired", "bad signature")
     }
 }

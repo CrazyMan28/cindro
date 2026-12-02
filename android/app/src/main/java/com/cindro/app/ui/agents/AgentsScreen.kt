@@ -12,7 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,7 +51,7 @@ fun AgentsScreen(
     viewModel: AgentsViewModel,
     activity: FragmentActivity,
     onOpenChat: (String) -> Unit,
-    onOpenDrawer: () -> Unit,
+    onBack: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -72,8 +72,8 @@ fun AgentsScreen(
             TopAppBar(
                 title = { Text("Agents") },
                 navigationIcon = {
-                    IconButton(onClick = onOpenDrawer) {
-                        Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -102,6 +102,9 @@ fun AgentsScreen(
             state.toast?.let {
                 Text(it, color = JarvisPalette.Success, style = MaterialTheme.typography.bodySmall)
             }
+
+            // E13: the team (executive + specialists; workers in Detailed).
+            com.cindro.app.ui.team.TeamSection(repo = viewModel.repo, onOpenChat = onOpenChat)
 
             Text(
                 "Custom subagents — you define what each does + when to call it. Cindro dispatches them; they report back in Chat.",
@@ -169,7 +172,7 @@ private fun AgentRow(agent: Agent, onDispatch: () -> Unit, onRemove: () -> Unit)
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(agent.name, style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace), color = JarvisPalette.TextPrimary)
+                Text(agent.name, style = MaterialTheme.typography.titleMedium.copy(fontFamily = com.cindro.app.ui.theme.GeistMono), color = JarvisPalette.TextPrimary)
                 IconButton(onClick = onDispatch) {
                     Icon(Icons.Filled.Send, contentDescription = "Dispatch", tint = JarvisPalette.Accent)
                 }

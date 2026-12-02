@@ -27,10 +27,11 @@ Item {
     ListModel { id: txModel }
     property bool thinking: false
 
-    property var brainOptions: ["codex", "claude", "api"]
-    property string selectedBrain: "codex"
-    property var modelOptions: ["gpt-5.5", "gpt-5-codex", "o4-mini"]
-    property string selectedModel: modelOptions.length > 0 ? modelOptions[0] : ""
+    property var brainOptions: [{key: "", label: qsTr("Default provider")}]
+    property string selectedBrain: ""
+    property var modelOptions: []
+    property string selectedModel: ""
+    property bool modelSettings: false
 
     readonly property bool hasCoworker: bridge.coworkerSessionId.length > 0
     // ANY session with a nested agent desktop is watchable here (auto computer-use
@@ -41,11 +42,11 @@ Item {
     // poll the mirror while it's actually on screen (battery), and START it on
     // arrival (the chat peek stops it when the chat page hides).
     property bool pageVisible: false
-    readonly property bool wantMirror: pageVisible && hasLiveDesktop
+    readonly property bool wantMirror: pageVisible && hasLiveDesktop && bridge.connected
     onWantMirrorChanged: wantMirror ? bridge.mirrorStart() : bridge.mirrorStop()
 
     Component.onCompleted: {
-        if (bridge.connected) bridge.listModels(page.selectedBrain)
+        if (bridge.connected) bridge.loadSettings()
         if (wantMirror) bridge.mirrorStart()
     }
 
@@ -58,7 +59,9 @@ Item {
         case "message":
             page.thinking = false
             txModel.append({ "kind":"message", "role": ev.role !== undefined ? ev.role : "assistant",
-                "text": ev.text !== undefined ? ev.text : "", "callId":"", "toolName":"", "approvalId":"", "risk":"", "ok":true, "streaming":false })
+                "text": ev.text !== undefined ? ev.text : "", "callId":"",
+                "toolName": ev.role === "teammate" ? (ev.sender_name || "") : "",
+                "approvalId":"", "risk":"", "ok":true, "streaming":false })
             break
         case "tool_call":
             page.thinking = false
@@ -102,12 +105,15 @@ Item {
 
     Connections {
         target: bridge
-        function onConnectedChanged() { if (bridge.connected) bridge.listModels(page.selectedBrain) }
+        function onConnectedChanged() { if (bridge.connected) bridge.loadSettings() }
+        function onSettingsLoaded(settings) {
+            const available = settings.available_brains || {}
+            page.brainOptions = [{key: "", label: qsTr("Default provider")}].concat(
+                [{key: "codex", label: "Codex"}, {key: "claude", label: "Claude"}, {key: "api", label: qsTr("Direct API")}]
+                    .filter(option => available[option.key] === true))
+        }
         function onModelsListed(brain, models) {
-            if (brain === page.selectedBrain && models && models.length > 0) {
-                page.modelOptions = models
-                page.selectedModel = models[0]
-            }
+            if (brain === page.selectedBrain) page.modelOptions = models || []
         }
         function onCoworkerStarted(sessionId) {
             txModel.clear()
@@ -188,38 +194,15 @@ Item {
             Layout.fillWidth: true
             title: ""
 
-            RowLayout {
+            Flow {
                 Layout.fillWidth: true
                 spacing: 10
 
-                // brain picker
-                ColumnLayout {
-                    spacing: 4
-                    Text { text: "BRAIN"; color: Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: Theme.trackWide }
-                    Widgets.StyledCombo {
-                        Layout.preferredWidth: 110
-                        model: page.brainOptions
-                        currentIndex: Math.max(0, page.brainOptions.indexOf(page.selectedBrain))
-                        onActivated: {
-                            page.selectedBrain = currentText
-                            bridge.listModels(page.selectedBrain)
-                        }
-                    }
+                Btn {
+                    text: page.modelSettings ? qsTr("Hide model options") : qsTr("Model options")
+                    variant: "ghost"
+                    onClicked: page.modelSettings = !page.modelSettings
                 }
-
-                // model picker
-                ColumnLayout {
-                    spacing: 4
-                    Text { text: "MODEL"; color: Theme.textFaint; font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: Theme.trackWide }
-                    Widgets.StyledCombo {
-                        Layout.preferredWidth: 170
-                        model: page.modelOptions
-                        currentIndex: Math.max(0, page.modelOptions.indexOf(page.selectedModel))
-                        onActivated: page.selectedModel = currentText
-                    }
-                }
-
-                Item { Layout.fillWidth: true }
 
                 // Start / Stop co-worker
                 Widgets.PillButton {
@@ -249,22 +232,50 @@ Item {
                     }
                 }
             }
+            RowLayout {
+                visible: page.modelSettings
+                Layout.fillWidth: true
+                ModelChoice {
+                    label: qsTr("Provider")
+                    key: page.selectedBrain
+                    options: page.brainOptions
+                    onPicked: value => {
+                        page.selectedBrain = value
+                        page.selectedModel = ""
+                        page.modelOptions = []
+                        if (value) bridge.listModels(value)
+                    }
+                }
+                ModelChoice {
+                    label: qsTr("Model")
+                    key: page.selectedModel
+                    options: [{key: "", label: qsTr("Default model")}].concat(page.modelOptions.map(value => ({key: value, label: value})))
+                    onPicked: value => page.selectedModel = value
+                }
+            }
         }
 
-        // ---- preview + transcript ------------------------------------------
-        RowLayout {
+        // Keep the live desktop above its activity on narrow windows.
+        GridLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 14
+            columns: page.width < 700 ? 1 : 2
+            columnSpacing: 14
+            rowSpacing: 10
 
             // ===== LIVE PREVIEW of the nested agent desktop ==================
-            HudFrame {
+            Rectangle {
+                // plain black-first panel (was HudFrame)
                 Layout.fillHeight: true
-                Layout.preferredWidth: parent.width * 0.62
-                Layout.minimumWidth: 260
-                fill: Theme.bgDeep
-                active: page.hasLiveDesktop
-                sweep: bridge.mirroring && page.hasLiveDesktop
+                Layout.fillWidth: true
+                Layout.preferredWidth: page.width * 0.58
+                Layout.minimumWidth: 0
+                Layout.preferredHeight: page.width < 700 ? 225 : 0
+                Layout.minimumHeight: 158
+                color: Tokens.s2
+                radius: Tokens.radiusR2
+                border.width: 1
+                border.color: Tokens.line2
 
                 // frame + caption header
                 ColumnLayout {
@@ -276,7 +287,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: 8
                         Text {
-                            text: "NESTED AGENT DESKTOP"
+                            text: qsTr("Companion desktop")
                             color: Theme.accent
                             opacity: 0.85
                             font.family: Theme.fontDisplay
@@ -288,16 +299,16 @@ Item {
                         // mirror/live indicator
                         Row {
                             spacing: 6
-                            visible: page.hasCoworker
+                            visible: page.hasLiveDesktop
                             Rectangle {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 6; height: 6; radius: 3
-                                color: bridge.mirroring ? Theme.success : Theme.textFaint
+                                color: liveFrame.ready ? Theme.success : Theme.textFaint
                             }
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: bridge.mirroring ? "LIVE" : "PAUSED"
-                                color: bridge.mirroring ? Theme.success : Theme.textFaint
+                                text: !bridge.connected ? qsTr("OFFLINE") : liveFrame.ready ? qsTr("LIVE") : qsTr("CONNECTING")
+                                color: liveFrame.ready ? Theme.success : Theme.textFaint
                                 font.family: Theme.fontDisplay
                                 font.pixelSize: 9
                                 font.letterSpacing: Theme.trackMid
@@ -326,27 +337,30 @@ Item {
                             cache: false
                             asynchronous: false
                             smooth: true
-                            visible: page.hasLiveDesktop && bridge.frameSeq > 0
-                            // bumping the query on frameReady defeats the QML cache
-                            source: ""
+                            readonly property bool ready: page.wantMirror && status === Image.Ready
+                            opacity: ready ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: Theme.animatedDuration(170) } }
+                            source: page.wantMirror && bridge.frameSeq > 0
+                                    ? "image://jarvisframe/agent?" + bridge.frameSeq : ""
                         }
 
-                        // empty / connecting state — arc reactor centerpiece
+                        // empty / connecting state — bot face centerpiece
                         ColumnLayout {
                             anchors.centerIn: parent
                             width: parent.width - 40
                             spacing: 16
-                            visible: !liveFrame.visible
-                            ArcReactor {
+                            visible: opacity > 0
+                            opacity: 1 - liveFrame.opacity
+                            BotFace {
                                 Layout.alignment: Qt.AlignHCenter
                                 size: 96
-                                tint: Theme.accent
-                                thinking: page.hasLiveDesktop && !(bridge.frameSeq > 0)
+                                state: !bridge.connected ? "offline" : page.hasLiveDesktop ? "thinking" : "sleeping"
                             }
                             Text {
                                 Layout.fillWidth: true
                                 horizontalAlignment: Text.AlignHCenter
-                                text: page.hasLiveDesktop ? "CONNECTING TO AGENT DESKTOP…" : "NO ACTIVE SESSION"
+                                text: !bridge.connected ? qsTr("Cindro is offline") : page.hasLiveDesktop ? qsTr("Connecting to the desktop…") : qsTr("No desktop open")
                                 color: Theme.accentBright
                                 font.family: Theme.fontDisplay
                                 font.pixelSize: 13
@@ -358,8 +372,8 @@ Item {
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.WordWrap
                                 text: page.hasLiveDesktop
-                                      ? "Streaming the nested desktop. Cindro is driving a distinct cursor here, not your screen."
-                                      : "Open a chat and have Cindro use its computer, or start a co-worker session, to watch it work here."
+                                      ? qsTr("Waiting for the first frame from Cindro’s desktop.")
+                                      : qsTr("When a companion uses its computer, you can follow along here.")
                                 color: Theme.textFaint
                                 font.family: Theme.fontSans
                                 font.pixelSize: 12
@@ -394,9 +408,9 @@ Item {
                                 }
                             }
 
-                            GlowCursor {
+                            AgentPointer {
                                 id: agentGlow
-                                diameter: 84
+                                diameter: 56
                                 active: agentGlowLayer.gx >= 0 && page.hasLiveDesktop
                                 // center the hotspot on the mapped pointer position
                                 x: agentGlowLayer.ox + (agentGlowLayer.gx / agentGlowLayer.sw) * liveFrame.paintedWidth - width / 2
@@ -404,50 +418,22 @@ Item {
                             }
                         }
 
-                        // ---- "JARVIS IS USING THIS DESKTOP" banner -----------
-                        Rectangle {
-                            visible: liveFrame.visible && bridge.mirroring
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            anchors.top: parent.top
-                            anchors.topMargin: 12
-                            width: bannerRow.implicitWidth + 32
-                            height: 36
-                            radius: height / 2
-                            color: Qt.rgba(0.039, 0.055, 0.086, 0.92)
-                            border.width: 1
-                            border.color: Theme.accent
-                            Row {
-                                id: bannerRow
-                                anchors.centerIn: parent
-                                spacing: 8
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: "⚡"
-                                    color: Theme.accentBright
-                                    font.pixelSize: 14
-                                }
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: "Cindro is using this desktop"
-                                    color: Theme.text
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: 13
-                                    font.weight: Font.Medium
-                                }
-                            }
-                        }
                     }
                 }
             }
 
             // ===== session transcript side panel =============================
-            HudFrame {
+            Rectangle {
+                // plain black-first panel (was HudFrame)
                 Layout.fillHeight: true
                 Layout.fillWidth: true
-                Layout.minimumWidth: 200
-                fill: Theme.panel
-                active: page.hasCoworker
-                sweep: page.thinking
+                Layout.preferredWidth: page.width * 0.42
+                Layout.preferredHeight: page.width < 700 ? 148 : 0
+                Layout.minimumWidth: 0
+                color: Tokens.s2
+                radius: Tokens.radiusR2
+                border.width: 1
+                border.color: Tokens.line2
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -475,7 +461,7 @@ Item {
                         reuseItems: true
                         boundsBehavior: Flickable.StopAtBounds
 
-                        ScrollBar.vertical: ScrollBar {
+                        ScrollBar.vertical: CindroScrollBar {
                             policy: ScrollBar.AsNeeded
                             width: 5
                             background: Item {}
@@ -511,7 +497,7 @@ Item {
                                 anchors.left: parent.left
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 9
-                                ArcReactor { anchors.verticalCenter: parent.verticalCenter; size: 20; thinking: page.thinking; tint: Theme.accent }
+                                BotFace { anchors.verticalCenter: parent.verticalCenter; size: 20; state: page.thinking ? "working" : "idle" }
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: "WORKING…"
@@ -526,22 +512,8 @@ Item {
         }
     }
 
-    // ---- frame source bumping ---------------------------------------------
-    // The C++ Bridge pushes new JPEGs into the FrameProvider and emits frameReady;
-    // we re-point the Image source with the new seq so QML re-fetches it.
-    Connections {
-        target: bridge
-        function onFrameReady(seq) {
-            liveFrame.source = "image://jarvisframe/agent?" + seq
-        }
-        function onMirroringChanged() {
-            if (!bridge.mirroring)
-                liveFrame.source = ""
-        }
-    }
-
     // ===== TAKE OVER confirm dialog (approval-aware) ========================
-    Popup {
+    CindroPopup {
         id: takeOverConfirm
         anchors.centerIn: Overlay.overlay
         width: Math.min(page.width - 60, 440)

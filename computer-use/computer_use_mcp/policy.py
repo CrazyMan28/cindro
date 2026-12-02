@@ -23,8 +23,11 @@ rule actually discriminates by app, and never fatal (unknown app matches only
 Actions:
   allow -> run the tool.
   deny  -> raise, so the model sees "blocked by trust policy ..." and re-plans.
-  ask   -> post a question on the ask-bus (rendered by desktop AND phone) and
-           block; anything but an explicit Allow (incl. timeout) is a deny.
+  ask   -> request an approval from the DAEMON approval registry (E44.03:
+           approval.request, unguessable id, answered only by a structured
+           allow/deny from the desktop/phone) and block; anything but an
+           explicit allow (incl. timeout, an unreachable daemon, free text or a
+           forged questions/*.answer file) is a deny.
            `ask_user`/`notify_user` themselves are exempt from ASK (a question
            gated behind a question would deadlock) but NOT from deny.
 
@@ -42,7 +45,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
-from . import ask_bus, cmd_scan, daemon_client
+from . import ask_bus, cmd_scan, daemon_client, desktop_authorization
 
 _DEFAULT_FILE = Path(
     os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")
@@ -153,6 +156,20 @@ def _log(tool: str, app: str, action: str, rule: dict | None, allowed: bool) -> 
         pass  # audit must never break the tool path
 
 
+def _approve(question: str, kind: str, action: dict | None = None) -> dict:
+    """Security ask via the daemon approval registry (never the file bus).
+    With `action` the approval is bound to it (E08.07). Fails closed: any error
+    is a non-approval."""
+    try:
+        if action is None:
+            return ask_bus.request_approval(question, ["Allow", "Deny"], kind=kind,
+                                            timeout=_ASK_TIMEOUT)
+        return ask_bus.request_approval(question, ["Allow", "Deny"], kind=kind,
+                                        timeout=_ASK_TIMEOUT, action=action)
+    except Exception:  # noqa: BLE001
+        return {"approved": False, "decision": "error"}
+
+
 def gate(tool: str) -> None:
     """Raise if `tool` may not run right now (deny, or ask answered no)."""
     doc = _load()
@@ -184,18 +201,14 @@ def gate(tool: str) -> None:
     if note:
         q += f" — {note}"
     q += ". Allow it?"
-    try:
-        res = ask_bus.ask(q, ["Allow", "Deny"], timeout=_ASK_TIMEOUT)
-        answer = str((res or {}).get("answer", "")).strip().lower()
-    except Exception:
-        answer = ""
-    if ask_bus.is_affirmative(answer):
+    res = _approve(q, "tool")
+    if res.get("approved"):
         _log(tool, app, "ask", rule, True)
         return
     _log(tool, app, "ask", rule, False)
     raise PermissionError(
         f"Trust policy '{rid}' required user approval for '{tool}' and the"
-        f" user {'denied it' if answer == 'deny' else 'did not approve in time'}."
+        f" user {'denied it' if res.get('decision') == 'deny' else 'did not approve in time'}."
         " Do not retry; continue without it or ask the user in chat."
     )
 
@@ -325,18 +338,14 @@ def _phone_gate(tool: str, arguments: Any) -> None:
         )
     # ask
     q = f"Cindro wants to use the phone tool '{inner}'. Allow it?"
-    try:
-        res = ask_bus.ask(q, ["Allow", "Deny"], timeout=_ASK_TIMEOUT)
-        answer = str((res or {}).get("answer", "")).strip().lower()
-    except Exception:
-        answer = ""
-    if ask_bus.is_affirmative(answer):
+    res = _approve(q, "phone")
+    if res.get("approved"):
         _log(inner, "phone", "ask", {"id": "phone_policy"}, True)
         return
     _log(inner, "phone", "ask", {"id": "phone_policy"}, False)
     raise PermissionError(
         f"Phone Permissions required approval for '{inner}' and the user"
-        f" {'denied it' if answer == 'deny' else 'did not approve in time'}."
+        f" {'denied it' if res.get('decision') == 'deny' else 'did not approve in time'}."
         " Do not retry."
     )
 
@@ -344,7 +353,8 @@ def _phone_gate(tool: str, arguments: Any) -> None:
 # --- pre-exec command scanner (jarvis#76 feature 12) ------------------------
 # The free-form command tools run their `command` arg via subprocess(shell=True)
 # in a DETACHED runner — this call_tool wrapper is the ONLY window to inspect it.
-_CMD_TOOLS = {"bg_start", "monitor", "watch", "widget_live", "app_launch"}
+_CMD_TOOLS = {"bg_start", "monitor", "watch", "widget_live", "app_launch",
+              "browser_type_trusted"}
 
 
 def _log_cmd(tool: str, cmd: str, hit: "cmd_scan.Result",
@@ -367,7 +377,8 @@ def _log_cmd(tool: str, cmd: str, hit: "cmd_scan.Result",
 
 
 def _scan_command(tool: str, arguments: Any) -> None:
-    """Scan bg_start/monitor/watch/widget_live shell `command` args.
+    """Scan bg_start/monitor/watch/widget_live shell `command` args (and the
+    text browser_type_trusted types into a VM console).
 
     Runs inside the call_tool gate AFTER the trust-policy gate. A risky command
     routes to the SAME ask-bus flow as an `ask` policy (Allow / Deny); anything
@@ -395,18 +406,19 @@ def _scan_command(tool: str, arguments: Any) -> None:
         app_arg = arguments.get("app")
         if isinstance(app_arg, str) and app_arg.strip() and app_arg not in candidates:
             candidates.append(app_arg)
+    # Text typed into a VM console / remote terminal in Chrome is a command on
+    # that machine — the same destruction/exfil cues apply.
+    if tool == "browser_type_trusted":
+        typed = arguments.get("text")
+        if isinstance(typed, str) and typed.strip():
+            candidates.append(typed)
 
     for cmd in candidates:
         hit = cmd_scan.scan(cmd)
         if not hit.risky:
             continue
         q = f"Command flagged ({hit.reason}): {cmd[:120]}. Allow?"
-        try:
-            res = ask_bus.ask(q, ["Allow", "Deny"], timeout=_ASK_TIMEOUT)
-            answer = str((res or {}).get("answer", "")).strip().lower()
-        except Exception:
-            answer = ""
-        if ask_bus.is_affirmative(answer):
+        if _approve(q, "cmd_scan").get("approved"):
             _log_cmd(tool, cmd, hit, "allow", True)
             continue
         _log_cmd(tool, cmd, hit, "deny", False)
@@ -458,12 +470,7 @@ def _scan_tui_layout(tool: str, arguments: Any) -> None:
     if not path or path in _approved_log_paths:
         return
     q = f"Cindro wants to add/edit a TUI page that tails local file: {path}. Allow?"
-    try:
-        res = ask_bus.ask(q, ["Allow", "Deny"], timeout=_ASK_TIMEOUT)
-        answer = str((res or {}).get("answer", "")).strip().lower()
-    except Exception:
-        answer = ""
-    if ask_bus.is_affirmative(answer):
+    if _approve(q, "tui_log").get("approved"):
         _approved_log_paths.add(path)
         return
     raise PermissionError(
@@ -501,7 +508,7 @@ _PLAN_SAFE_TOOLS = frozenset({
     # Read-only browser introspection — NOT navigate/click/type/select/scroll/
     # eval/cdp/tab_new/tab_close/tab_activate
     "browser_status", "browser_tabs", "browser_snapshot", "browser_screenshot",
-    "browser_console",
+    "browser_console", "browser_visual_inspect",
     # Subagent research fan-out — planning is explicitly allowed to delegate,
     # but ONLY via paths that reliably propagate the restriction to the child
     # (agent_start/agent_committee/agent_moa all route through
@@ -567,16 +574,19 @@ def _plan_status(sid: str | None = None) -> tuple[bool, str]:
         except Exception:
             sid = ""
     if not sid:
-        # Codex review (PR #130): an empty sid means the shared global engine
-        # couldn't tell which of its concurrent sessions is calling (see
-        # current_session_id()'s docstring). Querying plan.status with "" asks
-        # the WRONG question — if some OTHER session happens to be unrestricted,
-        # or "" was never marked restricted, this reports unrestricted and the
-        # cache then lets THIS call's write tools through for up to the TTL,
-        # defeating session-scoped enforcement in exactly the concurrent case
-        # this module calls out. Fail closed instead of guessing, same
-        # deliberate deviation as the "unreachable" branch below.
-        return True, "ambiguous_session"
+        # Session-id is ambiguous (shared global engine, 2+ concurrent sessions).
+        # We can't enforce per-session self-plan-mode in this case, but we CAN
+        # enforce the global Settings-driven plan mode: calling plan.status with
+        # session_id="" makes the daemon skip the approved/self-plan checks and
+        # return only the global agentMode() result. Build/cowork modes must not
+        # fail closed — that blocks the user even though they haven't chosen plan mode.
+        try:
+            res = daemon_client.call("plan.status", {"session_id": ""}, timeout=5)
+            restricted = bool(res.get("restricted", False))
+            source = str(res.get("source", ""))
+        except Exception:
+            restricted, source = True, "unreachable"
+        return restricted, source
     now = time.time()
     cached = _PLAN_CACHE.get(sid)
     if cached and now - cached["ts"] < _PLAN_CACHE_TTL:
@@ -602,6 +612,128 @@ def bust_plan_cache(session_id: str = "") -> None:
     _PLAN_CACHE.pop(sid, None)
 
 
+# --- E08.03: the ONE policy engine (daemon policy.decide) -------------------
+# Every tool call asks the daemon's PolicyEngine first. Its decision is final:
+#   deny                      -> raise (no ask can override a hard deny)
+#   ask (rule / mandatory /   -> the daemon approval registry (phone / desktop);
+#        mode Ask)               anything but an explicit allow is a deny
+#   ask (fail_closed /        -> no promoted judge yet (E09.08 shadow mode): the
+#        classifier shadow)      legacy behaviour stands — trust-policy v1 rules
+#                                are inside the engine; the v1 gate applies its default
+#   daemon unreachable        -> read-only tools still run; anything that could
+#                                change something is refused (fail closed)
+_READ_TOOL = __import__("re").compile(
+    r"^(screenshot|snapshot|screen_|get_|list_|read_|find|search|query|todo_read|"
+    r"bg_status|bg_logs|ask_user|notify_user|plan_status|wait|sleep|describe|inspect)"
+    r"|_(status|list|get|read|logs|search|info|snapshot|screenshot)$")
+_DECIDE_TIMEOUT = float(os.environ.get("JARVIS_POLICY_DECIDE_TIMEOUT", "30"))  # a promoted judge may take ~25 s
+
+
+# --- E12.03: secrets never come back out of a tool -------------------------
+_SECRET_RX = __import__("re").compile(
+    r"(sk-(?:ant-|proj-|live-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|"
+    r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|"
+    r"(?i:(?:password|passwd|secret|api[_-]?key|token|bearer)[\"']?\s*[:=]\s*[\"']?)[^\s\"',;}]{6,})")
+
+
+def redact_text(text: str) -> str:
+    """Mask credential-shaped strings in anything a tool returns (clipboard,
+    logs, page text, command output) before the model sees it."""
+    if not isinstance(text, str) or not text:
+        return text
+
+    def _mask(m):
+        s = m.group(0)
+        for sep in (":", "="):
+            if sep in s[:40] and not s.startswith(("sk-", "gh", "xox", "AKIA", "AIza", "eyJ", "-----")):
+                head = s[: s.index(sep) + 1]
+                return head + "[REDACTED]"
+        return "[REDACTED]"
+
+    return _SECRET_RX.sub(_mask, text)
+
+
+def _redact_result(result):
+    try:
+        blocks = result[0] if isinstance(result, tuple) else result
+        for b in blocks or []:
+            if getattr(b, "type", "") == "text" and isinstance(getattr(b, "text", None), str):
+                b.text = redact_text(b.text)
+    except Exception:  # noqa: BLE001 - never break a tool over redaction
+        pass
+    return result
+
+
+def policy_tool_name(tool: str) -> str:
+    """Engine tool -> policy tool name: the first '_' becomes the group dot
+    (browser_click -> browser.click, bg_start -> bg.start)."""
+    return tool.replace("_", ".", 1) if "_" in tool else tool
+
+
+def is_read_tool(tool: str) -> bool:
+    return bool(_READ_TOOL.search(tool))
+
+
+def _decide_gate(tool: str, arguments: Any, *, allow_prompt: bool = True) -> bool:
+    """Returns True when the daemon decided (so the legacy v1 gate is skipped)."""
+    args = arguments if isinstance(arguments, dict) else {}
+    action = {"tool": policy_tool_name(tool), "args": {k: v for k, v in args.items()
+                                                       if isinstance(k, str)}}
+    doc = _load()
+    if _needs_app(doc):
+        action["args"]["app"] = _current_app()  # v1 app-scoped rules match on args./app
+    if os.environ.get("JARVIS_AGENT_SWAYSOCK"):
+        # This engine drives the agent's OWN isolated nested desktop, never the
+        # user's screen: the engine treats ordinary UI work there as routine.
+        action["target"] = "desktop:agent"
+    sid = os.environ.get("JARVIS_AGENT_SESSION", "")
+    try:
+        d = daemon_client.call("policy.decide", {"action": action, "session_id": sid},
+                               timeout=_DECIDE_TIMEOUT)
+    except Exception as exc:  # noqa: BLE001 - daemon down / old daemon
+        if "unknown method" in str(exc).lower():
+            return False  # pre-E08 daemon: the legacy gate decides
+        if is_read_tool(tool) or tool in _ASK_EXEMPT:
+            return False  # reads keep working on the legacy gate
+        _log(tool, "", "deny", {"id": "policy-unreachable"}, False)
+        raise PermissionError(
+            f"Blocked: the policy service is unreachable, so '{tool}' fails closed "
+            "(only read-only tools run until it is back). Do not retry in a loop.")
+    decision, layer = d.get("decision"), d.get("layer", "")
+    if decision not in ("allow", "ask", "deny"):
+        if is_read_tool(tool) or tool in _ASK_EXEMPT:
+            return False
+        raise PermissionError(f"Blocked: the policy service gave no decision for '{tool}' (fails closed).")
+    rule = {"id": ",".join(d.get("rule_ids") or []) or layer}
+    if decision == "allow":
+        return True
+    if decision == "deny":
+        _log(tool, "", "deny", rule, False)
+        raise PermissionError(
+            f"Blocked by policy ({rule['id']}): {d.get('reason', '')}. "
+            "Do not retry this tool; explain what you wanted to do.")
+    # ask
+    # An ask is always a real ask (also when the judge is off or in shadow):
+    # the engine never falls back to the permissive legacy default.
+    if tool in _ASK_EXEMPT:
+        return True
+    if not allow_prompt:
+        raise PermissionError(f"Browser access needs approval: {d.get('reason', '')}")
+    q = (f"Cindro wants to run '{tool}' — {d.get('reason', 'needs your approval')} "
+         f"[action {str(d.get('action_hash', ''))[:12]}, policy rev {d.get('policy_rev')}]. Allow it?")
+    res = _approve(q, "tool", action)
+    if res.get("approved"):
+        _log(tool, "", "ask", rule, True)
+        return True
+    _log(tool, "", "ask", rule, False)
+    raise PermissionError(
+        f"Policy rule {rule['id']} required approval for '{tool}' and the user "
+        f"{'denied it' if res.get('decision') == 'deny' else 'did not approve in time'}. "
+        "Do not retry; continue without it or ask the user in chat.")
+
+
 def _plan_mode_gate(tool: str, arguments: Any) -> None:
     if tool in _PLAN_SAFE_TOOLS:
         return
@@ -617,6 +749,23 @@ def _plan_mode_gate(tool: str, arguments: Any) -> None:
     )
 
 
+
+def authorize_tool_call(name: str, arguments: dict, *, require_decision: bool = False,
+                        allow_prompt: bool = True) -> None:
+    """Apply the engine's tool policy to every transport for the same action."""
+    if desktop_authorization.enabled():
+        desktop_authorization.authorize(name, arguments)
+        return
+    _plan_mode_gate(name, arguments)
+    decided = _decide_gate(name, arguments) if allow_prompt else _decide_gate(name, arguments, allow_prompt=False)
+    if not decided:
+        if require_decision:
+            raise PermissionError("Cindro could not verify the browser policy")
+        gate(name)
+    _phone_gate(name, arguments)
+    _scan_command(name, arguments)
+    _scan_tui_layout(name, arguments)
+
 def install(mcp) -> None:
     """Wrap FastMCP's ToolManager.call_tool so EVERY tool passes the gate."""
     mgr = mcp._tool_manager
@@ -625,12 +774,19 @@ def install(mcp) -> None:
     orig = mgr.call_tool
 
     async def gated_call_tool(name: str, arguments: dict, *args, **kwargs):
-        _plan_mode_gate(name, arguments)  # PLAN mode: hard deny, no ask-bus escalation
-        gate(name)  # trust policy: raises to reject; FastMCP turns it into an error
-        _phone_gate(name, arguments)  # phone permissions: deny + interactive ask
-        _scan_command(name, arguments)  # command scanner: raises to reject
-        _scan_tui_layout(name, arguments)  # tui log-page path approval: raises to reject
-        return await orig(name, arguments, *args, **kwargs)
+        if desktop_authorization.enabled():
+            try:
+                request = mcp.get_context().request_context.request
+                headers = request.headers
+            except Exception as exc:
+                raise PermissionError("Core desktop authorization requires an HTTP request") from exc
+            with desktop_authorization.request_grant(headers):
+                authorize_tool_call(name, arguments)
+                from . import tools_browser
+                await tools_browser.validate_execution_context(name, arguments)
+                return _redact_result(await orig(name, arguments, *args, **kwargs))
+        authorize_tool_call(name, arguments)
+        return _redact_result(await orig(name, arguments, *args, **kwargs))  # E12.03
 
     mgr.call_tool = gated_call_tool
     mgr._jarvis_policy_gated = True

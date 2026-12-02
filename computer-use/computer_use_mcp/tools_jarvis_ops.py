@@ -46,14 +46,19 @@ def _err(exc: Exception) -> str:
     return json.dumps({"error": str(exc)})
 
 
-def remember(text: str, tags: list[str] | None = None, agent: str = "") -> str:
-    """Save a fact to Cindro's long-term memory so it persists across sessions
-    (preferences, project facts, decisions). Pass `agent` (an agent name or a
-    paired-machine id, e.g. "ci-runner-104") to scope the fact to THAT agent so
-    it is only recalled with recall(agent=...); omit it for global memory.
-    Returns {id}."""
+def remember(text: str, tags: list[str] | None = None, agent: str = "", kind: str = "fact",
+             private: bool = False, evidence: list[dict] | None = None, verified: bool = False) -> str:
+    """Save a fact to Cindro's long-term memory so it persists across sessions.
+    `kind`: fact | preference | person | project | responsibility | deadline |
+    goal | procedure | engineering | instruction. For engineering findings set
+    `verified` only when you actually tested it, and add `evidence`
+    ([{type: file|commit|pr|url|log, ref}]). `private=True` keeps it to you (your
+    bot). `agent` scopes it to a paired machine. Passwords, tokens and keys are
+    refused — they belong in the vault. Returns {id}."""
     try:
-        params: dict = {"text": text, "tags": tags or []}
+        params: dict = {"text": text, "tags": tags or [], "kind": kind, "private": private,
+                        "evidence": evidence or [], "verified": verified,
+                        "session_id": os.environ.get("JARVIS_AGENT_SESSION", "")}
         if agent:
             params["agent"] = agent
         return json.dumps(daemon_client.call("memory.add", params))
@@ -61,15 +66,16 @@ def remember(text: str, tags: list[str] | None = None, agent: str = "") -> str:
         return _err(exc)
 
 
-def recall(query: str = "", agent: str = "", limit: int = 20) -> str:
-    """Full-text search Cindro's long-term memory for relevant facts. Pass
-    `agent` (an agent name / paired-machine id) to recall ONLY that agent's
-    scoped memories (empty `query` + `agent` returns that agent's recent
-    state — the condition-polling pattern). Omit `agent` for global recall."""
+def recall(query: str = "", agent: str = "", limit: int = 20, kind: str = "") -> str:
+    """Search Cindro's long-term memory (only what your bot may read). Pass
+    `agent` (a paired-machine id) for that machine's scoped memories, `kind` to
+    filter (e.g. "engineering" before touching code you've worked on)."""
     try:
-        params: dict = {"q": query, "limit": limit}
+        params: dict = {"q": query, "limit": limit, "session_id": os.environ.get("JARVIS_AGENT_SESSION", "")}
         if agent:
             params["agent"] = agent
+        if kind:
+            params["kind"] = kind
         return json.dumps(daemon_client.call("memory.search", params))
     except Exception as exc:  # noqa: BLE001
         return _err(exc)
@@ -266,6 +272,335 @@ def proxmox_pinged_remove(machine: str, rule_id: str) -> str:
 
 
 def register(mcp: FastMCP) -> None:
+    # ---- E12: LOG IN WITHOUT EVER SEEING THE PASSWORD ----------------------
+    @mcp.tool()
+    def vault_login(origin: str) -> str:
+        """Log in to a website with a password the user saved in Cindro's vault.
+        Open the site's login page in your browser first (in the profile from
+        browser_profile_use), then call this with the site, e.g.
+        "https://github.com". Cindro fills the username + password itself; YOU
+        never see the password (the result is only ok / not ok). The first login
+        to a site, and sites the user marked "ask me each time", need the user's
+        fingerprint: if the result says so, wait for them and call again. Never
+        try to read password fields, and never ask the user to type a password
+        into the chat."""
+        try:
+            sid = os.environ.get("JARVIS_AGENT_SESSION", "")
+            r = daemon_client.call("vault.login", {"origin": origin, "session_id": sid}, timeout=30)
+            return json.dumps({"ok": bool(r.get("ok")), "message": r.get("message", "")})
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"ok": False, "message": str(exc)})
+
+    @mcp.tool()
+    def browser_profile_use(profile_id: str) -> str:
+        """Use one of the user's browser profiles (see vault_list for which
+        profile holds which login) for the browsers you open from now on. A
+        profile belongs to one bot + trust domain; someone else's profile is
+        refused unless it was shared with you."""
+        try:
+            sid = os.environ.get("JARVIS_AGENT_SESSION", "")
+            r = daemon_client.call("browser.profile.acquire", {"profile_id": profile_id, "session_id": sid})
+            os.environ["JARVIS_BROWSER_PROFILE_DIR"] = r.get("dir", "")
+            return json.dumps({"ok": True})
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def vault_list() -> str:
+        """Which sites have a saved login (origin, username, profile) — never a
+        password."""
+        try:
+            return json.dumps(daemon_client.call("vault.list", {}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    # ---- E13 THE TEAM: inbox + roster -----------------------------------------
+    def _sid() -> str:
+        return os.environ.get("JARVIS_AGENT_SESSION", "")
+
+    @mcp.tool()
+    def inbox_send(to: str, body: str, kind: str = "msg", thread: str = "", dedupe_key: str = "") -> str:
+        """Message a teammate bot (by id or name), or "user". kind: msg | status |
+        escalation (always goes to the executive and the user) | deferral | result.
+        You may message your parent, your own workers, the executive, or bots the
+        user linked you with. Reuse `thread` to keep a conversation together;
+        `dedupe_key` makes a retried send arrive only once."""
+        try:
+            return json.dumps(daemon_client.call("inbox.send", {
+                "to": to, "body": body, "kind": kind, "thread": thread,
+                "dedupe_key": dedupe_key, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def inbox_read(state: str = "", thread: str = "", limit: int = 50) -> str:
+        """Your inbox (state: queued | delivered | acked, or all), or one thread."""
+        try:
+            if thread:
+                return json.dumps(daemon_client.call("inbox.thread", {"thread": thread, "session_id": _sid()}))
+            return json.dumps(daemon_client.call("inbox.list", {"state": state, "limit": limit, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def inbox_ack(id: int) -> str:
+        """Acknowledge an inbox message once you've handled it."""
+        try:
+            return json.dumps(daemon_client.call("inbox.ack", {"id": id, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def team_list() -> str:
+        """The team: the executive and its specialists (id, name, kind, stage,
+        face, what each is doing). Workers are not listed."""
+        try:
+            return json.dumps(daemon_client.call("bots.list", {"session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def team_hire(name: str, personality: str = "", system_prompt: str = "", colour: str = "") -> str:
+        """Executive only: PROPOSE a new permanent specialist. The user approves it
+        with a fingerprint; it starts supervised (every change asks). Specialists
+        can't hire — they spawn temporary workers with agent_start instead."""
+        try:
+            return json.dumps(daemon_client.call("bots.hire", {
+                "bot": {"name": name, "identity": {"name": name, "personality": personality,
+                                                   "colour": colour or "#9AA0A6"}},
+                "agent_def": {"description": personality, "system_prompt": system_prompt} if system_prompt else {},
+                "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def team_propose_model(bot_id: str, provider: str, model: str = "", effort: str = "",
+                           chat_only: bool = False) -> str:
+        """Executive only: propose a bot's model change when the user asks.
+        Use the bot ID from team_list. The settings change only after the user
+        approves it with a fingerprint. An empty model uses the provider default.
+        """
+        try:
+            return json.dumps(daemon_client.call("profile.propose", {
+                "session_id": _sid(),
+                "profile": {"role_key": f"agent:{bot_id}", "provider": provider, "model": model,
+                            "effort": effort, "chat_only": chat_only},
+            }))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def priority_hold(target: str, reason: str, scope: str = "*", minutes: int = 60) -> str:
+        """Ask a teammate to defer conflicting work while yours has priority. Both
+        of you get a message about the deferral."""
+        try:
+            return json.dumps(daemon_client.call("ledger.hold", {
+                "target": target, "reason": reason, "scope": scope, "minutes": minutes, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    # ---- E16 layered memory: correct, expand, capture, life model ------------
+    @mcp.tool()
+    def memory_correct(id: str, text: str, reason: str = "") -> str:
+        """Correct a memory that turned out wrong or outdated. The old version is
+        kept in its history (superseded), the new one is used from now on."""
+        try:
+            return json.dumps(daemon_client.call("memory.supersede", {"id": id, "text": text, "reason": reason,
+                                                                      "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def memory_expand(id: str) -> str:
+        """Everything behind one memory: its revisions, linked entities, source and
+        evidence. Use when a memory in your context is too terse."""
+        try:
+            return json.dumps(daemon_client.call("memory.expand", {"id": id, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def history_expand(query: str = "", from_seq: int = -1, to_seq: int = -1, limit: int = 40,
+                       session: str = "") -> str:
+        """The exact original turns and tool output of this conversation (or one of
+        your own earlier sessions) — use it when a summary/digest isn't enough,
+        e.g. to recover an exact error message, number or decision."""
+        try:
+            return json.dumps(daemon_client.call("history.expand", {
+                "q": query, "from_seq": from_seq, "to_seq": to_seq, "limit": limit,
+                "session": session, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def memory_timeline(query: str = "", kind: str = "", limit: int = 20) -> str:
+        """Past episodes: finished tasks, decisions (with evidence), mistakes and
+        model handoffs. kind: task | decision | mistake | handoff | turn."""
+        try:
+            return json.dumps(daemon_client.call("memory.timeline", {"q": query, "kind": kind, "limit": limit,
+                                                                     "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def memory_capture(text: str, project: str = "", kind: str = "engineering", verified: bool = False,
+                       evidence: list[dict] | None = None, source: str = "claude_code") -> str:
+        """Hand Cindro something you learned while working (a bug and its root
+        cause, an edge case, a failed approach and why, the fix and how it was
+        verified). `project` scopes it to a repo/project; `verified` only if you
+        tested it. Laptop Claude Code / Codex call this through the gateway so
+        Cindro remembers it next time."""
+        try:
+            return json.dumps(daemon_client.call("memory.capture", {
+                "text": text, "project": project, "kind": kind, "verified": verified,
+                "evidence": evidence or [], "source": source, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def session_context(project: str) -> str:
+        """Project context to start a coding session with: project notes and
+        engineering findings Cindro has for `project` (never private memories)."""
+        try:
+            return json.dumps(daemon_client.call("memory.session_context", {"project": project, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def life_update(kind: str, text: str, replaces: str = "") -> str:
+        """(Executive) Keep the user's life model current: kind = responsibility |
+        preference | project | deadline | goal. Pass `replaces` (a memory id) when
+        this updates an existing item — the old one stays in history."""
+        try:
+            return json.dumps(daemon_client.call("memory.life.set", {"kind": kind, "text": text, "replaces": replaces,
+                                                                     "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def context_budget() -> str:
+        """How full this conversation's context is (window, used tokens, memory
+        tokens this turn, compactions so far)."""
+        try:
+            return json.dumps(daemon_client.call("context.budget", {"session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    # ---- E15 / E17 / E45: proactive settings, modes, connectors from chat -----
+    @mcp.tool()
+    def checkin_create(when: str, prompt: str = "", name: str = "", tz: str = "") -> str:
+        """Schedule a check-in with the user. `when`: "daily 09:00", a 5-field cron
+        ("0 18 * * 5" = Fridays 18:00) or a one-off "once 2026-12-01 09:30". It runs
+        in the executive's chat, in the user's time zone."""
+        try:
+            return json.dumps(daemon_client.call("checkin.create", {"when": when, "prompt": prompt, "name": name,
+                                                                    "tz": tz, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def checkin_list() -> str:
+        """The user's check-ins, briefings and recaps (with when they next run)."""
+        try:
+            return json.dumps(daemon_client.call("checkin.list", {"session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def checkin_update(id: str, enabled: bool | None = None, when: str = "", prompt: str = "") -> str:
+        """Pause/resume (enabled), reschedule or reword a check-in. Only while the
+        user is talking to you (not from unattended work)."""
+        p: dict = {"id": id, "session_id": _sid()}
+        if enabled is not None:
+            p["enabled"] = enabled
+        if when:
+            p["when"] = when
+        if prompt:
+            p["prompt"] = prompt
+        try:
+            return json.dumps(daemon_client.call("checkin.update", p))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def proactive_settings(briefing_time: str = "", quiet_start: str = "", quiet_end: str = "",
+                           tz: str = "", rules: dict | None = None, background_budget_tokens: int = -1) -> str:
+        """Read (no arguments) or change the user's proactive settings: morning
+        briefing time, quiet hours, time zone, rules to pause/resume (e.g.
+        {"recap": false}), background token budget. Changes only while the user
+        is talking to you."""
+        p: dict = {"session_id": _sid()}
+        for k, v in (("briefing_time", briefing_time), ("quiet_start", quiet_start), ("quiet_end", quiet_end), ("tz", tz)):
+            if v:
+                p[k] = v
+        if rules:
+            p["rules"] = rules
+        if background_budget_tokens >= 0:
+            p["background_budget_tokens"] = background_budget_tokens
+        try:
+            return json.dumps(daemon_client.call("proactive.set" if len(p) > 1 else "proactive.get", p))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def briefing_now(kind: str = "briefing") -> str:
+        """Build and deliver a briefing now: briefing | recap | prep."""
+        try:
+            r = daemon_client.call("briefing.run_now", {"kind": kind, "session_id": _sid()})
+            return json.dumps({"title": r.get("title"), "text": r.get("text")})
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def mode_set(mode: str, minutes: int = 0, reason: str = "") -> str:
+        """Turn on a personal mode (focus, sleep, school, driving, away, or one the
+        user defined) for `minutes` (0 = until cleared); "normal" clears it. Only
+        while the user is talking to you."""
+        try:
+            if mode == "normal":
+                return json.dumps(daemon_client.call("mode.clear_override", {"session_id": _sid()}))
+            return json.dumps(daemon_client.call("mode.set_override", {"mode": mode, "minutes": minutes,
+                                                                       "reason": reason, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def connector_query(source: str, what: str, repo: str = "", number: int = 0, sha: str = "",
+                        days: int = 2, q: str = "") -> str:
+        """Read connected data through Cindro's broker (you never see a token):
+        calendar.events, gmail.recent, drive.recent, github.pulls|pull|diff|
+        checks|comments|assigned, canvas.courses|assignments. Needs the scope."""
+        p = {"source": source, "what": what, "repo": repo, "number": number, "sha": sha, "days": days, "q": q,
+             "session_id": _sid()}
+        try:
+            return json.dumps(daemon_client.call("connector.query", p, timeout=60))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def connector_action(source: str, what: str, repo: str = "", number: int = 0, args: dict | None = None,
+                         approval_id: str = "") -> str:
+        """Act through the broker: github.merge|comment|reply|request_review|rerun,
+        calendar.create|update. Always a policy decision; merges and calendar
+        writes need the user's approval — call again with the approval_id once
+        approved (it runs exactly once). To SUGGEST a calendar change, use
+        calendar_suggest instead."""
+        try:
+            return json.dumps(daemon_client.call("connector.action", {
+                "source": source, "what": what, "repo": repo, "number": number, "args": args or {},
+                "approval_id": approval_id, "session_id": _sid()}, timeout=60))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def calendar_suggest(summary: str, start_iso: str, end_iso: str, description: str = "") -> str:
+        """Suggest a calendar event — it never writes; the user reviews it."""
+        ev = {"summary": summary, "description": description, "start": {"dateTime": start_iso}, "end": {"dateTime": end_iso}}
+        try:
+            return json.dumps(daemon_client.call("connector.calendar.suggest", {"event": ev, "session_id": _sid()}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
     # ---- SEND A FILE TO THE USER -------------------------------------------
     @mcp.tool()
     def send_file(path: str = "", b64: str = "", name: str = "") -> str:
@@ -304,9 +639,10 @@ def register(mcp: FastMCP) -> None:
     def schedule_task(prompt: str, when: str = "", cron: str = "",
                       name: str = "", brain: str = "", model: str = "") -> str:
         """Schedule Cindro to run a task LATER / on a cadence (self-waking). `when`
-        accepts 'every 30m', 'every 2h', 'at 09:00', or a 5-field cron; `cron` is an
+        accepts 'in 5 minutes', 'every 30m', 'every 2h', 'at 09:00', or a 5-field cron; `cron` is an
         explicit 5-field cron. The task fires as a new Cindro session with `prompt`.
-        Use this to set reminders, recurring jobs, or follow-ups. Returns {id}."""
+        Use this for work or follow-ups. For a user notification, prefer
+        native__schedule_reminder when available. Returns {id}."""
         try:
             return json.dumps(daemon_client.call("schedule.create", {
                 "name": name or prompt[:40], "when": when, "cron": cron,
@@ -492,6 +828,11 @@ def register(mcp: FastMCP) -> None:
         try:
             params = {"prompt": prompt, "title": title, "priority": priority,
                       "brain": brain, "model": model, "tags": tags}
+            # E06.08: the daemon refuses task creation from a worker (no
+            # recursive promotion) -- it needs to know who is asking.
+            caller = daemon_client.current_session_id("")
+            if caller:
+                params["created_by_session"] = caller
             return json.dumps(daemon_client.call("queue.add", params))
         except Exception as exc:  # noqa: BLE001
             return _err(exc)
@@ -503,6 +844,22 @@ def register(mcp: FastMCP) -> None:
         finished."""
         try:
             return json.dumps(daemon_client.call("queue.list", {"status": status}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(exc)
+
+    @mcp.tool()
+    def task_checkpoint(task_id: str, step: str, done: list[str] | None = None,
+                        note: str = "") -> str:
+        """Record progress on the durable TASK you are running (E06.02). Call it
+        after every step that changes something outside this chat (a file
+        written, a message sent, a deploy). If your worker is restarted, the task
+        resumes in this same session with this checkpoint, and you must not
+        repeat anything listed in `done`."""
+        try:
+            return json.dumps(daemon_client.call("task.checkpoint", {
+                "id": task_id,
+                "checkpoint": {"step": step, "done": done or [], "note": note},
+            }))
         except Exception as exc:  # noqa: BLE001
             return _err(exc)
 
@@ -589,7 +946,8 @@ def register(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def agent_start(name: str, task: str, brain: str = "", model: str = "",
-                    system_prompt: str = "") -> str:
+                    system_prompt: str = "", scope: list[str] | None = None,
+                    desktop_mode: str = "none") -> str:
         """DISPATCH a sub-task to a SUBAGENT — spawns a child session that runs the
         `task` on its own and reports back (shows under this session in the
         sub-agent tree). Returns {session_id} — pass it to agent_stop to cancel.
@@ -611,7 +969,19 @@ def register(mcp: FastMCP) -> None:
         and `model` it runs on, and give it a one-off `system_prompt` (its
         role/instructions for the task). Don't just narrate that you delegated;
         call this tool. A stored agent's def fills any of these
-        you leave blank."""
+        you leave blank.
+
+        `scope` (optional) narrows what the subagent may touch to these tool
+        groups, e.g. ["github", "files"]. Its permissions are then YOUR grant
+        intersected with that scope — it can never do more than you can.
+
+        `desktop_mode` is none, throwaway or borrow. Computer workers require
+        explicit scope ["desktop", "browser"] (add terminal/files only when
+        needed). Throwaway gives the worker a private temporary computer. Borrow
+        grants the parent's entire desktop resource, including its browser state,
+        under an exclusive input lease; the parent waits for hand-back. A narrow
+        workspace must use throwaway. Direct shell, file, clipboard, upload and
+        browser-script tools are unavailable while borrowing."""
         try:
             params = {"agent": name, "task": task}
             if brain:
@@ -620,6 +990,10 @@ def register(mcp: FastMCP) -> None:
                 params["model"] = model
             if system_prompt:
                 params["system_prompt"] = system_prompt
+            if scope is not None:
+                params["scope"] = [str(g) for g in scope]
+            if desktop_mode != "none":
+                params["desktop_mode"] = desktop_mode
             parent = os.environ.get("JARVIS_AGENT_SESSION")
             if parent:
                 params["parent_session_id"] = parent
@@ -886,49 +1260,40 @@ def register(mcp: FastMCP) -> None:
             return _err(exc)
 
     # ---- Claude-Code-style lifecycle hooks --------------------------------
+    # E44.05: hooks run shell commands on the user's machine, so they are
+    # ADMIN-only — the daemon refuses hooks.* from the engine token. These tools
+    # stay registered (skills/docs reference them) but only tell the model the
+    # truth instead of making a call that is always forbidden.
+    _HOOKS_ADMIN_ONLY = json.dumps({
+        "error": "forbidden: hooks are admin-only. Ask the user to add, remove or "
+                 "test hooks in Cindro Settings -> Hooks; the agent cannot change "
+                 "or list them.",
+    })
+
     @mcp.tool()
     def hooks_list() -> str:
-        """List configured Claude-Code-style lifecycle hooks + the available event
-        names. Hooks are shell commands that fire at session/turn/tool events;
-        config lives in ~/.config/jarvis/hooks.json (same schema as Claude Code)."""
-        try:
-            return json.dumps(daemon_client.call("hooks.list"))
-        except Exception as exc:  # noqa: BLE001
-            return _err(exc)
+        """Hooks (Claude-Code-style lifecycle shell commands) are managed by the
+        USER in Settings -> Hooks; the agent cannot list or change them. Always
+        returns a 'forbidden' explanation."""
+        return _HOOKS_ADMIN_ONLY
 
     @mcp.tool()
     def hooks_add(event: str, command: str, matcher: str = "",
                   timeout: int = 60) -> str:
-        """Add a hook: run `command` (a shell command) on `event`. Events:
-        PreToolUse, PostToolUse, UserPromptSubmit, Notification, Stop, SubagentStop,
-        SessionStart, SessionEnd, PreCompact. `matcher` (regex) filters by tool name
-        (Pre/PostToolUse) / source / agent type; empty = always. The command gets a
-        JSON event on stdin; exit 2 — or stdout {"decision":"block","reason":...} —
-        BLOCKS where supported (UserPromptSubmit), and {"additionalContext":"..."}
-        (or plain non-JSON stdout) injects context into the turn."""
-        try:
-            return json.dumps(daemon_client.call("hooks.add", {
-                "event": event, "command": command,
-                "matcher": matcher, "timeout": int(timeout)}))
-        except Exception as exc:  # noqa: BLE001
-            return _err(exc)
+        """NOT available to the agent: hooks run shell commands on the user's
+        machine, so only the user can add one (Settings -> Hooks). If a hook would
+        help, describe it (event, matcher, command) and ask the user to add it.
+        Always returns a 'forbidden' explanation."""
+        return _HOOKS_ADMIN_ONLY
 
     @mcp.tool()
     def hooks_remove(event: str, index: int) -> str:
-        """Remove the hook group at `index` under `event` (indices from hooks_list)."""
-        try:
-            return json.dumps(daemon_client.call("hooks.remove",
-                                                 {"event": event, "index": int(index)}))
-        except Exception as exc:  # noqa: BLE001
-            return _err(exc)
+        """NOT available to the agent (hooks are user-managed in Settings -> Hooks).
+        Always returns a 'forbidden' explanation."""
+        return _HOOKS_ADMIN_ONLY
 
     @mcp.tool()
     def hooks_test(event: str, match_key: str = "", input: dict | None = None) -> str:
-        """Fire the hooks for `event` NOW with a test payload and return what they
-        did: ran_any, blocked, block_reason, injected_context, notes. Use to verify a
-        hook before relying on it."""
-        try:
-            return json.dumps(daemon_client.call("hooks.test", {
-                "event": event, "match_key": match_key, "input": input or {}}))
-        except Exception as exc:  # noqa: BLE001
-            return _err(exc)
+        """NOT available to the agent (hooks are user-managed in Settings -> Hooks).
+        Always returns a 'forbidden' explanation."""
+        return _HOOKS_ADMIN_ONLY

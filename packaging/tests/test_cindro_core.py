@@ -1,0 +1,737 @@
+"""Tests for the cindro-core installer and its helpers (E03).
+
+    env -u PYTHONPATH python3 -m pytest packaging/tests -q
+
+Everything runs against sandboxes: the installer gets CINDRO_ROOT (a temp
+prefix) and fake system commands (packaging/tests/fakes.sh); the host flow
+talks HTTP to an in-process fake Proxmox API (FakePve from
+proxmox-mcp/tests/test_provision.py); cindro-pair talks to an in-process fake
+Contract A WebSocket. Nothing touches this machine, a real Proxmox host or a
+real daemon. scripts/installer_idempotency.sh is the readable end-to-end version
+of the fail/resume/no-op flow; these tests cover the edges.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import socket
+import sqlite3
+import stat
+import struct
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+INSTALLER = REPO / "packaging" / "cindro-core-install.sh"
+FAKES = REPO / "packaging" / "tests" / "fakes.sh"
+CORE = REPO / "packaging" / "cindro-core"
+# appended (not prepended): packaging/tests/conftest.py must stay the `conftest` E07's tests import
+sys.path.append(str(REPO / "proxmox-mcp"))
+sys.path.append(str(REPO / "proxmox-mcp" / "tests"))
+from test_provision import FakePve  # noqa: E402
+
+
+def load(name: str, path: Path):
+    # SourceFileLoader: also works for the extensionless scripts (cindro-watchdog, cindro-backup)
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def sh(script: str, **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=120, **kw)
+
+
+@pytest.fixture()
+def box(tmp_path):
+    """A sandbox: root/, fakebin/, state/ (the fakes' machine state)."""
+    root, fb, st = tmp_path / "root", tmp_path / "fakebin", tmp_path / "state"
+    (root / "etc").mkdir(parents=True)
+    (root / "proc").mkdir()
+    (root / "etc" / "os-release").write_text('ID=fedora\nVERSION_ID=44\nVARIANT_ID=kde\nPRETTY_NAME="Fedora Linux 44 (KDE)"\n')
+    (root / "proc" / "cpuinfo").write_text("flags\t\t: fpu sse4_2 popcnt\n")
+    r = sh(f'. "{FAKES}"; cindro_make_fakes "{fb}" "{st}"')
+    assert r.returncode == 0, r.stderr
+    img = tmp_path / "Cindro-0.9.9-x86_64.AppImage"
+    img.write_text('#!/usr/bin/env bash\n[ "$1" = --appimage-extract ] || exit 2\n'
+                   'mkdir -p squashfs-root/usr/bin; printf "#!/bin/sh\\n" > squashfs-root/usr/bin/jarvisd; '
+                   'chmod +x squashfs-root/usr/bin/jarvisd\n')
+    img.chmod(0o755)
+    return {"tmp": tmp_path, "root": root, "fb": fb, "st": st, "img": img}
+
+
+def install(box, *args, answer="n", env_extra=None, role="vm"):
+    tty = box["tmp"] / "tty"
+    tty.write_text(answer + "\n")
+    env = {"HOME": str(box["tmp"]), "PATH": f"{box['fb']}:/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
+           "CINDRO_ROOT": str(box["root"]), "CINDRO_TTY": str(tty),
+           "CINDRO_USER": os.environ.get("USER") or subprocess.check_output(["id", "-un"], text=True).strip(),
+           "CINDRO_GROUP": subprocess.check_output(["id", "-gn"], text=True).strip()}
+    env.update(env_extra or {})
+    cmd = ["bash", str(INSTALLER)]
+    if role:
+        cmd += ["--role", role]
+    if role == "vm":
+        cmd += ["--appimage", str(box["img"]), "--skip", "pairing"]
+    r = subprocess.run(cmd + list(args), capture_output=True, text=True, env=env, timeout=300)
+    return r.returncode, r.stdout + r.stderr
+
+
+def calls(box) -> list[str]:
+    return (box["st"] / "calls.log").read_text().splitlines()
+
+
+def changes(box) -> list[str]:
+    return [c for c in calls(box) if c.startswith("CHANGE")]
+
+
+# =========================================================================== shellcheck
+
+SHELL_SCRIPTS = [INSTALLER, CORE / "claude-guard.sh", CORE / "headless-desktop.sh", FAKES,
+                 REPO / "packaging" / "check-glibc-baseline.sh", REPO / "packaging" / "appimage-distro-smoke.sh",
+                 REPO / "scripts" / "installer_idempotency.sh", REPO / "scripts" / "server_claude_guard_check.sh"]
+
+
+@pytest.mark.skipif(not __import__("shutil").which("shellcheck"), reason="shellcheck not installed")
+def test_shellcheck_clean():
+    r = subprocess.run(["shellcheck", "-x", *map(str, SHELL_SCRIPTS)], capture_output=True, text=True, cwd=REPO)
+    assert r.returncode == 0, r.stdout
+
+
+def test_bash_syntax():
+    for f in SHELL_SCRIPTS:
+        r = subprocess.run(["bash", "-n", str(f)], capture_output=True, text=True)
+        assert r.returncode == 0, (f, r.stderr)
+
+
+# =========================================================================== VM side
+
+def test_full_run_then_noop(box):
+    rc, out = install(box)
+    assert rc == 0, out
+    assert "CINDRO_INSTALL_RESULT role=vm changed=" in out and "failed=none" in out
+    first = changes(box)
+    assert any("tailscale up --hostname=cindro-core --advertise-tags=tag:cindro-core" in c for c in first)
+    (box["st"] / "calls.log").write_text("")
+    rc, out = install(box)
+    assert rc == 0 and "changed=0 failed=none" in out and changes(box) == []
+
+
+def test_installer_supports_restrictive_umask(box):
+    previous = os.umask(0o077)
+    try:
+        rc, out = install(box)
+    finally:
+        os.umask(previous)
+    assert rc == 0, out
+    marker = box["root"] / "opt/cindro/app/.cindro-version"
+    assert stat.S_IMODE(marker.stat().st_mode) == 0o644
+    rc, out = install(box)
+    assert rc == 0 and "changed=0 failed=none" in out
+
+
+def test_every_step_is_printed_before_it_runs(box):
+    rc, out = install(box, "--dry-run")
+    steps = re.findall(r"^\[(\d+)/(\d+)\] ([a-z-]+) — ", out, re.M)
+    listed = install(box, "--list-steps")[1].split()
+    assert [s[2] for s in steps] == listed and len(listed) == 18
+    assert all(int(n) == i + 1 and t == "18" for i, (n, t, _) in enumerate(steps))
+
+
+def test_refuses_non_fedora(box):
+    (box["root"] / "etc" / "os-release").write_text("ID=ubuntu\nVERSION_ID=24.04\nPRETTY_NAME=Ubuntu\n")
+    rc, out = install(box)
+    assert rc == 1 and "targets Fedora KDE" in out and "failed=vm-preflight" in out
+    assert changes(box) == []          # the preflight stops before anything changes
+
+
+def test_refuses_kvm64_cpu(box):
+    (box["root"] / "proc" / "cpuinfo").write_text("flags\t\t: fpu sse sse2\n")   # what kvm64 shows
+    rc, out = install(box)
+    assert rc == 1 and "set the Proxmox VM CPU type to 'host'" in out and changes(box) == []
+
+
+def test_old_fedora_refused(box):
+    (box["root"] / "etc" / "os-release").write_text("ID=fedora\nVERSION_ID=41\nPRETTY_NAME=Fedora 41\n")
+    rc, out = install(box)
+    assert rc == 1 and "older than 43" in out
+
+
+def test_cindro_user_created_as_system_nologin(box):
+    rc, out = install(box, "--only", "cindro-user", env_extra={"CINDRO_USER": "cindro-e03-test"})
+    assert rc == 0, out
+    ua = [c for c in changes(box) if c.startswith("CHANGE useradd")]
+    assert ua == ["CHANGE useradd --system --user-group --home-dir /srv/cindro/state/home --no-create-home "
+                  "--shell /usr/sbin/nologin --comment cindro-core services cindro-e03-test"]
+
+
+def test_status_and_reset(box):
+    install(box, env_extra={"FAKE_TS_FAIL": "1"})
+    rc, out = install(box, "--status")
+    assert rc == 0 and re.search(r"tailscale\s+failed ", out) and re.search(r"units\s+done ", out)
+    rc, out = install(box, "--reset")
+    assert rc == 0 and not (box["root"] / "var/lib/cindro/install.state").exists()
+    assert (box["root"] / "opt/cindro/bin/claude-guard").exists()   # reset forgets progress, keeps files
+
+
+def test_config_keeps_user_settings(box):
+    cfg = box["root"] / "srv/cindro/state/config"
+    cfg.mkdir(parents=True)
+    (cfg / "config.toml").write_text('default_brain = "api"\nrole = "client"\n')
+    rc, out = install(box, "--only", "config")
+    text = (cfg / "config.toml").read_text()
+    assert rc == 0, out
+    assert 'default_brain = "api"' in text                    # yours stays
+    assert text.count("role =") == 1 and 'role = "server"' in text
+    assert stat.S_IMODE((cfg / "config.toml").stat().st_mode) == 0o600
+
+
+def test_claude_login_question_only_once_and_opt_in_later(box):
+    rc, out = install(box)
+    assert "Sign in the server's Claude subscription now" in out
+    rc, out = install(box)
+    assert "Sign in the server's Claude subscription now" not in out   # 'later' is remembered
+    rc, out = install(box, "--only", "claude-login", answer="n")
+    assert "Sign in the server's Claude subscription now" in out       # asked again when you ask for it
+
+
+def test_no_claude_flag_installs_no_claude(box):
+    rc, out = install(box, "--no-claude")
+    assert rc == 0, out
+    assert not (box["root"] / "opt/cindro/claude-code-2.1.112").exists()
+    assert not any("claude-code" in c for c in changes(box))
+
+
+def _unit(path: Path) -> dict:
+    sec, cur = {}, None
+    for raw in path.read_text().splitlines():
+        ln = raw.strip()
+        if not ln or ln.startswith(("#", ";")):
+            continue
+        if ln.startswith("[") and ln.endswith("]"):
+            cur = sec.setdefault(ln[1:-1], {})
+            continue
+        k, v = ln.split("=", 1)
+        cur.setdefault(k.strip(), []).append(v.strip())
+    return sec
+
+
+def test_units_are_system_units_for_the_cindro_user():
+    for u in (CORE / "units").glob("*.service"):
+        text = "\n".join(ln for ln in u.read_text().splitlines() if not ln.lstrip().startswith("#"))
+        assert "User=cindro" in text and "User=root" not in text, u.name
+        assert "%h" not in text and "--user" not in text, u.name   # system units, not user units
+    for u in ("cindro-jarvisd.service", "cindro-outpost.service", "cindro-desktop@.service"):
+        assert "WantedBy=multi-user.target" in (CORE / "units" / u).read_text(), u   # up at boot, nobody logged in
+    j = (CORE / "units" / "cindro-jarvisd.service").read_text()
+    for need in ("JARVIS_CONFIG_DIR=/srv/cindro/state/config", "JARVIS_DATA_DIR=/srv/cindro/state/data",
+                 "JARVIS_ROLE=server", "RuntimeDirectory=cindro", "XDG_RUNTIME_DIR=/run/cindro",
+                 "PATH=/opt/cindro/bin:"):
+        assert need in j, need
+
+
+def test_cindro_jarvisd_carries_e07_settings_like_the_user_unit():
+    """Same E07.02 contract as packaging/jarvisd.service (test_units.py): notify, watchdog,
+    StartLimit in [Unit], OnFailure alert -- for the SYSTEM unit."""
+    u = _unit(CORE / "units" / "cindro-jarvisd.service")
+    svc, unit = u["Service"], u["Unit"]
+    assert svc["Type"] == ["notify"] and svc["NotifyAccess"] == ["main"]
+    assert int(svc["WatchdogSec"][-1]) >= 30 and svc["Restart"] == ["on-failure"]
+    assert "StartLimitBurst" not in svc and "StartLimitIntervalSec" not in svc
+    assert int(unit["StartLimitBurst"][-1]) >= 3
+    assert int(svc["RestartSec"][-1]) * int(unit["StartLimitBurst"][-1]) < int(unit["StartLimitIntervalSec"][-1])
+    assert unit["OnFailure"] == ["cindro-watchdog-alert.service"]
+    assert (CORE / "units" / "cindro-watchdog-alert.service").exists()
+    # the notifying process must be the main PID: env execs jarvisd in place
+    assert svc["ExecStart"][-1].startswith("/usr/bin/env ") and svc["ExecStart"][-1].endswith("/usr/bin/jarvisd")
+
+
+def test_watchdog_and_backup_system_units():
+    w = _unit(CORE / "units" / "cindro-watchdog.service")["Service"]
+    assert w["ExecStart"] == ["/opt/cindro/bin/cindro-watchdog check"]
+    env = w["Environment"]
+    for need in ("CINDRO_WATCHDOG_SCOPE=system", "CINDRO_WATCHDOG_UNIT=cindro-jarvisd.service",
+                 "JARVIS_CONFIG_DIR=/srv/cindro/state/config", "JARVIS_DATA_DIR=/srv/cindro/state/data"):
+        assert need in env, need
+    b = _unit(CORE / "units" / "cindro-backup.service")["Service"]
+    assert b["ExecStart"] == ["/opt/cindro/bin/cindro-backup run"]
+    assert "CINDRO_BACKUP_DIR=/srv/cindro/backups" in b["Environment"]
+    assert "JARVIS_CONFIG_DIR=/srv/cindro/state/config" in b["Environment"]
+    rules = (CORE / "50-cindro-watchdog.rules").read_text()
+    assert 'subject.user == "cindro"' in rules and '"cindro-jarvisd.service"' in rules
+    assert "stop" not in rules.replace("restart", "")       # start/restart/reset-failed only
+
+
+def test_installer_installs_the_e07_units_and_timers():
+    text = INSTALLER.read_text()
+    for need in ("packaging/cindro-watchdog.timer", "packaging/cindro-backup.timer",
+                 "units/cindro-watchdog.service", "units/cindro-backup.service",
+                 "units/cindro-watchdog-alert.service", "50-cindro-watchdog.rules",
+                 "packaging/cindro-watchdog $OPT/bin/cindro-watchdog", "packaging/cindro-backup $OPT/bin/cindro-backup",
+                 "cindro-watchdog.timer cindro-backup.timer", '"$CONFIG_DIR/admin 0700 USER"', "age polkit"):
+        assert need in text, need
+
+
+def test_watchdog_and_backup_honor_jarvis_config_dir(tmp_path, monkeypatch):
+    for name in ("cindro-watchdog", "cindro-backup"):
+        mod = load(name.replace("-", "_") + "_cfg", REPO / "packaging" / name)
+        monkeypatch.setenv("HOME", str(tmp_path / "h"))
+        monkeypatch.delenv("JARVIS_CONFIG_DIR", raising=False)
+        assert mod.config_dir() == str(tmp_path / "h" / ".config" / "jarvis")
+        monkeypatch.setenv("JARVIS_CONFIG_DIR", "/srv/cindro/state/config")
+        assert mod.config_dir() == "/srv/cindro/state/config"
+    wd = load("cindro_watchdog_scope", REPO / "packaging" / "cindro-watchdog")
+    monkeypatch.delenv("CINDRO_WATCHDOG_SCOPE", raising=False)
+    assert wd.systemctl() == ["systemctl", "--user"]
+    monkeypatch.setenv("CINDRO_WATCHDOG_SCOPE", "system")
+    assert wd.systemctl() == ["systemctl"]
+
+
+def test_tailnet_acl_template_parses_and_scopes_ports():
+    text = (REPO / "packaging" / "tailnet-acl.hujson").read_text()
+    stripped = "\n".join(re.sub(r"(^|\s)//.*$", "", ln) for ln in text.splitlines())
+    doc = json.loads(stripped)
+    assert doc["tagOwners"]["tag:cindro-core"]
+    dsts = [d for a in doc["acls"] for d in a["dst"]]
+    assert dsts == ["tag:cindro-core:8796,8798,22"]
+    assert not any(a["src"] in (["*"], ["autogroup:member"]) for a in doc["acls"])
+
+
+# =========================================================================== headless desktop
+
+def test_headless_desktop_selftest_with_fake_sway(box):
+    env = dict(os.environ, PATH=f"{box['fb']}:/usr/bin:/bin", CINDRO_SWAY_CONF=str(CORE / "sway-headless.conf"))
+    r = subprocess.run(["bash", str(CORE / "headless-desktop.sh"), "selftest"], capture_output=True, text=True,
+                       env=env, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    rep = json.loads(r.stdout.strip().splitlines()[-1])
+    assert rep["ok"] and rep["output"] == "HEADLESS-1" and rep["screenshot_bytes"] > 0
+
+
+def test_headless_desktop_fails_when_sway_never_comes_up(box, tmp_path):
+    (box["fb"] / "sway").write_text("#!/usr/bin/env bash\nexit 1\n")
+    env = dict(os.environ, PATH=f"{box['fb']}:/usr/bin:/bin", CINDRO_SWAY_CONF=str(CORE / "sway-headless.conf"))
+    r = subprocess.run(["bash", str(CORE / "headless-desktop.sh"), "selftest"], capture_output=True, text=True,
+                       env=env, timeout=60)
+    assert r.returncode == 1 and '"ok":false' in r.stdout
+
+
+# =========================================================================== host side, fake PVE API
+
+class _PveHttp:
+    def __init__(self, fake):
+        self.fake = fake
+
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def _go(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n else None
+                status, raw = outer.fake(self.command, f"http://x{self.path}", dict(self.headers), body)
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(raw)
+            do_GET = do_POST = do_PUT = _go
+
+            def log_message(self, *a):
+                pass
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_port}/api2/json"
+
+
+def _host_box(box):
+    (box["root"] / "etc" / "pve").mkdir(parents=True)
+    st, fb = box["st"], box["fb"]
+    stubs = {
+        "pveversion": 'echo "pve-manager/9.1.1/x (running kernel: 6.17)"',
+        "nproc": 'echo 8',
+        "pveum": f'''ST={st}
+case "$*" in
+  "user token list cindro@pve --output-format json") [ -e $ST/pve-token ] && echo '[{{"tokenid":"provision"}}]' || echo '[]' ;;
+  "role list --output-format json") [ -e $ST/pve-role ] && echo '[{{"roleid":"CindroProvision"}}]' || echo '[]' ;;
+  "user list --output-format json") [ -e $ST/pve-user ] && echo '[{{"userid":"cindro@pve"}}]' || echo '[]' ;;
+  "role add"*) echo "CHANGE pveum $*" >> $ST/calls.log; touch $ST/pve-role ;;
+  "user add"*) echo "CHANGE pveum $*" >> $ST/calls.log; touch $ST/pve-user ;;
+  "user token add"*) echo "CHANGE pveum $*" >> $ST/calls.log; touch $ST/pve-token
+                    echo '{{"full-tokenid":"cindro@pve!provision","value":"0b9e5c7e-1111-2222-3333-444455556666"}}' ;;
+  "user token remove"*) rm -f $ST/pve-token ;;
+  *) echo "CHANGE pveum $*" >> $ST/calls.log ;;
+esac''',
+        "pvesh": 'echo \'{"content":"iso,vztmpl,backup"}\'',
+        "pvesm": f'echo "CHANGE pvesm $*" >> {st}/calls.log',
+        "curl": f'''out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+echo "CHANGE curl -> $out" >> {st}/calls.log; printf 'fedora-kde-image' > "$out"''',
+        "ssh-keygen": f'''f=""; while [ $# -gt 0 ]; do [ "$1" = -f ] && f="$2"; shift; done
+echo "CHANGE ssh-keygen" >> {st}/calls.log; echo key > "$f"; echo "ssh-ed25519 AAAAfake cindro" > "$f.pub"''',
+        "scp": f'echo "scp $*" >> {st}/calls.log',
+        "ssh": f'''case "$*" in *" true") exit 0 ;; esac
+echo "ssh $*" >> {st}/calls.log
+if [ -e {st}/vm-installed ]; then echo "CINDRO_INSTALL_RESULT role=vm changed=0 failed=none";
+else touch {st}/vm-installed; echo "CINDRO_INSTALL_RESULT role=vm changed=17 failed=none"; fi''',
+    }
+    for name, body in stubs.items():
+        p = fb / name
+        p.write_text("#!/usr/bin/env bash\n" + body + "\n")
+        p.chmod(0o755)
+
+
+def test_host_flow_through_the_api_token_then_noop(box):
+    _host_box(box)
+    image_sha = hashlib.sha256(b"fedora-kde-image").hexdigest()
+    fake = FakePve(image=False, agent_ifaces=[
+        {"name": "eth0", "ip-addresses": [{"ip-address-type": "ipv4", "ip-address": "192.168.1.60"}]}])
+    # the volume appears once the installer has downloaded it into <root>/var/lib/vz/import
+    imp = box["root"] / "var/lib/vz/import"
+    orig_route = fake.route
+
+    def route(method, path, p):
+        if path == "/nodes/pve/storage/local/content":
+            return 200, [{"volid": f"local:import/{f.name}"} for f in imp.glob("*.qcow2")] if imp.exists() else []
+        return orig_route(method, path, p)
+    fake.route = route
+    api = _PveHttp(fake)
+    env = {"CINDRO_PVE_API": api.url}
+    args = ["--image-url", "https://example.test/fedora-kde.qcow2", "--image-sha256", image_sha]
+
+    rc, out = install(box, *args, answer="y", role=None, env_extra=env)
+    assert rc == 0, out
+    assert "role: host" in out and "Make these changes to the Proxmox host? [y/N]" in out
+    vm = [v for v in fake.vms.values() if v["name"] == "cindro-core"]
+    assert len(vm) == 1 and vm[0]["status"] == "running"
+    cfg = fake.configs[vm[0]["vmid"]]
+    assert cfg["cpu"] == "host" and cfg["cores"] == "4" and cfg["memory"] == "12288"
+    # token auth only, after the one root bootstrap step
+    assert all(h.get("Authorization", "").startswith("PVEAPIToken=cindro@pve!provision=") for *_, h in fake.requests)
+    tok = box["root"] / "root/.config/cindro/pve-token.json"
+    assert stat.S_IMODE(tok.stat().st_mode) == 0o600
+    assert "0b9e5c7e" not in (box["root"] / "var/log/cindro-core-install.log").read_text()   # secret never logged
+    assert "inside the VM: changed=17" in out
+    privs = [c for c in changes(box) if c.startswith("CHANGE pveum role add")][0]
+    assert "VM.GuestAgent.Audit" in privs and "Sys.Modify" not in privs and "Permissions.Modify" not in privs
+
+    # second run: asks nothing, changes nothing on the host or in the VM
+    writes_before = list(fake.writes)
+    (box["st"] / "calls.log").write_text("")
+    rc, out = install(box, *args, answer="", role=None, env_extra=env)
+    assert rc == 0, out
+    assert "[y/N]" not in out
+    assert "CINDRO_INSTALL_RESULT role=host changed=0 failed=none" in out
+    assert changes(box) == [] and fake.writes == writes_before
+
+
+def test_host_never_modifies_an_existing_vm_with_wrong_cpu(box):
+    _host_box(box)
+    (box["st"] / "pve-token").touch()
+    tok = box["root"] / "root/.config/cindro"
+    tok.mkdir(parents=True)
+    (tok / "pve-token.json").write_text(json.dumps({"token_id": "cindro@pve!provision", "secret": "s3cret"}))
+    (tok / "pve-token.json").chmod(0o600)
+    fake = FakePve(vms=[{"vmid": 130, "name": "cindro-core", "cpu": "kvm64", "status": "running"}])
+    api = _PveHttp(fake)
+    rc, out = install(box, "--template-vmid", "9000", answer="y", role=None, env_extra={"CINDRO_PVE_API": api.url})
+    assert rc == 1 and "CPU type" in out and "failed=host-confirm" in out
+    assert fake.writes == []            # it reported the problem; it did not "fix" someone's VM
+
+
+# =========================================================================== cindro-pair
+
+def _ws_server(handler):
+    """Tiny RFC 6455 server: one client, text frames, calls handler(method, params)."""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    seen = {}
+
+    def serve():
+        c, _ = srv.accept()
+        req = b""
+        while b"\r\n\r\n" not in req:
+            req += c.recv(4096)
+        seen["path"] = req.split(b" ", 2)[1].decode()
+        key = re.search(rb"Sec-WebSocket-Key: (\S+)", req).group(1)
+        acc = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+        c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                  b"Sec-WebSocket-Accept: " + acc + b"\r\n\r\n")
+        c.sendall(_frame(json.dumps({"v": 1, "event": "hello", "data": {}})))   # an unsolicited event first
+        while True:
+            hdr = c.recv(2)
+            if len(hdr) < 2 or hdr[0] & 0x0F == 0x8:
+                break
+            n = hdr[1] & 0x7F
+            if n == 126:
+                n = struct.unpack("!H", c.recv(2))[0]
+            mask = c.recv(4)
+            data = b""
+            while len(data) < n:
+                data += c.recv(n - len(data))
+            msg = json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+            ok, res = handler(msg["method"], msg.get("params", {}))
+            reply = {"v": 1, "id": msg["id"], "ok": ok}
+            reply["result" if ok else "error"] = res
+            c.sendall(_frame(json.dumps(reply)))
+        c.close()
+    threading.Thread(target=serve, daemon=True).start()
+    return srv.getsockname()[1], seen
+
+
+def _frame(text: str) -> bytes:
+    data = text.encode()
+    hdr = struct.pack("!BB", 0x81, len(data)) if len(data) < 126 else struct.pack("!BBH", 0x81, 126, len(data))
+    return hdr + data
+
+
+def test_cindro_pair_prints_laptop_one_liner_and_phone_code(tmp_path):
+    pair = load("cindro_pair", CORE / "cindro-pair.py")
+
+    def handler(method, params):
+        if method == "devices.pair_start":
+            return True, {"code": "482913", "payload": "cindro://pair?h=cindro-core:8796&c=482913&fp=ab12",
+                          "expires_at": 4102444800000}
+        if method == "outpost.pair_start":
+            assert params == {"name": "laptop", "os_hint": "linux"}
+            return True, {"pairing_code": "771204", "install_cmd_linux": "curl -fsSL http://100.64.0.7:8798/pair/x/sh | bash",
+                          "install_cmd_windows": "irm http://100.64.0.7:8798/pair/x/ps1 -OutFile x.ps1; & x.ps1"}
+        return False, {"code": "bad_method", "message": method}
+    port, seen = _ws_server(handler)
+    cfg = tmp_path / "cfg"
+    (cfg / "admin").mkdir(parents=True)
+    (cfg / "control_token").write_text("engine-tok\n")          # E44 engine token: never used for pairing
+    (cfg / "admin" / "admin_token").write_text("tok-123\n")
+    (cfg / "config.toml").write_text(f"control_port = {port}\n")
+    out = subprocess.run([sys.executable, str(CORE / "cindro-pair.py"), "--config-dir", str(cfg)],
+                         capture_output=True, text=True, timeout=30, env=dict(os.environ, PATH="/usr/bin:/bin"))
+    assert out.returncode == 0, out.stderr
+    assert seen["path"] == "/control/ws?token=tok-123"
+    assert "curl -fsSL http://100.64.0.7:8798/pair/x/sh | bash" in out.stdout
+    assert "Or type the code: 482913" in out.stdout
+    assert pair.MiniWs  # module imports cleanly as a library too
+
+
+def test_cindro_pair_reports_outpost_down_but_still_pairs_the_phone(tmp_path):
+    def handler(method, params):
+        if method == "devices.pair_start":
+            return True, {"code": "000111", "payload": "p", "expires_at": 0}
+        return False, {"code": "outpost_unreachable", "message": "outpost-mcp (:8798) unreachable"}
+    port, _ = _ws_server(handler)
+    cfg = tmp_path / "cfg"
+    (cfg / "admin").mkdir(parents=True)
+    (cfg / "admin" / "admin_token").write_text("t\n")
+    (cfg / "config.toml").write_text(f"control_port = {port}\n")
+    out = subprocess.run([sys.executable, str(CORE / "cindro-pair.py"), "--config-dir", str(cfg), "--json"],
+                         capture_output=True, text=True, timeout=30)
+    res = json.loads(out.stdout)
+    assert out.returncode == 0 and res["phone"]["code"] == "000111"
+    assert "outpost_unreachable" in res["laptop"]["error"]
+
+
+# =========================================================================== migration (E03.12)
+
+def _laptop(tmp_path):
+    cfg, data = tmp_path / "laptop-cfg", tmp_path / "laptop-data"
+    (data / "skills" / "standup").mkdir(parents=True)
+    (data / "agents" / "reviewer").mkdir(parents=True)
+    (data / "agent" / "sess-1").mkdir(parents=True)          # per-session runtime: must NOT move
+    cfg.mkdir()
+    (data / "skills" / "standup" / "SKILL.md").write_text("# standup\nsay what you did\n")
+    (data / "agents" / "reviewer" / "AGENT.md").write_text("review carefully\n")
+    (data / "agent" / "sess-1" / "junk").write_text("runtime\n")
+    (cfg / "config.toml").write_text('default_brain = "codex"\n')
+    (cfg / "control_token").write_text("laptop-control-token\n")
+    (cfg / "secrets.json").write_text(json.dumps({"mistral": "mk-123", "github": "ghp-xyz"}))
+    con = sqlite3.connect(data / "jarvis.db")
+    con.executescript("""
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, brain TEXT);
+        CREATE TABLE events (id INTEGER PRIMARY KEY, session_id TEXT, payload BLOB);
+        CREATE TABLE memories (id INTEGER PRIMARY KEY, text TEXT, scope TEXT);
+        CREATE TABLE schedules (id TEXT PRIMARY KEY, cron TEXT, prompt TEXT);
+        INSERT INTO sessions VALUES ('s1','Plan the week','codex'), ('s2','Fix the tray bug','claude');
+        INSERT INTO events (session_id, payload) VALUES ('s1', x'00ff'), ('s1', 'hello'), ('s2', 'bye');
+        INSERT INTO memories (text, scope) VALUES ('User is Issac','global'), ('Prefers tabs','project');
+        INSERT INTO schedules VALUES ('brief','58 6 * * *','morning briefing');
+    """)
+    con.commit()
+    con.close()
+    return cfg, data
+
+
+def test_migration_roundtrip_diff_and_disable(tmp_path):
+    mig = load("cindro_migrate", CORE / "migrate-laptop-state.py")
+    cfg, data = _laptop(tmp_path)
+    pw = tmp_path / "pw"
+    pw.write_text("correct horse battery staple\n")
+    os.environ["CINDRO_MIGRATE_PASSPHRASE_FILE"] = str(pw)
+    try:
+        bundle = tmp_path / "state.tar"
+        assert mig.main(["export", "--out", str(bundle), "--config-dir", str(cfg), "--data-dir", str(data)]) == 0
+        names = __import__("tarfile").open(bundle).getnames()
+        assert "data/skills/standup/SKILL.md" in names and "data/agents/reviewer/AGENT.md" in names
+        assert not any(n.startswith("data/agent/") for n in names)           # runtime stays behind
+        assert not any("control_token" in n or n.endswith("secrets.json") for n in names)
+        raw = b"".join(__import__("tarfile").open(bundle).extractfile(n).read() for n in names)
+        assert b"mk-123" not in raw and b"ghp-xyz" not in raw              # secrets only travel re-wrapped
+        assert stat.S_IMODE(bundle.stat().st_mode) == 0o600
+
+        scfg, sdata = tmp_path / "srv-cfg", tmp_path / "srv-data"
+        scfg.mkdir()
+        (scfg / "config.toml").write_text('role = "server"\n')
+        assert mig.main(["import", "--bundle", str(bundle), "--config-dir", str(scfg), "--data-dir", str(sdata),
+                         "--owner", ""]) == 0
+        assert (scfg / "config.toml").read_text() == 'role = "server"\n'    # server config kept
+        assert json.loads((scfg / "secrets.json").read_text()) == {"mistral": "mk-123", "github": "ghp-xyz"}
+        assert stat.S_IMODE((scfg / "secrets.json").stat().st_mode) == 0o600
+
+        # a newer server jarvisd adds a column and rows of its own: still no loss
+        con = sqlite3.connect(sdata / "jarvis.db")
+        con.execute("ALTER TABLE sessions ADD COLUMN face_state TEXT")
+        con.execute("INSERT INTO memories (text, scope) VALUES ('server-side note','global')")
+        con.commit()
+        con.close()
+        diff_json = tmp_path / "diff.json"
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = mig.main(["diff", "--bundle", str(bundle), "--config-dir", str(scfg), "--data-dir", str(sdata), "--json"])
+        rep = json.loads(buf.getvalue())
+        diff_json.write_text(buf.getvalue())
+        assert rc == 0 and rep["no_loss"] is True
+        assert rep["tables"]["events"] == {"laptop": 3, "server": 3, "missing": 0, "changed": 0}
+        assert rep["secrets"] == {"github": "ok", "mistral": "ok"}
+
+        # losing one memory row on the server is caught, and blocks disabling the laptop
+        con = sqlite3.connect(sdata / "jarvis.db")
+        con.execute("DELETE FROM memories WHERE text = 'Prefers tabs'")
+        con.commit()
+        con.close()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = mig.main(["diff", "--bundle", str(bundle), "--config-dir", str(scfg), "--data-dir", str(sdata), "--json"])
+        bad = json.loads(buf.getvalue())
+        assert rc == 1 and bad["no_loss"] is False and bad["tables"]["memories"]["missing"] == 1
+        (tmp_path / "bad.json").write_text(buf.getvalue())
+        with pytest.raises(SystemExit):
+            mig.main(["disable-laptop", "--diff", str(tmp_path / "bad.json"), "--yes", "--dry-run",
+                      "--config-dir", str(cfg)])
+        # with the good diff it disables (dry-run: prints the systemctl call, writes no marker)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert mig.main(["disable-laptop", "--diff", str(diff_json), "--bundle", str(bundle), "--yes",
+                             "--dry-run", "--config-dir", str(cfg)]) == 0
+        assert "systemctl --user disable --now jarvisd.service" in buf.getvalue()
+    finally:
+        os.environ.pop("CINDRO_MIGRATE_PASSPHRASE_FILE", None)
+
+
+def test_wrong_passphrase_is_detected():
+    mig = load("cindro_migrate2", CORE / "migrate-laptop-state.py")
+    blob = mig.wrap_secrets({"k": "v"}, "the right passphrase")
+    assert mig.unwrap_secrets(blob, "the right passphrase") == {"k": "v"}
+    with pytest.raises(ValueError, match="HMAC"):
+        mig.unwrap_secrets(blob, "a wrong passphrase!")
+    tampered = blob[:-1] + bytes([blob[-1] ^ 1])
+    with pytest.raises(ValueError):
+        mig.unwrap_secrets(tampered, "the right passphrase")
+
+
+def test_import_refuses_to_overwrite_an_authority(tmp_path):
+    mig = load("cindro_migrate3", CORE / "migrate-laptop-state.py")
+    cfg, data = _laptop(tmp_path)
+    (tmp_path / "pw").write_text("correct horse battery staple\n")
+    os.environ["CINDRO_MIGRATE_PASSPHRASE_FILE"] = str(tmp_path / "pw")
+    try:
+        bundle = tmp_path / "b.tar"
+        mig.main(["export", "--out", str(bundle), "--config-dir", str(cfg), "--data-dir", str(data)])
+        # the "server" already has sessions of its own
+        with pytest.raises(SystemExit):
+            mig.main(["import", "--bundle", str(bundle), "--config-dir", str(cfg), "--data-dir", str(data), "--owner", ""])
+    finally:
+        os.environ.pop("CINDRO_MIGRATE_PASSPHRASE_FILE", None)
+
+
+def test_cindro_pair_refuses_to_use_the_engine_token(tmp_path):
+    """Only the legacy control_token (E44 ENGINE scope) present: cindro-pair must not fall back to it."""
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "control_token").write_text("engine-only\n")
+    (cfg / "config.toml").write_text("control_port = 9\n")
+    out = subprocess.run([sys.executable, str(CORE / "cindro-pair.py"), "--config-dir", str(cfg)],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 1 and "admin/admin_token" in out.stderr
+
+
+def test_host_reports_api_verification_failure_without_redownloading(box):
+    _host_box(box)
+    (box['st'] / 'pve-token').touch()
+    tok = box['root'] / 'root/.config/cindro'
+    tok.mkdir(parents=True)
+    (tok / 'pve-token.json').write_text(json.dumps({'token_id': 'cindro@pve!provision', 'secret': 'secret'}))
+    (tok / 'pve-token.json').chmod(0o600)
+    (box['fb'] / 'nproc').write_text('#!/bin/sh\necho 8\n')
+    (box['fb'] / 'nproc').chmod(0o755)
+    fake = FakePve()
+    fake.route = lambda method, path, params: (403, 'permission denied')
+    api = _PveHttp(fake)
+    sha = hashlib.sha256(b'fedora-kde-image').hexdigest()
+    rc, out = install(box, '--image-url', 'https://example.test/fedora-kde.qcow2', '--image-sha256', sha,
+                      answer='y', role=None, env_extra={'CINDRO_PVE_API': api.url})
+    assert rc != 0 and 'HTTP 403: permission denied' in out
+    assert not any('CHANGE curl' in c for c in changes(box))
+    assert fake.writes == []
+
+
+def test_failed_install_reuses_downloaded_image_on_retry(box):
+    _host_box(box)
+    fake = FakePve(image=False, agent_ifaces=[
+        {'name': 'eth0', 'ip-addresses': [{'ip-address-type': 'ipv4', 'ip-address': '192.168.1.60'}]}])
+    imp = box['root'] / 'var/lib/vz/import'
+    route = fake.route
+    fail = [True]
+    def retry_route(method, path, params):
+        if path == '/nodes/pve/storage/local/content':
+            return 200, [{'volid': f'local:import/{f.name}'} for f in imp.glob('*.qcow2')]
+        if method == 'POST' and path == '/nodes/pve/qemu' and fail[0]:
+            return 500, 'injected creation failure'
+        return route(method, path, params)
+    fake.route = retry_route
+    api = _PveHttp(fake)
+    args = ['--image-url', 'https://example.test/fedora-kde.qcow2', '--image-sha256',
+            hashlib.sha256(b'fedora-kde-image').hexdigest()]
+    env = {'CINDRO_PVE_API': api.url}
+    rc, out = install(box, *args, answer='y', role=None, env_extra=env)
+    assert rc == 1 and 'injected creation failure' in out
+    assert len([c for c in changes(box) if 'CHANGE curl' in c]) == 1
+    fail[0] = False
+    rc, out = install(box, *args, answer='y', role=None, env_extra=env)
+    assert rc == 0, out
+    assert len([c for c in changes(box) if 'CHANGE curl' in c]) == 1
+    assert any(v['name'] == 'cindro-core' and v['status'] == 'running' for v in fake.vms.values())
+
+
+def test_host_template_clone_requires_confirmation_and_skips_image(box):
+    _host_box(box)
+    fake = FakePve(vms=[{'vmid': 9000, 'name': 'fedora-template'}], agent_ifaces=[
+        {'name': 'eth0', 'ip-addresses': [{'ip-address-type': 'ipv4', 'ip-address': '192.168.1.60'}]}])
+    api = _PveHttp(fake)
+    env = {'CINDRO_PVE_API': api.url}
+    rc, out = install(box, '--template-vmid', '9000', answer='n', role=None, env_extra=env)
+    assert rc != 0 and fake.writes == [] and changes(box) == []
+    rc, out = install(box, '--template-vmid', '9000', answer='y', role=None, env_extra=env)
+    assert rc == 0, out
+    assert any(path == '/nodes/pve/qemu/9000/clone' for _, path, _ in fake.writes)
+    assert fake.configs[9001]['cpu'] == 'host' and fake.configs[9001]['cores'] == '4'
+    assert not any('CHANGE curl' in c for c in changes(box))

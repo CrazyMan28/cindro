@@ -25,7 +25,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
@@ -67,12 +67,11 @@ import com.cindro.app.ui.theme.JarvisPalette
 @Composable
 fun SessionsScreen(
     viewModel: SessionsViewModel,
-    onOpenSession: (String) -> Unit,
-    onOpenDrawer: () -> Unit,
+    onOpenSession: (com.cindro.app.protocol.Session) -> Unit,
+    onBack: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val conn by viewModel.connection.collectAsStateWithLifecycle()
-    var showCreate by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -111,13 +110,13 @@ fun SessionsScreen(
             } else {
                 TopAppBar(
                     title = {
-                        Text("Sessions",
+                        Text("Conversation archive",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold)
                     },
                     navigationIcon = {
-                        IconButton(onClick = onOpenDrawer) {
-                            Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     },
                     actions = {
@@ -136,17 +135,6 @@ fun SessionsScreen(
                         containerColor = JarvisPalette.Background,
                         titleContentColor = JarvisPalette.TextPrimary,
                     ),
-                )
-            }
-        },
-        floatingActionButton = {
-            if (!state.selecting) {
-                ExtendedFloatingActionButton(
-                    onClick = { showCreate = true },
-                    containerColor = JarvisPalette.Accent,
-                    contentColor = JarvisPalette.OnAccent,
-                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    text = { Text("New") },
                 )
             }
         },
@@ -170,7 +158,7 @@ fun SessionsScreen(
                             selected = session.id in state.selected,
                             onClick = {
                                 if (state.selecting) viewModel.toggleSelection(session.id)
-                                else onOpenSession(session.id)
+                                else onOpenSession(session)
                             },
                             onLongClick = {
                                 if (state.selecting) viewModel.toggleSelection(session.id)
@@ -203,22 +191,10 @@ fun SessionsScreen(
         )
     }
 
-    if (showCreate) {
-        CreateSessionDialog(
-            creating = state.creating,
-            models = state.models,
-            onBrainChange = { viewModel.loadModels(it) },
-            onDismiss = { showCreate = false },
-            onCreate = { profile, brain, model ->
-                viewModel.createSession(profile, brain, model) { id ->
-                    showCreate = false
-                    onOpenSession(id)
-                }
-            },
-        )
-    }
+
 }
 
+@Composable
 private fun brainColor(brain: String?): Color = when (brain?.lowercase()) {
     "codex" -> JarvisPalette.Accent
     "claude" -> Color(0xFFFF9D5C)   // warm amber
@@ -226,6 +202,7 @@ private fun brainColor(brain: String?): Color = when (brain?.lowercase()) {
     else -> JarvisPalette.TextSecondary
 }
 
+@Composable
 private fun stateColor(state: String?): Color = when (state?.lowercase()) {
     "working", "running", "busy" -> JarvisPalette.Success
     "paused" -> JarvisPalette.Warning
@@ -343,93 +320,4 @@ private fun EmptyState(error: String?, onReconnect: () -> Unit) {
             TextButton(onClick = onReconnect) { Text("Reconnect") }
         }
     }
-}
-
-/** The brain + model FilterChip picker used by [CreateSessionDialog] when starting
- *  a new session (the chat top-bar's model chip is a separate, read-only display —
- *  there's no daemon RPC to switch brain/model on a session already in flight). */
-@Composable
-fun BrainModelPicker(
-    brain: String,
-    model: String?,
-    models: List<ModelInfo>,
-    onBrainChange: (String) -> Unit,
-    onModelChange: (String?) -> Unit,
-) {
-    Column {
-        Text("Brain", style = MaterialTheme.typography.labelLarge, color = JarvisPalette.TextSecondary)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("codex", "claude", "api").forEach { b ->
-                FilterChip(selected = brain == b, onClick = { onBrainChange(b) }, label = { Text(b) })
-            }
-        }
-        if (models.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            Text("Model", style = MaterialTheme.typography.labelLarge, color = JarvisPalette.TextSecondary)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            ) {
-                FilterChip(selected = model == null, onClick = { onModelChange(null) }, label = { Text("Default") })
-                models.forEach { m ->
-                    FilterChip(
-                        selected = model == m.id,
-                        onClick = { onModelChange(m.id) },
-                        label = { Text(m.display) },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CreateSessionDialog(
-    creating: Boolean,
-    models: List<ModelInfo>,
-    onBrainChange: (String) -> Unit,
-    onDismiss: () -> Unit,
-    onCreate: (profile: String, brain: String, model: String?) -> Unit,
-) {
-    var profile by remember { mutableStateOf("coworker") }
-    var brain by remember { mutableStateOf("codex") }
-    // null = daemon default; otherwise a model id from the picked brain's models.
-    var model by remember { mutableStateOf<String?>(null) }
-
-    // Load the default brain's models on open and whenever the brain changes.
-    LaunchedEffect(brain) { onBrainChange(brain) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = JarvisPalette.Surface,
-        title = { Text("New session", color = JarvisPalette.TextPrimary) },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text("Profile", style = MaterialTheme.typography.labelLarge, color = JarvisPalette.TextSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("coder", "coworker").forEach { p ->
-                        FilterChip(selected = profile == p, onClick = { profile = p }, label = { Text(p) })
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                BrainModelPicker(
-                    brain = brain,
-                    model = model,
-                    models = models,
-                    onBrainChange = { brain = it; model = null },
-                    onModelChange = { model = it },
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onCreate(profile, brain, model) }, enabled = !creating) {
-                if (creating) {
-                    CircularProgressIndicator(Modifier.height(18.dp), strokeWidth = 2.dp, color = JarvisPalette.Accent)
-                } else {
-                    Text("Create")
-                }
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
 }

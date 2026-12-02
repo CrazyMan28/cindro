@@ -1,6 +1,8 @@
 package com.cindro.app
 
 import android.app.Application
+import android.os.Handler
+import android.os.Looper
 import com.cindro.app.crypto.DeviceIdentity
 import com.cindro.app.data.AppPrefs
 import com.cindro.app.data.PairingStore
@@ -10,6 +12,7 @@ import com.cindro.app.fcm.JarvisNotifier
 import com.cindro.app.files.FileReceiver
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.voice.TtsPlayer
+import com.cindro.app.widget.WidgetPreviewStore
 
 /**
  * Process-wide singletons. The device identity (Ed25519 keypair), secret/pairing stores
@@ -49,7 +52,13 @@ class JarvisApp : Application() {
         voiceSettings = VoiceSettings(this)
         appPrefs = AppPrefs(this)
         identity = DeviceIdentity.loadOrCreate(secretStore)
-        repository = JarvisRepository(identity, pairingStore, secretStore)
+        repository = JarvisRepository(
+            identity, pairingStore, secretStore,
+            outboxFile = java.io.File(filesDir, "outbox.json"),
+            onPairingAccessLost = { scope ->
+                Handler(Looper.getMainLooper()).post { WidgetPreviewStore.clear(this, scope) }
+            },
+        )
         fileReceiver = FileReceiver(this, repository)
         fileReceiver.start()
         JarvisNotifier.ensureChannels(this)

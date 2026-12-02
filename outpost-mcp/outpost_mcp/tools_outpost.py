@@ -4,7 +4,17 @@ machine and then run gated shell commands / grab screenshots on it by name."""
 
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
+
+from outpost_mcp import auth
+
+
+def _operator_context(ctx: Context) -> bool:
+    try:
+        request = ctx.request_context.request
+    except ValueError:
+        return False
+    return request is not None and auth.operator_ok(request)
 
 
 def register(mcp: FastMCP, registry: Any, pairing: Any, hub: Any) -> list[str]:
@@ -12,8 +22,8 @@ def register(mcp: FastMCP, registry: Any, pairing: Any, hub: Any) -> list[str]:
 
     @mcp.tool()
     async def outpost_list_machines() -> dict[str, Any]:
-        """List paired Outpost machines: {machines:[{id,name,os,transport,status,last_seen}]}."""
-        return {"machines": registry.list()}
+        """List enrolled Outpost machines and their approved fleet metadata."""
+        return {"machines": registry.fleet(include_production=False)}
 
     @mcp.tool()
     async def outpost_pair_start(name: str = "", os_hint: str = "") -> dict[str, Any]:
@@ -29,28 +39,34 @@ def register(mcp: FastMCP, registry: Any, pairing: Any, hub: Any) -> list[str]:
         return pairing.status(bootstrap_id)
 
     @mcp.tool()
-    async def outpost_exec(machine: str, cmd: str, timeout: float = 30.0,
+    async def outpost_exec(machine: str, cmd: str, ctx: Context, timeout: float = 30.0,
                            shell: str = "auto") -> dict[str, Any]:
-        """Run a shell command on a paired machine (by name OR id). shell:
-        "auto" = PowerShell on Windows, sh on Linux/macOS. Returns
-        {ok, exit_code, output, error}. Full trust — no post-pairing allow-list."""
+        """Run a command on an enrolled machine through the Cindro policy gateway."""
+        if not _operator_context(ctx):
+            return {"ok": False, "error": "fleet_grant_required"}
+        if not registry.is_enrolled(machine):
+            return {"ok": False, "error": "machine_not_enrolled"}
         return await hub.exec(machine, cmd, timeout, shell)
 
     @mcp.tool()
-    async def outpost_screenshot(machine: str) -> dict[str, Any]:
-        """Grab a screenshot from a paired machine (by name OR id). Returns
-        {ok, image_base64, width, height, captured_at}."""
+    async def outpost_screenshot(machine: str, ctx: Context) -> dict[str, Any]:
+        """Capture an enrolled machine through the Cindro policy gateway."""
+        if not _operator_context(ctx):
+            return {"ok": False, "error": "fleet_grant_required"}
+        if not registry.is_enrolled(machine):
+            return {"ok": False, "error": "machine_not_enrolled"}
         return await hub.screenshot(machine)
 
     @mcp.tool()
-    async def outpost_revoke(machine: str) -> dict[str, Any]:
-        """Unpair a machine (by name OR id): drops its live socket and deletes its
-        token. Returns {ok, revoked}."""
-        m = registry.get(machine)
-        if not m:
+    async def outpost_revoke(machine: str, ctx: Context) -> dict[str, Any]:
+        """Unpair an Outpost machine with the operator's credential."""
+        if not _operator_context(ctx):
+            return {"ok": False, "revoked": False, "error": "operator_required"}
+        row = registry.get(machine)
+        if not row or not row.get("enrolled"):
             return {"ok": False, "revoked": False}
-        hub.unregister(m["id"])
-        ok = registry.revoke(m["id"])
+        await hub.drop(row["id"])
+        ok = registry.revoke(row["id"])
         return {"ok": ok, "revoked": ok}
 
     return [

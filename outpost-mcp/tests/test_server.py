@@ -20,11 +20,16 @@ def _free_port():
 @pytest.fixture
 async def server(tmp_path):
     port = _free_port()
-    token = "selftest-token"
+    token = "selftest-operator"
+    admin_dir = tmp_path / "admin"
+    admin_dir.mkdir(mode=0o700)
+    operator_credential = admin_dir / "outpost_operator_token"
+    operator_credential.write_text(token)
+    operator_credential.chmod(0o600)
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     env.update({
-        "OUTPOST_MCP_TOKEN": token, "OUTPOST_MCP_PORT": str(port),
+        "OUTPOST_MCP_TOKEN": "selftest-mcp", "OUTPOST_MCP_PORT": str(port),
         "OUTPOST_MCP_HOST": "127.0.0.1", "OUTPOST_ADVERTISE_HOST": "127.0.0.1",
         "OUTPOST_CONFIG_DIR": str(tmp_path),
     })
@@ -75,8 +80,12 @@ async def test_pair_download_gate_and_exec_roundtrip(server):
         dl = await hc.get(f"{base}/agent/download/{bid}/windows/riscv64")
         assert dl.status_code == 404
         # complete the pairing (open, one-shot)
+        # E04.06: the wrong pairing code is refused
+        assert (await hc.post(f"{base}/pair/{bid}/complete",
+                              json={"name": "box", "pairing_code": "x"})).status_code == 403
         done = (await hc.post(f"{base}/pair/{bid}/complete",
-                              json={"name": "box", "os": "linux", "arch": "amd64"})).json()
+                              json={"name": "box", "os": "linux", "arch": "amd64",
+                                    "pairing_code": start["pairing_code"]})).json()
         assert done["machine_id"] and done["token"]
         assert done["ws_url"] == f"ws://127.0.0.1:{port}/agent/ws"
         # second completion is rejected (one-shot)
@@ -87,7 +96,8 @@ async def test_pair_download_gate_and_exec_roundtrip(server):
 
         async def fake_agent():
             async with websockets.connect(f"{done['ws_url']}?token={mtoken}") as ws:
-                await ws.send(json.dumps({"type": "hello", "machine_id": machine_id}))
+                await ws.send(json.dumps({"type": "hello", "machine_id": machine_id,
+                                          "caps": ["exec", "screenshot"], "version": "0.2.0"}))
                 req = json.loads(await ws.recv())
                 assert req["type"] == "exec"
                 await ws.send(json.dumps({
@@ -151,7 +161,10 @@ def test_api_revoke_by_id_route_tears_down_hub_connection(tmp_path, monkeypatch)
     # sufficient without re-importing the module.
     monkeypatch.setattr(server_module, "registry", reg)
     monkeypatch.setattr(server_module, "hub", hub)
-    auth = {"Authorization": "Bearer test-inbound-token"}
+    operator_credential = tmp_path / "admin" / "outpost_operator_token"
+    monkeypatch.setattr(server_module.config, "OPERATOR_TOKEN_FILE", operator_credential)
+    operator = server_module.config.get_operator_bearer_token()
+    auth = {"Authorization": f"Bearer {operator}"}
 
     with TestClient(server_module.app) as client:
         resp = client.post(f"/api/machines/{row['id']}/revoke", headers=auth)
@@ -178,11 +191,115 @@ async def test_repair_same_name_replaces_old_row(server):
     async with httpx.AsyncClient() as hc:
         ids = []
         for _ in range(2):
-            bid = (await hc.post(f"{base}/api/pair/start", headers=auth,
-                                 json={"name": "box"})).json()["bootstrap_id"]
+            st = (await hc.post(f"{base}/api/pair/start", headers=auth,
+                                json={"name": "box"})).json()
+            bid = st["bootstrap_id"]
             done = (await hc.post(f"{base}/pair/{bid}/complete",
-                                  json={"name": "box", "os": "linux"})).json()
+                                  json={"name": "box", "os": "linux",
+                                        "pairing_code": st["pairing_code"]})).json()
             ids.append(done["machine_id"])
         machines = (await hc.get(f"{base}/api/machines", headers=auth)).json()["machines"]
         boxes = [m for m in machines if m["name"] == "box"]
         assert len(boxes) == 1 and boxes[0]["id"] == ids[1]
+
+
+def test_pairing_routes_refuse_off_tailnet_plain_http():
+    """E04.06: no plain-HTTP curl|bash off the tailnet."""
+    from starlette.requests import Request
+    from outpost_mcp.server import _pairing_peer_ok
+
+    def req(host, scheme="http", headers=()):
+        return Request({"type": "http", "scheme": scheme, "path": "/pair/x/sh", "client": (host, 1),
+                        "headers": [(k.encode(), v.encode()) for k, v in headers], "query_string": b""})
+    assert _pairing_peer_ok(req("127.0.0.1"))
+    assert _pairing_peer_ok(req("100.101.102.103"))           # tailnet (CGNAT range)
+    assert not _pairing_peer_ok(req("192.168.1.20"))          # LAN, plain http
+    assert not _pairing_peer_ok(req("203.0.113.9"))           # internet, plain http
+    assert _pairing_peer_ok(req("203.0.113.9", "https"))      # TLS is fine
+    # a spoofed X-Forwarded-Proto from a LAN peer is not trusted
+    assert not _pairing_peer_ok(req("10.0.0.2", headers=[("x-forwarded-proto", "https")]))
+
+
+async def test_fleet_enrollment_requires_admin_credential(server):
+    base, _, token = server
+    auth = {"Authorization": "Bearer selftest-mcp"}
+    admin = {"Authorization": f"Bearer {token}"}
+    async with httpx.AsyncClient() as hc:
+        start = (await hc.post(f"{base}/api/pair/start", headers=admin, json={"name": "builder"})).json()
+        paired = (await hc.post(f"{base}/pair/{start['bootstrap_id']}/complete", json={
+            "pairing_code": start["pairing_code"], "os": "linux"})).json()
+        enrollment = f"{base}/api/fleet/{paired['machine_id']}"
+        payload = {"purpose": "CI runner", "domain": "personal", "groups": ["ci"],
+                   "labels": ["runner"], "approved_dirs": ["/srv/ci"]}
+        assert (await hc.get(f"{base}/api/fleet", headers=auth)).json() == {"machines": []}
+        assert (await hc.put(enrollment, headers=auth, json=payload)).status_code == 401
+        assert (await hc.get(f"{base}/api/machines", headers=auth)).status_code == 401
+        assert (await hc.post(f"{base}/api/exec", headers=auth, json={
+            "machine": paired["machine_id"], "cmd": "status"})).status_code == 401
+        assert (await hc.post(f"{base}/api/screenshot", headers=auth, json={
+            "machine": paired["machine_id"]})).status_code == 401
+        denied_path = (await hc.put(enrollment, headers=admin, json={**payload, "approved_dirs": ["/srv/../etc"]}))
+        assert denied_path.status_code == 400
+        accepted = await hc.put(enrollment, headers=admin, json=payload)
+        assert accepted.status_code == 200
+        assert accepted.json()["machine"]["groups"] == ["ci"]
+        assert (await hc.delete(enrollment, headers=auth)).status_code == 401
+        assert (await hc.delete(enrollment, headers=admin)).json() == {"unenrolled": True}
+        assert (await hc.get(f"{base}/api/fleet", headers=auth)).json() == {"machines": []}
+        assert len((await hc.get(f"{base}/api/machines", headers=admin)).json()["machines"]) == 1
+
+
+async def test_production_inventory_requires_operator_token(server):
+    base, _, token = server
+    agent = {"Authorization": "Bearer selftest-mcp"}
+    operator = {"Authorization": f"Bearer {token}"}
+    async with httpx.AsyncClient() as client:
+        start = (await client.post(f"{base}/api/pair/start", headers=operator,
+                                   json={"name": "fixture-production"})).json()
+        paired = (await client.post(f"{base}/pair/{start['bootstrap_id']}/complete", json={
+            "pairing_code": start["pairing_code"], "os": "linux"})).json()
+        machine_id = paired["machine_id"]
+        enrolled = await client.put(f"{base}/api/fleet/{machine_id}", headers=operator, json={
+            "purpose": "Fixture", "domain": "production", "groups": ["production", "dev"],
+            "approved_dirs": ["/srv/project"]})
+        assert enrolled.status_code == 200
+        assert (await client.get(f"{base}/api/fleet", headers=agent)).json() == {"machines": []}
+        response = await client.get(f"{base}/api/fleet", headers=operator)
+        assert response.status_code == 200
+        assert [row["id"] for row in response.json()["machines"]] == [machine_id]
+
+
+async def test_shared_pairing_bootstrap_cannot_replace_enrollment(server):
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    base, _, token = server
+    operator = {"Authorization": f"Bearer {token}"}
+    async with httpx.AsyncClient() as client:
+        start = (await client.post(f"{base}/api/pair/start", headers=operator, json={"name": "rack"})).json()
+        paired = (await client.post(f"{base}/pair/{start['bootstrap_id']}/complete", json={
+            "pairing_code": start["pairing_code"], "os": "linux"})).json()
+        machine_id = paired["machine_id"]
+        enrollment = await client.put(f"{base}/api/fleet/{machine_id}", headers=operator, json={
+            "purpose": "fixture", "domain": "production", "groups": ["production"]})
+        assert enrollment.status_code == 200
+
+        async with httpx.AsyncClient(headers={"Authorization": "Bearer selftest-mcp"}) as mcp_http:
+            async with streamable_http_client(f"{base}/mcp", http_client=mcp_http) as (reader, writer, _):
+                async with ClientSession(reader, writer) as session:
+                    await session.initialize()
+                    response = await session.call_tool("outpost_pair_start", {"name": "different-name"})
+                    bootstrap = response.structuredContent
+                    assert bootstrap
+        denied = await client.post(f"{base}/pair/{bootstrap['bootstrap_id']}/complete", json={
+            "pairing_code": bootstrap["pairing_code"], "name": "rack", "os": "linux"})
+        assert denied.status_code == 409
+
+        replacement = (await client.post(f"{base}/api/pair/start", headers=operator, json={"name": "rack"})).json()
+        renewed = await client.post(f"{base}/pair/{replacement['bootstrap_id']}/complete", json={
+            "pairing_code": replacement["pairing_code"], "name": "rack", "os": "linux"})
+        assert renewed.status_code == 200
+        assert renewed.json()["machine_id"] == machine_id
+        assert renewed.json()["token"] != paired["token"]
+        rows = (await client.get(f"{base}/api/fleet", headers=operator)).json()["machines"]
+        assert [(row["id"], row["groups"]) for row in rows] == [(machine_id, ["production"])]

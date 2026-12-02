@@ -66,6 +66,8 @@ public:
     static QString claudeAgentsRoot(); // ~/.claude/agents
 
     void setRoot(const QString &root) { m_root = root; }
+    // Server mode (E13): never mirror into the server user's ~/.claude/agents.
+    void setMirrorToCli(bool on) { m_mirror = on; }
     QString root() const;
 
     QString lastError() const { return m_lastError; }
@@ -88,6 +90,7 @@ public:
                    const QString &profile = QString(),
                    const QStringList &tools = {}, const QString &color = QString());
 
+    bool updatePrompt(const QString &name, const QString &prompt);
     bool remove(const QString &name);
 
     // Pure helpers (also unit-tested):
@@ -103,6 +106,7 @@ private:
 
     QString m_root;     // overrides defaultRoot() when set
     QString m_lastError;
+    bool m_mirror = true;
 };
 
 } // namespace jarvis

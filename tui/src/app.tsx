@@ -304,7 +304,7 @@ export function App(props: AppProps) {
             subpage overlaid on top (below). */}
         <Chat
           session={session}
-          active={() => !overlay() && !showPalette() && !showDiff() && !gate()}
+          active={() => !overlay() && !subagentView() && !showPalette() && !showDiff() && !gate()}
           onOpenSubagent={(sid) => setSubagentView(sid)}
         />
         {/* Full-screen subpage overlay — the surface a /command opens. */}

@@ -117,7 +117,8 @@ Item {
             page.freezeThinkingRow(evTs)
             txModel.append({ "kind":"message", "role": ev.role !== undefined ? ev.role : "assistant",
                 "text": ev.text !== undefined ? ev.text : "",
-                "callId":"", "toolName":"", "approvalId":"", "risk":"", "ok":true, "streaming":false })
+                "callId":"", "toolName": ev.role === "teammate" ? (ev.sender_name || "") : "",
+                "approvalId":"", "risk":"", "ok":true, "streaming":false })
             break
         case "tool_call":
             page.freezeThinkingRow(evTs)
@@ -264,8 +265,12 @@ Item {
                     anchors.centerIn: parent
                     visible: txModel.count === 0
                     spacing: 10
-                    ArcReactor { size: 64; Layout.alignment: Qt.AlignHCenter
-                        tint: Theme.accent; opacity: 0.7 }
+                    BotFace {
+                        size: 64
+                        Layout.alignment: Qt.AlignHCenter
+                        opacity: 0.7
+                        state: "idle"
+                    }
                     Text {
                         Layout.alignment: Qt.AlignHCenter
                         text: page.replaySessionId.length === 0
@@ -309,7 +314,7 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
-                    Slider {
+                    CindroSlider {
                         id: scrub
                         Layout.fillWidth: true
                         from: 0; to: Math.max(1, page.total)

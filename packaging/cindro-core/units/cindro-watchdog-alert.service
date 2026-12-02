@@ -1,0 +1,19 @@
+[Unit]
+Description=Alert that cindro-jarvisd failed (systemd gave up restarting it)
+Documentation=https://github.com/CrazyMan28/jarvis/blob/main/docs/CINDRO_CORE_INSTALL.md
+# Started by cindro-jarvisd.service OnFailure=. No LLM.
+
+[Service]
+Type=oneshot
+User=cindro
+Group=cindro
+Environment=JARVIS_CONFIG_DIR=/srv/cindro/state/config
+Environment=JARVIS_DATA_DIR=/srv/cindro/state/data
+Environment=HOME=/srv/cindro/state/home
+# The host may export a PYTHONPATH that breaks even stdlib-only scripts.
+Environment=PYTHONPATH=
+Environment=CINDRO_WATCHDOG_SCOPE=system
+Environment=CINDRO_WATCHDOG_UNIT=cindro-jarvisd.service
+Environment=CINDRO_WATCHDOG_STATE_DIR=/srv/cindro/state/watchdog
+EnvironmentFile=-/srv/cindro/state/config/watchdog.env
+ExecStart=/opt/cindro/bin/cindro-watchdog alert --priority critical --title "Cindro is down" --reason "cindro-jarvisd hit its systemd restart limit (crash loop) and was stopped. See: journalctl -u cindro-jarvisd"

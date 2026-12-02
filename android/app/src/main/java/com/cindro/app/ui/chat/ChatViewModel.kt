@@ -6,7 +6,10 @@ import androidx.lifecycle.viewModelScope
 import com.cindro.app.JarvisApp
 import com.cindro.app.data.AppPrefs
 import com.cindro.app.data.VoiceSettings
+import com.cindro.app.net.DeviceClient
 import com.cindro.app.net.JarvisRepository
+import com.cindro.app.protocol.ApprovalCardEvent
+import com.cindro.app.protocol.ActionRecord
 import com.cindro.app.protocol.BrainEvent
 import com.cindro.app.ui.util.Haptics
 import com.cindro.app.voice.VoiceController
@@ -14,11 +17,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 data class ChatUiState(
@@ -26,6 +32,9 @@ data class ChatUiState(
     val items: List<ChatItem> = emptyList(),
     val pending: List<PendingImage> = emptyList(),
     val sending: Boolean = false,
+    val partial: String = "",
+    val historyLoading: Boolean = true,
+    val completedAt: Long? = null,
     val busy: Boolean = false, // a turn is in flight (between turn_started and final)
     val error: String? = null,
     /** Multi-select mode in the message list (long-press a bubble to enter). */
@@ -34,11 +43,13 @@ data class ChatUiState(
     /** "/" command palette catalog (loaded lazily when the user types "/"). */
     val slashAgents: List<com.cindro.app.protocol.Agent> = emptyList(),
     val slashSkills: List<com.cindro.app.protocol.Skill> = emptyList(),
-    /** This session's brain/model, for the chat top-bar chip (read-only display —
-     *  there is no daemon RPC to switch brain/model on a live session; picking a
-     *  different one starts a New chat instead). Loaded once, best-effort. */
+    /** Current provider and model, also used for the image attachment gate. */
     val brain: String? = null,
     val model: String? = null,
+    /** E13.10: Detailed chat (shared with desktop's toggle semantics). */
+    val detailed: Boolean = false,
+    val hasOlder: Boolean = false,
+    val loadingOlder: Boolean = false,
 )
 
 /**
@@ -54,13 +65,25 @@ class ChatViewModel(
     private val appPrefs: AppPrefs,
     private val haptics: Haptics,
     sessionId: String,
+    private val serverEcho: Boolean = false,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ChatUiState(sessionId = sessionId))
-    val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+    private val liveState = MutableStateFlow(ChatUiState(sessionId = sessionId))
+    private var replayState: MutableStateFlow<ChatUiState>? = null
+    private val _uiState get() = replayState ?: liveState
+    val uiState: StateFlow<ChatUiState> = liveState.asStateFlow()
+    private var lastSeenSeq = -1
+    private var beforeSeq: Int? = null
+    private var sessionEcho = serverEcho
+    private val pendingCards = mutableMapOf<String, ApprovalCardEvent>()
+    private val closedCards = mutableSetOf<String>()
+    private val inspectedActions = mutableMapOf<String, ActionRecord>()
+    private val inspectingActions = mutableSetOf<String>()
 
     /** Push-to-talk / TTS phase, surfaced to the mic button. */
-    val voicePhase = voice.phase
+    val voicePhase = voice.phase.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), VoiceController.Phase.IDLE)
+    val voiceLevel = voice.level
+    val connectionState = repo.connectionState
 
     /** Whether subtle chat haptics are on (Settings toggle; default ON). */
     val hapticsEnabled: Boolean get() = appPrefs.hapticsEnabled
@@ -94,17 +117,14 @@ class ChatViewModel(
     @Volatile private var sessionModel: String? = null
 
     init {
+        // E18.01: Simple/Detailed follows the server-side prefs (every device)
+        viewModelScope.launch {
+            repo.uiPrefs.collect { _uiState.update { s -> s.copy(detailed = repo.detailFor("chat") == "detailed") } }
+        }
+        viewModelScope.launch { if (repo.uiPrefs.value == null) repo.loadUiPrefs() }
         loadHistory()
         loadSessionInfo()
         subscribe()
-        holdWidgetViewingLease()
-        // NewChatScreen's blank composer created this session and stashed the first
-        // message the user already typed — send it now via the normal send() path
-        // (optimistic bubble, haptics, slash-command handling all apply as usual).
-        PendingFirstMessage.consume(sessionId)?.let { (text, images) ->
-            _uiState.update { it.copy(pending = images) }
-            send(text)
-        }
     }
 
     private fun loadSessionInfo() {
@@ -120,20 +140,13 @@ class ChatViewModel(
         }
     }
 
-    /**
-     * While this chat is open, hold a live-widget viewer lease for its session so
-     * the session's live widgets keep updating (battery: when you leave the chat the
-     * ViewModel is cleared, the heartbeat stops, and the lease TTLs out in ~45s so
-     * those widgets idle). ~20s cadence stays inside the daemon's 45s lease TTL.
-     */
-    private fun holdWidgetViewingLease() {
-        val sid = _uiState.value.sessionId
+    /** The currently visible chat renews its lease. Hidden destinations let it expire. */
+    suspend fun watchLiveWidgets() {
+        val sid = liveState.value.sessionId
         if (sid.isBlank()) return
-        viewModelScope.launch {
-            while (true) {
-                repo.widgetViewing(sid, active = true, kind = "chat")
-                delay(20_000)
-            }
+        while (true) {
+            repo.widgetViewing(sid, active = true, kind = "chat")
+            delay(20_000)
         }
     }
 
@@ -155,13 +168,62 @@ class ChatViewModel(
 
     private fun loadHistory() {
         viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { repo.history(_uiState.value.sessionId) } }
-                .onSuccess { events -> events.forEach(::fold) }
-                .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
+            runCatching { withContext(Dispatchers.IO) { repo.historyPage(_uiState.value.sessionId) } }
+                .onSuccess { page ->
+                    sessionEcho = sessionEcho || page.serverEcho
+                    page.events.forEach(::fold)
+                    lastSeenSeq = page.lastSeq
+                    beforeSeq = page.beforeSeq
+                    _uiState.update { it.copy(hasOlder = beforeSeq != null, busy = page.state == "running", historyLoading = false) }
+                }
+                .onFailure { e -> _uiState.update { it.copy(error = e.message, historyLoading = false) } }
             historyReplayed = true
             // Signal in BOTH outcomes so a failed history load can't wedge the live
             // stream forever.
             historyReady.complete(Unit)
+        }
+    }
+
+    fun loadOlder() {
+        val cursor = beforeSeq ?: return
+        if (_uiState.value.loadingOlder) return
+        _uiState.update { it.copy(loadingOlder = true) }
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.historyPage(_uiState.value.sessionId, cursor) } }
+                .onSuccess { page ->
+                    val older = renderOlder(page.events, cursor)
+                    beforeSeq = page.beforeSeq
+                    val ids = older.mapTo(mutableSetOf()) { it.id }
+                    _uiState.update { state ->
+                        val currentWidgets = state.items.filterIsInstance<ChatItem.Widget>().associateBy { it.id }
+                        val earlierRows = older.map { if (it is ChatItem.Widget) currentWidgets[it.id] ?: it else it }
+                        state.copy(items = earlierRows + state.items.filterNot { row -> row.id in ids },
+                            hasOlder = beforeSeq != null)
+                    }
+                }
+                .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
+            _uiState.update { it.copy(loadingOlder = false) }
+        }
+    }
+
+    // Fold synchronously into a scratch transcript so a history page can't
+    // finish an active turn or speak an old reply.
+    private fun renderOlder(events: List<BrainEvent>, cursor: Int): List<ChatItem> {
+        val oldThinking = currentThinkingId
+        val oldAssistant = lastAssistantText
+        val scratch = MutableStateFlow(ChatUiState(sessionId = liveState.value.sessionId))
+        replayState = scratch
+        currentThinkingId = null
+        lastAssistantText = null
+        try {
+            events.forEach(::fold)
+            return scratch.value.items.map {
+                if (it is ChatItem.ToolCall) it.copy(id = "$cursor:${it.id}") else it
+            }
+        } finally {
+            replayState = null
+            currentThinkingId = oldThinking
+            lastAssistantText = oldAssistant
         }
     }
 
@@ -172,7 +234,9 @@ class ChatViewModel(
             // buffers, then folds buffered events in order after the transcript loads.
             repo.eventsFor(_uiState.value.sessionId).collect { ev ->
                 if (!historyReady.isCompleted) historyReady.await()
-                fold(ev)
+                if (ev.seq >= 0 && ev.seq <= lastSeenSeq) return@collect
+                lastSeenSeq = maxOf(lastSeenSeq, ev.seq)
+                fold(ev.event)
             }
         }
         // Files Cindro sends (jarvis_send_file -> file.offer) land in THIS chat when
@@ -193,13 +257,68 @@ class ChatViewModel(
                     )
                 }
         }
+        // Registry state supplies current challenges. The transcript only
+        // carries display data and can be opened long after an approval closed.
+        viewModelScope.launch {
+            repo.approvalCards.collect(::showPendingApproval)
+        }
+        viewModelScope.launch {
+            repo.actions.collect { actions ->
+                val byApproval = actions.filter { it.approvalId.isNotBlank() }.associateBy { it.approvalId }
+                liveState.update { state ->
+                    state.copy(items = state.items.map { item ->
+                        if (item is ChatItem.Approval) byApproval[item.approvalId]?.let { item.copy(action = it) } ?: item
+                        else item
+                    })
+                }
+            }
+        }
+        viewModelScope.launch {
+            repo.approvalResolved.collect { id ->
+                closedCards += id
+                pendingCards.remove(id)
+                val decision = repo.approvalOutcomes.value[id]
+                liveState.update { state ->
+                    state.copy(items = state.items.map {
+                        if (it is ChatItem.Approval && it.approvalId == id && (it.resolved == null || decision != null))
+                            it.copy(resolved = decision ?: "closed")
+                        else it
+                    })
+                }
+            }
+        }
+        viewModelScope.launch {
+            repo.connectionState.collect { connection ->
+                if (connection != DeviceClient.State.CONNECTED) return@collect
+                liveState.value.items.filterIsInstance<ChatItem.Approval>().forEach { item ->
+                    if (item.action == null) inspectApprovalAction(item.card)
+                }
+                val before = pendingCards.keys.toSet()
+                runCatching { repo.approvalPending() }.onSuccess { result ->
+                    val active = result.getAsJsonArray("approvals")?.mapNotNull {
+                        it.takeIf { row -> row.isJsonObject }?.asJsonObject?.let(ApprovalCardEvent::fromData)
+                    }.orEmpty()
+                    val ids = active.mapTo(mutableSetOf()) { it.approvalId }
+                    val removed = before - ids
+                    pendingCards.keys.removeAll(removed)
+                    liveState.update { state ->
+                        state.copy(items = state.items.map {
+                            if (it is ChatItem.Approval && it.card?.inTranscript == true &&
+                                it.approvalId in removed && it.resolved == null) it.copy(resolved = "closed") else it
+                        })
+                    }
+                    active.forEach(::showPendingApproval)
+                }
+            }
+        }
         // Canvases/widgets the model renders (widget.render). Same id replaces in
         // place (live updates); remove/clear drop one/all. Scoped to this session.
         viewModelScope.launch {
             repo.widgetEvents.collect { w ->
+                if (w.sessionId != null && w.sessionId != _uiState.value.sessionId) return@collect
                 when (w.op) {
                     "render" -> {
-                        if (w.sessionId != null && w.sessionId != _uiState.value.sessionId) return@collect
+                        if (w.target !in listOf("chat", "both")) return@collect
                         if (w.spec == null) return@collect
                         upsertWidget(
                             ChatItem.Widget(
@@ -210,10 +329,10 @@ class ChatViewModel(
                         )
                     }
                     "remove" -> _uiState.update { st ->
-                        st.copy(items = st.items.filterNot { it is ChatItem.Widget && it.id == w.id })
+                        st.copy(items = st.items.filterNot { it is ChatItem.Widget && !it.serverOwned && it.id == w.id })
                     }
                     "clear" -> _uiState.update { st ->
-                        st.copy(items = st.items.filterNot { it is ChatItem.Widget })
+                        st.copy(items = st.items.filterNot { it is ChatItem.Widget && !it.serverOwned })
                     }
                 }
             }
@@ -221,9 +340,64 @@ class ChatViewModel(
     }
 
     /** Append a widget, or replace an existing one with the same id in place. */
+    private fun showPendingApproval(card: ApprovalCardEvent) {
+        if (card.approvalId in closedCards ||
+            (card.sessionId != null && card.sessionId != liveState.value.sessionId)) return
+        pendingCards[card.approvalId] = card
+        val existing = liveState.value.items.filterIsInstance<ChatItem.Approval>()
+            .firstOrNull { it.approvalId == card.approvalId }
+        if (existing?.card?.inTranscript == true) {
+            upsertApproval(existing.copy(
+                card = existing.card.copy(challenge = card.challenge, choices = card.choices,
+                    actionId = card.actionId.ifBlank { existing.card.actionId }),
+                resolved = null,
+            ))
+        } else if (!card.inTranscript) {
+            upsertApproval(ChatItem.Approval("approval-${card.approvalId}", card.approvalId,
+                card.question.ifBlank { card.title }, card.risk, card = card,
+                action = findApprovalAction(card.approvalId)))
+        }
+    }
+
+    private fun findApprovalAction(id: String): ActionRecord? =
+        repo.actions.value.firstOrNull { it.approvalId == id } ?: inspectedActions[id]
+
+    private fun inspectApprovalAction(card: ApprovalCardEvent?) {
+        if (card == null || card.actionId.isBlank() ||
+            repo.connectionState.value != DeviceClient.State.CONNECTED ||
+            findApprovalAction(card.approvalId) != null || !inspectingActions.add(card.actionId)) return
+        viewModelScope.launch {
+            try {
+                val action = repo.getAction(card.actionId)
+                if (action != null && action.approvalId == card.approvalId) {
+                    inspectedActions[card.approvalId] = action
+                    liveState.update { state ->
+                        state.copy(items = state.items.map { item ->
+                            if (item is ChatItem.Approval && item.approvalId == card.approvalId && item.action == null)
+                                item.copy(action = action)
+                            else item
+                        })
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // A missing legacy action leaves its display-only approval card intact.
+            } finally {
+                inspectingActions.remove(card.actionId)
+            }
+        }
+    }
+
+    private fun upsertApproval(item: ChatItem.Approval) = _uiState.update { state ->
+        val index = state.items.indexOfFirst { it is ChatItem.Approval && it.approvalId == item.approvalId }
+        state.copy(items = if (index < 0) state.items + item else
+            state.items.toMutableList().apply { set(index, item) })
+    }
+
     private fun upsertWidget(item: ChatItem.Widget) = _uiState.update { st ->
         val idx = st.items.indexOfFirst { it is ChatItem.Widget && it.id == item.id }
-        if (idx >= 0) st.copy(items = st.items.toMutableList().also { it[idx] = item })
+        if (idx >= 0) st.copy(items = st.items.toMutableList().also { it[idx] = item.copy(liveValues = (st.items[idx] as ChatItem.Widget).liveValues) })
         else st.copy(items = st.items + item)
     }
 
@@ -299,38 +473,93 @@ class ChatViewModel(
         // Light tick on send (ChatGPT-style).
         haptics.send(appPrefs.hapticsEnabled)
 
-        // Optimistic user bubble.
-        if (trimmed.isNotEmpty()) {
-            appendItem(ChatItem.Message(nextId(), role = "user", text = trimmed))
-        }
-        _uiState.update { it.copy(sending = true, pending = emptyList(), error = null) }
+        val messageId = UUID.randomUUID().toString()
+        val bubbleId = "message-$messageId"
+        // Busy from the moment we send (Stop shows immediately), not only once the
+        // brain's first event arrives.
+        _uiState.update { it.copy(sending = true, busy = true, pending = emptyList(), error = null) }
 
         viewModelScope.launch {
+            historyReady.await()
+            if (!sessionEcho && trimmed.isNotEmpty()) {
+                appendItem(ChatItem.Message(bubbleId, role = "user", text = trimmed))
+            }
             runCatching {
                 withContext(Dispatchers.IO) {
                     repo.send(
                         sessionId = _uiState.value.sessionId,
                         text = trimmed,
                         images = images.map { it.mime to it.b64 },
+                        messageId = messageId,
                     )
                 }
-            }.onFailure { e -> _uiState.update { it.copy(error = e.message) } }
+            }.onFailure { e ->
+                _uiState.update { state ->
+                    state.copy(error = e.message, busy = false, items = state.items.filterNot { it.id == bubbleId })
+                }
+            }
             _uiState.update { it.copy(sending = false) }
         }
     }
 
     fun cancel() {
+        // Flip back to idle right away (the daemon also broadcasts final{cancelled});
+        // a failed cancel surfaces as an error instead of silently doing nothing.
+        freezeThinking()
+        finishStreaming(hapticComplete = false)
+        lastAssistantText = null
+        _uiState.update { it.copy(busy = false) }
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { repo.cancel(_uiState.value.sessionId) } }
+                .onFailure { e -> _uiState.update { it.copy(error = "Stop failed: ${e.message}") } }
         }
     }
 
-    /** Caller MUST have cleared the BiometricPrompt before invoking this. */
+    /**
+     * E10: allow = a Keystore signature over the server's challenge (fingerprint,
+     * or the device-PIN key only after the fingerprint failed). Deny needs neither.
+     * [choice]: once | task | standing | allow | always | deny.
+     */
+    fun decideApproval(activity: androidx.fragment.app.FragmentActivity, approval: ChatItem.Approval, choice: String) {
+        if (repo.connectionState.value != DeviceClient.State.CONNECTED) return
+        if (choice == "deny") {
+            respondApproval(approval.approvalId, "deny")
+            return
+        }
+        val scope = when (choice) {
+            "task", "standing" -> choice
+            "always" -> "standing"
+            else -> "once"
+        }
+        viewModelScope.launch {
+            val out = com.cindro.app.approvals.ApprovalFlow.approve(
+                activity, repo, _uiState.value.sessionId, approval.approvalId,
+                approval.card?.challenge, scope, approval.summary,
+            )
+            when (out) {
+                is com.cindro.app.approvals.ApprovalFlow.Outcome.Approved -> _uiState.update { st ->
+                    st.copy(items = st.items.map {
+                        if (it is ChatItem.Approval && it.approvalId == approval.approvalId) it.copy(resolved = choice) else it
+                    })
+                }
+                is com.cindro.app.approvals.ApprovalFlow.Outcome.Failed -> _uiState.update { it.copy(error = out.message) }
+                else -> Unit
+            }
+        }
+    }
+
+    /** Deny path (no proof needed); an allow here is refused by the daemon without a proof. */
     fun respondApproval(approvalId: String, decision: String) {
+        // E08.09 card choices arrive as once|task|standing|deny.
+        val scope = decision.takeIf { it == "task" || it == "standing" }
+        val wire = when (decision) {
+            "once", "task", "standing" -> "allow"
+            else -> decision
+        }
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    repo.respondApproval(_uiState.value.sessionId, approvalId, decision)
+                    repo.respondApproval(_uiState.value.sessionId, approvalId, wire, scope)
                 }
             }.onSuccess {
                 _uiState.update { st ->
@@ -360,30 +589,51 @@ class ChatViewModel(
     // --- event folding -----------------------------------------------------
 
     private fun fold(ev: BrainEvent) {
+        val live = historyReplayed && replayState == null
+        val standaloneMessage = ev.kind == "message" && (ev.role == "teammate" || ev.str("source") == "reminder")
+        // Any live, non-terminal event means the model is working — don't rely on
+        // turn_started alone (older daemons never sent one for Claude brains).
+        if (live && !standaloneMessage && ev.kind != "final" && ev.kind != "error" && ev.kind !in listOf("usage", "chat_card", "widget_state", "attachment")
+            && !_uiState.value.busy) {
+            _uiState.update { it.copy(busy = true) }
+        }
         when (ev.kind) {
             "turn_started" -> {
                 // A new turn shouldn't carry over a stale accumulation ref — but if
                 // one is somehow still open, leave that item's endedAtMs untouched
                 // (don't fabricate a freeze time for it here).
                 currentThinkingId = null
-                _uiState.update { it.copy(busy = true) }
+                _uiState.update { it.copy(busy = true, partial = "", completedAt = null) }
+            }
+            "message_delta" -> if (live && !ev.text.isNullOrEmpty()) {
+                freezeThinking()
+                _uiState.update { it.copy(partial = (it.partial + ev.text).take(12_000)) }
             }
             "thinking" -> ev.text?.let { chunk -> appendOrAppendThinking(chunk) }
             "message" -> {
-                freezeThinking()
                 val role = ev.role ?: "assistant"
-                if (role != "user") lastAssistantText = ev.text
+                val turnReply = role == "assistant" && !standaloneMessage
+                if (!standaloneMessage) freezeThinking()
+                if (turnReply) lastAssistantText = ev.text
                 // Live assistant replies stream in with a typewriter reveal; the
                 // history replay (and user echoes) render fully at once.
-                val streaming = historyReplayed && role != "user"
-                appendItem(
-                    ChatItem.Message(
-                        id = nextId(),
-                        role = role,
-                        text = ev.text.orEmpty(),
-                        streaming = streaming,
-                    ),
+                val streaming = live && turnReply && _uiState.value.partial.isEmpty()
+                val messageId = ev.str("message_id")?.takeIf { it.isNotBlank() }
+                val item = ChatItem.Message(
+                    id = messageId?.let { "message-$it" } ?: nextId(),
+                    role = role,
+                    text = ev.text.orEmpty(),
+                    streaming = streaming,
+                    senderName = ev.str("sender_name").orEmpty(),
                 )
+                _uiState.update { state ->
+                    val index = if (messageId == null) -1 else state.items.indexOfFirst { it.id == item.id }
+                    state.copy(
+                        partial = if (turnReply) "" else state.partial,
+                        items = if (index < 0) state.items + item else
+                            state.items.toMutableList().apply { set(index, item) },
+                    )
+                }
             }
             "tool_call" -> {
                 freezeThinking()
@@ -393,6 +643,7 @@ class ChatViewModel(
                         name = ev.name ?: "tool",
                         argsJson = ev.argsJson,
                         server = ev.server,
+                        label = ev.label,
                     ),
                 )
             }
@@ -402,6 +653,70 @@ class ChatViewModel(
                 appendItem(
                     ChatItem.Diff(nextId(), path = ev.path ?: "(file)", patch = ev.patch.orEmpty()),
                 )
+            }
+            "attachment" -> ChatItem.Attachment.from(ev, _uiState.value.sessionId)?.let { attachment ->
+                _uiState.update { state ->
+                    if (state.items.any { it.id == attachment.id }) state else state.copy(items = state.items + attachment)
+                }
+            }
+            "widget_state" -> {
+                val id = ev.str("card_id") ?: return
+                val values = ev.fields.get("values")?.takeIf { it.isJsonObject }?.toString() ?: return
+                _uiState.update { state ->
+                    state.copy(items = state.items.map { item ->
+                        if (item is ChatItem.Widget && item.id == "widget-$id") item.copy(liveValues = values) else item
+                    })
+                }
+            }
+            "chat_card" -> {
+                freezeThinking()
+                val id = ev.str("card_id") ?: return
+                when (ev.str("card_type")) {
+                    "widget" -> {
+                        val spec = ev.fields.get("spec")?.takeIf { it.isJsonObject } ?: return
+                        upsertWidget(ChatItem.Widget(
+                            "widget-$id", ev.str("title").orEmpty(), spec.toString(),
+                            serverOwned = true, sessionId = _uiState.value.sessionId,
+                        ))
+                    }
+                    "connectors" -> {
+                        val card = ev.fields.get("card")?.takeIf { it.isJsonObject }?.asJsonObject
+                        appendItem(ChatItem.ConnectorSettings(
+                            "card-$id", card?.str("service").orEmpty(), card?.str("bot_id").orEmpty(), card?.str("purpose").orEmpty(),
+                        ))
+                    }
+                    "setup_review", "specialist_review" -> {
+                        val name = ev.obj("card")?.get("name")?.asString?.takeIf { it.isNotBlank() }
+                        val reviewId = id.takeIf { ev.str("card_type") == "specialist_review" }
+                        _uiState.update { state ->
+                            val item = ChatItem.SetupReview("card-$id", name, reviewId)
+                            val index = state.items.indexOfFirst { it.id == item.id }
+                            state.copy(items = if (index < 0) state.items + item else
+                                state.items.toMutableList().apply { set(index, item) })
+                        }
+                    }
+                    "approval" -> {
+                        val data = com.google.gson.JsonObject().apply {
+                            addProperty("approval_id", id)
+                            addProperty("chat_transcript", true)
+                            add("card", ev.obj("card"))
+                        }
+                        val actionState = ev.str("action_state")
+                        val previous = if (actionState != null)
+                            _uiState.value.items.filterIsInstance<ChatItem.Approval>()
+                                .firstOrNull { it.approvalId == id }?.card
+                        else null
+                        val display = previous ?: ApprovalCardEvent.fromData(data) ?: return
+                        val pending = pendingCards[id]
+                        val card = display.copy(challenge = pending?.challenge,
+                            choices = pending?.choices ?: display.choices,
+                            actionId = display.actionId.ifBlank { pending?.actionId.orEmpty() })
+                        upsertApproval(ChatItem.Approval("approval-$id", id, card.why.ifBlank { card.title },
+                            card.risk, resolved = if (pending == null) repo.approvalOutcomes.value[id] ?: "closed" else null, card = card,
+                            action = findApprovalAction(id), actionState = actionState, actionError = ev.str("action_error")))
+                        inspectApprovalAction(card)
+                    }
+                }
             }
             "approval" -> {
                 freezeThinking()
@@ -418,16 +733,22 @@ class ChatViewModel(
                 freezeThinking()
                 appendItem(ChatItem.Error(nextId(), ev.message ?: "error"))
                 finishStreaming(hapticComplete = false)
-                _uiState.update { it.copy(busy = false) }
+                _uiState.update { it.copy(busy = false, partial = "") }
             }
             "final" -> {
                 freezeThinking()
-                finishStreaming(hapticComplete = historyReplayed)
-                _uiState.update { it.copy(busy = false) }
+                finishStreaming(hapticComplete = live && ev.bool("cancelled") != true)
+                _uiState.update { st ->
+                    val completed = live && ev.bool("cancelled") != true && ev.bool("success") != false &&
+                        st.items.lastOrNull() !is ChatItem.Error
+                    st.copy(busy = false, partial = "", completedAt = if (completed) System.currentTimeMillis() else null)
+                }
                 // Speak the turn's final assistant message if read-back is on.
                 val reply = lastAssistantText
                 lastAssistantText = null
-                if (historyReplayed && voiceSettings.readBackEnabled && !reply.isNullOrBlank()) {
+                // final{cancelled:true} = the user hit Stop: don't read out a partial reply.
+                val cancelled = ev.bool("cancelled") == true
+                if (live && !cancelled && voiceSettings.readBackEnabled && !reply.isNullOrBlank()) {
                     viewModelScope.launch { voice.speak(reply, voiceSettings.ttsVoice) }
                 }
             }
@@ -468,6 +789,56 @@ class ChatViewModel(
         }
     }
 
+    private val _modelOptions = MutableStateFlow<List<com.cindro.app.protocol.ModelInfo>>(emptyList())
+    val modelOptions = _modelOptions.asStateFlow()
+    private var modelLoad: kotlinx.coroutines.Job? = null
+
+    fun loadModels(brain: String) {
+        modelLoad?.cancel()
+        _modelOptions.value = emptyList()
+        modelLoad = viewModelScope.launch {
+            try {
+                _modelOptions.value = repo.listModels(brain)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(error = e.message) }
+            }
+        }
+    }
+
+    fun switchModel(brain: String, model: String) {
+        viewModelScope.launch {
+            runCatching { repo.rpc("session.switch_brain", com.cindro.app.protocol.Params.of(
+                "session_id" to _uiState.value.sessionId, "brain" to brain, "model" to model,
+            )) }.onSuccess { loadSessionInfo() }
+                .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
+        }
+    }
+
+    fun toggleDetailed() {
+        val next = if (_uiState.value.detailed) "simple" else "detailed"
+        _uiState.update { it.copy(detailed = next == "detailed") }
+        viewModelScope.launch { repo.setUiPrefs(com.google.gson.JsonObject().apply { addProperty("detail", next) }) }
+    }
+
+    // ---- E16.05 / E16.24: context meter + "why did it know that?" ----------------
+    private val _memInfo = MutableStateFlow<Pair<com.google.gson.JsonObject?, List<com.google.gson.JsonObject>>>(null to emptyList())
+    val memInfo: StateFlow<Pair<com.google.gson.JsonObject?, List<com.google.gson.JsonObject>>> = _memInfo.asStateFlow()
+
+    fun loadMemInfo() {
+        val sid = _uiState.value.sessionId
+        viewModelScope.launch {
+            val budget = runCatching {
+                withContext(Dispatchers.IO) { repo.rpc("context.budget", com.cindro.app.protocol.Params.of("session" to sid)) }
+            }.getOrNull()
+            val usage = runCatching {
+                withContext(Dispatchers.IO) { repo.rpc("memory.usage", com.cindro.app.protocol.Params.of("session" to sid, "limit" to 60)) }
+            }.getOrNull()?.getAsJsonArray("usage")?.map { it.asJsonObject }.orEmpty()
+            _memInfo.value = budget to usage
+        }
+    }
+
     private fun mergeToolResult(ev: BrainEvent) {
         val callId = ev.callId ?: return
         val images = extractImages(ev.output)
@@ -475,7 +846,8 @@ class ChatViewModel(
             val existing = st.items.indexOfFirst { it is ChatItem.ToolCall && it.id == callId }
             if (existing >= 0) {
                 val tc = st.items[existing] as ChatItem.ToolCall
-                val updated = tc.copy(output = ev.output, ok = ev.bool("ok") ?: true, images = images)
+                val updated = tc.copy(output = ev.output, ok = ev.bool("ok") ?: true, images = images,
+                                      label = tc.label ?: ev.label, detail = ev.detailRows)
                 st.copy(items = st.items.toMutableList().apply { set(existing, updated) })
             } else {
                 // Orphan result (no preceding call) — codex reports a completed call
@@ -490,6 +862,8 @@ class ChatViewModel(
                         ok = ev.bool("ok") ?: true,
                         images = images,
                         server = ev.server,
+                        label = ev.label,
+                        detail = ev.detailRows,
                     ),
                 )
             }
@@ -577,17 +951,18 @@ class ChatViewModel(
     }
 
     companion object {
-        fun factory(app: JarvisApp, sessionId: String): ViewModelProvider.Factory =
+        fun factory(app: JarvisApp, sessionId: String, serverEcho: Boolean = false): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T =
                     ChatViewModel(
                         repo = app.repository,
-                        voice = VoiceController(app.repository, app.ttsPlayer),
+                        voice = VoiceController(app.repository, app.ttsPlayer, sessionId),
                         voiceSettings = app.voiceSettings,
                         appPrefs = app.appPrefs,
                         haptics = Haptics(app),
                         sessionId = sessionId,
+                        serverEcho = serverEcho,
                     ) as T
             }
     }

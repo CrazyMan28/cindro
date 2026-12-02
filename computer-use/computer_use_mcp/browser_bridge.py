@@ -16,7 +16,7 @@ from typing import Any, Optional
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from computer_use_mcp import auth
+from computer_use_mcp import auth, desktop_authorization, managed_browser
 from computer_use_mcp.config import load_config
 
 NOT_CONNECTED = (
@@ -66,6 +66,9 @@ class ExtensionBridge:
         self._ws: Optional[WebSocket] = None
         self._pending: dict[str, asyncio.Future] = {}
         self._send_lock = asyncio.Lock()
+        self._launch_task: asyncio.Task | None = None
+        self._retry_launch_at = 0.0
+        self._ready = asyncio.Event()
         self.hello: dict = {}
         self._command_count = 0
 
@@ -75,13 +78,31 @@ class ExtensionBridge:
 
     async def handle(self, ws: WebSocket) -> None:
         """Endpoint coroutine: auth, single-connection policy, response pump."""
-        if not auth.ws_ok(ws):
+        subprotocol = None
+        if managed_browser.enabled():
+            offers = ws.scope.get("subprotocols", ())
+            permitted = (len(offers) == 2 and offers[0] == "cindro-browser-v1" and
+                         ws.headers.get("origin") == managed_browser.extension_origin() and
+                         offers[1].startswith("token.") and managed_browser.accepts_token(offers[1][6:]))
+            subprotocol = "cindro-browser-v1"
+        else:
+            permitted = auth.ws_ok(ws)
+        if not permitted:
             await ws.close(code=4401)
             return
-        await ws.accept()
+        if subprotocol:
+            await ws.accept(subprotocol=subprotocol)
+        else:
+            await ws.accept()
 
         old, self._ws = self._ws, ws
+        self._ready.clear()
+        managed = managed_browser.enabled()
+        if not managed:
+            self._ready.set()
+        handshake: asyncio.Task | None = None
         if old is not None:
+            self._fail_pending()
             _log_displaced(old, ws)  # audit: token-is-the-gate, so log who displaced whom
             try:
                 await old.close(code=4000)  # replaced by a newer connection
@@ -91,8 +112,15 @@ class ExtensionBridge:
         try:
             while True:
                 msg = json.loads(await ws.receive_text())
+                if self._ws is not ws:
+                    break
                 if msg.get("event") == "hello":
                     self.hello = msg.get("params", {})
+                    if managed and handshake is None:
+                        # Run separately so handle() keeps consuming the reply.
+                        # In particular a reconnect during manual login must not
+                        # start collecting authentication console messages.
+                        handshake = asyncio.create_task(self._synchronize_control(ws))
                     continue
                 fut = self._pending.pop(msg.get("id"), None)
                 if fut is not None and not fut.done():
@@ -100,16 +128,51 @@ class ExtensionBridge:
         except WebSocketDisconnect:
             pass
         finally:
+            if handshake is not None:
+                handshake.cancel()
             if self._ws is ws:
                 self._ws = None
                 self.hello = {}
-            for fut in list(self._pending.values()):
-                if not fut.done():
-                    fut.set_exception(BridgeNotConnected(NOT_CONNECTED))
-            self._pending.clear()
+                self._ready.clear()
+                self._fail_pending()
+
+    async def _synchronize_control(self, ws: WebSocket) -> None:
+        from computer_use_mcp import desktop_control
+
+        try:
+            await self.send_command("control.user", {"held": desktop_control.held()},
+                                    timeout=10, bind_context=False)
+            if self._ws is ws:
+                self._ready.set()
+        except Exception:
+            # A bridge that cannot honor private login suppression is not ready.
+            await ws.close(code=4001)
+
+    def _fail_pending(self) -> None:
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_exception(BridgeNotConnected(NOT_CONNECTED))
+        self._pending.clear()
+
+    async def _launch_browser(self) -> str | None:
+        try:
+            await managed_browser.wait_for_connection(self._ready)
+            return None
+        except (RuntimeError, ValueError) as exc:
+            self._retry_launch_at = asyncio.get_running_loop().time() + 5
+            return str(exc)
 
     async def send_command(self, method: str, params: Optional[dict] = None,
-                           timeout: Optional[float] = None) -> Any:
+                           timeout: Optional[float] = None, *, bind_context: bool = True,
+                           cancel_on_timeout: bool = True) -> Any:
+        if self._ws is None and managed_browser.enabled():
+            if self._launch_task is None or (
+                self._launch_task.done() and asyncio.get_running_loop().time() >= self._retry_launch_at
+            ):
+                self._launch_task = asyncio.create_task(self._launch_browser())
+            issue = await asyncio.shield(self._launch_task)
+            if issue:
+                raise RuntimeError(issue)
         ws = self._ws
         if ws is None:
             raise BridgeNotConnected(NOT_CONNECTED)
@@ -120,26 +183,69 @@ class ExtensionBridge:
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[mid] = fut
         self._command_count += 1
-        payload = json.dumps({"id": mid, "method": method, "params": params or {}})
+        arguments = dict(params or {})
+        context = desktop_authorization.browser_context() if bind_context else None
+        if context:
+            arguments["expectedOrigin"] = context["origin"]
+            arguments["expectedTabId"] = context["tab_id"]
+            if context.get("target_fingerprint"):
+                arguments["expectedTargetFingerprint"] = context["target_fingerprint"]
+        payload = json.dumps({"id": mid, "method": method, "params": arguments})
         try:
             # Serialize writes only: many agents may be awaiting responses at
             # once, but two concurrent send_text calls could interleave frames.
             async with self._send_lock:
+                if ws is not self._ws:
+                    raise BridgeNotConnected(NOT_CONNECTED)
                 await ws.send_text(payload)
             msg = await asyncio.wait_for(fut, timeout)
         except asyncio.TimeoutError:
+            stopped = False
+            if cancel_on_timeout and managed_browser.enabled() and method != "control.cancel":
+                stopped = await self._cancel_command(mid)
             raise RuntimeError(
                 f"Extension command {method!r} timed out after {timeout}s "
-                "(Chrome may be frozen, or the tab is unresponsive)"
+                + ("and its pending input was canceled. Earlier events may already have been applied."
+                   if stopped else "and could not confirm cancellation. Stop this computer before retrying; earlier actions may still be running.")
             )
+        except asyncio.CancelledError:
+            if cancel_on_timeout and managed_browser.enabled() and method != "control.cancel":
+                await asyncio.shield(self._cancel_command(mid))
+            raise
         finally:
             self._pending.pop(mid, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()  # an interrupted send may already have been failed by a disconnect
 
         if msg.get("error"):
             err = msg["error"]
             detail = err.get("message", str(err)) if isinstance(err, dict) else str(err)
             raise RuntimeError(f"Extension error for {method}: {detail}")
         return msg.get("result")
+
+    async def _cancel_command(self, command_id: str) -> bool:
+        if self._ws is None:
+            return False
+        try:
+            result = await self.send_command("control.cancel", {"command_id": command_id},
+                timeout=3, bind_context=False, cancel_on_timeout=False)
+            return isinstance(result, dict) and result.get("quiescent") is True
+        except (RuntimeError, OSError, asyncio.CancelledError):
+            return False
+
+    async def quiesce(self) -> dict:
+        """Confirm this engine's extension commands and held input have stopped.
+
+        The Core lease must remain held until this acknowledgement. A missing
+        acknowledgement requires destroying the shared desktop before hand-back.
+        """
+        if self._ws is None:
+            return {"quiescent": self._command_count == 0, "canceled": 0}
+        result = await self.send_command("control.cancel", {}, timeout=3,
+                                         bind_context=False, cancel_on_timeout=False)
+        if not isinstance(result, dict) or result.get("quiescent") is not True:
+            raise RuntimeError("The browser could not confirm all pending operations stopped")
+        return result
 
     async def ping_loop(self) -> None:
         """App-level pings keep Chrome's MV3 service worker alive (protocol

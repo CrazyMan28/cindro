@@ -7,7 +7,7 @@
 
 import { TextAttributes } from "@opentui/core"
 import { useKeyboard } from "@opentui/solid"
-import { createSignal, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js"
 
 import { useApp } from "../app-context"
 import { Composer } from "../chat/Composer"
@@ -31,6 +31,8 @@ interface PickerState {
 export function Chat(props: ChatProps) {
   const app = useApp()
   const session = props.session
+  createEffect(() => session.setWidgetViewing(props.active()))
+  onCleanup(() => session.setWidgetViewing(false))
   const [picker, setPicker] = createSignal<PickerState | null>(null)
   const [composerText, setComposerText] = createSignal("")
 

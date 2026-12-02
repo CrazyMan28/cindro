@@ -17,6 +17,7 @@
 
 #include "jarvis/SessionStore.h"
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QMap>
 #include <QString>
@@ -29,6 +30,7 @@ struct McpTestResult {
     bool ok = false;
     int toolsCount = 0;
     QString error;
+    QJsonArray tools; // E24: the tools/list result (name, description, inputSchema)
 };
 
 // One executed MCP tools/call (command.invoke's mcp_tool custom commands).
@@ -36,6 +38,7 @@ struct McpCallResult {
     bool ok = false;
     QString content;  // concatenated text content items from the result
     QString error;    // JSON-RPC error message / isError content / transport error
+    QJsonArray items; // native MCP content, including images
 };
 
 // The codex `-c mcp_servers.<key>...` overrides PLUS the bearer-token env vars
@@ -76,7 +79,12 @@ public:
     // restricted tuning catalog above (:8799), so the autonomous tick can never
     // reach the power/create/delete tools. Co-located with jarvisd on the host,
     // hence a fixed localhost port like the others.
-    static QString proxmoxOperatorEndpoint() { return QStringLiteral("http://127.0.0.1:8800/mcp"); }
+    static QString proxmoxOperatorEndpoint()
+    {
+        // Loopback-only override for live smokes (scripts/operator_gate_async_smoke.py).
+        const QString o = qEnvironmentVariable("JARVIS_PROXMOX_OPERATOR_MCP_URL");
+        return o.startsWith(QStringLiteral("http://127.0.0.1:")) ? o : QStringLiteral("http://127.0.0.1:8800/mcp");
+    }
     // /etc/jarvis-proxmox-agent/operator_mcp_token -> bearer (installer-written;
     // best-effort, empty if absent).
     static QString proxmoxOperatorBearer();
@@ -108,6 +116,15 @@ public:
     // those only echoed the tool name back and nothing ever executed.
     static McpCallResult callTool(const McpServerRow &server, const QString &tool,
                                   const QJsonObject &arguments, int timeoutMs = 30000);
+
+    // E24.03: a USER-ADDED stdio server only ever runs inside PluginSandbox
+    // (bwrap / systemd-run; writes limited to its own scratch dir). With no
+    // sandbox backend it is refused, never run bare. Built-ins are exempt.
+    static void setStdioSandboxDir(const QString &dir);
+    // E24.04: a remote (http) endpoint must be https, must not point at a
+    // private / link-local / metadata address (SSRF), and never gets the
+    // session's own token. Loopback http is allowed for local servers.
+    static bool endpointAllowed(const QString &url, QString *why = nullptr);
 
     // Resolves a row.env value (a "secret:<key>" reference or a literal) to the
     // concrete value to inject. The daemon supplies one backed by SettingsStore;

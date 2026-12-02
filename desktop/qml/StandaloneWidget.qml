@@ -2,7 +2,9 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
+import QtQuick.Controls.Basic
 import CindroSidebar
+import "WidgetState.js" as WidgetState
 
 // StandaloneWidget — a "popped out" generative widget hosted in its OWN frameless,
 // always-on-top desktop Window (NOT layer-shell, so it stays a normal movable
@@ -20,7 +22,11 @@ Window {
     // The popped-out widget identity + content (fed by the Instantiator delegate).
     property string widgetId: ""
     property string widgetTitle: ""
+    property string widgetSession: ""
     property var widgetSpec: ({})
+    property var widgetLive: ({})
+    property var widgetDraft: ({})
+    readonly property bool watching: visible && visibility !== Window.Minimized
 
     signal closed()
 
@@ -32,12 +38,16 @@ Window {
     // A popped-out live widget is a VIEWER: hold a lease while this window is open
     // so its live job keeps updating even when the Canvas tab isn't visible, and
     // release it on close so the job can idle (battery).
-    Component.onCompleted: {
-        if (bridge && widgetId.length > 0)
+    onWatchingChanged: updateWatching(watching)
+    Component.onCompleted: updateWatching(watching)
+    Component.onDestruction: updateWatching(false)
+    function updateWatching(hold) {
+        if (!bridge || !widgetId) return
+        if (widgetSession)
+            bridge.watchPoppedWidget(widgetId, widgetSession, hold)
+        else if (hold)
             bridge.addWidgetViewer("widget:" + widgetId, "popout")
-    }
-    Component.onDestruction: {
-        if (bridge && widgetId.length > 0)
+        else
             bridge.removeWidgetViewer("widget:" + widgetId)
     }
 
@@ -45,18 +55,29 @@ Window {
     // padding). Clamp so a huge/empty spec still yields a sane window.
     readonly property int chromeH: 34
     readonly property int padding: 14
-    width: Math.max(180, Math.min(900, renderer.implicitWidth + padding * 2))
-    height: Math.max(120, Math.min(900, renderer.implicitHeight + chromeH + padding * 2))
+    width: widgetSession ? 480 : Math.max(180, Math.min(900, renderer.implicitWidth + padding * 2))
+    height: Math.max(120, Math.min(760, renderer.implicitHeight + chromeH + padding * 2))
 
     // Live update: when the model re-renders the SAME id, swap the node so the
     // popped-out copy updates in lock-step with the in-app card.
     Connections {
         target: bridge
         function onWidgetRendered(widget) {
+            if (win.widgetSession) return
             var id = widget.id !== undefined ? ("" + widget.id) : ""
             if (id.length > 0 && id === win.widgetId) {
                 win.widgetTitle = widget.title !== undefined ? ("" + widget.title) : win.widgetTitle
                 win.widgetSpec = widget.spec !== undefined ? widget.spec : win.widgetSpec
+            }
+        }
+        function onPoppedWidgetEvent(session, event) {
+            if (session !== win.widgetSession || event.card_id !== win.widgetId) return
+            if (event.kind === "widget_state")
+                win.widgetLive = event.values || {}
+            else if (event.kind === "chat_card" && event.spec) {
+                win.widgetLive = WidgetState.keepUnchangedBindings(win.widgetSpec, event.spec, win.widgetLive)
+                win.widgetSpec = event.spec
+                win.widgetTitle = event.title || win.widgetTitle
             }
         }
     }
@@ -122,20 +143,31 @@ Window {
             }
 
             // ---- the one widget --------------------------------------------
-            WidgetRenderer {
-                id: renderer
+            ScrollView {
                 Layout.fillWidth: true
-                node: win.widgetSpec
-                // A button inside a popped-out widget routes its action straight at
-                // the bridge (no chat panel in this standalone window).
-                onActionRequested: function(action) {
-                    if (!action || typeof action !== "object")
-                        return
-                    if (typeof action.send === "string" && action.send.length > 0)
-                        bridge.sendMessage(action.send)
-                    else if (typeof action.skill === "string" && action.skill.length > 0)
-                        bridge.skillInvoke(action.skill,
-                                           (typeof action.args === "string") ? action.args : "")
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                WidgetRenderer {
+                    id: renderer
+                    width: parent.width
+                    height: implicitHeight
+                    node: win.widgetSpec
+                    serverState: win.widgetLive
+                    stateSeed: win.widgetDraft
+                    presentationActive: win.watching
+                    localActionsOnly: !!win.widgetSession
+                    // Legacy canvas actions still route to the bridge. Published
+                    // chat widgets can change their own controls and pages only.
+                    onActionRequested: function(action) {
+                        if (win.widgetSession || !action || typeof action !== "object")
+                            return
+                        if (typeof action.send === "string" && action.send.length > 0)
+                            bridge.sendMessage(action.send)
+                        else if (typeof action.skill === "string" && action.skill.length > 0)
+                            bridge.skillInvoke(action.skill,
+                                               (typeof action.args === "string") ? action.args : "")
+                    }
                 }
             }
         }

@@ -15,17 +15,13 @@ connection in the engine and tolerates the nested compositor restarting.
 
 from __future__ import annotations
 
-import importlib
 import os
-import threading
 import time
 from pathlib import Path
 
 from computer_use_mcp.session import SessionInfo
 
 _XML = str(Path(__file__).with_name("virtual-keyboard-unstable-v1.xml"))
-_GEN_LOCK = threading.Lock()
-_MgrClass = None  # cached generated ZwpVirtualKeyboardManagerV1
 
 # A standard US xkb keymap; `key` codes below are raw Linux evdev keycodes,
 # which this keymap maps 1:1 (evdev keycodes). sway compiles the includes from
@@ -99,30 +95,8 @@ _MOD_SHIFT = 1  # xkb mods_depressed bit for Shift
 
 
 def _manager_class():
-    """Generate (once) the zwp_virtual_keyboard bindings from the bundled XML
-    into pywayland's protocol package, so its `from ..wayland import WlSeat`
-    relative imports resolve."""
-    global _MgrClass
-    with _GEN_LOCK:
-        if _MgrClass is not None:
-            return _MgrClass
-        from pywayland.scanner import Protocol
-        import pywayland.protocol as _pp
-
-        proto = Protocol.parse_file(_XML)
-        gendir = os.path.dirname(_pp.__file__)
-        pkg = proto.name  # virtual_keyboard_unstable_v1
-        mod_path = os.path.join(gendir, pkg, "zwp_virtual_keyboard_manager_v1.py")
-        if not os.path.exists(mod_path):
-            imports = {"wl_seat": "wayland", "wl_registry": "wayland"}
-            for iface in proto.interface:
-                imports[iface.name] = pkg
-            proto.output(gendir, imports)
-            importlib.invalidate_caches()
-        mgr_mod = importlib.import_module(
-            f"pywayland.protocol.{pkg}.zwp_virtual_keyboard_manager_v1")
-        _MgrClass = mgr_mod.ZwpVirtualKeyboardManagerV1
-        return _MgrClass
+    from computer_use_mcp.wayland_protocol import interface
+    return interface(_XML, "zwp_virtual_keyboard_manager_v1", "ZwpVirtualKeyboardManagerV1")
 
 
 class _Keyboard:
@@ -135,21 +109,20 @@ class _Keyboard:
         self._vk = None
 
     def __enter__(self):
+        try:
+            return self._connect()
+        except Exception:
+            if self._d is not None:
+                self._d.disconnect()
+            raise
+
+    def _connect(self):
         from pywayland.client import Display
         from pywayland.protocol.wayland import WlSeat
-        from pywayland.utils import AnonymousFile
 
         MgrClass = _manager_class()
-        env = self.info.env()
-        # Point libwayland at the nested compositor's socket.
-        os.environ_backup = {k: os.environ.get(k) for k in
-                             ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR")}
-        if env.get("XDG_RUNTIME_DIR"):
-            os.environ["XDG_RUNTIME_DIR"] = env["XDG_RUNTIME_DIR"]
-        if env.get("WAYLAND_DISPLAY"):
-            os.environ["WAYLAND_DISPLAY"] = env["WAYLAND_DISPLAY"]
-
-        d = Display()
+        from computer_use_mcp.wayland_protocol import socket_name
+        d = Display(socket_name(self.info))
         d.connect()
         self._d = d
         reg = d.get_registry()
@@ -174,28 +147,28 @@ class _Keyboard:
         d.roundtrip()
         vk = mgr.create_virtual_keyboard(seat)
         km = _XKB_KEYMAP.encode()
-        with AnonymousFile(len(km)) as fd:
+        fd = os.memfd_create("cindro-keyboard-map", os.MFD_CLOEXEC)
+        try:
             os.write(fd, km)
             os.lseek(fd, 0, os.SEEK_SET)
             vk.keymap(1, fd, len(km))  # format 1 = xkb v1
+        finally:
+            os.close(fd)
         d.roundtrip()
         time.sleep(0.05)
         self._vk = vk
         return self
 
     def __exit__(self, *exc):
-        try:
-            if self._d is not None:
+        if self._d is not None:
+            try:
                 self._d.roundtrip()
+            finally:
                 self._d.disconnect()
-        finally:
-            for k, v in getattr(os, "environ_backup", {}).items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
 
     def _key(self, code: int, state: int) -> None:
+        from computer_use_mcp.desktop_control import assert_bot_access
+        assert_bot_access()
         t = int(time.time() * 1000) & 0xFFFFFFFF
         self._vk.key(t, code, state)
         self._d.flush()
@@ -218,17 +191,29 @@ class _Keyboard:
         for ch in text:
             spec = _CHAR_KEYS.get(ch)
             if spec is None:
-                continue
+                raise ValueError("Text requires clipboard input for characters outside the keyboard map")
             self.tap(spec[0], spec[1])
             typed += 1
         return typed
 
     def combo(self, codes: list[int]) -> None:
         """Press codes in order, release in reverse (modifier chord)."""
+        # zwp_virtual_keyboard sends modifier state explicitly. wlroots does
+        # not derive it from synthetic Ctrl/Alt key events (update_state=false).
+        bits = {42: 1, 54: 1, 29: 4, 97: 4, 56: 8, 100: 128, 125: 64, 126: 64}
+        depressed = 0
         for c in codes:
             self._key(c, 1)
+            if c in bits:
+                depressed |= bits[c]
+                self._vk.modifiers(depressed, 0, 0, 0)
+                self._d.flush()
         for c in reversed(codes):
             self._key(c, 0)
+            if c in bits:
+                depressed &= ~bits[c]
+                self._vk.modifiers(depressed, 0, 0, 0)
+                self._d.flush()
 
 
 def type_text(info: SessionInfo, text: str) -> int:

@@ -10,10 +10,9 @@ import CindroSidebar
 Item {
     id: page
 
-    signal openInChat(string sessionId)
+    signal openBot(string botId)
     // Start a brand-new conversation (AppShell routes this to the Chat page and
     // tells JarvisPanel.startNewChat()).
-    signal newChat()
     // Scrub a session's timeline in Mission Control Replay (jarvis#66).
     signal replaySession(string sessionId)
 
@@ -47,6 +46,7 @@ Item {
                     continue
                 sessionsModel.append({
                     "sid": s.id !== undefined ? s.id : "",
+                    "standingBotId": s.standing_bot_id || "",
                     "title": (s.title && s.title.length > 0) ? s.title : "Untitled session",
                     "brain": s.brain !== undefined ? s.brain : "",
                     "model": s.model !== undefined ? s.model : "",
@@ -83,14 +83,8 @@ Item {
             Layout.fillWidth: true
             PageHeader {
                 Layout.fillWidth: true
-                title: "Sessions"
-                subtitle: "Open a past conversation to resume it in Chat, or start a new one."
-            }
-            Widgets.PillButton {
-                label: "+ New chat"
-                primary: true
-                Layout.alignment: Qt.AlignTop
-                onClicked: page.newChat()
+                title: "Conversation archive"
+                subtitle: "Browse past transcripts and manage conversation history."
             }
             Widgets.PillButton {
                 label: "Refresh"
@@ -141,7 +135,7 @@ Item {
             model: sessionsModel
             boundsBehavior: Flickable.StopAtBounds
 
-            ScrollBar.vertical: ScrollBar {
+            ScrollBar.vertical: CindroScrollBar {
                 policy: ScrollBar.AsNeeded
                 width: 5
                 background: Item {}
@@ -155,6 +149,7 @@ Item {
             delegate: Rectangle {
                 id: row
                 required property string sid
+                required property string standingBotId
                 required property string title
                 required property string brain
                 required property string model
@@ -319,8 +314,10 @@ Item {
                             row.confirming = false
                             return
                         }
-                        bridge.openSession(row.sid)
-                        page.openInChat(row.sid)
+                        if (row.standingBotId)
+                            page.openBot(row.standingBotId)
+                        else
+                            page.replaySession(row.sid)
                     }
                 }
 

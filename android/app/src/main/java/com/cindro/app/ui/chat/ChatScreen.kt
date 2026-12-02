@@ -9,9 +9,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ModalBottomSheet
+import com.google.gson.JsonObject
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,7 +47,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeOff
@@ -71,26 +80,39 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.cindro.app.ui.theme.JarvisPalette
+import com.cindro.app.ui.theme.LocalAppearance
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.ui.graphics.lerp
+import com.cindro.app.net.DeviceClient
+import com.cindro.app.voice.VoiceController
+import kotlinx.coroutines.delay
 import com.cindro.app.ui.util.Biometric
 import com.cindro.app.ui.util.HapticButton
 import com.cindro.app.ui.util.HapticIconButton
 import com.cindro.app.ui.util.HapticOutlinedButton
 import com.cindro.app.ui.util.ImageEncoding
-import com.cindro.app.ui.util.JarvisOrb
+import com.cindro.app.ui.face.BotFace
+import com.cindro.app.ui.face.FaceSignals
+import com.cindro.app.ui.face.FaceStates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,12 +128,80 @@ private val DefaultBubblePlacementSpec: FiniteAnimationSpec<IntOffset> =
 fun ChatScreen(
     viewModel: ChatViewModel,
     activity: FragmentActivity,
-    onOpenDrawer: () -> Unit,
+    onBack: () -> Unit,
+    bot: com.cindro.app.protocol.Bot? = null,
+    botSwitcher: @Composable () -> Unit = {},
+    onOpenPanel: (() -> Unit)? = null,
+    readOnly: Boolean = false,
     autoStartVoice: Boolean = false,
+    onOpenConnectors: (() -> Unit)? = null,
+    onOpenSetup: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val appearance = LocalAppearance.current
+    var specialistReview by remember(state.sessionId) { mutableStateOf<String?>(null) }
+    var scopedConnector by remember(state.sessionId) { mutableStateOf<ChatItem.ConnectorSettings?>(null) }
+    scopedConnector?.let { request ->
+        ModalBottomSheet(onDismissRequest = { scopedConnector = null }) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                com.cindro.app.ui.setup.OnboardingConnections(
+                    (activity.application as com.cindro.app.JarvisApp).repository,
+                    activity, enabled = !readOnly,
+                    card = JsonObject().apply {
+                        addProperty("service", request.service)
+                        addProperty("bot_id", request.botId)
+                        addProperty("purpose", request.purpose)
+                    },
+                )
+                if (onOpenConnectors != null) TextButton(onClick = { scopedConnector = null; onOpenConnectors() }) {
+                    Text("Manage all accounts")
+                }
+            }
+        }
+    }
+    specialistReview?.let { id ->
+        com.cindro.app.ui.setup.SpecialistReviewSheet(
+            (activity.application as com.cindro.app.JarvisApp).repository, activity, id, state.sessionId,
+            onDismiss = { specialistReview = null },
+        )
+    }
+    val connection by viewModel.connectionState.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.watchLiveWidgets() }
+    }
     val voicePhase by viewModel.voicePhase.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    var showMemInfo by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val memInfo by viewModel.memInfo.collectAsStateWithLifecycle()
+    if (showMemInfo) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showMemInfo = false },
+            containerColor = JarvisPalette.Surface,
+            title = { Text("Context", color = JarvisPalette.TextPrimary) },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn {
+                    item {
+                        val b = memInfo.first
+                        Text(
+                            if (b == null) "…" else "~${b.get("used_tokens")?.asInt ?: 0} of ${b.get("window")?.asInt ?: 0} tokens · " +
+                                "memory this turn ${b.get("memory_tokens")?.asInt ?: 0} · compactions ${b.get("compactions")?.asInt ?: 0}",
+                            style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary,
+                        )
+                        Text("WHY IT KNEW THAT", style = MaterialTheme.typography.labelSmall, color = JarvisPalette.Accent)
+                        if (memInfo.second.isEmpty()) Text("No memory was injected into this chat yet.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    items(memInfo.second.size) { i ->
+                        val u = memInfo.second[i]
+                        Text("turn ${u.get("turn")?.asInt} · ${u.get("reason")?.asString}: " +
+                            (u.get("text")?.asString ?: u.get("id")?.asString.orEmpty()),
+                            style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextPrimary)
+                    }
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { showMemInfo = false }) { Text("Close") } },
+        )
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
@@ -162,18 +252,54 @@ fun ChatScreen(
         if (micGranted) viewModel.startRecording() else requestMic.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    // Auto-scroll to the newest item; also follows streaming text growth while busy.
-    val lastText = (state.items.lastOrNull() as? ChatItem.Message)?.text
-    LaunchedEffect(state.items.size, state.busy, lastText) {
-        if (state.items.isNotEmpty()) listState.animateScrollToItem(state.items.lastIndex)
+    val newestId = state.items.lastOrNull()?.id
+    val dragged by listState.interactionSource.collectIsDraggedAsState()
+    var follow by remember(state.sessionId) { mutableStateOf(true) }
+    LaunchedEffect(dragged) {
+        if (dragged) follow = false
     }
-
+    LaunchedEffect(follow, dragged) {
+        if (!follow && !dragged && !listState.canScrollForward) follow = true
+    }
+    LaunchedEffect(newestId, state.busy, state.partial.length, state.historyLoading) {
+        if (!follow || dragged || state.historyLoading) return@LaunchedEffect
+        val last = state.items.lastIndex + (if (state.hasOlder) 1 else 0) + (if (state.busy || state.partial.isNotEmpty()) 1 else 0)
+        if (last >= 0) listState.scrollToItem(last)
+    }
+    val colors = MaterialTheme.colorScheme
+    val header = if (appearance.ambient) lerp(colors.background, colors.primary, 0.075f) else colors.background
+    var recentlyCompleted by remember(state.sessionId) { mutableStateOf(false) }
+    LaunchedEffect(state.completedAt) {
+        recentlyCompleted = state.completedAt?.let { System.currentTimeMillis() - it < 1800 } ?: false
+        if (recentlyCompleted) {
+            delay(1800)
+            recentlyCompleted = false
+        }
+    }
+    val latestTool = state.items.lastOrNull { it is ChatItem.ToolCall } as? ChatItem.ToolCall
+    val activeTool = state.busy && latestTool != null && latestTool.ok == null
+    val approval = state.items.any { it is ChatItem.Approval && it.resolved == null }
+    val serverFace = bot?.faceState
+    val faceState = FaceStates.from(FaceSignals(
+        available = connection == DeviceClient.State.CONNECTED && serverFace != FaceStates.OFFLINE,
+        urgent = serverFace == FaceStates.ALERT,
+        awaitingApproval = approval || serverFace == FaceStates.APPROVAL,
+        awaitingUser = serverFace == FaceStates.BLOCKED,
+        paused = serverFace == FaceStates.SLEEPING && !state.busy,
+        listening = voicePhase == VoiceController.Phase.RECORDING,
+        speaking = voicePhase == VoiceController.Phase.SPEAKING,
+        toolRunning = activeTool,
+        workerRunning = serverFace == FaceStates.WORKING,
+        modelTurn = state.busy,
+        verifiedRecently = recentlyCompleted,
+    ))
     Scaffold(
         containerColor = JarvisPalette.Background,
         topBar = {
             if (state.selecting) {
                 ChatSelectionBar(
                     count = state.selected.size,
+                    canDelete = !readOnly,
                     onClose = { viewModel.clearSelection() },
                     onCopy = {
                         copyToClipboard(context, selectedText(state))
@@ -183,21 +309,46 @@ fun ChatScreen(
                 )
             } else {
                 TopAppBar(
-                    title = {},
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (bot != null) {
+                                com.cindro.app.ui.face.BotFace(
+                                    body = bot.body, color = bot.colour, personality = bot.personality, size = 32.dp,
+                                    state = faceState,
+                                )
+                            }
+                            Column {
+                                Text(bot?.name ?: if (readOnly) "Past transcript" else "Conversation", maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                                if (bot != null) Text(
+                                    if (bot.kind == "executive") "Executive" else "Specialist",
+                                    style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary,
+                                )
+                            }
+                        }
+                    },
                     navigationIcon = {
-                        HapticIconButton(onClick = onOpenDrawer) {
-                            Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+                        HapticIconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     },
                     actions = {
-                        if (state.busy) {
+                        if (onOpenPanel != null) {
+                            HapticIconButton(onClick = onOpenPanel) {
+                                Icon(Icons.Filled.Tune, contentDescription = "Bot panel")
+                            }
+                        }
+                        TextButton(onClick = viewModel::toggleDetailed) {
+                            Text(if (state.detailed) "Simple" else "Detailed", style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (state.busy && !readOnly) {
                             HapticIconButton(onClick = viewModel::cancel) {
                                 Icon(Icons.Filled.Stop, contentDescription = "Cancel turn", tint = JarvisPalette.Error)
                             }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = JarvisPalette.Background,
+                        containerColor = header,
                         titleContentColor = JarvisPalette.TextPrimary,
                     ),
                 )
@@ -205,15 +356,26 @@ fun ChatScreen(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+          botSwitcher()
           Box(Modifier.weight(1f).fillMaxWidth()) {
             // Animated empty state for a fresh chat — no more blank "bland" screen.
-            if (state.items.isEmpty()) ChatEmptyState(Modifier.align(Alignment.Center))
+            if (state.historyLoading) ChatLoadingSkeleton(Modifier.fillMaxWidth().padding(16.dp))
+            else if (state.items.isEmpty()) ChatEmptyState(
+                Modifier.align(Alignment.Center),
+                faceState = faceState,
+                bot = bot,
+            )
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(appearance.messageGap.dp),
             ) {
+                if (state.hasOlder) item(key = "older") {
+                    TextButton(onClick = viewModel::loadOlder, enabled = !state.loadingOlder) {
+                        Text(if (state.loadingOlder) "Loading history…" else "Load earlier messages")
+                    }
+                }
                 items(state.items, key = { it.id }) { item ->
                     // Each new bubble fades + slides in as it's added (and animates
                     // out of the way on delete) instead of just popping into place.
@@ -224,21 +386,21 @@ fun ChatScreen(
                     // skipped until the bubble finishes (fade in/out still apply).
                     val streaming = item is ChatItem.Message && item.streaming
                     Box(
-                        Modifier.animateItem(
+                        if (appearance.reducedMotion) Modifier else Modifier.animateItem(
                             placementSpec = if (streaming) null else DefaultBubblePlacementSpec,
                         ),
                     ) {
+                        androidx.compose.runtime.CompositionLocalProvider(LocalDetailedChat provides state.detailed) {
                         ChatBubble(
                             item = item,
+                            onOpenConnectors = onOpenConnectors?.takeUnless { readOnly },
+                            onOpenContextualConnector = if (readOnly) null else ({ scopedConnector = it }),
+                            onOpenSetup = onOpenSetup?.takeUnless { readOnly },
+                            onReviewSpecialist = if (readOnly) null else ({ specialistReview = it }),
                             onApprove = { approval, decision ->
-                                scope.launch {
-                                    val ok = Biometric.authenticate(
-                                        activity,
-                                        title = "Confirm action",
-                                        subtitle = approval.summary,
-                                    )
-                                    if (ok) viewModel.respondApproval(approval.approvalId, decision)
-                                }
+                                // E10: Deny is immediate; any allow is signed with the
+                                // approval key behind the fingerprint (no fallbacks).
+                                if (!readOnly) viewModel.decideApproval(activity, approval, decision)
                             },
                             selecting = state.selecting,
                             selected = item.id in state.selected,
@@ -248,7 +410,8 @@ fun ChatScreen(
                                 else viewModel.startSelection(item.id)
                             },
                             onStreamReveal = viewModel::onStreamReveal,
-                            onWidgetAction = { action ->
+                            onWidgetAction = widget@{ action ->
+                                if (readOnly) return@widget
                                 val open = action.get("open")?.asString
                                 if (!open.isNullOrBlank() &&
                                     (open.startsWith("http://") || open.startsWith("https://"))
@@ -266,12 +429,28 @@ fun ChatScreen(
                                 }
                             },
                         )
+                        }
                     }
                 }
-                // Pulsing "typing" indicator while the brain works (no streamed text yet).
-                if (state.busy) {
-                    item(key = "typing") { TypingIndicator(Modifier.animateItem()) }
+                if (state.partial.isNotEmpty() || state.busy) {
+                    item(key = "typing") {
+                        if (state.partial.isNotEmpty()) ChatMarkdown(state.partial, Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
+                        else TypingIndicator(label = if (activeTool) latestTool?.label ?: "Using a tool…" else "Preparing a response…")
+                    }
                 }
+            }
+            if (!follow && listState.canScrollForward) {
+                val scrollScope = rememberCoroutineScope()
+                androidx.compose.material3.FilledTonalButton(
+                    onClick = {
+                        follow = true
+                        scrollScope.launch {
+                            val last = listState.layoutInfo.totalItemsCount - 1
+                            if (last >= 0) listState.scrollToItem(last)
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                ) { Text("Latest messages") }
             }
           }
 
@@ -282,12 +461,14 @@ fun ChatScreen(
             // input to the top. The model chip lives HERE (part of the chat bar,
             // ChatGPT-style) rather than the top app bar.
             Column(Modifier.imePadding().navigationBarsPadding()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                if (!readOnly) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
                     ChatModelChip(
                         brain = state.brain,
                         model = state.model,
                         onClick = { showModelInfo = true },
                     )
+                    TextButton(onClick = { viewModel.loadMemInfo(); showMemInfo = true }) { Text("Context") }
                 }
                 state.error?.let { err ->
                     Surface(color = JarvisPalette.Error.copy(alpha = 0.15f), modifier = Modifier.fillMaxWidth()) {
@@ -323,7 +504,7 @@ fun ChatScreen(
                     }
                 }
 
-                InputRow(
+                if (!readOnly) InputRow(
                     draft = draft,
                     onDraftChange = {
                         draft = it
@@ -334,6 +515,7 @@ fun ChatScreen(
                     busy = state.busy,
                     hasAttachment = state.pending.isNotEmpty(),
                     voicePhase = voicePhase,
+                    voiceLevel = viewModel.voiceLevel,
                     slashAgents = state.slashAgents,
                     slashSkills = state.slashSkills,
                     onSlashPick = { draft = it },
@@ -388,32 +570,31 @@ fun ChatScreen(
         }
     }
 
-    // Brain/model are fixed for a chat's whole lifetime (no daemon RPC to switch
-    // them mid-session) — this is an info card, not a picker. Start a New chat
-    // from the sidebar to pick a different one.
     if (showModelInfo) {
+        val models by viewModel.modelOptions.collectAsStateWithLifecycle()
+        var provider by remember { mutableStateOf(state.brain ?: "api") }
+        LaunchedEffect(provider) { viewModel.loadModels(provider) }
         AlertDialog(
             onDismissRequest = { showModelInfo = false },
             containerColor = JarvisPalette.Surface,
-            title = { Text("This chat's brain", color = JarvisPalette.TextPrimary) },
+            title = { Text("Conversation model") },
             text = {
-                Column {
-                    Text(
-                        (state.brain?.replaceFirstChar(Char::uppercase) ?: "Cindro default") +
-                            (state.model?.let { "  ·  $it" } ?: ""),
-                        color = JarvisPalette.Accent,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Brain and model are fixed for a chat's lifetime. Start a New chat from " +
-                            "the sidebar to pick a different one.",
-                        color = JarvisPalette.TextSecondary,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    Row {
+                        listOf("claude" to "Claude", "codex" to "Codex", "api" to "API").forEach { (key, label) ->
+                            TextButton(onClick = { provider = key }, enabled = key != provider) { Text(label) }
+                        }
+                    }
+                    models.forEach { model ->
+                        TextButton(enabled = !state.busy, onClick = {
+                            viewModel.switchModel(provider, model.id)
+                            showModelInfo = false
+                        }) { Text(model.label ?: model.id) }
+                    }
+                    if (models.isEmpty()) Text("No models available for this provider.")
                 }
             },
-            confirmButton = { TextButton(onClick = { showModelInfo = false }) { Text("Got it") } },
+            confirmButton = { TextButton(onClick = { showModelInfo = false }) { Text("Done") } },
         )
     }
 }
@@ -422,6 +603,7 @@ fun ChatScreen(
 @Composable
 private fun ChatSelectionBar(
     count: Int,
+    canDelete: Boolean,
     onClose: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
@@ -437,7 +619,7 @@ private fun ChatSelectionBar(
             HapticIconButton(onClick = onCopy) {
                 Icon(Icons.Filled.ContentCopy, contentDescription = "Copy", tint = JarvisPalette.Accent)
             }
-            HapticIconButton(onClick = onDelete) {
+            if (canDelete) HapticIconButton(onClick = onDelete) {
                 Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = JarvisPalette.Error)
             }
         },
@@ -448,11 +630,7 @@ private fun ChatSelectionBar(
     )
 }
 
-/** A compact "brain · model" pill that lives in the chat bar (bottom, above the
- *  composer), echoing ChatGPT's model selector chip — not the top app bar.
- *  Shared by [ChatScreen] (read-only there; tapping shows an info card since a
- *  live session's brain/model can't be switched) and [NewChatScreen] (a real
- *  picker there, since brain/model is still choosable before the first send). */
+/** Current provider and model, with a picker that keeps the same transcript. */
 @Composable
 fun ChatModelChip(brain: String?, model: String?, onClick: () -> Unit) {
     Surface(
@@ -492,6 +670,19 @@ fun ChatModelChip(brain: String?, model: String?, onClick: () -> Unit) {
     }
 }
 
+@Composable
+private fun ChatLoadingSkeleton(modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf(0.76f, 0.55f, 0.86f).forEachIndexed { index, width ->
+            Box(
+                Modifier.fillMaxWidth(width).height(if (index == 1) 42.dp else 62.dp)
+                    .align(if (index == 1) Alignment.End else Alignment.Start)
+                    .background(JarvisPalette.SurfaceVariant, RoundedCornerShape(14.dp)),
+            )
+        }
+    }
+}
+
 /** Concatenate the text of the currently-selected message bubbles, in order. */
 private fun selectedText(state: ChatUiState): String =
     state.items
@@ -504,7 +695,10 @@ private fun selectedText(state: ChatUiState): String =
                 is ChatItem.Diff -> item.patch
                 is ChatItem.ToolCall -> listOfNotNull(item.argsJson, item.output).joinToString("\n")
                 is ChatItem.Approval -> item.summary
+                is ChatItem.ConnectorSettings -> "Connector settings"
+                is ChatItem.SetupReview -> item.name ?: "Setup card"
                 is ChatItem.FileOffer -> item.name
+                is ChatItem.Attachment -> item.title
                 is ChatItem.Widget -> item.title
             }
         }
@@ -516,6 +710,28 @@ private fun copyToClipboard(context: Context, text: String) {
 }
 
 @Composable
+private fun RecordingMeter(source: kotlinx.coroutines.flow.StateFlow<Float>) {
+    val appearance = LocalAppearance.current
+    val signal by source.collectAsStateWithLifecycle()
+    val magnitude by animateFloatAsState(
+        signal.coerceIn(0f, 1f), tween(appearance.duration(110)), label = "microphone amplitude",
+    )
+    val accent = JarvisPalette.Accent
+    androidx.compose.foundation.Canvas(Modifier.size(width = 28.dp, height = 20.dp)) {
+        listOf(0.53f, 0.76f, 1f, 0.76f, 0.53f).forEachIndexed { index, weight ->
+            val height = size.height * (0.14f + magnitude * 0.82f) * weight
+            val x = size.width * (index + 1f) / 6f
+            drawLine(
+                accent, androidx.compose.ui.geometry.Offset(x, (size.height - height) / 2f),
+                androidx.compose.ui.geometry.Offset(x, (size.height + height) / 2f),
+                strokeWidth = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 fun InputRow(
     draft: String,
     onDraftChange: (String) -> Unit,
@@ -525,6 +741,7 @@ fun InputRow(
     // text) is valid and must still be sendable, not just gated on draft text.
     hasAttachment: Boolean = false,
     voicePhase: com.cindro.app.voice.VoiceController.Phase,
+    voiceLevel: kotlinx.coroutines.flow.StateFlow<Float>? = null,
     slashAgents: List<com.cindro.app.protocol.Agent>,
     slashSkills: List<com.cindro.app.protocol.Skill>,
     onSlashPick: (String) -> Unit,
@@ -540,19 +757,23 @@ fun InputRow(
     val recording = voicePhase == com.cindro.app.voice.VoiceController.Phase.RECORDING
     val transcribing = voicePhase == com.cindro.app.voice.VoiceController.Phase.TRANSCRIBING
     val speaking = voicePhase == com.cindro.app.voice.VoiceController.Phase.SPEAKING
+    val preparing = voicePhase == com.cindro.app.voice.VoiceController.Phase.PREPARING
 
     Column(Modifier.fillMaxWidth()) {
-        if (recording || transcribing || speaking) {
+        if (recording || transcribing || speaking || preparing) {
             val label = when {
                 recording -> "Listening… release to send"
-                transcribing -> "Transcribing via Voxtral…"
+                transcribing -> "Converting speech to text…"
+                preparing -> "Preparing audio…"
                 else -> "Speaking…"
             }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
+                if (recording && voiceLevel != null) {
+                    RecordingMeter(voiceLevel)
+                } else Icon(
                     Icons.Filled.GraphicEq,
                     contentDescription = null,
                     tint = JarvisPalette.Accent,
@@ -560,7 +781,7 @@ fun InputRow(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(label, color = JarvisPalette.Accent, style = MaterialTheme.typography.bodySmall)
-                if (speaking) {
+                if (speaking || preparing) {
                     Spacer(Modifier.width(8.dp))
                     HapticIconButton(onClick = onStopSpeaking, modifier = Modifier.size(22.dp)) {
                         Icon(Icons.Filled.VolumeOff, contentDescription = "Stop voice", tint = JarvisPalette.Error)
@@ -633,7 +854,8 @@ fun InputRow(
             TextField(
                 value = draft,
                 onValueChange = onDraftChange,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { testTagsAsResourceId = true }
+                    .testTag("conversation-composer"),
                 placeholder = { Text("Message Cindro…") },
                 maxLines = 5,
                 shape = RoundedCornerShape(14.dp),
@@ -645,8 +867,10 @@ fun InputRow(
                 ),
             )
             Spacer(Modifier.width(6.dp))
-            // While a turn is in flight, the trailing button becomes a Stop control
-            // (mid-turn cancel) so it's reachable without leaving the input row.
+            // While a turn is in flight, Stop sits NEXT TO Send instead of replacing
+            // it: you can interrupt the model, or type a follow-up and send it (the
+            // daemon queues it behind the running turn) — previously Send vanished
+            // for the whole turn, and with a Claude brain busy never even turned on.
             if (busy) {
                 HapticIconButton(onClick = onStop) {
                     Icon(
@@ -655,7 +879,8 @@ fun InputRow(
                         tint = JarvisPalette.Error,
                     )
                 }
-            } else {
+            }
+            if (!busy || draft.isNotBlank() || hasAttachment) {
                 HapticIconButton(
                     onClick = onSend,
                     enabled = !sending && (draft.isNotBlank() || hasAttachment),
@@ -671,15 +896,14 @@ fun InputRow(
     }
 }
 
-// ---- animated empty state for a fresh chat --------------------------------
-/**
- * Shared between an existing session with no messages yet and [NewChatScreen]'s
- * blank landing composer, so both read as the same "Cindro" moment. Fades +
- * slides up on first appearance (same [androidx.compose.animation.core.Animatable]
- * idiom used for the old Home header) instead of just popping in.
- */
 @Composable
-fun ChatEmptyState(modifier: Modifier = Modifier, subtitle: String = DEFAULT_EMPTY_SUBTITLE) {
+fun ChatEmptyState(
+    modifier: Modifier = Modifier,
+    subtitle: String = DEFAULT_EMPTY_SUBTITLE,
+    /** The executive's face state, computed by the caller from real signals ([FaceStates]). */
+    faceState: String = FaceStates.IDLE,
+    bot: com.cindro.app.protocol.Bot? = null,
+) {
     val appear = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(Unit) {
         appear.animateTo(1f, androidx.compose.animation.core.tween(420))
@@ -693,14 +917,17 @@ fun ChatEmptyState(modifier: Modifier = Modifier, subtitle: String = DEFAULT_EMP
             },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        JarvisOrb(size = 132.dp)
+        if (bot == null) {
+            BotFace(state = faceState, size = 104.dp, name = "Cindro")
+        } else {
+            BotFace(body = bot.body, color = bot.colour, personality = bot.personality,
+                state = faceState, size = 104.dp, name = bot.name)
+        }
         androidx.compose.foundation.layout.Spacer(Modifier.height(22.dp))
         Text(
-            "HOW CAN I HELP?",
-            color = JarvisPalette.Accent,
-            fontSize = 17.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-            letterSpacing = 2.5.sp,
+            "How can I help?",
+            color = JarvisPalette.TextPrimary,
+            style = MaterialTheme.typography.headlineSmall,
         )
         androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
         Text(

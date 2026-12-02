@@ -11,4 +11,5 @@
       Ed25519 seed / device secrets, just not AES-GCM wrapped.
     -->
     <exclude domain="sharedpref" path="jarvis_secret_store_plain.xml" />
+    <exclude domain="sharedpref" path="cindro_widget_previews.xml" />
 </full-backup-content>

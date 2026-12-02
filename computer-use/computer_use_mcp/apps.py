@@ -11,6 +11,7 @@ exits right after spawning and systemd would reap the orphaned app.
 from __future__ import annotations
 
 import configparser
+import json
 import os
 import shlex
 import shutil
@@ -18,7 +19,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from computer_use_mcp import session, windows
+from computer_use_mcp import managed_browser, session, windows
 
 # Chromium-family browsers are SINGLE-INSTANCE per --user-data-dir: launching
 # `google-chrome` with the user's default profile reconnects to whatever Chrome
@@ -32,13 +33,40 @@ _CHROMIUM_HINTS = ("chrome", "chromium", "brave", "msedge", "microsoft-edge",
 def _agent_profile_dir(subdir: str) -> Path:
     """A per-agent-session writable dir, e.g. ~/.local/share/jarvis/agent/<sid>/<subdir>."""
     sid = os.environ.get("JARVIS_AGENT_SESSION", "default")
-    base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    d = base / "jarvis" / "agent" / sid / subdir
+    data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "jarvis"
+    d = Path(os.environ.get("JARVIS_DATA_DIR") or data) / "agent" / sid / subdir
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def _isolate_browser_argv(argv: list[str]) -> list[str]:
+
+def _seed_desktop_downloads(profile: str, downloads: str) -> None:
+    """Set the first-run download destination without rewriting a live profile."""
+    preferences = Path(profile) / "Default" / "Preferences"
+    preferences.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        fd = os.open(preferences, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return
+    with os.fdopen(fd, "w", encoding="utf-8") as file:
+        json.dump({"download": {"default_directory": downloads, "directory_upgrade": True,
+                                "prompt_for_download": False}}, file)
+
+def _managed_chromium_flags() -> list[str]:
+    profile = os.environ["JARVIS_DESKTOP_PROFILE_DIR"]
+    downloads = os.environ.get("JARVIS_DESKTOP_DOWNLOADS_DIR")
+    if downloads:
+        _seed_desktop_downloads(profile, downloads)
+    flags = [f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
+             "--ozone-platform=wayland", "--disable-background-mode", "--restore-last-session"]
+    if os.environ.get("CINDRO_ISOLATED_DESKTOP") == "1":
+        # The namespace has no external interface. Only its own loopback engine
+        # bypasses the domain-filtering egress broker; Chromium's sandbox stays on.
+        flags.append("--proxy-server=http://127.0.0.1:3128")
+    return flags
+
+
+def _isolate_browser_argv(argv: list[str], *, managed_profile: bool = True) -> list[str]:
     """For an AGENT-desktop launch of a chromium-family browser, force a private
     --user-data-dir (+ skip first-run prompts) so it opens a FRESH instance inside
     the nested compositor instead of hijacking the user's real Chrome window."""
@@ -47,12 +75,24 @@ def _isolate_browser_argv(argv: list[str]) -> list[str]:
     exe = Path(argv[0]).name.lower()
     if not any(h in exe for h in _CHROMIUM_HINTS):
         return argv
-    if any(a.startswith("--user-data-dir") for a in argv):
-        return argv  # caller already pinned a profile
-    profile = _agent_profile_dir("chrome")
-    # Insert flags right after the binary so they apply before any URL args.
-    return [argv[0], f"--user-data-dir={profile}", "--no-first-run",
-            "--no-default-browser-check"] + argv[1:]
+    managed = os.environ.get("JARVIS_DESKTOP_PROFILE_DIR")
+    if any(a == "--user-data-dir" or a.startswith("--user-data-dir=") for a in argv):
+        if managed:
+            raise ValueError("The bot desktop manages the browser profile for this launch.")
+        return argv  # legacy desktop with an explicit profile
+    # E12.05: a profile the daemon granted this session (browser_profile_use) —
+    # owned by a bot + trust domain, locked to us; vault-bound ones expose a
+    # DevTools port ONLY for the daemon's own login fill (agents can't use CDP there).
+    granted = os.environ.get("JARVIS_BROWSER_PROFILE_DIR", "")
+    if granted:
+        return [argv[0], f"--user-data-dir={granted}", "--remote-debugging-port=0",
+                "--remote-allow-origins=http://127.0.0.1", "--no-first-run",
+                "--no-default-browser-check"] + argv[1:]
+    if managed and managed_profile:
+        return [argv[0], *_managed_chromium_flags(), *argv[1:]]
+    profile = Path(managed) / "other-browsers" / exe if managed else _agent_profile_dir("chrome")
+    return [argv[0], f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", *argv[1:]]
+
 
 APP_DIRS = [
     Path.home() / ".local/share/applications",
@@ -167,10 +207,14 @@ def launch(app: str, wait_for_window: bool = True, timeout: float = 10.0,
     win_scope = info.kind if is_agent else "all"
     before = {w["id"] for w in windows.list_windows(win_scope) if "error" not in w}
 
-    if is_agent:
+    managed = is_agent and managed_browser.enabled()
+    if managed and not os.environ.get("JARVIS_BROWSER_PROFILE_DIR") and managed_browser.owns_program(argv[0]):
+        argv = managed_browser.launch(argv[1:] or ["about:blank"])
+        unit = None
+    elif is_agent:
         # Confine single-instance browsers to a private profile so they open in
         # the nested desktop instead of hijacking the user's real browser window.
-        argv = _isolate_browser_argv(argv)
+        argv = _isolate_browser_argv(argv, managed_profile=not managed)
         # Launch INTO the nested compositor: `swaymsg exec` spawns the process as
         # a child of the nested sway, which inherits that sway's WAYLAND_DISPLAY
         # so the window maps on HEADLESS-1 (never the host seat). systemd-run with

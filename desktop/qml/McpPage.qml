@@ -112,14 +112,236 @@ Item {
             Layout.fillWidth: true
             PageHeader {
                 Layout.fillWidth: true
-                title: "MCP Servers"
-                subtitle: "Tool servers the brain can call. computer-use is built in."
+                title: qsTr("Tool Studio")
+                subtitle: qsTr("See what companions can do and manage additional tool servers.")
             }
             Widgets.PillButton {
                 label: "+ Add"
                 primary: true
                 Layout.alignment: Qt.AlignTop
                 onClicked: addDialog.openFresh()
+            }
+        }
+
+        Card {
+            id: companionTools
+            Layout.fillWidth: true
+            title: qsTr("Companion tools")
+            property bool expanded: false
+            property var rows: []
+            property bool loading: false
+            property string error: ""
+            readonly property var companions: rows.length ? rows[0].access : []
+            readonly property var searchResults: rows.filter(row =>
+                (row.label + " " + row.category + " " + row.description).toLowerCase().includes(query.text.trim().toLowerCase()))
+            function refresh() {
+                loading = true
+                error = ""
+                bridge.policyCall("mcp.studio.native", {})
+            }
+            Connections {
+                target: bridge
+                function onPolicyResult(method, result, error) {
+                    if (method !== "mcp.studio.native") return
+                    companionTools.loading = false
+                    companionTools.rows = result.native_tools || []
+                    companionTools.error = error
+                }
+                function onConnectedChanged() {
+                    if (bridge.connected && companionTools.expanded) companionTools.refresh()
+                }
+                function onTeamChanged() {
+                    if (bridge.connected && companionTools.expanded) companionTools.refresh()
+                }
+                function onPolicyChanged() {
+                    if (bridge.connected && companionTools.expanded) companionTools.refresh()
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Access is checked for each companion before a tool runs.")
+                    color: Tokens.mut
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    wrapMode: Text.WordWrap
+                }
+                Btn {
+                    text: companionTools.expanded ? qsTr("Hide tools") : qsTr("Browse tools")
+                    enabledBtn: bridge.connected
+                    onClicked: {
+                        companionTools.expanded = !companionTools.expanded
+                        if (companionTools.expanded) companionTools.refresh()
+                    }
+                }
+            }
+            RowLayout {
+                visible: companionTools.expanded
+                Layout.fillWidth: true
+                CindroTextField {
+                    id: query
+                    Layout.fillWidth: true
+                    Accessible.name: qsTr("Search companion tools")
+                    placeholderText: qsTr("Search companion tools")
+                    color: Tokens.fg
+                    background: Rectangle { color: Tokens.s2; radius: 8; border.color: Tokens.line2 }
+                }
+                CindroComboBox {
+                    id: companion
+                    Accessible.name: qsTr("Companion")
+                    Layout.maximumWidth: 160
+                    model: companionTools.companions
+                    textRole: "bot"
+                    valueRole: "bot_id"
+                }
+                Btn { text: qsTr("Refresh"); enabledBtn: !companionTools.loading && bridge.connected; onClicked: companionTools.refresh() }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: companionTools.expanded && (companionTools.loading || companionTools.error.length > 0)
+                text: companionTools.loading ? qsTr("Checking access…") : companionTools.error
+                color: companionTools.error ? Tokens.red : Tokens.mut
+                wrapMode: Text.WordWrap
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(270, companionTools.searchResults.length * 70)
+                visible: companionTools.expanded && !companionTools.loading
+                clip: true
+                spacing: 4
+                model: companionTools.searchResults
+                ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
+                delegate: Rectangle {
+                    id: accessRow
+                    required property var modelData
+                    readonly property var access: modelData.access.find(item => item.bot_id === companion.currentValue) || ({})
+                    readonly property string status: access.status || ""
+                    width: ListView.view.width - 8
+                    implicitHeight: accessCopy.implicitHeight + 20
+                    radius: 10
+                    color: Tokens.s2
+                    ColumnLayout {
+                        id: accessCopy
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 10
+                        spacing: 4
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                Layout.fillWidth: true
+                                text: accessRow.modelData.label
+                                elide: Text.ElideRight
+                                color: Tokens.fg
+                                font.family: Theme.fontSans
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                text: ({
+                                    available: qsTr("Available"), approval: qsTr("Approval required"),
+                                    permission: qsTr("Permission required"), configuration: qsTr("Needs a connection"),
+                                    blocked: qsTr("Blocked"), unavailable: qsTr("Unavailable")
+                                })[accessRow.status] || ""
+                                color: accessRow.status === "available" ? Tokens.green
+                                    : accessRow.status === "blocked" ? Tokens.red : Tokens.mut
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: accessRow.access.reason && accessRow.status !== "available"
+                                ? accessRow.access.reason : accessRow.modelData.description
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            color: Tokens.mut
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- E24.07 MCP Studio: everything goes through the gateway -----------
+        ColumnLayout {
+            id: studio
+            Layout.fillWidth: true
+            spacing: 6
+            property var matrix: ({})
+            property bool open: false
+            property string err: ""
+            Connections {
+                target: bridge
+                function onPolicyResult(method, result, error) {
+                    if (method === "mcp.studio.matrix") { studio.matrix = result; studio.err = error }
+                    else if (method === "mcp.pins.approve") bridge.policyCall("mcp.studio.matrix", {})
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: "Agents reach these servers only through Cindro's gateway: they see the tools you grant, every call is checked by your policy, and the servers' keys never leave this computer."
+                    color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
+                }
+                Widgets.PillButton {
+                    label: studio.open ? "Hide studio" : "Tools & access"
+                    onClicked: { studio.open = !studio.open; if (studio.open) bridge.policyCall("mcp.studio.matrix", {}) }
+                }
+            }
+            Text { visible: studio.err.length > 0; text: studio.err; color: Theme.amber; font.pixelSize: 11 }
+            Repeater {
+                model: studio.open ? (studio.matrix.servers || []) : []
+                delegate: Rectangle {
+                    id: srow
+                    required property var modelData
+                    Layout.fillWidth: true
+                    radius: Theme.radiusSm; color: Theme.panelSoft
+                    border.width: 1; border.color: srow.modelData.healthy ? Theme.hairlineSoft : Theme.dangerDim
+                    implicitHeight: scol.implicitHeight + 16
+                    ColumnLayout {
+                        id: scol
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 8
+                        spacing: 4
+                        Text {
+                            text: srow.modelData.name + "  ·  " + srow.modelData.transport
+                                  + "  ·  " + (srow.modelData.healthy ? ("healthy " + srow.modelData.latency_ms + " ms") : ("down: " + srow.modelData.error))
+                                  + (srow.modelData.endpoint_ok ? "" : "  ·  BLOCKED: " + srow.modelData.endpoint_note)
+                            color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.DemiBold
+                        }
+                        Repeater {
+                            model: srow.modelData.tools || []
+                            delegate: RowLayout {
+                                id: trow
+                                required property var modelData
+                                Layout.fillWidth: true; spacing: 8
+                                Text { text: trow.modelData.name; Layout.preferredWidth: 180; elide: Text.ElideRight
+                                       color: Theme.text; font.family: Theme.fontMono; font.pixelSize: 11 }
+                                Text {
+                                    Layout.preferredWidth: 90
+                                    text: trow.modelData.pin && trow.modelData.pin.state ? trow.modelData.pin.state : "not listed yet"
+                                    color: trow.modelData.pin && trow.modelData.pin.state === "quarantined" ? Theme.danger : Theme.textMuted
+                                    font.family: Theme.fontSans; font.pixelSize: 11
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "agents: " + trow.modelData.decision + ((trow.modelData.rule_ids || []).length ? " (" + trow.modelData.rule_ids.join(", ") + ")" : "")
+                                    color: trow.modelData.decision === "deny" ? Theme.danger : trow.modelData.decision === "ask" ? Theme.amber : Theme.ok
+                                    font.family: Theme.fontSans; font.pixelSize: 11
+                                }
+                                Widgets.PillButton {
+                                    visible: !!(trow.modelData.pin && trow.modelData.pin.state === "quarantined")
+                                    label: "Approve " + (trow.modelData.pin && trow.modelData.pin.reason ? "(" + trow.modelData.pin.reason + ")" : "")
+                                    onClicked: bridge.policyCall("mcp.pins.approve", { "server_id": srow.modelData.id, "tool": trow.modelData.name })
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -132,7 +354,7 @@ Item {
             model: mcpModel
             boundsBehavior: Flickable.StopAtBounds
 
-            ScrollBar.vertical: ScrollBar {
+            ScrollBar.vertical: CindroScrollBar {
                 policy: ScrollBar.AsNeeded
                 width: 5
                 background: Item {}
@@ -350,7 +572,7 @@ Item {
                 model: cliMcpModel
                 boundsBehavior: Flickable.StopAtBounds
 
-                ScrollBar.vertical: ScrollBar {
+                ScrollBar.vertical: CindroScrollBar {
                     policy: ScrollBar.AsNeeded
                     width: 5
                     background: Item {}
@@ -457,7 +679,7 @@ Item {
     }
 
     // ===== Add MCP server dialog ============================================
-    Popup {
+    CindroPopup {
         id: addDialog
         anchors.centerIn: Overlay.overlay
         width: Math.min(page.width - 40, 420)
@@ -633,7 +855,7 @@ Item {
                             anchors.fill: parent
                             anchors.margins: 8
                             clip: true
-                            TextArea {
+                            CindroTextArea {
                                 id: pasteField
                                 placeholderText: "{ \"mcpServers\": { \"my-server\": { \"url\": \"https://…\", \"headers\": { \"Authorization\": \"Bearer …\" } } } }"
                                 placeholderTextColor: Theme.textFaint

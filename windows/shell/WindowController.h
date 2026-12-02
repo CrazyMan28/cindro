@@ -2,29 +2,15 @@
 
 // windows/shell/WindowController.h — the Windows window controller.
 //
-// It exposes the EXACT SAME public interface (properties, Q_INVOKABLEs, the
-// modeChanged signal, QML_ELEMENT + QML_SINGLETON) as desktop/src/WindowController.h
-// so the shared, read-only QML (desktop/qml/*), the read-only Bridge, and the
-// copied windows/shell/main.cpp all drive it unchanged. The Linux version is a
-// wlr-layer-shell controller (LayerShellQt); this one uses ONLY portable Qt + Win32:
-//
-//   * "float" / "dock" are both normal top-level QQuickWindows. dock() anchors the
-//     window to the right edge of the current screen's work area (the Windows
-//     analogue of the layer-shell sidebar); float() centers a normal window.
-//   * A system-tray icon (Win32 Shell_NotifyIcon) + a global show/hide hotkey
-//     (Ctrl+Alt+J via RegisterHotKey) toggle the app. Both are serviced through a
-//     QAbstractNativeEventFilter on the GUI thread — no QtWidgets dependency.
-//   * The driving overlay is a transparent, click-through, top-most layered window
-//     (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST) — a minimal compiling
-//     implementation; the agent-cursor glow is drawn by the same shared QML.
-//
-// Same class name + signature surface => byte-identical call sites; the Linux and
-// Windows controllers are selected purely by the include path in their builds.
+// The Windows controller implements the shared QML window interface. It owns
+// floating placement, the optional dock, the tray icon and global voice hotkey.
 
 #include <QAbstractNativeEventFilter>
 #include <QObject>
 #include <QPointer>
+#include <QRect>
 #include <QString>
+#include <QTimer>
 #include <QtQml/qqmlregistration.h>
 
 class QQuickWindow;
@@ -42,7 +28,7 @@ class WindowController : public QObject, public QAbstractNativeEventFilter
     Q_PROPERTY(int dockWidth READ dockWidth CONSTANT)
 
 public:
-    explicit WindowController(QObject *parent = nullptr);
+    explicit WindowController(QObject *parent = nullptr, bool persistPlacement = true);
     ~WindowController() override;
 
     QString mode() const { return m_mode; }
@@ -62,13 +48,27 @@ public:
     Q_INVOKABLE void showOverlay();
     Q_INVOKABLE void hideOverlay();
 
-    // Raise + focus whichever window is currently mapped (used by session.opened).
+    // Present the current surface in response to an explicit user action.
     Q_INVOKABLE void present();
 
     // Switch to the right-anchored sidebar / back to the floating window / hide it.
     Q_INVOKABLE void dock();
     Q_INVOKABLE void undock();
     Q_INVOKABLE void hideDock();
+    void toggleVisibility();
+    void openVoice();
+    bool showNotification(const QString &title, const QString &body);
+
+    // E22.06: the global hotkey is configurable (QSettings "hotkey", or
+    // cindro-sidebar.exe --hotkey "Ctrl+Alt+Space"); default Win+Space. Pressing
+    // it opens Cindro straight on Voice Mode (the voice overlay); again hides.
+    // If Windows refuses the combination (taken / reserved) it falls back to
+    // Ctrl+Alt+J and `hotkey` says which one is active.
+    Q_PROPERTY(QString hotkey READ hotkey NOTIFY hotkeyChanged)
+    QString hotkey() const { return m_hotkeyActive; }
+    Q_INVOKABLE bool setHotkey(const QString &spec);
+    // "Win+Space" -> (MOD_WIN, VK_SPACE). False if it doesn't parse. (Unit-testable.)
+    static bool parseHotkey(const QString &spec, unsigned *mods, unsigned *vk);
 
     // QAbstractNativeEventFilter: services the global hotkey (WM_HOTKEY) and the
     // tray-icon callback message on the GUI thread.
@@ -77,11 +77,17 @@ public:
 
 signals:
     void modeChanged();
+    void hotkeyChanged();
 
 private:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void applyMode(const QString &mode, bool persist);
-    void anchorDockToRight(QQuickWindow *win);   // right-edge geometry for "dock"
-    void centerFloat(QQuickWindow *win);         // centered geometry for "float"
+    QQuickWindow *activeWindow() const;
+    bool needsPresentation() const;
+    void anchorDockToRight(QQuickWindow *win);
+    void restoreFloatPlacement();
+    void updateFloatPlacement();
+    void saveFloatPlacement();
 
     // Tray + global hotkey (Win32). installTray() needs a mapped window's HWND as
     // the callback target, so it is wired after registerWindows().
@@ -89,17 +95,22 @@ private:
     void removeTray();
     void installHotkey();
     void removeHotkey();
-    // Toggle visibility from the hotkey / a tray click.
-    void toggleVisibility();
 
     QPointer<QQuickWindow> m_float;
     QPointer<QQuickWindow> m_dock;
     QPointer<QQuickWindow> m_overlay;
 
-    QString m_mode;          // current mode
-    QString m_initialMode;   // mode loaded from QSettings at construction
+    QString m_mode;
+    QString m_resumeMode;
+    QString m_initialMode;
     const int m_dockWidth = 540;
+    const bool m_persistPlacement;
+    QTimer m_placementTimer;
+    QRect m_normalPlacement;
+    QString m_placementScreen;
+    bool m_floatMaximized = false;
 
-    bool m_trayInstalled = false;
+    quintptr m_trayWindowId = 0;
     bool m_hotkeyInstalled = false;
+    QString m_hotkeyActive;      // the combination actually registered
 };

@@ -1,5 +1,10 @@
 package com.cindro.app
 
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
+
+import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
@@ -9,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
@@ -17,11 +23,14 @@ import com.agentphone.state.AgentPhonePreferences
 import com.cindro.app.fcm.JarvisNotifier
 import com.cindro.app.net.JarvisConnectionService
 import com.cindro.app.ui.AppNav
+import com.cindro.app.ui.theme.InterfaceAppearance
 import com.cindro.app.ui.theme.JarvisTheme
 import com.cindro.app.ui.util.HapticController
 import com.cindro.app.ui.util.Haptics
 import com.cindro.app.ui.util.LocalHaptics
 import com.cindro.app.voice.WakeService
+import com.cindro.app.widget.WidgetPreviewProvider
+import com.cindro.app.widget.WidgetPreviewStore
 
 /**
  * Single-activity host. Extends [FragmentActivity] so the BiometricPrompt (used to gate
@@ -39,8 +48,18 @@ class MainActivity : FragmentActivity() {
 
     // Compose-observable deep-link holders, updated from whichever intent arrives.
     private val deepLinkSession = mutableStateOf<String?>(null)
+    private val deepLinkTranscript = mutableStateOf(false)
+    private val deepLinkBot = mutableStateOf<String?>(null)
     private val deepLinkWake = mutableStateOf(false)
     private val deepLinkAuth = mutableStateOf<String?>(null)
+
+    // E19.11: the boot plays once per launch (not again on rotation)
+    private val bootShown = mutableStateOf(false)
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("boot_shown", bootShown.value)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -70,6 +89,27 @@ class MainActivity : FragmentActivity() {
         // Seed deep-link state from the launching intent (cold start / from background).
         applyIntentExtras(intent)
 
+        // E10.01: once connected, a paired phone without approval keys sets them up
+        // (one fingerprint prompt + one PIN prompt). Without them it cannot approve.
+        // During first-run setup PhoneSetupFlow does this as its own step (E21.05).
+        if ((application as JarvisApp).pairingStore.isPaired && (application as JarvisApp).pairingStore.setupDone &&
+            !com.cindro.app.security.ApprovalKeys.exists("bio")) {
+            val repo = (application as JarvisApp).repository
+            lifecycleScope.launch {
+                repo.connectionState.first { it == com.cindro.app.net.DeviceClient.State.CONNECTED }
+                if (!com.cindro.app.security.ApprovalKeys.exists("bio")) {
+                    val out = com.cindro.app.approvals.ApprovalFlow.enrol(this@MainActivity, repo)
+                    if (out is com.cindro.app.approvals.ApprovalFlow.Outcome.Failed) {
+                        com.cindro.app.security.ApprovalKeys.delete() // try again next launch
+                        android.widget.Toast.makeText(this@MainActivity,
+                            "Fingerprint approvals not set up: ${out.message}", android.widget.Toast.LENGTH_LONG).show()
+                    } else if (out is com.cindro.app.approvals.ApprovalFlow.Outcome.Cancelled) {
+                        com.cindro.app.security.ApprovalKeys.delete()
+                    }
+                }
+            }
+        }
+
         val app = application as JarvisApp
         // One app-wide Haptics + a live "haptics on?" reader (re-read each tap so
         // the Settings toggle applies immediately). Published via LocalHaptics so
@@ -79,23 +119,36 @@ class MainActivity : FragmentActivity() {
             enabled = { app.appPrefs.hapticsEnabled },
         )
 
+        bootShown.value = savedInstanceState?.getBoolean("boot_shown") == true
         setContent {
-            JarvisTheme {
+            val prefs by app.repository.uiPrefs.collectAsState()
+            JarvisTheme(InterfaceAppearance.from(prefs)) {
                 val activity = this
                 CompositionLocalProvider(LocalHaptics provides hapticController) {
                     Surface(modifier = Modifier.fillMaxSize()) {
+                      androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                         AppNav(
                             app = app,
                             activity = activity,
                             deepLinkSessionId = deepLinkSession.value,
+                            deepLinkTranscript = deepLinkTranscript.value,
                             deepLinkWake = deepLinkWake.value,
+                            deepLinkBotId = deepLinkBot.value,
                             deepLinkAuthChallenge = deepLinkAuth.value,
                             onDeepLinkConsumed = {
                                 deepLinkSession.value = null
+                                deepLinkTranscript.value = false
+                                deepLinkBot.value = null
                                 deepLinkWake.value = false
                                 deepLinkAuth.value = null
                             },
                         )
+                        // M4 / E19.11: the boot sequence, once per launch (off in ui.prefs)
+                        val bootOff = prefs?.get("boot")?.takeIf { it.isJsonPrimitive }?.asBoolean == false
+                        if (!bootShown.value && !bootOff) {
+                            com.cindro.app.ui.boot.BootSequence(repo = app.repository) { bootShown.value = true }
+                        }
+                      }
                     }
                 }
             }
@@ -127,13 +180,27 @@ class MainActivity : FragmentActivity() {
         // report a null referrer, so a null referrer is TRUSTED; only a present-but-
         // mismatched host is rejected (so we never silently drop a legitimate deep link).
         if (!isTrustedDeepLinkSource()) return
-        intent.getStringExtra(JarvisNotifier.EXTRA_SESSION_ID)
-            ?.let { deepLinkSession.value = it }
-        if (intent.getBooleanExtra(WakeService.EXTRA_WAKE, false)) deepLinkWake.value = true
+        if (intent.action == WidgetPreviewProvider.ACTION_OPEN_PREVIEW) {
+            val appWidgetId = intent.getIntExtra(
+                AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID,
+            )
+            val expected = intent.data?.takeIf { it.scheme == "cindro-widget" && it.authority == "open" }
+                ?.lastPathSegment
+            deepLinkSession.value = if (expected == null) null else WidgetPreviewStore.placed(this, appWidgetId)
+                ?.takeIf { it.id == expected }?.sessionId
+            deepLinkTranscript.value = deepLinkSession.value != null
+            deepLinkBot.value = null
+            deepLinkWake.value = false
+            deepLinkAuth.value = null
+            return
+        }
+        deepLinkSession.value = intent.getStringExtra(JarvisNotifier.EXTRA_SESSION_ID)
+        deepLinkTranscript.value = false
+        deepLinkBot.value = intent.getStringExtra(JarvisNotifier.EXTRA_BOT_ID)
+        deepLinkWake.value = intent.getBooleanExtra(WakeService.EXTRA_WAKE, false)
         // 2FA + fingerprint cross-device unlock: a tapped "Unlock Cindro" push carries
         // the challenge id; deep-link into the Approve screen.
-        intent.getStringExtra(JarvisNotifier.EXTRA_CHALLENGE_ID)
-            ?.let { deepLinkAuth.value = it }
+        deepLinkAuth.value = intent.getStringExtra(JarvisNotifier.EXTRA_CHALLENGE_ID)
     }
 
     /** Best-effort (NOT a security boundary — getReferrer() is spoofable) check that the

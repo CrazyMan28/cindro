@@ -304,3 +304,61 @@ def test_mouse_move_abs_skips_fallback_when_cursor_pos_unavailable(monkeypatch):
     monkeypatch.setattr(bw, "_cursor_pos", lambda: None)  # GetCursorPos failed
     bw._mouse_move_abs(500, 400)
     assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# (g) multi-monitor input reliability: wait for the async move to land, and
+#     never touch DPI awareness off Windows.
+# ---------------------------------------------------------------------------
+def test_await_cursor_polls_until_move_lands(monkeypatch):
+    seq = iter([(10, 10), (300, 200), (480, 380), (500, 400)])
+    monkeypatch.setattr(bw, "_cursor_pos", lambda: next(seq))
+    monkeypatch.setattr(bw.time, "sleep", lambda s: None)
+    assert bw._await_cursor(500, 400) == (500, 400)
+
+
+def test_mouse_move_abs_waits_for_in_flight_move_before_fallback(monkeypatch):
+    """An injected move still in flight (cursor reads a stale spot for the first
+    polls) must NOT trigger the SetCursorPos fallback once it lands."""
+    calls = _stub_winapi(monkeypatch)
+    seq = iter([(10, 10), (300, 200), (500, 400)])
+    monkeypatch.setattr(bw, "_cursor_pos", lambda: next(seq))
+    monkeypatch.setattr(bw.time, "sleep", lambda s: None)
+    bw._mouse_move_abs(500, 400)
+    assert calls == []
+
+
+def test_ensure_dpi_aware_is_noop_off_windows(monkeypatch):
+    monkeypatch.setattr(bw, "_DPI_DONE", False)
+    monkeypatch.setattr(bw.sys, "platform", "linux")
+    bw._ensure_dpi_aware()          # must not touch ctypes.windll
+    assert bw._DPI_DONE is False
+
+
+# ---------------------------------------------------------------------------
+# (h) labelled desktop-coordinate grid on screenshots
+# ---------------------------------------------------------------------------
+def test_grid_step_keeps_line_count_reasonable():
+    assert bw._grid_step(600) == 50
+    assert bw._grid_step(1000) == 100
+    assert bw._grid_step(2560) == 250
+    assert bw._grid_step(6400) == 1000
+    assert all(span / bw._grid_step(span) <= 12 for span in (300, 1080, 1920, 2560, 4480, 6400, 20000))
+
+
+def test_grid_disabled_for_thumbnails_and_env(monkeypatch):
+    monkeypatch.delenv("CINDRO_SCREENSHOT_GRID", raising=False)
+    assert bw._grid_enabled(None) and bw._grid_enabled(1536)
+    assert not bw._grid_enabled(128)            # selfheal verification thumbnail
+    monkeypatch.setenv("CINDRO_SCREENSHOT_GRID", "0")
+    assert not bw._grid_enabled(1536)
+
+
+def test_draw_grid_marks_the_image_and_keeps_size():
+    from PIL import Image
+
+    rect = bw._screen.Rect(-1920, 459, 1920, 1080)       # the negative-X monitor
+    img = Image.new("RGB", (1536, 864), (255, 255, 255))
+    before = img.tobytes()
+    bw._draw_grid(img, rect, 1536 / 1920)
+    assert img.size == (1536, 864) and img.tobytes() != before

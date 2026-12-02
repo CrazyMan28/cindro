@@ -39,25 +39,27 @@ class Rect:
         return {"x": self.x, "y": self.y, "w": self.w, "h": self.h}
 
 
-def _grim_capture(info: session.SessionInfo, rect: Rect | None, cursor: bool) -> bytes:
+def _grim_capture(info: session.SessionInfo, rect: Rect | None, cursor: bool,
+                  timeout: float = 20) -> bytes:
     cmd = ["grim", "-t", "png"]
     if cursor:
         cmd.append("-c")
     if rect is not None:
         cmd += ["-g", f"{rect.x},{rect.y} {rect.w}x{rect.h}"]
     cmd.append("-")
-    proc = subprocess.run(cmd, capture_output=True, timeout=20, env=info.env())
+    proc = subprocess.run(cmd, capture_output=True, timeout=timeout, env=info.env())
     if proc.returncode != 0 or not proc.stdout:
         raise RuntimeError(f"grim failed: {proc.stderr.decode(errors='replace').strip()}")
     return proc.stdout
 
 
-def _spectacle_capture(info: session.SessionInfo, cursor: bool) -> bytes:
+def _spectacle_capture(info: session.SessionInfo, cursor: bool, timeout: float = 30) -> bytes:
     # spectacle on this KWin intermittently exits 0 but writes NO file (a race in
     # its background/portal path) — the first call often comes back empty and a
     # retry succeeds. Retry a few times here so a single screenshot tool call is
     # reliable instead of pushing the retry onto the model.
     last_err = ""
+    deadline = time.monotonic() + timeout
     attempts = 3
     for i in range(attempts):
         fd, fname = tempfile.mkstemp(suffix=".png", prefix="computer-use-")
@@ -67,7 +69,7 @@ def _spectacle_capture(info: session.SessionInfo, cursor: bool) -> bytes:
             cmd = ["spectacle", "-b", "-n", "-o", fname]
             if cursor:
                 cmd.append("-p")
-            proc = subprocess.run(cmd, capture_output=True, timeout=30, env=info.env())
+            proc = subprocess.run(cmd, capture_output=True, timeout=max(0.01, deadline - time.monotonic()), env=info.env())
             data = b""
             try:
                 with open(fname, "rb") as f:
@@ -86,6 +88,9 @@ def _spectacle_capture(info: session.SessionInfo, cursor: bool) -> bytes:
 
 
 def _grim_available(info: session.SessionInfo) -> bool:
+    if info.kind in {"agent", "sway"}:
+        # Do not permanently switch a failed isolated capture to a host backend.
+        return True
     pref = load_config()["screenshot_tool"]
     if pref == "grim":
         return True
@@ -186,16 +191,17 @@ def take_screenshot(
 
 
 def _capture_png(info: session.SessionInfo, rect: Rect | None,
-                 cursor: bool) -> bytes:
+                 cursor: bool, timeout: float = 20) -> bytes:
     """One raw PNG capture for the given session, choosing grim vs spectacle.
     Shared by take_screenshot() and the video source."""
     if _grim_available(info):
-        return _grim_capture(info, rect, cursor)
-    return _spectacle_capture(info, cursor)
+        return _grim_capture(info, rect, cursor, timeout=timeout)
+    return _spectacle_capture(info, cursor, timeout=timeout)
 
 
 def grab_jpeg_frame(which: str = "agent", *, width: int | None = None,
-                    quality: int = 70, include_cursor: bool = False) -> bytes:
+                    quality: int = 70, include_cursor: bool = False,
+                    capture_timeout: float = 4) -> bytes:
     """Capture a single frame of the session and JPEG-encode it (Pillow).
 
     Used by GET /video/frame and as the per-frame engine of video_source().
@@ -213,7 +219,7 @@ def grab_jpeg_frame(which: str = "agent", *, width: int | None = None,
         )
     bbox = info.bbox
     rect = Rect(bbox["x"], bbox["y"], bbox["w"], bbox["h"])
-    png = _capture_png(info, rect, include_cursor)
+    png = _capture_png(info, rect, include_cursor, timeout=capture_timeout)
     img = PILImage.open(io.BytesIO(png)).convert("RGB")
     if width and img.width > width:
         img.thumbnail((width, 10_000_000), PILImage.LANCZOS)
@@ -224,7 +230,8 @@ def grab_jpeg_frame(which: str = "agent", *, width: int | None = None,
 
 def video_source(which: str = "agent", *, fps: float = 6.0,
                  width: int | None = None, quality: int = 70,
-                 include_cursor: bool = False, max_frames: int | None = None):
+                 include_cursor: bool = False, max_frames: int | None = None,
+                 stop: threading.Event | None = None, max_errors: int = 3):
     """Generator yielding JPEG-encoded frames of the (agent or active) output.
 
     Drives grab_jpeg_frame() on a fixed cadence (configurable fps/width/quality).
@@ -235,21 +242,27 @@ def video_source(which: str = "agent", *, fps: float = 6.0,
     period = 1.0 / max(0.5, float(fps))
     if width is None:
         width = int(load_config().get("video_width", 1280))
-    count = 0
-    while True:
+    count = failures = 0
+    while stop is None or not stop.is_set():
         start = time.monotonic()
         try:
-            yield grab_jpeg_frame(which, width=width, quality=quality,
-                                  include_cursor=include_cursor)
-        except Exception:
-            # Skip a bad frame (compositor not ready / transient grim error).
-            pass
+            frame = grab_jpeg_frame(which, width=width, quality=quality,
+                                    include_cursor=include_cursor)
+            failures = 0
+            yield frame
+        except Exception as exc:
+            failures += 1
+            if failures >= max(1, max_errors):
+                raise RuntimeError(f"Desktop capture failed {failures} times: {exc}") from exc
         count += 1
         if max_frames is not None and count >= max_frames:
             return
         elapsed = time.monotonic() - start
         if elapsed < period:
-            time.sleep(period - elapsed)
+            if stop is None:
+                time.sleep(period - elapsed)
+            else:
+                stop.wait(period - elapsed)
 
 
 def map_to_desktop(x: float, y: float, coord_space: str = "image",

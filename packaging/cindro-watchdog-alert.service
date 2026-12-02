@@ -1,0 +1,10 @@
+[Unit]
+Description=Alert the user that jarvisd failed (systemd gave up restarting it)
+# Started by jarvisd.service OnFailure=. No LLM: cindro-watchdog only sends the
+# alert (phone via the phone server's notify_user, ntfy, desktop) and logs it.
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=
+EnvironmentFile=-%h/.config/jarvis/watchdog.env
+ExecStart=%h/.local/bin/cindro-watchdog alert --priority critical --title "Cindro is down" --reason "jarvisd hit its systemd restart limit (crash loop) and was stopped. See: journalctl --user -u jarvisd"

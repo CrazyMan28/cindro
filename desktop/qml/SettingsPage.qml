@@ -498,7 +498,7 @@ Item {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
 
-        ScrollBar.vertical: ScrollBar {
+        ScrollBar.vertical: CindroScrollBar {
             policy: ScrollBar.AsNeeded
             width: 5
             background: Item {}
@@ -524,6 +524,63 @@ Item {
                     busy: page.saving
                     Layout.alignment: Qt.AlignTop
                     onClicked: page.save()
+                }
+            }
+
+            // ===== E15.13 proactive + E45.05 connections =====================
+            ProactiveCard {}
+            ConnectionsCard {}
+
+            // ===== Server (E43.03) ==========================================
+            // This app can drive a REMOTE cindro-core (the R710 VM) over the
+            // tailnet with its own device key, instead of a daemon on this machine.
+            Widgets.SectionCard {
+                id: serverCard
+                Layout.fillWidth: true
+                property string result: ""
+                Connections {
+                    target: bridge
+                    function onPairingResult(ok, message) { serverCard.result = (ok ? "✓ " : "✗ ") + message }
+                }
+                Text {
+                    text: "// SERVER"
+                    color: Theme.accent
+                    font.family: Theme.fontDisplay; font.pixelSize: 11
+                    font.letterSpacing: Theme.trackMid; font.weight: Font.DemiBold
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Connected to: " + bridge.serverLabel
+                    color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 13
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: !bridge.remote
+                    text: "To use cindro-core from this computer: on the server run “Pair a desktop app” (it shows a 6-digit code), then enter its address and the code here."
+                    color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.WordWrap
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: !bridge.remote
+                    spacing: 8
+                    Widgets.StyledField { id: serverUrl; Layout.fillWidth: true; placeholder: "cindro-core.tailnet:8796" }
+                    Widgets.StyledField { id: serverCode; Layout.preferredWidth: 110; placeholder: "123456" }
+                    Widgets.PillButton {
+                        label: "Pair"; primary: true
+                        enabledBtn: serverUrl.text.trim().length > 0 && serverCode.text.trim().length === 6
+                        onClicked: { serverCard.result = "Pairing…"; bridge.pairWithServer(serverUrl.text, serverCode.text) }
+                    }
+                }
+                Widgets.PillButton {
+                    visible: bridge.remote
+                    label: "Use this computer's daemon instead"
+                    onClicked: bridge.forgetServer()
+                }
+                Text {
+                    visible: serverCard.result.length > 0
+                    text: serverCard.result
+                    color: serverCard.result.indexOf("✓") === 0 ? Theme.success : Theme.amber
+                    font.family: Theme.fontSans; font.pixelSize: 12
                 }
             }
 
@@ -764,6 +821,10 @@ Item {
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap
                 }
+                SpeechSetupCard {
+                    Layout.fillWidth: true
+                    onConfigured: { bridge.loadSettings(); bridge.listVoices() }
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 14
@@ -850,7 +911,7 @@ Item {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: "The default voice is used everywhere Cindro speaks — read-back, voice mode, and phone calls (when it calls you and when it answers)."
+                    text: "Used for chat playback when a bot inherits the server voice."
                     color: Theme.textMuted
                     font.family: Theme.fontSans
                     font.pixelSize: 12
@@ -2593,6 +2654,131 @@ Item {
                 font.weight: Font.DemiBold
                 Layout.topMargin: 2
                 Layout.leftMargin: 2
+            }
+
+            // ---- E12.07: Passwords (model-blind vault) --------------------------------
+            Widgets.SectionCard {
+                id: vaultCard
+                Layout.fillWidth: true
+                property var entries: []
+                property var profiles: []
+                property string err: ""
+                Component.onCompleted: if (bridge.connected) bridge.vaultList()
+                Connections {
+                    target: bridge
+                    function onVaultListed(entries, profiles, error) {
+                        vaultCard.entries = entries; vaultCard.profiles = profiles; vaultCard.err = error
+                    }
+                }
+                Text { text: "Passwords"; color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.Medium }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: "Saved here, encrypted on this computer. Cindro logs bots in by filling the page itself — a bot never sees a password. The first login to a site, and sites set to “ask me each time”, need your fingerprint."
+                    color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 12
+                }
+                Repeater {
+                    model: vaultCard.entries
+                    delegate: RowLayout {
+                        id: vrow
+                        required property var modelData
+                        Layout.fillWidth: true; spacing: 8
+                        Text { Layout.fillWidth: true; elide: Text.ElideRight
+                               text: vrow.modelData.origin + "  ·  " + vrow.modelData.username
+                                     + "  ·  " + (vrow.modelData.mode === "auto" ? "logs in by itself" : "asks each time")
+                                     + (vrow.modelData.source === "vaultwarden" ? "  ·  Vaultwarden" : "")
+                               color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12 }
+                        Widgets.PillButton { label: "Delete"; visible: vrow.modelData.source !== "vaultwarden"
+                                             onClicked: bridge.vaultRemove(vrow.modelData.id) }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 6
+                    CindroTextField { id: vOrigin; Layout.fillWidth: true; placeholderText: "https://site.example"
+                                color: Theme.text; placeholderTextColor: Theme.textFaint
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                    CindroTextField { id: vUser; implicitWidth: 140; placeholderText: "username"
+                                color: Theme.text; placeholderTextColor: Theme.textFaint
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                    CindroTextField { id: vPass; implicitWidth: 140; placeholderText: "password"; echoMode: TextInput.Password
+                                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                                color: Theme.text; placeholderTextColor: Theme.textFaint
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 6
+                    CindroComboBox { id: vProfile; implicitWidth: 200
+                               model: vaultCard.profiles.filter(function(p) { return p.vault_bound })
+                                                       .map(function(p) { return p.id + " · " + p.bot_id + " · " + p.trust_domain }) }
+                    CindroComboBox { id: vMode; implicitWidth: 170; model: ["ask me each time", "log in by itself"] }
+                    Widgets.PillButton {
+                        label: "Save login"; primary: true
+                        enabledBtn: bridge.connected && vOrigin.text.length > 0 && vPass.text.length > 0
+                        onClicked: {
+                            bridge.vaultAdd(vOrigin.text.trim(), vUser.text.trim(), vPass.text,
+                                            vProfile.currentText.split(" · ")[0] || "",
+                                            vMode.currentIndex === 1 ? "auto" : "ask")
+                            vPass.text = ""   // gone from the UI right away
+                            vOrigin.text = ""; vUser.text = ""
+                        }
+                    }
+                    Text { text: vaultCard.err; color: Theme.amber; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight }
+                }
+            }
+
+            // ---- E10: approvals = your phone's fingerprint; recovery PIN ------------
+            Widgets.SectionCard {
+                id: approvalsCard
+                Layout.fillWidth: true
+                property var st: ({})
+                property string msg: ""
+                Component.onCompleted: if (bridge.connected) bridge.loadRecoveryPinStatus()
+                Connections {
+                    target: bridge
+                    function onRecoveryPinStatus(status) { approvalsCard.st = status }
+                    function onRecoveryPinResult(ok, message) { approvalsCard.msg = message }
+                    function onConnectedChanged() { if (bridge.connected) bridge.loadRecoveryPinStatus() }
+                }
+                Text {
+                    text: "Approvals"
+                    color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.Medium
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: (approvalsCard.st.approval_phones || []).length > 0
+                          ? "Every approval is signed on your phone with your fingerprint. This computer only forwards them. "
+                            + (approvalsCard.st.approval_phones || []).length + " phone(s) can approve."
+                          : "No phone can approve yet — open the Cindro app on your phone to set up fingerprint approvals. "
+                            + "Until then the recovery PIN below is the only way to approve."
+                    color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 12
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: "Recovery PIN: " + (approvalsCard.st.set ? "set" : "not set")
+                          + (approvalsCard.st.usable === false ? " (only usable after a lost phone is revoked)" : "")
+                          + (approvalsCard.st.locked_until > Date.now() ? " — locked after wrong tries" : "")
+                    color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12
+                }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 8
+                    CindroTextField { id: curPin; visible: approvalsCard.st.set === true; implicitWidth: 120
+                                placeholderText: "current PIN"; echoMode: TextInput.Password
+                                color: Theme.text; placeholderTextColor: Theme.textFaint
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                    CindroTextField { id: newPin; implicitWidth: 120; placeholderText: "new PIN (6–12)"; echoMode: TextInput.Password
+                                color: Theme.text; placeholderTextColor: Theme.textFaint
+                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
+                    Widgets.PillButton {
+                        label: approvalsCard.st.set ? "Change PIN" : "Set recovery PIN"
+                        enabledBtn: bridge.connected && newPin.text.length >= 6
+                        onClicked: { bridge.setRecoveryPin(newPin.text, curPin.text); newPin.text = ""; curPin.text = "" }
+                    }
+                    Text { text: approvalsCard.msg; color: Theme.textFaint; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight }
+                }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: "Lost your phone? Revoke it below — its approval keys stop working at once. Pair the new phone and it sets up its keys (or confirm with the recovery PIN)."
+                    color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
+                }
             }
 
             // ---- Pair a phone -----------------------------------------------

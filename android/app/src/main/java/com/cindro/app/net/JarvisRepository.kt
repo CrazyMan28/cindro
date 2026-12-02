@@ -1,5 +1,12 @@
 package com.cindro.app.net
 
+import com.cindro.app.files.MobileWorkspace
+import com.cindro.app.files.WorkspaceEntry
+import com.cindro.app.files.WorkspacePage
+import com.cindro.app.files.WORKSPACE_FILE_LIMIT
+import com.cindro.app.files.WORKSPACE_UPLOAD_LIMIT
+import java.security.MessageDigest
+
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.cindro.app.crypto.DeviceIdentity
@@ -7,10 +14,12 @@ import com.cindro.app.data.HostPort
 import com.cindro.app.data.PairingStore
 import com.cindro.app.data.SecretStore
 import com.cindro.app.protocol.Agent
+import com.cindro.app.protocol.ActionRecord
 import com.cindro.app.protocol.BrainEvent
 import com.cindro.app.protocol.CliMcp
 import com.cindro.app.protocol.FileOffer
 import com.cindro.app.protocol.McpServer
+import com.cindro.app.protocol.NativeTool
 import com.cindro.app.protocol.MemoryEntry
 import com.cindro.app.protocol.MirrorFrame
 import com.cindro.app.protocol.ModelInfo
@@ -25,11 +34,22 @@ import com.cindro.app.protocol.Tier
 import com.cindro.app.protocol.TodayItem
 import com.cindro.app.protocol.TrustRule
 import com.cindro.app.protocol.WsResponse
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
+import java.util.TimeZone
 
 /**
  * Single process-wide gateway to the daemon over the authed device WebSocket. Owns the
@@ -41,14 +61,77 @@ class JarvisRepository(
     private val identity: DeviceIdentity,
     private val pairingStore: PairingStore,
     private val secretStore: SecretStore,
+    outboxFile: java.io.File? = null,
+    onPairingAccessLost: (String) -> Unit = {},
 ) {
     private val client = DeviceClient(
         identity = identity,
         pairingStore = pairingStore,
-        onAuthFailure = { /* surfaced via state; pairing screen handles re-pair */ },
+        onPairingAccessLost = onPairingAccessLost,
     )
 
+    // --- E05.05: server unreachable -> cached view + held outbox ---------------
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val outbox = Outbox(outboxFile)
+    private val flushLock = Mutex()
+    private val _outboxCount = MutableStateFlow(outbox.size())
+    /** Messages typed while cindro-core was unreachable, waiting to be sent once. */
+    val outboxCount: StateFlow<Int> = _outboxCount.asStateFlow()
+    /** Sessions the UI is showing; on reconnect they resume from their last seq. */
+    private val viewed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    init {
+        // Track the newest rendered seq per session (resume cursor).
+        client.events.onEach { if (it.seq >= 0) outbox.noteSeq(it.sessionId, it.seq) }.launchIn(scope)
+        // Every (re)authentication: resume viewed sessions, then flush the outbox.
+        client.state.onEach { st ->
+            if (st == DeviceClient.State.CONNECTED) {
+                scope.launch { resumeAndFlush() }
+                scope.launch { refreshActions() }
+                startHeartbeat()
+            } else {
+                heartbeatJob?.cancel()
+            }
+        }.launchIn(scope)
+    }
+
+    // E04.02: tell the server this phone is alive every 30 s (3 missed => offline).
+    private var heartbeatJob: kotlinx.coroutines.Job? = null
+    private fun startHeartbeat() {
+        heartbeatJob?.cancel()
+        heartbeatJob = scope.launch {
+            while (true) {
+                val next = runCatching { client.request("device.heartbeat", JsonObject(), timeoutMs = 10_000) }
+                    .getOrNull()?.result?.get("next_heartbeat_ms")?.takeIf { it.isJsonPrimitive }?.asLong
+                kotlinx.coroutines.delay((next ?: 30_000L).coerceIn(5_000L, 60_000L))
+            }
+        }
+    }
+
+    private suspend fun resumeAndFlush() {
+        val ids = viewed.toList()
+        if (ids.isNotEmpty()) {
+            val params = Params.of("mode" to "add")
+            params.add("session_ids", JsonArray().apply { ids.forEach { add(it) } })
+            val since = outbox.sinceSeqFor(ids)
+            if (since.size() > 0) params.add("since_seq", since)
+            runCatching { client.request("session.subscribe", params) }
+        }
+        flushOutbox()
+    }
+
+    private suspend fun flushOutbox() = flushLock.withLock {
+        for (item in outbox.items()) {
+            val resp = runCatching { client.request(item.method, item.params) }.getOrNull()
+                ?: return@withLock // still unreachable: keep everything, retry next connect
+            // A definite answer (accepted, idempotent replay, or refused) clears it.
+            outbox.ack(item.requestId)
+            _outboxCount.value = outbox.size()
+        }
+    }
+
     val connectionState: StateFlow<DeviceClient.State> get() = client.state
+    val policyGeneration: StateFlow<Long> get() = client.policyGeneration
     val lastError: StateFlow<String?> get() = client.lastError
     val events: SharedFlow<SessionEvent> get() = client.events
 
@@ -69,6 +152,96 @@ class JarvisRepository(
     /** session.opened pushes: a new session was created (any surface) — open its chat. */
     val sessionOpened: SharedFlow<SessionOpened> get() = client.sessionOpened
 
+    /** E10: this phone's device id (set once authed). */
+    val deviceId: String? get() = client.deviceId
+    val approvalResolved: SharedFlow<String> get() = client.approvalResolved
+    val approvalOutcomes get() = client.approvalOutcomes
+    val pendingApprovals get() = client.pendingApprovals
+    val actions: StateFlow<List<ActionRecord>> get() = client.actions
+    private val _actionError = MutableStateFlow<String?>(null)
+    val actionError: StateFlow<String?> = _actionError.asStateFlow()
+
+    suspend fun refreshActions() {
+        try {
+            client.request("action.list").orThrow()
+            _actionError.value = null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: JarvisRpcException) {
+            _actionError.value = if (e.code == "unknown_method" || e.code == "forbidden")
+                "Action history requires a newer version of Cindro Core." else e.message
+        } catch (e: Exception) {
+            _actionError.value = "Cindro Core could not load action history."
+        }
+    }
+
+    suspend fun cancelAction(id: String) {
+        client.request("action.cancel", Params.of("action_id" to id)).orThrow()
+    }
+
+    suspend fun getAction(id: String): ActionRecord? =
+        ActionRecord.parse(client.request("action.get", Params.of("action_id" to id)).orThrow())
+
+    suspend fun testSecurityJudge() {
+        client.request("judge.profile.test", timeoutMs = 80_000).orThrow()
+    }
+
+    /** E10.04: every pending approval with its challenge. */
+    suspend fun approvalPending(): JsonObject = client.request("approval.pending").orThrow()
+
+    /** E10.01: enrolment nonce (also the Keystore attestation challenge). */
+    suspend fun approvalKeyChallenge(): JsonObject = client.request("device.approval_key.challenge").orThrow()
+
+    suspend fun approvalKeyRegister(params: JsonObject): JsonObject =
+        client.request("device.approval_key.register", params).orThrow()
+
+    /** E10.07: allow WITH a signed proof {key, scope, sig}; a deny passes proof = null. */
+    suspend fun respondApprovalProof(sessionId: String, approvalId: String, decision: String,
+                                     proof: JsonObject?) {
+        val p = Params.of("session_id" to sessionId, "approval_id" to approvalId, "decision" to decision)
+        if (proof != null) p.add("proof", proof)
+        client.request("approval.respond", p).orThrow()
+    }
+
+    /** E11.04: incidents with evidence links. */
+    suspend fun incidents(): JsonObject = client.request("incidents.list", Params.of("limit" to 50)).orThrow()
+
+    /** E10.08: stop everything — never behind a fingerprint. */
+    suspend fun estop(reason: String = "stopped from the phone"): JsonObject =
+        client.request("estop.trigger", Params.of("reason" to reason)).orThrow()
+
+    /** E08.09: bound policy asks with the structured card. */
+    val approvalCards: SharedFlow<com.cindro.app.protocol.ApprovalCardEvent> get() = client.approvalCards
+
+    /** E04.07: devices.changed pushes (refresh the Devices card). */
+    val devicesChanged: SharedFlow<Unit> get() = client.devicesChanged
+
+    // ---- E18.01 interface prefs (server-side, synced across devices) ----------
+    val uiPrefs: StateFlow<com.google.gson.JsonObject?> get() = client.uiPrefs
+    /** E19.09: routed notifications (live + replayed on reconnect). */
+    val notifyEvents: Flow<JsonObject> get() = client.notifyEvents
+    /** E19.07: the Agent Phone's call/screening events relayed by the daemon. */
+    val phoneEvents: kotlinx.coroutines.flow.SharedFlow<com.google.gson.JsonObject> get() = client.phoneEvents
+    /** M4 / E19.10: approvals waiting on you (Home tab badge). */
+    val pendingApprovalCount: StateFlow<Int> get() = client.pendingApprovalCount
+    suspend fun loadUiPrefs() { runCatching { client.setUiPrefs(rpc("ui.prefs.get")) } }
+    suspend fun setUiPrefs(patch: com.google.gson.JsonObject) {
+        val cur = client.uiPrefs.value?.deepCopy() ?: com.google.gson.JsonObject()
+        patch.entrySet().forEach { (k, v) -> cur.add(k, v) }
+        client.setUiPrefs(cur) // optimistic
+        runCatching { client.setUiPrefs(rpc("ui.prefs.set", com.google.gson.JsonObject().apply { add("prefs", patch) })) }
+            .onFailure { loadUiPrefs() }
+    }
+    /** "simple" | "detailed" for one screen: its override, else the global level. */
+    fun detailFor(screen: String): String {
+        val p = client.uiPrefs.value ?: return "simple"
+        return p.getAsJsonObject("screens")?.get(screen)?.takeIf { it.isJsonPrimitive }?.asString
+            ?: p.get("detail")?.takeIf { it.isJsonPrimitive }?.asString ?: "simple"
+    }
+
+    /** E04.01: server + laptop + phone with lent tools and work waiting. */
+    suspend fun devicesOverview(): JsonObject = client.request("devices.overview").orThrow()
+
     /** auth.challenge pushes (no-Firebase unlock requests) for the background service. */
     val authChallenges: SharedFlow<com.cindro.app.protocol.AuthChallenge> get() = client.authChallenges
 
@@ -82,8 +255,19 @@ class JarvisRepository(
     fun disconnect() = client.shutdown()
 
     /** Events scoped to one session, mapped to their BrainEvent payload. */
-    fun eventsFor(sessionId: String): Flow<BrainEvent> =
-        events.filter { it.sessionId == sessionId }.map { it.event }
+    val onboarding: StateFlow<JsonObject?> get() = client.onboarding
+
+    suspend fun watchOnboarding(sessionId: String) {
+        viewed += sessionId
+        val params = Params.of("mode" to "add")
+        params.add("session_ids", JsonArray().apply { add(sessionId) })
+        client.request("session.subscribe", params).orThrow()
+    }
+
+    fun eventsFor(sessionId: String): Flow<SessionEvent> {
+        viewed += sessionId
+        return events.filter { it.sessionId == sessionId }
+    }
 
     // --- read tier ---------------------------------------------------------
 
@@ -92,15 +276,29 @@ class JarvisRepository(
         return r.getAsJsonArray("sessions")?.toObjects()?.map(Session::from) ?: emptyList()
     }
 
-    suspend fun history(sessionId: String, limit: Int = 200): List<BrainEvent> {
-        val r = client.request(
-            "session.history",
-            Params.of("session_id" to sessionId, "limit" to limit),
-        ).orThrow()
-        return r.getAsJsonArray("events")?.toObjects()?.map { evObj ->
-            // history events may be wrapped as {ev:{...}} or be the raw event.
-            BrainEvent.from(evObj.getAsJsonObject("ev") ?: evObj)
-        } ?: emptyList()
+    suspend fun historyPage(sessionId: String, beforeSeq: Int? = null): ChatHistoryPage {
+        if (beforeSeq == null) {
+            client.request("session.subscribe", Params.of(
+                "mode" to "add",
+                "session_ids" to JsonArray().apply { add(sessionId) },
+            )).orThrow()
+        }
+        val r = client.request("session.history", Params.of(
+            "session_id" to sessionId, "limit" to 80, "compact" to true, "before_seq" to beforeSeq,
+        )).orThrow()
+        val rows = r.getAsJsonArray("events")?.toObjects().orEmpty()
+        val latest = r.get("last_seq")?.asInt ?: rows.maxOfOrNull { it.get("seq")?.asInt ?: -1 } ?: -1
+        if (beforeSeq == null && latest >= 0) outbox.noteSeq(sessionId, latest)
+        viewed += sessionId
+        val session = r.getAsJsonObject("session")
+        return ChatHistoryPage(
+            rows.map { BrainEvent.from(it.getAsJsonObject("ev") ?: it) },
+            r.get("oldest_seq")?.asInt?.takeIf { it >= 0 && r.get("has_more")?.asBoolean == true },
+            latest,
+            session?.get("state")?.asString,
+            session?.get("standing_bot_id")?.takeIf { it.isJsonPrimitive }?.asString?.isNotBlank() == true ||
+                session?.get("target_ref")?.asString == "executive-onboarding",
+        )
     }
 
     suspend fun listTasks(): List<QueuedTask> {
@@ -165,8 +363,15 @@ class JarvisRepository(
     }
 
     /** Send a turn; [images] are (mime, base64) pairs attached as session.send images. */
-    suspend fun send(sessionId: String, text: String, images: List<Pair<String, String>> = emptyList()) {
-        val params = Params.of("session_id" to sessionId, "text" to text)
+    suspend fun send(
+        sessionId: String, text: String, images: List<Pair<String, String>> = emptyList(),
+        messageId: String? = null,
+    ) {
+        val params = Params.of(
+            "session_id" to sessionId, "text" to text,
+            "request_id" to messageId, "client_message_id" to messageId,
+            "time_zone" to TimeZone.getDefault().id,
+        )
         if (images.isNotEmpty()) {
             val arr = JsonArray()
             images.forEach { (mime, b64) ->
@@ -177,7 +382,16 @@ class JarvisRepository(
             }
             params.add("images", arr)
         }
-        client.request("session.send", params).orThrow()
+        // E05.05: every send carries a request_id and sits in the outbox until the
+        // server answers. Unreachable => it stays held (no error) and is sent once
+        // after reconnecting; the daemon deduplicates by request_id (E05.02).
+        val rid = outbox.enqueue("session.send", params)
+        _outboxCount.value = outbox.size()
+        viewed += sessionId
+        val resp = runCatching { client.request("session.send", params) }.getOrNull() ?: return
+        outbox.ack(rid)
+        _outboxCount.value = outbox.size()
+        resp.orThrow()
     }
 
     suspend fun cancel(sessionId: String) {
@@ -187,6 +401,17 @@ class JarvisRepository(
     /** Permanently delete a session (daemon cancels/tears it down first, then drops the row). */
     suspend fun deleteSession(sessionId: String) {
         client.request("session.delete", Params.of("session_id" to sessionId)).orThrow()
+    }
+
+    /** E06.10: hold | resume | retry | cancel on a task of the fabric. */
+    suspend fun taskAction(action: String, id: String) {
+        require(action in setOf("hold", "resume", "retry", "cancel")) { "bad task action" }
+        client.request("task.$action", Params.of("id" to id)).orThrow()
+    }
+
+    /** E06.10: pin a task to a device ("" = anywhere, "server", "laptop"). */
+    suspend fun taskReassign(id: String, affinity: String) {
+        client.request("task.reassign", Params.of("id" to id, "device_affinity" to affinity)).orThrow()
     }
 
     suspend fun queueTask(text: String, whenAt: Long? = null) {
@@ -200,13 +425,16 @@ class JarvisRepository(
     // --- biometric tier ----------------------------------------------------
 
     /** Respond to an approval card. Caller MUST have passed the BiometricPrompt first. */
-    suspend fun respondApproval(sessionId: String, approvalId: String, decision: String) {
+    suspend fun respondApproval(sessionId: String, approvalId: String, decision: String,
+                                scope: String? = null) {
         client.request(
             "approval.respond",
             Params.of(
                 "session_id" to sessionId,
                 "approval_id" to approvalId,
                 "decision" to decision,
+                // E08.09: task | standing turn the approval into a grant.
+                "scope" to scope?.takeIf { it == "task" || it == "standing" },
             ),
         ).orThrow()
     }
@@ -245,10 +473,10 @@ class JarvisRepository(
     }
 
     /** TTS: text -> {audioB64, mime}. Defaults to mp3 (ExoPlayer/MediaPlayer plays it). */
-    suspend fun voiceTts(text: String, voice: String? = null, format: String = "mp3"): Pair<String, String>? {
+    suspend fun voiceTts(text: String, fallbackVoice: String? = null, format: String = "mp3", sessionId: String? = null): Pair<String, String>? {
         val r = client.request(
             "voice.tts",
-            Params.of("text" to text, "voice" to voice, "format" to format),
+            Params.of("text" to text, "fallback_voice" to fallbackVoice, "format" to format, "session_id" to sessionId),
             timeoutMs = 60_000,
         ).orThrow()
         val b64 = r.get("audio_b64")?.takeIf { !it.isJsonNull }?.asString ?: return null
@@ -296,9 +524,50 @@ class JarvisRepository(
         return b64 to mime
     }
 
+    suspend fun workspaceRoots(): List<MobileWorkspace> =
+        client.request("workspace.mobile.roots").orThrow().getAsJsonArray("roots").map {
+            MobileWorkspace.from(it.asJsonObject)
+        }
+
+    suspend fun workspaceEntries(rootId: String, directory: String, after: String = ""): WorkspacePage {
+        val response = client.request("workspace.mobile.entries", Params.of(
+            "root_id" to rootId, "directory" to directory, "after" to after,
+        )).orThrow()
+        val entries = response.getAsJsonArray("entries").map { WorkspaceEntry.from(it.asJsonObject) }
+        return WorkspacePage(entries, response.get("next").asString)
+    }
+
+    suspend fun workspaceBytes(rootId: String, path: String): ByteArray {
+        val response = client.request("workspace.mobile.read", Params.of("root_id" to rootId, "path" to path),
+            timeoutMs = 45_000).orThrow()
+        val encoded = response.get("data_b64").asString
+        require(encoded.length <= ((WORKSPACE_FILE_LIMIT + 2) / 3) * 4) { "File exceeds the download limit." }
+        val bytes = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP)
+        val sha = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        require(sha == response.get("sha256").asString) { "Downloaded file could not be verified." }
+        return bytes
+    }
+
+    suspend fun uploadWorkspaceFile(rootId: String, directory: String, name: String, bytes: ByteArray) {
+        require(bytes.size <= WORKSPACE_UPLOAD_LIMIT) { "Files can be uploaded up to 11 MiB." }
+        val encoded = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        client.request("workspace.mobile.upload", Params.of(
+            "root_id" to rootId, "directory" to directory, "name" to name, "data_b64" to encoded,
+        ), timeoutMs = 45_000).orThrow()
+    }
+
     // --- settings / models (parity with desktop) ---------------------------
 
     suspend fun getSettings(): JsonObject = client.request("settings.get").orThrow()
+
+    suspend fun desktopBudget(): JsonObject = client.request("desktop.budget.get").orThrow()
+
+    suspend fun setDesktopBudget(cpuPercent: Int, memoryMiB: Int, activeCap: Int? = null): JsonObject =
+        client.request("desktop.budget.set", Params.of("cpu_percent" to cpuPercent, "memory_mib" to memoryMiB).apply {
+            activeCap?.let { addProperty("active_cap", it) }
+        }).orThrow()
+
+    suspend fun desktopResourceUsage(): JsonObject = client.request("desktop.list").orThrow()
 
     /** Apply a settings patch (biometric tier). Caller MUST clear the BiometricPrompt. */
     suspend fun setSettings(patch: JsonObject) {
@@ -325,6 +594,11 @@ class JarvisRepository(
     }
 
     // --- MCP servers -------------------------------------------------------
+
+    suspend fun listNativeTools(): List<NativeTool> {
+        val result = client.request("mcp.studio.native").orThrow()
+        return result.getAsJsonArray("native_tools")?.toObjects()?.map(NativeTool::from).orEmpty()
+    }
 
     suspend fun listMcp(): List<McpServer> {
         val r = client.request("mcp.list").orThrow()
@@ -493,6 +767,56 @@ class JarvisRepository(
 
     // --- agents (custom subagents) -----------------------------------------
 
+    // ---- E15 / E17 / E45: one generic call for the proactive screen ---------------
+    suspend fun rpc(method: String, params: com.google.gson.JsonObject = com.google.gson.JsonObject()): com.google.gson.JsonObject =
+        client.request(method, params).orThrow()
+
+    // ---- E14 brains ---------------------------------------------------------------
+    val modelEvents get() = client.modelEvents
+
+    suspend fun modelsOverview(refresh: Boolean = false): JsonObject =
+        client.request("models.overview", Params.of("refresh" to refresh)).orThrow()
+
+    suspend fun authProblems(): List<String> {
+        val a = client.request("auth.health").orThrow()
+        return a.entrySet().filter { !it.key.startsWith("_") && it.value.isJsonObject &&
+            it.value.asJsonObject.get("ok")?.takeIf { v -> v.isJsonPrimitive }?.asBoolean == false }
+            .map { (k, v) -> "$k: ${v.asJsonObject.get("detail")?.asString.orEmpty()}" }
+    }
+
+    // ---- E13 the team -------------------------------------------------------------
+    suspend fun listBots(detailed: Boolean): List<com.cindro.app.protocol.Bot> {
+        val r = client.request("bots.list", Params.of("detailed" to detailed)).orThrow()
+        return r.getAsJsonArray("bots")?.toObjects()?.map(com.cindro.app.protocol.Bot::from) ?: emptyList()
+    }
+
+    suspend fun botPanel(id: String): com.cindro.app.protocol.BotPanel =
+        com.cindro.app.protocol.BotPanel.from(client.request("bots.panel", Params.of("id" to id)).orThrow())
+
+    suspend fun botStanding(id: String): String =
+        client.request("bots.standing", Params.of("id" to id)).orThrow().get("session_id")?.asString.orEmpty()
+
+    suspend fun botConversation(id: String): BotConversation {
+        val result = client.request("bots.standing", Params.of("id" to id)).orThrow()
+        val sid = result.get("session_id")?.asString.orEmpty()
+        check(sid.isNotBlank()) { "The server returned no conversation." }
+        val bot = result.getAsJsonObject("bot")
+        val identity = bot ?: client.request("bots.get", Params.of("id" to id)).orThrow()
+        return BotConversation(sid, com.cindro.app.protocol.Bot.from(identity), serverEcho = bot != null)
+    }
+
+    suspend fun botStage(id: String, stage: String): String? =
+        client.request("bots.stage.set", Params.of("id" to id, "stage" to stage)).orThrow()
+            .get("approval_id")?.takeIf { it.isJsonPrimitive }?.asString
+
+    suspend fun botArchive(id: String, archive: Boolean) {
+        client.request(if (archive) "bots.archive" else "bots.restore", Params.of("id" to id)).orThrow()
+    }
+
+    suspend fun hideSuggestion(bot: String, id: String) {
+        client.request("bots.suggestion.hide", Params.of("id" to bot, "suggestion_id" to id)).orThrow()
+    }
+
     suspend fun listAgents(): List<Agent> {
         val r = client.request("agents.list").orThrow()
         return r.getAsJsonArray("agents")?.toObjects()?.map(Agent::from) ?: emptyList()
@@ -559,11 +883,19 @@ class JarvisRepository(
     // --- computer: mirror + remote drive + take-over -----------------------
 
     /** Start the live video mirror for a session (biometric tier). Returns {width,height}. */
-    suspend fun mirrorStart(sessionId: String): Pair<Int, Int> {
-        val r = client.request("mirror.start", Params.of("session_id" to sessionId)).orThrow()
+    suspend fun mirrorStart(sessionId: String, width: Int = 960, fps: Int = 4): Pair<Int, Int> {
+        val r = client.request("mirror.start", Params.of("session_id" to sessionId, "width" to width, "fps" to fps)).orThrow()
         val w = r.get("width")?.takeIf { !it.isJsonNull }?.asInt ?: 0
         val h = r.get("height")?.takeIf { !it.isJsonNull }?.asInt ?: 0
         return w to h
+    }
+
+    /** Cleanup must survive the Computer ViewModel's coroutine cancellation. */
+    fun releaseComputerViewing(sessionId: String, handBack: Boolean) {
+        scope.launch {
+            if (handBack) runCatching { desktopControl(sessionId, "end") }
+            mirrorStop(sessionId)
+        }
     }
 
     suspend fun mirrorStop(sessionId: String) {
@@ -572,10 +904,17 @@ class JarvisRepository(
 
     /** Remote-drive: forward a tap/scroll into the session's nested desktop. */
     suspend fun remoteInput(sessionId: String, kind: String, params: JsonObject) {
-        params.addProperty("session_id", sessionId)
         params.addProperty("kind", kind)
-        client.request("input.event", params).orThrow()
+        client.request("desktop.input", Params.of("session_id" to sessionId).apply { add("event", params) }).orThrow()
     }
+
+    suspend fun desktopApps(sessionId: String, app: String? = null): JsonObject =
+        client.request("desktop.apps", Params.of("session_id" to sessionId, "operation" to if (app == null) "list" else "launch").apply {
+            app?.let { addProperty("app", it) }
+        }).orThrow()
+
+    suspend fun desktopControl(sessionId: String, operation: String): JsonObject =
+        client.request("desktop.takeover.$operation", Params.of("session_id" to sessionId)).orThrow()
 
     /** Take over the laptop's real screen (biometric). Caller MUST clear the prompt. */
     suspend fun takeOver(sessionId: String?) {
@@ -664,7 +1003,10 @@ class JarvisRepository(
             "session.list", "session.history", "task.list",
             "settings.get", "model.list", "mcp.list", "mcp.cli_list",
             "plugins.catalog", "plugins.list",
+            "models.overview", "auth.chatgpt.status", "auth.chatgpt.limits",
             "memory.list", "memory.search",
+            "memory.get", "memory.revisions", "memory.timeline", "memory.usage", "memory.compactions",
+            "memory.expand", "memory.life", "memory.bots", "context.budget", "history.expand",
             "skills.list", "skills.get", "skills.today" -> Tier.READ
 
             "session.create", "session.send", "session.cancel", "session.delete",
@@ -677,6 +1019,8 @@ class JarvisRepository(
 
             // Biometric: anything that changes config/secrets or seizes the screen.
             "approval.respond", "settings.set", "mcp.add",
+            "profile.set", "profile.remove", "capacity.set",
+            "auth.chatgpt.login", "auth.chatgpt.cancel", "auth.chatgpt.logout",
             "take_over.request", "file.push",
             "mirror.start", "mirror.stop" -> Tier.BIOMETRIC
 
@@ -684,5 +1028,12 @@ class JarvisRepository(
         }
     }
 }
+
+data class ChatHistoryPage(
+    val events: List<BrainEvent>, val beforeSeq: Int?, val lastSeq: Int, val state: String?,
+    val serverEcho: Boolean,
+)
+
+data class BotConversation(val sessionId: String, val bot: com.cindro.app.protocol.Bot, val serverEcho: Boolean)
 
 class JarvisRpcException(val code: String, message: String) : Exception(message)

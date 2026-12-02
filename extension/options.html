@@ -42,8 +42,10 @@
 
   <h2>Cindro co-worker side panel</h2>
   <p class="hint">The side panel chat connects to the desktop daemon's control
-     WebSocket. Token is in <code>~/.config/jarvis/control_token</code> on this
-     machine (the desktop daemon's control token).</p>
+     WebSocket. Easiest: use a pairing code from the desktop app. To paste by
+     hand, use the ADMIN token in <code>~/.config/jarvis/admin/admin_token</code>
+     on this machine (<code>control_token</code> is the restricted engine token
+     and can't answer approvals).</p>
   <label for="controlPort">Cindro control port</label>
   <input id="controlPort" type="number" value="8795">
   <label for="controlToken">Cindro control token</label>

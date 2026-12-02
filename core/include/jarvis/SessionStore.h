@@ -41,6 +41,8 @@ struct SessionRow {
     qint64 created = 0; // unix ms
     qint64 updated = 0; // unix ms
 
+    QString standingBotId; // populated from the canonical mapping on reads
+
     QJsonObject toJson() const;
 };
 
@@ -145,12 +147,19 @@ public:
 
     // --- sessions ---------------------------------------------------------
     // Insert a new session row (created/updated stamped now). Returns false on error.
-    bool create(const SessionRow &row);
+    bool create(const SessionRow &row, const QString &standingBotId = {});
+    QString standingSession(const QString &botId);
+    QString standingBot(const QString &sessionId);
+    bool adoptStandingSession(const QString &botId, const QString &sessionId);
+    bool promoteExecutiveSession(const QString &sessionId);
+    bool restoreStandingExecutiveSession(const QString &setupId, const QString &standingId);
     std::optional<SessionRow> get(const QString &id);
     QVector<SessionRow> list();
     bool updateState(const QString &id, const QString &state);
     bool updateTitle(const QString &id, const QString &title);
     bool updateThreadId(const QString &id, const QString &threadId);
+    // E16.11 brain switch: new brain/model, thread cleared (the new brain starts fresh).
+    bool updateBrain(const QString &id, const QString &brain, const QString &model);
     // Persistent goal + auto-continuation bookkeeping (jarvis#76 item 9).
     bool setGoals(const QString &id, const QString &goals);
     bool setContinuationCount(const QString &id, int count);
@@ -161,9 +170,55 @@ public:
     // --- events -----------------------------------------------------------
     // Append an event; sequence number is assigned monotonically per session.
     // Returns the assigned seq, or -1 on error.
-    int appendEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
+    // tsOut (optional) receives the unix-ms timestamp stored with the row.
+    int appendEvent(const QString &sessionId, const NormalizedBrainEvent &ev,
+                    qint64 *tsOut = nullptr);
     // Events for a session ordered by seq ascending. limit<=0 => all.
     QVector<StoredEvent> listEvents(const QString &sessionId, int limit = 0);
+    // E05.01 resume: events with seq > sinceSeq, ascending, at most `limit`
+    // (clamped 1..5000). *hasMore is set when more rows remain after the page.
+    QVector<StoredEvent> eventsSince(const QString &sessionId, int sinceSeq, int limit,
+                                     bool *hasMore = nullptr);
+    // Highest seq stored for the session, -1 when it has no events.
+    int lastSeq(const QString &sessionId);
+    bool hasUserMessage(const QString &sessionId, const QString &messageId);
+    bool hasTeammateMessage(const QString &sessionId, qint64 messageId);
+
+    // Server-authored widget revisions are scoped to a session, with the first
+    // sequence anchoring the card and the latest sequence carrying its content.
+    struct WidgetHistory {
+        int originSeq = -1;
+        qint64 updated = 0;
+        QJsonObject latest;
+    };
+    std::optional<WidgetHistory> widgetHistory(const QString &sessionId, const QString &widgetId);
+    std::optional<StoredEvent> latestWidgetEvent(const QString &sessionId);
+    int recentWidgetEventCount(const QString &sessionId, qint64 since);
+    QHash<QString, QJsonObject> liveWidgetBindings(const QString &sessionId);
+    QString chatWidgetSession(const QString &widgetId);
+    bool hasAttachment(const QString &sessionId, const QString &fileId);
+
+    // Windowed, render-ready history for opening a chat (the "fast open" path).
+    // Walks the session's events NEWEST-first and returns up to `maxItems`
+    // renderable events (ascending), so opening a 10k-event session costs the
+    // same as opening a 50-event one. Compaction (all lossless for rendering):
+    //   * consecutive `thinking` chunks are coalesced into ONE event (the API
+    //     brain persists one row per streamed delta — thousands per turn);
+    //   * kinds no transcript renders (usage, thread_started, driving.state,
+    //     unknown) are dropped;
+    //   * when maxFieldChars > 0, oversized text fields (message/thinking text,
+    //     tool output, diff patch) are cut to that many chars and the event is
+    //     tagged {"truncated":true,"full_chars":N}.
+    // If supplied, project runs on each returned event before text is capped.
+    // beforeSeq < 0 => start from the newest event; otherwise only events with
+    // seq < beforeSeq (the cursor from the previous page's `oldestSeq`).
+    struct HistoryPage {
+        QVector<StoredEvent> events; // ascending by seq
+        bool hasMore = false;        // older events remain before oldestSeq
+        int oldestSeq = -1;          // raw seq of the oldest row consumed (-1 = none)
+    };
+    HistoryPage historyPage(const QString &sessionId, int beforeSeq, int maxItems, int maxFieldChars = 0,
+                            NormalizedBrainEvent (*project)(NormalizedBrainEvent) = nullptr);
     // Cross-session full-text search over message/thinking text and tool
     // outputs (FTS5-ranked, LIKE fallback). Optional sessionId narrows to one
     // session; contextWindow (clamped 0..5) events either side ride along.

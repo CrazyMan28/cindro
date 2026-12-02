@@ -76,13 +76,20 @@ app.add_middleware(
 async def auth_middleware(request: Request, call_next):
     if request.url.path == "/health" or request.method == "OPTIONS":
         return await call_next(request)
-    if not auth.request_ok(request):
+    kind, rec = auth.request_scope(request)
+    if kind is None:
         return JSONResponse(
             status_code=401,
             content={"error": "Unauthorized",
                      "message": "Invalid or missing bearer token"},
         )
-    return await call_next(request)
+    from jarvis_mcp import scope
+
+    tok = scope.current.set(rec)  # None for the owner's full token
+    try:
+        return await call_next(request)
+    finally:
+        scope.current.reset(tok)
 
 
 @app.get("/health")

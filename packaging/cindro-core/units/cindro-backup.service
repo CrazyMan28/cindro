@@ -1,0 +1,21 @@
+[Unit]
+Description=Cindro encrypted backup on cindro-core (jarvis.db + state; secrets and admin/ excluded)
+Documentation=https://github.com/CrazyMan28/jarvis/blob/main/docs/BACKUP_PULL_CONTRACT.md
+
+[Service]
+Type=oneshot
+User=cindro
+Group=cindro
+Environment=JARVIS_CONFIG_DIR=/srv/cindro/state/config
+Environment=JARVIS_DATA_DIR=/srv/cindro/state/data
+Environment=HOME=/srv/cindro/state/home
+# The host may export a PYTHONPATH that breaks even stdlib-only scripts.
+Environment=PYTHONPATH=
+# Backups land in /srv/cindro/backups (0700, cindro); the phone pulls them (E41).
+# Recipients: <config>/backup_recipients.txt, created by `cindro-backup init-key`.
+Environment=CINDRO_BACKUP_DIR=/srv/cindro/backups
+EnvironmentFile=-/srv/cindro/state/config/backup.env
+ExecStart=/opt/cindro/bin/cindro-backup run
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3600

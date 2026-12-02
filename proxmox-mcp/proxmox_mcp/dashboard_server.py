@@ -355,10 +355,17 @@ def _method_allowed(method: str) -> bool:
 
 
 def control_token() -> str:
-    try:
-        return CONTROL_TOKEN_FILE.read_text().strip()
-    except OSError:
-        return ""
+    # E44.01: the dashboard answers operator approvals and edits settings, so it
+    # needs the co-located jarvisd's ADMIN token (<dir>/admin/admin_token next
+    # to the legacy control_token, which is now the restricted engine token).
+    for path in (CONTROL_TOKEN_FILE.parent / "admin" / "admin_token", CONTROL_TOKEN_FILE):
+        try:
+            tok = path.read_text().strip()
+        except OSError:
+            continue
+        if tok:
+            return tok
+    return ""
 
 
 async def _jarvisd_call(calls: list[tuple[str, dict]]) -> list[dict]:

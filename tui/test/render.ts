@@ -17,6 +17,18 @@ export async function render(
   opts?: Parameters<typeof testRender>[1],
 ): Promise<Setup> {
   const setup = await testRender(node, opts)
+  const waitForFrame = setup.waitForFrame
+  setup.waitForFrame = async (predicate, options) => {
+    if (options?.maxPasses !== undefined) return waitForFrame(predicate, options)
+    // An idle renderer can still be waiting for a WebSocket response or Markdown worker.
+    const deadline = performance.now() + 2500
+    while (performance.now() < deadline) {
+      await Bun.sleep(20)
+      const frame = setup.captureCharFrame()
+      if (await predicate(frame)) return frame
+    }
+    return waitForFrame(predicate, options)
+  }
   active.push(setup)
   return setup
 }

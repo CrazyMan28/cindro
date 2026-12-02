@@ -31,6 +31,7 @@ Item {
     property var voiceList: []                    // [{id,label}] from voice.list_voices
     property string permissionLevel: "medium"     // high | medium | low
     property bool autoUpdate: true
+    property string recoveryPin: ""               // E10.14 (set on Finish when 6–12 digits)
     property bool hasCli: true                     // codex OR claude on PATH
     property bool mistralKeySet: false             // a Mistral key already exists
     property string mistralKey: ""                 // key typed in step (iii)
@@ -40,6 +41,10 @@ Item {
     property string phoneSid: ""                   // Twilio Account SID (secret)
     property string phoneAuth: ""                  // Twilio Auth Token (secret)
     property string phoneFrom: ""                  // Twilio From Number
+    // E13.09: the life interview -> specialist proposals (hired on Finish).
+    property string lifeAnswers: ""
+    property var proposals: []                     // [{name, identity, why, stage}]
+    property var hireNames: ({})                   // name -> true when picked
 
     function load() {
         if (!bridge || !bridge.connected) return
@@ -64,6 +69,14 @@ Item {
                                   ? s.permission_level : "medium"
             wiz.autoUpdate = (s.auto_update === undefined) ? true : (s.auto_update === true)
             voiceCombo.syncFromState()
+        }
+        function onTeamResult(method, result, error) {
+            if (method === "bots.propose" && error.length === 0) {
+                wiz.proposals = result.proposals || []
+                var h = {}
+                for (var i = 0; i < wiz.proposals.length; i++) h[wiz.proposals[i].name] = true
+                wiz.hireNames = h
+            }
         }
         function onVoicesListed(voices) {
             wiz.voiceList = voices !== undefined ? voices : []
@@ -109,6 +122,8 @@ Item {
             patch["api_keys"] = { "mistral": wiz.mistralKey.trim() }
         if (bridge && bridge.connected)
             bridge.saveSettings(patch)
+        if (bridge && bridge.connected && /^[0-9]{6,12}$/.test(wiz.recoveryPin))
+            bridge.setRecoveryPin(wiz.recoveryPin, "")
         // Optional Phone & Twilio (step v) — phone.config is a SEPARATE control
         // method from settings.set, so send it on its own. Only include a secret
         // when the user actually typed one; all-blank => nothing sent (skipped).
@@ -118,6 +133,12 @@ Item {
             if (wiz.phoneAuth.trim().length > 0) pp["twilio_auth_token"]  = wiz.phoneAuth.trim()
             if (wiz.phoneFrom.trim().length > 0) pp["twilio_from_number"] = wiz.phoneFrom.trim()
             if (Object.keys(pp).length > 0) bridge.phoneConfigSet(pp)
+            // E13.09: hire the specialists the user kept (they start supervised).
+            for (var pi = 0; pi < wiz.proposals.length; pi++) {
+                var pr = wiz.proposals[pi]
+                if (wiz.hireNames[pr.name] === true)
+                    bridge.teamCall("bots.hire", { "bot": { "name": pr.name, "identity": pr.identity, "stage": "supervised" } })
+            }
         }
         wiz.finished()
     }
@@ -128,7 +149,6 @@ Item {
         color: Theme.bgDeep
         opacity: 0.96
     }
-    HudFx { anchors.fill: parent; dense: true }
     MouseArea { anchors.fill: parent; hoverEnabled: true }   // block pass-through
 
     // ---- wizard card -------------------------------------------------------
@@ -166,10 +186,10 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 14
-                ArcReactor {
+                BotFace {
                     size: 52
-                    thinking: false
                     Layout.alignment: Qt.AlignVCenter
+                    state: "idle"
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -257,6 +277,87 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: "Saved as a memory so I can address you by name. Optional — leave blank to skip."
+                        color: Theme.textFaint
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
+                    Rectangle { Layout.fillWidth: true; height: 1; color: Theme.hairlineSoft; Layout.topMargin: 4 }
+                    Text {
+                        text: "What fills your week? (school, coding, a homelab, email, money…)"
+                        color: Theme.text
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                    }
+                    Text {
+                        // E45.12: the first-wave order, said once in setup.
+                        Layout.fillWidth: true
+                        text: "Connect GitHub and your personal Google first (Settings → Connections). School Google and Canvas come in a later update."
+                        color: Theme.textFaint
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
+                    Widgets.StyledField {
+                        id: lifeField
+                        Layout.fillWidth: true
+                        text: wiz.lifeAnswers
+                        placeholder: "e.g. I'm in school, I code games on GitHub and run a homelab"
+                        onTextChanged: { wiz.lifeAnswers = text; proposeTimer.restart() }
+                    }
+                    Timer {
+                        id: proposeTimer
+                        interval: 600
+                        onTriggered: if (bridge && bridge.connected && wiz.lifeAnswers.trim().length > 3)
+                                         bridge.teamCall("bots.propose", { "answers": wiz.lifeAnswers })
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        visible: wiz.proposals.length > 0
+                        Repeater {
+                            model: wiz.proposals
+                            delegate: Rectangle {
+                                id: chip
+                                required property var modelData
+                                readonly property bool on: wiz.hireNames[modelData.name] === true
+                                radius: Theme.radiusXs
+                                implicitWidth: chipRow.implicitWidth + 16
+                                implicitHeight: 34
+                                color: on ? Theme.accentDim : Theme.surfaceDeep
+                                border.width: 1
+                                border.color: on ? Theme.accent : Theme.hairlineSoft
+                                RowLayout {
+                                    id: chipRow
+                                    anchors.centerIn: parent
+                                    spacing: 6
+                                    BotFace {
+                                        size: 20
+                                        still: true
+                                        bodyName: (chip.modelData.identity || {}).body || "blob"
+                                        color: (chip.modelData.identity || {}).colour || "#f4f4f5"
+                                    }
+                                    Text { text: chip.modelData.name; color: Theme.text; font.pixelSize: 12 }
+                                }
+                                ToolTip.visible: chipMouse.containsMouse
+                                ToolTip.text: chip.modelData.why || ""
+                                MouseArea {
+                                    id: chipMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    onClicked: {
+                                        var h = Object.assign({}, wiz.hireNames)
+                                        h[chip.modelData.name] = !chip.on
+                                        wiz.hireNames = h
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        visible: wiz.proposals.length > 0
+                        Layout.fillWidth: true
+                        text: "I'll add these specialists to your team. They start supervised: every change asks you first. Tap to drop one."
                         color: Theme.textFaint
                         font.family: Theme.fontSans
                         font.pixelSize: 11
@@ -483,6 +584,30 @@ Item {
                         Widgets.StyledSwitch {
                             checked: wiz.autoUpdate
                             onToggled: function(v) { wiz.autoUpdate = v }
+                        }
+                    }
+                    // E10.14: the recovery PIN — the only way in if your phone is lost.
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text {
+                            text: "Recovery PIN"
+                            color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 13
+                        }
+                        Text {
+                            Layout.fillWidth: true; wrapMode: Text.WordWrap
+                            text: "Approvals happen on your phone with your fingerprint. This PIN (6–12 digits) "
+                                  + "unlocks Cindro only if your phone is lost or can't be reached. 3 wrong tries lock it for 30 minutes."
+                            color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11
+                        }
+                        CindroTextField {
+                            implicitWidth: 200
+                            placeholderText: "Recovery PIN"
+                            echoMode: TextInput.Password
+                            inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData
+                            color: Theme.text; placeholderTextColor: Theme.textFaint
+                            onTextChanged: wiz.recoveryPin = text
+                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft }
                         }
                     }
                     Item { Layout.fillHeight: true }

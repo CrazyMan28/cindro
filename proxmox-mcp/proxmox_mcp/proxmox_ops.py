@@ -1,4 +1,4 @@
-"""Pure decision logic + qm/pvesh shellouts for the Proxmox workload manager.
+"""Read-only PVE inventory and the existing on-host workload manager.
 
 Kept as two halves on purpose: the shellout helpers below are the only things
 that ever spawn a subprocess (monkeypatch `run` in tests), and every decision
@@ -10,8 +10,113 @@ unit-testable without a real qm/pvesh binary anywhere near CI.
 from __future__ import annotations
 
 import json
+import os
+import re
+import ssl
 import subprocess
 import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+
+from proxmox_mcp.provision import DEFAULT_API, ProvisionError, load_token
+
+
+class InventoryError(RuntimeError):
+    """An inventory failure safe to show to the caller."""
+
+
+class Inventory:
+    """HTTPS GET-only client. Proxmox ACLs filter the visible inventory."""
+
+    def __init__(self, url: str, token_id: str, secret: str, ca_file: str | None = None,
+                 *, transport: httpx.BaseTransport | None = None):
+        try:
+            endpoint = urlsplit(url)
+            valid = (endpoint.scheme == "https" and endpoint.hostname and endpoint.port != 0
+                     and endpoint.username is None and not endpoint.query and not endpoint.fragment
+                     and endpoint.path.rstrip("/") == "/api2/json")
+        except ValueError:
+            valid = False
+        if not valid:
+            raise InventoryError("inventory URL must be an HTTPS Proxmox /api2/json endpoint")
+        if (not isinstance(token_id, str) or not isinstance(secret, str)
+                or not re.fullmatch(r"[^@!\s=]+@[^@!\s=]+![A-Za-z0-9_.-]+", token_id)
+                or not re.fullmatch(r"[A-Za-z0-9_-]+", secret)):
+            raise InventoryError("invalid Proxmox inventory token file")
+        try:
+            tls = ssl.create_default_context(cafile=ca_file)
+        except (OSError, ValueError):
+            raise InventoryError("cannot load the Proxmox inventory CA") from None
+        self._client = httpx.Client(
+            base_url=url.rstrip("/") + "/", verify=tls, transport=transport,
+            trust_env=False, follow_redirects=False, timeout=10.0,
+            headers={"Authorization": f"PVEAPIToken={token_id}={secret}", "Accept": "application/json"},
+        )
+
+    @classmethod
+    def from_environment(cls, *, transport: httpx.BaseTransport | None = None):
+        token_file = os.environ.get("PROXMOX_INVENTORY_TOKEN_FILE")
+        credentials_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+        if not token_file and credentials_dir:
+            token_file = str(Path(credentials_dir) / "pve_inventory_token")
+        if not token_file:
+            raise InventoryError("configure a least-privilege Proxmox inventory API token")
+        try:
+            token_id, secret = load_token(token_file)
+        except (ProvisionError, OSError, KeyError, TypeError, ValueError):
+            raise InventoryError("cannot read a private Proxmox inventory API token file") from None
+        ca_file = os.environ.get("PROXMOX_INVENTORY_CA_FILE")
+        if not ca_file and credentials_dir:
+            path = Path(credentials_dir) / "pve_inventory_ca"
+            ca_file = str(path) if path.is_file() else None
+        return cls(os.environ.get("PROXMOX_INVENTORY_URL") or DEFAULT_API,
+                   token_id, secret, ca_file, transport=transport)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self._client.close()
+
+    def _resources(self, kind: str) -> list[dict]:
+        try:
+            response = self._client.get("cluster/resources", params={"type": kind})
+        except httpx.HTTPError:
+            raise InventoryError("cannot reach the Proxmox inventory API") from None
+        if response.status_code != 200:
+            raise InventoryError(f"Proxmox inventory API returned HTTP {response.status_code}")
+        try:
+            rows = response.json()["data"]
+        except (KeyError, TypeError, ValueError):
+            raise InventoryError("invalid response from the Proxmox inventory API") from None
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise InventoryError("invalid resources from the Proxmox inventory API")
+        return rows
+
+    def guests(self) -> list[dict]:
+        guests = []
+        try:
+            for row in self._resources("vm"):
+                if row.get("type") not in {"qemu", "lxc"} or not row.get("node"):
+                    continue
+                vmid = int(row["vmid"])
+                maxmem = int(row.get("maxmem") or 0)
+                guests.append({
+                    "vmid": vmid,
+                    "name": row.get("name") or str(vmid),
+                    "node": row["node"],
+                    "type": row["type"],
+                    "status": row.get("status") or "unknown",
+                    "cores": int(row.get("maxcpu") or 0),
+                    "memory_mb": maxmem // (1024 * 1024),
+                    "cpu_pct": round(float(row.get("cpu") or 0) * 100, 1),
+                    "mem_pct": round(int(row.get("mem") or 0) * 100 / maxmem, 1) if maxmem else 0,
+                })
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise InventoryError("invalid VM data from the Proxmox inventory API") from None
+        return sorted(guests, key=lambda guest: (guest["node"], guest["vmid"]))
 
 
 class CommandError(RuntimeError):
@@ -50,8 +155,23 @@ def qm_list() -> list[dict]:
     return parse_qm_list(run(["qm", "list"]))
 
 
-def qm_config(vmid: int) -> dict:
-    return parse_qm_config(run(["qm", "config", str(vmid)]))
+def qm_config(vmid: int, *, current: bool = False) -> dict:
+    command = ["qm", "config", str(vmid)]
+    if current:
+        command += ["--current", "1"]
+    return parse_qm_config(run(command))
+
+
+def container_config(vmid: int, node_cores: int, *, current: bool = False) -> dict:
+    command = ["pct", "config", str(vmid)]
+    if current:
+        command += ["--current", "1"]
+    config = run(command)
+    parsed = parse_qm_config(config)
+    # An LXC guest without a cores= limit may use every host CPU.
+    if not re.search(r"(?m)^cores:", config):
+        parsed["cores"] = node_cores
+    return parsed
 
 
 def vm_status(node: str, vmid: int) -> dict:
@@ -137,30 +257,32 @@ def _exec_via_agent_unchecked(vmid: int, argv: list[str], timeout: float = 30.0,
     through even though "systemctl" is denylisted for free-form argv). Never
     expose this to a tool that accepts caller-supplied argv."""
     poller = poller or time.sleep
+    deadline = time.monotonic() + max(timeout, 0)
+    timed_out = {"ok": False, "error": f"timed out after {timeout}s waiting on guest command"}
+    if timeout <= 0:
+        return timed_out
     try:
-        pid_info = json.loads(run(["qm", "guest", "exec", str(vmid), "--", *argv]))
+        pid_info = json.loads(run(["qm", "guest", "exec", str(vmid), "--synchronous", "0", "--", *argv],
+                                  timeout=min(20.0, timeout)))
+        pid = pid_info.get("pid")
+        if pid is None:
+            return {"ok": False, "error": "no pid in Proxmox guest command response"}
+        while (remaining := deadline - time.monotonic()) > 0:
+            status = json.loads(run(["qm", "guest", "exec-status", str(vmid), str(pid)],
+                                    timeout=min(20.0, remaining)))
+            if status.get("exited"):
+                return {
+                    "ok": status.get("exitcode", 1) == 0,
+                    "exit_code": status.get("exitcode"),
+                    "out": status.get("out-data", ""),
+                    "err": status.get("err-data", ""),
+                }
+            poller(min(0.5, max(0, deadline - time.monotonic())))
+    except subprocess.TimeoutExpired:
+        return timed_out
     except (CommandError, ValueError) as exc:
         return {"ok": False, "error": str(exc)}
-    pid = pid_info.get("pid")
-    if pid is None:
-        return {"ok": False, "error": f"no pid in qm guest exec response: {pid_info}"}
-
-    deadline = time.time() + timeout
-    while True:
-        try:
-            status = json.loads(run(["qm", "guest", "exec-status", str(vmid), str(pid)]))
-        except (CommandError, ValueError) as exc:
-            return {"ok": False, "error": str(exc)}
-        if status.get("exited"):
-            return {
-                "ok": status.get("exitcode", 1) == 0,
-                "exit_code": status.get("exitcode"),
-                "out": status.get("out-data", ""),
-                "err": status.get("err-data", ""),
-            }
-        if time.time() >= deadline:
-            return {"ok": False, "error": f"timed out after {timeout}s waiting on guest command"}
-        poller(0.5)
+    return timed_out
 
 
 def qm_reboot(vmid: int) -> None:
@@ -198,7 +320,8 @@ def parse_qm_config(output: str) -> dict:
             continue
         key, _, val = line.partition(":")
         cfg["raw"][key.strip()] = val.strip()
-    cfg["cores"] = int(cfg["raw"].get("cores", "1") or "1")
+    cfg["cores"] = max(1, int(cfg["raw"].get("cores", "1") or "1"))
+    cfg["sockets"] = max(1, int(cfg["raw"].get("sockets", "1") or "1"))
     cfg["memory"] = int(cfg["raw"].get("memory", "512") or "512")
     cfg["hotplug"] = {h.strip() for h in cfg["raw"].get("hotplug", "").split(",") if h.strip()}
     return cfg
@@ -222,13 +345,17 @@ def is_congested(cpu_pct: float, mem_pct: float, cfg: dict) -> bool:
     return cpu_pct >= cfg["cpu_congested_pct"] or mem_pct >= cfg["mem_congested_pct"]
 
 
+def configured_vcpus(guest: dict) -> int:
+    return guest.get("cores", 0) * guest.get("sockets", 1)
+
+
 def host_headroom_ok(all_vm_configs: list[dict], node_cores: int, node_mem_mb: int,
                       cfg: dict, delta_cores: int = 0, delta_mem_mb: int = 0) -> tuple[bool, str]:
     """Sum every VM's CONFIGURED cores/memory (not live usage) + the proposed
     delta, and keep it under the host's capacity minus the configured
     reserve. Returns (ok, reason) so callers can surface why a bump was
     refused instead of just silently skipping it."""
-    used_cores = sum(v.get("cores", 0) for v in all_vm_configs) + delta_cores
+    used_cores = sum(configured_vcpus(v) for v in all_vm_configs) + delta_cores
     used_mem = sum(v.get("memory", 0) for v in all_vm_configs) + delta_mem_mb
     max_cores = node_cores - cfg["reserve_cores"]
     max_mem = node_mem_mb - cfg["reserve_mem_mb"]
@@ -260,7 +387,7 @@ def _resolve_bump(requested: int | None, current: int, step_cap: int,
 def decide_tune(*, vmid: int, blocklist: set[int], requested_cores: int | None,
                  requested_memory_mb: int | None, current_cores: int, current_memory_mb: int,
                  hotplug: set[str], all_vm_configs: list[dict], node_cores: int,
-                 node_mem_mb: int, cfg: dict, last_action_at_ms: int | None, now_ms: int) -> dict:
+                 node_mem_mb: int, cfg: dict, last_action_at_ms: int | None, now_ms: int, sockets: int = 1) -> dict:
     """The single gate proxmox_tune calls before ever touching `qm set`.
     Returns {ok, reason, cores, memory_mb, applied_live_cores, applied_live_memory}
     — cores/memory_mb are None when that dimension wasn't requested or was
@@ -273,7 +400,7 @@ def decide_tune(*, vmid: int, blocklist: set[int], requested_cores: int | None,
         return {"ok": False, "reason": "cooldown"}
 
     new_cores = _resolve_bump(requested_cores, current_cores,
-                              cfg["bump_step_cores"], cfg["max_cores_per_vm"])
+                              cfg["bump_step_cores"] // sockets, cfg["max_cores_per_vm"] // sockets)
     new_memory_mb = _resolve_bump(requested_memory_mb, current_memory_mb,
                                   cfg["bump_step_mem_mb"], cfg["max_mem_mb_per_vm"])
 
@@ -281,7 +408,7 @@ def decide_tune(*, vmid: int, blocklist: set[int], requested_cores: int | None,
         return {"ok": False,
                 "reason": "nothing to apply (already at/above cap, or no increase requested)"}
 
-    delta_cores = (new_cores - current_cores) if new_cores is not None else 0
+    delta_cores = (new_cores - current_cores) * sockets if new_cores is not None else 0
     delta_mem = (new_memory_mb - current_memory_mb) if new_memory_mb is not None else 0
     ok, reason = host_headroom_ok(all_vm_configs, node_cores, node_mem_mb, cfg,
                                   delta_cores, delta_mem)

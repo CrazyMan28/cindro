@@ -37,8 +37,12 @@ struct Response {
     QJsonObject result;     // valid when ok == true
     QString errorCode;      // valid when ok == false
     QString errorMessage;   // valid when ok == false
+    // E43.04: the handler answers LATER (async network); the dispatcher must not
+    // send this placeholder. Never serialized.
+    bool deferred = false;
 
     static Response success(int id, const QJsonObject &result = {});
+    static Response deferredReply(int id) { Response r; r.id = id; r.deferred = true; return r; }
     static Response failure(int id, const QString &code, const QString &message);
 
     static std::optional<Response> fromJson(const QJsonObject &obj);
@@ -58,9 +62,13 @@ struct NormalizedBrainEvent {
         TurnStarted,   // {}
         Thinking,      // {text}
         Message,       // {role,text}
+        MessageDelta,  // {text}, transient; followed by a complete Message
         ToolCall,      // {call_id,name,args}
         ToolResult,    // {call_id,ok,output}
         Approval,      // {approval_id,summary,risk}
+        ChatCard,      // {card_id,card_type,card}
+        WidgetState,   // {card_id,values} — transient, viewer-gated data patch
+        Attachment,    // {file_id,name,mime,size,caption} — fetch with attachment.get
         Diff,          // {path,patch}
         Usage,         // {input_tokens,output_tokens,...}
         Final,         // {}
@@ -72,6 +80,11 @@ struct NormalizedBrainEvent {
     Kind kind = Kind::Unknown;
     // The event payload fields (without "kind"). toJson() merges {"kind":..} in.
     QJsonObject fields;
+    // Transport metadata (E05.01), NOT part of toJson(): the per-session seq the
+    // SessionStore assigned when this event was persisted, and its unix-ms ts.
+    // seq < 0 = not persisted (ephemeral); makeSessionEventFrame omits both then.
+    int seq = -1;
+    qint64 ts = 0;
 
     NormalizedBrainEvent() = default;
     explicit NormalizedBrainEvent(Kind k, QJsonObject f = {}) : kind(k), fields(std::move(f)) {}

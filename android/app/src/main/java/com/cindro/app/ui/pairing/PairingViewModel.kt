@@ -113,6 +113,9 @@ class PairingViewModel(
             when (result) {
                 is PairingClient.Result.Paired -> {
                     pairingStore.isPaired = true
+                    // E21.05: a fresh pairing runs the phone setup flow next.
+                    pairingStore.setupDone = false
+                    pairingStore.setupStep = 0
                     // Pin the daemon's identity fingerprint for later reconnect
                     // verification. If a QR already pinned one out-of-band, that is
                     // the trust anchor — NEVER overwrite it with the value from the

@@ -9,6 +9,13 @@
 #
 set -euo pipefail
 
+# E21.06: `install.sh --ask-lend` also asks "what may bots use on this computer?"
+# (a laptop that connects to cindro-core); the answers pre-fill the app's setup.
+ASK_LEND=0
+for arg in "$@"; do
+    case "$arg" in --ask-lend) ASK_LEND=1 ;; esac
+done
+
 # --- Paths -------------------------------------------------------------------
 # Repo root = the parent of this script's packaging/ dir (works from any clone).
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -69,6 +76,24 @@ if [ -f "${PKG_DIR}/outpost-mcp.service" ]; then
   log "Installing outpost-mcp systemd --user unit into ${SYSTEMD_USER_DIR}..."
   install -m 0644 "${PKG_DIR}/outpost-mcp.service" "${SYSTEMD_USER_DIR}/outpost-mcp.service"
 fi
+
+# --- 5c. Watchdog + nightly encrypted backup (E07.03/E07.04, no LLM) ---------
+# Stdlib-only Python scripts + their oneshot services/timers, and the alert unit
+# jarvisd.service names in OnFailure=. Timers are NOT enabled here (see "Next
+# steps"); backups additionally need an age recipient (cindro-backup init-key).
+# This is the laptop/user path (systemctl --user, ~/.config/jarvis). cindro-core
+# installs the SAME two scripts as SYSTEM units under the cindro user instead
+# (packaging/cindro-core/units/cindro-{watchdog,watchdog-alert,backup}.service +
+# these timers, CINDRO_WATCHDOG_SCOPE=system, JARVIS_CONFIG_DIR=/srv/cindro/...;
+# see packaging/cindro-core-install.sh). Defaults here are unchanged.
+log "Installing cindro-watchdog / cindro-backup and their units..."
+install -m 0755 "${PKG_DIR}/cindro-watchdog" "${BIN_DIR}/cindro-watchdog"
+install -m 0755 "${PKG_DIR}/cindro-backup"   "${BIN_DIR}/cindro-backup"
+for unit in cindro-watchdog.service cindro-watchdog.timer cindro-watchdog-alert.service \
+            cindro-backup.service cindro-backup.timer; do
+  install -m 0644 "${PKG_DIR}/${unit}" "${SYSTEMD_USER_DIR}/${unit}"
+done
+systemctl --user daemon-reload 2>/dev/null || true
 
 # --- 6. Install the Sway keybind snippet ------------------------------------
 # We only DROP a file into config.d — we never touch the user's main sway
@@ -204,6 +229,13 @@ Next steps:
      (or from any terminal:  cindro start · cindro status · cindro doctor —
       and plain \`cindro\` opens the full terminal agent)
 
+  1a. Watchdog (restarts a dead jarvisd a bounded number of times, then alerts
+      your phone) and nightly encrypted backups:
+       systemctl --user enable --now cindro-watchdog.timer
+       cindro-backup init-key     # once: makes your recovery key (keep it OFF this machine)
+       systemctl --user enable --now cindro-backup.timer
+     See docs/BACKUP_PULL_CONTRACT.md for how the phone pulls the backups.
+
   1b. Outpost (pair/exec/screenshot remote machines) needs its own service —
       it's installed but NOT auto-started, same as jarvisd above:
        systemctl --user enable --now outpost-mcp
@@ -225,3 +257,8 @@ Next steps:
      "Pin to Task Manager" (or "Add to Panel") to keep it on the taskbar.
 
 EOF
+
+# --- E21.06: what may bots use on this computer? ------------------------------
+if [ "${ASK_LEND}" = 1 ]; then
+    "${PKG_DIR}/lend-defaults.sh"
+fi

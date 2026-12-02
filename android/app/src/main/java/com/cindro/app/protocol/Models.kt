@@ -24,6 +24,7 @@ data class Session(
     val agent: String? = null,
     /** The model this session runs (api-brain vision gating needs this — see VisionSupport). */
     val model: String? = null,
+    val standingBotId: String? = null,
 ) {
     val displayTitle: String
         get() = title?.takeIf { it.isNotBlank() }
@@ -43,6 +44,7 @@ data class Session(
             parentSessionId = o.get("parent_session_id")?.takeIf { !it.isJsonNull }?.asString,
             agent = o.get("agent")?.takeIf { !it.isJsonNull }?.asString,
             model = o.get("model")?.takeIf { !it.isJsonNull }?.asString,
+            standingBotId = o.get("standing_bot_id")?.takeIf { !it.isJsonNull }?.asString,
         )
     }
 }
@@ -72,15 +74,40 @@ data class QueuedTask(
     val text: String,
     val state: String?,
     val whenAt: Long?,
+    // E06.10 task fabric fields (absent on an older daemon).
+    val title: String = "",
+    val type: String = "agent",       // user | agent | side_effect
+    val status: String = "",          // pending | running | waiting | held | blocked | error | done | cancelled
+    val location: String = "",        // E06.11 where it runs
+    val whereLabel: String = "",
+    val reason: String = "",
+    val attempt: Int = 0,
+    val result: String = "",
+    val affinity: String = "",
 ) {
+    val isOpen: Boolean get() = (status.ifEmpty { state ?: "" }) !in setOf("done", "cancelled")
+
     companion object {
-        fun from(o: JsonObject): QueuedTask = QueuedTask(
-            id = o.get("id")?.asString.orEmpty(),
-            text = o.get("text")?.takeIf { !it.isJsonNull }?.asString.orEmpty(),
-            state = o.get("state")?.takeIf { !it.isJsonNull }?.asString,
-            whenAt = o.get("when")?.takeIf { !it.isJsonNull }?.asLong
-                ?: o.get("when_at")?.takeIf { !it.isJsonNull }?.asLong,
-        )
+        private fun JsonObject.str(k: String) = get(k)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString.orEmpty()
+        fun from(o: JsonObject): QueuedTask {
+            val route = o.get("route")?.takeIf { it.isJsonObject }?.asJsonObject
+            return QueuedTask(
+                id = o.str("id"),
+                text = o.str("text").ifEmpty { o.str("prompt") },
+                state = o.get("state")?.takeIf { !it.isJsonNull }?.asString,
+                whenAt = o.get("when")?.takeIf { !it.isJsonNull }?.asLong
+                    ?: o.get("when_at")?.takeIf { !it.isJsonNull }?.asLong,
+                title = o.str("title"),
+                type = o.str("type").ifEmpty { "agent" },
+                status = o.str("status"),
+                location = o.str("location"),
+                whereLabel = route?.str("label").orEmpty(),
+                reason = route?.str("reason").orEmpty(),
+                attempt = o.get("attempt")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
+                result = o.str("result"),
+                affinity = o.str("device_affinity"),
+            )
+        }
     }
 }
 
@@ -208,8 +235,26 @@ data class MemoryEntry(
     val content: String,
     val target: String?,
     val createdAt: Long?,
+    // E16 (defaults keep older daemons happy)
+    val kind: String = "fact",
+    val provenance: String = "user",
+    val owner: String = "",
+    val pinned: Boolean = false,
+    val shared: Boolean = true,
+    val verified: Boolean = false,
 ) {
+    /** "PREFERENCE · from you · yours" — the badge line under a memory. */
+    fun badge(): String = buildString {
+        if (pinned) append("PINNED · ")
+        append(kind.uppercase())
+        if (kind == "engineering") append(if (verified) " · verified" else " · hypothesis")
+        append(" · from ").append(if (provenance == "user") "you" else provenance)
+        append(" · ").append(if (owner.isBlank()) "yours" else owner + if (shared) " (shared)" else " (private)")
+    }
+
     companion object {
+        private fun JsonObject.str(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asString
+        private fun JsonObject.bool(k: String, d: Boolean) = get(k)?.takeIf { it.isJsonPrimitive }?.asBoolean ?: d
         fun from(o: JsonObject): MemoryEntry = MemoryEntry(
             id = o.get("id")?.asString.orEmpty(),
             content = o.get("content")?.takeIf { !it.isJsonNull }?.asString
@@ -218,6 +263,12 @@ data class MemoryEntry(
             createdAt = o.get("created_at")?.takeIf { !it.isJsonNull }?.asLong
                 ?: o.get("created")?.takeIf { !it.isJsonNull }?.asLong
                 ?: o.get("ts")?.takeIf { !it.isJsonNull }?.asLong,
+            kind = o.str("kind") ?: "fact",
+            provenance = o.str("provenance") ?: "user",
+            owner = o.str("owner").orEmpty(),
+            pinned = o.bool("pinned", false),
+            shared = o.bool("shared", true),
+            verified = o.bool("verified", false),
         )
     }
 }

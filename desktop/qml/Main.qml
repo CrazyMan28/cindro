@@ -3,9 +3,8 @@ import QtQuick.Window
 import QtQuick.Controls.Basic
 import CindroSidebar
 
-// Root = the FLOATING window (default launch mode): a frameless, MOVABLE /
-// MINIMIZABLE / RESIZABLE xdg-toplevel. A custom titlebar drives
-// startSystemMove / showMinimized / close. The DOCK window (right-anchored
+// The floating window uses the Windows system frame on Windows and the
+// existing client-decorated xdg-toplevel on Linux. The DOCK window (right-anchored
 // wlr-layer-shell sidebar; role installed in C++ by WindowController) is a child
 // Window declared below.
 //
@@ -14,14 +13,19 @@ import CindroSidebar
 Window {
     id: floatWin
     objectName: "floatWin"
-    width: 620
-    height: 880
-    minimumWidth: 520
-    minimumHeight: 560
+    // M4: the prototype's laptop app is 1280×800 (the dock stays a sidebar)
+    width: 1280
+    height: 800
+    readonly property bool nativeFrame: Qt.platform.os === "windows"
+    minimumWidth: nativeFrame ? 400 : 520
+    minimumHeight: nativeFrame ? 340 : 560
     visible: false               // shown by WindowController per persisted mode
-    color: "transparent"
-    title: "CINDRO"
-    flags: Qt.Window | Qt.FramelessWindowHint
+    color: nativeFrame ? Theme.bgDeep : "transparent"
+    title: "Cindro"
+    flags: nativeFrame
+           ? Qt.Window | Qt.WindowTitleHint | Qt.WindowSystemMenuHint
+                       | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
+           : Qt.Window | Qt.FramelessWindowHint
 
     // ---- the one shared content panel (initially parented to floatContainer) ----
     // AppShell wraps the NavRail + all five pages (Chat hosts the existing
@@ -37,12 +41,33 @@ Window {
     property bool locked: false
     property bool authChecked: false
 
-    // ---- first-launch SETUP WIZARD -----------------------------------------
-    // Shown (modal overlay) until settings report setup_complete=true. Defaults
-    // FALSE so a fresh install (and the offscreen gui_selftest, where no daemon
-    // ever answers settings.get) instantiates the wizard; a configured install
-    // flips it true on the first settings load, hiding it.
-    property bool setupComplete: false
+    property bool onboardingOpen: typeof startPageName !== "undefined" && startPageName === "onboarding"
+    property bool onboardingDismissed: false
+    property string standingReviewCard: ""
+    Connections {
+        target: Theme
+        function onOnboardingReplaysChanged() { floatWin.reopenOnboarding() }
+        function onSpecialistReviewRequested(cardId) {
+            floatWin.standingReviewCard = cardId
+            floatWin.onboardingOpen = true
+        }
+        function onOnboardingReviewRequested() {
+            floatWin.standingReviewCard = ""
+            floatWin.onboardingDismissed = false
+            floatWin.onboardingOpen = true
+        }
+    }
+    function reopenOnboarding() {
+        standingReviewCard = ""
+        onboardingDismissed = false
+        bridge.onboarding("onboarding.reset")
+        onboardingOpen = true
+    }
+    function dismissOnboarding() {
+        onboardingOpen = false
+        standingReviewCard = ""
+        onboardingDismissed = true
+    }
 
     function applyLock(enabled) {
         // Only arm the gate ONCE per launch (never re-lock mid-session on a
@@ -57,27 +82,35 @@ Window {
         target: bridge
         function onSettingsLoaded(s) {
             floatWin.applyLock(s.auth_lock_enabled === true)
-            // Drop the wizard once the daemon confirms setup is done.
-            floatWin.setupComplete = (s.setup_complete === true)
         }
         function onConnectedChanged() {
-            if (bridge.connected)
+            if (bridge.connected) {
                 bridge.loadSettings()
+                bridge.onboarding("onboarding.get")
+            }
         }
-        // A session was opened (locally from the Sessions page / a subagent click /
-        // a remote session.opened broadcast). Navigate the shell to the CHAT page
-        // (index 1 — Home is 0) and raise/focus the window so the chat is surfaced.
-        // (This used to be 0 = Chat before the Home page was added; that stale 0 sent
-        // every session-open to Home — including clicking a subagent.)
+        function onOnboardingState(s, error) {
+            if (error || !s.phase || floatWin.standingReviewCard)
+                return
+            if (s.phase === "completed" || s.phase === "suspended") {
+                const completedWhileOpen = floatWin.onboardingOpen && s.phase === "completed"
+                floatWin.onboardingOpen = false
+                if (completedWhileOpen)
+                    floatWin.panel.openBotChat("exec")
+            }
+            else if (!floatWin.onboardingDismissed && !(typeof shotMode !== "undefined" && shotMode === true))
+                floatWin.onboardingOpen = true
+        }
+        // Opening a chat changes the page inside the Windows application window.
         function onSessionOpened(sid) {
-            floatWin.panel.currentIndex = 1
-            WindowController.present()
+            floatWin.panel.go("chat")
+            if (!floatWin.nativeFrame)
+                WindowController.present()
         }
-        // A foreign session (Chrome/phone/scheduler) opened: ONLY raise the window so
-        // the user notices Jarvis. Do NOT switch pages or the active chat — sessions
-        // are separate and switched from the Sessions list.
+        // The Linux sidebar still surfaces foreign sessions using its window policy.
         function onSessionFocusRequested() {
-            WindowController.present()
+            if (!floatWin.nativeFrame)
+                WindowController.present()
         }
     }
 
@@ -127,30 +160,26 @@ Window {
 
     // ---- distinct-cursor overlay: one per MONITOR, created/destroyed with the
     //  take-over state by the Instantiator below (multi-monitor: the banner +
-    //  glow appear on EVERY screen). No manual show/hide needed.
+    //  agent pointer appear on EVERY screen). No manual show/hide needed.
 
     // ---- Floating shell -----------------------------------------------------
     Rectangle {
         id: floatShell
         anchors.fill: parent
-        radius: Theme.radius + 2
-        antialiasing: true
+        radius: floatWin.nativeFrame ? 0 : Theme.radius + 2
+        antialiasing: !floatWin.nativeFrame
         color: Theme.bgDeep
-        border.width: 1
-        // neon magenta->cyan->violet edge accent via gradient border emulation
+        border.width: floatWin.nativeFrame ? 0 : 1
         border.color: Theme.hairline
         clip: true
 
-        // ambient HUD layer (gradient + hex + scanlines + corner blooms)
-        HudFx {
-            anchors.fill: parent
-            dense: true
-        }
 
         TitleBar {
             id: floatBar
             win: floatWin
             dockedSurface: false
+            nativeFrame: floatWin.nativeFrame
+            shell: floatWin.panel
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
@@ -168,7 +197,7 @@ Window {
             anchors.bottom: parent.bottom
         }
 
-        ResizeGrip { window: floatWin }
+        ResizeGrip { window: floatWin; visible: !floatWin.nativeFrame }
 
         // ---- LockGate overlay (covers the floating window content) ---------
         // Drawn LAST so it covers floatBar + floatContainer. The panel stays
@@ -185,13 +214,60 @@ Window {
             }
         }
 
-        // ---- SetupWizard overlay (first-launch; below the LockGate) --------
+        // ---- M4 / E18.12: the boot sequence (above everything, once per launch) ----
+        Loader {
+            id: bootLoader
+            anchors.fill: parent
+            z: 10000
+            property bool done: false
+            readonly property bool wanted: typeof shotMode !== "undefined" && shotMode === true
+                                           ? (typeof startPageName !== "undefined" && startPageName === "boot")
+                                           : true
+            active: !done && wanted && WindowController.mode !== "dock"
+                    && !(bridge.uiPrefs && bridge.uiPrefs.boot === false)
+            sourceComponent: BootSequence { onFinished: bootLoader.done = true }
+            // Settings › Appearance › Replay start-up
+            Connections { target: Theme; function onBootReplaysChanged() { bootLoader.done = false } }
+        }
+
         Loader {
             anchors.fill: parent
-            active: !floatWin.setupComplete && WindowController.mode !== "dock"
-            z: 9998
-            sourceComponent: SetupWizard {
-                onFinished: floatWin.setupComplete = true
+            z: 9500
+            active: floatWin.onboardingOpen && WindowController.mode !== "dock"
+            sourceComponent: onboardingOverlay
+        }
+
+        // ---- M4 / E21.06: a laptop / PC finds and pairs with cindro-core -------
+        // Opens when this app has never reached a server and none is paired (a
+        // fresh laptop or PC install), from Settings, or with --page connect.
+        Loader {
+            id: connectLoader
+            anchors.fill: parent
+            z: 9998.5
+            property bool open: typeof startPageName !== "undefined" && startPageName === "connect"
+            property bool replay: false
+            active: open && WindowController.mode !== "dock"
+            sourceComponent: ConnectSetup { onFinished: { connectLoader.open = false; connectLoader.replay = false } }
+            Timer {
+                interval: 6000
+                running: !bridge.everConnected && !bridge.remoteConfigured && !(typeof shotMode !== "undefined" && shotMode === true)
+                onTriggered: if (!bridge.everConnected && !bridge.remoteConfigured) connectLoader.open = true
+            }
+            Connections { target: Theme; function onConnectReplaysChanged() { connectLoader.replay = true; connectLoader.open = true } }
+            // the local daemon came up after all: this IS the server, close it
+            Connections { target: bridge; function onConnectedChanged() { if (bridge.connected && !bridge.remoteConfigured && !connectLoader.replay) connectLoader.open = false } }
+        }
+
+    }
+
+    Component {
+        id: onboardingOverlay
+        OnboardingChat {
+            reviewCardId: floatWin.standingReviewCard
+            onFinished: floatWin.dismissOnboarding()
+            onOpenSettings: function(section) {
+                floatWin.dismissOnboarding()
+                floatWin.panel.openSettingsSection(section)
             }
         }
     }
@@ -213,30 +289,20 @@ Window {
             color: Theme.bgDeep
             clip: true
 
-            // ambient HUD layer
-            HudFx {
-                anchors.fill: parent
-                dense: true
-            }
-
-            // left accent rail — neon energy seam where the dock meets the edge
+            // left hairline where the dock meets the screen edge
             Rectangle {
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                width: 2
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: Theme.magenta }
-                    GradientStop { position: 0.5; color: Theme.accent }
-                    GradientStop { position: 1.0; color: Theme.violet }
-                }
-                opacity: 0.7
+                width: 1
+                color: Tokens.line2
             }
 
             TitleBar {
                 id: dockBar
                 win: dockWin
                 dockedSurface: true
+                shell: floatWin.panel
                 anchors.top: parent.top
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -267,14 +333,11 @@ Window {
                 }
             }
 
-            // ---- SetupWizard overlay (docked surface) ----------------------
             Loader {
                 anchors.fill: parent
-                active: !floatWin.setupComplete && WindowController.mode === "dock"
-                z: 9998
-                sourceComponent: SetupWizard {
-                    onFinished: floatWin.setupComplete = true
-                }
+                active: floatWin.onboardingOpen && WindowController.mode === "dock"
+                z: 9500
+                sourceComponent: onboardingOverlay
             }
         }
     }
@@ -339,10 +402,21 @@ Window {
     Connections {
         target: bridge
         function onSpawnStandaloneWidget(w) {
+            for (let index = 0; index < standaloneWidgetModel.count; ++index) {
+                const row = standaloneWidgetModel.get(index)
+                if (w.id && row.widgetId === w.id && row.widgetSession === (w.sessionId || "")) {
+                    const existingWindow = standaloneWidgets.objectAt(index)
+                    if (existingWindow) { existingWindow.showNormal(); existingWindow.requestActivate() }
+                    return
+                }
+            }
             standaloneWidgetModel.append({
                 "widgetId": w.id !== undefined ? ("" + w.id) : "",
                 "widgetTitle": w.title !== undefined ? ("" + w.title) : "",
-                "widgetSpec": w.spec !== undefined ? w.spec : ({})
+                "widgetSession": w.sessionId || "",
+                "widgetSpec": JSON.stringify(w.spec || {}),
+                "widgetLive": JSON.stringify(w.live || {}),
+                "widgetDraft": JSON.stringify(w.draft || {})
             })
         }
     }
@@ -355,7 +429,10 @@ Window {
             required property var model
             widgetId: model.widgetId
             widgetTitle: model.widgetTitle
-            widgetSpec: model.widgetSpec
+            widgetSession: model.widgetSession
+            widgetSpec: JSON.parse(model.widgetSpec)
+            widgetLive: JSON.parse(model.widgetLive)
+            widgetDraft: JSON.parse(model.widgetDraft)
             onClosed: standaloneWidgetModel.remove(index)
         }
     }

@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QSaveFile>
 #include <QFileInfo>
 #include <QJsonArray>
 
@@ -315,8 +316,23 @@ QString AgentStore::create(const QString &name, const QString &description,
     return mdPath;
 }
 
+bool AgentStore::updatePrompt(const QString &name, const QString &prompt)
+{
+    const auto row = get(name);
+    if (!row || name.isEmpty())
+        return false;
+    const QByteArray contents = serialize(row->fm, prompt).toUtf8();
+    QSaveFile file(row->path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size() || !file.commit())
+        return false;
+    mirrorToCli(slug(row->fm.name), serializeClaude(row->fm, prompt));
+    return true;
+}
+
 void AgentStore::mirrorToCli(const QString &name, const QString &md)
 {
+    if (!m_mirror)
+        return;
     const QString cliRoot = claudeAgentsRoot();
     // Only mirror if ~/.claude already exists (i.e. the CLI is installed/used) —
     // never create ~/.claude ourselves.

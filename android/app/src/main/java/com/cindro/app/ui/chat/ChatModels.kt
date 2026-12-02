@@ -16,10 +16,11 @@ sealed interface ChatItem {
     @Immutable
     data class Message(
         override val id: String,
-        val role: String, // "user" | "assistant"
+        val role: String,
         val text: String,
         /** True while this assistant reply is still arriving — drives the typewriter reveal. */
         val streaming: Boolean = false,
+        val senderName: String = "",
     ) : ChatItem
 
     /** Streaming reasoning ("thinking") — shown dimmed, collapsible. [endedAtMs]
@@ -45,6 +46,9 @@ sealed interface ChatItem {
         val ok: Boolean? = null,
         val images: List<String> = emptyList(),
         val server: String? = null,
+        /** E13.07 human label; E13.10 detail rows (shown in Detailed). */
+        val label: String? = null,
+        val detail: List<Pair<String, String>> = emptyList(),
     ) : ChatItem
 
     /** A code diff the brain produced. */
@@ -59,7 +63,23 @@ sealed interface ChatItem {
         val summary: String,
         val risk: String,
         val resolved: String? = null, // null | "allow" | "deny" | "always"
+        /** E08.09: the structured policy card (registry asks); null = legacy card. */
+        val card: com.cindro.app.protocol.ApprovalCardEvent? = null,
+        val action: com.cindro.app.protocol.ActionRecord? = null,
+        val actionState: String? = null,
+        val actionError: String? = null,
     ) : ChatItem
+
+    @Immutable
+    data class ConnectorSettings(
+        override val id: String,
+        val service: String = "",
+        val botId: String = "",
+        val purpose: String = "",
+    ) : ChatItem
+
+    @Immutable
+    data class SetupReview(override val id: String, val name: String?, val specialistCardId: String? = null) : ChatItem
 
     /** A turn-level error. */
     @Immutable
@@ -76,6 +96,27 @@ sealed interface ChatItem {
         val b64: String?,
     ) : ChatItem
 
+    @Immutable
+    data class Attachment(
+        override val id: String,
+        val fileId: String,
+        val sessionId: String,
+        val title: String,
+    ) : ChatItem {
+        companion object {
+            fun from(event: com.cindro.app.protocol.BrainEvent, sessionId: String): Attachment? {
+                if (event.str("mime") != "image/png" || sessionId.isBlank()) return null
+                val fileId = event.str("file_id")?.takeIf { it.isNotBlank() } ?: return null
+                return Attachment(
+                    id = "attachment-$fileId",
+                    fileId = fileId,
+                    sessionId = sessionId,
+                    title = event.str("caption")?.takeIf { it.isNotBlank() } ?: "Desktop screenshot",
+                )
+            }
+        }
+    }
+
     /** A canvas/widget the model rendered (render_widget -> widget.render). [specJson]
      *  is the raw DSL tree the phone draws via WidgetRenderer; a later event with the
      *  same [id] replaces it in place (live updates). */
@@ -84,38 +125,14 @@ sealed interface ChatItem {
         override val id: String,
         val title: String,
         val specJson: String,
+        val liveValues: String? = null,
+        val serverOwned: Boolean = false,
+        val sessionId: String? = null,
     ) : ChatItem
 }
 
 /** Locally-attached photo pending send (mime + base64 + a thumbnail uri string). */
 data class PendingImage(val mime: String, val b64: String, val previewUri: String)
 
-/**
- * One-shot handoff from [com.cindro.app.ui.chat.NewChatScreen]'s blank composer to
- * the real [ChatViewModel] once its session exists: NewChatScreen has no session id
- * to send against until `session.create` returns, so it stashes the draft the user
- * already typed and [ChatViewModel.init] consumes it (a normal [ChatViewModel.send]
- * call — same optimistic bubble / haptics / slash-command handling as any other
- * message) the moment it mounts for that session id. Not for anything else.
- */
-object PendingFirstMessage {
-    private var sessionId: String? = null
-    private var text: String = ""
-    private var images: List<PendingImage> = emptyList()
-
-    fun stash(sessionId: String, text: String, images: List<PendingImage>) {
-        this.sessionId = sessionId
-        this.text = text
-        this.images = images
-    }
-
-    /** Returns and clears the stashed draft only if it matches [sessionId]. */
-    fun consume(sessionId: String): Pair<String, List<PendingImage>>? {
-        if (this.sessionId != sessionId) return null
-        val result = text to images
-        this.sessionId = null
-        text = ""
-        images = emptyList()
-        return result
-    }
-}
+/** E13.10 Simple / Detailed chat (Detailed shows tool names + the detail record). */
+val LocalDetailedChat = androidx.compose.runtime.compositionLocalOf { false }

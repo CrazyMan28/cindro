@@ -3,158 +3,173 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import CindroSidebar
 
-// Custom titlebar that works on KWin. The drag region calls
-// Window.startSystemMove() on press; the buttons drive the owning Window and the
-// WindowController (dock/undock/hide). Designed to read as part of the HUD, not
-// as OS chrome.
+// M4 / E18.05: the prototype title bar (.lap-title, 38px, hairline under):
+// face + name · centred "Search everything or ask  Ctrl K" · streaming chip ·
+// laptop / phone dots · mode chip · Simple/Detailed · mic · STOP · window
+// controls. The empty area drags the window (KWin: startSystemMove).
 Item {
     id: bar
-    implicitHeight: 46
+    implicitHeight: 38
 
-    // The Window this bar lives in (for startSystemMove / showMinimized / close).
     required property Window win
-    // true when this bar belongs to the docked (layer-shell) surface.
     property bool dockedSurface: false
+    property bool nativeFrame: false
+    readonly property bool compact: width < (nativeFrame ? 760 : 950)
+    // the AppShell this bar drives (palette, voice)
+    property var shell: null
+    property var overview: ({})
 
     signal requestClose()
 
-    // Neon energy hairline under the bar.
-    Rectangle {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        height: 1
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0.0; color: Theme.accentDim }
-            GradientStop { position: 0.5; color: Theme.accent }
-            GradientStop { position: 1.0; color: Theme.violet }
-        }
-        opacity: 0.5
+    function devOnline(kind) {
+        var ds = (overview && overview.devices) || []
+        for (var i = 0; i < ds.length; i++) if (ds[i].kind === kind && ds[i].online) return true
+        return false
+    }
+    function hasDev(kind) {
+        var ds = (overview && overview.devices) || []
+        for (var i = 0; i < ds.length; i++) if (ds[i].kind === kind) return true
+        return false
+    }
+    Connections {
+        target: bridge
+        function onDevicesOverviewLoaded(ov) { bar.overview = ov }
+        function onDevicesChanged() { if (bridge.connected) bridge.devicesOverview() }
+        function onConnectedChanged() { if (bridge.connected) bridge.devicesOverview() }
+    }
+    Component.onCompleted: if (bridge.connected) bridge.devicesOverview()
+
+    Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: Tokens.line }
+
+    // drag anywhere that isn't a control
+    MouseArea {
+        anchors.fill: parent
+        enabled: !bar.dockedSurface && !bar.nativeFrame
+        onPressed: bar.win.startSystemMove()
+        onDoubleClicked: bar.win.visibility === Window.Maximized ? bar.win.showNormal() : bar.win.showMaximized()
     }
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 16
-        anchors.rightMargin: 10
-        spacing: 10
+        anchors.leftMargin: 12
+        anchors.rightMargin: 12
+        spacing: bar.compact ? 6 : 12
 
-        // ---- Reactor mark + wordmark (also the drag handle) -----------------
-        MouseArea {
-            id: dragArea
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            cursorShape: Qt.SizeAllCursor
-            // System move only for floating windows; layer surfaces aren't moved.
-            enabled: !bar.dockedSurface
-            onPressed: if (!bar.dockedSurface) bar.win.startSystemMove()
+        BotFace { size: 18; Layout.alignment: Qt.AlignVCenter; state: bridge.connected ? "idle" : "offline" }
+        Text {
+            visible: !bar.compact
+            text: bridge.assistantName && bridge.assistantName.length ? bridge.assistantName : "Cindro"
+            color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold
+        }
 
+        Item { visible: !bar.compact; Layout.fillWidth: true; Layout.minimumWidth: 8 }
+
+        // ---- search (opens the palette) ----
+        Rectangle {
+            id: search
+            Layout.preferredWidth: Math.min(420, bar.width * 0.32)
+            Layout.minimumWidth: 34
+            implicitHeight: 26
+            radius: 8
+            color: Tokens.s2
+            border.width: 1
+            border.color: searchMa.containsMouse ? Tokens.line2 : Tokens.line
             RowLayout {
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 11
-
-                // arc-reactor brand mark (small, live)
-                ArcReactor {
-                    size: 26
-                    Layout.alignment: Qt.AlignVCenter
-                    tint: bridge.connected ? Theme.accent : Theme.textFaint
+                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 6; spacing: 8
+                Icon { name: "search"; size: 14; color: Tokens.faint }
+                Text { visible: search.width >= 90; Layout.fillWidth: true; text: "Search everything or ask"; color: Tokens.faint; font.pixelSize: 12; font.family: Theme.fontSans; elide: Text.ElideRight }
+                Rectangle {
+                    visible: search.width >= 205
+                    implicitWidth: kbd.implicitWidth + 10; implicitHeight: 17; radius: 5
+                    color: "transparent"; border.width: 1; border.color: Tokens.line2
+                    Text { id: kbd; anchors.centerIn: parent; text: "Ctrl K"; color: Tokens.mut; font.family: Theme.fontMono; font.pixelSize: 11 }
                 }
-
-                RowLayout {
-                    spacing: 8
-                    Text {
-                        text: "CINDRO"
-                        color: Theme.text
-                        font.family: Theme.fontDisplay
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: 5
-                    }
-                    Text {
-                        text: "// HUD"
-                        color: Theme.accent
-                        opacity: 0.6
-                        font.family: Theme.fontMono
-                        font.pixelSize: 10
-                        font.letterSpacing: 1.5
-                        Layout.alignment: Qt.AlignVCenter
-                    }
-                    // connection status dot
-                    Rectangle {
-                        Layout.alignment: Qt.AlignVCenter
-                        width: 7; height: 7; radius: 3.5
-                        color: bridge.connected ? Theme.success : Theme.textFaint
-                        opacity: bridge.connected ? 1.0 : 0.7
-                        SequentialAnimation on opacity {
-                            running: bridge.connected
-                            loops: Animation.Infinite
-                            NumberAnimation { from: 1.0; to: 0.4; duration: 1100; easing.type: Easing.InOutSine }
-                            NumberAnimation { from: 0.4; to: 1.0; duration: 1100; easing.type: Easing.InOutSine }
-                        }
-                    }
-                }
+            }
+            MouseArea {
+                id: searchMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (bar.shell) bar.shell.openPalette()
+                ToolTip.text: "Search everything or ask (Ctrl K)"
+                ToolTip.visible: containsMouse && search.width < 90
             }
         }
 
-        // ---- Window controls -------------------------------------------------
-        // Dock / Undock toggle
+        Item { Layout.fillWidth: true; Layout.minimumWidth: 8 }
+
+        // ---- where it runs (E43.03 / E05.05) ----
+        Chip {
+            id: connection
+            readonly property string description: !bridge.connected ? (bridge.outboxCount > 0 ? "Cindro Core unreachable · " + bridge.outboxCount + " waiting"
+                                                                                             : "Cindro Core unreachable · cached view")
+                    : bridge.outboxCount > 0 ? "Sending " + bridge.outboxCount + " waiting"
+                    : bridge.remote ? ("Streaming from " + (bridge.serverLabel || "Cindro Core"))
+                    : "Running on this computer"
+            Layout.alignment: Qt.AlignVCenter
+            kind: !bridge.connected ? "bad" : (bridge.outboxCount > 0 ? "warn" : "ok")
+            icon: "server"
+            text: bar.width < 1080 ? "" : description
+            Accessible.name: description
+            HoverHandler { id: connectionHover }
+            ToolTip.text: description
+            ToolTip.visible: text.length === 0 && connectionHover.hovered
+        }
+        Repeater {
+            model: [["laptop", "Laptop"], ["phone", "Phone"]]
+            delegate: RowLayout {
+                required property var modelData
+                visible: bar.hasDev(modelData[0]) && bar.width >= 1200
+                spacing: 5
+                Rectangle { width: 7; height: 7; radius: 3.5
+                    color: bar.devOnline(modelData[0]) ? Tokens.green : Tokens.red }
+                Text { text: modelData[1]; color: Tokens.mut; font.pixelSize: 12; font.family: Theme.fontSans }
+            }
+        }
+
+        ModeChip { visible: bar.width >= (bar.nativeFrame ? 500 : 800); Layout.alignment: Qt.AlignVCenter }
+
+        Seg {
+            visible: bar.width >= (bar.nativeFrame ? 550 : 840)
+            small: true
+            options: [["simple", "Simple"], ["detailed", "Detailed"]]
+            value: Theme.detailedChat ? "detailed" : "simple"
+            onPicked: function(v) { bridge.setUiPrefs({ "detail": v }) }
+        }
+
+        Btn {
+            variant: "ghost"; small: true; icon: "mic"
+            onClicked: if (bar.shell) bar.shell.go("voice")
+        }
+
+        // ---- E11.07: STOP everything (1 click, no fingerprint, no model) ----
+        Btn {
+            visible: bridge.connected
+            variant: "danger"; small: true; icon: "stop"; text: bar.compact ? "" : "Stop"
+            Accessible.role: Accessible.Button
+            Accessible.name: "Stop all activity"
+            HoverHandler { id: stopHover }
+            ToolTip.text: "Stop all activity"
+            ToolTip.visible: bar.compact && stopHover.hovered
+            onClicked: bridge.emergencyStop("stopped from the desktop title bar")
+        }
+
+        // ---- window controls (faint, like the prototype) ----
         TitleButton {
-            id: dockBtn
             glyphType: bar.dockedSurface ? "undock" : "dock"
             tip: bar.dockedSurface ? "Undock" : "Dock to edge"
-            onClicked: bar.dockedSurface ? WindowController.undock()
-                                         : WindowController.dock()
+            onClicked: bar.dockedSurface ? WindowController.undock() : WindowController.dock()
         }
-
-        // Hide (only meaningful while docked — releases the exclusive zone)
+        TitleButton { visible: bar.dockedSurface; glyphType: "hide"; tip: "Hide sidebar"; onClicked: WindowController.hideDock() }
+        TitleButton { visible: !bar.dockedSurface && !bar.nativeFrame; glyphType: "min"; tip: "Minimize"; onClicked: bar.win.showMinimized() }
         TitleButton {
-            visible: bar.dockedSurface
-            glyphType: "hide"
-            tip: "Hide sidebar"
-            onClicked: WindowController.hideDock()
-        }
-
-        // Minimize (floating window only)
-        TitleButton {
-            visible: !bar.dockedSurface
-            glyphType: "min"
-            tip: "Minimize"
-            onClicked: bar.win.showMinimized()
-        }
-
-        // Maximize / Restore (floating window only — the docked surface owns its
-        // exclusive zone, so maximizing only makes sense for the free-floating HUD,
-        // e.g. the Windows edition where there's no layer-shell dock).
-        TitleButton {
-            visible: !bar.dockedSurface
+            visible: !bar.dockedSurface && !bar.nativeFrame
             property bool maximized: bar.win.visibility === Window.Maximized
             glyphType: maximized ? "restore" : "max"
             tip: maximized ? "Restore" : "Maximize"
             onClicked: maximized ? bar.win.showNormal() : bar.win.showMaximized()
         }
-
-        // Close
-        TitleButton {
-            glyphType: "close"
-            danger: true
-            tip: "Close"
-            onClicked: bar.requestClose()
-        }
-    }
-
-    // ---- inline helpers -----------------------------------------------------
-    component Glow: Rectangle {
-        property Item source
-        anchors.centerIn: source
-        width: source ? source.width + 10 : 0
-        height: source ? source.height + 10 : 0
-        radius: width / 2
-        color: "transparent"
-        border.color: Theme.accentGlow
-        border.width: 2
-        opacity: 0.5
-        z: -1
+        TitleButton { visible: !bar.nativeFrame; glyphType: "close"; danger: true; tip: "Close"; onClicked: bar.requestClose() }
     }
 
     component TitleButton: Item {
@@ -166,6 +181,12 @@ Item {
         Layout.alignment: Qt.AlignVCenter
         implicitWidth: 30
         implicitHeight: 30
+        activeFocusOnTab: visible
+        Accessible.role: Accessible.Button
+        Accessible.name: tip
+        Accessible.onPressAction: clicked()
+        Keys.onReturnPressed: clicked()
+        Keys.onSpacePressed: clicked()
 
         Rectangle {
             id: tbBg
@@ -175,7 +196,7 @@ Item {
                    ? (tb.danger ? Qt.rgba(1, 0.42, 0.42, 0.16) : Theme.surfaceStrong)
                    : "transparent"
             border.width: 1
-            border.color: ma.containsMouse
+            border.color: tb.activeFocus ? Tokens.blue : ma.containsMouse
                           ? (tb.danger ? Qt.rgba(1, 0.42, 0.42, 0.35) : Theme.hairline)
                           : "transparent"
             Behavior on color { ColorAnimation { duration: 110 } }

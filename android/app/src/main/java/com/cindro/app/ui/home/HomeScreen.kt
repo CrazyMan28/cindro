@@ -3,6 +3,7 @@ package com.cindro.app.ui.home
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -54,6 +55,7 @@ import com.cindro.app.ui.theme.SectionHeader
 import com.cindro.app.ui.theme.StatusDot
 import com.cindro.app.ui.theme.StatusPill
 
+@Composable
 private fun brainColor(brain: String?): Color = when (brain?.lowercase()) {
     "codex" -> JarvisPalette.Accent
     "claude" -> JarvisPalette.Warning
@@ -61,42 +63,15 @@ private fun brainColor(brain: String?): Color = when (brain?.lowercase()) {
     else -> JarvisPalette.TextSecondary
 }
 
+@Composable
 private fun stateColor(state: String?): Color = when (state?.lowercase()) {
     "working", "running", "busy" -> JarvisPalette.Success
     "paused" -> JarvisPalette.Warning
     else -> JarvisPalette.TextSecondary
 }
 
-@Composable
-fun HomeScreen(
-    viewModel: HomeViewModel,
-    onOpenSession: (String) -> Unit,
-    onOpenVoice: (String) -> Unit,
-    onAllSessions: () -> Unit,
-    onTakeOver: () -> Unit,
-    onCanvas: () -> Unit,
-) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val conn by viewModel.connection.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val onCreateError: () -> Unit = {
-        android.widget.Toast.makeText(
-            context,
-            "Couldn't start a new chat — check your connection and try again.",
-            android.widget.Toast.LENGTH_SHORT,
-        ).show()
-    }
-    HomeContent(
-        state = state,
-        online = conn == DeviceClient.State.CONNECTED,
-        onNewChat = { viewModel.createSession(onCreated = onOpenSession, onError = onCreateError) },
-        onVoice = { viewModel.createSession(onCreated = onOpenVoice, onError = onCreateError) },
-        onOpenSession = onOpenSession,
-        onAllSessions = onAllSessions,
-        onTakeOver = onTakeOver,
-        onCanvas = onCanvas,
-    )
-}
+// E19.07: the old HomeScreen() wrapper is gone — the Home tab is
+// ui/shell/HomeTab.kt (home.summary). HomeContent stays for PreviewActivity.
 
 @Composable
 fun HomeContent(
@@ -108,6 +83,8 @@ fun HomeContent(
     onAllSessions: () -> Unit,
     onTakeOver: () -> Unit,
     onCanvas: () -> Unit,
+    onStop: () -> Unit = {},
+    onClearMode: () -> Unit = {},
 ) {
     val greeting = remember {
         when (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
@@ -148,7 +125,11 @@ fun HomeContent(
                         },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    com.cindro.app.ui.util.JarvisOrb(size = 40.dp)
+                    com.cindro.app.ui.face.BotFace(
+                        state = com.cindro.app.ui.face.FaceStates.forConnection(online),
+                        size = 40.dp,
+                        name = "Cindro",
+                    )
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(greeting, style = MaterialTheme.typography.headlineMedium,
@@ -185,6 +166,64 @@ fun HomeContent(
                     }
                 }
                 Spacer(Modifier.height(18.dp))
+                // E11.07: STOP everything — one tap, no fingerprint, works with every model down.
+                androidx.compose.material3.OutlinedButton(
+                    onClick = onStop,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                        contentColor = JarvisPalette.Error),
+                ) { Text("■  Stop everything") }
+                state.stopReport?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                }
+                if (state.modeLabel.isNotBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    GlowCard(modifier = Modifier.fillMaxWidth()) {
+                        androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(state.modeLabel.uppercase(), style = MaterialTheme.typography.labelSmall, color = JarvisPalette.Accent)
+                                Text(state.modeDetail, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                            }
+                            androidx.compose.material3.TextButton(onClick = onClearMode) { Text("Back to normal") }
+                        }
+                    }
+                }
+                if (state.authProblems.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    GlowCard(modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            Text("SIGN-IN NEEDED", style = MaterialTheme.typography.labelSmall, color = JarvisPalette.Error)
+                            Text("Only work that uses these waits:", style = MaterialTheme.typography.bodySmall,
+                                color = JarvisPalette.TextSecondary)
+                            state.authProblems.forEach {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextPrimary)
+                            }
+                        }
+                    }
+                }
+                if (state.incidents.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    GlowCard(modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            Text("INCIDENTS", style = MaterialTheme.typography.labelSmall, color = JarvisPalette.Error)
+                            state.incidents.forEach { i ->
+                                Spacer(Modifier.height(6.dp))
+                                Text("${i.kind.replace('_', ' ')} — ${i.summary}",
+                                    style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextPrimary, maxLines = 2)
+                                if (i.evidence.isNotBlank()) {
+                                    Text(i.evidence, style = MaterialTheme.typography.labelSmall, color = JarvisPalette.TextSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+                // E04.07: Devices card — server / laptop / phone, live.
+                if (state.devices.isNotEmpty()) {
+                    DevicesCard(state.devices, state.workWaiting)
+                    Spacer(Modifier.height(18.dp))
+                }
                 SectionHeader("Jump back in", action = "All sessions", onAction = onAllSessions)
             }
 
@@ -197,6 +236,37 @@ fun HomeContent(
                 Spacer(Modifier.height(8.dp))
                 SectionHeader("Live widget", action = "Canvas", onAction = onCanvas)
                 LiveWidgetCard(state.latestCanvas)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DevicesCard(devices: List<DeviceSummary>, workWaiting: Int) {
+    GlowCard(modifier = Modifier.fillMaxWidth()) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("DEVICES", style = MaterialTheme.typography.labelSmall,
+                    color = JarvisPalette.TextSecondary, modifier = Modifier.weight(1f))
+                if (workWaiting > 0) {
+                    Text("$workWaiting waiting for a device", style = MaterialTheme.typography.labelSmall,
+                        color = JarvisPalette.Warning)
+                }
+            }
+            devices.forEach { d ->
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).background(
+                        if (d.online) JarvisPalette.Success else JarvisPalette.TextSecondary,
+                        androidx.compose.foundation.shape.CircleShape))
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("${d.name} · ${d.kind}", style = MaterialTheme.typography.bodyMedium,
+                            color = JarvisPalette.TextPrimary, fontWeight = FontWeight.Medium)
+                        Text(d.tools + if (d.waiting > 0 && d.kind != "server") " · ${d.waiting} waiting" else "",
+                            style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                    }
+                }
             }
         }
     }

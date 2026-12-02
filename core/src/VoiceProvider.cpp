@@ -346,7 +346,7 @@ VoiceResult sttWithProvider(const QString &provider, const QString &mistralKey,
 {
     if (provider == QStringLiteral("whisper") && whisperAvailable()) {
         const VoiceResult local = runWhisper(audio, mime, lang, model, timeoutMs);
-        if (local.ok)
+        if (local.ok || mistralKey.isEmpty())
             return local; // local succeeded
         // else: binary/model missing or run failed -> fall through to voxtral
     }
@@ -362,7 +362,7 @@ VoiceResult ttsWithProvider(const QString &provider, const QString &mistralKey,
     // clone, so a clone request always goes straight to the cloud VoiceService.
     if (refAudioB64.isEmpty() && provider == QStringLiteral("piper") && piperAvailable()) {
         const VoiceResult local = runPiper(text, voice, timeoutMs);
-        if (local.ok)
+        if (local.ok || mistralKey.isEmpty())
             return local; // local succeeded
         // else: binary/model missing or run failed -> fall through to voxtral
     }

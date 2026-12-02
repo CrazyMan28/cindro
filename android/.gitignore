@@ -11,3 +11,4 @@
 *.aab
 *.token
 local.properties
+.kotlin/

@@ -5,6 +5,7 @@ import android.util.Base64
 import android.webkit.WebView
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -15,6 +16,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +30,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +55,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -54,10 +63,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.cindro.app.ui.theme.JarvisPalette
+import com.cindro.app.ui.theme.LocalAppearance
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -69,39 +83,105 @@ import kotlinx.coroutines.launch
 // button (action routed back to chat), plus per-node anim.
 // ---------------------------------------------------------------------------
 
-private val ACCENT = Color(0xFF5FE0FF)
-private val SURFACE = Color(0xFF0E2233)
-private val HAIRLINE = Color(0xFF1F3A4D)
-private val TEXT = Color(0xFFDDEAF2)
-private val MUTED = Color(0xFF8FB6C9)
-private val SUCCESS = Color(0xFF39E6A0)
-private val DANGER = Color(0xFFFF6B6B)
+// Black-first tokens (design/tokens.json): off-white primary, hairlines, semantic hues.
+private val ACCENT @Composable get() = JarvisPalette.Accent
+private val SURFACE @Composable get() = JarvisPalette.Surface
+private val HAIRLINE @Composable get() = JarvisPalette.Outline
+private val TEXT @Composable get() = JarvisPalette.TextPrimary
+private val MUTED @Composable get() = JarvisPalette.TextSecondary
+private val SUCCESS @Composable get() = JarvisPalette.Success
+private val DANGER @Composable get() = JarvisPalette.Error
 
 @Composable
 fun WidgetRenderer(specJson: String, onAction: (JsonObject) -> Unit = {}) {
-    val node = remember(specJson) {
-        runCatching { JsonParser.parseString(specJson).asJsonObject }.getOrNull()
-    } ?: return
-    WidgetNode(node, fill = true, onAction = onAction)
+    WidgetRenderer(specJson, null, false, onAction)
 }
 
 @Composable
-private fun WidgetNode(node: JsonObject, fill: Boolean, onAction: (JsonObject) -> Unit) {
+internal fun WidgetRenderer(specJson: String, liveValues: String?, localOnly: Boolean, onAction: (JsonObject) -> Unit = {}) {
+    val node = remember(specJson) {
+        runCatching { JsonParser.parseString(specJson).asJsonObject }.getOrNull()
+    } ?: return
+    val values = remember(liveValues) {
+        liveValues?.let { runCatching { JsonParser.parseString(it).asJsonObject }.getOrNull() }
+    }
+    val defaults = node.get("state")?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
+    val bindings = node.get("bindings")?.takeIf { it.isJsonObject }?.asJsonObject?.keySet().orEmpty()
+    val edits = rememberSaveable(saver = Saver(
+        save = { draft: MutableMap<String, JsonElement> ->
+            val saved = JsonObject()
+            draft.forEach { (key, value) ->
+                if (saved.toString().length + key.length + value.toString().length < 3_000) saved.add(key, value)
+            }
+            saved.toString()
+        },
+        restore = { payload ->
+            mutableStateMapOf<String, JsonElement>().apply {
+                JsonParser.parseString(payload).asJsonObject.entrySet().forEach { (key, value) -> put(key, value) }
+            }
+        },
+    )) { mutableStateMapOf<String, JsonElement>() }
+    val state = remember(defaults, bindings) { WidgetState(defaults, bindings.toSet(), edits) }
+    CompositionLocalProvider(
+        LocalWidgetState provides state,
+        LocalWidgetValues provides values,
+        LocalWidgetLocalOnly provides localOnly,
+    ) {
+        WidgetNode(node, fill = true, onAction = if (localOnly) { _ -> } else onAction)
+    }
+}
+
+private val structural = setOf("state", "bindings", "action", "anim", "children", "pages", "visibleWhen", "bind")
+private val displayFields = setOf("text", "label", "title")
+
+@Composable
+internal fun widgetDisplayText(value: JsonElement?): String {
+    val state = LocalWidgetState.current ?: return value?.widgetText().orEmpty()
+    val live = LocalWidgetValues.current
+    return widgetDisplay(value, { key -> state.get(key, live) }, state::isBound, state.hasBindings).orEmpty()
+}
+
+@Composable
+internal fun WidgetNode(source: JsonObject, fill: Boolean, onAction: (JsonObject) -> Unit) {
+    val state = LocalWidgetState.current
+    val values = LocalWidgetValues.current
+    val lookup: (String) -> JsonElement = { state?.get(it, values) ?: com.google.gson.JsonNull.INSTANCE }
+    if (source.has("visibleWhen") && !widgetValue(source.get("visibleWhen"), lookup).widgetTruthy()) return
+    val node = JsonObject().apply {
+        source.entrySet().forEach { (key, value) ->
+            val resolved = when {
+                key in displayFields && state != null -> widgetDisplay(value, lookup, state::isBound, state.hasBindings)
+                    ?.let(::JsonPrimitive) ?: com.google.gson.JsonNull.INSTANCE
+                key in structural || !value.isJsonObject ||
+                    !(value.asJsonObject.has("op") || value.asJsonObject.has("get")) -> value
+                else -> widgetValue(value, lookup)
+            }
+            add(key, resolved)
+        }
+    }
     val type = node.str("type") ?: return
     var m: Modifier = Modifier
     if (fill && fillsWidth(type)) m = m.fillMaxWidth()
     m = m.applyAnim(node)
     when (type) {
-        "column", "row" -> Container(node, type, m, onAction)
-        "pager" -> PagerNode(node, onAction)
+        "column", "row", "card", "section" -> Container(node, type, m, onAction)
+        "form" -> WidgetForm(node, m, onAction)
+        "pager", "tabs", "carousel" -> PagerNode(node, onAction)
+        "accordion" -> WidgetAccordion(node, m, onAction)
         "grid" -> Grid(node, m, onAction)
         "text" -> TextNode(node, m)
+        "heading" -> Text(node.str("text").orEmpty(), m, style = MaterialTheme.typography.titleLarge)
+        "markdown" -> ChatMarkdown(node.str("text").orEmpty(), m)
         "badge" -> Badge(node)
+        "icon" -> WidgetIcon(node)
         "rect" -> RectNode(node)
         "divider" -> DividerNode(node, m)
         "spacer" -> SpacerNode(node)
-        "progress" -> Progress(node, m)
-        "list" -> ListNode(node, m)
+        "progress", "gauge" -> Progress(node, m)
+        "list", "timeline" -> ListNode(node, m)
+        "table" -> WidgetTable(node, m)
+        "chart" -> WidgetChart(node, m)
+        "checkbox", "switch", "slider", "input", "textarea", "select", "radio", "segmented", "date", "time" -> WidgetControl(node, m)
         "link" -> LinkNode(node, m, onAction)
         "image" -> ImageNode(node)
         "svg" -> SvgNode(node)
@@ -114,10 +194,11 @@ private fun WidgetNode(node: JsonObject, fill: Boolean, onAction: (JsonObject) -
 
 @Composable
 private fun Container(node: JsonObject, type: String, mod: Modifier, onAction: (JsonObject) -> Unit) {
-    val gap = node.num("gap", 6f).dp
-    val pad = node.num("pad", 0f).dp
-    val bg = node.color("bg")
-    val radius = node.num("radius", 0f).dp
+    val card = type == "card"
+    val gap = node.num("gap", if (card) 10f else 6f).dp
+    val pad = node.num("pad", if (card) 12f else 0f).dp
+    val bg = node.color("bg") ?: if (card) JarvisPalette.SurfaceVariant else null
+    val radius = node.num("radius", if (card) 12f else 0f).dp
     val borderC = node.color("border")
     var box = mod
     if (node.has("w")) box = box.width(node.num("w", 0f).dp)
@@ -138,6 +219,9 @@ private fun Container(node: JsonObject, type: String, mod: Modifier, onAction: (
         }
     } else {
         Column(box, verticalArrangement = Arrangement.spacedBy(gap)) {
+            node.str("title")?.takeIf(String::isNotBlank)?.let {
+                Text(it, style = MaterialTheme.typography.titleMedium)
+            }
             children.objs().forEach { c ->
                 Box(Modifier.fillMaxWidth(), contentAlignment = alignOf(c)) {
                     WidgetNode(c, fill = true, onAction = onAction)
@@ -149,7 +233,7 @@ private fun Container(node: JsonObject, type: String, mod: Modifier, onAction: (
 
 @Composable
 private fun Grid(node: JsonObject, mod: Modifier, onAction: (JsonObject) -> Unit) {
-    val cols = node.num("cols", 2f).toInt().coerceAtLeast(1)
+    val preferred = node.num("cols", 2f).toInt().coerceIn(1, 12)
     val gap = node.num("gap", 8f).dp
     val pad = node.num("pad", 0f).dp
     val bg = node.color("bg")
@@ -159,7 +243,10 @@ private fun Grid(node: JsonObject, mod: Modifier, onAction: (JsonObject) -> Unit
     if (bg != null) box = box.background(bg)
     box = box.padding(pad)
     val items = node.arr("children").objs()
-    Column(box, verticalArrangement = Arrangement.spacedBy(gap)) {
+    androidx.compose.foundation.layout.BoxWithConstraints(box) {
+      val minCell = if (LocalWidgetLocalOnly.current) 148 else 108
+      val cols = preferred.coerceAtMost(((maxWidth.value + gap.value) / (minCell + gap.value)).toInt().coerceAtLeast(1))
+      Column(verticalArrangement = Arrangement.spacedBy(gap)) {
         items.chunked(cols).forEach { rowItems ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                 rowItems.forEach { c ->
@@ -170,6 +257,7 @@ private fun Grid(node: JsonObject, mod: Modifier, onAction: (JsonObject) -> Unit
                 repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
             }
         }
+    }
     }
 }
 
@@ -192,6 +280,7 @@ private fun TextNode(node: JsonObject, mod: Modifier) {
         color = node.color("color") ?: TEXT,
         fontSize = node.num("size", 14f).sp,
         fontWeight = weight,
+        fontFamily = if (node.bool("mono")) FontFamily.Monospace else null,
         fontStyle = if (node.bool("italic")) FontStyle.Italic else FontStyle.Normal,
         // strike: a line THROUGH the text (used for done plan/TODO items).
         textDecoration = if (node.bool("strike")) TextDecoration.LineThrough else null,
@@ -206,7 +295,7 @@ private fun TextNode(node: JsonObject, mod: Modifier) {
 private fun Badge(node: JsonObject) {
     Box(
         Modifier.clip(RoundedCornerShape(50))
-            .background(node.color("color") ?: Color(0xFF13414F))
+            .background(node.color("color") ?: JarvisPalette.SurfaceHigh)
             .border(1.dp, HAIRLINE, RoundedCornerShape(50))
             .padding(horizontal = 9.dp, vertical = 4.dp),
     ) {
@@ -236,11 +325,38 @@ private fun SpacerNode(node: JsonObject) {
 
 @Composable
 private fun Progress(node: JsonObject, mod: Modifier) {
-    val raw = node.optNum("value") ?: 0f
-    val v = (if (raw > 1f) raw / 100f else raw).coerceIn(0f, 1f)
+    val raw = node.optNum("value")
+    val gauge = node.str("type") == "gauge"
+    val minimum = node.optNum("min") ?: 0f
+    val maximum = node.optNum("max")?.takeIf { it > minimum } ?: if (gauge || (raw ?: 0f) > 1f) 100f else 1f
+    val range = (maximum - minimum).coerceAtLeast(0.00001f)
+    val progress by androidx.compose.animation.core.animateFloatAsState(
+        if (raw == null) 0f else ((raw - minimum) / range).coerceIn(0f, 1f),
+        animationSpec = tween(LocalAppearance.current.duration(220)),
+        label = "widgetProgress",
+    )
     val color = node.color("color") ?: ACCENT
-    Box(mod.then(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(node.color("track") ?: SURFACE))) {
-        Box(Modifier.fillMaxWidth(v).height(8.dp).clip(RoundedCornerShape(50)).background(color))
+    val track = node.color("track") ?: JarvisPalette.SurfaceHigh
+    Column(mod, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        val label = node.str("label")
+        if (!label.isNullOrEmpty() || gauge) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(label.orEmpty(), Modifier.weight(1f), color = MUTED, style = MaterialTheme.typography.labelMedium)
+                val reading = raw?.let {
+                    val value = node.get("value").widgetText()
+                    val unit = node.str("unit").orEmpty()
+                    if (unit.isEmpty() || unit == "%") value + unit else "$value $unit"
+                }
+                Text(reading ?: "Waiting for data", color = if (reading == null) MUTED else TEXT,
+                    fontFamily = if (reading != null) FontFamily.Monospace else null,
+                    style = if (reading == null) MaterialTheme.typography.labelSmall else MaterialTheme.typography.titleSmall)
+            }
+        }
+        androidx.compose.material3.LinearProgressIndicator(
+            progress = { progress }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(6.dp)),
+            color = color, trackColor = track,
+        )
     }
 }
 
@@ -253,13 +369,13 @@ private fun ListNode(node: JsonObject, mod: Modifier) {
                 Box(Modifier.width(3.dp).height(28.dp).clip(RoundedCornerShape(2.dp)).background(r.color("color") ?: ACCENT))
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(r.str("text") ?: "", color = TEXT, fontSize = 13.sp)
-                    r.str("sub")?.takeIf { it.isNotEmpty() }?.let {
+                    Text(widgetDisplayText(r.get("text")), color = TEXT, fontSize = 13.sp)
+                    widgetDisplayText(r.get("sub")).takeIf { it.isNotEmpty() }?.let {
                         Text(it, color = MUTED, fontSize = 11.sp)
                     }
                 }
-                r.str("badge")?.takeIf { it.isNotEmpty() }?.let {
-                    Box(Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF13414F)).padding(horizontal = 7.dp, vertical = 3.dp)) {
+                widgetDisplayText(r.get("badge")).takeIf { it.isNotEmpty() }?.let {
+                    Box(Modifier.clip(RoundedCornerShape(50)).background(JarvisPalette.SurfaceHigh).padding(horizontal = 7.dp, vertical = 3.dp)) {
                         Text(it, color = TEXT, fontSize = 10.sp)
                     }
                 }
@@ -271,11 +387,14 @@ private fun ListNode(node: JsonObject, mod: Modifier) {
 @Composable
 private fun LinkNode(node: JsonObject, mod: Modifier, onAction: (JsonObject) -> Unit) {
     val url = node.str("url") ?: ""
-    val safe = url.startsWith("http://") || url.startsWith("https://")
+    val localOnly = LocalWidgetLocalOnly.current
+    val safe = safeMarkdownUrl(url) != null && (!localOnly || url.startsWith("https://"))
+    val browser = LocalUriHandler.current
     Text(
         text = node.str("text")?.ifEmpty { url } ?: url,
         modifier = mod.then(if (safe) Modifier.clickable {
-            val a = JsonObject(); a.addProperty("open", url); onAction(a)
+            if (localOnly) runCatching { browser.openUri(url) }
+            else onAction(JsonObject().apply { addProperty("open", url) })
         } else Modifier),
         color = node.color("color") ?: ACCENT,
         fontSize = 13.sp,
@@ -289,8 +408,12 @@ private fun ImageNode(node: JsonObject) {
     // Scheme allow-list — mirrors desktop QML's linkComp safe-scheme pattern. Blocks
     // e.g. file:/content: URLs the WebView could otherwise read off local storage.
     if (!isAllowedImageScheme(url)) return
+    val localOnly = LocalWidgetLocalOnly.current
+    if (localOnly && !url.startsWith("data:image/png;base64,")) return
     val w = node.num("w", 120f); val h = node.num("h", 120f)
-    HtmlBox("<img src='${url.htmlAttrEscape()}' style='width:100%;height:100%;object-fit:contain'/>", w, h)
+    val alt = node.str("alt").orEmpty().htmlAttrEscape()
+    HtmlBox("<img src='${url.htmlAttrEscape()}' alt='$alt' style='width:100%;height:100%;object-fit:contain'/>", w, h,
+        network = !localOnly)
 }
 
 private fun isAllowedImageScheme(url: String): Boolean {
@@ -313,11 +436,11 @@ private fun String.htmlAttrEscape(): String = this
 @Composable
 private fun SvgNode(node: JsonObject) {
     val svg = node.str("svg") ?: return
-    HtmlBox(svg, node.num("w", 200f), node.num("h", 160f))
+    HtmlBox(svg, node.num("w", 200f), node.num("h", 160f), network = false)
 }
 
 @Composable
-private fun HtmlBox(inner: String, w: Float, h: Float) {
+private fun HtmlBox(inner: String, w: Float, h: Float, network: Boolean = true) {
     val html = "<html><head><meta name='viewport' content='width=device-width'/></head>" +
         "<body style='margin:0;padding:0;background:transparent'>$inner</body></html>"
     AndroidView(
@@ -326,12 +449,19 @@ private fun HtmlBox(inner: String, w: Float, h: Float) {
             WebView(ctx).apply {
                 setBackgroundColor(AndroidColor.TRANSPARENT)
                 settings.javaScriptEnabled = false
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.blockNetworkLoads = !network
+                webViewClient = object : android.webkit.WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest) = true
+                }
                 settings.loadWithOverviewMode = true
                 settings.useWideViewPort = false
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
             }
         },
+        onRelease = { it.destroy() },
         update = { wv ->
             val b64 = Base64.encodeToString(html.toByteArray(), Base64.NO_PADDING)
             wv.loadData(b64, "text/html", "base64")
@@ -343,6 +473,7 @@ private fun HtmlBox(inner: String, w: Float, h: Float) {
 private fun CanvasNode(node: JsonObject) {
     val w = node.num("w", 120f); val h = node.num("h", 120f)
     val ops = node.arr("ops").objs()
+    val accent = ACCENT
     Canvas(Modifier.size(w.dp, h.dp)) {
         ops.forEach { o ->
             val fill = o.color("fill"); val stroke = o.color("stroke")
@@ -373,7 +504,7 @@ private fun CanvasNode(node: JsonObject) {
                     }
                 }
                 "line" -> {
-                    drawLine(stroke ?: ACCENT, Offset(o.num("x1", 0f), o.num("y1", 0f)),
+                    drawLine(stroke ?: accent, Offset(o.num("x1", 0f), o.num("y1", 0f)),
                         Offset(o.num("x2", 0f), o.num("y2", 0f)), strokeWidth = sw)
                 }
                 "path" -> {
@@ -397,14 +528,18 @@ private fun CanvasNode(node: JsonObject) {
 
 @Composable
 private fun ButtonNode(node: JsonObject, onAction: (JsonObject) -> Unit) {
-    val action = node.getAsJsonObject("action")
+    val action = node.get("action")?.takeIf { it.isJsonObject }?.asJsonObject
+    val state = LocalWidgetState.current
+    val values = LocalWidgetValues.current
+    val validate = LocalWidgetValidate.current
+    val appearance = LocalAppearance.current
     val scope = rememberCoroutineScope()
     // "" | "correct" | "wrong" — quiz feedback flash
     var feedback by remember { mutableStateOf("") }
     val base = node.color("color") ?: ACCENT
     val bg by animateColorAsState(
         when (feedback) { "correct" -> SUCCESS; "wrong" -> DANGER; else -> base },
-        label = "btnbg",
+        animationSpec = tween(appearance.duration(170)), label = "btnbg",
     )
     val label = node.str("text") ?: "Button"
     Box(
@@ -413,10 +548,15 @@ private fun ButtonNode(node: JsonObject, onAction: (JsonObject) -> Unit) {
             .border(1.dp, HAIRLINE, RoundedCornerShape(node.num("radius", 8f).dp))
             .clickable(enabled = action != null) {
                 val a = action ?: return@clickable
+                if (a.bool("validate") && validate?.invoke() == false) return@clickable
+                a.get("set")?.takeIf { it.isJsonObject }?.asJsonObject?.entrySet()
+                    ?.map { (key, value) ->
+                        key to widgetValue(value, { state?.get(it, values) ?: com.google.gson.JsonNull.INSTANCE })
+                    }?.forEach { (key, value) -> state?.set(key, value) }
                 if (a.has("correct")) {
                     feedback = if (a.bool("correct")) "correct" else "wrong"
                     if (a.bool("next") || a.bool("prev") || a.has("goto")) {
-                        scope.launch { delay(520); onAction(a) }   // flash, then navigate
+                        scope.launch { delay(appearance.duration(340).toLong()); onAction(a) }   // flash, then navigate
                     } else {
                         onAction(a)
                     }
@@ -424,11 +564,11 @@ private fun ButtonNode(node: JsonObject, onAction: (JsonObject) -> Unit) {
                     onAction(a)
                 }
             }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Text(
             when (feedback) { "correct" -> "✓ $label"; "wrong" -> "✗ $label"; else -> label },
-            color = if (feedback != "") Color(0xFF06140C) else node.color("textColor") ?: Color(0xFF03121A),
+            color = if (feedback != "") Color(0xFF06140C) else node.color("textColor") ?: JarvisPalette.OnAccent,
             fontSize = node.num("size", 12f).sp,
             fontWeight = FontWeight.SemiBold,
         )
@@ -458,11 +598,31 @@ private fun PagerNode(node: JsonObject, onAction: (JsonObject) -> Unit) {
             else -> onAction(a)
         }
     }
+    val type = node.str("type")
+    val appearance = LocalAppearance.current
     Column(Modifier.fillMaxWidth()) {
-        Crossfade(targetState = page, label = "pager") { p ->
+        if (type == "tabs") {
+            val labels = node.arr("labels")
+            Row(Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState())) {
+                pages.forEachIndexed { index, item ->
+                    androidx.compose.material3.FilterChip(
+                        selected = page == index, onClick = { page = index },
+                        label = { Text(labels.elementAtOrNull(index)?.widgetText()?.ifBlank { null } ?: item.str("title") ?: "Page ${index + 1}") },
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                }
+            }
+        }
+        Crossfade(targetState = page, animationSpec = tween(appearance.duration(190)), label = "pager") { p ->
             WidgetNode(pages[p.coerceIn(0, pages.size - 1)], fill = true, onAction = pagerAction)
         }
-        if (pages.size > 1 && node.str("dots") != "false") {
+        if (type == "carousel" && pages.size > 1) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { page-- }, enabled = page > 0) { Text("Previous") }
+                TextButton(onClick = { page++ }, enabled = page < pages.lastIndex) { Text("Next") }
+            }
+        }
+        if (type != "tabs" && pages.size > 1 && node.str("dots") != "false") {
             Spacer(Modifier.height(8.dp))
             Row(
                 Modifier.fillMaxWidth(),
@@ -486,9 +646,27 @@ private fun PagerNode(node: JsonObject, onAction: (JsonObject) -> Unit) {
 
 @Composable
 private fun Modifier.applyAnim(node: JsonObject): Modifier {
-    val anim = node.getAsJsonObject("anim") ?: return this
+    val appearance = LocalAppearance.current
+    if (appearance.reducedMotion) return this
+    val anim = node.get("anim")?.takeIf { it.isJsonObject }?.asJsonObject ?: return this
     val type = anim.str("type") ?: return this
-    val dur = anim.num("duration", 1200f).toInt().coerceAtLeast(100)
+    val dur = appearance.duration(anim.num("duration", 1200f).toInt().coerceIn(100, 8_000))
+    if (LocalWidgetLocalOnly.current || (anim.has("loop") && !anim.bool("loop"))) {
+        val progress = remember { Animatable(0f) }
+        LaunchedEffect(type, dur) {
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(dur))
+        }
+        return this.graphicsLayer {
+            val position = progress.value
+            when (type) {
+                "pulse" -> { scaleX = 0.96f + position * 0.04f; scaleY = scaleX }
+                "fade" -> alpha = 0.35f + position * 0.65f
+                "spin" -> rotationZ = -18f + position * 18f
+                "float" -> translationY = (1f - position) * 8.dp.toPx()
+            }
+        }
+    }
     val t = rememberInfiniteTransition(label = "anim")
     return when (type) {
         "pulse" -> {
@@ -518,7 +696,7 @@ private fun Modifier.applyAnim(node: JsonObject): Modifier {
 // ---- helpers --------------------------------------------------------------
 
 private fun fillsWidth(type: String): Boolean =
-    type in setOf("text", "progress", "list", "divider", "column", "row", "grid", "link")
+    type !in setOf("badge", "rect", "spacer", "image", "svg", "canvas", "icon", "button")
 
 @Composable
 private fun alignOf(node: JsonObject): Alignment = when (node.str("align")) {
@@ -527,24 +705,24 @@ private fun alignOf(node: JsonObject): Alignment = when (node.str("align")) {
     else -> Alignment.CenterStart
 }
 
-private fun JsonObject.str(key: String): String? =
-    get(key)?.takeIf { it.isJsonPrimitive }?.asString
+internal fun JsonObject.str(key: String): String? =
+    get(key)?.takeIf { it.isJsonPrimitive }?.widgetText()
 
-private fun JsonObject.bool(key: String): Boolean =
+internal fun JsonObject.bool(key: String): Boolean =
     get(key)?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
 
-private fun JsonObject.num(key: String, default: Float): Float =
-    runCatching { get(key)?.asFloat ?: default }.getOrDefault(default)
+internal fun JsonObject.num(key: String, default: Float): Float =
+    get(key)?.widgetNumber()?.toFloat()?.takeIf(Float::isFinite) ?: default
 
 private fun JsonObject.optNum(key: String): Float? =
-    if (has(key)) runCatching { get(key).asFloat }.getOrNull() else null
+    get(key)?.widgetNumber()?.toFloat()?.takeIf(Float::isFinite)
 
-private fun JsonObject.arr(key: String): JsonArray =
+internal fun JsonObject.arr(key: String): JsonArray =
     get(key) as? JsonArray ?: JsonArray()
 
-private fun JsonArray.objs(): List<JsonObject> = mapNotNull { it as? JsonObject }
+internal fun JsonArray.objs(): List<JsonObject> = mapNotNull { it as? JsonObject }
 
-private fun JsonObject.color(key: String): Color? {
+internal fun JsonObject.color(key: String): Color? {
     val s = str(key) ?: return null
     if (s.isEmpty()) return null
     return runCatching { Color(AndroidColor.parseColor(s)) }.getOrNull()

@@ -38,6 +38,21 @@ object WidgetPinHelper {
         return mgr.requestPinAppWidget(provider, null, callback)
     }
 
+    internal fun requestPreview(context: Context, preview: WidgetPreview): Boolean {
+        val manager = AppWidgetManager.getInstance(context)
+        if (!manager.isRequestPinAppWidgetSupported) return false
+        val intent = Intent(WidgetPreviewProvider.ACTION_PIN_PREVIEW)
+            .setComponent(WidgetPreviewProvider.component(context))
+            .setData(android.net.Uri.Builder().scheme("cindro-widget").authority("pin").appendPath(preview.id).build())
+        // The launcher supplies EXTRA_APPWIDGET_ID to this one-shot callback.
+        val flags = PendingIntent.FLAG_ONE_SHOT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
+        val callback = PendingIntent.getBroadcast(context, 0, intent, flags)
+        return runCatching {
+            manager.requestPinAppWidget(WidgetPreviewProvider.component(context), null, callback)
+        }.getOrDefault(false)
+    }
+
     private fun pickProvider(context: Context, specJson: String): Class<*> {
         val density = context.resources.displayMetrics.density
         val naturalDp = runCatching {

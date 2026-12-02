@@ -1,15 +1,28 @@
 """Ask-the-user bus.
 
-Lets the co-work model PAUSE and ask the user a question with tappable answers,
-instead of guessing (e.g. "drive my REAL screen or your own agent desktop?").
-The model calls the `ask_user` MCP tool; this module drops a question file the
-Jarvis desktop/phone watches, then blocks until the user answers (or times out).
+Two very different kinds of question go through here:
 
-  question:  ~/.local/share/jarvis/questions/<qid>.json   {id, question, options, ts}
-  answer:    ~/.local/share/jarvis/questions/<qid>.answer  {answer}
+1. ``ask()`` — plain Q&A for the ``ask_user`` tool ("which file?", "your screen
+   or mine?"). It drops a question file the Cindro desktop watches and blocks
+   until the user answers (or times out):
 
-Both files are removed once consumed. Nothing here raises into the tool path —
-a missing UI just yields a timeout the model can handle.
+     question:  ~/.local/share/jarvis/questions/<qid>.json   {id, question, options, ts}
+     answer:    ~/.local/share/jarvis/questions/<qid>.answer  {answer}
+
+   Any same-user process can write that .answer file, so an ``ask()`` answer
+   carries NO authority — it is just the user's (or a forger's) words.
+
+2. ``request_approval()`` — SECURITY asks (E44.03): a trust-policy "ask", a
+   phone-permission ask, the command scanner, a TUI log-file path, and
+   present_plan's Approve & Build. These go to the DAEMON approval registry
+   over Contract A (``approval.request`` -> unguessable id), are answered only
+   by an admin/device client with a structured allow/deny
+   (``approval.respond``), and are polled with ``approval.status``. A forged
+   .answer file, a predictable qid or free text like "yes"/"ok" can never
+   approve one. If the daemon is unreachable the ask FAILS CLOSED (denied).
+
+Nothing here raises into the tool path — a missing UI just yields a timeout
+the model can handle.
 """
 
 from __future__ import annotations
@@ -18,6 +31,8 @@ import json
 import os
 import time
 from pathlib import Path
+
+from . import daemon_client
 
 _QDIR = Path(
     os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
@@ -108,6 +123,11 @@ _AFFIRMATIVE_WORDS = {
 def is_affirmative(answer: str, yes_label: str = "allow") -> bool:
     """True if `answer` should count as approving an Allow/Deny-style ask.
 
+    E44.03: NEVER use this for a security approval (trust policy, phone
+    permission, command scanner, plan approval) — those go through
+    request_approval() and accept only a structured daemon "allow". This is
+    kept for interpreting plain ask_user Q&A text only.
+
     `yes_label` is the exact button label THIS ask used (e.g. "allow",
     "approve & build") — matched verbatim first (case-insensitive) so a
     button tap always works regardless of the whitelist below. Free text is
@@ -136,3 +156,83 @@ def is_affirmative(answer: str, yes_label: str = "allow") -> bool:
         return True
     stripped = a.rstrip(" .!?,;:")
     return stripped != a and stripped in _AFFIRMATIVE_WORDS
+
+
+# --- E44.03: security approvals through the daemon registry -----------------
+
+_POLL_INTERVAL = float(os.environ.get("JARVIS_APPROVAL_POLL_SEC", "0.5"))
+
+
+def request_approval(question: str, options: list[str] | None = None, *,
+                     kind: str = "tool", timeout: float = 120.0,
+                     session_id: str | None = None, risk: str = "high",
+                     action: dict | None = None) -> dict:
+    """Ask the USER to approve a security-relevant action and BLOCK for the
+    answer. Goes through the daemon approval registry, never the file bus.
+
+    `options[0]` is the approve label shown on the card (default "Allow"),
+    `options[1]` the decline label. `kind` tags the ask for the UI/audit
+    ("tool", "phone", "cmd_scan", "tui_log", "plan").
+
+    Returns {"approved": bool, "decision": "allow"|"deny"|"timeout"|"cancelled"|
+    "error", "note": str, "approval_id": str}. Only a structured "allow" from
+    an admin/device client sets approved=True; everything else — timeout,
+    unreachable daemon, free text — is a denial (fail closed). `note` carries
+    the user's revision text when they declined a plan.
+    """
+    opts = [str(o) for o in (options or ["Allow", "Deny"])]
+    sid = session_id
+    if sid is None:
+        try:
+            sid = daemon_client.current_session_id()
+        except Exception:  # noqa: BLE001
+            sid = ""
+    try:
+        res = daemon_client.call("approval.request", {
+            "session_id": sid or "", "kind": kind, "question": str(question),
+            "options": opts, "risk": risk,
+            "timeout_ms": int(max(5.0, float(timeout)) * 1000),
+            **({"action": action} if action else {}),
+        }, timeout=10)
+        aid = str((res or {}).get("approval_id", "") or "")
+    except Exception as exc:  # noqa: BLE001 — daemon down => fail closed
+        return {"approved": False, "decision": "error", "note": str(exc), "approval_id": ""}
+    if not aid:
+        return {"approved": False, "decision": "error", "note": "no approval id",
+                "approval_id": ""}
+
+    deadline = time.time() + max(5.0, float(timeout))
+    misses = 0
+    while time.time() < deadline:
+        try:
+            st = daemon_client.call("approval.status", {"approval_id": aid}, timeout=10) or {}
+            misses = 0
+        except Exception:  # noqa: BLE001 — transient: keep waiting, then fail closed
+            misses += 1
+            if misses >= 10:
+                return {"approved": False, "decision": "error",
+                        "note": "daemon unreachable", "approval_id": aid}
+            time.sleep(_POLL_INTERVAL)
+            continue
+        state = str(st.get("state", "") or "")
+        if state == "allow":
+            if action:
+                # E08.07: bound approval — redeem it for THIS exact action; the
+                # daemon re-decides (TOCTOU) and burns the single-use nonce.
+                try:
+                    daemon_client.call("policy.consume", {"approval_id": aid, "action": action},
+                                       timeout=10)
+                except Exception as exc:  # noqa: BLE001 — mismatch / now denied / replay
+                    return {"approved": False, "decision": "deny",
+                            "note": f"approval could not be redeemed: {exc}", "approval_id": aid}
+            return {"approved": True, "decision": "allow", "note": "", "approval_id": aid}
+        if state in ("deny", "cancelled", "expired", "unknown"):
+            decision = {"deny": "deny", "expired": "timeout"}.get(state, state)
+            return {"approved": False, "decision": decision,
+                    "note": str(st.get("note", "") or ""), "approval_id": aid}
+        time.sleep(_POLL_INTERVAL)
+    try:
+        daemon_client.call("approval.cancel", {"approval_id": aid}, timeout=5)
+    except Exception:  # noqa: BLE001
+        pass
+    return {"approved": False, "decision": "timeout", "note": "", "approval_id": aid}

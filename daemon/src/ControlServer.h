@@ -9,14 +9,20 @@
 // the v1 request methods, and fans NormalizedBrainEvents out to subscribed
 // sockets as session.event frames.
 
+#include "DesktopRelay.h"
 #include "jarvis/AgentDesktop.h"
+#include "jarvis/DesktopLease.h"
 #include "jarvis/AuditLog.h"
 #include "jarvis/AuthChallengeStore.h"
 #include "jarvis/Config.h"
 #include "jarvis/DeviceRegistry.h"
+#include "jarvis/EmergencyStop.h"
 #include "jarvis/FcmSender.h"
 #include "jarvis/McpRegistry.h"
 #include "jarvis/MemoryStore.h"
+#include "jarvis/ContextCompiler.h"
+#include "jarvis/ApiBrain.h"
+#include "jarvis/CodexAppServerBrain.h"
 #include "jarvis/NotifyService.h"
 #include "jarvis/PairingManager.h"
 #include "jarvis/PluginRegistry.h"
@@ -24,6 +30,34 @@
 #include "jarvis/AgentStore.h"
 #include "jarvis/Protocol.h"
 #include "jarvis/KanbanStore.h"
+#include "jarvis/ApprovalStore.h"
+#include "jarvis/ActionStore.h"
+
+#include <QLockFile>
+#include "jarvis/ApprovalKeyStore.h"
+#include "jarvis/ApprovalProof.h"
+#include "jarvis/RecoveryPin.h"
+#include "jarvis/SecurityStores.h"
+#include "jarvis/Judge.h"
+#include "jarvis/VaultStore.h"
+#include "jarvis/TeamStore.h"
+#include "jarvis/WorkspaceRegistry.h"
+#include "jarvis/WorkspaceProcess.h"
+#include "jarvis/Intelligence.h"
+#include "jarvis/Proactive.h"
+#include "jarvis/ConnectorBroker.h"
+#include "jarvis/Modes.h"
+#include <optional>
+#include <functional>
+#include <QPointer>
+#include <QWebSocket>
+#include <QTcpSocket>
+#include <QNetworkAccessManager>
+#include "jarvis/EventLog.h"
+#include "jarvis/LendPolicyStore.h"
+#include "jarvis/TaskRouter.h"
+#include "jarvis/WorktreeManager.h"
+#include "jarvis/PolicyStore.h"
 #include "jarvis/Scheduler.h"
 #include "jarvis/SessionStore.h"
 #include "jarvis/SettingsStore.h"
@@ -40,7 +74,9 @@
 #include "jarvis/TuiLayoutStore.h"
 #include "jarvis/CommandStore.h"
 
+#include <QFileInfo>
 #include <QHash>
+#include <QJsonArray>
 #include <QObject>
 #include <QSet>
 #include <QString>
@@ -55,6 +91,8 @@ class QTcpServer;
 class QEventLoop;
 QT_END_NAMESPACE
 
+class QTemporaryDir;
+
 namespace jarvis {
 
 class Brain;
@@ -62,8 +100,52 @@ class Brain;
 class ControlServer : public QObject {
     Q_OBJECT
 public:
+    // `controlToken` is the ADMIN token (E44.01: <configDir>/admin/admin_token).
     ControlServer(Config config, QString controlToken, QObject *parent = nullptr);
     ~ControlServer() override;
+
+    // E44.01: the restricted ENGINE token (<configDir>/control_token). A control
+    // client that authenticates with it gets engine scope (engineMayCall()).
+    void setEngineToken(const QString &token) { m_engineToken = token; }
+
+    // E44.01: what an engine-token client may call. Fail-closed allowlist:
+    // everything not listed (policy.* mutations, settings.set beyond video_*
+    // keys, hooks.*, plan.approve, approval.respond/list, phone.policy.set/reset,
+    // mcp.*, plugins.*, connectors.*, devices.*, auth.*, take_over.*, update.*,
+    // outpost.*/proxmoxop.*/diff.*, ...) is forbidden. Pure; unit-testable.
+    static bool engineMayCall(const QString &method, const QJsonObject &params,
+                              QString *why = nullptr);
+    // E44.02: methods that grant or change authority/configuration. Every call
+    // of one (from any channel, allowed or refused) is audited with its actor.
+    static bool isAuthorityMutation(const QString &method);
+    // Record one audit row for a mutation RPC: tool=<method>, ok=<resp.ok>,
+    // actor=<actor>, summary = the param KEYS (never values: they can carry
+    // secrets). Shared with the DeviceServer.
+    void auditRpc(const Request &req, const Response &resp, const QString &actor);
+
+    // E44.02: who is acting for the request being handled right now
+    // ("admin", "engine", "device:<id>", or "daemon" outside any request).
+    QString currentActor() const
+    {
+        return m_currentActor.isEmpty() ? QStringLiteral("daemon") : m_currentActor;
+    }
+    // RAII: set the current actor for the duration of one request. Nested event
+    // loops reenter LIFO, so save/restore keeps the actor right for each frame.
+    class ActorScope {
+    public:
+        ActorScope(ControlServer *s, const QString &actor)
+            : m_s(s), m_prev(s->m_currentActor)
+        {
+            s->m_currentActor = actor;
+        }
+        ~ActorScope() { m_s->m_currentActor = m_prev; }
+        ActorScope(const ActorScope &) = delete;
+        ActorScope &operator=(const ActorScope &) = delete;
+
+    private:
+        ControlServer *m_s;
+        QString m_prev;
+    };
 
     // Open the SQLite store and start listening on 127.0.0.1:<control_port>.
     // Returns false on failure (see lastError()).
@@ -75,8 +157,13 @@ public:
     // the desktop drive one coherent session world.
     SessionStore &store() { return m_store; }
     DeviceRegistry &devices() { return m_deviceReg; }
+    bool allowsLauncherPreview(const QString &deviceId) const
+    {
+        return !m_kills.corrupt() && !m_kills.isKilled(QStringLiteral("device"), deviceId);
+    }
     PairingManager &pairing() { return m_pairing; }
     FcmSender *fcm() { return m_fcm.get(); }
+    Response phoneEventSubscriptionResponse(const Request &req, bool on) const;
     // DeviceServer registers a probe so the unlock flow knows whether a phone is
     // actually CONNECTED + authed over the device WS (a reachable approver even
     // when Firebase/FCM is unavailable).
@@ -87,6 +174,8 @@ public:
     // NOT grant this; only an explicit device-initiated action does.
     void grantDeviceAuthGrace(int ms = 60000);
     AgentDesktop &agentDesktops() { return m_agentDesktops; }
+    void beginShutdown(std::function<void()> done);
+    bool shuttingDown() const { return m_shuttingDown; }
     MemoryStore &memory() { return m_memory; }
     SkillStore &skills() { return m_skills; }
     AgentStore &agents() { return m_agents; }
@@ -96,6 +185,7 @@ public:
     // leases here too, so a live widget runs only while a desktop/phone viewer or
     // a home-screen pin is watching it.
     WidgetLeaseRegistry &widgetLeases() { return m_widgetLeases; }
+    void observeChatWidgets(const QString &sessionId, bool refreshedDefinition = false);
 
     // Contract A v3 method dispatch shared with the device channel mirror. Each
     // returns the Response for the request; the device server forwards these so
@@ -118,6 +208,9 @@ public:
     // Voice (Mistral Voxtral, laptop-proxied). Shared by Contract A + Contract C.
     Response handleVoiceStt(const Request &req);
     Response handleVoiceTts(const Request &req);
+    Response handleVoiceConfig(const Request &req);
+    QJsonObject speechConfig() const;
+    bool isConfiguredVoice(const QString &id);
     // Curated list of Mistral Voxtral voice slugs for the TTS picker, plus the
     // user's NAMED cloned voices (the library) and the current default.
     Response handleVoiceListVoices(const Request &req);
@@ -146,10 +239,31 @@ public:
     // channel (queue.add/list/get/cancel/remove/set_priority).
     Response dispatchQueueMethod(const Request &req);
     static bool isQueueMethod(const QString &method);
+    // E06.10 durable task fabric: task.create/get/list/events/hold/resume/retry/
+    // reassign/cancel/deps/checkpoint/route (queue.* stay as aliases). remote =
+    // device channel (the tier map in DeviceServer gates which).
+    Response dispatchTaskMethod(const Request &req, bool remote);
+    static bool isTaskMethod(const QString &method);
+
+    // E07.05 emergency stop -- emergency.stop / emergency.resume /
+    // emergency.status. No model, provider or network is involved. Reached from
+    // the control channel (via dispatchOpsMethod, origin "control") and the
+    // device channel (DeviceServer passes "device:<id>").
+    static bool isEmergencyMethod(const QString &method);
+    Response dispatchEmergencyMethod(const Request &req, const QString &origin);
+    bool emergencyEngaged() const { return m_emergency.isEngaged(); }
 
     // session.search wire shape (jarvis#76 item 1) — shared with the device
     // channel so both serialize identically.
     static QJsonArray searchHitsToJson(const QVector<SessionSearchHit> &hits);
+
+    // session.history, shared by the control AND device channels so both wire
+    // shapes stay identical. Legacy call (no `compact`/`before_seq`): the whole
+    // raw log (or the newest `limit` raw rows) — unchanged for Replay/web/extension.
+    // Windowed call (`compact:true` and/or `before_seq`): one SessionStore::
+    // historyPage of up to `limit` render-ready items (default 80, max 1000) with
+    // optional `max_field_chars`, plus {has_more, oldest_seq} for "load earlier".
+    static Response sessionHistoryResponse(SessionStore &store, const Request &req);
 
     // device->phone FILE PUSH (Contract C). Stores the bytes under the jarvis
     // inbox and returns a {file_id,name,size,mime,session_id} descriptor the
@@ -159,15 +273,23 @@ public:
     // Read a previously pushed file back (for the phone's download). Returns
     // {name,mime,b64} or ok=false.
     Response handleFileGet(const Request &req);
+    Response handleAttachmentGet(const Request &req);
 
     // Build a "what I'm working on today" digest from project-tracker MCP
     // (project_list / agent_checkin), recent sessions, and recent memories.
     QString buildTodayDigest();
 
     // The per-session nested-agent-desktop info (up=false default if the session
-    // is not a coworker+agent session). Used by the device channel's video pump
-    // (mirror.start) to find the engine's /video/mjpeg endpoint + bearer.
+    // is not a coworker+agent session). The relay keeps engine credentials local.
     AgentDesktopInfo agentDesktopFor(const QString &sessionId) const;
+    AgentDesktopInfo wakeDesktopForViewer(const QString &sessionId, QString *error = nullptr);
+    void setDeviceDesktopViewing(const QString &sessionId, bool active);
+    Response dispatchDesktopRelay(QWebSocket *client, const Request &req);
+
+    // Personal computers: authenticated human control, separate from physical-screen takeover.
+    static bool isPersonalDesktopMethod(const QString &method);
+    Response dispatchPersonalDesktop(QWebSocket *client, const Request &req);
+    bool desktopUserControlled(const QString &sessionId) const;
 
     // Create a session row + live brain (shared with handleSessionCreate). On
     // success returns the new session id; on failure returns empty and sets
@@ -191,7 +313,10 @@ public:
                           const QString &agent = QString(),
                           const QString &agentPromptOverride = QString(),
                           const QString &scheduleTargetRef = QString(),
-                          bool inheritSelfPlanMode = false);
+                          bool inheritSelfPlanMode = false,
+                          const QString &standingBotId = {}, bool executiveSetup = false,
+                          const QString &workerTaskId = {}, bool managedWorker = false,
+                          bool workerFiles = false);
 
     // target="real" take-over: after a biometric approval the agent drives the
     // user's ACTIVE real session via the global :8794 engine. requestTakeOver
@@ -209,14 +334,59 @@ public:
     }
     // Send a user turn into an existing live session. False if unknown/inactive.
     bool sendToSession(const QString &sessionId, const QString &text,
-                       const QStringList &images, QString *err);
+                       const QStringList &images, QString *err,
+                       const QString &turnSource = {}, const QString &scheduleId = {},
+                       bool setupRetry = false, const QString &messageId = {}, const QString &clientTimeZone = {});
     bool cancelSession(const QString &sessionId, QString *err);
     // Permanently delete a session: cancel/tear down its live brain + nested
     // desktop first, then drop the row + its event stream from the store.
     // Idempotent w.r.t. a missing row; false only on a store error.
     bool deleteSession(const QString &sessionId, QString *err);
     bool respondApprovalFor(const QString &sessionId, const QString &approvalId,
-                            const QString &decision, QString *err);
+                            const QString &decision, QString *err,
+                            QString *errCode = nullptr, const QJsonObject &auth = {});
+    // E10: what an approver needs to sign (and to show) for a pending approval.
+    ApprovalChallenge challengeFor(const QString &approvalId);
+    QJsonObject approvalAnnounceJson(const QString &approvalId);
+    QJsonArray pendingApprovalsForDevices();
+    // E10.01 device-channel enrolment (DeviceServer routes these here).
+    Response approvalKeyChallenge(const Request &req, const QString &deviceId);
+    Response approvalKeyRegister(const Request &req, const QString &deviceId);
+    ApprovalKeyStore &approvalKeys() { return m_approvalKeys; }
+    QString daemonFingerprint() const;
+
+    // E05.02 request idempotency, shared by the control and device channels: a
+    // request carrying params.request_id runs at most once per (actor, method,
+    // request_id); retries get the first (successful) response back verbatim.
+    std::optional<Response> idempotentReplay(const QString &actor, const Request &req);
+    void idempotentStore(const QString &actor, const Request &req, const Response &resp);
+    EventLog &eventLog() { return m_eventLog; }
+    KanbanStore &kanban() { return m_kanban; }
+    Response eventsSinceResponse(const Request &req);
+    Response lendResponse(const Request &req);
+    // E21.05: the phone's setup flow sets the recovery PIN (status: read tier;
+    // set: biometric tier, and the current PIN is still required to change it).
+    Response recoveryPinResponse(const Request &req) { return handleRecoveryPin(req); }
+    // ---- M2 E08: the ONE policy engine -----------------------------------------
+    // policy.decide / explain / dry_run / rev, policy.rules.*, grants.*, policy.mode.*
+    static bool isPolicyV2Method(const QString &method);
+    // M3 families (also routed over the device channel)
+    static bool isTeamMethod(const QString &m);
+    static bool isIntelMethod(const QString &m);
+    static bool isProactiveMethod(const QString &m);
+    static bool isConnectorMethod(const QString &m);
+    static bool isModeMethod(const QString &m);
+    Response dispatchPolicyV2(const Request &req);
+    // Decide an action now (also used in-process by operatorGate, the gateway, ...).
+    bool redeemBound(const QString &approvalId, const CanonicalAction &a);
+    Decision decideAction(CanonicalAction a, const QString &sessionId = QString(), bool dryRun = false);
+    PolicyContext buildPolicyContext();
+    PolicyStore &policy() { return m_policy; }
+    // E04.01/E04.07: server + laptop + phone + Outpost machines in one view,
+    // with lent tools, state and work waiting for each.
+    Response devicesOverviewResponse(const Request &req);
+    QJsonObject devicesOverview();
+    QString executiveFaceState();
 
     // 2FA + fingerprint cross-device unlock (FEATURE). Called by the DeviceServer
     // when a paired phone (already passed BiometricPrompt) sends auth.approve over
@@ -233,7 +403,31 @@ public:
     // phone dials in the pairing payload and the device WS binds.
     static QString tailnetHost();
 
+    // E05.01: resend stored events with seq > sinceSeq to one socket (control or
+    // device channel), then a session.replayed{session_id,last_seq} marker.
+    void replaySessionTo(QWebSocket *client, const QString &sessionId, int sinceSeq);
+
 signals:
+    // E18.01: the interface prefs changed (every device mirrors them)
+    void uiPrefsChanged(const QJsonObject &prefs);
+    void onboardingChanged(const QJsonObject &state); // E21.02 -> device channel
+    // E15.05: a routed notification is due -> DeviceServer sends notify.event + FCM.
+    void notifyEvent(const QJsonObject &notification);
+    void deviceKilled(const QString &deviceId); // E11.02: close its sockets (not a revoke)
+    // E09.07: ask the laptop (a client device) to run the Claude CLI judge.
+    void judgeToLaptop(const QString &deviceId, const QString &requestId, const QString &system,
+                       const QString &payload, const QString &model, const QString &effort);
+    // E05.03: an approval was resolved (first-valid-wins) — the device channel
+    // fans {approval_id, decision, session_id, by_device} to every authed device.
+    void approvalResolved(const QJsonObject &ev);
+    // E04.03: a device was revoked — the device channel drops its sockets NOW.
+    void deviceRevoked(const QString &deviceId);
+    // E43.01: an admin-only event (approval.*, devices.changed) — forwarded to
+    // client-role devices on the device channel.
+    void adminEvent(const QString &event, const QJsonObject &data);
+    // E04.05/E04.07: a device came online / went offline / changed what it lends
+    // (lent tools appear and disappear live). data = devices.overview delta.
+    void devicesChanged(const QJsonObject &data);
     // Fired after every brain event is persisted (Contract C device fan-out).
     void sessionEvent(const QString &sessionId, const jarvis::NormalizedBrainEvent &ev);
     // A phone-server event (incoming_call/call_message/...) for device mirror.
@@ -272,8 +466,55 @@ private slots:
 
 private:
     void handleRequest(QWebSocket *client, const Request &req);
+public:
+    // E43.02: the shared Contract A dispatcher (no gating, no send).
+    Response dispatchRequest(QWebSocket *client, const Request &req);
+    // E43.01: role scope for a remote desktop client (paired device, role
+    // "client"): everything the local admin app can do EXCEPT the methods that
+    // must stay on the server host or behind the phone's fingerprint.
+    static bool clientMayCall(const QString &method, QString *why);
+    // E43.04 deferred replies: the dispatcher records WHO asked (socket, id,
+    // actor) before dispatch; an async handler takes it and answers later via
+    // completeDeferred() — no nested event loop on the main thread.
+    struct ReplyCtx {
+        QPointer<QWebSocket> socket;
+        Request req;
+        QString actor;
+        std::function<void(const Response &)> nativeReply;
+    };
+    void setReplyCtx(QWebSocket *socket, const Request &req, const QString &actor);
+    void forgetSocket(QWebSocket *client);
+    void completeDeferred(const ReplyCtx &ctx, const Response &resp);
+    // Role a pairing code was minted for ("phone" if unknown). One-shot.
+    QString takePairRole(const QString &code);
+private:
+    QHash<QString, QString> m_pairCodeRole;
+    QSet<QString> m_inflightIdempotency; // request_id keys being answered right now
+    ReplyCtx m_replyCtx;
+    QNetworkAccessManager *m_nam = nullptr; // E43.04 async outpost proxy
+    // Async outpost-mcp HTTP: cb(reachable, body) runs on the main thread when
+    // the reply (or the timeout) lands.
+    void outpostHttpAsync(const QString &httpMethod, const QString &path, const QJsonObject &body,
+                          int timeoutMs, std::function<void(bool, QJsonObject)> cb);
+    Response outpostProxyAsync(const Request &req, const QString &httpMethod, const QString &path,
+                               const QJsonObject &body, int timeoutMs, const QString &auditName,
+                               const QString &risk, const QString &auditSummary, bool remote,
+                               bool auditNeedsRemoteOk = false);
+    // Outpost/Proxmox flows still on the blocking helper run ONE at a time: a
+    // second one is queued until the first returns instead of nesting inside it.
+    int m_outpostNestDepth = 0;
+    QList<ReplyCtx> m_outpostQueue;
+    static bool isBlockingOutpostFamily(const QString &method);
+    void drainOutpostQueue();
     void sendResponse(QWebSocket *client, const Response &resp);
     void broadcastSessionEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
+    // Persist + fan out a DAEMON-synthesized lifecycle event (turn_started on
+    // send, final{cancelled} on Stop) to every surface WITHOUT onBrainEvent's
+    // side effects (task-done toasts, hooks, subagent wakes, push).
+    int publishLifecycleEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
+    // Sessions whose current turn was already announced by the daemon's own
+    // turn_started — a brain-emitted duplicate (codex/api) is swallowed.
+    QSet<QString> m_turnAnnounced;
 
     // Method handlers return a Response for the request id.
     Response handlePing(const Request &req);
@@ -344,7 +585,7 @@ private:
     // /model, GET/POST /api/screening, /api/sms-agent, /api/voices, /api/calls),
     // keeping the bearer in the daemon. Covers the per-agent config the original
     // app drives over HTTP (not MCP). Returns {status, data|text}.
-    Response handlePhoneHttp(const Request &req);
+    Response handlePhoneHttp(const Request &req, int timeoutMs = 30000);
     // phone.config get/set/test — read/write the Jarvis-managed phone.env
     // (Twilio creds, server tokens, port). Control/loopback channel ONLY.
     Response handlePhoneConfig(const Request &req);
@@ -379,6 +620,16 @@ private:
     QWebSocket *m_phoneWs = nullptr;
     bool m_phoneWsReconnectPending = false;
     QSet<QWebSocket *> m_phoneEventClients;
+    bool m_phoneAuthenticated = false;
+    bool m_phoneIdentitySyncPending = false;
+    bool m_phoneIdentitySyncRunning = false;
+    bool m_phoneIdentitySyncAgain = false;
+    quint64 m_phoneConnectionGeneration = 0;
+    QString m_phoneUserExtension;
+    QHash<QString, QString> m_phoneBotExtensions;
+    QJsonObject nativePhoneStatus();
+    void schedulePhoneIdentitySync(int delayMs = 0);
+    void syncPhoneIdentities();
     // Session manager (Contract A): a client declares which session ids it is
     // currently viewing; the daemon then fans session.event frames ONLY for those
     // ids to it. Needs the socket, so it is dispatched with `client` (unlike the
@@ -387,6 +638,14 @@ private:
     // co-work session's transcript from leaking into the desktop.
     Response handleSessionSubscribe(QWebSocket *client, const Request &req);
     Response handleApprovalRespond(const Request &req);
+    // E44.03 daemon approval registry for SECURITY asks (trust-policy ask,
+    // phone-permission ask, command scanner, TUI log path, present_plan). The
+    // engine requests, the user answers with approval.respond (admin/device
+    // only, structured allow/deny), the engine polls approval.status.
+    Response handleApprovalRequest(const Request &req);
+    Response handleApprovalStatus(const Request &req);
+    Response handleApprovalCancel(const Request &req);
+    Response handleApprovalList(const Request &req);
     // The desktop tells the daemon which live-widget scope it is currently viewing
     // (a chat session, the Canvas tab = "all", or a popped-out "widget:<id>"), so an
     // unwatched live widget can idle to save battery. Keyed by the socket so the
@@ -456,6 +715,7 @@ private:
 
     // Wave 5: nested agent desktop status + real-session take-over.
     Response handleAgentDesktopInfo(const Request &req);
+    Response handleDesktopBudget(const Request &req);
     Response handleTakeOverRequest(const Request &req);
     // Esc / "stop" on the take-over overlay: cancel WHATEVER session is currently
     // driving the real screen (not necessarily the caller's), so Esc always stops it.
@@ -543,6 +803,7 @@ private:
     // Outpost: remote-machine pairing + gated exec/screenshot proxied to the
     // outpost-mcp REST surface (:8798) over loopback.
     Response handleOutpostList(const Request &req);
+    Response handleFleetRoute(const Request &req, const QString &sessionId);
     Response handleOutpostPairStart(const Request &req);
     Response handleOutpostPairStatus(const Request &req);
     Response handleOutpostExec(const Request &req, bool remote);
@@ -564,6 +825,7 @@ private:
     // it is desktop/TUI/Web-triggered only, never called by the scheduled agent.
     Response handleOutpostInstallWorkload(const Request &req);
     Response handleProxmoxStatus(const Request &req);
+    Response handleProxmoxInventory(const Request &req);
     Response handleProxmoxReport(const Request &req);
     Response handleProxmoxRestartVm(const Request &req);
     Response handleProxmoxSetBlocklist(const Request &req);
@@ -618,6 +880,10 @@ private:
     // allow, 1 to deny. Free tools return immediately; "ask" blocks in a nested
     // event loop until approval.respond resolves it (mirrors the synchronous MCP
     // client). Mirrors proxmox_mcp/operator_store.py's resolver — keep in sync.
+    // E08.08: async — answers via done(0 allow | 1 deny); never blocks the loop.
+    void operatorGateAsync(const QString &sessionId, const QString &tool, const QJsonObject &args,
+                           std::function<void(int)> done);
+    void finishOperatorApproval(const QString &approvalId, int decision);
     int operatorGate(const QString &sessionId, const QString &tool,
                      const QJsonObject &args);
     // Resolve a mutating tool's effect ("allow"|"ask"|"deny") from the policy
@@ -677,6 +943,9 @@ private:
     // Fire a scheduled job: create a session + send its prompt (Scheduler's
     // FireFn). Returns the new session id (empty on failure).
     QString fireScheduledJob(const ScheduleRow &row);
+    std::optional<QString> enqueueScheduleOccurrence(const ScheduleRow &row);
+    QString scheduleTimeZone() const;
+    QJsonObject coreClock(const QString &sid = {}) const;
 
     // PROMPT-INJECTION GATING (BUILD_SPEC). Scan a user turn / page text for an
     // ApiBrain session; if risky, emit an 'approval' NormalizedBrainEvent, audit
@@ -695,33 +964,16 @@ private:
     // `agentMcpOverrides` (args non-empty for coworker+agent) replaces the
     // global computer-use override with the per-session nested-desktop engine,
     // and carries the bearer env vars for the codex child.
-    Brain *makeBrain(const SessionRow &row, const QString &cwdOverride,
-                     const CodexMcpOverrides &agentMcpOverrides);
+    void loadSessionProfile(const SessionRow &row);
+    bool brainCanUseDesktop(const SessionRow &row);
+    Brain *makeBrain(const SessionRow &row, const QString &cwdOverride);
 
-    // Codex MCP overrides that point the built-in computer-use at the nested
-    // per-session engine (url + bearer-via-env-var) and keep any other enabled
-    // servers. Bearers are emitted as `bearer_token_env_var=<NAME>` with the
-    // value in CodexMcpOverrides::env (codex 0.135 rejects inline bearers).
-    CodexMcpOverrides agentMcpOverridesFor(const AgentDesktopInfo &desk) const;
-
-    // Codex review (PR #130): m_autoComputerSessions/m_autoGlobalEngineSessions/
-    // m_pendingComputerUseRebind are ALL in-memory only, never persisted, so
-    // resuming a session (daemon restart, or reopening an old chat whose brain
-    // was never live) used to call makeBrain() with EMPTY overrides regardless
-    // of whether the session originally had a nested desktop — computer-use
-    // silently vanished from every resumed auto-computer/coworker chat until
-    // the user deleted and recreated it. Shared by createSession()'s
-    // autoComputer branch and sendToSession()'s resume path: ensures a nested
-    // desktop for `sessionId`, tracks it in the right set for BATTERY
-    // re-provision / rebind, and returns the overrides to feed makeBrain().
-    // Returns empty overrides if `row` doesn't want computer-use at all.
-    CodexMcpOverrides provisionAutoComputerDesktop(const SessionRow &row);
-
-    // Claude `--mcp-config` JSON ({"mcpServers":{...}}) for a coworker session:
-    //   - FromRegistry: every enabled MCP server (incl. built-in computer-use).
-    //   - ForAgent(desk): computer-use pointed at the nested per-session engine.
-    QString claudeMcpConfigFromRegistry() const;
-    QString claudeMcpConfigForAgent(const AgentDesktopInfo &desk) const;
+    AgentDesktopInfo ensureAgentDesktop(const QString &sessionId, QString *err);
+    QString agentDesktopDomain(const QString &sessionId);
+    QString persistentDesktopBot(const QString &sessionId, const QString &domain);
+    void revalidateAgentDesktopBindings();
+    QSet<QString> m_explicitServerDesktops;
+    void provisionAutoComputerDesktop(const SessionRow &row);
 
     // Memory injection (HERMES_FEATURES §1), applied for ALL brains:
     //   - prefetchMemoryBlock: top-k relevant memories rendered as a prompt
@@ -736,7 +988,6 @@ private:
     // brains (claude/codex) have no other system-prompt-level identity
     // establishment — see the doc comment at the definition for why this was
     // added (2026-07-17 live-tested regression).
-    QString identityClause() const;
     // Soft permission policy injected into the co-work preamble. Auto-ranks
     // tools high/medium/low by capability and tells the model to call ask_user
     // before acting at/above the user's configured permission_level. Returns a
@@ -763,7 +1014,12 @@ private:
     QString resolveConnectorEnv(const QString &valueOrRef) const;
 
     Config m_config;
-    QString m_controlToken;
+    QString m_controlToken;   // ADMIN token
+    QString m_engineToken;    // E44.01 engine (restricted) token
+    // Control clients authenticated with the ENGINE token. Anything not in
+    // m_adminClients is treated as engine scope (fail closed).
+    QSet<QWebSocket *> m_adminClients;
+    QString m_currentActor;   // E44.02, see ActorScope
     QString m_lastError;
 
     QWebSocketServer *m_wsServer = nullptr;
@@ -775,6 +1031,7 @@ private:
     // parsing). Created in start() once m_store is open.
     SettingsStore m_settings;
     VoiceLibrary m_voiceLib; // named cloned-voice library (manifest + clips)
+    bool m_configuringSpeech = false;
     // Cross-platform self-update: runs packaging/update.sh / windows/update.ps1
     // and parses their JSON. A QTimer re-checks `main` on the auto_update interval
     // and NOTIFIES on "behind" (never auto-applies). Configured in start().
@@ -912,6 +1169,265 @@ private:
     static constexpr int kMaxQueueWorkers = 2;
     static constexpr qint64 kQueueStaleMs = 3 * 60 * 1000;
     KanbanStore m_kanban;
+    // E05.03: persisted approvals (first-valid-wins); E05.02: global event log +
+    // request_id idempotency.
+    ApprovalStore m_approvalStore;
+    ActionStore m_actions{m_approvalStore};
+    std::unique_ptr<QLockFile> m_actionLock;
+    // E10: approval keys, the recovery PIN, per-approval challenges + used nonces.
+    ApprovalKeyStore m_approvalKeys;
+    // E11: trust domains, scoped kill switches, pre-change snapshots.
+    TrustDomainStore m_domains;
+    KillSwitchStore m_kills;
+    SnapshotStore m_snapshots;
+    Response dispatchSecurity(const Request &req);
+    void applyKillSwitch(const QString &scope, const QString &id);
+    QJsonObject stopReconciliation();
+    int auditIngest(const QString &source, const QString &path, QString *err);
+    QHash<QString, qint64> m_ingestOffsets; // source path -> bytes already ingested
+    // E09: intents, the judge, the constitution.
+    ConstitutionStore m_constitution;
+    std::optional<JudgeProfile> m_judgeProfile;
+    QHash<QString, JudgeVerdict> m_judgeCache;          // hash:rev:intent -> verdict
+    QHash<QString, qint64> m_judgeCachedAt;
+    QSet<QString> m_judgeInflight;
+    QHash<QString, QList<std::function<void()>>> m_judgeReplies;
+    QHash<QString, int> m_judgeDenials;
+    QString m_judgeConfigError;
+    JudgeVerdict m_judgeLastResult;
+    int m_judgeCalls = 0;
+    int m_judgeGeneration = 0;
+    bool m_judgeChecking = false;
+    qint64 m_judgeLastCheckedAt = 0;
+    QString m_judgeLastDevice;
+    QString m_judgeLastError;
+    bool m_judgeLegacyCredential = false;
+    void saveIntents();
+    void loadIntents();
+    QHash<QString, IntentEnvelope> m_intents;           // session -> envelope
+    QHash<QString, QString> m_sessionSchedule;          // session -> schedule id (unattended)
+    struct JudgeWait {
+        std::function<void(const JudgeVerdict &)> done;
+        QTimer *timer = nullptr;
+        QString deviceId;
+    };
+    QHash<QString, JudgeWait> m_judgeLaptopWaits;       // request id -> waiter
+    QJsonObject m_judgeEval;                            // last eval report
+    // E24 gateway state.
+    class QTcpServer *m_gatewayServer = nullptr;
+    int m_gatewayPort = 0;
+    QHash<QString, QString> m_gatewayTokens;            // token -> session id (audience)
+    QHash<QString, QString> m_gatewayTokenBySession;
+    QHash<QString, QJsonObject> m_sessionDiagnostics;
+    Response handleSessionDiagnostics(const Request &req);
+    QJsonObject m_toolPins;                             // "server/tool" -> {schema_hash, approved_at, state}
+    void startGateway();
+    void onGatewayConnection();
+    void notifyGatewayToolsChanged(const QString &sessionId = {});
+    QHash<QString, QList<QPointer<QTcpSocket>>> m_gatewaySubscribers;
+    QJsonObject gatewayHandle(const QString &sessionId, const QJsonObject &rpc,
+                              const std::function<void(const QJsonObject &)> &reply,
+                              const ApprovalRow *continuation = nullptr);
+    McpServerRow resolveMcpUpstream(McpServerRow server) const;
+    std::optional<McpServerRow> gatewayDesktop(const QString &sessionId, const QString &key);
+    bool authorizeDesktopNetwork(const QString &sid, const QUrl &url, const CanonicalAction &basis);
+    QByteArray desktopEngineGrant(const QString &sid, const QString &tool, const QJsonObject &args, const QJsonObject &context = {}) const;
+    void ensureGatewayDesktopAsync(const QString &sessionId, std::function<void(bool, const QString &)> done);
+    Response callGatewayDesktop(const SessionRow &row, const QString &tool, QJsonObject args,
+                                const std::function<void(const Response &)> &complete,
+                                const ActionRow *execution = nullptr, const QJsonObject *context = nullptr);
+    void gatewayDesktopRpc(const QString &sid, const QString &tool, const QJsonObject &args,
+                           const QString &actionId, const std::function<void(const Response &)> &complete, const QJsonObject &browserContext = {});
+    QJsonArray desktopToolMatrix();
+    Response callGatewayPhoneTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution = nullptr);
+    Response callGatewayWorkerTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution = nullptr);
+    QHash<QString, std::function<void()>> m_desktopCallCancels;
+    QHash<QString, QString> m_desktopCallSessions;
+    QHash<QString, QJsonObject> m_desktopTaskOrigins;
+    bool gatewayTeamAllowed(const SessionRow &row);
+    bool isManagedNativeWorker(const SessionRow &row) const;
+    QString nativeCompanionId(const SessionRow &row);
+    std::optional<BotRow> nativeWorkerParent(const SessionRow &row);
+    Decision nativeWorkerParentPolicy(const SessionRow &row, const BotRow &parent, CanonicalAction action);
+    std::optional<WorkspaceRoot> nativeWorkerWorkspace(const SessionRow &row, WorkspaceAccess access);
+    Response dispatchBrainTeam(const QString &sessionId, const QString &tool, const QJsonObject &args);
+    QJsonArray gatewayTools(const QString &sessionId);
+    QJsonArray nativeToolsForSession(const SessionRow &row);
+    QJsonArray nativeToolMatrix();
+    static QJsonObject redactNativeToolResult(const QJsonObject &result);
+    QString nativeToolPrerequisite(const SessionRow &row, const QString &family,
+                                   bool executive, const QString &scope);
+    CanonicalAction nativeToolAction(const SessionRow &row, const QString &name, const QJsonObject &args);
+    struct WorkspaceRecipeCapture {
+        QString rootId;
+        QString rootPath;
+        QString owner;
+        QString policyHash;
+        QString digest;
+        QString error;
+        std::shared_ptr<QTemporaryDir> snapshot;
+    };
+    Response callNativeTool(const SessionRow &row, const QString &name, QJsonObject args,
+                            const std::function<void(const Response &)> &complete,
+                            const ActionRow *execution = nullptr, bool judgeRetried = false, qint64 receivedAtMs = 0,
+                            const std::shared_ptr<WorkspaceRecipeCapture> &capture = {});
+    void captureWorkspaceRecipe(const WorkspaceRoot &workspace, const CanonicalAction &action, const QString &sid,
+                                bool materialize,
+                                const std::function<void(const std::shared_ptr<WorkspaceRecipeCapture> &)> &ready);
+    Response runWorkspaceRecipe(const ActionRow &action, const QJsonObject &args, const QString &root,
+                                const std::shared_ptr<QTemporaryDir> &snapshot,
+                                const std::function<void(const Response &)> &complete);
+    struct GitHubPublication;
+    Response prepareGitHubChanges(const SessionRow &row, CanonicalAction &action, bool includeContents);
+    Response publishGitHubChanges(const ActionRow &action, const CanonicalAction &canonical, const QJsonArray &files,
+                                  const std::function<void(const Response &)> &complete);
+    void advanceGitHubPublication(const std::shared_ptr<GitHubPublication> &run);
+    QString workspaceRecipeReadPolicyHash();
+    Response requestNativeAction(const SessionRow &row, const QString &tool, const QString &label,
+                                 const QJsonObject &args, const CanonicalAction &action,
+                                 const Decision &decision, const QString &continuation, bool approvalRequired,
+                                 const QJsonObject &changes, bool privateResult, const QString &requestHash);
+    Response dispatchActions(const Request &req, const QString &nativeSession = {});
+    void pumpActions();
+    void scheduleActionPump();
+    void publishAction(const ActionRow &action);
+    void finishAction(const QString &id, const Response &result, int persistRetry = 0);
+    QJsonObject actionForWorker(const ActionRow &action);
+    bool claimNativeAction(const ActionRow &action);
+    void cancelActionTask(const QString &sessionId);
+    bool sendStructuredTurn(const QString &sessionId, const QJsonArray &events, QString *error = nullptr);
+    bool enqueueStructuredEvent(const QString &sessionId, const QString &eventId, const QJsonObject &event);
+    bool structuredTurnReady(const QString &sessionId) const;
+    void finishStructuredTurn(const QString &sessionId);
+    QHash<QString, QString> m_actionTasks;
+    QHash<QString, QString> m_actionObjectives;
+    QHash<QString, QString> m_actionOrigins;
+    QHash<QString, IntentEnvelope> m_actionIntent;
+    QHash<QString, QJsonArray> m_structuredTurnEvents;
+    QSet<QString> m_structuredTurnErrors;
+    QSet<QString> m_runningActions;
+    QString m_runningWorkspaceRecipe;
+    int m_workspaceRecipeCaptures = 0;
+    bool m_actionPumpScheduled = false;
+    bool m_actionPumpActive = false;
+    bool m_actionRecoveryDone = false;
+    qint64 m_nextActionMaintenance = 0;
+    void runApprovalExecution(const QString &id);
+    void finishApprovalExecution(const QString &id, const Response &result);
+    void publishApprovalExecution(const ApprovalRow &row, const QString &state);
+    QString approvalRequestHash(const QString &sessionId, const QString &tool, const QJsonObject &args) const;
+    std::optional<ApprovalRow> recentApprovalExecution(const QString &sessionId, const QString &requestHash,
+                                                       const QString &actionHash);
+    Response renderChatWidget(const SessionRow &row, const QJsonObject &args);
+    Response shareDesktopScreenshot(const SessionRow &row, const QJsonObject &args, const McpCallResult *capture = nullptr);
+    void updateChatWidgetViews();
+    QJsonValue coreWidgetMetric(const QString &metric);
+    QJsonObject coreResourceSummary();
+    void loadToolPins();
+    void saveToolPins();
+    Response dispatchGateway(const Request &req);
+    // E12: the model-blind vault + browser profiles.
+    VaultStore m_vault;
+    BrowserProfileStore m_profiles;
+    QHash<QString, qint64> m_vaultLoginAt;              // session -> last fill (frame blackout)
+    QHash<QString, QString> m_vaultApprovals;           // session|origin -> approval id
+    Response dispatchVault(const Request &req);
+    void vaultFillAsync(const QString &profileDir, const VaultEntry &e, const QString &password,
+                        std::function<void(bool, const QString &)> done);
+    QString sessionBot(const QString &sessionId);
+    QString judgeKey(const QString &actionHash, int rev, const QString &sessionId);
+    QString judgeUnavailableReason() const;
+    QString judgeUnavailable(QString *laptopDevice = nullptr) const;
+    QJsonObject judgeStatus() const;
+    QString judgeCredentialSlot() const;
+    void resetJudgeHealth();
+    void runJudge(const CanonicalAction &a, const Decision &d, const QString &sessionId,
+                  std::function<void(const JudgeVerdict &)> done);
+    void noteIntent(const QString &sessionId, const QString &text, const QString &trigger,
+                    const QString &scheduleId = QString());
+    Response dispatchJudge(const Request &req);
+    void loadJudgeState();
+    bool saveJudgeState();
+    std::unique_ptr<RecoveryPin> m_recoveryPin;
+    QHash<QString, ApprovalChallenge> m_challenges;
+    QSet<QString> m_usedApprovalNonces;
+    QHash<QString, QString> m_keyEnrolNonce; // device id -> enrolment nonce
+    QString m_lastApprovalScope;             // scope the last authorized allow carried
+    bool authorizeApproval(const QString &approvalId, const QJsonObject &auth,
+                           QString *code, QString *err);
+    Response handleRecoveryPin(const Request &req);
+    Response handleApprovalPending(const Request &req);
+    // E04.04 per-device lend settings; E04.02 live device state (filled by the
+    // device channel's hello/heartbeat; read by the TaskRouter).
+    LendPolicyStore m_lend;
+    WorktreeManager m_worktrees; // E06.05
+    PolicyStore m_policy;        // E08
+    QHash<QString, int> m_policyCumulative; // "actor:hourBucket" -> sends/deletes allowed
+    QHash<QString, int> m_policyBatch;      // batchKey -> actions
+public:
+    struct DeviceLive {
+        QString kind;      // phone | laptop | pc | vm | server
+        QString platform;  // android | linux | windows | ...
+        QString name;
+        QJsonObject caps;
+        QJsonObject resources;
+        qint64 lastHeartbeat = 0;
+        bool online = false;
+        // Sent device.heartbeat at least once on this connection. Only those are
+        // swept for missed heartbeats; an older app that never heartbeats counts
+        // as online while its socket is open (no disconnect loop after an update).
+        bool heartbeats = false;
+    };
+    void noteDeviceLive(const QString &deviceId, const DeviceLive &d);
+    void noteDeviceOffline(const QString &deviceId);
+    QHash<QString, DeviceLive> deviceLive() const { return m_deviceLive; }
+    LendPolicyStore &lend() { return m_lend; }
+    RouteDevices routeDevices() const;
+    LendSettings routeLend() const;
+    // Re-route waiting tasks (a device came online / lend changed).
+    void rerouteWaitingTasks();
+public:
+    // E08.04 (public for tests/smokes)
+    static QString nativeHookCommand(const QString &sessionId);
+    static bool isSecurityMethod(const QString &m);
+    static bool isJudgeMethod(const QString &m);
+    // E24: the per-session MCP gateway.
+    static bool isGatewayMethod(const QString &m);
+    static bool isVaultMethod(const QString &m);
+    QString gatewayUrl(const QString &sessionId) const;
+    QString gatewayToken(const QString &sessionId);
+    int gatewayPort() const { return m_gatewayPort; }
+    // E09.07: a verdict from the laptop's Claude CLI (client device RPC).
+    Response handleJudgeResult(const Request &req);
+    CanonicalAction callerAction(const QJsonObject &o);   // E08.07
+    Response handlePolicyConsume(const Request &req);
+    void onPolicyChanged(const QString &reason);
+    QString writeNativeHookSettings(const QString &sessionId);
+private:
+    QHash<QString, QStringList> m_workerScopes; // E08.06: subagent session -> task scope (tool groups)
+    QSet<QString> m_activeNativeWorkers;
+    QHash<QString, DeviceLive> m_deviceLive;
+    QJsonArray m_outpostMachinesCache; // last /api/machines answer (E04.01 overview)
+    QJsonArray lentTools(const QString &deviceId, const DeviceLive &live) const;
+    void announceDevicesChanged(const QString &deviceId, const QString &state);
+    static constexpr qint64 kTaskLeaseMs = 3 * 60 * 1000;
+    // E06.07: worker sessions are children of a standing session so the roster
+    // only shows permanent bots. agent name ("" = the shared work queue) -> sid.
+    QString standingSessionFor(const QString &agent);
+    void startOrResumeTask(const WorkItem &item);
+    // E06.08 runaway-delegation guard. Returns an error message, empty if allowed.
+    QString delegationRefusal(const QString &callerSession, bool spawningSubagent);
+    static constexpr int kMaxChildrenPerSession = 4;
+    static constexpr int kMaxLiveSubagents = 8;
+    static constexpr int kMaxTasksPerSessionPerHour = 20;
+    QHash<QString, QList<qint64>> m_taskCreatesBySession;
+    EventLog m_eventLog;
+    void restorePersistedApprovals();
+    bool applyStandingApproval(const ApprovalRow &approval, QString *error);
+    bool validateStandingGrant(StandingGrant &grant, QString *error);
+    bool saveStandingGrant(const StandingGrant &grant, const QString &approvedBy, QString *error);
+    void noteGlobalEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
+    void announceApprovalResolved(const QJsonObject &ev);
     QTimer *m_queueTimer = nullptr;
     QTimer *m_proxmoxMailboxTimer = nullptr;
     QHash<QString, QString> m_queueItemBySession; // sessionId -> work item id
@@ -922,6 +1438,10 @@ private:
     struct HeldTurn {
         QString text;
         QStringList images;
+        QString source;
+        QString scheduleId;
+        QString messageId;
+        QString clientTimeZone;
     };
     QHash<QString, HeldTurn> m_injectionHeld;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
@@ -943,6 +1463,13 @@ private:
     // flushed), the deferred cancel must become a no-op — otherwise it would
     // kill the FRESH guardrail-response turn instead of the loop.
     QSet<QString> m_toolLoopStopping;
+    // Sessions the USER stopped (session.cancel / take_over.cancel). A cancelled turn
+    // still emits turnFinished (twice for CLI brains: once from cancel(), once when the
+    // killed process reports exit), and onTurnFinished used to treat that like a normal
+    // end of turn: replay a held turn, send the persistent-goal "[AUTO-CONTINUE] keep
+    // working" nudge, resolve queue items. So Stop would report stopped and the agent
+    // started a NEW turn straight away. Sticky until the user sends a real message.
+    QSet<QString> m_userStopped;
     // Sessions that have already received the one-time co-work guidance preamble.
     QSet<QString> m_coworkGuided;
     // Sessions that have already received the one-time policy preamble
@@ -956,7 +1483,6 @@ private:
     // Per-session custom-agent system prompt (set when a session runs AS an agent)
     // and the set of sessions that have already had it injected (turn 1 only).
     QHash<QString, QString> m_sessionAgentPrompt;
-    QSet<QString> m_agentGuided;
     // Dispatched subagents awaiting completion: child session id -> parent session
     // id. When the child's turn finishes we WAKE the parent with the child's summary
     // + status (so the main agent reviews the result instead of redoing the work).
@@ -969,7 +1495,20 @@ private:
     void wakeParentForSubagent(const QString &childSid);
 
     // Wave 5: per-coworker(agent) nested desktops + their bound engines.
-    AgentDesktop m_agentDesktops{AgentDesktop::Options{}};
+    AgentDesktop m_agentDesktops{AgentDesktop::Options{.daemonControlPort = m_config.controlPort}};
+    bool m_shuttingDown = false;
+    DesktopRelay m_desktopRelay{this};
+    struct PersonalDesktopControl {
+        QPointer<QWebSocket> client;
+        QString actor;
+        int port = 0;
+        QString bearer;
+        QString swaysock;
+        QString sessionId;
+        bool ready = false;
+        bool busy = false;
+    };
+    QHash<QString, PersonalDesktopControl> m_personalDesktopControl;
     // sessionId set: real-session take-over currently active (overlay shown).
     QSet<QString> m_takeOverActive;
     // Pending daemon-side gated approvals (real-screen take-over + injection gate),
@@ -979,16 +1518,64 @@ private:
     static constexpr qint64 kApprovalTtlMs = 10 * 60 * 1000; // 10 min
     struct PendingApproval {
         QString sessionId;
-        QString kind;         // "takeover" | "inject" | "proxmox-op"
+        QString kind;         // "takeover" | "inject" | "proxmox-op" | "ask" | "plan" | "install"
         qint64 expiresAt = 0; // epoch ms
+        // E44.03/E44.06 registry asks only:
+        QString askKind;      // caller's tag: tool|phone|cmd_scan|tui_log|plan|mcp.add|plugins.install
+        QString question;
+        QJsonArray options;
+        QString risk;
+        QJsonObject payload;  // install: the request to replay once allowed
+        qint64 createdAt = 0;
     };
     QHash<QString, PendingApproval> m_pendingApprovals;
+    // Resolved registry asks, kept briefly so the engine's approval.status poll
+    // can read the decision (single read is not required; entries expire).
+    struct ResolvedApproval {
+        QString decision;     // "allow" | "deny" | "cancelled"
+        QString note;         // plan revision feedback (can only ever DENY)
+        QString kind;
+        QString sessionId;
+        QString subject;      // install: what was approved
+        bool consumed = false;
+        qint64 at = 0;
+        QString by;           // E05.03: actor that resolved it ("device:<id>", "admin")
+    };
+    QHash<QString, ResolvedApproval> m_resolvedApprovals;
+    QString registerAsk(const QString &kind, const QString &askKind,
+                        const QString &sessionId, const QString &question,
+                        const QJsonArray &options, const QString &risk,
+                        const QJsonObject &payload, qint64 ttlMs, ActionRow *managed = nullptr);
+    void reapResolvedApprovals();
+    void broadcastAdminEvent(const QString &event, const QJsonObject &data);
+    QJsonObject pendingAskJson(const QString &id, const PendingApproval &pa) const;
+    // E44.06: true (and marks it consumed) iff `approvalId` is a registry
+    // install approval the user ALLOWED for exactly `subject`.
+    bool consumeInstallApproval(const QString &approvalId, const QString &subject);
+    Response needsInstallApproval(const Request &req, const QString &subject,
+                                  const QString &summary, QJsonObject result);
+
+    // E44.04: real-screen (global :8794 engine) injection needs an ACTIVE,
+    // user-approved take-over. Sessions that would have got the global engine
+    // but have no approval yet are tracked here; their brain is built WITHOUT
+    // it, a take-over approval is requested, and the brain is rebuilt (on the
+    // next idle turn) once setTakeOverActive() flips.
+    bool realScreenApproved(const QString &sessionId) const
+    {
+        return m_takeOverActive.contains(sessionId);
+    }
+    QSet<QString> m_realScreenWanted;   // wanted the global engine, not approved
+    QSet<QString> m_realScreenInjected; // brain currently has the global engine
+    QSet<QString> m_realScreenAsked;    // a take-over approval was auto-requested
+    QSet<QString> m_pendingTakeOverRebind;
     // Interactive Proxmox-operator tool-approval gates ("ask" effect): the
     // operator ApiBrain blocks in a nested event loop per approval id until the
     // user answers via approval.respond. Keyed by the same random approval id
     // that's registered in m_pendingApprovals (kind "proxmox-op").
     struct OperatorApproval {
-        QEventLoop *loop = nullptr; // quit on resolve; owned by operatorGate's frame
+        QEventLoop *loop = nullptr; // legacy sync gate only: quit on resolve
+        std::function<void(int)> done; // E08.08 async gate: called once with the decision
+        QTimer *ttl = nullptr;      // async gate TTL (deny on expiry)
         int decision = 1;           // 0 allow, 1 deny (default deny on TTL/cancel)
         QString sessionId;
         QString summary;
@@ -1063,6 +1650,10 @@ private:
     // port/bearer reservation is kept so the next turn re-provisions it identically.
     QTimer *m_deskIdleTimer = nullptr;
     void sweepIdleDesktops();
+    QStringList desktopViewerScopes() const;
+    void updateDesktopProtection();
+    QString botViewingSession(const QString &botId, const QString &deskId = {});
+    QHash<QString, int> m_deviceDesktopViewers;
     // Skill lifecycle curation (jarvis#76 item 2): hourly stale-skill archive.
     QTimer *m_skillSweepTimer = nullptr;
     void sweepStaleSkills();
@@ -1083,6 +1674,16 @@ private:
     // widgets.jsonl file directly — so it never double-renders. Empty by default.
     QSet<QWebSocket *> m_widgetClients;
     QTimer *m_widgetTimer = nullptr;
+    struct ChatWidgetView {
+        QHash<QString, QJsonObject> bindings;
+        QHash<QString, QJsonObject> values;
+        bool refresh = true;
+    };
+    QHash<QString, ChatWidgetView> m_chatWidgetViews;
+    QTimer *m_chatWidgetTimer = nullptr;
+    quint64 m_lastWidgetCpuTotal = 0;
+    quint64 m_lastWidgetCpuIdle = 0;
+    QHash<QString, QJsonArray> m_liveChartSamples;
     qint64 m_widgetOffset = 0;
     // Newest widget-record `ts` we've already broadcast. Used ONLY on bus
     // rotation to dedup the retained tail (which mixes already-sent records with
@@ -1097,6 +1698,267 @@ private:
     // session id -> RESOLVED brain working dir (cwd override else the config
     // default, mirroring makeBrain). In-memory only; diff.* runs git here.
     QHash<QString, QString> m_sessionCwd;
+
+    // Truthful bot-face signals (E01.04), observed from the session's own event
+    // stream; session.list folds them + approvals + brain busy into `face_state`
+    // via core BotFaceState. Speaking/streaming (talking) and mic-open
+    // (listening) are NOT visible here — Message events arrive whole and voice
+    // is client-side — so surfaces layer those on locally. In-memory only (a restarted daemon has no live
+    // turns, so empty == idle is truthful). Busy-gated at read time, so a flag
+    // left over from a killed turn can never show.
+    struct FaceTrack {
+        qint64 lastEventMs = 0;   // any event (surprised window)
+        qint64 completedAtMs = 0; // last CLEAN turn end (happy window)
+        QHash<QString, bool> tools; // active call ID -> whether it is waiting for an answer
+        bool turnErrored = false; // an Error arrived this turn (no "done")
+    };
+    QHash<QString, FaceTrack> m_faceTrack;
+
+    // ---- E13 the team (ControlServerTeam.cpp) ---------------------------------
+    TeamStore m_team;
+    qint64 m_inboxCursor = 0;
+    bool m_deliveringInbox = false;
+    QHash<QString, QString> m_lastToolLabel;             // session -> current activity label
+    QHash<QString, QList<QJsonObject>> m_recentDecisions; // session -> recent policy decisions (detail record)
+    QHash<QString, QPair<qint64, QString>> m_toolCallStart; // session|call -> (start ms, tool)
+    QHash<QString, QJsonObject> m_sessionTokens;         // session -> token totals
+    QHash<QString, QString> m_routeReason;               // session -> why it runs where it runs
+    QSet<QString> m_heldSyncedTurns, m_heldSyncedWakes;
+    QHash<QString, QJsonObject> m_heldTurnData;
+    QHash<QString, QStringList> m_hiddenSuggestions;     // bot -> hidden suggestion ids
+    void initTeam();
+    Response dispatchTeam(const Request &req, bool fromNativeGateway = false);
+    void bindSessionBot(const QString &sid, const QString &agentName, const QString &parentSid,
+                        const QString &standingBotId);
+    QString botOf(const QString &sid);
+    std::optional<BotRow> botRowOf(const QString &sid);
+    QString ensureStanding(const QString &botId, QString *err = nullptr);
+    void deliverInbox();
+    void finishInboxStructuredTurn(const QString &sid, const QJsonArray &events, bool success);
+    QString inboxRefusal(const QString &from, const QString &to);
+    QString inboxDomain(const QString &id);
+    QJsonObject botPanel(const BotRow &b);
+    QJsonObject botFaceJson(const BotRow &b);
+    void syncHeldQueues();
+    void restoreHeldQueues();
+    void applyTeamApproval(const QJsonObject &action, const QString &approvalId);
+    QString askTeamApproval(const QString &sid, const QString &question, const QJsonObject &action, const QString &tool);
+    QJsonArray proposeSpecialists(const QString &answers);
+    void annotateToolEvent(const QString &sid, NormalizedBrainEvent &ev);
+    void noteDecisionForDetail(const QString &sid, const CanonicalAction &a, const Decision &d);
+    QString callerBot(const QJsonObject &p);
+
+    // ---- E14 intelligence (ControlServerIntel.cpp) -------------------------------
+    ProfileStore m_modelProfiles;
+    ModelCapabilities m_caps;
+    UsageLedger m_usage;
+    QHash<QString, ModelProfile> m_sessionProfile;   // session -> the profile it was created with
+    std::optional<ModelProfile> m_nextSessionProfile; // an approved fallback for the next createSession
+    QJsonObject m_capacity;                          // provider caps, reserved interactive slots, budgets
+    QJsonObject m_authHealth;                        // provider -> {ok, detail}
+    QJsonArray m_deferrals;                          // recent admission deferrals (newest first)
+    QHash<QString, QString> m_lastAdmissionNote;     // work item -> last deferral reason logged
+    void initIntel();
+    Response dispatchIntel(const Request &req);
+    void saveCapabilities();
+    void seedCapabilities();
+    QJsonObject botModelSettings(const BotRow &bot);
+    std::optional<ModelProfile> profileForBot(const BotRow &bot) const;
+    QString modelForProfile(const ModelProfile &profile) const;
+    bool syncStandingModel(const QString &sid, QString *error);
+    bool switchSessionModel(const SessionRow &row, const QString &brain, const QString &model);
+    QString providerOf(const QString &sid);
+    std::optional<ModelProfile> profileForNewSession(const QString &agentName, const QString &parentSid,
+                                                      const QString &standingBotId);
+    void noteUsage(const QString &sid, const NormalizedBrainEvent &ev);
+    AdmissionState admissionState();
+    AdmissionDecision admitWork(const QString &cls, const QString &bot, const QString &title,
+                                std::optional<ModelProfile> *fallback = nullptr);
+    void refreshAuthHealth();
+    QJsonObject authProblems() const;
+    void runProfileTest(const QString &provider, const QString &model);
+
+    // ---- E15 proactive (ControlServerProactive.cpp) ---------------------------------
+public:
+    QJsonArray notificationsForReplay(const QString &deviceId);
+    QJsonObject notificationJson(const Notification &n);
+    bool ackNotification(qint64 id) { return m_proactive.ackNotification(id); }
+private:
+    ProactiveStore m_proactive;
+    QJsonObject m_proactiveCfg;
+    QHash<QString, QString> m_clientTimeZones;
+    qint64 m_lastDigestAt = 0;
+    void initProactive();
+    Response dispatchProactive(const Request &req);
+    void saveProactiveCfg();
+    QString preferredTimeZone(const QString &sessionId = {}) const;
+    QJsonObject currentTimeContext(const QString &sessionId) const;
+    QString withCurrentTime(const QString &sessionId, const QString &text) const;
+    DeliveryPolicy deliveryPolicy();
+    void syncBriefingSchedules();
+    qint64 modeHoldFor(const Notification &n, qint64 nowMs);
+    qint64 notifyUser(const QString &agent, const QString &kind, const QString &urgency, const QString &title,
+                      const QString &body, const QJsonObject &payload, const QString &dedupe);
+    void deliverNotifications();
+    void noteTurnDone(const QString &sid, const NormalizedBrainEvent &ev);
+    QJsonObject runBriefing(const QString &kind, const QString &nativeSession = {});
+    Response ingestEvent(const Request &req);
+    QList<BusEvent> githubWebhookEvents(const QString &ghEvent, const QString &delivery, const QJsonObject &j);
+    void onBusPublished();
+    QJsonObject commandCenter();
+    std::optional<Response> maybeProposeWrite(const Request &req);
+
+    // ---- E45 connectors (ControlServerConnectors.cpp) --------------------------------
+    ConnectorBroker m_broker;
+    QNetworkAccessManager *m_brokerNet = nullptr;
+    QHash<QString, QJsonObject> m_oauthPendingBroker;
+    QJsonArray m_calendarCache;
+    void initConnectors();
+    Response dispatchConnectors(const Request &req);
+    void withToken(const QString &conn, std::function<void(const QString &token, const QString &err)> cb);
+    void brokerHttp(const QString &conn, const QString &verb, const QUrl &url, const QByteArray &body,
+                    std::function<void(int status, const QByteArray &body, const QString &err)> cb,
+                    const std::function<bool()> &beforeSend = {});
+    Response executeNativeConnector(const ActionRow &action, const QString &scope,
+                                    const QJsonObject &operation, const std::function<void(const Response &)> &complete);
+    void pollConnectors();
+    Response connectorQuery(const Request &req);
+    Response connectorAction(const Request &req);
+
+    // ---- E17 personal modes (ControlServerModes.cpp) ----------------------------------
+    ModeStore m_modes;
+    // ---- M4 / E18.01 ui.prefs (ControlServerUi.cpp) ----
+public:
+    static bool isUiMethod(const QString &m);
+    Response dispatchUi(const Request &req);
+    // E21.02: the first-run conversation's resumable state (ControlServerOnboarding.cpp)
+    static bool isOnboardingMethod(const QString &m);
+    // E21.09: a bot's server workspace, synced both ways with a laptop folder.
+    static bool isWorkspaceMethod(const QString &m);
+    static bool isSafeWorkspaceRoot(const WorkspaceRoot &root);
+    Response dispatchWorkspace(const Request &req, const QString &nativeBot = {});
+    Response dispatchMobileWorkspace(const Request &req);
+    QString botWorkspaceRoot(const QString &botId);
+    std::optional<WorkspaceRoot> primaryWorkspace(const QString &botId, QString *error = nullptr);
+    bool applyWorkspaceSyncPeer(const QJsonObject &action, QString *error);
+    bool pauseWorkspaceSync(QJsonObject &registry, const QString &id, const QString &device, QString *error);
+    bool revokeWorkspaceSync(const QString &owner, const QString &device, QString *error);
+    void retryWorkspaceSyncPauses();
+    void notifyWorkspaceConflict(const WorkspaceRoot &root, const QString &copy);
+    void retryWorkspaceConflictNotices();
+    void notifySyncthingConflicts();
+    bool m_workspaceSyncTransition = false;
+    QSet<QString> m_workspaceConflictNotices;
+    QHash<QString, qint64> m_workspaceConflictNoticeTime;
+    QHash<QString, QSet<QString>> m_pendingWorkspaceConflictNotices;
+    bool applyWorkspaceApproval(const QJsonObject &action, const QString &approvalId, QString *error);
+    WorkspaceRegistry m_workspaces;
+    bool serverWorkerNeedsWorkspace(const SessionRow &row) const;
+    bool mayCreateServerWorker(const Request &req, const QString &parent) const;
+    std::optional<WorkspaceProcess> workerWorkspace(const SessionRow &row, const QString &requested,
+                                                    const QString &taskId, QString *error);
+    WorkspaceAccess approvedWorkerPath(const QString &parentSession, const QString &path);
+    void revalidateWorkerWorkspaces();
+    QHash<QString, WorkspaceProcess> m_workerMounts;
+    void configureDesktopWorkspaces(const QString &sessionId,
+                                    std::function<void(bool, const QString &)> done = {});
+    QJsonArray desktopWorkspaceStatus(const QString &sessionId);
+    QHash<QString, QList<std::function<void(bool, const QString &)>>> m_desktopWorkspaceWaiters;
+    // E23.10: task-scoped desktop requests use the existing managed workers.
+    bool configureWorkerDesktop(const QString &sessionId, const QString &mode,
+                                const QStringList &scope, const QString &requestedCwd, QString *error);
+    std::optional<BotRow> desktopBotForSession(const SessionRow &row);
+    QString desktopOwnerForSession(const SessionRow &row);
+    QString desktopControlRefusal(const SessionRow &row);
+    QString desktopWorkerToolRefusal(const SessionRow &row, const QString &tool);
+    void ensureWorkerDesktopAsync(const SessionRow &row, std::function<void(bool, const QString &)> done);
+    void releaseWorkerDesktop(const QString &sessionId);
+    void sweepWorkerDesktopLeases();
+    DesktopLease m_workerDesktopLeases;
+    QSet<QString> m_workerDesktopQuiescent;
+    QSet<QString> m_workerDesktopReleasing;
+    QTimer *m_workerDesktopLeaseTimer = nullptr;
+    struct WsSha { qint64 size = 0; qint64 mtime = 0; QString sha; QByteArray version; };
+    QHash<QString, WsSha> m_wsShaCache;          // abs path -> last hash (workspace.manifest)
+    QString cachedSha(const QString &abs, const QFileInfo &fi);
+    Response dispatchOnboarding(const Request &req, bool proofVerified = false);
+    void seedOnboardingSkill();
+    void seedVideoSkill();
+    QJsonObject onboardingState();
+    bool saveOnboarding(const QJsonObject &next);
+    void publishOnboarding();
+    void refreshOnboardingCodex();
+    QJsonArray onboardingProviders() const;
+    std::optional<ModelProfile> onboardingProfile(const QJsonObject &selection,
+                                                  QString *error) const;
+    QString onboardingPrompt(const SessionRow &row);
+    void filterOnboardingEvent(const QString &id, NormalizedBrainEvent &event);
+    void commitOnboardingCards(const QString &id);
+    Response applyOnboardingCard(const Request &req, const QJsonObject &card);
+    static bool isExecutiveConversation(const SessionRow &row);
+    bool isExecutiveSetup(const SessionRow &row) const;
+    bool isActiveOnboarding(const QString &sid) const;
+    QJsonObject presentOnboardingCard(const QString &sid, const QJsonObject &proposal, bool standingReview = false);
+    void refreshExecutiveConversation();
+    QJsonObject m_onboarding;
+    QHash<QString, QJsonArray> m_onboardingCards;
+    QSet<QString> m_cardPresentedThisTurn;
+    QJsonArray m_onboardingCodexModels;
+    QJsonObject m_onboardingCodexAccount;
+    QSet<QString> m_onboardingCodexQueries;
+    QString m_onboardingCodexError;
+    qint64 m_onboardingCodexChecked = 0;
+    QJsonObject uiPrefs();
+private:
+    QJsonObject m_uiPrefs;
+    // ---- M3 E16 layered memory (ControlServerMemory.cpp) ----
+public:
+    static bool isMemoryV2Method(const QString &m);
+private:
+    Response dispatchMemoryV2(const Request &req, const QString &newMemoryId = {});
+    void initMemoryLayers();
+    void saveMemorySettings();
+    MemoryAccess memoryAccessForSession(const QString &sid);
+    MemoryAccess memoryAccessForRequest(const Request &req);
+    QString memoryEpoch(const QString &sid);
+    QString compileTurnContext(const QString &sid, const QString &text);
+    void noteMemoryEvent(const QString &sid, const NormalizedBrainEvent &ev);
+    void noteTurnEpisode(const QString &sid);
+    void noteTaskEpisode(const QString &sid, const QString &itemId, const QString &title,
+                         const QString &summary, bool failed);
+    void configureApiBrainMemory(ApiBrain::Options &opts, const QString &sid);
+    QJsonArray sessionTranscript(const QString &sid, int maxMessages);
+    void sweepMemoryRetention();
+    ContextCompiler m_compiler;
+    HashEmbedder m_embedder;
+    QJsonObject m_memSettings;
+    QString m_memSettingsPath;
+    QString m_memBootNonce;
+    QHash<QString, int> m_memTurn;
+    QHash<QString, int> m_histTokens;
+    QHash<QString, QJsonObject> m_ctxMeter;
+    QHash<QString, QString> m_handoff;
+    QHash<QString, QString> m_lastUserText;
+    QHash<QString, QString> m_turnAssistantText;
+    CodexAppServerBrain *chatgptAccount();
+    CodexAppServerBrain *m_chatgptAccount = nullptr;
+    QHash<QString, QList<ReplyCtx>> m_chatgptPending;
+    bool m_applyingReview = false; // review.approve replaying a proposal (never a param)
+    QHash<QString, qint64> m_modeSignals; // signal -> until ms
+    void initModes();
+    ResolvedMode resolveMode(qint64 nowMs);
+    QJsonObject activeModeJson(qint64 nowMs);
+    Response dispatchModes(const Request &req);
+    void noteFaceEvent(const QString &sessionId, const NormalizedBrainEvent &ev);
+    QString faceStateFor(const QString &sessionId, qint64 nowMs) const;
+
+    // E07.05: persisted stop latch. While engaged, sendToSession refuses, the
+    // work-queue dispatcher and the scheduler stay paused.
+    EmergencyStop m_emergency;
+    QJsonObject emergencyStopAll(const QString &reason, const QString &origin);
+    // E07.01: audit.verify (chain check, optional anchor) / audit.export (JSONL).
+    Response handleAuditVerify(const Request &req);
+    Response handleAuditExport(const Request &req);
 };
 
 } // namespace jarvis

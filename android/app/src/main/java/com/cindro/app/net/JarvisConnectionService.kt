@@ -47,6 +47,13 @@ class JarvisConnectionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
+            ACTION_STOP_ALL -> scope.launch {
+                val ok = runCatching { (application as JarvisApp).repository.estop("stopped from the phone shade") }.isSuccess
+                JarvisNotifier.notify(applicationContext, kind = "task_done",
+                    title = if (ok) "Everything stopped" else "Stop failed — open Cindro",
+                    body = if (ok) "Bots, tasks, schedules and approvals are stopped." else "The server could not be reached.",
+                    sessionId = null)
+            }
             ACTION_PIN -> intent.getStringExtra(EXTRA_WIDGET_ID)?.let { id ->
                 scope.launch { (application as JarvisApp).repository.widgetPin(id, active = true) }
             }
@@ -68,11 +75,15 @@ class JarvisConnectionService : Service() {
         )
         val notif = NotificationCompat.Builder(this, JarvisNotifier.CHANNEL_WAKE)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setColor(0xFF34D8FF.toInt())
+            .setColor(0xFFEDEDEF.toInt()) // tokens fg
             .setContentTitle("Cindro connected")
             .setContentText("Listening for notifications")
             .setOngoing(true)
             .setContentIntent(open)
+            // E11.07: "Stop all" from the shade, any screen, no fingerprint.
+            .addAction(0, "Stop all", PendingIntent.getService(
+                this, 7, Intent(this, JarvisConnectionService::class.java).setAction(ACTION_STOP_ALL),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -124,6 +135,44 @@ class JarvisConnectionService : Service() {
                     sessionId = f.sessionId,
                 )
             }
+        }
+        // E10.04/E10.05: every pending approval (live or replayed on reconnect)
+        // becomes ONE actionable notification; a resolution anywhere clears it.
+        scope.launch {
+            val seen = mutableSetOf<String>()
+            app.repository.pendingApprovals.collect { approvals ->
+                for (c in approvals.values)
+                    if (seen.add(c.approvalId)) JarvisNotifier.notifyApproval(applicationContext, c)
+            }
+        }
+        // E19.09: routed notifications (live or replayed on reconnect): show once
+        // per server id, then ack so the server stops replaying it.
+        scope.launch {
+            app.repository.notifyEvents.collect { n ->
+                if (!app.pairingStore.isPaired) return@collect
+                fun str(k: String) = n.get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                fun obj(k: String) = n.get(k)?.takeIf { it.isJsonObject }?.asJsonObject
+                val id = str("id").toLongOrNull()?.takeIf { it > 0 } ?: return@collect
+                val created = if (str("kind") == "reminder") str("created").toLongOrNull() ?: 0L else 0L
+                val face = obj("face")
+                // A deliberate opt-out may be acknowledged. If Android blocks
+                // posting, leave the frame available for Core to replay.
+                val handled = if (app.pairingStore.notificationsEnabled) {
+                    JarvisNotifier.notifyRouted(applicationContext, id, str("urgency"), str("title"), str("body"),
+                        obj("payload")?.get("session_id")?.takeIf { it.isJsonPrimitive }?.asString,
+                        face?.get("body")?.asString, face?.get("colour")?.asString,
+                        str("bot_id").ifBlank { null }, created = created)
+                } else {
+                    JarvisNotifier.markSeen(applicationContext, id, created)
+                    true
+                }
+                if (handled) runCatching {
+                    app.repository.rpc("notify.ack", com.google.gson.JsonObject().apply { addProperty("id", id) })
+                }
+            }
+        }
+        scope.launch {
+            app.repository.approvalResolved.collect { id -> JarvisNotifier.cancelApproval(applicationContext, id) }
         }
         // An unlock challenge (desktop or Chrome) over the WS -> high-priority
         // "Unlock Cindro" notification that deep-links into the Approve screen. This
@@ -200,6 +249,7 @@ class JarvisConnectionService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.cindro.app.CONNECTION_STOP"
+        const val ACTION_STOP_ALL = "com.cindro.app.STOP_ALL" // E11.07
         const val ACTION_PIN = "com.cindro.app.WIDGET_PIN"
         const val ACTION_UNPIN = "com.cindro.app.WIDGET_UNPIN"
         const val EXTRA_WIDGET_ID = "widget_id"
@@ -216,9 +266,7 @@ class JarvisConnectionService : Service() {
         }
 
         fun stop(context: Context) {
-            context.startService(
-                Intent(context, JarvisConnectionService::class.java).setAction(ACTION_STOP),
-            )
+            context.stopService(Intent(context, JarvisConnectionService::class.java))
         }
 
         /** Immediately register a home-screen pin for [widgetId] (the heartbeat loop

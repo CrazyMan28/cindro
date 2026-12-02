@@ -43,10 +43,26 @@ cost ~nothing by default (`core/src/HookStore.cpp`; `daemon/src/ControlServer.cp
   and **cannot abort** an in-flight tool call (honest limitation vs. Claude Code, where the
   harness owns execution).
 
-## Manage them
-- MCP tools (the model): `hooks_list`, `hooks_add(event, command, matcher?, timeout?)`,
-  `hooks_remove(event, index)`, `hooks_test(event, match_key?, input?)`.
-- Contract A: `hooks.list` / `hooks.add` / `hooks.remove` / `hooks.test` (control + device).
+## Manage them (admin-only since E44.05)
+- Contract A: `hooks.list` / `hooks.add{event, command, matcher?, timeout?, allow_write?, network?}` /
+  `hooks.remove` / `hooks.test` — **admin token only** (the desktop's Settings → Hooks). The engine
+  token gets `forbidden`, and the device channel rejects `hooks.*` outright. The model's MCP tools
+  `hooks_list`/`hooks_add`/`hooks_remove`/`hooks_test` only explain that the user must do it.
+
+## Sandbox (E44.05)
+Every hook runs confined (`PluginSandbox::commandPlan`): bubblewrap when installed, else a transient
+`systemd-run --user --pipe --wait` service.
+- The filesystem is **read-only** except `~/.local/share/jarvis/hooks/work` (the cwd and `TMPDIR`)
+  and the absolute paths in the hook's own `"allow_write": [...]`. `/tmp` is visible read-only.
+- No network unless the hook entry has `"network": true`.
+- `~/.config/jarvis/admin/` (the admin token) is masked; the environment is scrubbed to
+  PATH/HOME/LANG/LC_ALL/TZ.
+- With **no** sandbox backend (Windows, a box without bwrap or a systemd user manager) hooks are
+  **skipped** (fail closed; `hooks.test` notes say why). Recovery: install bubblewrap, or turn on the
+  admin setting `hooks_allow_unsandboxed` (settings.set) to run them unconfined (env still scrubbed).
+  `settings.get` reports `hooks_sandbox` = `bwrap` | `systemd-run` | `none`.
 
 Tests: `core/tests/hook_store_test.cpp` (matcher routing, exit-2 block, `decision:block`,
-`additionalContext` inject, non-JSON context, CRUD round-trip — real hook scripts).
+`additionalContext` inject, non-JSON context, CRUD round-trip — real hook scripts) and
+`core/tests/e44_security_test.cpp` (a real bwrap run proving a hook cannot write outside its
+allowed paths or read the admin token, and the fail-closed path).

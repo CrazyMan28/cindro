@@ -1,8 +1,16 @@
 package com.cindro.app.ui.computer
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.graphics.graphicsLayer
+import com.cindro.app.ui.theme.LocalAppearance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
@@ -29,11 +37,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -56,11 +70,16 @@ import kotlinx.coroutines.launch
 fun ComputerScreen(
     viewModel: ComputerViewModel,
     activity: FragmentActivity,
-    onOpenDrawer: () -> Unit,
+    onBack: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val conn by viewModel.connection.collectAsStateWithLifecycle()
     val scope = rememberScope()
+    val appearance = LocalAppearance.current
+    var manualText by remember(state.selected) { mutableStateOf("") }
+    LaunchedEffect(state.heldByYou) { if (!state.heldByYou) manualText = "" }
+    val hasFrame = state.frame != null && state.mirroring
+    val reveal by animateFloatAsState(if (hasFrame) 1f else 0f, tween(appearance.duration(260)), label = "first desktop frame")
 
     Scaffold(
         containerColor = JarvisPalette.Background,
@@ -68,8 +87,8 @@ fun ComputerScreen(
             TopAppBar(
                 title = { Text("Computer") },
                 navigationIcon = {
-                    IconButton(onClick = onOpenDrawer) {
-                        Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
@@ -86,15 +105,17 @@ fun ComputerScreen(
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                "Watch any chat's agent desktop live, drive it remotely, or take over your real screen. " +
-                    "Pick the chat below and tap Start.",
+                "View the selected bot’s computer on Cindro Core. Take control to sign in or configure an application, then return control to the bot.",
                 style = MaterialTheme.typography.bodySmall,
                 color = JarvisPalette.TextSecondary,
             )
+
+            if (state.ownerName.isNotBlank()) Text("${state.ownerName} · Cindro Core · ${state.desktopState.replace('_', ' ')}",
+                style = MaterialTheme.typography.labelMedium, color = JarvisPalette.TextSecondary)
 
             // Session selector
             if (state.sessions.isEmpty()) {
@@ -133,13 +154,16 @@ fun ComputerScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     val frame = state.frame
-                    if (frame != null) {
+                    if (frame != null && state.mirroring) {
                         val image = frame.asImageBitmap()
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .graphicsLayer { alpha = reveal }
                                 .pointerInputGestures(
-                                    onTap = { fx, fy -> viewModel.remoteTap(fx, fy) },
+                                    sourceWidth = state.sourceWidth, sourceHeight = state.sourceHeight,
+                                    onTap = { fx, fy -> if (state.inputReady) viewModel.remoteTap(fx, fy) },
+                                    onDrag = { x1, y1, x2, y2 -> if (state.inputReady) viewModel.remoteDrag(x1, y1, x2, y2) },
                                 ),
                         ) {
                             // Letterbox-fit the JPEG into the canvas, keep aspect.
@@ -159,15 +183,27 @@ fun ComputerScreen(
                             }
                         }
                     } else {
-                        Text(
-                            if (state.mirroring) "Waiting for first frame…" else "Tap Start to mirror",
-                            color = JarvisPalette.TextSecondary,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(14.dp),
+                        ) {
+                            Text(when {
+                                state.connecting -> "Connecting to the desktop"
+                                state.mirroring -> "Waiting for the first frame"
+                                else -> "Computer · ${state.desktopState.replace('_', ' ')}"
+                            }, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleMedium)
+                            Text(if (state.diagnostic.isNotBlank()) state.diagnostic else if (state.connecting || state.mirroring) "The preview will open when the desktop is ready."
+                                else "Start the preview to see the bot’s desktop.",
+                                color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                            if ((state.connecting || state.mirroring) && !appearance.reducedMotion) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth(0.65f))
+                            }
+                        }
                     }
 
-                    state.status?.let {
-                        StatusPill(it.uppercase(), JarvisPalette.Accent)
+                    if (hasFrame) {
+                        Box(Modifier.align(Alignment.TopEnd).padding(9.dp)) { StatusPill("Live", JarvisPalette.Success) }
                     }
                 }
             }
@@ -175,6 +211,8 @@ fun ComputerScreen(
             state.error?.let {
                 Text(it, color = JarvisPalette.Error, style = MaterialTheme.typography.bodySmall)
             }
+            if (state.networkNotice.isNotBlank()) Text(state.networkNotice,
+                color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
 
             // Controls
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -190,11 +228,11 @@ fun ComputerScreen(
                                 if (ok) viewModel.startMirror()
                             }
                         },
-                        enabled = state.selected != null,
+                        enabled = state.selected != null && !state.connecting,
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisPalette.Accent, contentColor = JarvisPalette.OnAccent),
                     ) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                        Text("  Start")
+                        Text(if (state.connecting) "  Opening…" else "  Start preview")
                     }
                 } else {
                     Button(
@@ -205,8 +243,41 @@ fun ComputerScreen(
                         ),
                     ) {
                         Icon(Icons.Filled.Stop, contentDescription = null)
-                        Text("  Stop")
+                        Text("  Stop preview")
                     }
+                }
+            }
+
+            if (state.mirroring) {
+                Text(if (state.heldByYou) (if (state.inputReady) "You control this bot computer" else "Control transfer pending") else if (state.userControl) "User controlled · bot paused" else "Bot control · view only",
+                    style = MaterialTheme.typography.labelMedium, color = JarvisPalette.TextSecondary)
+                Button(onClick = viewModel::controlDesktop, enabled = hasFrame || state.userControl) {
+                    Text(if (state.userControl) "Return control to bot" else "Control bot computer")
+                }
+                Button(onClick = viewModel::togglePreviewQuality, enabled = !state.connecting) {
+                    Text(if (state.lowBandwidth) "640 px · 2 fps (switch to standard)" else "960 px · 4 fps (use less bandwidth)")
+                }
+            }
+            if (state.usageLabel.isNotEmpty()) Text(state.usageLabel, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall)
+            if (hasFrame) {
+                Button(onClick = viewModel::loadApplications) { Text("Installed applications") }
+                if (state.applications.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(state.applications, key = { it.first }) { app ->
+                        Button(enabled = state.inputReady, onClick = { viewModel.launchApplication(app.first) }) { Text(app.second) }
+                    }
+                }
+            }
+            if (state.heldByYou) {
+                OutlinedTextField(value = manualText, onValueChange = { manualText = it },
+                    label = { Text("Type into focused application") }, modifier = Modifier.fillMaxWidth(),
+                    visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = state.inputReady)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item { Button(enabled = state.inputReady, onClick = { viewModel.remoteType(manualText); manualText = "" }) { Text("Type") } }
+                    item { Button(enabled = state.inputReady, onClick = { viewModel.remoteKey("Return") }) { Text("Enter") } }
+                    item { Button(enabled = state.inputReady, onClick = { viewModel.remoteKey("Tab") }) { Text("Tab") } }
+                    item { Button(enabled = state.inputReady, onClick = { viewModel.remoteKey("BackSpace") }) { Text("Backspace") } }
+                    item { Button(enabled = state.inputReady, onClick = { viewModel.remoteScroll(0.5f, 0.5f, 3f) }) { Text("Scroll up") } }
+                    item { Button(enabled = state.inputReady, onClick = { viewModel.remoteScroll(0.5f, 0.5f, -3f) }) { Text("Scroll down") } }
                 }
             }
 
@@ -229,7 +300,7 @@ fun ComputerScreen(
                     containerColor = JarvisPalette.Accent.copy(alpha = 0.16f),
                     contentColor = JarvisPalette.Accent,
                 ),
-            ) { Text("TAKE OVER MY SCREEN") }
+            ) { Text("Control my computer") }
         }
     }
 }
@@ -237,14 +308,31 @@ fun ComputerScreen(
 @Composable
 private fun rememberScope() = androidx.compose.runtime.rememberCoroutineScope()
 
-/** Tap-to-click gesture: reports a source-normalized (0..1) coordinate. */
-private fun Modifier.pointerInputGestures(onTap: (Float, Float) -> Unit): Modifier =
-    this.pointerInput(Unit) {
-        val w = size.width.toFloat()
-        val h = size.height.toFloat()
-        detectTapGestures(
-            onTap = { offset ->
-                if (w > 0f && h > 0f) onTap(offset.x / w, offset.y / h)
+/** Touches are mapped through the image letterbox; black bars cannot receive input. */
+private fun Modifier.pointerInputGestures(
+    sourceWidth: Int, sourceHeight: Int,
+    onTap: (Float, Float) -> Unit,
+    onDrag: (Float, Float, Float, Float) -> Unit,
+): Modifier = this
+    .pointerInput(sourceWidth, sourceHeight) {
+        detectTapGestures(onTap = { offset ->
+            desktopCoordinates(size.width.toFloat(), size.height.toFloat(), sourceWidth.toFloat(), sourceHeight.toFloat(),
+                offset.x, offset.y)?.let { onTap(it.first, it.second) }
+        })
+    }
+    .pointerInput(sourceWidth, sourceHeight) {
+        var start: Pair<Float, Float>? = null
+        var end: Pair<Float, Float>? = null
+        detectDragGestures(
+            onDragStart = { offset ->
+                start = desktopCoordinates(size.width.toFloat(), size.height.toFloat(), sourceWidth.toFloat(), sourceHeight.toFloat(), offset.x, offset.y)
+                end = start
+            },
+            onDragEnd = { val first = start; val last = end; if (first != null && last != null) onDrag(first.first, first.second, last.first, last.second) },
+            onDragCancel = { start = null; end = null },
+            onDrag = { change, _ ->
+                change.consume()
+                end = desktopCoordinates(size.width.toFloat(), size.height.toFloat(), sourceWidth.toFloat(), sourceHeight.toFloat(), change.position.x, change.position.y)
             },
         )
     }

@@ -24,7 +24,7 @@ def _bearer_from_header(authorization: Optional[str]) -> Optional[str]:
     return parts[1]
 
 
-def request_ok(request: Request) -> bool:
+def request_ok(request: Request, *, allow_query: bool = True) -> bool:
     if _token_ok(_bearer_from_header(request.headers.get("Authorization"))):
         return True
-    return _token_ok(request.query_params.get("token"))
+    return allow_query and _token_ok(request.query_params.get("token"))

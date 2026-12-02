@@ -12,6 +12,7 @@ Item {
     id: del
 
     // model roles (provided by ListModel append in JarvisPanel)
+    required property int index   // the view injects it once any property is required
     required property string kind
     required property string role
     required property string text
@@ -20,8 +21,20 @@ Item {
     required property string approvalId
     required property string risk
     required property bool ok
-    // True ONLY for live assistant messages — drives the typewriter reveal below.
+    // True only while real response deltas are being received.
     required property bool streaming
+
+    // M4: who is talking in this chat (set by the panel from the open bot)
+    property string botName: "Cindro"
+    property string botBody: "blob"
+    property string botColour: "#f4f4f5"
+    property string sessionId: ""
+    property var widgetDraft: ({})
+    property var widgetState: ({})
+    property bool connectorOpen: false
+    property bool presentationActive: visible
+    signal widgetDraftEdited(var values)
+    signal connectorToggled(bool open)
 
     signal allow(string approvalId)
     signal deny(string approvalId)
@@ -31,95 +44,57 @@ Item {
     // Emitted as the typewriter reveal grows the bubble, so the panel can keep the
     // transcript pinned to the bottom while text streams in.
     signal grew()
-    // Emitted ONCE, when the typewriter has revealed the whole message. The panel
-    // latches the row's `streaming` model flag to false in response — otherwise a
-    // recycled delegate (reuseItems + finite cacheBuffer) re-derives `shown` from a
-    // still-true `streaming` flag and replays the word-by-word reveal every time the
-    // completed message scrolls back into view.
-    signal revealed()
-
     implicitHeight: loader.item ? loader.item.implicitHeight : 0
 
+    readonly property int maxMessageChars: 12000
     readonly property bool isUser: kind === "message" && role === "user"
     readonly property bool isAssistant: kind === "message" && role === "assistant"
 
-    // ---- Typewriter reveal (live assistant messages only) ------------------
-    // `shown` is the number of characters currently revealed. For a streaming
-    // assistant message it animates 0 -> text.length; otherwise it's the full
-    // length immediately (history, user messages, tool rows).
-    property int shown: (streaming && isAssistant) ? 0 : text.length
-    // Local latch: once the reveal has BEGUN on this delegate we keep animating even
-    // after the model's `streaming` flag is cleared. We clear that flag on the FIRST
-    // tick (not on completion), so if the row is scrolled off-screen and its delegate
-    // recycled/recreated mid-reveal, it re-renders as complete instead of restarting
-    // the typewriter from zero (Cursor review: "mid-stream scroll restarts reveal").
-    property bool revealing: false
-    readonly property string displayText:
-        ((streaming || revealing) && isAssistant) ? text.substring(0, shown) : text
-
-    Timer {
-        id: typer
-        // ~3 chars per tick at 12ms ≈ 250 chars/s — smooth but not sluggish.
-        interval: 12
-        repeat: true
-        running: (del.streaming || del.revealing) && del.isAssistant && del.shown < del.text.length
-        onTriggered: {
-            // First tick of a fresh reveal → latch locally and clear the MODEL's
-            // streaming flag now, so any later recycle of this row shows the full
-            // text rather than replaying (completed OR interrupted mid-reveal).
-            if (!del.revealing) {
-                del.revealing = true
-                del.revealed()
-            }
-            del.shown = Math.min(del.text.length, del.shown + 3)
-            del.grew()
-        }
-    }
-
-    // reuseItems: a pooled delegate keeps the PREVIOUS row's transient reveal state
-    // (the Timer breaks the `shown` binding by assigning it; `revealing` latches). Re-
-    // derive both from the NEW row's model data on reuse: a row whose `streaming` flag
-    // is still set starts its reveal; any row whose flag was already cleared renders in
-    // full — so scrolling a completed or mid-reveal message back never replays it.
     ListView.onReused: {
-        del.revealing = false
-        del.shown = (del.streaming && del.isAssistant) ? 0 : del.text.length
-        del.latchIfNothingToReveal()
+        appear.stop()
+        del.opacity = 1
+        slide.y = 0
+        if (loader.item && loader.item.expanded !== undefined)
+            loader.item.expanded = false
+        if (del.animateIn && del.presentationActive) appear.start()
     }
 
-    // A streaming assistant row with nothing to reveal (e.g. empty text) never ticks
-    // the Timer above — `shown` already equals `text.length` — so its model `streaming`
-    // flag would otherwise stay set forever and the row keep being treated as streaming
-    // across reuse (Cursor review: "streaming flag never clears empty"). Latch it done
-    // up front instead.
-    function latchIfNothingToReveal() {
-        if (del.streaming && del.isAssistant && del.shown >= del.text.length)
-            del.revealed()
+    // Entrance animation -- ONLY for a row that was just appended live. A delegate
+    // is also (re)created whenever the ListView scrolls or re-pins to the bottom
+    // (finite cacheBuffer), and replaying the fade/slide for those made every prior
+    // message slide back in and lag while the assistant was talking. The panel binds
+    // this to "is the newest row, appended a moment ago"; other hosts keep the default.
+    property bool animateIn: true
+    transform: Translate { id: slide; y: 0 }
+    Component.onCompleted: {
+        if (del.animateIn && del.presentationActive) appear.start()
     }
-
-    // entrance animation
-    opacity: 0
-    transform: Translate { id: slide; y: 8 }
-    Component.onCompleted: { appear.start(); del.latchIfNothingToReveal() }
     ParallelAnimation {
         id: appear
-        NumberAnimation { target: del; property: "opacity"; from: 0; to: 1; duration: 220; easing.type: Easing.OutCubic }
-        NumberAnimation { target: slide; property: "y"; from: 8; to: 0; duration: 260; easing.type: Easing.OutCubic }
+        // the prototype msgIn: .45s on the spring curve
+        NumberAnimation { target: del; property: "opacity"; from: 0; to: 1; duration: Theme.animatedDuration(165); easing.type: Easing.OutCubic }
+        NumberAnimation { target: slide; property: "y"; from: 12; to: 0; duration: Theme.animatedDuration(230)
+                          easing.type: Easing.BezierSpline; easing.bezierCurve: [0.34, 1.56, 0.64, 1, 1, 1] }
     }
 
     Loader {
         id: loader
-        width: parent.width
+        width: del.kind === "generated_widget" ? Math.min(parent.width, 560) : parent.width
         sourceComponent: {
             switch (del.kind) {
-            case "message":      return messageComp
+            case "message":      return del.role === "teammate" ? teammateComp : messageComp
             case "widget":       return widgetComp
+            case "generated_widget": return widgetComp
+            case "attachment":   return attachmentComp
             case "thinking":     return thinkingComp
-            case "tool":         return unifiedToolComp
+            // E18.09: Simple = the activity pill with the server's label;
+            // Detailed = the .tool card (label + real tool, args, result, record).
+            case "tool":         return Theme.detailedChat ? unifiedToolComp : actPillComp
             case "tool_call":    return toolCallComp
             case "tool_result":  return toolResultComp
             case "diff":         return diffComp
             case "approval":     return approvalComp
+            case "chat_card":    return transcriptCardComp
             case "question":     return questionComp
             case "error":        return errorComp
             default:             return messageComp
@@ -127,142 +102,147 @@ Item {
         }
     }
 
-    // ===== Inline widget (render_widget) ====================================
-    // The model's render_widget output, drawn INLINE in the transcript via the
-    // safe WidgetRenderer JSON-DSL — not floated on top of the chat. del.text is
-    // the spec as a JSON STRING (a ListModel var role mangles nested children/ops
-    // arrays, so we parse it back into a clean tree here); del.toolName is the
-    // title; del.callId is the widget id (used for "pop out").
     Component {
-        id: widgetComp
+        id: teammateComp
         Rectangle {
-            id: wCard
             anchors.left: parent.left
             anchors.right: parent.right
-            radius: Theme.radiusSm
-            property bool saved: false   // ★ -> saved into the Widgets library
-            readonly property var specTree: {
-                try { return JSON.parse(del.text) } catch (e) { return ({}) }
-            }
-            implicitHeight: wCol.implicitHeight + 20
-            color: Theme.surfaceDeep
-            border.width: 1
-            border.color: Theme.accentDim
-            clip: true
-
-            // Reveal the save / pop-out actions on hover (HoverHandler doesn't
-            // swallow clicks meant for the widget itself).
-            HoverHandler { id: wHover }
-
-            // left accent seam — reads as a Jarvis-produced module
-            Rectangle {
-                anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                anchors.margins: 1
-                width: 3; radius: 1
-                color: Theme.accent
-                opacity: 0.7
-            }
-
+            radius: 12
+            color: Tokens.s1
+            border.color: Tokens.line
+            implicitHeight: teammate.implicitHeight + 20
             ColumnLayout {
-                id: wCol
+                id: teammate
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.leftMargin: 14
-                anchors.rightMargin: 12
-                anchors.topMargin: 10
-                spacing: 8
-
-                RowLayout {
+                anchors.margins: 10
+                spacing: 4
+                Text {
                     Layout.fillWidth: true
-                    spacing: 7
-                    Text {
-                        // An ad-hoc model render is a CANVAS (the reusable, saved
-                        // kind live on the Widgets tab). Save ★ promotes it to one.
-                        text: "◆ CANVAS"
-                        color: Theme.accent
-                        opacity: 0.75
-                        font.family: Theme.fontDisplay
-                        font.pixelSize: 8
-                        font.letterSpacing: Theme.trackMid
-                    }
-                    Text {
-                        visible: del.toolName.length > 0
-                        Layout.maximumWidth: del.width * 0.6
-                        text: del.toolName
-                        color: Theme.accentBright
-                        font.family: Theme.fontDisplay
-                        font.pixelSize: 11
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: Theme.trackTight
-                        elide: Text.ElideRight
-                    }
-                    Item { Layout.fillWidth: true }
-                    // save ★ -> persist this canvas into the reusable Widgets tab.
-                    // Revealed on hover; turns into a ✓ once saved.
-                    Rectangle {
-                        Layout.preferredWidth: 20; Layout.preferredHeight: 20
-                        radius: Theme.radiusXs
-                        visible: wHover.hovered || wCard.saved
-                        color: saveMa.containsMouse ? Theme.surface : "transparent"
-                        border.width: 1
-                        border.color: saveMa.containsMouse ? Theme.hairline : "transparent"
-                        Text {
-                            anchors.centerIn: parent
-                            text: wCard.saved ? "✓" : "★"
-                            color: wCard.saved ? Theme.success
-                                   : (saveMa.containsMouse ? Theme.amber : Theme.textMuted)
-                            font.pixelSize: 12
-                        }
-                        MouseArea {
-                            id: saveMa
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                bridge.saveWidget(
-                                    del.toolName.length > 0 ? del.toolName : "Canvas widget",
-                                    wCard.specTree)
-                                wCard.saved = true
-                            }
-                        }
-                    }
-                    // pop out -> standalone always-on-top window hosting this widget
-                    Rectangle {
-                        visible: wHover.hovered
-                        Layout.preferredWidth: 20; Layout.preferredHeight: 20
-                        radius: Theme.radiusXs
-                        color: popMa.containsMouse ? Theme.surface : "transparent"
-                        border.width: 1
-                        border.color: popMa.containsMouse ? Theme.hairline : "transparent"
-                        Text {
-                            anchors.centerIn: parent
-                            text: "⧉"
-                            color: popMa.containsMouse ? Theme.accentBright : Theme.textMuted
-                            font.pixelSize: 12
-                        }
-                        MouseArea {
-                            id: popMa
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: bridge.popOutWidget(del.callId, del.toolName, wCard.specTree)
-                        }
-                    }
+                    text: del.toolName || qsTr("Teammate")
+                    textFormat: Text.PlainText
+                    color: Tokens.blue
+                    font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
                 }
-
-                // the safe DSL interpreter renders the spec tree inline
-                WidgetRenderer {
+                Text {
                     Layout.fillWidth: true
-                    node: wCard.specTree
-                    onActionRequested: function(action) { del.widgetAction(action) }
+                    text: del.text
+                    textFormat: Text.PlainText
+                    color: Tokens.fg
+                    font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
+                }
+            }
+        }
+    }
+
+    Component {
+        id: widgetComp
+        ChatWidget {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            title: del.toolName
+            widgetId: del.callId
+            sessionId: del.sessionId
+            published: del.kind === "generated_widget"
+            presentationActive: del.presentationActive
+            draft: del.widgetDraft
+            liveValues: del.widgetState
+            spec: {
+                try { return JSON.parse(del.text) } catch (error) { return ({}) }
+            }
+            onActionRequested: function(action) { del.widgetAction(action) }
+            onDraftChangedByUser: function(values) { del.widgetDraftEdited(values) }
+            onImplicitHeightChanged: del.grew()
+        }
+    }
+    Component {
+        id: attachmentComp
+        ChatAttachment {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            sessionId: del.sessionId
+            loadPreview: del.presentationActive
+            attachment: {
+                try { return JSON.parse(del.text) } catch (error) { return ({}) }
+            }
+            onImplicitHeightChanged: del.grew()
+        }
+    }
+
+    // ===== Simple: the prototype .act pill ===================================
+    // run: spinner + shimmer; done: check; fail: red x. Label from the daemon's
+    // ToolLabeler (td.l), never invented here; falls back to the tool name.
+    Component {
+        id: actPillComp
+        Item {
+            implicitHeight: pill.height
+            anchors.left: parent.left
+            anchors.right: parent.right
+            property var td: {
+                try { return JSON.parse(del.text) } catch (e) { return { d: true } }
+            }
+            readonly property bool done: td.d === true
+            readonly property bool failed: done && !del.ok
+            Rectangle {
+                id: pill
+                x: 42   // under the bot's text column (face 30 + gap 12)
+                width: Math.min(parent.width - x, pillRow.implicitWidth + 22)
+                height: 30
+                radius: 15
+                color: Tokens.s2
+                border.width: 1
+                border.color: parent.failed ? Qt.rgba(1, 0.353, 0.373, 0.3) : Tokens.line
+                clip: true
+                // shimmer while running
+                Rectangle {
+                    visible: !parent.parent.done && !Theme.reducedMotion
+                    width: parent.width * 0.6; height: parent.height
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: "transparent" }
+                        GradientStop { position: 0.5; color: Tokens.s3 }
+                        GradientStop { position: 1; color: "transparent" }
+                    }
+                    NumberAnimation on x { from: -pill.width * 0.6; to: pill.width; duration: 1600; loops: Animation.Infinite; running: del.presentationActive && !Theme.reducedMotion && !pill.parent.done }
+                }
+                RowLayout {
+                    id: pillRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: 11
+                    spacing: 8
+                    // spinner
+                    Rectangle {
+                        visible: !pill.parent.done
+                        width: 11; height: 11; radius: 5.5
+                        color: "transparent"
+                        border.width: 1.6
+                        border.color: Tokens.faint
+                        Rectangle { width: 5; height: 2; color: Tokens.fg; x: 5; y: 0; radius: 1 }
+                        RotationAnimation on rotation { from: 0; to: 360; duration: 800; loops: Animation.Infinite; running: del.presentationActive && !Theme.reducedMotion && !pill.parent.done }
+                    }
+                    Icon {
+                        visible: pill.parent.done
+                        name: pill.parent.failed ? "x" : "check"
+                        size: 13
+                        color: pill.parent.failed ? Tokens.red : Tokens.mut
+                    }
+                    Text {
+                        Layout.maximumWidth: pill.parent.width - 70
+                        text: (pill.parent.td.l || "").length ? pill.parent.td.l : qsTr("Using a tool")
+                        color: pill.parent.failed ? Tokens.red : Tokens.mut
+                        elide: Text.ElideRight
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                    }
                 }
             }
         }
     }
 
     // ===== Unified tool card (call + result merged) =========================
-    // Collapsed by default: a small spinning reactor while running, a check / error
+    // Collapsed by default: a small working bot face while running, a check / error
     // glyph when done, the tool name + status. Click to expand the INPUT (params)
     // and OUTPUT. `del.text` is a JSON envelope {i:input, o:output, d:done, s:server}.
     Component {
@@ -271,7 +251,8 @@ Item {
             id: toolCard
             anchors.left: parent.left
             anchors.right: parent.right
-            radius: Theme.radiusXs
+            anchors.leftMargin: 42
+            radius: 12
             property var td: {
                 try { return JSON.parse(del.text) }
                 catch (e) { return { i: "", o: del.text, d: true, s: "" } }
@@ -288,11 +269,25 @@ Item {
                 : outputText
             readonly property string server: td.s || ""
             property bool expanded: false
+            activeFocusOnTab: del.presentationActive
+            Accessible.role: Accessible.Button
+            Accessible.name: toolCard.td.l || del.toolName
+            Accessible.description: expanded ? qsTr("Hide tool details") : qsTr("Show tool details")
+            Accessible.onPressAction: expanded = !expanded
+            Keys.onReturnPressed: expanded = !expanded
+            Keys.onSpacePressed: expanded = !expanded
             implicitHeight: toolCol.implicitHeight + 16
-            color: Theme.surfaceDeep
+            Behavior on implicitHeight {
+                NumberAnimation {
+                    duration: del.presentationActive ? Theme.animatedDuration(180) : 0
+                    easing.type: Easing.OutCubic
+                }
+            }
+            // the prototype .tool card
+            color: Tokens.s1
             border.width: 1
-            border.color: !toolDone ? Theme.accentDim
-                          : (del.ok ? Theme.hairlineSoft : Theme.danger)
+            border.color: activeFocus ? Theme.accent
+                : toolDone && !del.ok ? Theme.danger : Theme.hairlineSoft
             clip: true
 
             MouseArea {
@@ -315,10 +310,12 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 9
-                    ArcReactor {
+                    BotFace {
                         visible: !toolCard.toolDone
-                        Layout.preferredWidth: 16; Layout.preferredHeight: 16
-                        size: 16; spinning: true; thinking: true; tint: Theme.accent
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                        size: 16
+                        state: "working"
                     }
                     Text {
                         visible: toolCard.toolDone
@@ -326,11 +323,21 @@ Item {
                         color: del.ok ? Theme.success : Theme.danger
                         font.pixelSize: 14; font.weight: Font.Bold
                     }
+                    // Simple: the server's human label ("Checking your schedule").
+                    // Detailed: the label plus the real tool name.
                     Text {
+                        visible: (toolCard.td.l || "").length > 0
+                        text: toolCard.td.l || ""
+                        color: Theme.text
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+                    Text {
+                        visible: Theme.detailedChat || (toolCard.td.l || "").length === 0
                         text: del.toolName
                         color: Theme.accentBright
                         font.family: Theme.fontMono
-                        font.pixelSize: 12
+                        font.pixelSize: (toolCard.td.l || "").length > 0 ? 10 : 12
                         font.weight: Font.Medium
                     }
                     Text {
@@ -354,6 +361,44 @@ Item {
                         text: toolCard.expanded ? "▴" : "▾"
                         color: Theme.textFaint
                         font.pixelSize: 11
+                    }
+                }
+
+                // ---- Detailed: the per-tool record (E13.10) ----
+                GridLayout {
+                    readonly property var rec: toolCard.td.x || null
+                    visible: Theme.detailedChat && rec !== null
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: 10
+                    rowSpacing: 2
+                    Repeater {
+                        model: {
+                            var x = toolCard.td.x || null
+                            if (!x) return []
+                            var pol = x.policy || {}
+                            var rules = (pol.rule_ids || []).join(", ")
+                            var tok = x.tokens || {}
+                            return [
+                                ["POLICY", (pol.decision ? pol.decision + " · " : "") + (pol.layer || "—") + (rules ? " · " + rules : "")],
+                                ["ROUTE", ((x.route || {}).brain || "—") + " · " + ((x.route || {}).reason || "")],
+                                ["TIME", x.duration_ms !== undefined ? (x.duration_ms + " ms") : "—"],
+                                ["MODEL", (x.provider || "—") + " · " + (x.model || "default")],
+                                ["TOKENS", (tok.input_tokens || 0) + " in · " + (tok.output_tokens || 0) + " out"],
+                                ["EVIDENCE", (x.evidence || []).join(", ")]
+                            ].reduce(function (a, r) { return a.concat(r) }, [])
+                        }
+                        delegate: Text {
+                            required property var modelData
+                            required property int index
+                            text: modelData
+                            color: index % 2 === 0 ? Theme.accent : Theme.textFaint
+                            font.family: index % 2 === 0 ? Theme.fontDisplay : Theme.fontMono
+                            font.pixelSize: index % 2 === 0 ? 8 : 10
+                            font.letterSpacing: index % 2 === 0 ? Theme.trackMid : 0
+                            Layout.fillWidth: index % 2 === 1
+                            elide: Text.ElideRight
+                        }
                     }
                 }
 
@@ -447,10 +492,23 @@ Item {
                 ? bodyText.substring(0, 4000) + "\n… (" + bodyText.length + " chars, truncated)"
                 : bodyText
             property bool expanded: false
+            activeFocusOnTab: del.presentationActive
+            Accessible.role: Accessible.Button
+            Accessible.name: thinkCard.active ? qsTr("Thinking") : qsTr("Reasoning")
+            Accessible.description: expanded ? qsTr("Hide reasoning details") : qsTr("Show reasoning details")
+            Accessible.onPressAction: expanded = !expanded
+            Keys.onReturnPressed: expanded = !expanded
+            Keys.onSpacePressed: expanded = !expanded
             implicitHeight: thinkCol.implicitHeight + 16
+            Behavior on implicitHeight {
+                NumberAnimation {
+                    duration: del.presentationActive ? Theme.animatedDuration(180) : 0
+                    easing.type: Easing.OutCubic
+                }
+            }
             color: Theme.surfaceDeep
             border.width: 1
-            border.color: thinkCard.active ? Theme.accentDim : Theme.hairlineSoft
+            border.color: activeFocus ? Theme.accent : thinkCard.active ? Theme.accentDim : Theme.hairlineSoft
             clip: true
 
             // Local per-second tick for the "Ns" label — kept OUT of the shared
@@ -460,7 +518,7 @@ Item {
             Timer {
                 interval: 1000
                 repeat: true
-                running: thinkCard.active
+                running: del.presentationActive && thinkCard.active
                 onTriggered: thinkCard.nowMs = Date.now()
             }
             readonly property int elapsedSecs: Math.max(0, Math.round(
@@ -486,10 +544,12 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 9
-                    ArcReactor {
+                    BotFace {
                         visible: thinkCard.active
-                        Layout.preferredWidth: 16; Layout.preferredHeight: 16
-                        size: 16; spinning: true; thinking: true; tint: Theme.accent
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                        size: 16
+                        state: "thinking"
                     }
                     Text {
                         visible: !thinkCard.active
@@ -536,84 +596,76 @@ Item {
     // ===== Message bubble (role-edged with glow) =============================
     Component {
         id: messageComp
+        // M4 / E18.09: the prototype .msg — you on the right in a soft bubble
+        // (s3, 18/18/4/18 corners, max 72%); the bot on the left with its face and
+        // a "who" line, text on the page (no box). Spring-in on append (msgIn).
         Item {
-            implicitHeight: bubble.y + bubble.implicitHeight
+            id: msgRow
+            implicitHeight: del.isUser ? userBubble.implicitHeight : Math.max(botCol.implicitHeight, 30)
             anchors.left: parent.left
             anchors.right: parent.right
+            readonly property string body: del.text.length > del.maxMessageChars
+                  ? del.text.substring(0, del.maxMessageChars)
+                    + "\n… (" + del.text.length + " chars — truncated for display)"
+                  : del.text
 
-            // role label
-            Row {
-                id: roleTag
-                visible: del.isAssistant || del.isUser
-                spacing: 5
-                anchors.left: del.isUser ? undefined : parent.left
-                anchors.right: del.isUser ? parent.right : undefined
-                anchors.leftMargin: 5
-                anchors.rightMargin: 5
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 4; height: 4; radius: 2
-                    color: del.isUser ? Theme.amber : Theme.accent
-                }
+            // ---- you ----
+            Rectangle {
+                id: userBubble
+                visible: del.isUser
+                anchors.right: parent.right
+                width: Math.min(parent.width * 0.72, userText.implicitWidth + 28)
+                implicitHeight: userText.implicitHeight + 18
+                color: Tokens.s3
+                border.width: 1
+                border.color: Tokens.line2
+                topLeftRadius: 18; topRightRadius: 18; bottomLeftRadius: 18; bottomRightRadius: 4
                 Text {
-                    text: del.isUser ? "OPERATOR" : "CINDRO"
-                    color: del.isUser ? Theme.amber : Theme.accent
-                    opacity: 0.8
-                    font.family: Theme.fontDisplay
-                    font.pixelSize: 9
-                    font.letterSpacing: Theme.trackMid
-                    font.weight: Font.DemiBold
+                    id: userText
+                    x: 14; y: 9
+                    width: Math.min(msgRow.width * 0.72 - 28, implicitWidth)
+                    text: del.isUser ? msgRow.body : ""
+                    color: Tokens.fg
+                    wrapMode: Text.Wrap
+                    font.family: Theme.fontSans
+                    font.pixelSize: Math.round(14 * Theme.chatScale)
+                    lineHeight: 1.45
+                    textFormat: Text.PlainText
                 }
             }
 
-            Rectangle {
-                id: bubble
-                y: roleTag.visible ? roleTag.implicitHeight + 5 : 0
-                radius: Theme.radiusSm
-                width: Math.min(parent.width * 0.90, msgText.implicitWidth + 30)
-                implicitHeight: msgText.implicitHeight + 22
-                anchors.right: del.isUser ? parent.right : undefined
-                anchors.left: del.isUser ? undefined : parent.left
-
-                color: del.isUser ? Qt.rgba(1.0, 0.706, 0.329, 0.10)
-                                  : (del.isAssistant ? Theme.surfaceStrong : Theme.surface)
-                border.width: 1
-                border.color: del.isUser ? Theme.amberDim : Theme.accentDim
-
-                // role-colored edge bar. THE "random bright text" BUG: this bar used
-                // CONDITIONAL left/right anchors (anchors.left: isUser?undefined:left,
-                // anchors.right: isUser?right:undefined). On ListView delegate REUSE
-                // (reuseItems:true) when isUser flips, the old anchor wasn't cleared
-                // before the new one was set, so the 2.5px bar briefly anchored BOTH
-                // left AND right → stretched the full bubble width → flooded it with
-                // the bar's color (cyan for assistant, amber for user). Fixed by
-                // positioning with an explicit x (no flipping anchors), so it can
-                // never span the bubble.
-                Rectangle {
-                    anchors.top: parent.top; anchors.bottom: parent.bottom
-                    anchors.topMargin: 4; anchors.bottomMargin: 4
-                    width: 2.5
-                    x: del.isUser ? (bubble.width - width - 1) : 1
-                    radius: 1.5
-                    color: del.isUser ? Theme.amber : Theme.accent
+            // ---- the bot ----
+            RowLayout {
+                visible: !del.isUser
+                anchors.left: parent.left
+                anchors.right: parent.right
+                spacing: 12
+                BotFace {
+                    visible: del.role !== "teammate"
+                    Layout.alignment: Qt.AlignTop
+                    size: 30
+                    bodyName: del.botBody
+                    color: del.botColour
+                    state: del.streaming && del.presentationActive ? "working" : "idle"
                 }
+                ColumnLayout {
+                    id: botCol
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: msgRow.width * 0.86
+                    spacing: 3
+                    Text {
+                        text: del.isAssistant ? del.botName : del.role === "teammate"
+                            ? (del.toolName.length ? qsTr("%1 · Teammate").arg(del.toolName) : qsTr("Teammate"))
+                            : (del.role.length ? del.role : "note")
+                        color: Tokens.mut
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                    }
+                    ChatMarkdown {
+                        Layout.fillWidth: true
+                        markdown: del.isUser ? "" : del.text
 
-                Text {
-                    id: msgText
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.leftMargin: del.isUser ? 13 : 15
-                    anchors.rightMargin: del.isUser ? 15 : 13
-                    anchors.topMargin: 11
-                    anchors.bottomMargin: 11
-                    text: del.displayText
-                    color: Theme.text
-                    wrapMode: Text.Wrap
-                    font.family: Theme.fontSans
-                    font.pixelSize: 14
-                    lineHeight: 1.4
-                    textFormat: Text.PlainText
+                    }
                 }
             }
         }
@@ -647,15 +699,13 @@ Item {
                 anchors.rightMargin: 14
                 spacing: 9
 
-                // small spinning reactor — the "Jarvis is calling a tool" mark
-                ArcReactor {
+                // small working bot face — the "Cindro is calling a tool" mark
+                BotFace {
                     Layout.alignment: Qt.AlignVCenter
                     Layout.preferredWidth: 14
                     Layout.preferredHeight: 14
                     size: 14
-                    spinning: true
-                    thinking: true
-                    tint: Theme.accent
+                    state: "working"
                 }
                 Text {
                     text: "▸ MODULE"
@@ -780,6 +830,56 @@ Item {
         }
     }
 
+    Component {
+        id: transcriptCardComp
+        ColumnLayout {
+            id: transcriptCard
+            width: parent ? parent.width : 0
+            readonly property var event: {
+                try { return JSON.parse(del.text) || ({}) } catch (error) { return ({}) }
+            }
+            ApprovalCard {
+                Layout.fillWidth: true
+                visible: transcriptCard.event.card_type === "approval"
+                readonly property var pending: (bridge.pendingApprovals || [])
+                    .find(a => a.id === transcriptCard.event.card_id)
+                actionable: !!pending && !transcriptCard.event.action_state
+                compact: false
+                ask: ({ id: transcriptCard.event.card_id, card: transcriptCard.event.card || {},
+                        at: transcriptCard.event.ts || (pending && pending.at) || 0,
+                        waiting: !!pending && pending.waiting,
+                        actionState: transcriptCard.event.action_state || "",
+                        actionError: transcriptCard.event.action_error || "" })
+                bot: ({ name: del.botName, body: del.botBody, colour: del.botColour })
+            }
+            Btn {
+                visible: transcriptCard.event.card_type === "setup_review"
+                text: transcriptCard.event.card && transcriptCard.event.card.name
+                      ? qsTr("Review setup proposal for %1").arg(transcriptCard.event.card.name)
+                      : qsTr("Review setup card")
+                onClicked: Theme.onboardingReviewRequested()
+            }
+            Btn {
+                visible: transcriptCard.event.card_type === "specialist_review"
+                text: transcriptCard.event.card?.name
+                    ? qsTr("Review %1’s proposal").arg(transcriptCard.event.card.name) : qsTr("Review specialist proposal")
+                onClicked: Theme.specialistReviewRequested(transcriptCard.event.card_id)
+            }
+            Btn {
+                visible: transcriptCard.event.card_type === "connectors"
+                text: del.connectorOpen ? qsTr("Close connector settings") : qsTr("Open connector settings")
+                onClicked: del.connectorToggled(!del.connectorOpen)
+            }
+            Loader {
+                Layout.fillWidth: true
+                Layout.preferredHeight: item ? item.implicitHeight : 0
+                visible: active
+                active: transcriptCard.event.card_type === "connectors" && del.connectorOpen
+                sourceComponent: ConnectionsCard { requestContext: transcriptCard.event.card || {} }
+            }
+        }
+    }
+
     // ===== Approval / AUTHORIZE panel ========================================
     Component {
         id: approvalComp
@@ -877,6 +977,23 @@ Item {
                         label: "Authorize"; primary: true
                         onClicked: del.allow(del.approvalId)
                     }
+                    // E10.06: this app forwards Authorize to the phone.
+                    Text {
+                        id: fwdNote
+                        visible: text.length > 0
+                        text: ""
+                        color: Theme.textMuted
+                        font.pixelSize: 11
+                        font.family: Theme.fontSans
+                        Connections {
+                            target: bridge
+                            function onApprovalForwarded(approvalId, code, message) {
+                                if (approvalId === del.approvalId)
+                                    fwdNote.text = code === "forwarded_to_phone"
+                                                   ? "📱 Sent to your phone — approve there" : ("🔑 " + message)
+                            }
+                        }
+                    }
                     ApprovalButton {
                         label: "Always"
                         onClicked: del.always(del.approvalId)
@@ -913,6 +1030,13 @@ Item {
             // rather than a generic question, and (b) give "Request Changes" richer
             // behavior below (see requestingChanges).
             property bool isPlanDecision: qRoot.parsed.kind === "plan"
+            // E44.03: a SECURITY approval from the daemon registry (trust-policy
+            // ask, phone permission, command scanner, install). Tap Allow/Deny
+            // only — no free-text box, because typed text can never approve.
+            property bool isApproval: qRoot.parsed.kind === "approval"
+            // E08.09: the structured card from the daemon (same on every surface).
+            property var card: qRoot.isApproval && bridge ? bridge.approvalCard(del.approvalId) : ({})
+            property bool hasCard: qRoot.card && qRoot.card.what !== undefined
             // Tapping "Request Changes" used to submit that literal label as the
             // answer — present_plan then got back note:"Request Changes" with no
             // actual feedback, leaving the model nothing to act on (it would go
@@ -920,16 +1044,42 @@ Item {
             // this card into a focused text-entry step instead of submitting
             // immediately, so the user is prompted to say what to change.
             property bool requestingChanges: false
-            implicitHeight: qCol.implicitHeight + 28
-            color: Qt.rgba(0.0, 0.78, 0.92, 0.06)
-            border.color: Theme.accent
+            // M4 / E18.10: a structured approval renders the SHARED ApprovalCard
+            // (same as Home); after a tap the forward / PIN states below take over.
+            readonly property bool sharedCard: qRoot.hasCard && !qRoot.answered && qRoot.forward.length === 0
+            implicitHeight: sharedCard ? sharedApproval.implicitHeight : qCol.implicitHeight + 28
+            color: sharedCard ? "transparent" : Qt.rgba(0.0, 0.78, 0.92, 0.06)
+            border.color: sharedCard ? "transparent" : Theme.accent
             border.width: 1
+            ApprovalCard {
+                id: sharedApproval
+                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                visible: qRoot.sharedCard
+                compact: false
+                ask: ({ "id": del.approvalId, "card": qRoot.card, "at": Date.now(),
+                         "waiting": bridge.pendingApprovals.some(function (a) { return a.id === del.approvalId && a.waiting }) })
+            }
 
             function answer(a) {
                 if (qRoot.answered) return
                 qRoot.answered = true
                 qRoot.chosen = a
                 bridge.answerQuestion(del.approvalId, a)
+            }
+            // E10.06: the desktop never approves by itself. "waiting" = sent to
+            // the phone; "pin" = no phone has approval keys, the recovery PIN can.
+            property string forward: ""      // "" | waiting | pin
+            property string forwardMsg: ""
+            Connections {
+                target: bridge
+                enabled: qRoot.isApproval
+                function onApprovalForwarded(approvalId, code, message) {
+                    if (approvalId !== del.approvalId) return
+                    qRoot.forwardMsg = message
+                    if (code === "forwarded_to_phone") qRoot.forward = "waiting"
+                    else if (code === "no_approver" || code === "bad_pin" || code === "locked_out") qRoot.forward = "pin"
+                    else { qRoot.forward = ""; qRoot.answered = false }
+                }
             }
 
             // pulsing cyan top edge — demands attention like the approval card
@@ -949,21 +1099,122 @@ Item {
 
             ColumnLayout {
                 id: qCol
+                visible: !qRoot.sharedCard
                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
                 anchors.leftMargin: 14; anchors.rightMargin: 14; anchors.topMargin: 14
                 spacing: 11
 
                 Text {
-                    text: qRoot.isPlanDecision ? "📋 CINDRO PRESENTS A PLAN" : "❔ CINDRO IS ASKING"
+                    text: qRoot.isPlanDecision ? "📋 CINDRO PRESENTS A PLAN"
+                          : (qRoot.isApproval ? "🔒 CINDRO NEEDS YOUR APPROVAL"
+                                              : "❔ CINDRO IS ASKING")
                     color: Theme.accent
                     font.weight: Font.DemiBold
                     font.letterSpacing: Theme.trackMid
                     font.pixelSize: 11
                     font.family: Theme.fontDisplay
                 }
+                // ---- E08.09 structured approval card ----------------------------
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: qRoot.hasCard
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: qRoot.hasCard ? qRoot.card.title : ""
+                            color: Theme.text
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                            font.family: Theme.fontSans
+                            wrapMode: Text.Wrap
+                        }
+                        Rectangle {
+                            radius: 9
+                            implicitHeight: 18
+                            implicitWidth: riskText.implicitWidth + 14
+                            color: !qRoot.hasCard ? "transparent"
+                                   : qRoot.card.risk === "high" ? Qt.rgba(1, 0.35, 0.35, 0.18)
+                                   : qRoot.card.risk === "medium" ? Qt.rgba(1, 0.75, 0.2, 0.18)
+                                                                  : Qt.rgba(0.3, 0.9, 0.5, 0.16)
+                            Text {
+                                id: riskText
+                                anchors.centerIn: parent
+                                text: qRoot.hasCard ? (qRoot.card.risk + " risk") : ""
+                                color: Theme.text
+                                font.pixelSize: 10
+                                font.family: Theme.fontSans
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qRoot.hasCard ? ("Why: " + qRoot.card.why) : ""
+                        color: Theme.textMuted
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        font.family: Theme.fontSans
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qRoot.hasCard ? ("What: " + qRoot.card.what
+                                               + (qRoot.card.target ? "  →  " + qRoot.card.target : "")) : ""
+                        color: Theme.textMuted
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        font.family: Theme.fontSans
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        visible: qRoot.hasCard && qRoot.card.detail !== undefined
+                        radius: Theme.radiusSm
+                        color: Qt.rgba(0, 0, 0, 0.25)
+                        implicitHeight: detailText.implicitHeight + 12
+                        Text {
+                            id: detailText
+                            anchors.left: parent.left; anchors.right: parent.right
+                            anchors.top: parent.top; anchors.margins: 6
+                            text: qRoot.hasCard && qRoot.card.detail ? qRoot.card.detail.text : ""
+                            color: Theme.text
+                            wrapMode: Text.WrapAnywhere
+                            font.pixelSize: 11
+                            font.family: Theme.fontMono
+                            maximumLineCount: 18
+                            elide: Text.ElideRight
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: qRoot.hasCard && qRoot.card.destinations && qRoot.card.destinations.length > 0
+                        text: qRoot.hasCard && qRoot.card.destinations ? ("Goes to: " + qRoot.card.destinations.join(", ")) : ""
+                        color: Theme.textMuted
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        font.family: Theme.fontSans
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: qRoot.hasCard && qRoot.card.safer && qRoot.card.safer.length > 0
+                        text: qRoot.hasCard && qRoot.card.safer ? ("Safer: " + qRoot.card.safer.join(" · ")) : ""
+                        color: Theme.textFaint
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 11
+                        font.family: Theme.fontSans
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qRoot.hasCard ? ("action " + ("" + qRoot.card.action_hash).substring(0, 12)
+                                               + " · policy rev " + qRoot.card.policy_rev) : ""
+                        color: Theme.textFaint
+                        font.pixelSize: 10
+                        font.family: Theme.fontMono
+                    }
+                }
                 Text {
                     Layout.fillWidth: true
-                    visible: !qRoot.requestingChanges
+                    visible: !qRoot.requestingChanges && !qRoot.hasCard
                     text: qRoot.parsed.q ? qRoot.parsed.q : del.text
                     color: Theme.text
                     wrapMode: Text.Wrap
@@ -1032,9 +1283,50 @@ Item {
                         }
                     }
                 }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: qRoot.isApproval && qRoot.forward.length > 0
+                    spacing: 6
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: qRoot.forward === "waiting" ? "📱 Waiting for your phone — approve it there with your fingerprint."
+                                                         : ("🔑 " + qRoot.forwardMsg)
+                        color: Theme.text
+                        font.pixelSize: 12
+                        font.family: Theme.fontSans
+                    }
+                    RowLayout {
+                        visible: qRoot.forward === "waiting"
+                        spacing: 8
+                        ApprovalButton { label: "Resend to phone"; onClicked: bridge.answerQuestion(del.approvalId, qRoot.chosen) }
+                        ApprovalButton { label: "Deny"; onClicked: { qRoot.forward = ""; bridge.answerQuestion(del.approvalId, "Deny") } }
+                    }
+                    RowLayout {
+                        visible: qRoot.forward === "pin"
+                        spacing: 8
+                        Rectangle {
+                            implicitWidth: 160; implicitHeight: 32
+                            radius: Theme.radiusSm
+                            color: Qt.rgba(1, 1, 1, 0.05)
+                            border.color: Theme.hairline; border.width: 1
+                            TextInput {
+                                id: recoveryPinInput
+                                anchors.fill: parent; anchors.margins: 8
+                                echoMode: TextInput.Password
+                                color: Theme.text
+                                font.family: Theme.fontMono; font.pixelSize: 14
+                                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData
+                                onAccepted: if (text.length) bridge.approveWithRecoveryPin(del.approvalId, text)
+                            }
+                        }
+                        ApprovalButton { label: "Approve with recovery PIN"
+                                         onClicked: if (recoveryPinInput.text.length) bridge.approveWithRecoveryPin(del.approvalId, recoveryPinInput.text) }
+                    }
+                }
                 Rectangle {
                     Layout.fillWidth: true
-                    visible: !qRoot.answered
+                    visible: !qRoot.answered && !qRoot.isApproval
                     radius: Theme.radiusSm
                     color: Qt.rgba(1, 1, 1, 0.05)
                     border.color: qRoot.requestingChanges ? Theme.accent : Theme.hairline
@@ -1088,37 +1380,45 @@ Item {
     // ===== Error ==============================================================
     Component {
         id: errorComp
-        Rectangle {
+        // E18.09: a failure reads like the prototype .act.fail — quiet, red, not a wall
+        Item {
             anchors.left: parent.left
             anchors.right: parent.right
-            radius: Theme.radiusXs
-            implicitHeight: errRow.implicitHeight + 18
-            color: Qt.rgba(1, 0.42, 0.42, 0.08)
-            border.color: Qt.rgba(1, 0.42, 0.42, 0.30)
-            border.width: 1
-            RowLayout {
-                id: errRow
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 11
-                spacing: 9
-                Text {
-                    text: "!"
-                    color: Theme.danger
-                    font.bold: true
-                    font.pixelSize: 14
-                    Layout.alignment: Qt.AlignTop
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: del.text
-                    color: Theme.danger
-                    wrapMode: Text.Wrap
-                    font.pixelSize: 12
-                    font.family: Theme.fontMono
-                    lineHeight: 1.35
-                    textFormat: Text.PlainText
+            implicitHeight: errBox.implicitHeight
+            Rectangle {
+                id: errBox
+                x: 42
+                width: Math.min(parent.width - x, errRow.implicitWidth + 24)
+                implicitHeight: errRow.implicitHeight + 14
+                radius: 15
+                color: Tokens.s1
+                border.width: 1
+                border.color: Qt.rgba(1, 0.353, 0.373, 0.3)
+                RowLayout {
+                    id: errRow
+                    x: 12; y: 7
+                    width: Math.min(implicitWidth, errBox.parent.width - errBox.x - 24)
+                    spacing: 8
+                    Icon { Layout.alignment: Qt.AlignTop; Layout.topMargin: 2; name: "x"; size: 13; color: Tokens.red }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: errBox.parent.width - errBox.x - 50
+                        text: {
+                            if (Theme.detailedChat && del.text.length) return del.text
+                            if (del.toolName === "connection-trust")
+                                return qsTr("Cindro couldn’t verify this connection. Review the server in Settings.")
+                            if (del.toolName === "connection")
+                                return bridge.connected ? qsTr("Cindro had a connection problem.")
+                                                        : qsTr("Cindro is offline. Check your connection to continue.")
+                            return qsTr("Cindro couldn’t complete this request. See Detailed for more information.")
+                        }
+                        color: Tokens.red
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 13
+                        font.family: Theme.fontSans
+                        lineHeight: 1.35
+                        textFormat: Text.PlainText
+                    }
                 }
             }
         }

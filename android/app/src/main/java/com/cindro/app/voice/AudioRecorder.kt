@@ -7,6 +7,9 @@ import android.media.MediaRecorder
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 
 /**
  * Records 16 kHz mono PCM from the mic and packages it as a WAV container so the
@@ -22,6 +25,8 @@ class AudioRecorder {
     @Volatile private var recording = false
     private var thread: Thread? = null
     private val pcm = ByteArrayOutputStream()
+    private val _level = MutableStateFlow(0f)
+    val level = _level.asStateFlow()
 
     val isRecording: Boolean get() = recording
 
@@ -48,11 +53,20 @@ class AudioRecorder {
         recording = true
         rec.startRecording()
         thread = Thread {
-            val buf = ByteArray(bufSize)
+            val buf = ByteArray(minOf(bufSize, SAMPLE_RATE / 8))
             while (recording) {
                 val n = rec.read(buf, 0, buf.size)
-                if (n > 0) synchronized(pcm) { pcm.write(buf, 0, n) }
+                if (n > 0) {
+                    synchronized(pcm) { pcm.write(buf, 0, n) }
+                    var peak = 0
+                    for (i in 0 until n - 1 step 8) {
+                        val sample = (buf[i].toInt() and 0xff) or (buf[i + 1].toInt() shl 8)
+                        peak = maxOf(peak, abs(sample))
+                    }
+                    _level.value = peak / 32768f
+                }
             }
+            _level.value = 0f
         }.apply { isDaemon = true; start() }
         return true
     }

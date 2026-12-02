@@ -66,6 +66,17 @@ def _sway_run_command(info: session.SessionInfo, command: str) -> None:
 # -- sway backend -------------------------------------------------------------
 
 
+def _sway_workspace_name(name: str) -> str:
+    # These names enter Sway's command grammar, not a shell argv parser. A
+    # quoted name containing its own quote or command separator can otherwise
+    # turn routine workspace operations into arbitrary `exec` commands.
+    if (not isinstance(name, str) or not name.strip() or len(name) > 256
+            or any(ord(character) < 32 or ord(character) == 127 or character in '\\";,[]$'
+                   for character in name)):
+        raise ValueError("Use a workspace name without control characters or Sway command syntax")
+    return '"' + name + '"'
+
+
 def _sway_list(info: session.SessionInfo) -> list[dict]:
     out = _swaymsg(info, "-t", "get_workspaces")
     rows = json.loads(out)
@@ -85,7 +96,7 @@ def _sway_switch(info: session.SessionInfo, name: str | None, num: int | None) -
     elif name is not None:
         # `workspace "<name>"` switches to it, CREATING it if absent (sway
         # creates workspaces lazily on first focus).
-        _sway_run_command(info, f'workspace "{name}"')
+        _sway_run_command(info, f'workspace {_sway_workspace_name(name)}')
         target = name
     else:
         raise ValueError("workspace_switch needs name or num")
@@ -95,16 +106,16 @@ def _sway_switch(info: session.SessionInfo, name: str | None, num: int | None) -
 def _sway_create(info: session.SessionInfo, name: str) -> dict:
     # In sway there is no separate "create": focusing a non-existent workspace
     # materializes it. So create == switch-to-new-name (and naming it is free).
-    _sway_run_command(info, f'workspace "{name}"')
+    _sway_run_command(info, f'workspace {_sway_workspace_name(name)}')
     return {"created": name, "compositor": "sway", "which": info.kind,
             "note": "sway creates a workspace on first focus; now focused"}
 
 
 def _sway_rename(info: session.SessionInfo, name: str, old: str | None) -> dict:
     if old is not None:
-        _sway_run_command(info, f'rename workspace "{old}" to "{name}"')
+        _sway_run_command(info, f'rename workspace {_sway_workspace_name(old)} to {_sway_workspace_name(name)}')
     else:
-        _sway_run_command(info, f'rename workspace to "{name}"')
+        _sway_run_command(info, f'rename workspace to {_sway_workspace_name(name)}')
     return {"renamed_to": name, "from": old or "current",
             "compositor": "sway", "which": info.kind}
 

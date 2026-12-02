@@ -1,0 +1,693 @@
+#!/usr/bin/env python3
+"""cindro-watchdog -- out-of-process health check for jarvisd (E07.03). No LLM, stdlib only.
+
+Run by cindro-watchdog.timer (every 2 min). Each `check`:
+
+  1. Liveness: a Contract A `ping` over the control WebSocket (the cheapest RPC there is).
+  2. Healthy  -> clear the failure streak; every hour also run PRAGMA quick_check on jarvis.db,
+                 check disk usage, the age of the newest backup and the unit's restart count,
+                 alerting (deduplicated) when one is off.
+     Unhealthy -> after CINDRO_WATCHDOG_FAILS_BEFORE_RESTART consecutive failures restart
+                 jarvisd, with exponential backoff between restarts. After
+                 CINDRO_WATCHDOG_MAX_RESTARTS restarts inside CINDRO_WATCHDOG_WINDOW seconds
+                 that did not bring it back, it is a crash loop: STOP restarting, write the
+                 flag file <state>/watchdog.tripped and alert the phone. `reset` clears it;
+                 a later healthy check clears it too and says so.
+
+systemd itself restarts a crashed jarvisd (Restart=on-failure) and kills a hung one
+(WatchdogSec, sd_notify from the daemon's event loop). This watchdog covers what systemd
+does not: a unit that hit its StartLimit and gave up, a process that is alive but no longer
+answers RPCs, and telling a human.
+
+Alerts go, in order, to every channel that is configured:
+  * the phone, through the phone server's `notify_user` MCP tool -- the same path jarvisd's
+    own phoneNotifyUser() uses (~/.config/jarvis/phone.env: SERVER_PORT, AGENT_TOKEN). The
+    phone server is its own service, so this works while jarvisd is down;
+  * ntfy, when CINDRO_NTFY_URL is set (token in CINDRO_NTFY_TOKEN_FILE, optional);
+  * notify-send on the desktop session, when there is one;
+  * always: the journal (stderr), <state>/watchdog-alerts.log and, for a crash loop, the flag.
+
+Commands:  check (default) | status | reset | alert --reason TEXT [--title T]
+           | emergency-stop [--reason TEXT]   (RPC; if jarvisd does not answer, write the
+                                              stop latch directly and restart it, so it
+                                              comes back stopped)
+
+Configuration (environment, or ~/.config/jarvis/watchdog.env via the unit's EnvironmentFile):
+  CINDRO_WATCHDOG_URL            ws://127.0.0.1:<control_port>/control/ws
+  CINDRO_WATCHDOG_TOKEN_FILE     ~/.config/jarvis/control_token  (E44 ENGINE token: liveness ping)
+  CINDRO_WATCHDOG_ADMIN_TOKEN_FILE ~/.config/jarvis/admin/admin_token (E44 ADMIN token:
+                                 emergency-stop; the engine token is forbidden from it)
+  CINDRO_WATCHDOG_TIMEOUT        5            seconds for the ping
+  CINDRO_WATCHDOG_FAILS_BEFORE_RESTART 2
+  CINDRO_WATCHDOG_MAX_RESTARTS   3
+  CINDRO_WATCHDOG_WINDOW         1800         seconds
+  CINDRO_WATCHDOG_BACKOFF        60           seconds, doubled per restart in the window
+  CINDRO_WATCHDOG_RESTART_CMD    systemctl --user reset-failed + restart jarvisd.service
+  CINDRO_WATCHDOG_UNIT           jarvisd.service
+  CINDRO_WATCHDOG_SYSTEMD        1 (0 = never ask systemctl about the unit)
+  CINDRO_WATCHDOG_SCOPE          user (system = cindro-core's system units: no --user)
+  JARVIS_CONFIG_DIR              ~/.config/jarvis (same override as jarvisd)
+  CINDRO_WATCHDOG_STATE_DIR      ~/.local/state/cindro
+  CINDRO_WATCHDOG_DISK_PCT       90
+  CINDRO_WATCHDOG_CHECK_EVERY    3600         seconds between the slower checks
+  CINDRO_BACKUP_DIR              <data>/backups      (backup-age check)
+  CINDRO_BACKUP_MAX_AGE_H        36
+  CINDRO_NTFY_URL / CINDRO_NTFY_TOKEN_FILE
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import socket
+import sqlite3
+import ssl
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+# --- paths ------------------------------------------------------------------------------------
+
+
+def env(name: str, default: str = "") -> str:
+    v = os.environ.get(name, "")
+    return v if v != "" else default
+
+
+def env_int(name: str, default: int) -> int:
+    try:
+        return int(env(name, str(default)))
+    except ValueError:
+        return default
+
+
+def config_dir() -> str:
+    # JARVIS_CONFIG_DIR: same override as core Config::configDir() (cindro-core sets
+    # /srv/cindro/state/config in its system units).
+    if env("JARVIS_CONFIG_DIR"):
+        return env("JARVIS_CONFIG_DIR")
+    return os.path.join(os.path.expanduser("~"), ".config", "jarvis")
+
+
+def data_dir() -> str:
+    if env("JARVIS_DATA_DIR"):
+        return env("JARVIS_DATA_DIR")
+    base = env("XDG_DATA_HOME", os.path.join(os.path.expanduser("~"), ".local", "share"))
+    return os.path.join(base, "jarvis")
+
+
+def state_dir() -> str:
+    base = env("XDG_STATE_HOME", os.path.join(os.path.expanduser("~"), ".local", "state"))
+    return env("CINDRO_WATCHDOG_STATE_DIR", os.path.join(base, "cindro"))
+
+
+def control_port() -> int:
+    port = 8795
+    try:
+        with open(os.path.join(config_dir(), "config.toml"), encoding="utf-8") as fh:
+            section = ""
+            for raw in fh:
+                line = raw.split("#", 1)[0].strip()
+                if line.startswith("[") and line.endswith("]"):
+                    section = line[1:-1].strip()
+                    continue
+                if "=" not in line:
+                    continue
+                k, v = (x.strip().strip('"\'') for x in line.split("=", 1))
+                if (not section and k == "control_port") or (section == "ports" and k == "control"):
+                    port = int(v)
+    except (OSError, ValueError):
+        pass
+    return port
+
+
+def log(msg: str, **fields) -> None:
+    rec = {"ts": int(time.time()), "msg": msg, **fields}
+    print("cindro-watchdog: " + json.dumps(rec, sort_keys=True), file=sys.stderr, flush=True)
+
+
+# --- a minimal WebSocket client (RFC 6455, text frames only) ------------------------------------
+
+class WsError(Exception):
+    pass
+
+
+def ws_rpc(url: str, method: str, params: dict | None = None, timeout: float = 5.0) -> dict:
+    """One Contract A request over a fresh WebSocket; returns the response object."""
+    u = urllib.parse.urlsplit(url)
+    if u.scheme not in ("ws", "wss"):
+        raise WsError(f"unsupported url scheme {u.scheme!r}")
+    host = u.hostname or "127.0.0.1"
+    port = u.port or (443 if u.scheme == "wss" else 80)
+    path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+    deadline = time.monotonic() + timeout
+
+    raw = socket.create_connection((host, port), timeout=timeout)
+    sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if u.scheme == "wss" else raw
+    try:
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = (f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\n"
+               f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+        sock.sendall(req.encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise WsError("connection closed during handshake")
+            buf += chunk
+        head, rest = buf.split(b"\r\n\r\n", 1)
+        status = head.split(b"\r\n", 1)[0]
+        if b" 101 " not in status + b" ":
+            raise WsError(f"handshake refused: {status.decode(errors='replace')}")
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+                                               .encode()).digest()).decode()
+        if accept.encode() not in head:
+            raise WsError("bad Sec-WebSocket-Accept")
+
+        rid = int.from_bytes(os.urandom(3), "big") + 1
+        _send_frame(sock, 0x1, json.dumps({"v": 1, "id": rid, "method": method,
+                                           "params": params or {}}).encode())
+        pending = rest
+        message = b""
+        while True:
+            if time.monotonic() > deadline:
+                raise WsError("timed out waiting for the response")
+            sock.settimeout(max(0.1, deadline - time.monotonic()))
+            frame, pending = _read_frame(sock, pending)
+            fin, op, payload = frame
+            if op == 0x8:
+                raise WsError("server closed the socket" + (f": {payload[2:].decode(errors='replace')}"
+                                                            if len(payload) > 2 else ""))
+            if op == 0x9:
+                _send_frame(sock, 0xA, payload)
+                continue
+            if op in (0x1, 0x0):
+                message += payload
+                if not fin:
+                    continue
+                try:
+                    obj = json.loads(message.decode())
+                except ValueError:
+                    obj = {}
+                message = b""
+                if obj.get("id") == rid and "ok" in obj:
+                    return obj
+    except OSError as exc:
+        raise WsError(str(exc)) from exc
+    finally:
+        try:
+            _send_frame(sock, 0x8, b"\x03\xe8")
+        except OSError:
+            pass
+        sock.close()
+
+
+def _send_frame(sock, opcode: int, payload: bytes) -> None:
+    head = bytes([0x80 | opcode])
+    n = len(payload)
+    if n < 126:
+        head += bytes([0x80 | n])
+    elif n < 65536:
+        head += bytes([0x80 | 126]) + n.to_bytes(2, "big")
+    else:
+        head += bytes([0x80 | 127]) + n.to_bytes(8, "big")
+    mask = os.urandom(4)
+    sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+
+def _read_exact(sock, pending: bytes, n: int) -> tuple[bytes, bytes]:
+    while len(pending) < n:
+        chunk = sock.recv(65536)
+        if not chunk:
+            raise WsError("connection closed")
+        pending += chunk
+    return pending[:n], pending[n:]
+
+
+def _read_frame(sock, pending: bytes):
+    hdr, pending = _read_exact(sock, pending, 2)
+    fin, op = bool(hdr[0] & 0x80), hdr[0] & 0x0F
+    masked, n = bool(hdr[1] & 0x80), hdr[1] & 0x7F
+    if n == 126:
+        ext, pending = _read_exact(sock, pending, 2)
+        n = int.from_bytes(ext, "big")
+    elif n == 127:
+        ext, pending = _read_exact(sock, pending, 8)
+        n = int.from_bytes(ext, "big")
+    mask = b""
+    if masked:
+        mask, pending = _read_exact(sock, pending, 4)
+    payload, pending = _read_exact(sock, pending, n)
+    if masked:
+        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    return (fin, op, payload), pending
+
+
+def token_path(role: str) -> str:
+    """E44.01 split: the ENGINE token (legacy control_token path) is enough for read-only
+    liveness; ADMIN actions (emergency.stop) need <config>/admin/admin_token."""
+    if role == "admin":
+        return env("CINDRO_WATCHDOG_ADMIN_TOKEN_FILE", os.path.join(config_dir(), "admin", "admin_token"))
+    return env("CINDRO_WATCHDOG_TOKEN_FILE", os.path.join(config_dir(), "control_token"))
+
+
+def control_url(role: str = "engine") -> str:
+    base = env("CINDRO_WATCHDOG_URL", f"ws://127.0.0.1:{control_port()}/control/ws")
+    try:
+        with open(token_path(role), encoding="utf-8") as fh:
+            token = fh.read().strip()
+    except OSError:
+        token = ""
+    sep = "&" if "?" in base else "?"
+    return f"{base}{sep}token={urllib.parse.quote(token)}" if token else base
+
+
+def probe() -> tuple[bool, str]:
+    try:
+        r = ws_rpc(control_url(), "ping", timeout=float(env_int("CINDRO_WATCHDOG_TIMEOUT", 5)))
+    except (WsError, OSError) as exc:
+        return False, f"ping failed: {exc}"
+    if r.get("ok") and r.get("result", {}).get("pong") is True:
+        return True, "pong"
+    return False, f"ping answered without pong: {json.dumps(r)[:200]}"
+
+
+# --- state ------------------------------------------------------------------------------------
+
+def state_path() -> str:
+    return os.path.join(state_dir(), "watchdog.json")
+
+
+def flag_path() -> str:
+    return os.path.join(state_dir(), "watchdog.tripped")
+
+
+def load_state() -> dict:
+    try:
+        with open(state_path(), encoding="utf-8") as fh:
+            st = json.load(fh)
+            if isinstance(st, dict):
+                return st
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def save_state(st: dict) -> None:
+    os.makedirs(state_dir(), mode=0o700, exist_ok=True)
+    tmp = state_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(st, fh, indent=1, sort_keys=True)
+    os.replace(tmp, state_path())
+
+
+# --- alerts -----------------------------------------------------------------------------------
+
+def read_phone_env() -> dict:
+    out = {}
+    try:
+        with open(os.path.join(config_dir(), "phone.env"), encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if "=" in line and not line.startswith("#"):
+                    k, v = line.split("=", 1)
+                    out[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return out
+
+
+def _http_post(url: str, body: bytes, headers: dict, timeout: float = 8.0) -> int:
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    # Loopback must never go through a proxy.
+    if urllib.parse.urlsplit(url).hostname in ("127.0.0.1", "localhost", "::1"):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    else:
+        opener = urllib.request.build_opener()
+    with opener.open(req, timeout=timeout) as resp:
+        return resp.status
+
+
+def alert_phone(title: str, message: str, priority: str) -> str | None:
+    pe = read_phone_env()
+    token = pe.get("AGENT_TOKEN", "")
+    if not token:
+        return None
+    port = pe.get("SERVER_PORT", "8801") or "8801"
+    rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+           "params": {"name": "notify_user",
+                      "arguments": {"title": title, "message": message, "priority": priority}}}
+    try:
+        status = _http_post(f"http://127.0.0.1:{port}/mcp", json.dumps(rpc).encode(),
+                            {"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+        return "phone" if 200 <= status < 300 else None
+    except OSError as exc:
+        log("phone alert failed", error=str(exc))
+        return None
+
+
+def alert_ntfy(title: str, message: str, priority: str) -> str | None:
+    url = env("CINDRO_NTFY_URL")
+    if not url:
+        return None
+    headers = {"Title": title, "Priority": {"critical": "5", "urgent": "4"}.get(priority, "3"),
+               "Tags": "rotating_light" if priority in ("critical", "urgent") else "warning"}
+    tf = env("CINDRO_NTFY_TOKEN_FILE")
+    if tf:
+        try:
+            with open(os.path.expanduser(tf), encoding="utf-8") as fh:
+                headers["Authorization"] = "Bearer " + fh.read().strip()
+        except OSError:
+            pass
+    try:
+        status = _http_post(url, message.encode(), headers)
+        return "ntfy" if 200 <= status < 300 else None
+    except OSError as exc:
+        log("ntfy alert failed", error=str(exc))
+        return None
+
+
+def alert_desktop(title: str, message: str, priority: str) -> str | None:
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS") or not shutil.which("notify-send"):
+        return None
+    urg = "critical" if priority in ("critical", "urgent") else "normal"
+    try:
+        subprocess.run(["notify-send", "-u", urg, "-c", "jarvis.watchdog", title, message],
+                       timeout=5, check=True, capture_output=True)
+        return "desktop"
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def send_alert(title: str, message: str, priority: str = "urgent", key: str = "",
+               dedupe_s: int = 0, st: dict | None = None) -> list[str]:
+    """Deliver on every configured channel; always logs. Returns the channels that took it."""
+    if st is not None and key and dedupe_s:
+        last = st.setdefault("alerts", {}).get(key, 0)
+        if time.time() - last < dedupe_s:
+            return []
+    channels = [c for c in (alert_phone(title, message, priority), alert_ntfy(title, message, priority),
+                            alert_desktop(title, message, priority)) if c]
+    os.makedirs(state_dir(), mode=0o700, exist_ok=True)
+    with open(os.path.join(state_dir(), "watchdog-alerts.log"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": int(time.time()), "title": title, "message": message,
+                             "priority": priority, "delivered": channels}) + "\n")
+    log("ALERT " + title, message=message, delivered=channels or ["log-only"])
+    if st is not None and key:
+        st.setdefault("alerts", {})[key] = int(time.time())
+    return channels
+
+
+# --- systemd ----------------------------------------------------------------------------------
+
+def unit() -> str:
+    return env("CINDRO_WATCHDOG_UNIT", "jarvisd.service")
+
+
+def systemctl() -> list:
+    """`systemctl --user` on a laptop; plain `systemctl` for cindro-core's SYSTEM units
+    (CINDRO_WATCHDOG_SCOPE=system; a polkit rule lets the cindro user restart exactly
+    cindro-jarvisd.service, see packaging/cindro-core/50-cindro-watchdog.rules)."""
+    return ["systemctl"] if env("CINDRO_WATCHDOG_SCOPE", "user") == "system" else ["systemctl", "--user"]
+
+
+def use_systemd() -> bool:
+    return env("CINDRO_WATCHDOG_SYSTEMD", "1") != "0" and shutil.which("systemctl") is not None
+
+
+def unit_props() -> dict:
+    if not use_systemd():
+        return {}
+    try:
+        out = subprocess.run([*systemctl(), "show", unit(),
+                              "-p", "ActiveState,SubState,Result,NRestarts,LoadState"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+def restart() -> tuple[bool, str]:
+    cmd = env("CINDRO_WATCHDOG_RESTART_CMD")
+    if cmd:
+        argv_list = [shlex.split(cmd)]
+    else:
+        argv_list = [[*systemctl(), "reset-failed", unit()],
+                     [*systemctl(), "restart", unit()]]
+    out = ""
+    rc = 0
+    for argv in argv_list:
+        try:
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=180)
+            rc, out = p.returncode, (p.stdout + p.stderr).strip()[-300:]
+        except (OSError, subprocess.SubprocessError) as exc:
+            return False, str(exc)
+    return rc == 0, out
+
+
+# --- slower periodic checks -------------------------------------------------------------------
+
+def periodic_checks(st: dict) -> dict:
+    res: dict = {}
+    dd = data_dir()
+    # disk
+    try:
+        du = shutil.disk_usage(dd if os.path.isdir(dd) else os.path.expanduser("~"))
+        pct = round(100.0 * du.used / du.total, 1)
+        res["disk_pct"] = pct
+        if pct >= env_int("CINDRO_WATCHDOG_DISK_PCT", 90):
+            send_alert("Cindro: disk almost full", f"{pct}% used on the volume holding {dd}.",
+                       "urgent", key="disk", dedupe_s=12 * 3600, st=st)
+    except OSError as exc:
+        res["disk_error"] = str(exc)
+    # database integrity (read-only, quick_check: no full index scan)
+    db = os.path.join(dd, "jarvis.db")
+    if os.path.exists(db):
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+            verdict = con.execute("PRAGMA quick_check").fetchone()[0]
+            con.close()
+        except sqlite3.Error as exc:
+            verdict = f"error: {exc}"
+        res["db_quick_check"] = verdict
+        if verdict != "ok":
+            send_alert("Cindro: database check failed", f"PRAGMA quick_check on jarvis.db: {verdict}",
+                       "urgent", key="db", dedupe_s=12 * 3600, st=st)
+    # backup age
+    bdir = env("CINDRO_BACKUP_DIR", os.path.join(dd, "backups"))
+    latest = os.path.join(bdir, "LATEST")
+    max_h = env_int("CINDRO_BACKUP_MAX_AGE_H", 36)
+    if os.path.isdir(bdir):
+        try:
+            name = open(latest, encoding="utf-8").read().strip()
+            with open(os.path.join(bdir, name, "manifest.json"), encoding="utf-8") as fh:
+                created = json.load(fh).get("created_unix", 0)
+            age_h = round((time.time() - created) / 3600.0, 1)
+        except (OSError, ValueError):
+            age_h = None
+        res["backup_age_h"] = age_h
+        if age_h is None or age_h > max_h:
+            send_alert("Cindro: backups are stale",
+                       f"Newest backup is {'missing' if age_h is None else f'{age_h} h old'} "
+                       f"(limit {max_h} h). Check cindro-backup.timer.",
+                       "normal", key="backup", dedupe_s=12 * 3600, st=st)
+    # systemd restart count (crashes systemd already handled)
+    props = unit_props()
+    if props.get("NRestarts", "").isdigit():
+        n = int(props["NRestarts"])
+        res["systemd_restarts"] = n
+        prev = int(st.get("systemd_restarts_seen", n))
+        if n - prev >= 3:
+            send_alert("Cindro: jarvisd keeps crashing",
+                       f"systemd restarted jarvisd {n - prev} times since the last check.",
+                       "urgent", key="nrestarts", dedupe_s=3600, st=st)
+        st["systemd_restarts_seen"] = n
+    return res
+
+
+# --- commands ---------------------------------------------------------------------------------
+
+def cmd_check(_args) -> int:
+    st = load_state()
+    now = int(time.time())
+    window = env_int("CINDRO_WATCHDOG_WINDOW", 1800)
+    st["restarts"] = [t for t in st.get("restarts", []) if now - t < window]
+    healthy, detail = probe()
+    st["last_check"] = now
+    report: dict = {"healthy": healthy, "detail": detail}
+
+    if healthy:
+        if st.get("tripped"):
+            send_alert("Cindro is back", "jarvisd answers again; the watchdog crash-loop stop is cleared.",
+                       "normal", st=st)
+            st["tripped"] = False
+            try:
+                os.remove(flag_path())
+            except OSError:
+                pass
+            report["recovered"] = True
+        st["failures"] = 0
+        st["last_ok"] = now
+        if now - int(st.get("last_periodic", 0)) >= env_int("CINDRO_WATCHDOG_CHECK_EVERY", 3600):
+            report["periodic"] = periodic_checks(st)
+            st["last_periodic"] = now
+        save_state(st)
+        log("healthy", **report)
+        return 0
+
+    st["failures"] = int(st.get("failures", 0)) + 1
+    report["failures"] = st["failures"]
+    props = unit_props()
+    if props:
+        report["unit"] = {k: props.get(k) for k in ("ActiveState", "SubState", "Result", "NRestarts")}
+        if props.get("ActiveState") == "inactive" and props.get("Result") == "success":
+            # Stopped on purpose (systemctl stop): not ours to restart.
+            report["action"] = "none: unit was stopped deliberately"
+            save_state(st)
+            log("unhealthy", **report)
+            return 0
+        if props.get("ActiveState") in ("activating", "reloading"):
+            report["action"] = "none: unit is (re)starting"
+            save_state(st)
+            log("unhealthy", **report)
+            return 0
+
+    if st.get("tripped"):
+        report["action"] = "none: crash-loop stop is engaged (cindro-watchdog reset to retry)"
+        save_state(st)
+        log("unhealthy", **report)
+        return 0
+    if st["failures"] < env_int("CINDRO_WATCHDOG_FAILS_BEFORE_RESTART", 2):
+        report["action"] = "none: waiting for a second failed check"
+        save_state(st)
+        log("unhealthy", **report)
+        return 0
+
+    max_restarts = env_int("CINDRO_WATCHDOG_MAX_RESTARTS", 3)
+    if len(st["restarts"]) >= max_restarts:
+        st["tripped"] = True
+        st["tripped_at"] = now
+        reason = (f"jarvisd did not come back after {len(st['restarts'])} restarts in "
+                  f"{window // 60} min ({detail}). The watchdog stopped restarting it.")
+        os.makedirs(state_dir(), mode=0o700, exist_ok=True)
+        with open(flag_path(), "w", encoding="utf-8") as fh:
+            json.dump({"tripped_at": now, "reason": reason, "restarts": st["restarts"]}, fh)
+        report["channels"] = send_alert("Cindro is down (crash loop)",
+                                        reason + " Fix it, then run: cindro-watchdog reset",
+                                        "critical", st=st)
+        report["action"] = "tripped"
+        save_state(st)
+        log("CRASH LOOP: giving up", **report)
+        return 0
+
+    backoff = env_int("CINDRO_WATCHDOG_BACKOFF", 60) * (2 ** len(st["restarts"]))
+    since = now - int(st.get("last_restart", 0))
+    if st["restarts"] and since < backoff:
+        report["action"] = f"none: backoff ({since}s of {backoff}s)"
+        save_state(st)
+        log("unhealthy", **report)
+        return 0
+
+    ok, out = restart()
+    st["restarts"].append(now)
+    st["last_restart"] = now
+    st["restart_total"] = int(st.get("restart_total", 0)) + 1
+    report["action"] = "restarted" if ok else "restart command failed"
+    report["restart_output"] = out
+    report["restarts_in_window"] = len(st["restarts"])
+    if ok:
+        # Type=notify makes `systemctl restart` return once jarvisd is READY;
+        # give it a moment anyway, then say whether it is really back.
+        settle = env_int("CINDRO_WATCHDOG_SETTLE", 5)
+        end = time.monotonic() + settle
+        back, why = probe()
+        while not back and time.monotonic() < end:
+            time.sleep(0.5)
+            back, why = probe()
+        report["back"] = back
+        if back:
+            st["failures"] = 0
+            st["last_ok"] = int(time.time())
+    save_state(st)
+    log("unhealthy", **report)
+    return 0
+
+
+def cmd_status(_args) -> int:
+    st = load_state()
+    healthy, detail = probe()
+    st.update({"healthy_now": healthy, "detail": detail, "flag": os.path.exists(flag_path()),
+               "unit": unit_props()})
+    print(json.dumps(st, indent=1, sort_keys=True))
+    return 0 if healthy else 1
+
+
+def cmd_reset(_args) -> int:
+    st = load_state()
+    st.update({"tripped": False, "restarts": [], "failures": 0})
+    save_state(st)
+    try:
+        os.remove(flag_path())
+    except OSError:
+        pass
+    log("reset: crash-loop stop cleared")
+    return 0
+
+
+def cmd_alert(args) -> int:
+    st = load_state()
+    send_alert(args.title, args.reason, args.priority, st=st)
+    save_state(st)
+    return 0
+
+
+def cmd_emergency_stop(args) -> int:
+    try:
+        r = ws_rpc(control_url("admin"), "emergency.stop", {"reason": args.reason},
+                   timeout=float(env_int("CINDRO_WATCHDOG_TIMEOUT", 5)))
+        if r.get("ok"):
+            print(json.dumps(r.get("result", {}), indent=1))
+            return 0
+        log("emergency.stop RPC refused", error=r.get("error"))
+    except (WsError, OSError) as exc:
+        log("emergency.stop RPC failed; writing the latch directly", error=str(exc))
+    # Fallback: jarvisd reads this latch at start (core EmergencyStop) and comes up stopped.
+    latch = os.path.join(data_dir(), "emergency_stop.json")
+    os.makedirs(os.path.dirname(latch), exist_ok=True)
+    tmp = latch + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"engaged": True, "since": int(time.time() * 1000), "reason": args.reason,
+                   "origin": "watchdog", "cleared_at": 0, "cleared_by": "", "last_report": {}}, fh)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, latch)
+    ok, out = restart()
+    print(json.dumps({"engaged": True, "via": "latch file + restart", "restart_ok": ok, "output": out}))
+    return 0 if ok else 1
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="cindro-watchdog", description="jarvisd watchdog (no LLM)")
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("check")
+    sub.add_parser("status")
+    sub.add_parser("reset")
+    a = sub.add_parser("alert")
+    a.add_argument("--reason", required=True)
+    a.add_argument("--title", default="Cindro alert")
+    a.add_argument("--priority", default="urgent", choices=["low", "normal", "urgent", "critical"])
+    e = sub.add_parser("emergency-stop")
+    e.add_argument("--reason", default="emergency stop (cindro-watchdog)")
+    args = ap.parse_args(argv)
+    return {"check": cmd_check, None: cmd_check, "status": cmd_status, "reset": cmd_reset,
+            "alert": cmd_alert, "emergency-stop": cmd_emergency_stop}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,861 @@
+#!/usr/bin/env python3
+"""cindro-backup -- encrypted, verifiable backups of cindro-core state (E07.04). Stdlib + `age`.
+
+The server side of DECISIONS.md E00.17: every night cindro-backup.timer produces one
+encrypted archive with a manifest; the phone's Termux package (E41.10) pulls it over
+Tailscale using the contract in docs/BACKUP_PULL_CONTRACT.md.
+
+  run      snapshot jarvis.db (SQLite online-backup API) + the data/config trees, minus
+           secrets, into  <dest>/<name>/{manifest.json, archive.tar.gz.age}; apply retention
+  verify   outer check (manifest + archive size/sha256, no key needed); with --identity also
+           decrypt and check every file hash, the inner manifest hash, PRAGMA integrity_check
+           of the database and the audit hash chain
+  list     backups, newest first
+  prune    apply retention (--keep N)
+  restore  decrypt + extract one backup into an EMPTY directory (never over live state)
+  init-key create the age key pair: the public recipient is stored on the server, the
+           private identity is written ONLY passphrase-encrypted (age -p) for the user to keep
+  pull-shell      read-only SSH forced command for the phone (see the contract doc)
+  authorized-key  print the authorized_keys line that pins a phone key to pull-shell
+
+Encryption: age, X25519 recipients (`age1...`, or ssh-ed25519 keys). The server holds only
+the PUBLIC recipient, so it can write backups it cannot read; the recovery key is the user's
+age identity, itself encrypted with their recovery passphrase. Nothing needed to decrypt a
+backup is ever stored with it.
+
+Secrets never enter the archive: secrets.json, control_token (E44 engine token), the whole
+admin/ dir (E44 admin_token), identity.key, *_token, *.key,
+phone.env, plugin_keys.json, fcm-service-account.json, API-key files ... are excluded by name;
+token columns in the database snapshot are blanked (mcp_servers.token, push_tokens,
+schedules.webhook_token and any column named like a credential); every known secret VALUE is
+replaced wherever else it appears in the snapshot (chat history included) and the FTS indexes
+are optimized + the file VACUUMed with secure_delete so no stale page keeps it. A final pass
+greps every staged byte for every known secret and refuses to write the backup on a hit.
+
+Configuration (environment):
+  CINDRO_BACKUP_DIR         <data>/backups
+  CINDRO_BACKUP_RECIPIENTS  age recipients, space/comma separated (else
+                            ~/.config/jarvis/backup_recipients.txt, one per line)
+  CINDRO_BACKUP_IDENTITY    identity file for verify/restore (else --identity)
+  CINDRO_BACKUP_KEEP        7
+  CINDRO_BACKUP_AGE         age binary (default: `age` on PATH)
+  JARVIS_CONFIG_DIR         ~/.config/jarvis (same override as jarvisd; cindro-core sets it)
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+FORMAT = "cindro-backup/1"
+INDEX_FORMAT = "cindro-backup-index/1"
+ARCHIVE = "archive.tar.gz.age"
+MANIFEST = "manifest.json"
+INNER_MANIFEST = "MANIFEST.json"
+NAME_RE = re.compile(r"^cindro-\d{8}T\d{6}Z(-\d{1,3})?$")
+GENESIS = "0" * 64
+
+# Excluded from the CONFIG tree by file name (fnmatch-style, case-insensitive).
+SECRET_NAME_PATTERNS = [
+    "secrets.json", "secrets.json.*", "control_token", "identity.key", "*.key", "*.pem",
+    "*_token", "*token*", "*api_key*", "*apikey*", "*secret*", "*password*", "*.env",
+    "phone.env", "plugin_keys.json", "fcm-service-account.json", "*service-account*.json",
+    "*credentials*", "id_ed25519*", "id_rsa*", "*.age", "backup_identity*",
+]
+# Excluded from the CONFIG tree as whole directories: E44's admin/ (admin_token, 0700).
+CONFIG_DIR_EXCLUDE = ["admin"]
+# Excluded from the DATA tree: the db (snapshotted separately), the backups themselves,
+# reproducible installs, ephemeral runtime state.
+DATA_EXCLUDE_PATTERNS = [
+    "jarvis.db", "jarvis.db-*", "backups", "exports", "extension", "web", "cli-venv",
+    "venv", ".venv", "agent", "widget_viewers", "node_modules", "__pycache__", "cache",
+    "tmp", "*.pid", "*.sock", "*.lock", "*.tmp",
+] + SECRET_NAME_PATTERNS
+# Database columns whose values are credentials (blanked in the snapshot).
+SECRET_COLUMN_RE = re.compile(r"(token|secret|password|passwd|api_?key|bearer|credential|private_?key)",
+                              re.IGNORECASE)
+MIN_SECRET_LEN = 8
+
+
+# --- paths / helpers ---------------------------------------------------------------------------
+
+def env(name: str, default: str = "") -> str:
+    v = os.environ.get(name, "")
+    return v if v != "" else default
+
+
+def config_dir() -> str:
+    # JARVIS_CONFIG_DIR: same override as core Config::configDir() (cindro-core).
+    if env("JARVIS_CONFIG_DIR"):
+        return env("JARVIS_CONFIG_DIR")
+    return os.path.join(os.path.expanduser("~"), ".config", "jarvis")
+
+
+def data_dir() -> str:
+    if env("JARVIS_DATA_DIR"):
+        return env("JARVIS_DATA_DIR")
+    return os.path.join(env("XDG_DATA_HOME", os.path.join(os.path.expanduser("~"), ".local", "share")),
+                        "jarvis")
+
+
+def backup_dir() -> str:
+    return env("CINDRO_BACKUP_DIR", os.path.join(data_dir(), "backups"))
+
+
+def age_bin() -> str:
+    return env("CINDRO_BACKUP_AGE", shutil.which("age") or "age")
+
+
+def die(msg: str, code: int = 1):
+    print(f"cindro-backup: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_json_atomic(path: str, obj, mode: int = 0o644) -> None:
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(obj, fh, indent=1, sort_keys=True)
+        fh.write("\n")
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def matches(name: str, patterns) -> bool:
+    import fnmatch
+    low = name.lower()
+    return any(fnmatch.fnmatchcase(low, p.lower()) for p in patterns)
+
+
+def recipients() -> list[str]:
+    raw = env("CINDRO_BACKUP_RECIPIENTS")
+    if raw:
+        items = re.split(r"[,\s]+", raw.strip())
+    else:
+        try:
+            with open(os.path.join(config_dir(), "backup_recipients.txt"), encoding="utf-8") as fh:
+                items = [ln.strip() for ln in fh if ln.strip() and not ln.startswith("#")]
+        except OSError:
+            items = []
+    return [r for r in items if r.startswith(("age1", "ssh-ed25519 ", "ssh-rsa "))]
+
+
+# --- secrets discovery -------------------------------------------------------------------------
+
+def looks_random(v: str) -> bool:
+    """A credential-looking value: long, no whitespace, not a URL, mixes letters and digits."""
+    return (len(v) >= 16 and not any(c.isspace() for c in v) and "://" not in v
+            and any(c.isdigit() for c in v) and any(c.isalpha() for c in v))
+
+
+def _json_strings(obj, out: set, secret_ctx: bool = False) -> None:
+    """Collect secret values from a secrets JSON: every string under a credential-named key,
+    plus anything that looks like a random token (URLs, names and labels are left alone)."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            _json_strings(v, out, secret_ctx or bool(SECRET_COLUMN_RE.search(str(k))))
+    elif isinstance(obj, list):
+        for v in obj:
+            _json_strings(v, out, secret_ctx)
+    elif isinstance(obj, str) and len(obj) >= MIN_SECRET_LEN and "://" not in obj:
+        if secret_ctx or looks_random(obj):
+            out.add(obj)
+
+
+def known_secrets(cfg: str) -> tuple[set, set]:
+    """(text secrets, binary secrets) read from the secret files in the config dir."""
+    texts: set = set()
+    blobs: set = set()
+    if not os.path.isdir(cfg):
+        return texts, blobs
+    for root, _dirs, files in os.walk(cfg):
+        for fn in files:
+            if not matches(fn, SECRET_NAME_PATTERNS):
+                continue
+            path = os.path.join(root, fn)
+            try:
+                raw = open(path, "rb").read(1 << 20)
+            except OSError:
+                continue
+            if fn.lower().endswith(".age"):
+                continue  # already-encrypted material; nothing to leak by value
+            if len(raw) >= MIN_SECRET_LEN:
+                blobs.add(raw.strip() or raw)
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if fn.lower().endswith(".json"):
+                try:
+                    _json_strings(json.loads(text), texts)
+                    continue
+                except ValueError:
+                    pass
+            for line in text.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*=", line):
+                    # KEY=VALUE (phone.env style): only credential-named keys carry secrets.
+                    k, v = line.split("=", 1)
+                    if not (SECRET_COLUMN_RE.search(k) or k.strip().upper().endswith(("SID", "KEY"))):
+                        continue
+                    line = v.strip().strip('"\'')
+                if len(line) >= MIN_SECRET_LEN:
+                    texts.add(line)
+    return texts, blobs
+
+
+# --- database snapshot -------------------------------------------------------------------------
+
+def snapshot_db(src: str, dst: str, secrets: set) -> tuple[dict, set]:
+    """Online-backup jarvis.db into dst, scrub credentials, optimize FTS, VACUUM.
+    Returns (info, credential values found in the database)."""
+    info: dict = {"present": os.path.exists(src)}
+    if not info["present"]:
+        return info, set()
+    s = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=30)
+    d = sqlite3.connect(dst)
+    s.backup(d)  # consistent snapshot even while jarvisd writes (WAL)
+    s.close()
+    d.execute("PRAGMA journal_mode=DELETE")
+    d.execute("PRAGMA secure_delete=ON")
+    tables = [r[0] for r in d.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+    vtables = [r[0] for r in d.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%'")]
+    shadow = {t for t in tables for v in vtables
+              if t != v and t.startswith(v + "_")}
+    scrubbed = []
+    found = set()
+    # 1) blank credential columns; collect their values so they are scrubbed elsewhere too
+    for t in tables:
+        if t in shadow or t in vtables:
+            continue
+        cols = [r[1] for r in d.execute(f'PRAGMA table_info("{t}")')]
+        for c in cols:
+            if SECRET_COLUMN_RE.search(c):
+                for (v,) in d.execute(f'SELECT "{c}" FROM "{t}" WHERE "{c}" IS NOT NULL AND "{c}" != \'\''):
+                    if isinstance(v, str) and len(v) >= MIN_SECRET_LEN:
+                        found.add(v)
+                d.execute(f'UPDATE "{t}" SET "{c}" = \'\' WHERE "{c}" IS NOT NULL AND "{c}" != \'\'')
+                scrubbed.append(f"{t}.{c}")
+    if "push_tokens" in tables:
+        d.execute("DELETE FROM push_tokens")
+    # 2) every known secret value, wherever it appears in a text column (incl. FTS tables)
+    all_secrets = sorted(secrets | found, key=len, reverse=True)
+    replaced = 0
+    for t in tables:
+        if t in shadow:
+            continue
+        cols = [r[1] for r in d.execute(f'PRAGMA table_info("{t}")')]
+        for c in cols:
+            for sec in all_secrets:
+                cur = d.execute(f'UPDATE "{t}" SET "{c}" = replace("{c}", ?, \'[REDACTED]\') '
+                                f'WHERE typeof("{c}")=\'text\' AND instr("{c}", ?) > 0', (sec, sec))
+                replaced += cur.rowcount if cur.rowcount > 0 else 0
+    d.commit()
+    # 3) drop stale index segments / free pages that could still hold old values
+    for v in vtables:
+        try:
+            d.execute(f'INSERT INTO "{v}"("{v}") VALUES(\'optimize\')')
+        except sqlite3.Error:
+            pass
+    d.commit()
+    d.execute("VACUUM")
+    info["integrity"] = d.execute("PRAGMA integrity_check").fetchone()[0]
+    try:
+        info["schema_versions"] = {c: v for c, v in d.execute("SELECT component, version FROM schema_version")}
+    except sqlite3.Error:
+        info["schema_versions"] = {}
+    info["scrubbed_columns"] = scrubbed
+    info["secret_values_replaced"] = replaced
+    info["audit"] = export_audit(d, None)
+    d.close()
+    return info, found
+
+
+# --- audit chain (same encoding as core/src/AuditLog.cpp rowHash) ------------------------------
+
+def audit_row_hash(r: dict) -> str:
+    """v2 encoding: v1 + the actor (E44.02), so who-did-it is under the hash too."""
+    fields = [str(r["id"]), str(r["ts"]), r.get("tool") or "", "1" if r.get("ok") else "0",
+              r.get("risk") or "", r.get("summary") or "", r.get("session_id") or "",
+              "1" if r.get("remote") else "0", r.get("actor") or "daemon", r.get("prev_hash") or ""]
+    buf = b"cindro-audit-v2\n" + b"".join(
+        str(len(f.encode())).encode() + b":" + f.encode() + b"\n" for f in fields)
+    return hashlib.sha256(buf).hexdigest()
+
+
+def verify_audit_rows(rows) -> dict:
+    prev, last_id, n = GENESIS, 0, 0
+    res = {"ok": True, "rows": 0, "head_id": 0, "head_hash": ""}
+    for r in rows:
+        n += 1
+        if res["ok"]:
+            why = None
+            if r["id"] <= last_id:
+                why = "ids not increasing"
+            elif not r.get("hash"):
+                why = "row has no chain hash"
+            elif r.get("prev_hash") != prev:
+                why = "prev_hash does not match the previous row"
+            elif audit_row_hash(r) != r["hash"]:
+                why = "row content does not match its hash"
+            if why:
+                res.update(ok=False, first_bad_id=r["id"], reason=why)
+        last_id, prev = r["id"], r.get("hash") or ""
+        res["head_id"], res["head_hash"] = r["id"], r.get("hash") or ""
+    res["rows"] = n
+    return res
+
+
+def export_audit(con: sqlite3.Connection, out_path: str | None) -> dict:
+    try:
+        cols = [r[1] for r in con.execute("PRAGMA table_info(audit)")]
+    except sqlite3.Error:
+        cols = []
+    if "hash" not in cols:
+        return {"present": False}
+    actor_col = "actor" if "actor" in cols else "'daemon'"
+    rows = []
+    for row in con.execute("SELECT id,ts,tool,ok,risk,summary,session_id,remote,prev_hash,hash,"
+                           f"{actor_col} FROM audit ORDER BY id ASC"):
+        rows.append(dict(zip(("id", "ts", "tool", "ok", "risk", "summary", "session_id", "remote",
+                              "prev_hash", "hash", "actor"), row)))
+        rows[-1]["actor"] = rows[-1]["actor"] or "daemon"
+        rows[-1]["ok"] = bool(rows[-1]["ok"])
+        rows[-1]["remote"] = bool(rows[-1]["remote"])
+        rows[-1]["session_id"] = rows[-1]["session_id"] or ""
+    if out_path:
+        with open(out_path, "w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+    res = verify_audit_rows(rows)
+    res["present"] = True
+    return res
+
+
+# --- staging -----------------------------------------------------------------------------------
+
+def stage_tree(src: str, dst: str, excludes, skipped: list, label: str) -> None:
+    if not os.path.isdir(src):
+        return
+    for root, dirs, files in os.walk(src, followlinks=False):
+        rel_root = os.path.relpath(root, src)
+        keep_dirs = []
+        for dn in dirs:
+            p = os.path.join(root, dn)
+            if matches(dn, excludes) or os.path.islink(p):
+                skipped.append(f"{label}/{os.path.normpath(os.path.join(rel_root, dn))}/")
+            else:
+                keep_dirs.append(dn)
+        dirs[:] = keep_dirs
+        for fn in files:
+            p = os.path.join(root, fn)
+            rel = os.path.normpath(os.path.join(rel_root, fn))
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if matches(fn, excludes) or not stat.S_ISREG(st.st_mode):
+                skipped.append(f"{label}/{rel}")
+                continue
+            out = os.path.join(dst, rel)
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            shutil.copyfile(p, out)
+
+
+def scan_for_secrets(root: str, texts: set, blobs: set) -> list[str]:
+    needles = [t.encode() for t in texts if len(t) >= MIN_SECRET_LEN] + \
+              [b for b in blobs if len(b) >= MIN_SECRET_LEN]
+    hits = []
+    for r, _d, files in os.walk(root):
+        for fn in files:
+            p = os.path.join(r, fn)
+            data = open(p, "rb").read()
+            for n in needles:
+                if n in data:
+                    hits.append(os.path.relpath(p, root))
+                    break
+    return hits
+
+
+def name_suffix(name: str) -> int:
+    m = NAME_RE.match(name)
+    return int(m.group(1)[1:]) if m and m.group(1) else 0
+
+
+def new_name(dest: str) -> str:
+    """cindro-<UTC timestamp>[-N]; within one second N only ever grows (a pruned name is
+    never reused), so name order == creation order."""
+    base = "cindro-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    taken = [n.lstrip(".") for n in (os.listdir(dest) if os.path.isdir(dest) else [])
+             if n.lstrip(".").startswith(base)]
+    if not taken:
+        return base
+    return f"{base}-{max(name_suffix(n) for n in taken) + 1}"
+
+
+# --- commands ----------------------------------------------------------------------------------
+
+def list_backups(dest: str) -> list[dict]:
+    out = []
+    if not os.path.isdir(dest):
+        return out
+    for name in sorted(os.listdir(dest), reverse=True):
+        if not NAME_RE.match(name):
+            continue
+        try:
+            with open(os.path.join(dest, name, MANIFEST), encoding="utf-8") as fh:
+                m = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        out.append({"name": name, "created": m.get("created"), "created_unix": m.get("created_unix"),
+                    "archive_size": m.get("archive", {}).get("size"),
+                    "archive_sha256": m.get("archive", {}).get("sha256")})
+    out.sort(key=lambda b: (b.get("created_unix") or 0, name_suffix(b["name"])), reverse=True)
+    return out
+
+
+def write_index(dest: str) -> None:
+    items = list_backups(dest)
+    write_json_atomic(os.path.join(dest, "index.json"),
+                      {"format": INDEX_FORMAT, "latest": items[0]["name"] if items else None,
+                       "backups": items})
+    latest = os.path.join(dest, "LATEST")
+    if items:
+        tmp = latest + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(items[0]["name"] + "\n")
+        os.replace(tmp, latest)
+    elif os.path.exists(latest):
+        os.remove(latest)
+
+
+def prune(dest: str, keep: int, protect: str = "") -> list[str]:
+    removed = []
+    items = list_backups(dest)
+    for b in items[max(keep, 1):]:
+        if b["name"] == protect:
+            continue
+        shutil.rmtree(os.path.join(dest, b["name"]), ignore_errors=True)
+        removed.append(b["name"])
+    write_index(dest)
+    return removed
+
+
+def cmd_run(args) -> int:
+    recips = recipients() if not args.recipient else args.recipient
+    if not recips:
+        die("no age recipient configured: run `cindro-backup init-key` (or set "
+            "CINDRO_BACKUP_RECIPIENTS / ~/.config/jarvis/backup_recipients.txt)", 2)
+    if not shutil.which(age_bin()) and not os.access(age_bin(), os.X_OK):
+        die("the `age` binary is missing (dnf install age)", 2)
+    dest = args.dest or backup_dir()
+    os.makedirs(dest, mode=0o700, exist_ok=True)
+    os.chmod(dest, 0o700)
+    dd, cfg = data_dir(), config_dir()
+
+    # storage check: the sources (compressed archive is smaller) plus headroom
+    src_bytes = 0
+    for top in (dd, cfg):
+        for r, dirs, files in os.walk(top):
+            dirs[:] = [x for x in dirs if os.path.join(r, x) != os.path.abspath(dest)]
+            for fn in files:
+                try:
+                    src_bytes += os.lstat(os.path.join(r, fn)).st_size
+                except OSError:
+                    pass
+    free = shutil.disk_usage(dest).free
+    if free < src_bytes * 2 + 64 * 1024 * 1024:
+        die(f"not enough free space in {dest}: {free} bytes free, need ~{src_bytes * 2} "
+            "(the staging copy is plaintext and briefly doubles the footprint)", 3)
+
+    name = new_name(dest)
+    work = os.path.join(dest, "." + name)          # hidden until complete
+    staging = os.path.join(work, "staging")         # plaintext, 0700, removed in finally
+    os.makedirs(staging, mode=0o700)
+    os.chmod(work, 0o700)
+    created = time.time()
+    try:
+        texts, blobs = known_secrets(cfg)
+        os.makedirs(os.path.join(staging, "data"), mode=0o700)
+        db_info, found = snapshot_db(os.path.join(dd, "jarvis.db"),
+                                     os.path.join(staging, "data", "jarvis.db"), texts)
+        texts |= found
+        if db_info.get("present") and db_info.get("integrity") != "ok":
+            die(f"database snapshot failed integrity_check: {db_info.get('integrity')}", 4)
+        if db_info.get("present"):
+            con = sqlite3.connect(os.path.join(staging, "data", "jarvis.db"))
+            export_audit(con, os.path.join(staging, "audit.jsonl"))
+            con.close()
+        skipped: list = []
+        stage_tree(dd, os.path.join(staging, "data"), DATA_EXCLUDE_PATTERNS, skipped, "data")
+        stage_tree(cfg, os.path.join(staging, "config"), SECRET_NAME_PATTERNS + CONFIG_DIR_EXCLUDE,
+                   skipped, "config")
+
+        # Fail closed: no staged byte may contain a known secret value.
+        hits = scan_for_secrets(staging, texts, blobs)
+        if hits:
+            die("refusing to write the backup: known secret values found in " + ", ".join(hits[:10]), 5)
+
+        files = []
+        for r, _d, fns in os.walk(staging):
+            for fn in fns:
+                p = os.path.join(r, fn)
+                files.append({"path": os.path.relpath(p, staging), "size": os.path.getsize(p),
+                              "sha256": sha256_file(p)})
+        files.sort(key=lambda f: f["path"])
+        inner = {"format": FORMAT, "name": name, "created_unix": int(created),
+                 "files": files, "db": db_info, "excluded": sorted(set(skipped)),
+                 "exclude_patterns": {"config": SECRET_NAME_PATTERNS, "data": DATA_EXCLUDE_PATTERNS}}
+        inner_bytes = (json.dumps(inner, indent=1, sort_keys=True) + "\n").encode()
+
+        # tar.gz -> age, streamed: the plaintext archive never touches the disk.
+        out_path = os.path.join(work, ARCHIVE)
+        cmd = [age_bin(), "-e", "-o", out_path]
+        for r in recips:
+            cmd += ["-r", r]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            with tarfile.open(fileobj=proc.stdin, mode="w|gz", format=tarfile.PAX_FORMAT) as tar:
+                ti = tarfile.TarInfo(INNER_MANIFEST)
+                ti.size, ti.mtime, ti.mode = len(inner_bytes), int(created), 0o600
+                tar.addfile(ti, io.BytesIO(inner_bytes))
+                for f in files:
+                    p = os.path.join(staging, f["path"])
+                    ti = tar.gettarinfo(p, arcname=f["path"])
+                    ti.uid = ti.gid = 0
+                    ti.uname = ti.gname = ""
+                    with open(p, "rb") as fh:
+                        tar.addfile(ti, fh)
+        finally:
+            proc.stdin.close()
+            err = proc.stderr.read().decode(errors="replace")
+            rc = proc.wait()
+        if rc != 0:
+            die(f"age failed: {err.strip()}", 6)
+        os.chmod(out_path, 0o600)
+
+        manifest = {
+            "format": FORMAT, "name": name,
+            "created": dt.datetime.fromtimestamp(created, dt.timezone.utc).isoformat(timespec="seconds"),
+            "created_unix": int(created), "host": socket.gethostname(),
+            "archive": {"file": ARCHIVE, "size": os.path.getsize(out_path), "sha256": sha256_file(out_path)},
+            "encryption": {"scheme": "age", "recipients": recips},
+            "content": {"inner_manifest_sha256": hashlib.sha256(inner_bytes).hexdigest(),
+                        "files": len(files), "bytes": sum(f["size"] for f in files)},
+            "db": {k: db_info.get(k) for k in ("present", "integrity", "schema_versions")},
+            "audit": db_info.get("audit", {"present": False}),
+        }
+        write_json_atomic(os.path.join(work, MANIFEST), manifest)
+        shutil.rmtree(staging)
+        os.rename(work, os.path.join(dest, name))  # publish atomically
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    removed = prune(dest, int(args.keep if args.keep is not None else env("CINDRO_BACKUP_KEEP", "7")),
+                    protect=name)
+    result = {"name": name, "path": os.path.join(dest, name), "archive_sha256": manifest["archive"]["sha256"],
+              "archive_size": manifest["archive"]["size"], "files": len(files), "pruned": removed}
+    print(json.dumps(result, indent=1) if args.json else
+          f"backup {name}: {len(files)} files, {manifest['archive']['size']} bytes encrypted"
+          + (f"; pruned {', '.join(removed)}" if removed else ""))
+    return 0
+
+
+def _decrypt_stream(archive: str, identity: str) -> subprocess.Popen:
+    return subprocess.Popen([age_bin(), "-d", "-i", identity, archive],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def verify_backup(path: str, identity: str | None) -> dict:
+    res: dict = {"name": os.path.basename(path.rstrip("/")), "ok": False, "checks": {}}
+    c = res["checks"]
+    try:
+        with open(os.path.join(path, MANIFEST), encoding="utf-8") as fh:
+            m = json.load(fh)
+    except (OSError, ValueError) as exc:
+        res["error"] = f"manifest unreadable: {exc}"
+        return res
+    c["format"] = m.get("format") == FORMAT
+    arc = os.path.join(path, m.get("archive", {}).get("file", ARCHIVE))
+    if not os.path.exists(arc):
+        res["error"] = "archive missing"
+        return res
+    c["archive_size"] = os.path.getsize(arc) == m.get("archive", {}).get("size")
+    c["archive_sha256"] = sha256_file(arc) == m.get("archive", {}).get("sha256")
+    if not all(c.values()):
+        res["error"] = "outer check failed: " + ", ".join(k for k, v in c.items() if not v)
+        return res
+    if not identity:
+        res["ok"] = True
+        res["level"] = "outer (no identity: archive integrity only)"
+        return res
+
+    proc = _decrypt_stream(arc, identity)
+    tmpdb = None
+    try:
+        seen = {}
+        inner = None
+        inner_bytes = b""
+        audit_rows = []
+        with tempfile.TemporaryDirectory(prefix="cindro-verify-") as td:
+            with tarfile.open(fileobj=proc.stdout, mode="r|gz") as tar:
+                for ti in tar:
+                    if not ti.isfile():
+                        continue
+                    fh = tar.extractfile(ti)
+                    if ti.name == INNER_MANIFEST:
+                        inner_bytes = fh.read()
+                        inner = json.loads(inner_bytes)
+                        continue
+                    h = hashlib.sha256()
+                    sink = None
+                    if ti.name == "data/jarvis.db":
+                        tmpdb = os.path.join(td, "jarvis.db")
+                        sink = open(tmpdb, "wb")
+                    buf = b"" if ti.name == "audit.jsonl" else None
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        h.update(chunk)
+                        if sink:
+                            sink.write(chunk)
+                        if buf is not None:
+                            buf += chunk
+                    if sink:
+                        sink.close()
+                    if buf is not None:
+                        audit_rows = [json.loads(ln) for ln in buf.decode().splitlines() if ln.strip()]
+                    seen[ti.name] = (ti.size, h.hexdigest())
+            err = proc.stderr.read().decode(errors="replace")
+            if proc.wait() != 0:
+                res["error"] = f"decrypt failed: {err.strip()}"
+                return res
+            c["inner_manifest_sha256"] = (inner is not None and hashlib.sha256(inner_bytes).hexdigest()
+                                          == m.get("content", {}).get("inner_manifest_sha256"))
+            want = {f["path"]: (f["size"], f["sha256"]) for f in (inner or {}).get("files", [])}
+            bad = sorted(p for p in set(want) | set(seen) if want.get(p) != seen.get(p))
+            c["file_hashes"] = not bad and bool(want)
+            if bad:
+                res["bad_files"] = bad[:20]
+            if tmpdb:
+                con = sqlite3.connect(tmpdb)
+                c["db_integrity"] = con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                con.close()
+            if audit_rows:
+                av = verify_audit_rows(audit_rows)
+                c["audit_chain"] = av["ok"] and av["head_hash"] == m.get("audit", {}).get("head_hash")
+                res["audit"] = av
+    except (tarfile.TarError, OSError, ValueError, EOFError) as exc:
+        res["error"] = f"archive unreadable: {exc}"
+        return res
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    res["ok"] = all(c.values())
+    res["level"] = "full (decrypted)"
+    if not res["ok"]:
+        res["error"] = "failed: " + ", ".join(k for k, v in c.items() if not v)
+    return res
+
+
+def cmd_verify(args) -> int:
+    dest = args.dest or backup_dir()
+    identity = args.identity or env("CINDRO_BACKUP_IDENTITY") or None
+    if args.all:
+        names = [b["name"] for b in list_backups(dest)]
+    elif args.name:
+        names = [args.name]
+    else:
+        try:
+            names = [open(os.path.join(dest, "LATEST"), encoding="utf-8").read().strip()]
+        except OSError:
+            die("no backups yet", 2)
+    results = []
+    for n in names:
+        p = n if os.path.isdir(n) else os.path.join(dest, n)
+        results.append(verify_backup(p, identity))
+    ok = bool(results) and all(r["ok"] for r in results)
+    if args.json:
+        print(json.dumps({"ok": ok, "results": results}, indent=1))
+    else:
+        for r in results:
+            print(f"{'OK  ' if r['ok'] else 'FAIL'} {r['name']}: {r.get('level') or r.get('error')}"
+                  + (f" ({r['error']})" if r.get("error") and r.get("level") else ""))
+    return 0 if ok else 1
+
+
+def cmd_list(args) -> int:
+    items = list_backups(args.dest or backup_dir())
+    if args.json:
+        print(json.dumps(items, indent=1))
+    else:
+        for b in items:
+            print(f"{b['name']}  {b['created']}  {b['archive_size']} bytes")
+    return 0
+
+
+def cmd_prune(args) -> int:
+    removed = prune(args.dest or backup_dir(), int(args.keep if args.keep is not None
+                                                   else env("CINDRO_BACKUP_KEEP", "7")))
+    print(json.dumps({"removed": removed}))
+    return 0
+
+
+def cmd_restore(args) -> int:
+    dest = args.dest or backup_dir()
+    identity = args.identity or env("CINDRO_BACKUP_IDENTITY")
+    if not identity:
+        die("restore needs --identity (your age identity; it prompts for its passphrase)", 2)
+    src = args.name if os.path.isdir(args.name) else os.path.join(dest, args.name)
+    v = verify_backup(src, identity)
+    if not v["ok"]:
+        die(f"backup does not verify, not restoring: {v.get('error')}", 1)
+    out = os.path.abspath(args.to)
+    if os.path.exists(out) and os.listdir(out):
+        die(f"{out} is not empty; restore only into an empty directory", 2)
+    os.makedirs(out, mode=0o700, exist_ok=True)
+    m = json.load(open(os.path.join(src, MANIFEST), encoding="utf-8"))
+    proc = _decrypt_stream(os.path.join(src, m["archive"]["file"]), identity)
+    with tarfile.open(fileobj=proc.stdout, mode="r|gz") as tar:
+        for ti in tar:
+            name = os.path.normpath(ti.name)
+            if not ti.isfile() or name.startswith(("/", "..")) or os.path.isabs(name):
+                continue
+            target = os.path.join(out, name)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "wb") as fh:
+                shutil.copyfileobj(tar.extractfile(ti), fh)
+    proc.wait()
+    print(json.dumps({"restored": args.name, "to": out}))
+    return 0
+
+
+def cmd_init_key(args) -> int:
+    if not shutil.which("age-keygen"):
+        die("age-keygen is missing (dnf install age)", 2)
+    out = os.path.abspath(args.identity_out)
+    if os.path.exists(out):
+        die(f"{out} exists; refusing to overwrite an identity", 2)
+    gen = subprocess.run(["age-keygen"], capture_output=True, text=True, check=True)
+    ident = gen.stdout
+    pub = next((ln.split(":", 1)[1].strip() for ln in (gen.stdout + gen.stderr).splitlines()
+                if ln.startswith("# public key:") or ln.startswith("Public key:")), "")
+    if not pub.startswith("age1"):
+        die("could not read the public key from age-keygen", 2)
+    print("Choose your RECOVERY PASSPHRASE (age asks twice). It is never stored anywhere.",
+          file=sys.stderr)
+    # age -p reads the passphrase from the terminal and the identity from stdin.
+    enc = subprocess.run([age_bin(), "-p", "-o", out], input=ident.encode())
+    del ident
+    if enc.returncode != 0:
+        die("age -p failed; no key was saved", 2)
+    os.chmod(out, 0o600)
+    os.makedirs(config_dir(), exist_ok=True)
+    rpath = os.path.join(config_dir(), "backup_recipients.txt")
+    with open(rpath, "a", encoding="utf-8") as fh:
+        fh.write(pub + "\n")
+    print(json.dumps({"recipient": pub, "recipients_file": rpath, "encrypted_identity": out,
+                      "next": "Move the encrypted identity OFF this server (phone, password "
+                              "manager); delete it here. Restores need it + your passphrase."}, indent=1))
+    return 0
+
+
+def cmd_pull_shell(args) -> int:
+    """SSH forced command (read-only). SSH_ORIGINAL_COMMAND: index | latest | get NAME FILE."""
+    dest = args.dest or backup_dir()
+    cmdline = os.environ.get("SSH_ORIGINAL_COMMAND", " ".join(args.words or [])).split()
+    if cmdline and cmdline[0] == "cindro-backup-pull":
+        cmdline = cmdline[1:]
+    out = sys.stdout.buffer
+    if cmdline == ["index"]:
+        write_index(dest) if os.path.isdir(dest) else None
+        path = os.path.join(dest, "index.json")
+        out.write(open(path, "rb").read() if os.path.exists(path)
+                  else json.dumps({"format": INDEX_FORMAT, "latest": None, "backups": []}).encode())
+        return 0
+    if cmdline == ["latest"]:
+        p = os.path.join(dest, "LATEST")
+        if not os.path.exists(p):
+            return 3
+        out.write(open(p, "rb").read())
+        return 0
+    if len(cmdline) == 3 and cmdline[0] == "get" and NAME_RE.match(cmdline[1]) \
+            and cmdline[2] in (MANIFEST, ARCHIVE):
+        p = os.path.join(dest, cmdline[1], cmdline[2])
+        if not os.path.isfile(p):
+            print("not found", file=sys.stderr)
+            return 3
+        with open(p, "rb") as fh:
+            shutil.copyfileobj(fh, out)
+        return 0
+    print("refused: allowed commands are `index`, `latest`, `get <name> manifest.json|"
+          f"{ARCHIVE}`", file=sys.stderr)
+    return 2
+
+
+def cmd_authorized_key(args) -> int:
+    key = args.pubkey.strip()
+    if not key.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-")):
+        die("expected an OpenSSH public key line (ssh-ed25519 AAAA... name)", 2)
+    me = os.path.abspath(sys.argv[0])
+    print(f'command="{me} pull-shell",restrict {key}')
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="cindro-backup", description="encrypted cindro-core backups")
+    ap.add_argument("--dest", help="backup directory (default $CINDRO_BACKUP_DIR or <data>/backups)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--keep", type=int)
+    r.add_argument("--recipient", action="append", help="age recipient (repeatable)")
+    r.add_argument("--json", action="store_true")
+    v = sub.add_parser("verify")
+    v.add_argument("name", nargs="?")
+    v.add_argument("--all", action="store_true")
+    v.add_argument("--identity")
+    v.add_argument("--json", action="store_true")
+    li = sub.add_parser("list")
+    li.add_argument("--json", action="store_true")
+    p = sub.add_parser("prune")
+    p.add_argument("--keep", type=int)
+    rs = sub.add_parser("restore")
+    rs.add_argument("name")
+    rs.add_argument("--to", required=True)
+    rs.add_argument("--identity")
+    ik = sub.add_parser("init-key")
+    ik.add_argument("--identity-out", default="cindro-backup-identity.age")
+    ps = sub.add_parser("pull-shell")
+    ps.add_argument("words", nargs="*")
+    ak = sub.add_parser("authorized-key")
+    ak.add_argument("pubkey")
+    args = ap.parse_args(argv)
+    return {"run": cmd_run, "verify": cmd_verify, "list": cmd_list, "prune": cmd_prune,
+            "restore": cmd_restore, "init-key": cmd_init_key, "pull-shell": cmd_pull_shell,
+            "authorized-key": cmd_authorized_key}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

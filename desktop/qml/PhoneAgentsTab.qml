@@ -331,9 +331,10 @@ Item {
 
                 ColumnLayout {
                     anchors.centerIn: parent; spacing: 10
-                    ArcReactor {
-                        size: 52; tint: Theme.textFaint; spinning: tab.listLoading
+                    BotFace {
+                        size: 52
                         Layout.alignment: Qt.AlignHCenter
+                        state: tab.listLoading ? "working" : "idle"
                     }
                     Text {
                         Layout.alignment: Qt.AlignHCenter
@@ -449,7 +450,7 @@ Item {
             anchors.fill: parent
             visible: tab.configMode
             contentWidth: width; contentHeight: _cfgCol.implicitHeight + 24; clip: true
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
 
             ColumnLayout {
                 id: _cfgCol; width: parent.width; spacing: 16
@@ -570,7 +571,7 @@ Item {
                             text: Math.round(tab.configSpeed * 100) / 100 + "×"
                             color: Theme.accent; font.family: Theme.fontMono; font.pixelSize: 13; font.weight: Font.Medium
                         }
-                        Slider {
+                        CindroSlider {
                             id: _spSlider; Layout.fillWidth: true
                             from: 0.5; to: 2.0; value: tab.configSpeed
                             onMoved: tab.configSpeed = Math.round(value * 20) / 20

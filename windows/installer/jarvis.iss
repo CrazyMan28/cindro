@@ -41,6 +41,10 @@ SolidCompression=no
 #else
 Compression=lzma2
 SolidCompression=yes
+; Use every core: the LZMA2 pass over the ~220 MB payload is single-threaded by
+; default (minutes of wall-clock on the CI VM). Block threads cost a sliver of size.
+LZMANumBlockThreads=4
+LZMAUseSeparateProcess=yes
 #endif
 ; Cindro emblem icon on the installer itself + Add/Remove Programs
 ; (the app/shortcut/taskbar icon comes from the exe's embedded RC icon —
@@ -63,6 +67,33 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "autostart"; Description: "Start the Cindro daemon when I sign in"; GroupDescription: "Startup:"
+; M4 / E21.06: "What may bots use on this PC?" Bots run on cindro-core; while this
+; PC is on, the server may borrow only what's ticked. The app's connect setup
+; pre-fills from these and saves them as this PC's lend settings when it pairs.
+Name: "lend_files"; Description: "Your files (folders you pick, synced both ways)"; GroupDescription: "What may bots use on this PC? (only while it's on; bots keep working on the server when it's off)"
+Name: "lend_apps"; Description: "Windows apps (in an isolated desktop, not your screen)"; GroupDescription: "What may bots use on this PC? (only while it's on; bots keep working on the server when it's off)"
+Name: "lend_claude"; Description: "Claude Code (runs on this PC only, never on the server)"; GroupDescription: "What may bots use on this PC? (only while it's on; bots keep working on the server when it's off)"
+Name: "lend_real"; Description: "Your real screen (asks every time; unticked = never)"; GroupDescription: "What may bots use on this PC? (only while it's on; bots keep working on the server when it's off)"
+; E22.01: thin client — this PC connects to cindro-core (bots run there) instead of
+; running its own daemon + engine. jarvis-launch.vbs reads client-mode.ini.
+Name: "clientmode"; Description: "Connect this PC to my Cindro server (bots run there; this PC only lends tools)"; GroupDescription: "Mode:"; Flags: unchecked
+
+[Dirs]
+Name: "{userappdata}\Cindro"
+
+[INI]
+; E21.06: read by the app (Bridge::lendDefaults) on its connect setup.
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "files"; String: "true"; Tasks: lend_files
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "files"; String: "false"; Tasks: not lend_files
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "desktop"; String: "true"; Tasks: lend_apps
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "desktop"; String: "false"; Tasks: not lend_apps
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "claude"; String: "true"; Tasks: lend_claude
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "claude"; String: "false"; Tasks: not lend_claude
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "real"; String: "ask"; Tasks: lend_real
+Filename: "{userappdata}\Cindro\lend-defaults.ini"; Section: "lend"; Key: "real"; String: "never"; Tasks: not lend_real
+; E22.01: thin client (client) vs the full standalone stack on this PC (standalone).
+Filename: "{userappdata}\Cindro\client-mode.ini"; Section: "cindro"; Key: "mode"; String: "client"; Tasks: clientmode
+Filename: "{userappdata}\Cindro\client-mode.ini"; Section: "cindro"; Key: "mode"; String: "standalone"; Tasks: not clientmode; Flags: createkeyifdoesntexist
 
 [Files]
 ; The whole staged payload (binaries + Qt runtime + engine folder + node server).
@@ -85,7 +116,7 @@ Type: files; Name: "{app}\cindro-tui.exe"
 ; The shortcut launches the WHOLE stack (engine + phone + daemon + UI) via the
 ; HIDDEN VBS launcher (wscript) — so jarvisd + the engine start with NO console
 ; window; only cindro-sidebar (the GUI) appears. Cindro icon kept.
-Name: "{group}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\jarvis-launch.vbs"""; IconFilename: "{app}\{#MyAppExeName}"
+Name: "{group}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\jarvis-launch.vbs"""; IconFilename: "{app}\{#MyAppExeName}"; AppUserModelID: "Cindro.Desktop"
 ; Terminal UI v2 — launched via cindro-tui.cmd, which brings the daemon (+engine)
 ; up first if they aren't running (the TUI is a control-WS client; launched cold
 ; after a reboot the raw exe would open offline) and then runs cindro-tui.exe.
@@ -97,7 +128,7 @@ Name: "{group}\Cindro Terminal (TUI)"; Filename: "{app}\cindro-tui.cmd"; IconFil
 ; server.ts (a partially-staged payload would otherwise show a broken shortcut).
 Name: "{group}\Cindro Web Dashboard"; Filename: "{app}\cindro-web.cmd"; IconFilename: "{app}\{#MyAppExeName}"; Check: WebDashboardStaged
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\jarvis-launch.vbs"""; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\jarvis-launch.vbs"""; IconFilename: "{app}\{#MyAppExeName}"; AppUserModelID: "Cindro.Desktop"; Tasks: desktopicon
 
 [Run]
 ; Bring up the full stack with NO terminal: engine + phone + daemon (all hidden) +

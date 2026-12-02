@@ -34,24 +34,41 @@ concurrency:
 
 jobs:
   build-test:
-    runs-on: [self-hosted, Linux, X64]
-    # 90 min (1h30) — the self-hosted Proxmox runner host gets IO/CPU-starved and a build
-    # that normally takes ~15 min can crawl. 30 min was cancelling healthy-but-slow builds.
+    # GitHub-hosted (switched from the self-hosted fleet on 2026-10-04; the
+    # self-hosted version is kept in .github/workflows-selfhosted/).
+    runs-on: ubuntu-latest
     timeout-minutes: 90
-    # Prebuilt: all deps baked in. The local registry on the runner host serves it,
-    # so the "pull" is instant + layer-cached (no 550MB download, no 533-pkg install).
     container:
-      image: localhost:5000/jarvis-ci:latest
+      image: fedora:44
 
     steps:
-      # Deps are in the image — just assert the toolchain is present (fails fast +
-      # clearly if the image is stale/broken) instead of installing anything.
-      - name: Verify toolchain (baked into the image)
+      # GitHub-hosted: the same fedora:44 environment as the self-hosted jarvis-ci
+      # image, with infra/ci-image/Dockerfile's package list installed per run
+      # (the local registry that served the prebuilt image isn't reachable here).
+      - name: Install build deps (infra/ci-image/Dockerfile package set)
+        run: |
+          dnf -y install --setopt=install_weak_deps=False \
+            gcc-c++ cmake ninja-build pkgconf-pkg-config git tar gzip xz \
+            curl file findutils which patchelf \
+            qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtquickcontrols2-devel \
+            qt6-qtwebsockets-devel qt6-qtmultimedia-devel qt6-qtsvg-devel \
+            qt6-qtwayland qt6-qtwayland-devel layer-shell-qt-devel \
+            extra-cmake-modules libsodium-devel qrencode-devel libsecret-devel openssl-devel \
+            python3 python3-pip python3-devel python3-pytest python3-websockets python3-cryptography python3-pynacl \
+            desktop-file-utils fuse fuse-libs xcb-util-cursor \
+            mesa-libGL-devel mesa-libEGL-devel unzip \
+            chromium sway grim foot wl-clipboard wayland-devel libxkbcommon-devel \
+            xkeyboard-config dejavu-sans-fonts dejavu-sans-mono-fonts age openssl ShellCheck
+
+      - name: Verify toolchain
         run: |
           cmake --version && ninja --version && qmake6 --version
           test -d /usr/lib64/cmake/Qt6 && echo "Qt6 + toolchain present"
 
       - uses: actions/checkout@v4
+
+      - name: Built-in desktop tool catalog is current
+        run: env -u PYTHONPATH python3 scripts/generate_desktop_catalog.py --check
 
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -62,8 +79,134 @@ jobs:
       - name: Test (ctest, offscreen)
         run: QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 
+      - name: Executive onboarding smoke (daemon, device, desktop)
+        env:
+          PYTHONPATH: ""
+        run: |
+          python3 scripts/onboarding_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/onboarding_pair_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/native_capabilities_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/action_continuation_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/connector_actions_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/mcp_gateway_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/reminder_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/video_review_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/judge_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/chat_widgets_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/phone_setup_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/workspace_conflict_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/workspace_retention_smoke.py --jarvisd build/daemon/jarvisd
+
+      # E07: cindro-watchdog / cindro-backup / unit files, against the jarvisd just built
+      # (crash-loop stop + phone alert, secrets-grep over a decrypted backup, ...).
+      # E03: the cindro-core installer, guard, provision host flow, cindro-pair, migration
+      # (openssl for the re-wrapped secrets, ShellCheck for the shell scripts).
+      - name: Packaging script tests (watchdog, backup, units, cindro-core installer)
+        env:
+          PYTHONPATH: ""
+          CINDRO_TEST_JARVISD: build/daemon/jarvisd
+        run: python3 -m pytest packaging/tests -q -p no:cacheprovider
+
+      # Require the real Chromium/extension regression against fixture pages.
+      # This browser-only lab is separate from OS-isolation acceptance.
       - name: Engine pytest (regression gate)
+        env:
+          CINDRO_TEST_CHROMIUM: /usr/bin/chromium-browser
+          CINDRO_REQUIRE_BROWSER_LAB: "1"
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install -e ./computer-use
           python3 -m pytest computer-use/tests -q
+
+      - name: Real Sway capture and input (required, unprivileged compositor)
+        env:
+          PYTHONPATH: ""
+        run: |
+          useradd --create-home cindro-test
+          runuser -u cindro-test -- env CINDRO_REQUIRE_DESKTOP_STACK=1 \
+            python3 -m pytest computer-use/tests/test_video_source.py -q -p no:cacheprovider
+
+  # ---------------------------------------------------------------------------
+  # Redesign gates (E01/E02). Small, independent jobs; the build-test job above is unchanged.
+  # Hosted runners don't export a host PYTHONPATH, but blank it anyway (AGENTS.md: it breaks venvs).
+
+  # Design tokens/face spec are in sync with every generated file, the spec tests pass, and the
+  # acceptance suite + traceability matrix are structurally sound (no daemon needed here; the live
+  # run is acceptance-nightly.yml).
+  design-and-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install test deps
+        run: python3 -m pip install pytest websockets
+      - name: Design tokens are up to date
+        run: python3 design/gen_tokens.py --check
+      - name: Design spec tests
+        run: python3 -m pytest design -q
+      - name: Acceptance suite (static)
+        run: python3 scripts/acceptance/run.py --static --json acceptance-out/report.json
+      - name: Traceability and stage gates
+        run: python3 scripts/acceptance/trace.py --json acceptance-out/trace.json --markdown acceptance-out/trace.md
+      - name: Acceptance harness unit tests
+        run: python3 -m pytest scripts/acceptance/tests -q
+      - name: Publish the matrix (pending count) in the job summary
+        if: always()
+        run: |
+          if [ -f acceptance-out/trace.md ]; then cat acceptance-out/trace.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-static
+          path: acceptance-out/
+          if-no-files-found: ignore
+
+  # outpost-mcp / proxmox-mcp pytest suites (E02.06; not run in CI before). uv installs the exact
+  # locked deps from each package's uv.lock, like the dev box.
+  python-mcp-packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [outpost-mcp, proxmox-mcp]
+    env:
+      PYTHONPATH: ""
+    defaults:
+      run:
+        working-directory: ${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Install locked deps (with the dev group)
+        run: uv sync --frozen --group dev
+      - name: pytest
+        run: uv run --frozen --group dev python -m pytest -q
+
+  # outpost-agent (Go) unit tests (E02.06).
+  outpost-agent-go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: outpost-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: outpost-agent/go.mod
+          cache-dependency-path: outpost-agent/go.sum
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...

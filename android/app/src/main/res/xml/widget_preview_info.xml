@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="230dp"
+    android:minHeight="180dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="3"
+    android:updatePeriodMillis="0"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:previewImage="@drawable/widget_preview"
+    android:previewLayout="@layout/widget_jarvis"
+    android:initialLayout="@layout/widget_jarvis"
+    android:configure="com.cindro.app.widget.WidgetConfigActivity"
+    android:description="@string/widget_preview_description" />

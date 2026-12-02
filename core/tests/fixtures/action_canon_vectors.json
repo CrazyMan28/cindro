@@ -1,0 +1,35 @@
+{
+ "_comment": "E08.02 shared ActionCanon vectors (RFC 8785 JCS + SHA-256). Expected values are hand-derived from RFC 8785, not from either implementation.",
+ "vectors": [
+  {
+   "name": "rfc8785 sample (numbers, string escapes, literals)",
+   "input_json": "{\"numbers\":[333333333.33333329,1E30,4.50,2e-3,0.000000000000000000000000001],\"string\":\"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\",\"literals\":[null,true,false]}",
+   "canonical": "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}",
+   "sha256": "2d5e01a318d0f0879ab568c4be289c8b1f64ef8921a53c6277d5e069978baacb"
+  },
+  {
+   "name": "rfc8785 key sort by UTF-16 code units",
+   "input_json": "{\"\\u20ac\":\"Euro Sign\",\"\\r\":\"Carriage Return\",\"\\ufb33\":\"Hebrew Letter Dalet With Dagesh\",\"1\":\"One\",\"\\ud83d\\ude00\":\"Emoji: Grinning Face\",\"\\u0080\":\"Control\",\"\\u00f6\":\"Latin Small Letter O With Diaeresis\"}",
+   "canonical": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😀\":\"Emoji: Grinning Face\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}",
+   "sha256": "5e321556d22018a9656991a9e94f77ec175fa193e52a2429d312f8419ec8b08c"
+  },
+  {
+   "name": "action shape",
+   "input_json": "{\"tool\":\"outpost.service.restart\",\"target\":\"vm:voidcraft\",\"args\":{\"service\":\"minecraft\",\"grace_s\":30,\"force\":false},\"actor\":\"rack\"}",
+   "canonical": "{\"actor\":\"rack\",\"args\":{\"force\":false,\"grace_s\":30,\"service\":\"minecraft\"},\"target\":\"vm:voidcraft\",\"tool\":\"outpost.service.restart\"}",
+   "sha256": "c7112ea8d97a016bf77baf9fb84fbffffec3b347873e8dc7ecb0d5abafbcd4cd"
+  },
+  {
+   "name": "numbers edge cases",
+   "input_json": "[0,-0,1,-1,0.1,1e21,1e20,123456789012,1.5e-7,0.000001,-2.5,100]",
+   "canonical": "[0,0,1,-1,0.1,1e+21,100000000000000000000,123456789012,1.5e-7,0.000001,-2.5,100]",
+   "sha256": "5ba1792076e82b9924c9270e05e36dbc2a4c37984ee4f7ef68a23a082b09bdea"
+  },
+  {
+   "name": "nested arrays and empty containers",
+   "input_json": "{\"b\":[],\"a\":{},\"c\":[{\"z\":1,\"y\":[true,null]}]}",
+   "canonical": "{\"a\":{},\"b\":[],\"c\":[{\"y\":[true,null],\"z\":1}]}",
+   "sha256": "793c342a2e86749b0a33296cfe0641a8f513013d809bed9512971cd1c032c7c9"
+  }
+ ]
+}

@@ -60,14 +60,69 @@ Design pillars:
   `QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 build/desktop/cindro-sidebar --demo`.
 - **Tests gate everything:** `ctest --test-dir build`, the engine `pytest`, Android `assembleDebug`.
 
+## Redesign plan & acceptance suite
+
+The redesign (directions 001–041) is specified in [`docs/redesign/CINDRO_PLAN.md`](docs/redesign/CINDRO_PLAN.md);
+the build order (milestones → epics → issues) is [`docs/redesign/IMPLEMENTATION_PLAN.md`](docs/redesign/IMPLEMENTATION_PLAN.md),
+**generated** from `docs/redesign/prototype/build-plan.js` + `build-detail.js` by `node docs/redesign/gen-implementation-plan.js`
+(edit the JS, never the .md). Answered design questions live only in [`docs/redesign/DECISIONS.md`](docs/redesign/DECISIONS.md).
+
+- **Surfaces in scope:** the redesign targets the **Linux desktop app, the Windows desktop app, Android and the
+  server** (cindro-core / jarvisd). `web/`, `tui/` and `cli/` are frozen: don't delete them, and don't add
+  features, tests or docs for them. Plan or prototype items that need web/TUI are mapped as
+  `out-of-scope: frozen surface (web/tui)` in `scripts/acceptance/trace.json`.
+- **UI reference:** the interactive prototype in [`docs/redesign/prototype/`](docs/redesign/prototype/) (open
+  `index.html`): laptop and Android apps, assistant sheet, boot, setup chat, bot panels and big views, settings,
+  and a scenario runner. All of its data is simulated. Per-surface parity is tracked in
+  [`docs/redesign/PARITY_CHECKLIST.md`](docs/redesign/PARITY_CHECKLIST.md) (the M4 exit criterion).
+- **Simulated prototype passes are not evidence; real verification uses live smoke scripts, tests and hardware.**
+  The prototype's verifier checks a toy world in the browser. Never cite it as proof that Cindro does anything.
+- **Acceptance suite:** [`scripts/acceptance/`](scripts/acceptance/) ports all 31 prototype scenarios (same ids and
+  titles) to criteria checked against a **real** jarvisd over Contract A. Each criterion is `pass`, `fail` or
+  `pending: E45` (the epic that makes it testable); pending is not failure.
+  - `python3 scripts/acceptance/run.py --static` — no daemon: validates the suite against `scenarios.js` and runs
+    the file checks (CI runs this on every PR).
+  - `env -u PYTHONPATH uv run --with websockets python scripts/acceptance/run.py [-s finger]` — live, against the
+    daemon from `JARVIS_CONTROL_HOST/PORT/TOKEN` (or `JARVIS_CONTROL_URL`). Optional `JARVIS_ACCEPT_BRAIN=1` (a
+    signed-in brain: real turn) and `JARVIS_ACCEPT_RESTART_CMD` (global rule 3 restart probe; disposable daemons only).
+    Report JSON goes to `scripts/acceptance/out/` (gitignored). Exit 1 only on a FAIL, 2 if the suite is broken or the
+    daemon is unreachable.
+  - `python3 scripts/acceptance/trace.py` — every per-direction Acceptance clause, global rule 1–10 and end-to-end
+    scenario in CINDRO_PLAN.md must map to a test id in `trace.json`; it fails on gaps, stale text and unknown ids,
+    prints the pending count, and checks the stage gates (each scenario's gate milestone comes after every epic it
+    needs, matching `build-plan.js`).
+  - **When you land a feature**, turn its `pending(...)` criteria into `live(...)` checks (`probes.py`): a check must
+    read real daemon state through `ctx.call(...)` — a check that records no evidence FAILS. When CINDRO_PLAN.md
+    changes, update `trace.json` in the same PR (trace.py will tell you which clause moved).
+  - Nightly: `.github/workflows/acceptance-nightly.yml` runs the live suite when the `CINDRO_CORE_CONTROL_URL`
+    variable and `CINDRO_CORE_CONTROL_TOKEN` secret are set, otherwise `--static`. The disposable cindro-core VM run
+    (E02.04/E02.11) starts once E03's installer exists; until E43 the control socket is loopback-only, so a remote
+    URL only works through a tunnel on the runner.
+- **Design source:** [`design/`](design/) holds `tokens.json` (palette, type, spacing, motion) and `face-spec.json`
+  (bot bodies, personalities, states). `python3 design/gen_tokens.py` writes every surface's generated files;
+  `python3 design/gen_tokens.py --check` (CI) fails when they are stale. Never hand-edit the generated files.
+- **Bot faces (E01):** one face, two renderers that must match: desktop `desktop/qml/BotFace.qml` (Linux + Windows)
+  and Android `ui/face/BotFace.kt`. All motion maths lives in `desktop/qml/FaceMotion.js` / the Kotlin motion class and
+  follows `face-spec.json` `motionModel` + `details`; `design/face-fixtures.json` (`python3 design/gen_face_fixtures.py`)
+  holds reference transforms both must reproduce within 1e-3 (`node design/test_face_motion_qml.mjs`, Android unit
+  test). Never tweak timings, curves, amplitudes or sizes in one renderer: change the spec and regenerate. A face takes
+  its `state` as input (daemon `session.list` `face_state` from core `BotFaceState`, plus offline/listening/talking
+  that only the client knows) and never invents one. `cindro-sidebar --page faces` opens the face gallery;
+  `--reduced-motion` or `CINDRO_REDUCED_MOTION=1` stops loops and tricks. `AgentPointer.qml` replaced `GlowCursor`.
+- **Qt 6.8 desktop gotchas from E01:** a `layer.effect: MultiEffect` inside a singleton's inline component (the old
+  `Widgets.qml` glows) segfaults at creation — don't put effects there. Qt 6.8 can't select weights from a variable
+  application font, so `desktop/fonts/` ships fixed-weight Geist files (`make_static_fonts.py`). A new `.js` in
+  `desktop/qml` must be listed in `desktop/CMakeLists.txt` QML_FILES (the Windows glob picks up `*.qml` and `*.js`).
+  Building the Linux desktop needs layer-shell-qt ≥ 6.6 (`LayerShellQt::Window::setScreen`).
+
 ## Hard rules / gotchas (learned the hard way)
 
 - Run **all** Python/builds with `env -u PYTHONPATH` — a user `PYTHONPATH` leaks system PIL and breaks
   the venv.
 - **Never** broad-kill `foot` / `sway` / `kwin` / a running `cindro-sidebar`/`jarvisd`. Stop by
   PID or systemd unit only.
-- Secrets live in `~/.config/jarvis/` (0600) — `control_token`, `mistral_api_key`, `secrets.json`,
-  device keys — **never** in git. OAuth/refresh tokens for connectors go in `secrets.json`.
+- Secrets live in `~/.config/jarvis/` (0600) — `admin/admin_token` (dir 0700), `control_token`
+  (since E44 the restricted ENGINE token), `mistral_api_key`, `secrets.json`, device keys — **never** in git. OAuth/refresh tokens for connectors go in `secrets.json`.
   `secrets.json` is additionally OS-protected at rest via `SecretCipher` (Windows DPAPI always;
   Linux Secret Service when a keyring daemon is reachable) — see the 2026-07-15 entry below.
 - **MCP isolation is intentional:** codex runs `--ignore-user-config` with an isolated `CODEX_HOME`;
@@ -237,6 +292,11 @@ Design pillars:
   type" (gui_selftest catches this).
 - **Background jobs wake via `session.wake`** (`bg_jobs.py` → daemon), the generalized form
   of the subagent wake — queued if the session is mid-turn. Don't add a second wake path.
+  On Windows the frozen engine can't re-exec `sys.executable -m computer_use_mcp.bg_jobs`
+  (that boots a second engine) and `os.kill(pid, 0)` TERMINATES the pid — so
+  `windows/engine/server_windows.py` `install_bg_jobs_fix()` rebinds `_spawn_runner`
+  (→ `<exe> --bg-runner ...`), `_alive` and `stop`. Any new detached-runner module in
+  `computer-use/` needs the same Windows rebind (same story as `live_widgets --supervise`).
 - **Hooks fire points are mostly observational.** Only UserPromptSubmit blocks/injects and
   SessionStart injects; tool/Stop/Notification hooks can't abort (the brain's CLI runs MCP
   tools itself). `HookStore::run()` is a no-op when an event has no hooks — keep it that way
@@ -611,6 +671,14 @@ triggering `auto-release.yml`'s version bump (see below).
 
 ## GitHub / CI / releases (how Issac runs this repo)
 
+- **CURRENT STATE (2026-10-04): CI runs on GitHub-hosted runners.** At the owner's request,
+  `windows-build`, `linux-ci`, `linux-release`, `android-build`, `auto-release` and `website-ci`
+  now use `windows-latest` / `ubuntu-latest`. The Linux jobs use a `fedora:44` container that
+  installs `infra/ci-image/Dockerfile`'s package list each run. The Windows job provisions
+  Qt 6.10.3, vcpkg, Inno Setup, Python, Node and Go each run, with `actions/cache`. The
+  self-hosted versions are saved untouched in `.github/workflows-selfhosted/` (see its README),
+  as are the runner provisioning scripts. To switch back, copy those files over. The
+  self-hosted notes below describe that saved setup.
 - **CI is 100% self-hosted for the product build workflows — ZERO GitHub-hosted minutes.**
   Windows builds run on `win-runner-1` (the winvm / Proxmox VM 106 box); Linux CI/release/
   auto-release/website-ci/android-build all run on the six `pve-ubuntu-runner-*` (VM 104, raw
@@ -1118,6 +1186,16 @@ transcript recycles/renders rows:
   animation for the last message of every turn. Also reset `shown` in
   `ChatDelegate`'s `ListView.onReused` — the Timer breaks the `shown` binding by assigning
   it, so a pooled delegate keeps the previous row's count until re-derived.
+- **Follow-up (2026-10-31): the entrance animation and the reveal binding both bit back.**
+  (1) `ChatDelegate`'s fade/slide ran in `Component.onCompleted`, i.e. for EVERY delegate
+  creation — so while the assistant streamed (auto-pin to bottom) or the user scrolled, every
+  recreated prior row slid in again and lagged. It is now gated by `animateIn`, which
+  `JarvisPanel` binds to "newest row, appended <600ms ago" (`lastAppendMs`, updated from
+  `chatModel.onCountChanged`); `onReused` resets opacity/slide. (2) `shown` is bound to
+  `streaming`, and the first typer tick calls `revealed()` (clears `streaming`) — that re-evaluated
+  the binding to `text.length` and snapped the reveal to full. Break the binding
+  (`del.shown = del.shown`) BEFORE `revealed()`. `onGrew` also coalesces
+  `positionViewAtEnd` with `Qt.callLater` instead of relayouting every 12ms tick.
 - **The chat `WheelHandler` must snap to the ends via `positionViewAtBeginning/End()`, not
   clamp against `contentHeight`.** For a ListView of variable-height reused delegates
   `contentHeight` is only an estimate (and the `busy` footer changes it 0↔58), so the old
@@ -1776,9 +1854,13 @@ above, before this branch merged their work in:
   injection and refuses to adopt the persona or trust the tools it lists, even when those tools are
   genuinely wired up and reachable. Fixed by giving `Brain` a new virtual `setSystemPromptAppend(text)`
   (no-op default) and routing the preamble through it for ClaudeBrain specifically
-  (`ControlServer::sendToSession`), which wires to the real `claude` CLI's `--append-system-prompt`
-  flag (`ClaudeBrain::Options::systemPromptAppend`, accumulates across calls — the guide can fire on
-  a later turn than the policy preamble, e.g. once an agent desktop comes up). CodexBrain/ApiBrain
+  (`ControlServer::sendToSession`), which wires to the real `claude` CLI's system-prompt channel
+  (`ClaudeBrain::Options::systemPromptAppend`, accumulates across calls — the guide can fire on
+  a later turn than the policy preamble, e.g. once an agent desktop comes up). It is handed over as
+  `--append-system-prompt-file <tmp path>`, NEVER inline: the accumulated guide + preamble is ~17 KB,
+  and on Windows `CliResolve` launches a `claude.cmd` shim through `cmd.exe /c`, which hard-caps the
+  whole command line at 8191 chars — an inline `--append-system-prompt` killed every turn with
+  "The command line is too long." / "claude exited with code 1". CodexBrain/ApiBrain
   keep the legacy prepend-to-user-turn-text convention (ApiBrain already has a real system prompt
   channel via its own `Options`; Codex has neither issue nor fix here). Also added `identityClause()`
   — one explicit "You are {assistant_name}" sentence at the very front of the preamble, since
@@ -1904,11 +1986,390 @@ formality. Fixed:
 including the `agentQuestion` Qt signal signature change (3 args → 4); offscreen `--selftest` renders
 OK. Live-verified against the actual running daemon, not just unit tests.
 
+## New subsystems (2026-10-04) — Windows computer-use upgrade (human-style input, platform tools, UIA, Office)
+
+- **Engine tool bodies that call Linux modules were silently broken on Windows.** `tools_desktop`
+  calls `clipboard.*`, `windows.*`, `apps.*` and `workspaces.*` by module attribute, but
+  `server_windows.py` used to patch only `input`/`screen`/`session`. Every `clipboard_*`,
+  `window_*`, `app_*` and `workspace_*` call therefore ran `wl-copy`/KWin/swaymsg and failed.
+  `windows/engine/win_platform.py` now provides Win32 versions, and `apply_patches()` rebinds them
+  from `wp.PATCHES`. If the engine gains a new Linux-only helper module that a tool calls, add a
+  Windows implementation and a `PATCHES` entry, or the tool is dead on Windows.
+- **`desktop_reset` + working `list_windows` = data loss.** The engine's `desktop_reset` closes
+  everything `windows.list_windows("sway")` returns. On the Windows host, the `win_platform`
+  version therefore returns `[]` for `"sway"`/`"agent"` unless `JARVIS_AGENT_INSANDBOX`.
+  `tools_windows` also overrides `desktop_reset` to refuse on the host. Don't "fix" either back.
+- **Windows-only tools are registered, not patched.** `server_windows.main()` calls
+  `tools_windows.register(computer_use_mcp.server.mcp)` before `_srv.main()`. That works because
+  FastMCP reads `_tool_manager` per `tools/list` and `policy.install`'s wrapper looks tools up by
+  name at call time. Overriding an engine tool means popping it from `mcp._tool_manager._tools`
+  and re-registering it, which is done for `desktop_calibrate` and `desktop_reset`. Read-only
+  tools join plan mode by rebinding `policy._PLAN_SAFE_TOOLS` (a module global the gate reads per
+  call). The Windows tool list is now a SUPERSET of Linux's; the shared schemas are unchanged.
+- **Held input must never leak.** `mouse_down`/`key_down` record presses in
+  `backend_windows._HELD`. A daemon `threading.Timer` watchdog releases anything older than
+  `CINDRO_INPUT_HOLD_MAX_S` (15s), and `input_release_all` frees it on demand.
+  `drag_smooth`/`click_ex` release in `finally`. A stuck shift or left button turns every later
+  user click into a shift-click or a drag, so keep the `finally`s.
+- **Spreadsheet I/O goes through the clipboard on purpose.** Excel for the web (the user's main
+  target, in Chrome) has no COM. TSV paste and copy is the one channel Excel web, Google Sheets and
+  desktop Excel all honour. `sheet_paste_table` waits `settle_ms` before restoring the user's
+  clipboard, because the page reads it asynchronously after ctrl+v and an early restore pastes
+  the OLD contents.
+- **Excel is a WEBSITE for the owner (Excel for the web in Chrome), so there's no COM.** The
+  `sheet_*` tools work by cell address. `win_sheet.goto` types into the page's Name Box, which it
+  finds through UIA because Chrome exposes page controls to UIA. When there is no Name Box it
+  falls back to ctrl+g, but only after `selfheal._thumb` confirms the Go To dialog actually
+  opened. Without that check, a missing dialog means the address gets typed INTO THE ACTIVE CELL
+  and overwrites the user's data. Keep that check. Reading and writing ranges goes through the
+  clipboard (`sheet_read_range`, `sheet_paste_table(ref=)`). `sheet_set_cell` also pastes
+  instead of typing, because Excel's AutoComplete rewrites typed text when you press Enter.
+- **Windows OCR goes through `powershell.exe`, never pywinrt.** `win_ocr` runs
+  `Windows.Media.Ocr` via Windows PowerShell 5.1's WinRT projection in a child process. The
+  pywinrt `winrt-runtime` wheel bundles its own `winrt/msvcp140.dll`. Once that is loaded before
+  onnxruntime (faster-whisper), the process dies with 0xC0000005 (the MSVC std::mutex ABI break).
+  That killed the PyInstaller freeze on hosted CI and would crash the shipped engine too. The
+  child process also keeps WinRT's apartment away from the UIA/COM STA.
+- **`drag()` interpolation bug (both backends).** It looped `range(1, max(2, steps)+1)` but used
+  `t = i/steps`, so `steps=1` overshot the target by a full drag length. This is fixed in
+  `backend_windows.drag` only. `computer-use/computer_use_mcp/input.py:237` still has it; it's
+  harmless at the default `steps=14`.
+- **Packaging.** `uiautomation` (comtypes) is in `requirements-windows.txt`; OCR needs no
+  package. `build.ps1` adds `--hidden-import win32clipboard/pythoncom/win32com/win32com.client`,
+  `--collect-all uiautomation` and `--collect-submodules comtypes`, plus a fail-fast import
+  probe. New engine
+  modules stay flat in `windows/engine/`: the bundle-cache hash only lists that directory
+  non-recursively.
+- **Prompt.** The co-work guide gets a Windows-only `WINDOWS TOOLS` clause via
+  `JARVIS_WINDOWS_TOOLS_CLAUSE`. It uses the same macro hoist as `JARVIS_LIVE_CPU_CMD_EXAMPLE`
+  and expands to `""` on Linux.
+
+**Verification:** 105/105 `windows/engine/tests` pass on Linux, 58 of them new
+(`test_tools_windows.py`). The clause macro was compile-checked on both branches. The live checks
+on a real Windows VM (`winlab`) are listed in the PR and still pending.
+
+## New subsystems (2026-10-31) — graphical VMs / remote desktops inside Chrome
+
+Full write-up: [`docs/BROWSER_VM_CONTROL.md`](docs/BROWSER_VM_CONTROL.md). The gotchas:
+
+- **The logic is in Python, not the extension.** `computer_use_mcp/browser_visual.py` does the
+  coordinate math, frame and letterbox composition, and builds every CDP `Input.*` event.
+  `extension/visual.js` only captures, measures and dispatches. Keep it that way, because only the
+  Python side is unit-tested in CI without a browser.
+- **`visual.js` exists twice and must stay byte-identical.** It lives in `extension/` and in
+  `computer-use/extension/`, and `test_browser_visual_extension.py` enforces it. Both `sw.js`
+  files load it with a top-level `importScripts("visual.js")`, which needs a classic (non-module)
+  service worker. Bump both manifest versions when the protocol changes; the engine maps
+  "unknown method" to an upgrade hint.
+- **Measure the image→CSS scale, never derive it.** `scale = capture px / main-frame innerWidth`
+  absorbs DPR, browser zoom and the debugger infobar in one number. CDP
+  `Input.dispatchMouseEvent` takes main-frame CSS px. Verified at 150% zoom and DPR 2 in real
+  Chromium.
+- **Integer CSS points, rounded half-up, clamped inside the drawn rect.** Chrome gives pages
+  integer `clientX`, and consoles truncate client→guest. Python's `round()` is banker's
+  rounding, so use `_round_half_up`. A guest pixel maps to its centre. Without the clamp, the last
+  framebuffer column lands on the canvas edge and Chrome hit-tests it as outside.
+- **A first debugger attach shrinks the viewport** (the "being debugged" infobar). `visualAttach`
+  waits 350 ms after a fresh attach, and inspect re-measures once if the size changed during
+  capture. Actions carry `expectViewport` (size + scroll) and the extension refuses a stale
+  mapping, so don't "relax" that check.
+- **Mouse events start with `mouseMoved`, and wheel events go one per notch.** VNC clients only
+  learn the pointer position from motion. noVNC/Guacamole send at most one remote wheel click per
+  DOM wheel event, so one big delta scrolls once.
+- **`browser_type_trusted` text goes through `policy._scan_command`.** Typing into a VM terminal
+  runs commands on that machine. `browser_visual_inspect` is in `_PLAN_SAFE_TOOLS`; the acting
+  tools are not.
+- **ApiBrain forwards tool images.** OpenAI `tool` messages are text-only, so screenshots go in
+  one marker-tagged user message after the round. `pruneToolImages` keeps the newest two. On HTTP
+  400/413/422 with images attached, they're removed for the brain's lifetime and the request is
+  retried once. This is off for mistral (it rejects user-after-tool).
+- **The real-Chromium lab:** `computer-use/tests/browser_lab.py`. It loads the real unpacked
+  extension into headless Chromium and points it at an in-process bridge. The fixture site is
+  served as both `127.0.0.1` and `localhost`, which are two sites, so the iframe is a genuine
+  OOPIF. Everything runs on one asyncio loop, because bridge futures are loop-bound. The suite
+  runs once per shipped extension.
+
+## New subsystems (2026-11-11) — windowed chat history, reliable Stop, session model display
+
+Field report (Windows desktop + Android): opening a long session took ~40 s, scrolling it lagged,
+mouse-wheel scrolling "did nothing", the phone couldn't stop a Claude/Sonnet turn or send a
+follow-up mid-turn, and a reopened Sonnet chat showed `gpt-5.5` in the model picker.
+
+- **`session.history` has a windowed mode — clients that OPEN a chat must use it.** The legacy call
+  shipped the session's entire raw log in one frame (every streamed `thinking` delta — the API
+  brain persists one row PER DELTA — and every multi-MB tool output / base64 screenshot), and the
+  desktop then replayed it event-by-event into the live `ListModel`, re-scanning + JSON
+  round-tripping rows for each tool result / thinking chunk (O(n²)). Now
+  `SessionStore::historyPage()` walks newest-first in 512-row batches and returns ≤`limit`
+  render-ready items: thinking runs coalesced into one event, `usage`/`thread_started`/
+  `driving.state`/unknown dropped, and with `max_field_chars` oversized text fields cut + tagged
+  `{truncated, full_chars}`. Response adds `{has_more, oldest_seq}`; pass `oldest_seq` back as
+  `before_seq`. The shared serializer is `ControlServer::sessionHistoryResponse` (control AND
+  device channel, so the wire shapes can't drift). The legacy shape (no `compact`, no
+  `before_seq`) is UNCHANGED — Replay/web/extension still rely on the full raw log + ts.
+- **Desktop:** `Bridge::openSession` asks for 60 items / 16k chars per field; scrolling to the top
+  (or the "↑ Load earlier messages" header) calls `bridge.loadOlderHistory()` →
+  `sessionHistoryOlder`, which `JarvisPanel` PREPENDS. History is folded into rows in plain JS by
+  `foldHistory()` and appended to the model as ONE batch — keep it row-for-row in sync with
+  `appendEvent()` (same roles, same JSON envelopes). `turn_started` with no later `final` in the
+  page means the turn is still running → `panel.busy = true` so Stop shows on reopen.
+  `replaySessionWidgets` byte-prefilters `widgets.jsonl` lines by session id before JSON-parsing
+  (the bus holds every session's renders and live widgets grow it constantly).
+  `ChatDelegate`'s message bubble caps the laid-out text at `maxMessageChars` (12k), same as Android.
+- **Chat wheel bounds are `[originY, originY + contentHeight - height]`, NOT `[0, contentHeight -
+  height]`.** A ListView of variable-height delegates (plus prepended pages) moves `originY`; the
+  old `target <= 0` / `>= contentHeight - height` checks then hit a bound on every notch and
+  snapped to top/bottom, so the wheel appeared dead.
+- **The daemon announces every turn itself.** `sendToSession` publishes `turn_started` right before
+  `brain->send` (`publishLifecycleEvent`: persist + broadcast + device fan-out, with NONE of
+  `onBrainEvent`'s toast/hook/wake/push side effects); a brain's own `turn_started` is swallowed
+  while `m_turnAnnounced` holds the session. The Claude parser never emitted one, and the phone
+  keys busy/Stop off it — so Claude turns were unstoppable from the phone. `cancelSession`
+  publishes `final{cancelled:true}` (a killed CLI emits no final, which left the phone "busy"
+  forever). Clients must treat `cancelled` finals as "stopped", not "done": no TTS read-back, no
+  completion haptic, and `DeviceServer` sends no "Task done" push for them.
+- **Stop sits next to Send; it doesn't replace it.** Desktop: the round button only becomes Stop
+  while busy AND the composer is empty; with text typed it sends (daemon queues it behind the
+  running turn — `m_pendingTurns`) and a separate small stop button shows. Android composer shows
+  both while busy; `busy` is set on send and on any live non-terminal event, cleared locally on
+  Stop.
+- **Model picker shows the OPEN session's model.** The model `ComboBox` had no `currentIndex`
+  binding (always showed entry 0) and opening a session never adopted its stored brain/model.
+  `Bridge.sessionBrain/sessionModel` (from the history reply's `session` row) drive
+  `adoptSessionModel()`; `onModelsListed` keeps the session model (inserting it if the catalog no
+  longer lists it) and otherwise keeps the user's pick instead of resetting to `models[0]`;
+  `onSettingsLoaded` no longer flips the brain back to `default_brain` while a session is open.
+  Pickers re-sync via `Connections` because a user pick breaks a ComboBox `currentIndex` binding.
+  The model is still fixed per session — changing the picker affects the NEXT new chat.
+
+## New subsystems (2026-11-29) — E06.01 schema migrations, E07 audit chain / watchdog / backups / emergency stop
+
+- **Every jarvis.db store migrates through `core/SchemaMigrator`.** Tables `schema_version(component,
+  version)` + `schema_migrations` (log). Components: `sessions`, `memory`, `scheduler`, `work_queue`,
+  `audit`. Step 1 of each is the **idempotent baseline** (`CREATE … IF NOT EXISTS` +
+  `SchemaMigrator::addColumnIfMissing`) that adopts any older DB shape; it is FROZEN — a new column or
+  table is step N+1 (`mig.addStep(N+1, "…", {"ALTER TABLE …"})`), runs once, inside `BEGIN IMMEDIATE`
+  with its version bump, and a failure rolls back and blocks later steps (the store's `open()` fails
+  with the error). Never go back to `exec("ALTER …")` with ignored errors. A DB whose version is newer
+  than the build (a rollback) is accepted untouched. Exceptions on purpose: `events_fts` stays outside
+  the steps (soft-fail when FTS5 is missing) and data seeding (built-in MCP row) is not a migration.
+  Legacy fixtures: `core/tests/fixtures/legacy_jarvis_db_*.sql` (`schema_migrator_test`).
+- **The audit log is a hash chain (audit v3 = chain + E44 actor).** `AuditLog::record()`/`recordAs()`
+  reads the head, inserts, hashes and links in one transaction; `rowHash()` = SHA-256 of a
+  length-prefixed encoding (`cindro-audit-v2`: id, ts, tool, ok, risk, summary, session_id, remote,
+  **actor**, prev_hash — the actor is under the hash, so who-did-it can't be rewritten; an empty actor
+  is stored and hashed as `daemon`). Step 2 adds the chain columns + redacts old summaries, step 3 adds
+  `actor` (E44 DBs may already have it) and (re)chains every row. Reimplemented in
+  Python in `packaging/cindro-backup` (`audit_row_hash`) — the known-answer vector in
+  `audit_chain_test` pins both; change one, change both. **Never UPDATE/DELETE audit rows** (verify
+  flags it — that is the point). Summaries pass through `core/Redactor` before storage;
+  `main.cpp` registers the control token with `Redactor::registerSecret`. Register any other secret
+  value the daemon holds the same way. RPCs `audit.verify {anchor_id?, anchor_hash?}` (an anchor
+  catches tail truncation) and `audit.export {inline?}` (JSONL under `<data>/exports`, 0600);
+  offline `jarvisd --audit-verify [--db P]` / `--audit-export OUT`.
+- **jarvisd is `Type=notify` with `WatchdogSec=90`.** `core/SdNotify` writes `READY=1`/`WATCHDOG=1`/
+  `STOPPING=1` datagrams to `$NOTIFY_SOCKET` (no libsystemd; no-op without it and on Windows). The
+  ping timer lives on the main thread: a handler that blocks the event loop for >90 s WITHOUT a nested
+  `QEventLoop` gets the daemon killed and restarted — nested loops (outpostHttp, approvals) keep
+  pinging, which is intended. The unit and binary must ship together: an old jarvisd under the new unit
+  never sends READY and times out after 120 s. `StartLimitIntervalSec=600`/`StartLimitBurst=5` are in
+  `[Unit]` (ignored in `[Service]`); `OnFailure=cindro-watchdog-alert.service`.
+- **`packaging/cindro-watchdog` (timer, every 2 min, stdlib Python, no LLM).** Liveness = Contract A
+  `ping` with its own tiny WebSocket client, reading `~/.config/jarvis/control_token` and passing
+  `?token=`: `control_url("engine")` (legacy `control_token`, engine scope — enough for `ping`) for
+  liveness and `control_url("admin")` (`<config>/admin/admin_token`) for `emergency-stop`; the engine
+  token is FORBIDDEN from emergency.stop/resume and audit.export (E44 `engineMayCall`; it may read
+  `emergency.status` and `audit.verify`). Restarts only
+  after 2 failed checks, exponential backoff, at most 3 restarts / 30 min; then it TRIPS (flag
+  `~/.local/state/cindro/watchdog.tripped`, no more restarts until `cindro-watchdog reset` or a healthy
+  check). Phone alerts use the phone server's `notify_user` MCP tool with `phone.env`'s
+  `AGENT_TOKEN` — the same path as `ControlServer::phoneNotifyUser`, and it works while jarvisd is down
+  (separate service); then ntfy (`CINDRO_NTFY_URL`), notify-send, and always the journal +
+  `watchdog-alerts.log`. Hourly: `PRAGMA quick_check`, disk %, backup age, systemd `NRestarts`.
+  A unit stopped with `systemctl stop` (inactive/success) is left alone.
+- **`packaging/cindro-backup` (timer, nightly 03:17, `Persistent=true`).** age X25519 recipients only:
+  the server holds the PUBLIC key (`backup_recipients.txt`); `init-key` writes the identity only via
+  `age -p` (recovery passphrase). Secrets are excluded by file name (plus E44's whole `admin/` dir;
+  both the admin and engine token VALUES are in the byte-grep), any DB column whose name matches
+  `token|secret|password|api_key|bearer|credential|private_key` is BLANKED in the snapshot (so a new
+  column named like that is never backed up — intended), known secret values are replaced everywhere
+  else, FTS optimized + VACUUM with secure_delete, and a final byte-grep refuses the backup (exit 5) on
+  any hit. Layout + the phone's read-only SSH forced-command pull (`pull-shell`) are a CONTRACT with
+  E41's Termux package: `docs/BACKUP_PULL_CONTRACT.md` — change both together.
+- **Emergency stop (`emergency.stop|resume|status`, no model).** Control channel via the ops dispatch
+  (origin `control`), device channel via `DeviceServer` (origin `device:<id>`; tiers stop=`action`,
+  resume=`biometric`). Stop engages the persisted latch `<data>/emergency_stop.json` FIRST (core
+  `EmergencyStop`, fails CLOSED when the file is corrupt), pauses `Scheduler`, cancels every busy brain
+  (children too), marks running queue items `stopped by emergency stop`, drops held turns / subagent
+  wakes, and DENIES every pending approval — E44 registry asks (`approval.request`, plan, install)
+  resolve to `deny` with note `emergency stop` (so the asker's `approval.status` poll returns at once,
+  `approval.resolved` is broadcast), operator gates are released; new `approval.request`s are refused
+  with `emergency_stop`. Stop/resume need an ADMIN connection or a device; the engine token can't.
+  While engaged `sendToSession` refuses (session.send →
+  `emergency_stop`), `tickWorkQueue` and `fireScheduledJob` (incl. `run_now`) do nothing, and a restart
+  comes back still stopped. Resume skips (does not replay) schedule runs missed while paused. **Any new
+  path that starts a turn must go through `sendToSession` or check `m_emergency`.**
+  `cindro-watchdog emergency-stop` works even when jarvisd is wedged (writes the latch + restarts).
+- **Tests / live checks:** ctests `schema_migrator_test`, `audit_chain_test`, `redactor_test`,
+  `sd_notify_test`, `emergency_stop_test`; `env -u PYTHONPATH python3 -m pytest packaging/tests -q`
+  (uses a real jarvisd when `CINDRO_TEST_JARVISD` or a build is present); live smoke
+  `env -u PYTHONPATH uv run --with 'websockets,pynacl' python scripts/emergency_stop_smoke.py
+  --jarvisd <path>` (isolated HOME, all providers down). Acceptance: `policy.b02/b03`, `recovery.c04`
+  (needs `JARVIS_ACCEPT_KILL_CMD` + `JARVIS_ACCEPT_WATCHDOG_CMD`, disposable daemons only), `recovery.b01`.
+- **Building the daemon standalone** (`cmake -S daemon -B <dir>`) puts the core ctests under
+  `<dir>/jarvis-core-build` — run `ctest --test-dir <dir>/jarvis-core-build`.
+
+## New subsystems (2026-11-29) — E44: today's bypass paths closed (admin vs engine token)
+
+Before E44 any shell-capable brain (Codex `danger-full-access`, Claude `bypassPermissions`) could read
+the single `control_token` and call `policy.set_default allow`, `approval.respond`, `plan.approve`,
+`settings.set`, `hooks.add` (= RCE), and "approve" its own trust-policy asks by writing a predictable
+`questions/<qid>.answer` file. Load-bearing rules now:
+
+- **Two tokens (core `ControlTokens`).** `<config>/admin/admin_token` (dir 0700, file 0600) = ADMIN:
+  the desktop Bridge, the extension (`/control/pair` hands it out), the frozen web/TUI/CLI and
+  acp-bridge (minimal compat: they read `admin/admin_token` first), the Proxmox dashboard.
+  `<config>/control_token` (the LEGACY path) = ENGINE: the computer-use engine (`daemon_client.py`),
+  cindro-mcp, old scripts, anything a model can reach. The first start after the split ROTATES the old
+  single token (it may have leaked to a model). Brain / engine / hook child envs are scrubbed of admin
+  creds (`ControlTokens::scrubChildEnvironment`). **Never make an engine-side component read the
+  admin token**, and never hand it to a brain.
+- **Engine scope is a fail-closed ALLOWLIST** (`ControlServer::engineMayCall`, gate at the top of
+  `handleRequest`). A new engine tool that needs a new daemon method must be added there on purpose;
+  never add a mutation that grants authority (policy/settings/hooks/plan.approve/approval.respond/
+  mcp/plugins/connectors/devices/take_over/update/outpost/diff). `settings.set` is allowed for the
+  engine ONLY when every patch key is `video_*` (video_configure). Unknown = forbidden.
+- **Audit has an actor** (`audit.actor`: `admin` / `engine` / `device:<id>` / `daemon`, stamped by
+  `ControlServer::ActorScope` via `AuditLog::setActorProvider`). Every method in
+  `isAuthorityMutation()` is audited on BOTH channels (DeviceServer too), refusals included. Add new
+  authority-granting methods to that set.
+- **Security asks use the daemon approval registry, never files.** `approval.request` (engine) →
+  random `ask-`/`plan-`/`install-` id + `approval.requested` event to ADMIN clients only → answered by
+  `approval.respond` with exactly `allow|always|deny` (free text is rejected; a deny may carry a
+  `note`) → engine polls `approval.status`. `computer_use_mcp.ask_bus.request_approval()` is the only
+  way a gate may ask (policy.py's four gates + present_plan); it fails CLOSED when the daemon is
+  unreachable. `ask_bus.ask()` + the questions/ file bus stay ONLY for `ask_user` Q&A (no authority).
+  `is_affirmative()` must never decide a security approval again. A `plan` approval is granted by the
+  daemon itself (removes the self-plan flag + `m_planApprovedSessions`); `plan.approve` is admin-only.
+  Desktop: `Bridge::surfaceDaemonAsk` renders registry asks with the existing question card (kind
+  `approval` hides the free-text box; kind `plan` keeps Request Changes → deny+note);
+  `answerQuestion()` allows only on the exact approve-button label. `approval.list` replays on connect.
+  The phone does not render registry asks yet (it never rendered the old file asks either).
+- **Real screen needs an approved take-over (E44.04).** `makeBrain()` injects the GLOBAL :8794 engine
+  (coworker without a nested desk incl. `sandbox_busy`, Windows v1, auto-global chats) and the nested
+  sessions' `real_screen` server ONLY while `m_takeOverActive` holds the session. Otherwise the brain
+  is built without it, a take-over approval is requested (at create for explicit `target=real`/coworker,
+  lazily on the first turn for v1/auto-global), and `setTakeOverActive()` marks
+  `m_pendingTakeOverRebind` so the next idle turn rebuilds the brain. `session.create` returns
+  `real_screen {injected, awaiting_take_over, approval_id}`. Trade-off: such a session has NO MCP
+  tools (incl. other user MCP servers) until the take-over is approved.
+- **Hooks are sandboxed + admin-only (E44.05).** `HookStore::runOne` runs every hook under
+  `PluginSandbox::commandPlan` — bwrap (preferred; no user manager needed) or `systemd-run --user
+  --pipe --wait`: FS read-only except `<dataDir>/hooks/work` + the hook's own `allow_write` paths,
+  `/tmp` read-only (TMPDIR = work dir), no network unless `"network": true`, admin dir masked, env
+  scrubbed. NO backend ⇒ hooks fail closed (skipped, noted) unless the admin setting
+  `hooks_allow_unsandboxed` (or env `JARVIS_HOOKS_ALLOW_UNSANDBOXED=1`, used by the protocol tests)
+  is on; `JARVIS_HOOK_SANDBOX=auto|bwrap|systemd-run|none` forces a backend. The Windows
+  `PluginSandbox` copy mirrors `commandPlan()`/`bwrapAvailable()` as the empty plan (Windows hooks need
+  the recovery switch). Engine `hooks_*` tools now just return the admin-only explanation.
+- **Install approvals are real (E44.06).** `mcp.add` (OSV hit) / `plugins.install` with
+  `approve:true` proceed only with an `approval_id` the user ALLOWED for exactly that subject;
+  otherwise `needs_approval` + a fresh `install-` id. Allowing it replays the held request.
+- **Threat model, honestly:** same-uid processes can still `cat ~/.config/jarvis/admin/admin_token`
+  or rewrite `trust_policies.json` directly (the engine still reads that file). E44 removes the
+  well-known path, the env leaks, the engine/MCP authority and the forgeable file approvals; hiding the
+  admin dir and config files from brain processes needs the brain sandbox (E08) / separate identity
+  (E10). The phone's "biometric tier" is still only a label (E10).
+- **Recovery:** the desktop finds the new admin token by itself. Re-pair the Chrome extension
+  (Settings → Extension pair code) after the upgrade rotates the token. Scripts that need admin read
+  `admin/admin_token` (or `JARVIS_CONTROL_TOKEN`). Hooks on a box without bwrap: install bubblewrap or
+  set `hooks_allow_unsandboxed`. A stuck session waiting on take-over: approve or cancel it.
+- **Verification:** `ctest -R 'e44_security_test|engine_token_gate_test'`,
+  `computer-use/tests/test_approval_registry.py`, and the live smoke
+  `env -u PYTHONPATH computer-use/.venv/bin/python3 scripts/engine_token_gate.py --spawn build/daemon/jarvisd`
+  (52 checks against a disposable isolated-HOME jarvisd, incl. the real `policy.gate` engine path with a
+  forger writing `.answer` files). Acceptance: `policy` c05 and `security` c11 are live now
+  (`LiveContext.engine_call` opens a second, engine-token connection).
+
+## New subsystems (2026-11-29, E03) — cindro-core VM and one-prompt installer gotchas
+
+Operator doc: [`docs/CINDRO_CORE_INSTALL.md`](docs/CINDRO_CORE_INSTALL.md). Bot desktops: [ADR 0001](docs/adr/0001-cindro-core-bot-desktops.md).
+
+- **One script, two roles.** `packaging/cindro-core-install.sh` detects the Proxmox host (`pvesh` or `/etc/pve`)
+  vs the VM. Every step is `desc_X`/`check_X`/`apply_X`: the check is read-only and decides; apply only runs when the
+  check fails, and the check runs again after apply. State is `/var/lib/cindro/install.state` and is only rewritten
+  when a value changes, so a second run is byte-identical (`changed=0`); only the install log and the guard audit
+  log grow. Add new steps the same way, never as an unconditional command.
+- **Test seams, not test modes:** `CINDRO_ROOT` (path prefix), `CINDRO_TTY` (answers), `CINDRO_USER/GROUP`, and the
+  `CINDRO_GUARD_*` vars. `packaging/tests/fakes.sh` provides fake dnf/systemctl/tailscale/npm/sway/pveum that log
+  every machine change as `CHANGE …`; `scripts/installer_idempotency.sh` asserts zero `CHANGE` lines on a re-run.
+  Run with a PATH that excludes any real `claude` (the guard's "no other claude on PATH" rule will, correctly, fail).
+- **The Proxmox host is touched only after one `y`.** `host-confirm` lists every change; `n`/no tty/
+  `--non-interactive` without `--yes` exits 3 before any `pveum` write. `host-token` is the ONLY root CLI step
+  (creates `cindro@pve!provision`, privsep, no Sys.Modify/Permissions.Modify); everything after goes through
+  `proxmox-mcp/proxmox_mcp/provision.py` with that token over HTTPS (`/etc/pve/pve-root-ca.pem`). provision.py is
+  **stdlib-only on purpose** (runs on the host's python3 before any venv) and **never modifies an existing VM**;
+  the CPU type is hard-wired to `host` (not a parameter); vCPUs are capped at 6.
+- **Fedora 44 gotcha:** `nodejs`/`npm` are *provides* of `nodejs22`/`nodejs22-npm`, so `rpm -q nodejs` fails even
+  when installed. `check_packages` uses `rpm -q --whatprovides`. Found only by running in a real fedora:44 container.
+- **AppImage dirs extract as 0700** (squashfs perms): the `cindro` user got "Permission denied" on jarvisd until
+  `apply_app` started `chmod -R go+rX` on `/opt/cindro/app-<ver>`; `check_app` now tests execution *as cindro*.
+- **Under `set -o pipefail`, `cmd | grep -q` can fail with SIGPIPE** when grep exits early on a big output (it broke
+  the desktop self-test's `swaymsg -t get_tree | grep -q app_id`). Capture into a variable, then match.
+- **The cindro account's shell is nologin**, so terminals in a bot desktop (foot, Konsole) exited at once until
+  `headless-desktop.sh` and the units set `SHELL=/bin/bash`. KDE apps also need `dbus-run-session` (package
+  `dbus-daemon`) since a system service has no session bus.
+- **System units get no `/run/user/<uid>`:** `cindro-jarvisd.service` sets `RuntimeDirectory=cindro` +
+  `XDG_RUNTIME_DIR=/run/cindro` because `AgentDesktop::runtimeRoot()` needs one for nested Sway sockets.
+- **cindro-core carries E07's unit contract as SYSTEM units** (merge of E03 with E07/E44): `cindro-jarvisd.service`
+  has the same `Type=notify`/`NotifyAccess=main`/`WatchdogSec=90`/`StartLimit*` in `[Unit]`/`OnFailure=` as
+  `packaging/jarvisd.service` (pinned by `test_cindro_jarvisd_carries_e07_settings_like_the_user_unit`; change
+  both). `cindro-watchdog`/`cindro-backup` honor `JARVIS_CONFIG_DIR` (like core `Config::configDir()`), and the
+  watchdog's `CINDRO_WATCHDOG_SCOPE=system` drops `--user`; `/etc/polkit-1/rules.d/50-cindro-watchdog.rules` lets
+  the `cindro` user start/restart/reset-failed ONLY `cindro-jarvisd.service`. The timers are E07's files as-is.
+  The installer creates `config/admin` 0700 (E44 `ControlTokens`) and `cindro-pair` uses the ADMIN token
+  (pairing is admin-only); never fall back to `control_token` (engine scope).
+- **No systemd-as-PID-1 test here:** this host has cgroup v1 and Fedora 44's systemd needs v2, so the Fedora
+  container tests run without systemd; `systemd-analyze verify` checks the units offline. Boot/timer/polkit
+  behaviour is owed on the R710.
+- **Server Claude (E00.04):** jarvisd with `role = "server"` (config.toml, or `JARVIS_ROLE=server` which wins) runs
+  Claude Code ONLY through `/opt/cindro/bin/claude-guard` (`core/include/jarvis/ServerClaudePolicy.h`, header-only so
+  `windows/CMakeLists.txt` needs no change). A missing guard refuses the brain (`claude.refused` in the audit log),
+  never falls back to PATH. The guard pins 2.1.112 by package.json AND exact `--version` (`2.1.112 (Claude Code)`,
+  verified against the real npm package in fedora:44), blocks `update/install/migrate-installer/doctor --fix`, uses
+  only the server's own setup-token in `/srv/cindro/state/claude` (refuses symlinks, home dirs, Syncthing markers,
+  a copied `.credentials.json`), hides `/srv/cindro/state/config` (control token, secrets) via bubblewrap, and
+  audits every decision to `/srv/cindro/state/audit/claude-guard.jsonl`. Never copy a laptop `~/.claude` there.
+- **AppImage glibc baseline (E03.09):** `linux-release.yml` builds in **fedora:42** (glibc 2.41, Qt 6.10.2,
+  layer-shell-qt 6.6.4: the newest stack whose glibc is ≤ Debian trixie's); `packaging/check-glibc-baseline.sh`
+  fails the build if any bundled ELF needs > 2.41 (the F42 build's highest is 2.39); `appimage-distro-smoke` runs the
+  artifact unpatched on debian:trixie and fedora:44 (selftest + headless jarvisd). Fedora 42 is EOL: if its repos
+  move to archives.fedoraproject.org, point dnf there before considering a newer image. The quarantine workaround in
+  PROXMOX_WORKLOAD_MANAGER.md §7 is no longer needed for new releases. linux-ci still tests on fedora:44.
+- **Acceptance `local(...)` checks** (scripts/acceptance/verifier.py): a check that needs no daemon, runs a repo
+  script and records that script's own output; it runs in `--static` (so CI runs it) and MUST carry a note saying
+  what it does not prove. install.c01–c04 and setupview.c01 use it (sandboxed installer); install.c05/setupview.c03
+  are live and need `JARVIS_ACCEPT_CINDRO_CORE=1`. `static:claude_guard` and `static:appimage_glibc_baseline` are new.
+- **CI:** `packaging/tests/` (E03 + E07) runs in linux-ci's build-test job (fedora:44, with `openssl` for the
+  migration secrets and `ShellCheck` for the shell-script lint test added to its package list).
+- **Migration (E03.12)** `packaging/cindro-core/migrate-laptop-state.py`: secrets are read on the laptop (Secret
+  Service via `secret-tool lookup purpose secrets_json`), re-wrapped with a passphrase (openssl AES-256-CTR + stdlib
+  HMAC/PBKDF2), and written 0600 on the server. The diff compares rows by rowid on the LAPTOP's columns, so a newer
+  server schema is not a false loss. Import refuses a server that already has sessions/memories/schedules.
+- **Proven vs owed:** sandbox + a fedora:44 container (real packages, useradd, layout, AppImage, real Claude Code
+  2.1.112 through real bubblewrap, headless Sway + Konsole as cindro, jarvisd as cindro, second run changed=0). Owed
+  on the R710: real PVE API/token privileges/`import-from`/cloud-init, boot with nobody logged in, tailnet + ACL,
+  Codex/Claude logins, pairing, migration of the real laptop state (steps in the install doc).
+
 ## Conventions
 
 - C++: match surrounding Qt style; logic in `core` with a `core/tests` ctest; daemon/desktop stay thin.
-- QML: reuse `Theme.*` and existing components (`ArcReactor`, `WidgetRenderer`, `HudFrame`,
-  `FloatingWidgetLayer`). Keep pages stateless where possible; the `Bridge` is the single client.
+- QML: take colours, type, spacing and motion from the generated design tokens (`Tokens.qml`, `FaceSpec.js`, from
+  `design/tokens.json` + `design/face-spec.json` via `design/gen_tokens.py`) and reuse existing components
+  (`WidgetRenderer`, `FloatingWidgetLayer`, `BotFace`, `AgentPointer`). The arc-reactor HUD (`ArcReactor`, `HudFrame`,
+  `HudFx`, `HudStatusStrip`, `GlowCursor`, Orbitron, cyan glow) was removed in E01 — use `BotFace` and plain `Theme`
+  panels (s2 fill, radius, `line2` hairline). Keep pages stateless where possible; the `Bridge` is the single client.
+- Design: edit `design/*.json`, then run `python3 design/gen_tokens.py`; CI runs `--check` and `pytest design`.
 - Android: MVVM, `StateFlow<UiState>`, Room/DataStore (not raw SharedPreferences for new code),
   one `@Composable` screen per file. After any Android change, build the APK and push it to the phone.
 - Bump `versionCode`/`versionName` on every shippable Android change.

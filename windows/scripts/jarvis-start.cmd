@@ -18,6 +18,26 @@ rem ============================================================================
 setlocal
 cd /d "%~dp0"
 
+rem Present an existing window before starting any local services.
+if exist "cindro-sidebar.exe" (
+  start "" /wait "cindro-sidebar.exe" --present-if-running
+  if errorlevel 2 exit /b 2
+  if not errorlevel 1 exit /b 0
+)
+
+rem E22.01: THIN CLIENT. Paired with cindro-core (remote_server.json) or installed
+rem as a client (client-mode.ini mode=client): start ONLY the app, which connects
+rem to the remote core. No local engine / outpost / phone server / daemon.
+set "CINDRO_THIN="
+if exist "%USERPROFILE%\.config\jarvis\remote_server.json" set "CINDRO_THIN=1"
+if not defined CINDRO_THIN if exist "%APPDATA%\Cindro\client-mode.ini" (
+  findstr /i /c:"mode=client" "%APPDATA%\Cindro\client-mode.ini" >nul 2>&1 && set "CINDRO_THIN=1"
+)
+if defined CINDRO_THIN (
+  start "" "cindro-sidebar.exe"
+  exit /b 0
+)
+
 rem 0. Windows v2 "beside-you" agent desktop: pick the isolation tier for THIS box
 rem    (sandbox / hyperv / takeover) and export it so the daemon's AgentDesktop
 rem    tiers correctly instead of always defaulting to sandbox (a Home/no-virt box

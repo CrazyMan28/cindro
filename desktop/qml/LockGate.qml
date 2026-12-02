@@ -28,10 +28,14 @@ Item {
 
     property string challengeId: ""
     // "starting" | "waiting" | "denied" | "expired" | "timeout"
+    // | "pin" (no reachable phone: recovery PIN) | "setup" (no phone, no PIN yet)
     property string phase: "starting"
     property bool paired: true
     property bool hasPin: false      // a desktop PIN is set (from settings.get)
     property bool pinError: false    // last PIN attempt was wrong
+    property string pinMessage: ""   // e.g. "locked for 30 minutes"
+    property string setupPin: ""
+    property string setupPin2: ""
 
     function startRequest() {
         gate.phase = "starting"
@@ -47,8 +51,9 @@ Item {
         function onSettingsLoaded(s) {
             gate.hasPin = (s.has_desktop_pin === true)
         }
-        function onPinRejected() {
+        function onPinRejected(message) {
             gate.pinError = true
+            gate.pinMessage = message || ""
             pinShake.restart()
         }
     }
@@ -86,10 +91,17 @@ Item {
         target: bridge
         function onAuthChallengeStarted(challengeId, state, paired) {
             gate.paired = paired
-            // FAIL-OPEN (no phone paired) OR already approved -> unlock now.
-            if (!paired || state === "approved") {
+            if (state === "approved") {   // grace / an older daemon
                 timeoutTimer.stop()
                 gate.unlocked()
+                return
+            }
+            // E10.12: no reachable phone is never a silent unlock.
+            if (state === "pin_required" || state === "pin_setup_required") {
+                timeoutTimer.stop()
+                gate.challengeId = challengeId
+                gate.hasPin = state === "pin_required"
+                gate.phase = state === "pin_required" ? "pin" : "setup"
                 return
             }
             gate.challengeId = challengeId
@@ -116,10 +128,6 @@ Item {
         anchors.fill: parent
         color: Theme.bgDeep
     }
-    HudFx {
-        anchors.fill: parent
-        dense: true
-    }
 
     // Swallow ALL input so nothing underneath is interactable while locked.
     MouseArea {
@@ -134,13 +142,10 @@ Item {
         width: Math.min(parent.width - 64, 420)
         spacing: 22
 
-        ArcReactor {
+        BotFace {
             anchors.horizontalCenter: parent.horizontalCenter
             size: 96
-            spinning: true
-            thinking: gate.phase === "waiting" || gate.phase === "starting"
-            tint: gate.phase === "denied" || gate.phase === "expired"
-                      || gate.phase === "timeout" ? Theme.danger : Theme.accent
+            state: (gate.phase === "denied" || gate.phase === "expired" || gate.phase === "timeout") ? "alert" : (gate.phase === "waiting" || gate.phase === "starting") ? "blocked" : "idle"
         }
 
         Text {
@@ -167,6 +172,8 @@ Item {
                 if (gate.phase === "denied")   return "Sign-in was denied on your phone."
                 if (gate.phase === "expired")  return "The unlock request expired."
                 if (gate.phase === "timeout")  return "Timed out waiting for approval."
+                if (gate.phase === "pin")      return "Your phone can't be reached. Unlock with your recovery PIN."
+                if (gate.phase === "setup")    return "No phone can approve yet. Set a recovery PIN (6–12 digits) — you'll need it whenever your phone can't be reached."
                 return ""
             }
         }
@@ -204,13 +211,14 @@ Item {
         // ---- PIN fallback (reliable local unlock) --------------------------
         Column {
             anchors.horizontalCenter: parent.horizontalCenter
-            visible: gate.hasPin && gate.phase !== "starting"
+            visible: gate.hasPin && gate.phase !== "starting" && gate.phase !== "setup"
             spacing: 9
             topPadding: 6
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: gate.pinError ? "WRONG PIN — TRY AGAIN" : "OR UNLOCK WITH YOUR PIN"
+                text: gate.pinError ? (gate.pinMessage.length ? gate.pinMessage.toUpperCase() : "WRONG PIN — TRY AGAIN")
+                                    : (gate.phase === "pin" ? "RECOVERY PIN" : "OR UNLOCK WITH YOUR PIN")
                 color: gate.pinError ? Theme.danger : Theme.textFaint
                 font.family: Theme.fontDisplay; font.pixelSize: 10; font.letterSpacing: 1.6
                 font.weight: Font.DemiBold
@@ -233,7 +241,7 @@ Item {
                     NumberAnimation { target: pinShakeT; property: "x"; to: -5; duration: 50 }
                     NumberAnimation { target: pinShakeT; property: "x"; to: 0; duration: 50 }
                 }
-                TextField {
+                CindroTextField {
                     id: pinField
                     anchors.fill: parent
                     anchors.leftMargin: 14; anchors.rightMargin: 64
@@ -262,5 +270,61 @@ Item {
                 }
             }
         }
-    }
+    
+        // ---- E10.12 first run: set the recovery PIN ----------------------------
+        Column {
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: gate.phase === "setup"
+            spacing: 9
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: gate.pinError ? (gate.pinMessage.length ? gate.pinMessage.toUpperCase() : "THE PINS DON'T MATCH")
+                                    : "SET A RECOVERY PIN"
+                color: gate.pinError ? Theme.danger : Theme.textFaint
+                font.family: Theme.fontDisplay; font.pixelSize: 10; font.letterSpacing: 1.6
+                font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: 2
+                delegate: Rectangle {
+                    id: setupBox
+                    required property int index
+                    anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
+                    width: 220; height: 44; radius: Theme.radiusSm
+                    color: Theme.surfaceInput
+                    border.width: 1; border.color: Theme.hairlineSoft
+                    CindroTextField {
+                        objectName: setupBox.index === 0 ? "pinNew" : "pinAgain"
+                        anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 14
+                        verticalAlignment: TextInput.AlignVCenter
+                        echoMode: TextInput.Password
+                        inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData
+                        placeholderText: setupBox.index === 0 ? "New PIN" : "Repeat PIN"
+                        color: Theme.text
+                        font.family: Theme.fontMono; font.pixelSize: 18; font.letterSpacing: 4
+                        background: null
+                        onTextChanged: { gate.pinError = false; if (setupBox.index === 0) gate.setupPin = text; else gate.setupPin2 = text }
+                    }
+                }
+            }
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 220; height: 40; radius: Theme.radiusSm
+                color: setGo.containsMouse ? Theme.accent : Theme.accentDim
+                Text { anchors.centerIn: parent; text: "SET PIN AND UNLOCK"; color: Theme.inkOnAccent
+                       font.family: Theme.fontDisplay; font.pixelSize: 12; font.weight: Font.DemiBold }
+                MouseArea {
+                    id: setGo; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (gate.setupPin.length < 6 || gate.setupPin !== gate.setupPin2) {
+                            gate.pinError = true
+                            gate.pinMessage = gate.setupPin.length < 6 ? "6 to 12 digits" : ""
+                            return
+                        }
+                        bridge.setupRecoveryPin(gate.challengeId, gate.setupPin)
+                    }
+                }
+            }
+        }
+}
 }

@@ -28,11 +28,24 @@
 // then the nested sway, removes the per-session config dir, and is idempotent.
 
 #include <QObject>
+#include <QJsonObject>
+#include <QMap>
 #include <QProcess>
 #include <QString>
 #include <QStringList>
+#ifdef Q_OS_LINUX
+#include "jarvis/DesktopPool.h"
+#include "jarvis/DesktopResources.h"
+#include <QJsonArray>
+#include <QSet>
+#endif
 #include <map>
 #include <memory>
+#include <functional>
+#ifdef Q_OS_LINUX
+#include "jarvis/DesktopTask.h"
+#include <QUrl>
+#endif
 
 QT_BEGIN_NAMESPACE
 class QJsonObject;
@@ -42,7 +55,8 @@ namespace jarvis {
 
 // One running agent desktop (nested sway + a bound computer-use engine).
 struct AgentDesktopInfo {
-    QString sessionId;          // owning coworker session id
+    QString sessionId;          // session authenticated by this engine
+    QString ownerKey;           // bot desktop identity, or the ephemeral session id
     int port = 0;               // engine MCP port (8810+)
     QString mcpUrl;             // http://127.0.0.1:<port>/mcp
     QString bearer;             // engine bearer token (per-session)
@@ -52,7 +66,12 @@ struct AgentDesktopInfo {
     qint64 enginePid = 0;       // engine (uv) pid
     int width = 1600;
     int height = 1000;
+    bool suspended = false;     // retains its compositor and open windows
     bool up = false;            // nested sway + engine both health-checked up
+    bool isolated = false;     // verified namespace launch, never a model assertion
+    QByteArray gatewaySigningKey; // host-only Ed25519 authority; never serialized
+    QString state = QStringLiteral("asleep");
+    QString diagnostic;
 
     QJsonObject toJson() const; // omits bearer
 };
@@ -64,6 +83,12 @@ public:
         // Repo root of the upgraded engine (…/computer-use). Defaults to the
         // sibling of the running daemon's source tree.
         QString engineDir;
+#ifdef Q_OS_LINUX
+        QString engineBinary;  // optional bundled engine executable
+        QString sandboxRunner; // installed cindro-desktop-sandbox, or source helper
+        QStringList runtimeAssets; // operator-supplied readonly runtime installations
+#endif
+        int daemonControlPort = 0; // the owning daemon's loopback port
         int basePort = 8810;        // first per-session engine port
         int width = 1600;
         int height = 1000;
@@ -85,17 +110,52 @@ public:
     // already up for the session it is returned as-is. On failure returns a
     // default-constructed (up=false) info and sets *err.
     AgentDesktopInfo ensure(const QString &sessionId, QString *err = nullptr);
+#ifdef Q_OS_LINUX
+    // Permanent server bots share a compositor and state across their sessions.
+    // Engines remain session-bound for policy evaluation and approval attribution.
+    AgentDesktopInfo ensureForBot(const QString &sessionId, const QString &botId,
+                                  const QString &trustDomain, QString *err = nullptr);
+    using Completion = std::function<void(AgentDesktopInfo, QString)>;
+    void ensureForBotAsync(const QString &sessionId, const QString &botId,
+                           const QString &trustDomain, Completion done);
+    void requireIsolation() { m_requireIsolation = true; }
+    bool authorizeNetwork(const QString &sessionId, const QUrl &url);
+    QJsonObject networkDiagnostics(const QString &sessionId) const;
+    void revokeNetwork(const QString &sessionId);
+    void setWorkspaceMounts(const QString &sessionId, const QMap<QString, bool> &mounts,
+                            const QMap<QString, QString> &sources = {});
+    void shutdownAsync(std::function<void()> done);
+    QStringList ownerSessions(const QString &sessionId) const;
+    bool stopOwner(const QString &sessionId);
+    bool stopAll();
+    int activeLimit() const { return m_pool.limit(); }
+    void setActiveLimit(int limit) { m_pool.setLimit(limit); }
+    void requireResourceControl() { m_requireResources = true; }
+    bool requiresResourceControl() const { return m_requireResources; }
+    bool changeResourceBudget(const DesktopBudget &budget, QString *error = nullptr);
+    DesktopBudget resourceBudget() const { return m_budget; }
+    QJsonArray resourceUsage() const;
+    void setProtectedSessions(const QStringList &sessions, bool protectAll = false);
+    bool suspendSession(const QString &sessionId);
+    void touchSession(const QString &sessionId);
+#endif
+#ifndef Q_OS_LINUX
+    // Personal Core namespaces are a Linux capability. Shared gateway code
+    // must fail closed on clients rather than claim host termination.
+    bool stopOwner(const QString &) { return false; }
+    QJsonObject networkDiagnostics(const QString &) const { return {}; }
+    QStringList ownerSessions(const QString &sessionId) const {
+        return has(sessionId) ? QStringList{sessionId} : QStringList{};
+    }
+#endif
 
     // The live info for a session (up=false default if none).
     AgentDesktopInfo info(const QString &sessionId) const;
-    bool has(const QString &sessionId) const
-    {
-        return m_desks.find(sessionId) != m_desks.end();
-    }
+    bool has(const QString &sessionId) const { return info(sessionId).up; }
 
     // Kill the engine + nested sway. Idempotent. The session's port + bearer
-    // RESERVATION is KEPT, so a later ensure() re-provisions an IDENTICAL engine
-    // (same URL + token) — a brain that baked the MCP config at spawn keeps working.
+    // Reservation is kept and reused when the port is available. The gateway
+    // resolves the current route if another listener occupied the reserved port.
     // This is what makes idle-teardown-for-battery safe.
     void teardown(const QString &sessionId);
     void teardownAll();
@@ -129,13 +189,46 @@ public:
     // the daemon must fall back to the GLOBAL :8794 engine for MCP injection.
     static bool nestedDesktopSupported();
 
+signals:
+    void desktopChanged(const QString &sessionId);
+    void provisioned(const QString &ownerKey);
+
 private:
+#ifdef Q_OS_LINUX
+    struct Compositor {
+        ~Compositor();
+        QProcess *process = nullptr;
+        QString runtimeDir;
+        QString confPath;
+        QString profileDir;
+        QString homeDir;
+        QString policyFile;
+        QString sandboxConfig;
+        QStringList storageMounts;
+        QMap<QString, bool> workspaceMounts;
+        QMap<QString, QString> workspaceSources;
+        QByteArray scope;
+        DesktopResources resources;
+        bool suspended = false;
+        bool retired = false; // never reused after revocation or shutdown begins
+        bool freeze(bool on);
+        QMap<int, QString> browserPairings;
+        bool writeBrowserPairings() const;
+        QString waylandDisplay;
+        QString swaysock;
+        qint64 pid = 0;
+    };
+#endif
     struct Desk {
         AgentDesktopInfo info;
+#ifdef Q_OS_LINUX
+        std::shared_ptr<Compositor> compositor;
+#else
         QProcess *sway = nullptr;
+        QString confPath;
+        QString runtimeDir;
+#endif
         QProcess *engine = nullptr;
-        QString confPath;       // generated nested-sway config
-        QString runtimeDir;     // per-session XDG_RUNTIME_DIR for the nested stack
         QString configDir;      // per-session ~/.computer-use clone
     };
 
@@ -143,23 +236,37 @@ private:
     int nextPort() const;
     // Write the nested-sway config (HEADLESS-1 output sized, no bars/idle).
     QString writeSwayConf(const QString &sessionId, int width, int height) const;
-    // Discover the nested compositor's wayland-N + sway-ipc socket created under
-    // `runtimeDir` after the sway process starts. Returns false on timeout.
-    bool discoverSockets(Desk &d, int timeoutMs);
-    // Poll the nested sway IPC for HEADLESS-1 being present.
-    bool waitForHeadlessOutput(const Desk &d, int timeoutMs);
-    // Poll GET <base>/health (bearer) until 200 or timeout.
-    bool waitForEngineHealth(const Desk &d, int timeoutMs);
-    // DEEP readiness: poll GET <base>/ready until 200 {ready:true} or timeout.
-    // /ready does a real grim grab of the nested compositor, so a 200 proves the
-    // engine can actually serve a tool call (closes the first-tool-call race).
-    bool waitForEngineReady(const Desk &d, int timeoutMs);
+#ifdef Q_OS_LINUX
+    AgentDesktopInfo ensureDesktop(const QString &sessionId, const QString &botId,
+                                   const QString &trustDomain, QString *err);
+    DesktopTask provisionDesktop(QString sessionId, QString botId, QString trustDomain, Completion done);
+    bool wrapSandbox(QProcess &process, const Compositor &compositor,
+                     const QString &config, int port = 0, const QString &engineSocket = {}, QString *error = nullptr);
+    bool reserveActiveSlot(const QString &ownerKey);
+    DesktopPool m_pool;
+    DesktopBudget m_budget;
+    bool m_requireResources = false;
+    bool m_requireIsolation = false;
+    bool m_destroying = false;
+    QMap<QString, QList<Completion>> m_startWaiters;
+    QMap<QString, std::coroutine_handle<>> m_operations;
+    QMap<QString, AgentDesktopInfo> m_status;
+    QMap<QString, QMap<QString, bool>> m_workspaceMounts;
+    QMap<QString, QMap<QString, QString>> m_workspaceSources;
+    QSet<QString> m_protectedOwners;
+#endif
     // Generate a per-session bearer token (hex).
     static QString genBearer();
     static void killProc(QProcess *p, int graceMs = 1500);
 
     Options m_opts;
     QString m_lastError;
+#ifdef Q_OS_LINUX
+    std::map<QString, std::weak_ptr<Compositor>> m_compositors;
+    QSet<QString> m_startingOwners;
+    QSet<QString> m_startingSessions;
+    QSet<QString> m_cancelledStarts;
+#endif
     // sessionId -> running desk. std::map (not QHash) because Desk is held by
     // unique_ptr (non-copyable) and QHash is copy-on-write.
     std::map<QString, std::unique_ptr<Desk>> m_desks;

@@ -38,8 +38,6 @@
 QT_BEGIN_NAMESPACE
 class QWebSocketServer;
 class QWebSocket;
-class QNetworkAccessManager;
-class QNetworkReply;
 class QTimer;
 class QJsonObject;
 QT_END_NAMESPACE
@@ -87,29 +85,43 @@ private:
     bool hasAuthedDevice() const;
 
     // Per-connection state.
+    struct Mirror {
+        QString watch;
+        QJsonObject response;
+    };
+
     struct Conn {
         bool authed = false;
+        bool phoneEvents = true; // Existing device clients receive call events by default.
         QString deviceId;        // set once paired/verified
         QByteArray pubkey;       // raw ed25519 (during handshake)
         QString name;
         QByteArray challenge;    // nonce we asked the device to sign
+        QByteArray previewNonce; // client nonce for an optional launcher grant
         QSet<QString> subscribedSessions; // sessions this device created/opened
-        QSet<QString> mirroring;          // sessions whose video this device gets
+        QHash<QString, Mirror> mirroring;  // session IDs to socket-owned relay watches
         QSet<QString> pinnedWidgets;      // live widget ids pinned to this phone's
                                           // home screen (relayed even with no
                                           // session subscription, throttled).
-    };
-
-    // One running MJPEG read of an agent desktop's engine /video/mjpeg, fanned
-    // out to every device that called mirror.start for that session.
-    struct MirrorPump {
-        QNetworkReply *reply = nullptr; // streaming GET on /video/mjpeg
-        QByteArray buf;                 // multipart re-assembly buffer
-        QByteArray boundary;            // multipart boundary (e.g. --frame)
-        int refcount = 0;               // number of subscribed device sockets
+        // E04.01: what the device said it is at hello (kind/platform/role/
+        // machine_id); applied to the registry once it is authenticated.
+        QJsonObject helloInfo;
     };
 
     void handleHello(QWebSocket *client, Conn &c, const QJsonObject &obj);
+    // E04.01/E04.02/E04.09: a device finished authenticating — record what it
+    // is, mark it online, take any dual-boot sibling offline.
+    void onDeviceAuthed(QWebSocket *client, Conn &c);
+    Response devHeartbeat(Conn &c, const Request &req);
+    void sweepOffline();
+    void closeDeviceSockets(const QString &deviceId, const QString &why);
+    QTimer *m_sweepTimer = nullptr;
+public:
+    // Devices ping this often (30 s; JARVIS_DEVICE_HEARTBEAT_MS overrides it for
+    // smoke tests only).
+    static qint64 heartbeatMs();
+    static constexpr int kMissedBeforeOffline = 3;
+private:
     void handleChallengeResponse(QWebSocket *client, Conn &c, const QJsonObject &obj);
     void dispatchAuthed(QWebSocket *client, Conn &c, const Request &req);
 
@@ -120,6 +132,7 @@ private:
     Response devSessionCancel(const Request &req);
     Response devSessionDelete(const Request &req);
     Response devSessionHistory(const Request &req);
+    Response devSessionSubscribe(QWebSocket *client, Conn &c, const Request &req);
     Response devSessionSearch(const Request &req);
     Response devTaskQueue(Conn &c, const Request &req);
     Response devTaskList(Conn &c, const Request &req);
@@ -133,8 +146,7 @@ private:
 
     // Contract C video mirror (biometric tier). mirror.start subscribes the
     // device to a coworker+agent session's nested-desktop video; the daemon
-    // reads the per-session engine's /video/mjpeg and re-publishes each JPEG as
-    // a binary 'mirror.frame' to subscribed phones. mirror.stop unsubscribes.
+    // relays each JPEG as a binary 'mirror.frame'. mirror.stop unsubscribes.
     Response devMirrorStart(Conn &c, QWebSocket *client, const Request &req);
     Response devMirrorStop(Conn &c, QWebSocket *client, const Request &req);
 
@@ -146,16 +158,7 @@ private:
     Response devWidgetPin(Conn &c, const Request &req);
     Response devWidgetUnpin(Conn &c, const Request &req);
 
-    // Start/stop the shared MJPEG pump for a session (ref-counted across
-    // devices). pumpFrame() parses a complete JPEG out of the multipart stream.
-    void startPump(const QString &sessionId);
-    void stopPump(const QString &sessionId);
-    void onPumpReadyRead();
-    void onPumpFinished();
-    void emitMirrorFrame(const QString &sessionId, const QByteArray &jpeg);
-
     void sendJson(QWebSocket *client, const QJsonObject &obj);
-    void sendBinary(QWebSocket *client, const QByteArray &bytes);
     void sendResponse(QWebSocket *client, const Response &resp);
 
     // The capability tier ("read" | "action" | "biometric") for a method, plus
@@ -176,12 +179,6 @@ private:
 
     QHash<QWebSocket *, Conn> m_conns;
 
-    // Video mirror pumps, keyed by session id (shared across subscribed phones).
-    QNetworkAccessManager *m_nam = nullptr;
-    QHash<QString, MirrorPump> m_pumps;
-    // reverse map: streaming reply -> session id (to route ready-read signals).
-    QHash<QNetworkReply *, QString> m_pumpReply;
-
     // ---- Widget bus -> phone forwarding -----------------------------------
     // The model renders widgets to a local file bus (~/.local/share/jarvis/
     // widgets.jsonl) the desktop tails. So a paired PHONE can see them too, the
@@ -190,7 +187,12 @@ private:
     QString widgetsPath() const;
     void startWidgetWatch();
     void readWidgetTail();
+    // Retry binding the tailnet socket if Tailscale wasn't connected at daemon
+    // startup. Polls every 5 s for up to 60 s, then gives up.
+    void tryBindTailnet();
     QTimer *m_widgetTimer = nullptr;
+    QTimer *m_tailnetRetryTimer = nullptr;
+    int m_tailnetRetryCount = 0;
     qint64 m_widgetOffset = 0;
     // Newest widget-record `ts` already broadcast — used only to dedup the
     // retained tail on bus rotation (see readWidgetTail), so a truncation neither

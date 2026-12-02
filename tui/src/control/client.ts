@@ -74,6 +74,7 @@ interface Pending {
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+const WIDGET_LEASE_INTERVAL_MS = 15_000
 
 export class ControlClient {
   private ws: WebSocket | null = null
@@ -81,6 +82,9 @@ export class ControlClient {
   private pending = new Map<number, Pending>()
   private queues = new Map<string, AsyncQueue<Record<string, unknown>>>()
   private subscribed = new Set<string>()
+  private seenSequence = new Map<string, number>()
+  private widgetViewers = new Map<string, number>()
+  private widgetRenewal?: ReturnType<typeof setInterval>
   private handlers: Array<{ match: string; fn: BroadcastHandler }> = []
 
   private connectedFlag = false
@@ -136,6 +140,7 @@ export class ControlClient {
   private setConnected(v: boolean): void {
     this.connectedFlag = v
     if (v) for (const w of this.connectWaiters.splice(0)) w()
+    else this.stopWidgetRenewal()
   }
 
   private waitConnected(timeoutMs: number): Promise<void> {
@@ -220,6 +225,8 @@ export class ControlClient {
             // re-subscribe after reconnect failed — next reconnect retries
           })
         }
+        this.renewWidgetViewers()
+        this.startWidgetRenewal()
 
         await new Promise<void>((resolve) => {
           ws.onclose = () => resolve()
@@ -257,7 +264,14 @@ export class ControlClient {
       const sid = (data.session_id as string) ?? ""
       const q = this.queues.get(sid)
       // Session-scoping defense: only tracked sessions get events.
-      if (q) q.push((data.ev ?? {}) as Record<string, unknown>)
+      if (q) {
+        const seq = data.seq
+        if (typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0) {
+          if (seq <= (this.seenSequence.get(sid) ?? -1)) return
+          this.seenSequence.set(sid, seq)
+        }
+        q.push((data.ev ?? {}) as Record<string, unknown>)
+      }
       return
     }
     if (event) {
@@ -344,7 +358,7 @@ export class ControlClient {
    * session.subscribe as authoritative). Call IMMEDIATELY after
    * session.create so no other chat's events can leak in.
    */
-  async subscribe(sessionId: string): Promise<AsyncQueue<Record<string, unknown>>> {
+  async subscribe(sessionId: string, sinceSeq?: number): Promise<AsyncQueue<Record<string, unknown>>> {
     // ALWAYS hand back a FRESH queue. A queue left over from a previous
     // subscription to this same id still holds its old buffered events (e.g. an
     // earlier todo_write plan). Reusing it drained that stale history into the
@@ -354,14 +368,18 @@ export class ControlClient {
     const q = new AsyncQueue<Record<string, unknown>>()
     this.queues.set(sessionId, q)
     this.subscribed.add(sessionId)
+    if (sinceSeq === undefined) this.seenSequence.delete(sessionId)
+    else this.seenSequence.set(sessionId, sinceSeq)
     await this.sendSubscribe()
     return q
   }
 
   private sendSubscribe(): Promise<Record<string, unknown>> {
+    const sessionIds = [...this.subscribed].sort()
+    const sinceSeq = Object.fromEntries(this.seenSequence)
     return this.call(
       "session.subscribe",
-      { session_ids: [...this.subscribed].sort() },
+      { session_ids: sessionIds, ...(Object.keys(sinceSeq).length ? { since_seq: sinceSeq } : {}) },
       20000,
     )
   }
@@ -373,11 +391,57 @@ export class ControlClient {
   async unsubscribe(sessionId: string): Promise<void> {
     this.queues.delete(sessionId)
     this.subscribed.delete(sessionId)
+    this.seenSequence.delete(sessionId)
     try {
       await this.sendSubscribe()
     } catch {
       // best-effort — the daemon drops dead subscriptions on disconnect anyway
     }
+  }
+
+  /** Hold a Core viewer lease for a visible chat with a live widget. Core
+   * drops the old socket's lease on disconnect. Reconnect restores leases
+   * for the scopes that still have viewers. */
+  watchChatWidgets(sessionId: string): () => void {
+    const count = this.widgetViewers.get(sessionId) ?? 0
+    this.widgetViewers.set(sessionId, count + 1)
+    if (count === 0) this.sendWidgetViewing(sessionId, true)
+    this.startWidgetRenewal()
+
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const remaining = (this.widgetViewers.get(sessionId) ?? 1) - 1
+      if (remaining > 0) {
+        this.widgetViewers.set(sessionId, remaining)
+        return
+      }
+      this.widgetViewers.delete(sessionId)
+      this.sendWidgetViewing(sessionId, false)
+      if (this.widgetViewers.size === 0) this.stopWidgetRenewal()
+    }
+  }
+
+  private sendWidgetViewing(sessionId: string, active: boolean): void {
+    if (!this.connected) return
+    void this.call("widget.viewing", { scope: sessionId, kind: "chat", active }, 10_000).catch(() => {
+      // Older Core versions and dropped connections still allow the static preview.
+    })
+  }
+
+  private renewWidgetViewers(): void {
+    for (const scope of this.widgetViewers.keys()) this.sendWidgetViewing(scope, true)
+  }
+
+  private startWidgetRenewal(): void {
+    if (this.connected && this.widgetViewers.size > 0 && this.widgetRenewal === undefined)
+      this.widgetRenewal = setInterval(() => this.renewWidgetViewers(), WIDGET_LEASE_INTERVAL_MS)
+  }
+
+  private stopWidgetRenewal(): void {
+    if (this.widgetRenewal !== undefined) clearInterval(this.widgetRenewal)
+    this.widgetRenewal = undefined
   }
 }
 

@@ -1,0 +1,309 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls.Basic
+
+// The trusted approval controls and the Core action outcome share one card.
+Item {
+    id: card
+    property var ask: ({})
+    property var bot: ({})
+    property bool compact: true
+    property bool open: false
+    property bool actionable: true
+    property var record: {
+        const history = bridge.actionHistory
+        if (!ask.id) return ({})
+        return history.find(a => a.approval_id === ask.id) || bridge.cachedAction(c.action_id || "")
+    }
+    readonly property var c: ask.card || ({})
+    readonly property bool managed: !!record.action_id
+    readonly property bool canRespond: bridge.connected && actionable && !!ask.id
+        && (!managed || record.status === "awaiting_approval")
+    readonly property bool waiting: canRespond && ask.waiting === true
+    readonly property string risk: record.risk || c.risk || ask.risk || (managed ? "" : "medium")
+    readonly property var choices: c.choices || ["once", "deny"]
+    readonly property string target: record.target_label || record.target || c.target || ""
+    readonly property string reason: record.reason || c.why || ""
+    readonly property string proposal: (record.changes || {}).text || (c.detail || {}).text || ""
+    readonly property string outcome: (typeof record.error === "string" ? record.error
+        : (record.error || {}).message) || record.result_summary || (!managed ? ask.actionError || "" : "")
+    readonly property string approvalOutcome: ask.actionState
+        || (ask.id ? bridge.approvalOutcomes[ask.id] || "" : "")
+    readonly property bool problem: ["failed", "uncertain", "uncertain_execution"]
+        .includes(managed ? record.status : approvalOutcome)
+    readonly property color statusColor: problem ? Tokens.red
+        : (managed ? record.status : approvalOutcome) === "completed" ? Tokens.green
+        : canRespond ? Tokens.amber : Tokens.mut
+    property string responseMessage: ""
+    property bool recoveryPin: false
+    onOpenChanged: if (open && !managed && c.action_id) bridge.inspectAction(c.action_id)
+
+    implicitHeight: col.implicitHeight + 28
+    implicitWidth: 420
+
+    function time(ms) {
+        return ms ? Qt.formatDateTime(new Date(Number(ms)), "MMM d, yyyy h:mm AP") : ""
+    }
+
+    function stateLabel(state) {
+        return ({
+            requested: qsTr("Requested"),
+            evaluating_policy: qsTr("Checking permissions"),
+            awaiting_approval: qsTr("Waiting for your approval"),
+            authorized: qsTr("Authorized"),
+            queued: record.approval_required ? qsTr("Approved · queued for execution") : qsTr("Queued for execution"),
+            executing: qsTr("Executing"),
+            completed: qsTr("Completed"),
+            denied: qsTr("Denied"),
+            expired: qsTr("Expired"),
+            canceled: qsTr("Canceled"),
+            failed: qsTr("Failed"),
+            uncertain: qsTr("Execution outcome uncertain"),
+            uncertain_execution: qsTr("Execution outcome uncertain")
+        })[state] || qsTr("Status unavailable")
+    }
+
+    function continuationLabel(mode) {
+        return ({
+            wait: record.status === "awaiting_approval" ? qsTr("Task suspended until this action resolves") : qsTr("Resume the task with the outcome"),
+            notify: qsTr("Bot can continue · notify it of the outcome"),
+            silent: qsTr("Bot can continue · save the outcome without waking it")
+        })[mode] || ""
+    }
+    function approvalOutcomeLabel(outcome) {
+        return ({
+            allow: qsTr("Approved"),
+            approved: qsTr("Approved"),
+            executing: qsTr("Running the approved action…"),
+            completed: qsTr("Completed"),
+            deny: qsTr("Denied"),
+            denied: qsTr("Denied"),
+            expired: qsTr("Expired"),
+            cancelled: qsTr("Canceled"),
+            canceled: qsTr("Canceled"),
+            failed: qsTr("Failed")
+        })[outcome] || qsTr("Approval outcome unavailable")
+    }
+    function decisionLabel(source) {
+        return ({
+            routine: qsTr("Routine authorization"),
+            allow: qsTr("Policy rule"),
+            standing_grant: qsTr("Standing permission"),
+            classifier: qsTr("Security judge"),
+            hard_deny: qsTr("Security policy block"),
+            mandatory_ask: qsTr("Required approval"),
+            fail_closed: qsTr("Approval required while judge is unavailable"),
+            mode: qsTr("Current security mode")
+        })[source] || ""
+    }
+
+    Connections {
+        target: bridge
+        function onApprovalForwarded(id, code, message) {
+            if (id !== card.ask.id) return
+            card.recoveryPin = ["no_approver", "bad_pin", "locked_out"].includes(code)
+            card.responseMessage = code === "forwarded_to_phone" ? "" : message
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        radius: 16
+        color: card.canRespond ? Qt.tint(Tokens.s1, Tokens.amberDim) : Tokens.s1
+        border.color: card.problem ? Tokens.redDim : card.canRespond
+            ? Qt.rgba(Tokens.amber.r, Tokens.amber.g, Tokens.amber.b, 0.36) : Tokens.line
+    }
+
+    ColumnLayout {
+        id: col
+        anchors.fill: parent
+        anchors.margins: 14
+        spacing: 9
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            BotFace {
+                Layout.alignment: Qt.AlignTop
+                size: 34
+                state: card.canRespond ? "approval" : "idle"
+                bodyName: card.bot.body || "blob"
+                color: card.bot.colour || "#f4f4f5"
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 3
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        Layout.fillWidth: true
+                        readonly property string summary: card.record.label || card.ask.question || card.c.title || qsTr("Approval needed")
+                        text: summary.replace(/^admin wants to /i, "").replace(/^./, letter => letter.toUpperCase())
+                        textFormat: Text.PlainText
+                        color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                    }
+                    Chip {
+                        visible: !!card.risk
+                        Layout.alignment: Qt.AlignTop
+                        kind: card.risk === "high" ? "bad" : card.risk === "low" ? "ok" : "warn"
+                        text: card.risk ? qsTr("%1 risk").arg(card.risk) : ""
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: [card.record.bot_name || card.bot.name || qsTr("Cindro"),
+                           card.time(card.record.created_at || card.ask.at)].filter(Boolean).join(" · ")
+                    textFormat: Text.PlainText
+                    color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: card.managed ? card.stateLabel(card.record.status) : card.canRespond
+                        ? qsTr("Waiting for your approval") : card.approvalOutcomeLabel(card.approvalOutcome)
+                    textFormat: Text.PlainText
+                    color: card.statusColor; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        Text {
+            Layout.fillWidth: true
+            visible: !!card.target
+            text: card.target
+            textFormat: Text.PlainText
+            color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: !!card.reason && (card.managed || !card.compact || card.open)
+            text: card.reason
+            textFormat: Text.PlainText
+            color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: card.managed && !!text
+            text: [card.decisionLabel(card.record.decision_source),
+                   card.continuationLabel(card.record.continuation),
+                   card.record.status === "awaiting_approval" && card.record.expires_at
+                        ? qsTr("Approval expires %1").arg(card.time(card.record.expires_at)) : ""]
+                .filter(Boolean).join(" · ")
+            textFormat: Text.PlainText
+            color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: !!card.proposal
+            text: card.proposal
+            textFormat: Text.PlainText
+            maximumLineCount: card.open ? 20 : 4; elide: Text.ElideRight
+            color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: !!card.outcome
+            text: card.outcome
+            textFormat: Text.PlainText
+            color: card.problem ? Tokens.red : Tokens.fg
+            font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            visible: card.open || Theme.detailedChat
+            radius: 12
+            color: Tokens.s1
+            border.width: 1
+            border.color: Tokens.line
+            implicitHeight: technical.implicitHeight + 20
+            Text {
+                id: technical
+                width: parent.width - 20; x: 10; y: 10
+                text: [card.record.tool || card.c.what, card.record.operation,
+                       card.record.target_label ? card.record.target : "",
+                       card.record.action_id, card.record.task_id, card.ask.id || card.record.approval_id,
+                       card.c.rule ? qsTr("Rule %1").arg(card.c.rule) : "",
+                       card.c.hash ? qsTr("Hash %1").arg(card.c.hash) : "",
+                       (card.c.destinations || []).join(", "),
+                       card.record.result ? JSON.stringify(card.record.result, null, 2).substring(0, 2400) : ""]
+                      .filter(Boolean).join("\n")
+                textFormat: Text.PlainText
+                color: Tokens.mut; font.family: Theme.fontMono; font.pixelSize: 11; wrapMode: Text.WrapAnywhere
+                maximumLineCount: 24; elide: Text.ElideRight
+            }
+        }
+
+        Text {
+            Layout.fillWidth: true
+            visible: card.waiting || (card.canRespond && !!card.responseMessage)
+            text: card.waiting ? qsTr("Waiting for your fingerprint on your phone…") : card.responseMessage
+            textFormat: Text.PlainText
+            color: Tokens.amber; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
+        }
+        RowLayout {
+            visible: card.canRespond && card.recoveryPin
+            Layout.fillWidth: true
+            CindroTextField {
+                id: pin
+                Layout.fillWidth: true
+                placeholderText: qsTr("Recovery PIN")
+                echoMode: TextInput.Password
+                onAccepted: pinButton.clicked()
+            }
+            Btn {
+                id: pinButton
+                text: qsTr("Approve with PIN"); small: true
+                enabledBtn: pin.text.length > 0
+                onClicked: {
+                    if (!enabledBtn) return
+                    bridge.approveWithRecoveryPin(card.ask.id, pin.text)
+                    pin.clear()
+                }
+            }
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
+            Btn {
+                visible: card.canRespond
+                small: true; variant: "amber"; icon: "fingerprint"
+                text: card.waiting ? qsTr("Resend to phone") : qsTr("Approve on phone")
+                onClicked: bridge.decideApproval(card.ask.id, "once")
+            }
+            Btn {
+                visible: card.canRespond && !card.waiting && card.risk !== "high" && card.choices.includes("task")
+                small: true; text: qsTr("For this task")
+                onClicked: bridge.decideApproval(card.ask.id, "task")
+            }
+            Btn {
+                visible: card.canRespond && !card.waiting && card.risk !== "high" && card.choices.includes("standing")
+                small: true; text: qsTr("Always")
+                onClicked: bridge.decideApproval(card.ask.id, "standing")
+            }
+            Btn {
+                visible: card.canRespond
+                small: true; text: qsTr("Deny")
+                onClicked: bridge.decideApproval(card.ask.id, "deny")
+            }
+            Btn {
+                visible: !card.managed && card.canRespond && !card.waiting && (card.c.safer || []).length > 0
+                small: true; variant: "ghost"; text: (card.c.safer || [])[0] || ""
+                onClicked: bridge.decideApproval(card.ask.id, "deny", "Do the safer option instead: " + card.c.safer[0])
+            }
+            Btn {
+                visible: card.record.can_cancel === true
+                small: true; variant: "danger"; text: qsTr("Cancel action")
+                enabledBtn: bridge.connected
+                onClicked: bridge.cancelAction(card.record.action_id)
+            }
+            Btn {
+                visible: card.managed || !!card.c.what || !!card.c.detail
+                small: true; variant: "ghost"; text: card.open ? qsTr("Hide details") : qsTr("Details")
+                onClicked: card.open = !card.open
+            }
+        }
+    }
+}

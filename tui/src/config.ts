@@ -24,11 +24,17 @@ export function dataDir(): string {
 export function controlToken(): string {
   const env = process.env.JARVIS_CONTROL_TOKEN
   if (env) return env.trim()
-  try {
-    return readFileSync(join(configDir(), "control_token"), "utf8").trim()
-  } catch {
-    return ""
+  // E44.01 compat (frozen surface, minimal fix): prefer the ADMIN token;
+  // <config>/control_token is now the restricted engine token (pre-E44 fallback).
+  for (const rel of [["admin", "admin_token"], ["control_token"]]) {
+    try {
+      const tok = readFileSync(join(configDir(), ...rel), "utf8").trim()
+      if (tok) return tok
+    } catch {
+      // try the next location
+    }
   }
+  return ""
 }
 
 export function controlPort(): number {

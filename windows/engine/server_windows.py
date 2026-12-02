@@ -111,11 +111,16 @@ if sys.platform == "win32":
 # Make `import backend_windows` work no matter the cwd.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from computer_use_mcp import apps as _ap  # noqa: E402
+from computer_use_mcp import clipboard as _cb  # noqa: E402
 from computer_use_mcp import input as _i  # noqa: E402
 from computer_use_mcp import screen as _s  # noqa: E402
 from computer_use_mcp import session as _se  # noqa: E402
+from computer_use_mcp import windows as _wn  # noqa: E402
+from computer_use_mcp import workspaces as _ws  # noqa: E402
 
 import backend_windows as bw  # noqa: E402
+import win_platform as wp  # noqa: E402
 
 # Primitive names patched onto each engine module (verified against the engine:
 # every caller reads these as module attributes, and nothing does
@@ -123,6 +128,12 @@ import backend_windows as bw  # noqa: E402
 _INPUT_PRIMS = ("move", "click", "drag", "scroll", "key_press", "type_text")
 _SCREEN_PRIMS = ("take_screenshot", "grab_jpeg_frame")
 _SESSION_PRIMS = ("detect", "get_session", "compositor_hint")
+
+
+# The engine's clipboard / windows / apps / workspaces modules are Linux-only
+# (wl-copy, KWin JS, swaymsg, .desktop files): without these rebinds every
+# clipboard_*, window_*, app_* and workspace_* tool failed on Windows.
+_PLATFORM_MODULES = {"clipboard": _cb, "windows": _wn, "apps": _ap, "workspaces": _ws}
 
 
 def apply_patches() -> None:
@@ -133,6 +144,9 @@ def apply_patches() -> None:
         setattr(_s, n, getattr(bw, n))
     for n in _SESSION_PRIMS:
         setattr(_se, n, getattr(bw, n))
+    for mod_name, funcs in wp.PATCHES.items():
+        for n, fn in funcs.items():
+            setattr(_PLATFORM_MODULES[mod_name], n, fn)
 
 
 # Apply at import so the engine is already Windows-routed once this module loads.
@@ -215,6 +229,98 @@ if sys.platform == "win32":
     _lw.ensure_supervisor = _win_ensure_supervisor
 
 
+# ── Windows fix: background jobs / monitors / wake_me_in never fired ─────────
+# computer_use_mcp.bg_jobs has the SAME three Linux-isms live_widgets had, and
+# every wake path (wake_me_in, bg_start notify-on-done, bg_monitor, bg_watch)
+# goes through them, so on Windows the agent was never woken:
+#   1. _spawn_runner() launches [sys.executable, "-m", "computer_use_mcp.bg_jobs",
+#      "--sleep", "--job", <id>]. In the frozen build sys.executable is
+#      jarvis-engine.exe, which ignores "-m" and boots a SECOND ENGINE (which
+#      fails to bind :8794 and exits) — the sleep/run/monitor runner never runs,
+#      so session.wake is never called. The timer just sits in "sleeping".
+#   2. start_new_session=True is a POSIX no-op, so the runner shares the
+#      engine's console group (the Ctrl-C/Ctrl-Break hazard described above).
+#   3. _alive() probes with os.kill(pid, 0), which on Windows TERMINATES the
+#      target — so bg_status/bg_list on a live timer killed it outright.
+# Fix: relaunch THIS entry point with "--bg-runner <args>" (handled in main())
+# in its own hidden console + process group, probe liveness with
+# OpenProcess/GetExitCodeProcess, and stop() kills the whole tree (os.killpg
+# doesn't exist on Windows; os.kill only ends the top process).
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_CREATE_NO_WINDOW = 0x08000000
+_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+def _bg_runner_argv(args, frozen=None, executable=None) -> list:
+    """Command line that re-enters THIS entry point in bg-runner mode."""
+    frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    exe = executable or sys.executable
+    if frozen:
+        return [exe, "--bg-runner", *args]
+    return [exe, os.path.abspath(__file__), "--bg-runner", *args]
+
+
+def _win_spawn_bg_runner(args) -> int:
+    import subprocess as _sp
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    # Own HIDDEN console (CREATE_NO_WINDOW): not the engine's console group, and
+    # the job's shell children inherit it, so no console windows pop up.
+    # Try to break away from any kill-on-close job object the engine runs in, so
+    # a timer survives an engine restart; fall back if breakaway isn't allowed.
+    base = _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW
+    last_exc = None
+    for flags in (base | _CREATE_BREAKAWAY_FROM_JOB, base):
+        try:
+            p = _sp.Popen(_bg_runner_argv(args), stdin=_sp.DEVNULL,
+                          stdout=_sp.DEVNULL, stderr=_sp.DEVNULL,
+                          creationflags=flags, close_fds=True, env=env)
+            return p.pid
+        except OSError as exc:
+            last_exc = exc
+    raise last_exc  # type: ignore[misc]
+
+
+def _win_kill_tree(pid) -> None:
+    if not pid:
+        return
+    import subprocess as _sp
+    try:
+        _sp.run(["taskkill", "/PID", str(int(pid)), "/T", "/F"],
+                stdin=_sp.DEVNULL, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL,
+                creationflags=_CREATE_NO_WINDOW, timeout=15)
+    except Exception:
+        pass
+
+
+def install_bg_jobs_fix(alive=None) -> None:
+    """Rebind bg_jobs' process primitives to Windows-correct versions."""
+    from computer_use_mcp import bg_jobs as _bj
+    if getattr(_bj, "_cindro_win_fixed", False):
+        return
+    alive = alive or _win_alive
+    orig_stop = _bj.stop
+
+    def _win_stop(jid: str) -> dict:
+        m = _bj._read_meta(jid)
+        # Runner first (its tree contains the job: no setsid on Windows), so it
+        # can't record "failed" + wake when the job dies under it.
+        for key in ("runner_pid", "pid"):
+            pid = m.get(key)
+            if pid and alive(pid):
+                _win_kill_tree(pid)
+        return orig_stop(jid)
+
+    _bj._spawn_runner = _win_spawn_bg_runner
+    _bj._alive = alive
+    _bj.stop = _win_stop
+    _bj._cindro_win_fixed = True
+
+
+if sys.platform == "win32":
+    install_bg_jobs_fix()
+
+
 def main() -> None:
     # Windows supervisor mode: _win_ensure_supervisor() (above) relaunches THIS
     # exe with "--supervise"; run the live-widget supervisor loop, not the server.
@@ -222,10 +328,23 @@ def main() -> None:
         from computer_use_mcp import live_widgets as _lw
         _lw._supervise_loop()
         return
+    # Background-job runner mode (wake_me_in / bg_start / bg_monitor / bg_watch):
+    # _win_spawn_bg_runner() relaunches this entry with "--bg-runner <args>".
+    if len(sys.argv) > 1 and sys.argv[1] == "--bg-runner":
+        from computer_use_mcp import bg_jobs as _bj
+        _bj._main(sys.argv[2:])
+        return
     # Import the heavy server lazily (after patching) so merely importing this
     # module for tests doesn't pull in uvicorn/fastapi/the full tool surface.
-    from computer_use_mcp.server import main as _engine_main
-    _engine_main()
+    from computer_use_mcp import server as _srv
+
+    import tools_windows
+    # Windows-only tools (human-style input, spreadsheet helpers, UI Automation,
+    # Office) on the engine's own FastMCP instance -- tools/list reads the tool
+    # manager per request and the policy gate looks tools up by name at call
+    # time, so registering here (after the server module built its app) is fine.
+    tools_windows.register(_srv.mcp)
+    _srv.main()
 
 
 if __name__ == "__main__":

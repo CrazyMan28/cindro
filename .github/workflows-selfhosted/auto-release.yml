@@ -1,0 +1,95 @@
+# Auto-release on merge to main (AUTO-BUMP — merge = a new release, no manual step).
+#
+# Old behavior (the gotcha): this only tagged when JARVIS_VERSION in the code was
+# bumped. Merging fixes WITHOUT bumping that number → auto-release saw the same
+# version, thought it was already released, and did nothing. So "merge to main" did
+# NOT publish a release unless you also hand-edited the version. Fixed here.
+#
+# New behavior: on every push to main (a merge), find the highest existing vX.Y.Z
+# tag, bump the PATCH (v0.12.7 -> v0.12.8), and create that tag. The pushed tag fires
+# windows-build + linux-release + android-build + ios-build (their `on: push: tags: v*`)
+# which build and ATTACH Cindro-Setup-<ver>.exe + the AppImage + the .apk + the .ipa to a
+# new GitHub Release. No version number to
+# touch by hand — merging is the release. (Want a minor/major bump instead? cut the
+# tag yourself, e.g. `gh release create v0.13.0`; the next auto-bump continues from it.)
+#
+# No `actions/checkout` (linux-ci runs in a root container and leaves root-owned files
+# in _work → a checkout clean step EACCESes). Everything via the REST API (curl).
+#
+# RELEASE_PAT (repo secret, Contents: write): GitHub won't let a GITHUB_TOKEN-created
+# tag trigger other workflows (anti-recursion); the PAT is what lets the new tag fire
+# the release builds. Until it's set, this job no-ops with a warning.
+#
+# Runs on the self-hosted Linux runner (no GitHub-hosted minutes). Manual trigger too.
+#
+# paths-ignore: website/** — the Laravel marketing/billing site has its own lightweight
+# website-ci.yml gate and doesn't ship a versioned product artifact, so a website-only
+# merge shouldn't bump/tag a product release. Codex review (PR #130): website/** alone
+# didn't cover website-ci.yml itself (it lives in .github/workflows/, not website/) — a
+# merge that only edited that CI config still bumped/tagged a product release AND fired
+# every product build workflow for it. Ignore that workflow file too, here and in the
+# five product build workflows' own pull_request paths-ignore.
+name: auto-release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['website/**', '.github/workflows/website-ci.yml']
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+# Serialize auto-release runs so two quick merges don't race on "highest tag + 1".
+# Do NOT cancel in progress — a tagging op must finish; the next run then sees the new
+# tag and bumps from it.
+concurrency:
+  group: auto-release-main
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 10
+    steps:
+      - name: Auto-bump patch + tag (via API, no checkout)
+        env:
+          PAT: ${{ secrets.RELEASE_PAT }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PAT:-}" ]; then
+            echo "::warning::RELEASE_PAT secret not set -> skipping auto-release (a pushed tag needs a real token to trigger the release builds)."
+            exit 0
+          fi
+          api="https://api.github.com/repos/$REPO"
+          auth="Authorization: token $PAT"
+
+          # 1. Highest existing vX.Y.Z tag (version-sorted; ignores non-semver tags).
+          latest=$(curl -fsSL -H "$auth" "$api/tags?per_page=100" \
+            | python3 -c "import sys,json;print(chr(10).join(t['name'] for t in json.load(sys.stdin)))" \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          latest="${latest#v}"
+          [ -z "$latest" ] && latest="0.0.0"
+          echo "latest release tag = v$latest"
+
+          # 2. Bump the PATCH.
+          next=$(python3 -c "a,b,c='$latest'.split('.');print('%d.%d.%d'%(int(a),int(b),int(c)+1))")
+          echo "next = v$next (at $SHA)"
+
+          # 3. Guard: if v$next somehow already exists (re-run), skip cleanly.
+          code=$(curl -s -o /dev/null -w "%{http_code}" -H "$auth" "$api/git/ref/tags/v$next")
+          if [ "$code" = "200" ]; then
+            echo "v$next already exists -> nothing to do."
+            exit 0
+          fi
+
+          # 4. Create the tag ref at the merged commit (PAT -> triggers release builds).
+          resp=$(curl -s -o /tmp/resp.json -w "%{http_code}" -X POST -H "$auth" \
+            "$api/git/refs" -d "{\"ref\":\"refs/tags/v$next\",\"sha\":\"$SHA\"}")
+          if [ "$resp" = "201" ]; then
+            echo "::notice::Tagged v$next at $SHA -> windows-build + linux-release + android-build + ios-build will publish Release v$next."
+          else
+            echo "::error::failed to create tag v$next (HTTP $resp):"; cat /tmp/resp.json; exit 1
+          fi

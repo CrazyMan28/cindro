@@ -115,7 +115,7 @@ Item {
         contentWidth: width
         contentHeight: mainCol.implicitHeight + 24
         clip: true
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
 
         ColumnLayout {
             id: mainCol
@@ -437,19 +437,19 @@ Item {
                         }
                         QtObject { id: _dialType; property int value: 0 }
                     }
-                    TextField {
+                    CindroTextField {
                         id: _pstnField; Layout.fillWidth: true; visible: _dialType.value === 1
                         placeholderText: "Phone number  +1XXXXXXXXXX"
                         background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _pstnField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                         color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; height: 32
                     }
-                    TextField {
+                    CindroTextField {
                         id: _reasonField; Layout.fillWidth: true
                         placeholderText: "Reason  (e.g. Approval needed)"
                         background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _reasonField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }
                         color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; height: 32
                     }
-                    TextField {
+                    CindroTextField {
                         id: _sayField; Layout.fillWidth: true; visible: _dialType.value === 1
                         placeholderText: "Say (TTS spoken on PSTN call)"
                         background: Rectangle { color: Theme.surfaceInput; radius: Theme.radiusXs; border.color: _sayField.activeFocus ? Theme.accent : Theme.hairlineSoft; border.width: 1 }

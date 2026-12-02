@@ -399,6 +399,8 @@ function onFrame(raw) {
 //   final  error{message}  turn_started
 function handleEv(ev) {
   const kind = ev.kind || ev.ev; // tolerate either discriminator
+  // E20.01: anything after an approval means the phone answered it.
+  if (kind !== "approval" && pendingApprovalCards.size) settleAllApprovalCards();
   switch (kind) {
     case "turn_started":
       // New turn: stop any prior live bubble accumulation + drop stale tool ref.
@@ -494,9 +496,12 @@ function diffStat(patch) {
   return { add, del };
 }
 
-// Allow/deny card for a gated turn (approval{approval_id,summary,risk}).
-// Responding calls approval.respond{session_id,approval_id,decision} — the
-// same RPC/shape the desktop's respondApproval() sends.
+// E20.01: a gated turn (approval{approval_id,summary,risk}) is APPROVED ONLY ON
+// THE PHONE, with a fingerprint — the daemon already pushed it there. The side
+// panel never executes an approval itself: it shows where to approve, offers a
+// plain Deny (refusing is always safe), and marks the card answered as soon as
+// the turn moves on (the phone approved or denied it).
+const pendingApprovalCards = new Map(); // approval_id -> {head, btnRow}
 function addApprovalCard(ev) {
   const approvalId = ev.approval_id || "";
   const summary = ev.summary || "Approval requested";
@@ -506,41 +511,56 @@ function addApprovalCard(ev) {
   row.className = "row left";
   const card = document.createElement("div");
   card.className = "widget-card";
-  card.style.cssText = "margin:6px 0;padding:10px 12px;border:1px solid #3D6EFF;border-radius:12px;background:#0C141C;color:#EAF6FF;font-size:13px;";
+  card.style.cssText = "margin:6px 0;padding:10px 12px;border:1px solid rgba(245,165,36,.35);border-radius:14px;background:linear-gradient(180deg,rgba(245,165,36,.06),#09090a);color:#ededef;font-size:13px;";
 
   const head = document.createElement("div");
   head.textContent = (risk ? `[${risk}] ` : "") + summary;
-  head.style.cssText = "margin-bottom:8px;";
+  head.style.cssText = "margin-bottom:6px;font-weight:600;";
   card.appendChild(head);
 
+  const where = document.createElement("div");
+  where.textContent = "Sent to your phone · approve there with your fingerprint.";
+  where.style.cssText = "color:#8d8d95;font-size:12px;margin-bottom:8px;";
+  card.appendChild(where);
+
   const btnRow = document.createElement("div");
-  btnRow.style.cssText = "display:flex;gap:8px;";
-  const mkBtn = (label, decision, primary) => {
-    const b = document.createElement("button");
-    b.textContent = label;
-    b.style.cssText = `padding:5px 14px;border-radius:8px;cursor:pointer;font-size:12px;` +
-      `border:1px solid ${primary ? "rgba(61,214,255,.55)" : "rgba(255,90,90,.5)"};` +
-      `background:${primary ? "rgba(61,214,255,.15)" : "rgba(255,90,90,.12)"};` +
-      `color:${primary ? "#3DD6FF" : "#FF8A8A"};`;
-    b.addEventListener("click", async () => {
-      if (b.disabled) return;
-      [...btnRow.children].forEach((x) => { x.disabled = true; x.style.opacity = "0.5"; });
-      head.textContent += `  — ${decision}`;
-      try {
-        await rpc("approval.respond", { session_id: sessionId, approval_id: approvalId, decision });
-      } catch (e) {
-        addError("approval.respond failed: " + (e && e.message || e));
-      }
-    });
-    return b;
-  };
-  btnRow.appendChild(mkBtn("Allow", "allow", true));
-  btnRow.appendChild(mkBtn("Deny", "deny", false));
+  btnRow.style.cssText = "display:flex;gap:8px;align-items:center;";
+  const deny = document.createElement("button");
+  deny.textContent = "Deny";
+  deny.style.cssText = "padding:5px 14px;border-radius:99px;cursor:pointer;font-size:12px;border:1px solid #2a2a2f;background:#17171a;color:#ededef;";
+  deny.addEventListener("click", async () => {
+    if (deny.disabled) return;
+    deny.disabled = true; deny.style.opacity = "0.5";
+    try {
+      await rpc("approval.respond", { session_id: sessionId, approval_id: approvalId, decision: "deny" });
+      settleApprovalCard(approvalId, "Denied here");
+    } catch (e) {
+      deny.disabled = false; deny.style.opacity = "1";
+      addError("approval.respond failed: " + (e && e.message || e));
+    }
+  });
+  btnRow.appendChild(deny);
+  const waiting = document.createElement("span");
+  waiting.textContent = "Waiting for your phone…";
+  waiting.style.cssText = "color:#f5a524;font-size:12px;";
+  btnRow.appendChild(waiting);
   card.appendChild(btnRow);
 
+  if (approvalId) pendingApprovalCards.set(approvalId, { head, btnRow, where });
   row.appendChild(card);
   els.transcript.appendChild(row);
   scrollDown(true);
+}
+function settleApprovalCard(id, label) {
+  const c = pendingApprovalCards.get(id);
+  if (!c) return;
+  pendingApprovalCards.delete(id);
+  c.btnRow.replaceChildren();
+  c.where.textContent = label;
+}
+// The turn moved on (a tool ran, text streamed, it ended): the phone answered.
+function settleAllApprovalCards() {
+  for (const id of [...pendingApprovalCards.keys()]) settleApprovalCard(id, "Answered on your phone");
 }
 
 // ----------------------------------------------------------- transcript DOM
@@ -1157,6 +1177,18 @@ const BROWSER_PRIMER =
   "1) Use ONLY the browser tools: browser_snapshot (read the page + element refs), " +
   "browser_click, browser_type, browser_navigate, browser_scroll, browser_select, " +
   "browser_tabs. They drive the real Chrome directly and PRECISELY via this extension.\n" +
+  "   GRAPHICAL pages — a VM / remote desktop in a tab (noVNC, Proxmox, Guacamole, " +
+  "SPICE, VMware consoles), a canvas app, or when browser_snapshot says graphical=true: " +
+  "look with browser_visual_inspect (screenshot + surfaces), then act with " +
+  "browser_click_xy / browser_drag_xy / browser_scroll_xy / browser_type_trusted / " +
+  "browser_key_press using x/y measured on that image (verify=true returns a fresh " +
+  "screenshot to confirm the change; re-inspect and retry if it didn't happen). Zoom " +
+  "with browser_visual_inspect(surface='s1') to read small console text. " +
+  "Drag-and-drop whose drop targets only appear WHILE the button is held (highlighted " +
+  "slots, blue circles): drag in steps — browser_mouse_down_xy on the item, " +
+  "browser_mouse_move_xy toward the target, browser_visual_inspect to see the targets, " +
+  "browser_mouse_move_xy onto one, browser_mouse_up_xy to drop. These are " +
+  "still browser tools, inside this Chrome.\n" +
   "2) NEVER use real_screen / desktop_screenshot / mouse_click / mouse_move / key_press / " +
   "type_text or ANY real-screen or full-desktop computer-use tool. Those take over the " +
   "user's whole screen with a big cursor — that is FORBIDDEN here. This agent is " +

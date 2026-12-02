@@ -12,12 +12,16 @@
 // it can live alongside SessionStore on the same on-disk file without clashing.
 
 #include <QDateTime>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QSqlDatabase>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 #include <optional>
+#include <QHash>
+#include <QSet>
+#include <QVariantList>
 
 namespace jarvis {
 
@@ -32,6 +36,23 @@ struct MemoryRow {
     double score = 0.0; // search relevance (0 outside of search())
     QString scope = QStringLiteral("global"); // global|project|agent
     QString entityRef;                        // set when scope=="project"/"agent" (project name / agent id)
+    // ---- E16 layered memory (schema step 2) ----------------------------------
+    // kind: fact | preference | person | project | responsibility | deadline |
+    //       goal (semantic) · procedure | engineering | instruction (procedural)
+    QString kind = QStringLiteral("fact");
+    QString domain;            // trust domain ("" = general; personal | school | business)
+    QString owner;             // bot id for a bot's private memory ("" = the user's)
+    bool shared = true;        // a bot-owned row other permitted bots may read
+    bool pinned = false;       // always offered to the compiler first
+    QString state = QStringLiteral("active"); // active | superseded
+    QString supersededBy;
+    QString provenance = QStringLiteral("user"); // user | model | auto | imported | claude_code | codex | dream | executive
+    double confidence = 1.0;
+    QString sourceRef;         // session id / episode / url it came from
+    QJsonArray evidence;       // [{type, ref, note}]
+    QString derivedFrom;       // memory this was derived from (deleted with it)
+    bool verified = false;     // engineering: verified finding vs hypothesis
+    QString layer() const;     // semantic | procedural
 
     QJsonObject toJson() const;
 };
@@ -62,6 +83,39 @@ struct MemoryLink {
     QString relation = QStringLiteral("relates_to");
     qint64 created = 0;
 
+    QJsonObject toJson() const;
+};
+
+// Who is reading (E16.04). Built from the SESSION ROW (its bot + that bot's
+// trust domain), never from request params. human = the user's own browser.
+struct MemoryAccess {
+    QString bot;              // "" = no bot (plain chat)
+    QStringList domains;      // readable domains besides "" (general); "*" = all
+    bool human = false;
+    static MemoryAccess user() { MemoryAccess a; a.human = true; a.domains = {QStringLiteral("*")}; return a; }
+};
+
+// Write-time metadata for addTyped().
+struct MemoryWrite {
+    QString kind = QStringLiteral("fact");
+    QString domain, owner, sourceRef, derivedFrom;
+    QString provenance = QStringLiteral("user");
+    QString scope = QStringLiteral("global"), entityRef;
+    bool shared = true, pinned = false, verified = false;
+    double confidence = 1.0;
+    QJsonArray evidence;
+};
+
+// Episodic timeline (E16.03).
+struct MemoryEpisode {
+    qint64 id = 0;
+    QString sessionId, bot;
+    QString kind = QStringLiteral("turn"); // turn | task | decision | mistake | handoff
+    QString title, summary;
+    QJsonArray evidence;      // [{type: session|task|commit|pr|url|file, ref}]
+    QString domain;
+    QString project;
+    qint64 ts = 0;
     QJsonObject toJson() const;
 };
 
@@ -188,10 +242,55 @@ public:
     // memories if there are none yet). Bounded to a few hundred nodes.
     QJsonObject graph(const QString &rootId = QString(), int depth = 2);
 
+    // ---- E16 layered memory -------------------------------------------------
+    // E16.20: true when the text carries a password / token / key; every write
+    // path (add, addTyped, replace, supersede, capture) refuses it.
+    static bool looksLikeCredential(const QString &text);
+    QString addTyped(const QString &text, const QStringList &tags, const MemoryWrite &w,
+                     const QString &id = QString());
+    // E16.01 replace keeps scope/kind/owner; a revision row records the old text.
+    bool replace(const QString &id, const QString &text, const QStringList &tags,
+                 const QString &by, const QString &reason);
+    // E16.02: a correction. The old row stays (state=superseded) in history.
+    QString supersede(const QString &oldId, const QString &text, const QStringList &tags,
+                      const QString &by, const QString &reason);
+    QJsonArray revisions(const QString &id);   // newest first, incl. superseded predecessors
+    bool setPinned(const QString &id, bool on);
+    bool setShared(const QString &id, bool on);
+    // ACL'd reads (E16.04). kinds empty = any.
+    QVector<MemoryRow> searchFor(const QString &query, const MemoryAccess &a, int limit = 20,
+                                 const QStringList &kinds = {});
+    QVector<MemoryRow> listFor(const MemoryAccess &a, int limit = 0, const QStringList &kinds = {},
+                               const QString &owner = QString(), bool includeSuperseded = false);
+    QVector<MemoryRow> pinnedFor(const MemoryAccess &a, int limit = 20, const QStringList &kinds = {});
+    bool canRead(const MemoryRow &r, const MemoryAccess &a) const;
+
+    // Episodes (E16.03).
+    qint64 addEpisode(const MemoryEpisode &e);
+    QVector<MemoryEpisode> timeline(const MemoryAccess &a, const QString &sessionId = QString(),
+                                    const QString &kind = QString(), int limit = 50,
+                                    const QString &query = QString());
+    // Usage (E16.06): which memories the compiler injected, and why.
+    void recordUsage(const QString &sessionId, const QString &epoch, int turn, const QJsonArray &items);
+    QJsonArray usage(const QString &sessionId, int limit = 200);
+    QSet<QString> injectedIn(const QString &sessionId, const QString &epoch);
+    // Compactions (E16.15).
+    qint64 recordCompaction(const QString &sessionId, const QJsonObject &c);
+    QJsonArray compactions(const QString &sessionId, int limit = 50);
+    // Embeddings (E16.12, optional).
+    bool setEmbedding(const QString &id, const QVector<float> &v);
+    QHash<QString, QVector<float>> embeddings();
+    // E16.21 diagnostics: rows still referencing an id in any index (tests).
+    int traceCount(const QString &id);
+
 private:
     bool exec(const QString &sql, QString *err = nullptr);
+    void relink(const QString &memId, const QString &text, const QStringList &tags);
+    void pruneOrphanEntities();
+    void addRevision(const MemoryRow &old, const QString &by, const QString &reason);
+    QString aclSql(const MemoryAccess &a, QVariantList *binds, const QString &prefix) const;
+    QVector<MemoryRow> runRows(const QString &sql, const QVariantList &binds);
     bool migrate();
-    bool hasColumn(const QString &table, const QString &column);
     void autoExtractEntities(const QString &memId, const QString &text, const QStringList &tags);
     void backfillEntityExtraction();
     // Known agent entity_refs (i.e. every distinct entity_ref with at least
@@ -216,6 +315,8 @@ private:
     // occasional redundant-but-harmless query, never a correctness bug).
     // Initialized once at open() time via a single SELECT EXISTS(...) check.
     bool m_hasAgentScopedRows = false;
+    QHash<QString, QVector<float>> m_embCache;
+    bool m_embValid = false;
 };
 
 } // namespace jarvis

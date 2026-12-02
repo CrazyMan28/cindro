@@ -1,0 +1,69 @@
+# Linux regression gate: build the UNTOUCHED root project (core + jarvisd +
+# cindro-sidebar with LayerShellQt), run its ctest suite offscreen, and run the
+# computer-use engine's pytest suite. Proves the Windows work left the Linux build green.
+#
+# Runs in a PREBUILT image (Qt 6.11 + layer-shell-qt 6.7, like the dev box —
+# Ubuntu 24.04's apt Qt 6.4.2 is too old). All build deps are baked into the image
+# (infra/ci-image/Dockerfile), hosted in the runner's local registry. So a run does
+# NO per-build package download AND no per-build install/extract — the container
+# starts with everything already present. Rebuild the image only when deps change:
+#   infra/ci-image/build.sh   (build -> push to localhost:5000/jarvis-ci:latest)
+name: linux-ci
+
+on:
+  # Test gate: runs ONLY to validate a pull_request into main — never on a branch push.
+  # Day-to-day work on dev / qa / main triggers no test run here.
+  pull_request:
+    branches: [main]
+    # Codex review (PR #130): a PR that only touches website-ci.yml (the
+    # website's own CI config) belongs solely to the non-versioned site, but
+    # wasn't covered by website/** — it still ran this product build. Ignore
+    # that workflow file too.
+    paths-ignore: ['website/**', '.github/workflows/website-ci.yml']
+  workflow_dispatch:
+
+# Least privilege: this is a read-only test gate; it never writes to the repo.
+permissions:
+  contents: read
+
+# Only PULL-REQUEST re-pushes dedup (a newer commit on the PR supersedes the stale in-flight
+# test run). Keyed by ref for PRs; nothing else triggers this workflow.
+concurrency:
+  group: linux-ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-test:
+    runs-on: [self-hosted, Linux, X64]
+    # 90 min (1h30) — the self-hosted Proxmox runner host gets IO/CPU-starved and a build
+    # that normally takes ~15 min can crawl. 30 min was cancelling healthy-but-slow builds.
+    timeout-minutes: 90
+    # Prebuilt: all deps baked in. The local registry on the runner host serves it,
+    # so the "pull" is instant + layer-cached (no 550MB download, no 533-pkg install).
+    container:
+      image: localhost:5000/jarvis-ci:latest
+
+    steps:
+      # Deps are in the image — just assert the toolchain is present (fails fast +
+      # clearly if the image is stale/broken) instead of installing anything.
+      - name: Verify toolchain (baked into the image)
+        run: |
+          cmake --version && ninja --version && qmake6 --version
+          test -d /usr/lib64/cmake/Qt6 && echo "Qt6 + toolchain present"
+
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test (ctest, offscreen)
+        run: QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+
+      - name: Engine pytest (regression gate)
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -e ./computer-use
+          python3 -m pytest computer-use/tests -q

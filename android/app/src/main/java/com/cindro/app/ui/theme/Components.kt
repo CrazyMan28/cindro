@@ -52,7 +52,7 @@ fun StatusPill(text: String, color: Color) {
 fun GlowCard(
     modifier: Modifier = Modifier,
     accent: Boolean = false,
-    contentPadding: PaddingValues = PaddingValues(16.dp),
+    contentPadding: PaddingValues = PaddingValues(LocalAppearance.current.cardPadding.dp),
     content: @Composable () -> Unit,
 ) {
     val border = if (accent) JarvisPalette.Accent.copy(alpha = 0.55f) else JarvisPalette.Outline

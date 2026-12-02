@@ -31,7 +31,13 @@ param(
   # PR-validation builds pass -FastCompress: the installer only needs to EXIST
   # (7-day artifact), so jarvis.iss compresses with zip instead of lzma2/max and
   # saves minutes. Tag/release builds never set this — user downloads stay small.
-  [switch]$FastCompress
+  [switch]$FastCompress,
+  # E22.05: Authenticode signing. When a code-signing certificate is provided
+  # (CINDRO_SIGN_PFX_B64 = the .pfx, base64; CINDRO_SIGN_PASSWORD = its password,
+  # both CI secrets on tag builds) Cindro's own exes and Cindro-Setup.exe are
+  # signed + timestamped. -RequireSigned fails the build instead of shipping
+  # unsigned when the certificate is missing.
+  [switch]$RequireSigned
 )
 $ErrorActionPreference = "Stop"
 $repo   = Resolve-Path (Join-Path $PSScriptRoot "..\..")
@@ -41,6 +47,56 @@ $win    = Join-Path $repo "windows"
 # segment ninja can't mkdir (the reason the QML build used to need NO_CACHEGEN).
 $build  = Join-Path $win "build-win"
 $payload= Join-Path $win "dist\payload"
+
+# ---- E22.05: code signing ------------------------------------------------------
+function Find-SignTool {
+  $c = Get-Command signtool.exe -ErrorAction SilentlyContinue
+  if ($c) { return $c.Source }
+  $kits = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+  if (Test-Path $kits) {
+    return Get-ChildItem $kits -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending |
+      Select-Object -First 1 -ExpandProperty FullName
+  }
+  return $null
+}
+if (-not $env:CINDRO_SIGN_PFX_B64 -and $RequireSigned) {
+  throw "-RequireSigned: no code-signing certificate (set CINDRO_SIGN_PFX_B64 / CINDRO_SIGN_PASSWORD)"
+}
+# The certificate is imported into the CURRENT USER store only for the duration
+# of one signing call and removed in that call's own finally — it never sits on
+# disk, and signtool selects it by thumbprint (/sha1) so the password is never on
+# a command line.
+function Invoke-CodeSign([string[]]$Files) {
+  if (-not $env:CINDRO_SIGN_PFX_B64) {
+    Write-Host "    (unsigned: no code-signing certificate configured)" -ForegroundColor Yellow
+    return
+  }
+  if (-not $Files) { return }
+  $signtool = Find-SignTool
+  if (-not $signtool) { throw "signtool.exe not found (Windows SDK)" }
+  $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::PersistKeySet -bor `
+           [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet
+  $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2(
+            [Convert]::FromBase64String($env:CINDRO_SIGN_PFX_B64), $env:CINDRO_SIGN_PASSWORD, $flags)
+  $store = New-Object Security.Cryptography.X509Certificates.X509Store("My", "CurrentUser")
+  $store.Open("ReadWrite")
+  try {
+    $store.Add($cert)
+    foreach ($f in $Files) {
+      & $signtool sign /sha1 $cert.Thumbprint /s My /fd sha256 `
+          /tr "http://timestamp.digicert.com" /td sha256 /d "Cindro" $f
+      if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $f (exit $LASTEXITCODE)" }
+      & $signtool verify /pa /q $f
+      if ($LASTEXITCODE -ne 0) { throw "signature did not verify for $f" }
+      Write-Host "    signed $([IO.Path]::GetFileName($f))" -ForegroundColor Green
+    }
+  } finally {
+    $store.Remove($cert)
+    $store.Close()
+  }
+}
+
 Write-Host "==> Cindro Windows build  (repo=$repo  version=$Version)" -ForegroundColor Cyan
 
 # Early input validation — BEFORE any background job is launched, so a
@@ -71,6 +127,38 @@ $engineJob = Start-Job -Name "engine" -ArgumentList @("$repo","$win","$build","$
   $ErrorActionPreference = "Stop"
   $ProgressPreference = "SilentlyContinue"
   Write-Host "==> bundling computer-use engine"
+  # ENGINE BUNDLE CACHE. The PyInstaller freeze (faster-whisper/ctranslate2/onnxruntime/
+  # av/yt-dlp) is the slowest stage — it outlives the whole C++ build and sets the
+  # wall-clock — yet most releases (C++/QML/daemon changes) don't touch the engine at
+  # all. Key a cached copy of the frozen bundle on EVERYTHING that goes into it: the
+  # engine sources + tool modules, the Windows backend, requirements, this script (the
+  # PyInstaller flags live here), the Python version, and the calendar month (so the
+  # un-pinned `>=` deps still refresh monthly). Same inputs -> same bundle -> copy it.
+  $cacheRoot = if ($env:CINDRO_BUILD_CACHE) { $env:CINDRO_BUILD_CACHE } else { "C:\cindro-build-cache" }
+  $hashInputs = @()
+  $hashInputs += Get-ChildItem (Join-Path $repo "computer-use") -Recurse -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -notmatch '\\(tests|\.venv[^\\]*|__pycache__|\.pytest_cache|\.mypy_cache|node_modules)\\' -and $_.Extension -in '.py','.toml','.txt','.json','.yaml','.yml' }
+  $hashInputs += Get-ChildItem (Join-Path $win "engine") -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Extension -in '.py','.txt' }
+  $hashInputs += Get-Item (Join-Path $win "scripts\build.ps1")
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $manifest = (($hashInputs | Sort-Object FullName | ForEach-Object {
+    $_.FullName.Substring($repo.Length) + ":" + (Get-FileHash -Algorithm SHA256 $_.FullName).Hash
+  }) -join "`n") + "`npython=" + ((python --version 2>&1) -join "") + "`nmonth=" + (Get-Date -Format "yyyy-MM")
+  $engineKey = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($manifest)) | ForEach-Object { $_.ToString("x2") })
+  $engineKey = $engineKey.Substring(0, 24)
+  $engineCache = Join-Path $cacheRoot "engine-$engineKey"
+  $engineHit = Test-Path (Join-Path $engineCache "jarvis-engine.exe")
+  if ($engineHit) {
+    Write-Host "    engine bundle cache HIT ($engineKey) -- skipping pip + PyInstaller"
+    New-Item -ItemType Directory -Force -Path (Join-Path $payload "engine") | Out-Null
+    & robocopy $engineCache (Join-Path $payload "engine") /E /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { Write-Host "    cache copy failed (robocopy $LASTEXITCODE) -- rebuilding"; $engineHit = $false }
+    $global:LASTEXITCODE = 0
+  } else {
+    Write-Host "    engine bundle cache MISS ($engineKey) -- full freeze"
+  }
+  if (-not $engineHit) {
   $venv = Join-Path $win "engine\.venv-win"
   $venvPy = Join-Path $venv "Scripts\python.exe"
   if (-not (Test-Path $venv)) { python -m venv $venv }
@@ -87,9 +175,16 @@ $engineJob = Start-Job -Name "engine" -ArgumentList @("$repo","$win","$build","$
   # ctranslate2/av wheel would otherwise only surface after the (slow) freeze.
   & $venvPy -c "import faster_whisper, ctranslate2, av, yt_dlp, huggingface_hub, onnxruntime"
   if ($LASTEXITCODE -ne 0) { throw "video deps import probe failed (faster-whisper/ctranslate2/av/yt-dlp/onnxruntime)" }
+  # Same fail-fast for the Windows-only tools (tools_windows.py): clipboard/window
+  # control (pywin32), Office COM (win32com/pythoncom) and UI Automation.
+  & $venvPy -c "import win32clipboard, win32gui, win32process, win32com.client, pythoncom, comtypes, uiautomation"
+  if ($LASTEXITCODE -ne 0) { throw "windows tools import probe failed (pywin32/comtypes/uiautomation)" }
   # --collect-submodules computer_use_mcp guarantees EVERY tool module ships
   # (tools_desktop/browser/widgets/todo/bg/phone/jarvis_ops/video); --collect-all mss/PIL
-  # + the win32 hidden-imports cover the Windows backend's lazy imports.
+  # + the win32 hidden-imports cover the Windows backend's lazy imports (incl. the
+  # Windows-only tools: win32clipboard, win32com/pythoncom for Office COM, and
+  # uiautomation -- which ships its own DLLs, hence --collect-all -- over comtypes).
+  # OCR needs nothing here: win_ocr.py drives Windows.Media.Ocr via powershell.exe.
   # Video understanding needs the heavy --collect-all trio: ctranslate2 and av ship
   # compiled .pyd/.dll payloads the default import scanner misses, and faster_whisper
   # carries data assets — same class of silent-drop as the jsonschema gotcha
@@ -108,6 +203,9 @@ $engineJob = Start-Job -Name "engine" -ArgumentList @("$repo","$win","$build","$
     --collect-submodules yt_dlp --collect-data yt_dlp `
     --hidden-import win32api --hidden-import win32gui --hidden-import win32con `
     --hidden-import win32process --hidden-import pywintypes `
+    --hidden-import win32clipboard --hidden-import pythoncom `
+    --hidden-import win32com --hidden-import win32com.client --collect-submodules win32com `
+    --collect-all uiautomation --collect-submodules comtypes `
     --paths (Join-Path $win "engine") (Join-Path $win "engine\server_windows.py")
   if ($LASTEXITCODE -ne 0) { throw "PyInstaller (engine) failed" }
 
@@ -129,6 +227,25 @@ $engineJob = Start-Job -Name "engine" -ArgumentList @("$repo","$win","$build","$
   if (-not (Test-Path (Join-Path $payload "engine\jarvis-engine.exe"))) {
     throw "engine\jarvis-engine.exe missing after flattening -- PyInstaller output layout changed?"
   }
+  # Store the fresh bundle for the next run with identical inputs. Best-effort and
+  # atomic (copy to a temp dir, then rename) so a half-written cache can never be
+  # served; keep only the 3 newest entries.
+  try {
+    New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
+    $tmp = Join-Path $cacheRoot "engine-$engineKey.tmp"
+    if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+    & robocopy (Join-Path $payload "engine") $tmp /E /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -lt 8 -and (Test-Path (Join-Path $tmp "jarvis-engine.exe"))) {
+      if (Test-Path $engineCache) { Remove-Item -Recurse -Force $engineCache }
+      Rename-Item $tmp $engineCache
+      Write-Host "    engine bundle cached ($engineKey)"
+    }
+    $global:LASTEXITCODE = 0
+    Get-ChildItem $cacheRoot -Directory -Filter "engine-*" -ErrorAction SilentlyContinue |
+      Sort-Object LastWriteTime -Descending | Select-Object -Skip 3 |
+      Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  } catch { Write-Host "    engine cache store skipped: $_" }
+  }  # end if (-not $engineHit)
 }
 
 # 3c. outpost-agent binaries (Go, cross-compiled for every target) -------------
@@ -687,6 +804,11 @@ if ((Test-Path $outpostAgentBinSrc) -and (Test-Path (Join-Path $payload "outpost
   Copy-Item (Join-Path $outpostAgentBinSrc "*") $outpostAgentBinDst -Force -ErrorAction SilentlyContinue
 }
 
+# 4b. Sign Cindro's own executables (not third-party/Qt ones) before packaging.
+Write-Host "==> code signing" -ForegroundColor Cyan
+Invoke-CodeSign @(Get-ChildItem $payload -Recurse -File -Include "cindro*.exe","jarvis*.exe","outpost*.exe" -ErrorAction SilentlyContinue |
+  Select-Object -ExpandProperty FullName)
+
 # 5. Installer -----------------------------------------------------------------
 Write-Host "==> building installer" -ForegroundColor Cyan
 $isccArgs = @("/DMyAppVersion=$Version")
@@ -696,6 +818,7 @@ if ($FastCompress) {
 }
 iscc @isccArgs (Join-Path $win "installer\jarvis.iss")
 if ($LASTEXITCODE -ne 0) { throw "iscc failed (exit $LASTEXITCODE)" }
+Invoke-CodeSign @(Get-ChildItem (Join-Path $win "dist") -Filter "Cindro-Setup-*.exe" | Select-Object -ExpandProperty FullName)
 Write-Host "==> done: windows\dist\Cindro-Setup-$Version.exe" -ForegroundColor Green
 
 } finally {

@@ -60,7 +60,7 @@ class WakeService : Service() {
         )
         val notif = NotificationCompat.Builder(this, JarvisNotifier.CHANNEL_WAKE)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setColor(0xFF34D8FF.toInt())
+            .setColor(0xFFEDEDEF.toInt()) // tokens fg
             .setContentTitle("Cindro is listening")
             .setContentText("Say \"Hey Cindro\" to talk")
             .setOngoing(true)

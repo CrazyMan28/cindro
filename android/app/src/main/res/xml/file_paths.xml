@@ -2,5 +2,6 @@
 <paths>
     <!-- Downloaded file.offer files live in cacheDir/downloads; shared via FileProvider. -->
     <cache-path name="downloads" path="downloads/" />
+    <cache-path name="workspace-previews" path="workspace-previews/" />
     <files-path name="files" path="." />
 </paths>

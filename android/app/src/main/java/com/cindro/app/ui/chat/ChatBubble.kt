@@ -1,14 +1,9 @@
 package com.cindro.app.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import android.graphics.BitmapFactory
 import android.util.Base64
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,14 +33,17 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,15 +60,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cindro.app.JarvisApp
 import com.cindro.app.ui.theme.GlowCard
 import com.cindro.app.ui.theme.JarvisPalette
+import com.cindro.app.ui.theme.LocalAppearance
 import com.cindro.app.ui.util.HapticButton
 import com.cindro.app.ui.util.HapticOutlinedButton
+import com.cindro.app.widget.WidgetLauncherSnapshot
+import com.cindro.app.widget.WidgetPinHelper
+import com.cindro.app.widget.WidgetPreviewStore
 import kotlinx.coroutines.delay
 
 @Composable
@@ -82,6 +86,10 @@ fun ChatBubble(
     onLongClick: () -> Unit = {},
     onStreamReveal: () -> Unit = {},
     onWidgetAction: (com.google.gson.JsonObject) -> Unit = {},
+    onOpenConnectors: (() -> Unit)? = null,
+    onOpenContextualConnector: ((ChatItem.ConnectorSettings) -> Unit)? = null,
+    onOpenSetup: (() -> Unit)? = null,
+    onReviewSpecialist: ((String) -> Unit)? = null,
 ) {
     // Long-press anywhere on a bubble enters / toggles selection; in selecting
     // mode a plain tap toggles too. The selected bubble dims slightly.
@@ -92,67 +100,143 @@ fun ChatBubble(
     Box(selectable) {
         when (item) {
             is ChatItem.Message -> MessageBubble(item, selected, onStreamReveal)
-            is ChatItem.Thinking -> ThinkingBubble(item)
+            is ChatItem.Thinking -> {
+                if (LocalDetailedChat.current) ThinkingBubble(item)
+                else if (item.endedAtMs == null) Text(
+                    "Thinking", modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    style = MaterialTheme.typography.labelMedium, color = JarvisPalette.TextSecondary,
+                )
+            }
             is ChatItem.ToolCall -> ToolCallBubble(item)
             is ChatItem.Diff -> DiffBubble(item)
             is ChatItem.Approval -> ApprovalCard(item, onApprove)
+            is ChatItem.ConnectorSettings -> GlowCard(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    val title = when (item.service) {
+                        "calendar" -> "Google Calendar"
+                        "gmail" -> "Gmail"
+                        "drive" -> "Google Drive"
+                        "github" -> "GitHub"
+                        "canvas" -> "Canvas"
+                        else -> ""
+                    }
+                    Text(if (title.isBlank()) "Connect accounts" else "Connect $title", style = MaterialTheme.typography.titleMedium)
+                    if (item.purpose.isNotBlank()) Text(item.purpose, style = MaterialTheme.typography.bodySmall,
+                        color = JarvisPalette.TextSecondary, modifier = Modifier.padding(vertical = 4.dp))
+                    if (title.isNotBlank() && onOpenContextualConnector != null) {
+                        HapticOutlinedButton(onClick = { onOpenContextualConnector(item) }) { Text("Review connection") }
+                    } else if (onOpenConnectors != null) {
+                        HapticOutlinedButton(onClick = onOpenConnectors) { Text("Open connector settings") }
+                    }
+                }
+            }
+            is ChatItem.SetupReview -> GlowCard(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    Text(item.name?.let { "Setup proposal for $it" } ?: "Setup card",
+                        style = MaterialTheme.typography.titleMedium)
+                    val specialist = item.specialistCardId
+                    if (specialist != null && onReviewSpecialist != null) {
+                        HapticOutlinedButton(onClick = { onReviewSpecialist(specialist) }) { Text("Review specialist") }
+                    } else if (specialist == null && onOpenSetup != null) {
+                        HapticOutlinedButton(onClick = onOpenSetup) { Text("Review in setup") }
+                    }
+                }
+            }
             is ChatItem.Error -> ErrorBubble(item)
             is ChatItem.FileOffer -> FileOfferBubble(item)
+            is ChatItem.Attachment -> AttachmentBubble(item)
             is ChatItem.Widget -> WidgetBubble(item, onWidgetAction)
         }
     }
 }
 
+private data class PreviewConfirmation(
+    val sessionId: String,
+    val authority: String,
+    val title: String,
+    val spec: com.google.gson.JsonObject,
+)
+
 @Composable
-private fun WidgetBubble(item: ChatItem.Widget, onWidgetAction: (com.google.gson.JsonObject) -> Unit) {
+internal fun WidgetBubble(item: ChatItem.Widget, onWidgetAction: (com.google.gson.JsonObject) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val session = item.sessionId.takeIf { item.serverOwned }
+    var confirmPin by remember(item.id) { mutableStateOf<PreviewConfirmation?>(null) }
+    val preview = remember(item.specJson, item.title, item.liveValues, session) {
+        if (session.isNullOrBlank()) null
+        else WidgetLauncherSnapshot.create(item.specJson, item.liveValues, item.title)
+    }
+    confirmPin?.let { draft ->
+        AlertDialog(
+            onDismissRequest = { confirmPin = null },
+            title = { Text("Pin a read-only preview?") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Anyone who can see your home screen can read this copy. Tap it to open the conversation in Cindro.")
+                    Text(WidgetLauncherSnapshot.spokenSummary(draft.spec), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmPin = null }) { Text("Cancel") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmPin = null
+                    val saved = WidgetPreviewStore.save(
+                        context, draft.sessionId, draft.authority, draft.title, draft.spec.toString(),
+                    )
+                    val message = when {
+                        saved == null -> "Connect to your paired Cindro Core to save this preview"
+                        WidgetPinHelper.requestPreview(context, saved) -> "Confirm the preview in your launcher"
+                        else -> "Preview saved. Add Cindro Preview from your home-screen widget picker"
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }) { Text("Save preview") }
+            },
+        )
+    }
+    val cardWidth = if (item.serverOwned) Modifier.widthIn(max = 560.dp) else Modifier
     Column(
-        Modifier
+        cardWidth
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF0B1A26))
-            .border(1.dp, Color(0xFF1F3A4D), RoundedCornerShape(12.dp))
-            .padding(12.dp),
+            .background(JarvisPalette.Surface)
+            .border(1.dp, JarvisPalette.Outline2, RoundedCornerShape(12.dp))
+            .padding(if (item.serverOwned) 16.dp else 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("◆ CANVAS", color = Color(0xFF5FE0FF), fontSize = 8.sp, letterSpacing = 1.2.sp)
-            if (item.title.isNotEmpty()) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    item.title,
-                    color = Color(0xFF8FD8EE),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            // One-tap "pin to home screen" — turns this canvas into a real Android
-            // widget that updates live (stashes the spec; the launcher places it).
-            Text(
-                "📌 PIN",
-                color = Color(0xFF5FE0FF),
-                fontSize = 9.sp,
-                letterSpacing = 1.0.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable {
-                        val ok = com.cindro.app.widget.WidgetPinHelper.pinToHome(
-                            context, item.id, item.specJson, item.title.ifBlank { "Cindro" })
-                        android.widget.Toast.makeText(
-                            context,
-                            if (ok) "Confirm to add the widget to your home screen"
-                            else "Add it from your home-screen widget list",
-                            android.widget.Toast.LENGTH_SHORT,
-                        ).show()
+            if (item.title.isNotBlank()) {
+                Text(item.title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            } else Spacer(Modifier.weight(1f))
+            if (!item.serverOwned) TextButton(
+                onClick = {
+                    val ok = com.cindro.app.widget.WidgetPinHelper.pinToHome(
+                        context, item.id, item.specJson, item.title.ifBlank { "Cindro" })
+                    android.widget.Toast.makeText(
+                        context,
+                        if (ok) "Confirm to add the widget to your home screen"
+                        else "Add it from your home-screen widget list",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                },
+            ) { Text("Pin to Home") }
+            else if (preview != null && session != null) {
+                val app = context.applicationContext as JarvisApp
+                val connection by app.repository.connectionState.collectAsStateWithLifecycle()
+                val authority = remember(connection) { WidgetPreviewStore.scopeForSaving(context) }
+                if (authority != null) TextButton(onClick = {
+                    if (WidgetPreviewStore.scopeForSaving(context) == authority) {
+                        confirmPin = PreviewConfirmation(
+                            session, authority, WidgetLauncherSnapshot.friendlyTitle(item.title), preview,
+                        )
                     }
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-            )
+                }) { Text("Pin preview") }
+            }
         }
-        Spacer(Modifier.height(8.dp))
-        WidgetRenderer(item.specJson, onWidgetAction)
+        if (item.serverOwned) HorizontalDivider(color = JarvisPalette.Outline)
+        Spacer(Modifier.height(if (item.serverOwned) 12.dp else 8.dp))
+        WidgetRenderer(item.specJson, item.liveValues, item.serverOwned, onWidgetAction)
     }
 }
 
@@ -236,7 +320,9 @@ private fun MessageBubble(
     selected: Boolean = false,
     onStreamReveal: () -> Unit = {},
 ) {
+    val appearance = LocalAppearance.current
     val isUser = item.role == "user"
+    val isTeammate = item.role == "teammate"
     val align = if (isUser) Alignment.End else Alignment.Start
 
     // Typewriter reveal: while streaming, animate the number of visible characters
@@ -247,7 +333,7 @@ private fun MessageBubble(
     // word (not per character/batch) so the streaming "purr" tracks real typing.
     var wordsRevealed by remember(item.id) { mutableIntStateOf(if (item.streaming) 0 else wordCount(item.text)) }
     LaunchedEffect(item.text, item.streaming) {
-        if (!item.streaming) {
+        if (!item.streaming || appearance.reducedMotion) {
             revealed = item.text.length
             return@LaunchedEffect
         }
@@ -286,10 +372,9 @@ private fun MessageBubble(
     // renderer (tool output .take(2000), diff .take(400)) is capped for exactly this
     // reason; message + thinking text were the two that weren't. The full text stays
     // in item.text, so long-press → select → copy still yields the whole thing.
-    val display = if (shown.length > MAX_MESSAGE_RENDER_CHARS)
-        shown.take(MAX_MESSAGE_RENDER_CHARS) +
-            "\n\n… (${item.text.length} chars — long message truncated for display; long-press to copy the full text)"
-    else shown
+    val display = shown.take(MAX_MESSAGE_RENDER_CHARS)
+    val truncation = "This message has ${item.text.length} characters. Long-press to copy the full text."
+        .takeIf { shown.length > MAX_MESSAGE_RENDER_CHARS }
 
     val shape = RoundedCornerShape(
         topStart = 18.dp, topEnd = 18.dp,
@@ -302,117 +387,55 @@ private fun MessageBubble(
                 .widthIn(max = 320.dp)
                 .clip(shape)
                 .then(
-                    // User = the cyan→blue accent gradient (dark text); assistant = a
-                    // soft surface card with a hairline border (matches the concept).
-                    if (isUser) Modifier.background(com.cindro.app.ui.theme.AccentGradient)
-                    else Modifier.background(JarvisPalette.SurfaceVariant)
+                    // Black-first (prototype `.msg.me .bubble`): user = raised s3 card
+                    // with a line2 hairline; assistant = a quieter s2 card, line hairline.
+                    if (isUser) Modifier.background(JarvisPalette.SurfaceVariant)
+                        .border(1.dp, JarvisPalette.Outline2, shape)
+                    else Modifier.background(JarvisPalette.Surface)
                         .border(1.dp, JarvisPalette.Outline, shape)
                 )
                 .alpha(if (selected) 0.8f else 1f),
         ) {
             val streamingNow = item.streaming && revealed < item.text.length
-            Text(
-                text = display,
-                color = if (isUser) JarvisPalette.OnAccent else JarvisPalette.TextPrimary,
-                modifier = Modifier
-                    .padding(horizontal = 15.dp, vertical = 11.dp)
-                    .alpha(if (streamingNow) 0.92f else 1f),
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (isUser) androidx.compose.ui.text.font.FontWeight.Medium
-                             else androidx.compose.ui.text.font.FontWeight.Normal,
-            )
+            val modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp)
+                .alpha(if (streamingNow) 0.92f else 1f)
+            val style = MaterialTheme.typography.bodyLarge.let {
+                it.copy(fontSize = it.fontSize * (appearance.chatScale / 100f),
+                    lineHeight = it.lineHeight * (appearance.chatScale / 100f))
+            }
+            Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (isTeammate) Text(item.senderName.ifBlank { "Teammate" }, color = JarvisPalette.Accent,
+                    style = MaterialTheme.typography.labelMedium)
+                if (isUser) Text(display, color = JarvisPalette.TextPrimary, style = style, fontWeight = FontWeight.Medium)
+                else if (isTeammate) Text(display, color = JarvisPalette.TextPrimary, style = style)
+                else ChatMarkdown(display, style = style, color = JarvisPalette.TextPrimary)
+                if (truncation != null) Text(truncation, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }
 
-// Whimsical "working" phrases (Claude-Code flavored) rotated while the brain runs.
-private val WORK_PHRASES = listOf(
-    "Conquering the world", "Just chillin", "Pondering the universe", "Cooking", "Summoning electrons",
-    "Reticulating splines", "Bending spacetime", "Consulting the oracle", "Doing crimes (legal ones)", "Vibing",
-    "Untangling the matrix", "Herding photons", "Caffeinating neurons", "Computing the meaning of life", "Manifesting",
-    "Hacking the mainframe", "Plotting world domination", "Aligning the stars", "Overthinking it", "Galaxy-braining",
-    "Locking in", "Spinning up the hamster wheel", "Bribing the compiler", "Negotiating with the GPU", "Untangling spaghetti code",
-    "Counting to infinity (twice)", "Dividing by almost-zero", "Asking the rubber duck", "Polishing the pixels", "Warming up the flux capacitor",
-    "Rerouting the neutrinos", "Feeding the neural net", "Petting the algorithm", "Convincing the linter", "Wrangling tensors",
-    "Buffering enthusiasm", "Defragmenting thoughts", "Compiling brilliance", "Loading the vibes", "Tuning the antennae",
-    "Charging the arc reactor", "Greasing the gears", "Whispering to the kernel", "Consulting ancient scrolls", "Brewing more coffee",
-    "Sharpening the pencils", "Rolling for initiative", "Aligning the chakras", "Untwisting the logic", "Counting electrons",
-    "Stretching before the sprint", "Booting the brain cells", "Summoning the muse", "Crunching the numbers", "Cross-referencing the cosmos",
-    "Tickling the transistors", "Asking nicely", "Reading the fine print", "Triangulating the answer", "Synthesizing wisdom",
-    "Doing the math (carrying the one)", "Politely arguing with physics", "Folding the proteins", "Dusting off the manual", "Calibrating the vibes",
-    "Reverse-engineering reality", "Threading the needle", "Untangling the headphones", "Chasing the bug", "Following the breadcrumbs",
-    "Connecting the dots", "Spinning plates", "Juggling chainsaws (safely)", "Pondering orbs", "Decrypting the universe",
-    "Loading the enthusiasm", "Looking busy", "Pretending to think", "Actually thinking", "Thinking very hard",
-    "Doing a little dance", "Consulting the spreadsheet", "Counting sheep (the smart ones)", "Rebooting the imagination", "Stacking the bytes",
-    "Optimizing the optimizer", "Refactoring the cosmos", "Untangling causality", "Negotiating with entropy", "Bargaining with the deadline",
-    "Warming the tubes", "Spooling up", "Engaging warp drive", "Plotting a course", "Scanning the horizon",
-    "Reading the room", "Doing recon", "Gathering intel", "Assembling the squad", "Sharpening the axe",
-    "Filing the paperwork", "Stamping the forms", "Convincing myself", "Double-checking twice", "Triple-checking once",
-    "Measuring twice, cutting once", "Untying the Gordian knot", "Solving for x", "Carrying the remainder", "Rounding up the usual suspects",
-    "Herding cats", "Counting the cats", "Naming the cats", "Befriending the firewall", "Sweet-talking the database",
-    "Coaxing the cache", "Flattering the framework", "Whittling the wood", "Sketching the blueprint", "Drafting the masterplan",
-    "Consulting my notes", "Remembering where I put it", "Finding the thing", "Locating the other thing", "Cross-stitching the logic",
-    "Knitting the threads", "Weaving the tapestry", "Tightening the bolts", "Oiling the joints", "Spinning the dials",
-    "Flipping the switches", "Pulling the levers", "Pressing the big red button (carefully)", "Reading the tea leaves", "Shaking the magic 8-ball",
-    "Rolling the dice", "Drawing the cards", "Casting the runes", "Channeling the energy", "Focusing the beam",
-    "Adjusting the dials", "Fine-tuning the model", "Annealing the network", "Backpropagating vibes", "Gradient-descending",
-    "Climbing the loss landscape", "Escaping a local minimum", "Avoiding the saddle point", "Embedding the meaning", "Tokenizing the thoughts",
-    "Attention is all I need", "Sampling the distribution", "Lowering the temperature", "Raising the stakes", "Doubling down",
-    "Hedging my bets", "Reading ahead", "Skipping to the good part", "Saving the best for last", "Connecting to the hive mind",
-    "Pinging the satellites", "Bouncing off the moon", "Phoning a friend", "Asking the audience", "Going with my gut",
-    "Trusting the process", "Embracing the chaos", "Taming the chaos", "Befriending the chaos", "Surfing the data stream",
-    "Riding the wave", "Catching the current", "Sailing the seven C's", "Charting the unknown", "Mapping the territory",
-    "Drawing the map", "Folding the map", "Reading the compass", "Finding true north", "Recalculating the route",
-    "Taking the scenic path", "Avoiding the traffic", "Beating the rush", "Catching the train of thought", "Boarding the idea express",
-    "Connecting the flights", "Packing light", "Checking the luggage", "Going through customs", "Stamping the passport",
-    "Touching grass (virtually)", "Stretching the legs", "Taking a deep breath", "Centering myself", "Finding my zen",
-    "Channeling my inner genius", "Unleashing the kraken", "Releasing the hounds", "Wrapping it up", "Sprinkling in some magic"
-)
-
 @Composable
-fun TypingIndicator(modifier: Modifier = Modifier) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Surface(
-            color = JarvisPalette.Surface,
-            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 2.dp, bottomEnd = 14.dp),
+fun TypingIndicator(modifier: Modifier = Modifier, label: String = "Preparing a response…") {
+    val appearance = LocalAppearance.current
+    Surface(
+        modifier,
+        color = JarvisPalette.Surface,
+        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 4.dp, bottomEnd = 14.dp),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val transition = rememberInfiniteTransition(label = "typing")
-                // spinning ring
-                val angle by transition.animateFloat(
-                    initialValue = 0f, targetValue = 360f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 850, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart,
-                    ),
-                    label = "spin",
-                )
-                CircularProgressIndicator(
-                    progress = { 0.75f },
-                    modifier = Modifier.size(13.dp).graphicsLayer { rotationZ = angle },
-                    color = JarvisPalette.Accent,
-                    trackColor = JarvisPalette.Accent.copy(alpha = 0.18f),
-                    strokeWidth = 2.dp,
-                )
-                // rotating funny phrase
-                var phrase by remember { mutableStateOf(WORK_PHRASES.random()) }
-                LaunchedEffect(Unit) {
-                    while (true) {
-                        // Random gap each change (not a fixed beat) — organic drift.
-                        kotlinx.coroutines.delay((5000..14000).random().toLong())
-                        phrase = WORK_PHRASES.random()
-                    }
+            if (appearance.reducedMotion) {
+                androidx.compose.foundation.Canvas(Modifier.size(8.dp)) {
+                    drawCircle(Color.Gray)
                 }
-                Text(
-                    text = "$phrase…",
-                    color = JarvisPalette.Accent,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                )
+            } else {
+                CircularProgressIndicator(modifier = Modifier.size(13.dp), color = JarvisPalette.Accent, strokeWidth = 2.dp)
             }
+            Text(label, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -502,11 +525,13 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
     // transcript clean while every tool call stays inspectable.
     val running = item.output == null && item.ok == null && item.images.isEmpty()
     var expanded by remember { mutableStateOf(false) }
+    val detailed = LocalDetailedChat.current
+    val canExpand = detailed && (!item.argsJson.isNullOrBlank() || !item.output.isNullOrBlank() || item.detail.isNotEmpty())
     GlowCard(modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                modifier = Modifier.fillMaxWidth().clickable(enabled = canExpand, onClickLabel = "Show tool details") { expanded = !expanded },
             ) {
                 // status: a small spinning reactor while running, else check / error
                 when {
@@ -524,28 +549,50 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
                         tint = JarvisPalette.Success, modifier = Modifier.size(18.dp),
                     )
                 }
+                // Simple: the server's label; Detailed: label + the real tool name.
+                val lbl = item.label?.takeIf { it.isNotBlank() } ?: "Used a tool"
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "  $lbl",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = JarvisPalette.TextPrimary,
+                        maxLines = 1,
+                    )
+                    if (detailed) {
+                        Text(
+                            text = "  ${item.name}" + (item.server?.takeIf { it.isNotBlank() }?.let { "  · $it" } ?: ""),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = JarvisPalette.TextSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 Text(
-                    text = "  ${item.name}" +
-                        (item.server?.takeIf { it.isNotBlank() }?.let { "  · $it" } ?: ""),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = JarvisPalette.TextPrimary,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = if (running) "running…" else if (item.ok == false) "failed" else "done",
+                    text = if (running) "In progress" else if (item.ok == false) "Failed" else "Done",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (item.ok == false) JarvisPalette.Error else JarvisPalette.TextSecondary,
                 )
-                Icon(
+                if (canExpand) Icon(
                     Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (expanded) "collapse" else "expand",
+                    contentDescription = if (expanded) "Collapse details" else "Expand details",
                     tint = JarvisPalette.TextSecondary,
                     modifier = Modifier.size(20.dp).rotate(if (expanded) 180f else 0f),
                 )
             }
-            AnimatedVisibility(visible = expanded) {
+            if (item.images.isNotEmpty()) ToolCallBody(item, showOutput = false)
+            AnimatedVisibility(visible = canExpand && expanded) {
                 Column {
+            if (item.detail.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                item.detail.forEach { (k, v) ->
+                    Row {
+                        Text(k.uppercase(), style = MaterialTheme.typography.labelSmall,
+                            color = JarvisPalette.Accent, modifier = Modifier.width(72.dp))
+                        Text(v, style = MaterialTheme.typography.labelSmall,
+                            color = JarvisPalette.TextSecondary, maxLines = 2)
+                    }
+                }
+            }
                     item.argsJson?.takeIf { it.isNotBlank() && it != "{}" }?.let { args ->
                         Spacer(Modifier.height(8.dp))
                         Text("parameters", style = MaterialTheme.typography.labelSmall,
@@ -553,12 +600,12 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
                         Spacer(Modifier.height(2.dp))
                         MonoBlock(args)
                     }
-                    if (item.output?.isNotBlank() == true || item.images.isNotEmpty()) {
+                    if (item.output?.isNotBlank() == true && item.images.isEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         Text("output", style = MaterialTheme.typography.labelSmall,
                             color = JarvisPalette.Accent)
                     }
-                    ToolCallBody(item)
+                    if (item.images.isEmpty()) ToolCallBody(item, showOutput = true)
                 }
             }
         }
@@ -566,7 +613,7 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
 }
 
 @Composable
-private fun ToolCallBody(item: ChatItem.ToolCall) {
+private fun ToolCallBody(item: ChatItem.ToolCall, showOutput: Boolean) {
     Column {
             if (item.images.isNotEmpty()) {
                 // Render screenshots / image results as actual pictures. Decode with
@@ -605,7 +652,7 @@ private fun ToolCallBody(item: ChatItem.ToolCall) {
                         }
                     }
                 }
-            } else {
+            } else if (showOutput) {
                 item.output?.takeIf { it.isNotBlank() }?.let { out ->
                     Spacer(Modifier.height(6.dp))
                     MonoBlock(out.take(2000))
@@ -629,8 +676,14 @@ private fun DiffBubble(item: ChatItem.Diff) {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval, String) -> Unit) {
+    val detailed = LocalDetailedChat.current
+    val action = item.action
+    val legacyActionState = item.actionState.takeIf { action == null }
+    val pending = item.resolved == null && legacyActionState == null &&
+        (action == null || action.status == "awaiting_approval")
     val riskColor = when (item.risk.lowercase()) {
         "high" -> JarvisPalette.Error
         "medium" -> JarvisPalette.Accent
@@ -641,21 +694,90 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Warning, contentDescription = null, tint = riskColor, modifier = Modifier.height(18.dp))
                 Text(
-                    text = "  Approval needed · ${item.risk.uppercase()}",
+                    text = "  " + (action?.stateLabel ?: if (pending) "Needs your approval" else "Approval response"),
                     style = MaterialTheme.typography.titleMedium,
                     color = riskColor,
                 )
             }
             Spacer(Modifier.height(6.dp))
-            Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+            val card = item.card
+            if (action != null) {
+                Text(action.label, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                com.cindro.app.ui.shell.ActionContext(action, detailed)
+            } else if (card != null && card.what.isNotBlank()) {
+                // E08.09: the same structured card as the desktop.
+                Text(card.title, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                if (card.why.isNotBlank()) {
+                    Text(card.why, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+                if (item.summary.isNotBlank() && item.summary != card.title && item.summary != card.why)
+                    Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+                if (detailed) {
+                    Text(
+                        "What: ${card.what}" + if (card.target.isNotBlank()) "  →  ${card.target}" else "",
+                        color = JarvisPalette.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                card.detailText?.takeIf { it.isNotBlank() }?.let {
+                    Spacer(Modifier.height(6.dp))
+                    if (card.detailKind == "diff") DiffBlock(it) else MonoBlock(it.take(4000))
+                }
+                if (card.destinations.isNotEmpty()) {
+                    Text("Goes to: ${card.destinations.joinToString(", ")}", color = JarvisPalette.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (card.safer.isNotEmpty()) {
+                    Text("Safer: ${card.safer.joinToString(" · ")}", color = JarvisPalette.TextSecondary,
+                        style = MaterialTheme.typography.labelSmall)
+                }
+                if (detailed && card.actionHash.isNotBlank()) {
+                    Text("action ${card.actionHash.take(12)} · policy rev ${card.policyRev}",
+                        color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                }
+            } else {
+                Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+            }
             Spacer(Modifier.height(12.dp))
-            if (item.resolved != null) {
+            if (legacyActionState != null) {
+                val status = when (legacyActionState) {
+                    "approved" -> "Approved"
+                    "executing" -> "Running the approved action…"
+                    "completed" -> "Completed"
+                    "denied" -> "Denied"
+                    "expired" -> "Expired"
+                    "cancelled", "canceled" -> "Canceled"
+                    "failed" -> item.actionError?.takeIf { it.isNotBlank() }?.let { "Failed — $it" } ?: "Failed"
+                    else -> "Approval outcome unavailable"
+                }
+                Text(status, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelLarge)
+            } else if (pending && card != null) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    card.choices.forEach { choice ->
+                        val label = com.cindro.app.protocol.ApprovalCardEvent.label(choice)
+                        if (choice == "deny") {
+                            HapticOutlinedButton(onClick = { onApprove(item, "deny") }) { Text(label) }
+                        } else if (choice == "once") {
+                            HapticButton(
+                                onClick = { onApprove(item, "once") },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = JarvisPalette.Accent, contentColor = JarvisPalette.OnAccent,
+                                ),
+                            ) { Text(label) }
+                        } else {
+                            HapticOutlinedButton(onClick = { onApprove(item, choice) }) { Text(label) }
+                        }
+                    }
+                }
+            } else if (!pending && action == null) {
                 Text(
-                    "Responded: ${item.resolved.uppercase()}",
+                    com.cindro.app.protocol.ApprovalCardEvent.outcomeLabel(item.resolved) ?: "Approval outcome unavailable",
                     color = JarvisPalette.TextSecondary,
                     style = MaterialTheme.typography.labelLarge,
                 )
-            } else {
+            } else if (pending) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     HapticOutlinedButton(onClick = { onApprove(item, "deny") }) { Text("Deny") }
                     HapticButton(
@@ -697,7 +819,7 @@ private fun MonoBlock(text: String) {
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.cindro.app.ui.theme.GeistMono),
             color = JarvisPalette.TextSecondary,
         )
     }
@@ -723,7 +845,7 @@ private fun DiffBlock(patch: String) {
                 }
                 Text(
                     text = line.ifEmpty { " " },
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.cindro.app.ui.theme.GeistMono),
                     color = color,
                 )
             }

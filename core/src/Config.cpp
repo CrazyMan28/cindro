@@ -59,7 +59,12 @@ QString Config::effectiveCwd() const
 
 Config Config::load()
 {
-    return loadFromFile(configFilePath());
+    Config cfg = loadFromFile(configFilePath());
+    // The systemd unit on cindro-core sets JARVIS_ROLE=server; it wins over the file.
+    const QString envRole = qEnvironmentVariable("JARVIS_ROLE").trimmed().toLower();
+    if (envRole == QStringLiteral("server") || envRole == QStringLiteral("client"))
+        cfg.role = envRole;
+    return cfg;
 }
 
 Config Config::loadFromFile(const QString &path)
@@ -130,6 +135,15 @@ Config Config::parseToml(const QString &text)
             const int p = value.toInt(&ok);
             if (ok)
                 cfg.devicePort = p;
+        } else if (fq == QStringLiteral("role")) {
+            // Anything but an exact "server" stays a client (fail toward the laptop rules).
+            cfg.role = (value.trimmed().toLower() == QStringLiteral("server"))
+                           ? QStringLiteral("server")
+                           : QStringLiteral("client");
+        } else if (fq == QStringLiteral("server_claude_guard")) {
+            cfg.serverClaudeGuard = value;
+        } else if (fq == QStringLiteral("server_claude_config_dir")) {
+            cfg.serverClaudeConfigDir = value;
         } else if (fq == QStringLiteral("default_cwd") ||
                    fq == QStringLiteral("cwd") ||
                    fq == QStringLiteral("cwd.default")) {

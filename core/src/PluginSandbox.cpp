@@ -2,6 +2,7 @@
 
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QProcess>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
 
@@ -86,6 +87,131 @@ bool PluginSandbox::systemdRunAvailable()
     // cheap proxy (present in a real user session, absent in minimal CI).
     const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     return env.contains(QStringLiteral("XDG_RUNTIME_DIR"));
+}
+
+bool PluginSandbox::bwrapAvailable()
+{
+    // The binary alone is not enough: inside containers (CI, some VMs) or with
+    // unprivileged user namespaces disabled, bwrap exists but every run fails
+    // with "Creating new namespace failed". Probe once with a trivial confined
+    // run and cache the answer, so callers fail closed (or take the explicit
+    // unsandboxed recovery path) instead of handing hooks to a broken sandbox.
+    static const bool usable = [] {
+        const QString bwrap = QStandardPaths::findExecutable(QStringLiteral("bwrap"));
+        if (bwrap.isEmpty())
+            return false;
+        QProcess probe;
+        probe.setProcessChannelMode(QProcess::MergedChannels);
+        probe.start(bwrap, {QStringLiteral("--ro-bind"), QStringLiteral("/"), QStringLiteral("/"),
+                            QStringLiteral("--dev"), QStringLiteral("/dev"),
+                            QStringLiteral("--proc"), QStringLiteral("/proc"),
+                            QStringLiteral("--unshare-pid"), QStringLiteral("--unshare-ipc"),
+                            QStringLiteral("--unshare-uts"), QStringLiteral("--unshare-net"),
+                            QStringLiteral("true")});
+        if (!probe.waitForStarted(2000))
+            return false;
+        if (!probe.waitForFinished(5000)) {
+            probe.kill();
+            probe.waitForFinished(1000);
+            return false;
+        }
+        return probe.exitStatus() == QProcess::NormalExit && probe.exitCode() == 0;
+    }();
+    return usable;
+}
+
+SandboxPlan PluginSandbox::commandPlan(const QString &shellCommand,
+                                       const CommandSandboxOptions &o,
+                                       const QProcessEnvironment &baseEnv,
+                                       SandboxBackend backend)
+{
+    SandboxPlan p;
+    p.networkAllowed = o.network;
+    for (const QString &rw : o.readWritePaths) {
+        if (!rw.isEmpty() && QFileInfo(rw).isAbsolute() && QFileInfo::exists(rw))
+            p.readWritePaths << QFileInfo(rw).absoluteFilePath();
+    }
+    for (const QString &k : o.passEnv) {
+        if (baseEnv.contains(k))
+            p.allowedEnv << (k + QLatin1Char('=') + baseEnv.value(k));
+    }
+    if (!o.workDir.isEmpty())
+        p.allowedEnv << (QStringLiteral("TMPDIR=") + o.workDir);
+    if (shellCommand.trimmed().isEmpty())
+        return p;
+
+    SandboxBackend b = backend;
+    if (b == SandboxBackend::Auto) {
+        if (bwrapAvailable())
+            b = SandboxBackend::Bwrap;
+        else if (systemdRunAvailable())
+            b = SandboxBackend::SystemdRun;
+        else
+            b = SandboxBackend::None;
+    }
+    if (b == SandboxBackend::None)
+        return p; // empty program: no confinement available
+
+    QStringList masks;
+    for (const QString &m : o.maskPaths) {
+        if (!m.isEmpty() && QFileInfo(m).isDir())
+            masks << QFileInfo(m).absoluteFilePath();
+    }
+
+    QStringList a;
+    if (b == SandboxBackend::Bwrap) {
+        p.program = QStringLiteral("bwrap");
+        p.backend = QStringLiteral("bwrap");
+        a << QStringLiteral("--ro-bind") << QStringLiteral("/") << QStringLiteral("/")
+          << QStringLiteral("--dev") << QStringLiteral("/dev")
+          << QStringLiteral("--proc") << QStringLiteral("/proc");
+        // /tmp stays visible but READ-ONLY (hook scripts often live there);
+        // TMPDIR points at the work dir so mktemp & co still work.
+        for (const QString &rw : p.readWritePaths)
+            a << QStringLiteral("--bind") << rw << rw;
+        // Masks LAST: they win even over a granted rw parent.
+        for (const QString &m : masks)
+            a << QStringLiteral("--tmpfs") << m;
+        a << QStringLiteral("--unshare-pid") << QStringLiteral("--unshare-ipc")
+          << QStringLiteral("--unshare-uts");
+        if (!o.network)
+            a << QStringLiteral("--unshare-net");
+        a << QStringLiteral("--die-with-parent") << QStringLiteral("--new-session")
+          << QStringLiteral("--clearenv");
+        for (const QString &kv : p.allowedEnv)
+            a << QStringLiteral("--setenv") << kv.section(QLatin1Char('='), 0, 0)
+              << kv.section(QLatin1Char('='), 1);
+        if (!o.workDir.isEmpty())
+            a << QStringLiteral("--chdir") << o.workDir;
+        a << QStringLiteral("--");
+    } else {
+        p.program = QStringLiteral("systemd-run");
+        p.backend = QStringLiteral("systemd-run");
+        p.usesSystemdRun = true;
+        a << QStringLiteral("--user") << QStringLiteral("--pipe") << QStringLiteral("--wait")
+          << QStringLiteral("--quiet") << QStringLiteral("--collect")
+          << QStringLiteral("--service-type=exec");
+        a << QStringLiteral("-p") << QStringLiteral("ProtectHome=read-only")
+          << QStringLiteral("-p") << QStringLiteral("ProtectSystem=strict")
+          << QStringLiteral("-p") << QStringLiteral("NoNewPrivileges=yes");
+        // ProtectSystem=strict leaves /tmp read-only too (no PrivateTmp, so a
+        // hook script under /tmp stays executable); TMPDIR = the work dir.
+        for (const QString &rw : p.readWritePaths)
+            a << QStringLiteral("-p") << (QStringLiteral("ReadWritePaths=") + rw);
+        for (const QString &m : masks)
+            a << QStringLiteral("-p") << (QStringLiteral("InaccessiblePaths=") + m);
+        if (!o.network)
+            a << QStringLiteral("-p") << QStringLiteral("PrivateNetwork=yes");
+        if (!o.workDir.isEmpty())
+            a << (QStringLiteral("--working-directory=") + o.workDir);
+        a << QStringLiteral("-p") << QStringLiteral("Environment=");
+        for (const QString &kv : p.allowedEnv)
+            a << (QStringLiteral("--setenv=") + kv);
+        a << QStringLiteral("--");
+    }
+    a << QStringLiteral("sh") << QStringLiteral("-c") << shellCommand;
+    p.arguments = a;
+    return p;
 }
 
 QString PluginSandbox::unitNameFor(const QString &id)

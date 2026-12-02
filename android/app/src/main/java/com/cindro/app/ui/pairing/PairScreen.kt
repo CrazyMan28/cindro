@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,6 +12,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -27,16 +31,21 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -78,6 +87,7 @@ fun PairScreen(viewModel: PairingViewModel, onPaired: () -> Unit) {
 }
 
 @Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun PairScreenContent(
     state: PairUiState,
     onHostPortChange: (String) -> Unit,
@@ -86,115 +96,91 @@ private fun PairScreenContent(
     onScanQr: () -> Unit,
     onConnect: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 28.dp, vertical = 40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    var manual by rememberSaveable { mutableStateOf(false) }
+    var editName by rememberSaveable { mutableStateOf(false) }
+    val connecting = state.status == PairStatus.CONNECTING
+    Box(
+        Modifier.fillMaxSize().safeDrawingPadding().imePadding().semantics { testTagsAsResourceId = true },
+        contentAlignment = Alignment.TopCenter,
     ) {
-        ReticleBadge()
-
-        Spacer(Modifier.height(24.dp))
-
-        Text(
-            text = stringResource(R.string.pair_title),
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = stringResource(R.string.pair_subtitle),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-
-        Spacer(Modifier.height(28.dp))
-
-        OutlinedTextField(
-            value = state.hostPort,
-            onValueChange = onHostPortChange,
-            singleLine = true,
-            label = { Text(stringResource(R.string.pair_host_label)) },
-            placeholder = { Text(stringResource(R.string.pair_host_hint)) },
-            isError = state.status == PairStatus.ERROR,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Spacer(Modifier.height(12.dp))
-
-        OutlinedTextField(
-            value = state.code,
-            onValueChange = onCodeChange,
-            singleLine = true,
-            label = { Text(stringResource(R.string.pair_code_label)) },
-            placeholder = { Text("123456") },
-            isError = state.status == PairStatus.ERROR,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Spacer(Modifier.height(12.dp))
-
-        OutlinedTextField(
-            value = state.deviceName,
-            onValueChange = onNameChange,
-            singleLine = true,
-            label = { Text(stringResource(R.string.pair_name_label)) },
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Spacer(Modifier.height(20.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Column(
+            modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            OutlinedButton(onClick = onScanQr, modifier = Modifier.weight(1f)) {
+            ReticleBadge(Icons.Filled.QrCodeScanner)
+            Text(
+                text = stringResource(R.string.pair_title),
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(R.string.pair_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Button(
+                onClick = onScanQr, enabled = !connecting, modifier = Modifier.fillMaxWidth(),
+            ) {
                 Icon(Icons.Filled.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.pair_scan_qr))
             }
-
-            Button(
-                onClick = onConnect,
-                enabled = state.canConnect,
-                modifier = Modifier.weight(1f),
-            ) {
-                if (state.status == PairStatus.CONNECTING) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                } else {
-                    Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+            TextButton(onClick = { manual = !manual }, enabled = !connecting) {
+                Text(stringResource(if (manual) R.string.pair_hide_manual else R.string.pair_show_manual))
+            }
+            AnimatedVisibility(manual) {
+                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(stringResource(R.string.pair_manual_hint), style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(
+                            value = state.hostPort, onValueChange = onHostPortChange, singleLine = true,
+                            label = { Text(stringResource(R.string.pair_host_label)) },
+                            isError = state.status == PairStatus.ERROR,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            enabled = !connecting, modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = state.code, onValueChange = onCodeChange, singleLine = true,
+                            label = { Text(stringResource(R.string.pair_code_label)) },
+                            isError = state.status == PairStatus.ERROR,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            enabled = !connecting, modifier = Modifier.fillMaxWidth().testTag("pairing-code"),
+                        )
+                        TextButton(onClick = { editName = !editName }, enabled = !connecting) {
+                            Text(stringResource(if (editName) R.string.pair_hide_name else R.string.pair_show_name))
+                        }
+                        if (editName) OutlinedTextField(
+                            value = state.deviceName, onValueChange = onNameChange, singleLine = true,
+                            label = { Text(stringResource(R.string.pair_name_label)) },
+                            enabled = !connecting, modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedButton(
+                            onClick = onConnect, enabled = state.canConnect, modifier = Modifier.fillMaxWidth(),
+                        ) { Text(stringResource(R.string.pair_connect)) }
+                    }
                 }
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.pair_connect))
+            }
+            AnimatedVisibility(visible = connecting || state.message != null) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (connecting) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = state.message ?: stringResource(R.string.pair_connecting),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (state.status) {
+                            PairStatus.ERROR -> MaterialTheme.colorScheme.error
+                            PairStatus.PAIRED -> JarvisPalette.Success
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
-
-        AnimatedVisibility(visible = state.message != null) {
-            Column {
-                Spacer(Modifier.height(18.dp))
-                Text(
-                    text = state.message.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = when (state.status) {
-                        PairStatus.ERROR -> MaterialTheme.colorScheme.error
-                        PairStatus.PAIRED -> JarvisPalette.Success
-                        else -> MaterialTheme.colorScheme.primary
-                    },
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-
-        Spacer(Modifier.weight(1f))
     }
 }
 

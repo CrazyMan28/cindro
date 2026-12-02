@@ -39,6 +39,52 @@ struct WorkItem {
     qint64 ended = 0;
     QString tags;        // space-separated labels
 
+    // --- E06.02 TaskStore fields (migration step 2) -------------------------
+    // type: user (the user asked for it) | agent (a bot decided to do it) |
+    //       side_effect (an external action: send, buy, deploy) — E06.09
+    QString type = QStringLiteral("agent");
+    QJsonObject spec;          // typed task spec (needs, placement, os, criteria, ...)
+    QString deviceAffinity;    // "" / server | laptop | phone | device:<id>
+    QString leaseOwner;        // who holds the lease (dispatcher instance)
+    qint64 leaseUntil = 0;     // unix ms; past it the work is reclaimable
+    int attempt = 0;           // claims so far
+    QJsonObject checkpoint;    // last progress the worker recorded
+    QString idempotencyKey;    // unique when set: enqueue twice => one task
+    qint64 deadline = 0;
+    QJsonObject budget;
+    QString objectiveId;
+    QString worktree;
+    QString threadId;          // brain thread the worker ran on (resume target)
+    QString location;          // where it runs: server_desktop | laptop | ... (E06.11 label)
+    QJsonObject route;         // TaskRouter result that chose the location
+    QString ownerAgent;        // the permanent bot that owns it (worker parent)
+    QStringList deps;          // task ids that must be done first (filled by get())
+
+    QJsonObject toJson() const;
+};
+
+// E06.02: what create() takes. Defaults reproduce a legacy queue.add item.
+struct TaskSpec {
+    QString title;
+    QString prompt;
+    QString type = QStringLiteral("agent");
+    int priority = 0;
+    QString brain, model, profile, tags, parentItemId;
+    QJsonObject spec;
+    QString deviceAffinity;
+    QString idempotencyKey;
+    qint64 deadline = 0;
+    QJsonObject budget;
+    QString objectiveId;
+    QString ownerAgent;
+    QStringList deps;
+};
+
+struct TaskEvent {
+    qint64 ts = 0;
+    QString actor;
+    QString action;
+    QString detail;
     QJsonObject toJson() const;
 };
 
@@ -71,6 +117,7 @@ public:
     std::optional<WorkItem> get(const QString &id);
     // status filter empty = all; newest first.
     QVector<WorkItem> list(const QString &status = QString(), int limit = 200);
+    int pendingCount();
 
     bool updateStatus(const QString &id, const QString &status,
                       const QString &sessionId = QString(),
@@ -91,14 +138,59 @@ public:
     // down, so it never points at a deleted session.
     bool releaseClaim(const QString &id);
 
+    // --- E06.02 TaskStore API ------------------------------------------------
+    // Idempotent create: a second create with the same idempotencyKey returns the
+    // FIRST task's id (*existed=true) instead of a duplicate. Deps must exist.
+    QString create(const TaskSpec &spec, bool *existed = nullptr);
+    // Claim the next READY task: pending, not held, every dep done, affinity in
+    // `affinities` ("" always matches). Takes a lease and bumps attempt. A task
+    // reclaimed after a crash keeps session_id/thread_id/checkpoint, so the
+    // caller resumes it in the same session (E06.03).
+    std::optional<WorkItem> claimReady(const QString &leaseOwner, qint64 leaseMs,
+                                       const QStringList &affinities = {QString()});
+    bool renewLease(const QString &id, qint64 leaseMs);
+    // Running tasks whose lease expired go back to pending WITHOUT clearing the
+    // session/thread/checkpoint. Returns the ids reclaimed.
+    QStringList reclaimExpiredLeases(qint64 nowMs = 0);
+    bool setCheckpoint(const QString &id, const QJsonObject &checkpoint);
+    bool setThread(const QString &id, const QString &threadId);
+    bool setSession(const QString &id, const QString &sessionId);
+    bool setLocation(const QString &id, const QString &location, const QJsonObject &route);
+    bool setWorktree(const QString &id, const QString &worktree);
+    // Router said "wait for the laptop": the task leaves the ready set.
+    bool queueUntilOnline(const QString &id, const QString &needs);
+    // A device came online: waiting tasks are re-routed by the caller. Returns
+    // every waiting task (status 'waiting').
+    QVector<WorkItem> waiting();
+    bool releaseWaiting(const QString &id); // waiting -> pending
+    // Hold / resume / retry / reassign (E06.10 controls).
+    bool hold(const QString &id);
+    bool resume(const QString &id);
+    bool retry(const QString &id);           // error|cancelled|blocked -> pending, fresh session
+    bool reassign(const QString &id, const QString &deviceAffinity);
+    QStringList depsOf(const QString &id);
+    bool addDep(const QString &id, const QString &depId, QString *err = nullptr);
+    // Audit trail per task.
+    void logEvent(const QString &id, const QString &actor, const QString &action,
+                  const QString &detail = QString());
+    QVector<TaskEvent> events(const QString &id, int limit = 200);
+    std::optional<WorkItem> findByIdempotencyKey(const QString &key);
+    std::optional<WorkItem> findBySession(const QString &sessionId);
+
 private:
     bool exec(const QString &sql);
     bool migrate();
     static QString genId();
+    bool depsSatisfied(const QString &id);
+    bool wouldCycle(const QString &id, const QString &depId);
 
     QSqlDatabase m_db;
     QString m_connectionName;
     QString m_lastError;
 };
+
+// E06.02: the durable task fabric IS the evolved work queue (same table,
+// versioned migrations); queue.* RPCs remain as aliases of task.*.
+using TaskStore = KanbanStore;
 
 } // namespace jarvis

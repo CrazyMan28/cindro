@@ -78,7 +78,7 @@ Item {
     Flickable {
         anchors.fill: parent
         contentWidth: width; contentHeight: _col.implicitHeight + 24; clip: true
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: CindroScrollBar { policy: ScrollBar.AsNeeded }
 
         ColumnLayout {
             id: _col
@@ -125,8 +125,11 @@ Item {
                 visible: capsModel.count === 0
                 ColumnLayout {
                     anchors.centerIn: parent; spacing: 8
-                    ArcReactor { size: 44; tint: Theme.textFaint; spinning: tab.loading
-                                 Layout.alignment: Qt.AlignHCenter }
+                    BotFace {
+                        size: 44
+                        Layout.alignment: Qt.AlignHCenter
+                        state: tab.loading ? "working" : "idle"
+                    }
                     Text {
                         Layout.alignment: Qt.AlignHCenter
                         text: tab.loading ? "Loading permissions…" : "No phone permissions loaded."

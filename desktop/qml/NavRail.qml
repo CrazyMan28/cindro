@@ -1,9 +1,8 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Effects
 import CindroSidebar
 
-// Vertical HUD nav rail: a small arc-reactor logo at the top, glowing line-icons
+// Vertical HUD nav rail: the bot face at the top, glowing line-icons
 // with UPPERCASE tracked labels, an animated neon active-indicator bar that
 // glides between items, and a faint vertical circuit line down the rail.
 Item {
@@ -37,6 +36,8 @@ Item {
         { key: "canvas",    label: "CANVAS",    section: "WORKSPACE" },
         { key: "widgets",   label: "WIDGETS",   section: "WORKSPACE" },
         { key: "sessions",  label: "SESSIONS",  section: "WORKSPACE" },
+        // E06.10: the durable task fabric (hold / resume / retry / reassign).
+        { key: "tasks",     label: "TASKS",     section: "WORKSPACE" },
         { key: "memory",    label: "MEMORY",    section: "MIND" },
         { key: "skills",    label: "SKILLS",    section: "MIND" },
         { key: "agents",    label: "AGENTS",    section: "MIND" },
@@ -47,8 +48,15 @@ Item {
         { key: "mcp",       label: "MCP",       section: "SYSTEM" },
         { key: "plugins",   label: "PLUGINS",   section: "SYSTEM" },
         { key: "outpost",   label: "OUTPOST",   section: "SYSTEM" },
+        // E08.10: Policy Studio (rules, grants, modes, dry-run / explain).
+        { key: "policy",    label: "POLICY",    section: "SYSTEM" },
+        { key: "brains",    label: "BRAINS",    section: "SYSTEM" },
         { key: "phone",     label: "PHONE",     section: "SYSTEM" },
-        { key: "settings",  label: "SETTINGS",  section: "SYSTEM" }
+        { key: "settings",  label: "SETTINGS",  section: "SYSTEM" },
+        // M4: the rail's Inbox, and Plans / Files (reached from Home and the palette)
+        { key: "inbox",     label: "INBOX",     section: "WORKSPACE" },
+        { key: "plans",     label: "PLANS",     section: "WORKSPACE" },
+        { key: "files",     label: "FILES",     section: "WORKSPACE" }
     ]
 
     // ---- rail background ----------------------------------------------------
@@ -99,15 +107,15 @@ Item {
         anchors.rightMargin: 10
         spacing: 10
 
-        // ---- reactor logo + wordmark (HORIZONTAL, like the mockup) ---------
+        // ---- bot face + wordmark (HORIZONTAL, like the mockup) ---------
         RowLayout {
             Layout.fillWidth: true
             Layout.leftMargin: 4
             spacing: 9
-            ArcReactor {
+            BotFace {
                 size: 30
                 Layout.alignment: Qt.AlignVCenter
-                tint: Theme.accent
+                state: bridge.connected ? "idle" : "offline"
             }
             Text {
                 Layout.alignment: Qt.AlignVCenter
@@ -157,7 +165,7 @@ Item {
             preferredHighlightEnd: height
             highlightRangeMode: ListView.NoHighlightRange
 
-            // the gliding neon pill
+            // the gliding highlight pill
             highlight: Item {
                 z: 2
                 Rectangle {
@@ -173,8 +181,6 @@ Item {
                         anchors.leftMargin: 2
                         width: 3; height: 22; radius: 1.5
                         color: Theme.accent
-                        layer.enabled: true
-                        layer.effect: MultiEffect { blurEnabled: true; blur: 0.6; blurMax: 10 }
                     }
                 }
             }
@@ -310,7 +316,8 @@ Item {
         }
     }
 
-    // ---- hand-drawn 18x18 line icons (Canvas), optional glow ---------------
+    // ---- hand-drawn 18x18 line icons (Canvas) --------------------------------
+    // (`glow` is kept for call-site compatibility; black-first draws no glow.)
     component NavIcon: Item {
         id: ic
         property string glyph: "chat"
@@ -321,13 +328,6 @@ Item {
         Canvas {
             id: cv
             anchors.fill: parent
-            layer.enabled: ic.glow
-            layer.effect: MultiEffect {
-                blurEnabled: true
-                blur: 0.5
-                blurMax: 12
-                brightness: 0.15
-            }
             onPaint: {
                 var ctx = getContext("2d"); ctx.reset()
                 ctx.strokeStyle = ic.color
@@ -434,6 +434,16 @@ Item {
                     ctx.moveTo(3.2, 5.5); ctx.lineTo(14.8, 5.5)
                     ctx.moveTo(3.2, 12.5); ctx.lineTo(14.8, 12.5); ctx.stroke()
                     break
+                case "tasks":
+                    // checklist: three ticked rows
+                    ctx.beginPath()
+                    ctx.moveTo(2.5, 4.5); ctx.lineTo(4, 6); ctx.lineTo(6.5, 3)
+                    ctx.moveTo(8.5, 4.5); ctx.lineTo(15.5, 4.5)
+                    ctx.moveTo(2.5, 9.5); ctx.lineTo(4, 11); ctx.lineTo(6.5, 8)
+                    ctx.moveTo(8.5, 9.5); ctx.lineTo(15.5, 9.5)
+                    ctx.moveTo(8.5, 14.5); ctx.lineTo(15.5, 14.5)
+                    ctx.stroke()
+                    break
                 case "schedules":
                     // clock face with hands
                     ctx.beginPath(); ctx.arc(9, 9, 7, 0, Math.PI*2); ctx.stroke()
@@ -480,6 +490,15 @@ Item {
                     ctx.beginPath()
                     ctx.moveTo(7, 5.5); ctx.lineTo(13, 9); ctx.lineTo(7, 12.5)
                     ctx.closePath(); ctx.stroke()
+                    break
+                case "brains":
+                    // a chip: square core + pins
+                    ctx.strokeRect(5, 5, 8, 8)
+                    for (var bp = 0; bp < 3; bp++) {
+                        var o = 6.5 + bp * 2.5
+                        ctx.beginPath(); ctx.moveTo(o, 2); ctx.lineTo(o, 5); ctx.stroke()
+                        ctx.beginPath(); ctx.moveTo(o, 13); ctx.lineTo(o, 16); ctx.stroke()
+                    }
                     break
                 case "settings":
                     ctx.beginPath(); ctx.arc(w/2, h/2, 3.2, 0, Math.PI*2); ctx.stroke()

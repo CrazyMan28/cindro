@@ -2,7 +2,8 @@
 
 This server is the single MCP endpoint that fronts the whole Jarvis stack:
 - the jarvisd *control* WebSocket (Contract A, ws://127.0.0.1:8795/control/ws),
-  reached with the bearer at ~/.config/jarvis/control_token;
+  reached with the bearer at ~/.config/jarvis/control_token — since E44.01
+  the restricted ENGINE token (no policy/settings/hooks/approval powers);
 - the computer-use FastMCP engine (:8794), re-exported under a jarvis namespace,
   reached with the bearer at ~/.computer-use/config.yaml.
 

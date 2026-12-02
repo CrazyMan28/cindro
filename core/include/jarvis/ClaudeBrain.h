@@ -12,10 +12,12 @@
 // `claude exec` is single-turn like codex, so a new turn re-spawns the process.
 
 #include "jarvis/Brain.h"
+#include "jarvis/WorkspaceProcess.h"
 #include "jarvis/Protocol.h"
 
 #include <QByteArray>
 #include <QProcess>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 
@@ -25,10 +27,16 @@ class ClaudeBrain : public Brain {
     Q_OBJECT
 public:
     struct Options {
+        WorkspaceProcess workspace;
         QString cwd;     // --add-dir <cwd> (and process working dir)
         QString model;   // --model <model>
         QString profile = QStringLiteral("coder"); // "coder" | "coworker"
         QString program = QStringLiteral("claude"); // executable name/path
+        // E14.01: --effort from the bot's model profile (default = the old hardcoded xhigh).
+        QString effort = QStringLiteral("xhigh");
+        // E14.11 ServerClaudeBrain: extra env for the pinned server CLI
+        // (CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`, DISABLE_AUTOUPDATER=1).
+        QMap<QString, QString> extraEnv;
         // Extra MCP servers to expose to claude as a JSON config (--mcp-config).
         // Empty => no extra servers.
         QString mcpConfigJson;
@@ -43,7 +51,13 @@ public:
         // `--permission-mode plan`, which was tried and rejected: it blanket-denies
         // EVERY MCP tool call with no allowlist override, which would also break
         // present_plan/agent_start/todo_write.
+        bool conversationOnly = false;
         QStringList disallowedTools; // empty => nothing removed
+        // E08.04: a Claude Code settings file (`--settings <path>`) carrying the
+        // blocking PreToolUse hook that sends native Bash/Write/Edit/Task/WebFetch
+        // through the daemon's policy engine. The daemon sets it whenever the
+        // brain runs with bypassPermissions (hooks still run under bypass).
+        QString settingsPath;
         // CLAUDE_CONFIG_DIR for the spawned `claude` process — pins which OAuth
         // account the brain runs as. DEFAULTS to the Pro account dir (~/.claude)
         // so the brain never accidentally inherits the user's Max account
@@ -57,8 +71,10 @@ public:
         // fresh with `--session-id` and losing all prior context. Set by the
         // daemon from the session's persisted session id.
         QString resumeSessionId;
-        // Extra system-prompt text, sent via `--append-system-prompt` on every
-        // turn (NOT the first user message). WHY THIS EXISTS: ClaudeBrain has
+        // Extra system-prompt text, sent via `--append-system-prompt-file` on
+        // every turn (NOT the first user message, and NOT inline in argv — it is
+        // ~17 KB and an argument that big overflows the command line; see
+        // writeSystemPromptFile()). WHY THIS EXISTS: ClaudeBrain has
         // no other true system-prompt field, so the daemon used to prepend its
         // "you are Cindro, here are your tools" co-work guide + permission/mode
         // policy text directly into the FIRST user-turn message instead. Live
@@ -88,7 +104,9 @@ public:
     // Build the `claude` argv for a one-shot `-p` turn. Public so a ctest can
     // assert the prompt is an isolated trailing positional after `--` (guards the
     // prior --add-dir regression where the variadic flag swallowed the prompt).
-    QStringList buildArgs(const QString &prompt, const QStringList &images = {}) const;
+    // NOT const: it also (re)writes this turn's system-prompt temp file, so argv
+    // carries only a path — see writeSystemPromptFile().
+    QStringList buildArgs(const QString &prompt, const QStringList &images = {});
 
 private slots:
     void onReadyReadStdout();
@@ -105,6 +123,17 @@ private:
     // permissions.allow entries ... this workspace has not been trusted". No CLI flag
     // skips the trust gate, so the config must be pre-populated. Idempotent; merges.
     void ensureWorkspaceTrusted();
+    // Spill Options::systemPromptAppend to a 0600 temp file and return its path (empty
+    // on failure -> caller falls back to the inline flag). WHY A FILE: that text is the
+    // daemon's co-work guide + policy preamble, ~17 KB and growing, and an argument that
+    // big overflows the command line. On Windows a `claude` on PATH is usually a .cmd
+    // shim, which CliResolve launches via `cmd.exe /c` — and cmd.exe hard-caps the whole
+    // command line at 8191 chars, so the turn died with "The command line is too long."
+    // + "claude exited with code 1" before ever reaching the model. Replaces the
+    // previous turn's file, so only one exists per brain at a time.
+    QString writeSystemPromptFile(const QString &text);
+    // Remove the current system-prompt temp file, if any.
+    void clearSystemPromptFile();
 
     Options m_opts;
     QProcess *m_proc = nullptr;
@@ -112,6 +141,7 @@ private:
     bool m_busy = false;
     bool m_sawFinal = false; // saw the terminal result -> final
     QString m_mcpConfigPath;  // temp file holding mcpConfigJson (cleaned per turn)
+    QString m_sysPromptPath;  // temp file holding systemPromptAppend (cleaned per turn)
     // Conversation continuity: a fixed session UUID set on the first turn via
     // --session-id, then --resume'd on every later turn so the model KEEPS the
     // whole conversation instead of starting cold each message.

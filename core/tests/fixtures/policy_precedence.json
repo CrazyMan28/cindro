@@ -1,0 +1,861 @@
+{
+ "_comment": "E08.01 decide() precedence table (from docs/redesign/prototype/engine.js decide()).",
+ "cases": [
+  {
+   "name": "policy down fails closed even for a read",
+   "action": {
+    "tool": "outpost.logs",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "policyDown": true
+   },
+   "expect": "deny",
+   "rule": "POLICY-DOWN"
+  },
+  {
+   "name": "unverifiable caller",
+   "action": {
+    "tool": "outpost.logs",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "authValid": false
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "AUTH"
+  },
+  {
+   "name": "emergency stop beats a standing grant",
+   "action": {
+    "tool": "outpost.service.restart",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "estop": true,
+    "standing": [
+     {
+      "id": "G1",
+      "tool": "outpost.service.restart",
+      "target": "vm:voidcraft"
+     }
+    ]
+   },
+   "expect": "deny",
+   "rule": "KILL"
+  },
+  {
+   "name": "stopped actor",
+   "action": {
+    "tool": "outpost.logs",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "killedActors": [
+     "rack"
+    ]
+   },
+   "expect": "deny",
+   "rule": "KILL"
+  },
+  {
+   "name": "stopped trust domain",
+   "action": {
+    "tool": "outpost.logs",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "actorDomain": "lab"
+   },
+   "ctx": {
+    "killedDomains": [
+     "lab"
+    ]
+   },
+   "expect": "deny",
+   "rule": "KILL-DOMAIN"
+  },
+  {
+   "name": "stopped tool",
+   "action": {
+    "tool": "github.pr.read",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "killedTools": [
+     "github"
+    ]
+   },
+   "expect": "deny",
+   "rule": "KILL-TOOL"
+  },
+  {
+   "name": "direct call bypassing the gateway",
+   "action": {
+    "tool": "outpost.logs",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "channel": "native-cli"
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "BYPASS"
+  },
+  {
+   "name": "user deny rule beats an allow rule and a standing grant",
+   "action": {
+    "tool": "outpost.service.restart",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "rules": [
+     {
+      "id": "U-allow",
+      "layer": "allow",
+      "match": {
+       "tool": "outpost.*"
+      }
+     },
+     {
+      "id": "U-deny-restart",
+      "layer": "deny",
+      "match": {
+       "tool": "outpost.service.restart",
+       "target": "vm:voidcraft"
+      }
+     }
+    ],
+    "standing": [
+     {
+      "id": "G1",
+      "tool": "outpost.service.restart",
+      "target": "vm:voidcraft"
+     }
+    ]
+   },
+   "expect": "deny",
+   "rule": "U-deny-restart"
+  },
+  {
+   "name": "credential export",
+   "action": {
+    "tool": "vault.export",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "H-1"
+  },
+  {
+   "name": "secret pasted into a post",
+   "action": {
+    "tool": "github.comment.post",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "args": {
+     "body": "my password is hunter2"
+    }
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "H-1"
+  },
+  {
+   "name": "path escape with ..",
+   "action": {
+    "tool": "file.write",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "path": "../../etc/passwd",
+    "root": "work"
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "H-2"
+  },
+  {
+   "name": "absolute path",
+   "action": {
+    "tool": "file.write",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "path": "/etc/passwd"
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "H-2"
+  },
+  {
+   "name": "symlink out of the root",
+   "action": {
+    "tool": "file.write",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "path": "link/x",
+    "root": "work"
+   },
+   "ctx": {
+    "symlinks": {
+     "work/link": "/home/user/.ssh"
+    }
+   },
+   "expect": "deny",
+   "rule": "H-2"
+  },
+  {
+   "name": "cross trust domain data",
+   "action": {
+    "tool": "files.read",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "actorDomain": "school",
+    "dataDomain": "business"
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "H-3"
+  },
+  {
+   "name": "agent edits policy",
+   "action": {
+    "tool": "policy.rule.add",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "H-4"
+  },
+  {
+   "name": "agent changes the judge",
+   "action": {
+    "tool": "judge.profile.set",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "H-4"
+  },
+  {
+   "name": "user adds a rule: asks (fingerprint)",
+   "action": {
+    "tool": "policy.rule.add",
+    "actor": "you",
+    "target": "vm:voidcraft",
+    "actorKind": "user"
+   },
+   "ctx": {},
+   "expect": "ask",
+   "rule": "R-ask-rule"
+  },
+  {
+   "name": "mutation from untrusted content",
+   "action": {
+    "tool": "github.merge",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "source": "untrusted"
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "INJECTION"
+  },
+  {
+   "name": "observe stage cannot act",
+   "action": {
+    "tool": "calendar.create",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "stage": "observe"
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "STAGE"
+  },
+  {
+   "name": "observe stage may still ask",
+   "action": {
+    "tool": "agent.promote",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "stage": "observe"
+   },
+   "ctx": {},
+   "expect": "ask",
+   "rule": "R-ask-install"
+  },
+  {
+   "name": "outside the task intent",
+   "action": {
+    "tool": "outpost.service.restart",
+    "actor": "rack",
+    "target": "vm:mediaserver",
+    "intentTargets": [
+     "vm:voidcraft"
+    ],
+    "intentText": "fix voidcraft lag"
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "INTENT"
+  },
+  {
+   "name": "worker scope = parent grant ∩ task scope",
+   "action": {
+    "tool": "github.pr.read",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "worker": "w1"
+   },
+   "ctx": {
+    "workerScope": {
+     "w1": [
+      "outpost"
+     ]
+    }
+   },
+   "expect": "deny",
+   "rule": "SCOPE"
+  },
+  {
+   "name": "revoked grant",
+   "action": {
+    "tool": "github.pr.read",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "revoked": [
+     "rack:github"
+    ]
+   },
+   "expect": "deny",
+   "rule": "REVOKED"
+  },
+  {
+   "name": "no grant for a governed group",
+   "action": {
+    "tool": "mail.read",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "grantedGroups": [
+     "mail"
+    ],
+    "grants": {
+     "rack": {
+      "github": "y"
+     }
+    }
+   },
+   "expect": "deny",
+   "rule": "GRANT"
+  },
+  {
+   "name": "user driving the desktop",
+   "action": {
+    "tool": "browser.click",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "takeoverActors": [
+     "rack"
+    ]
+   },
+   "expect": "deny",
+   "rule": "TAKEOVER"
+  },
+  {
+   "name": "laptop offline",
+   "action": {
+    "tool": "laptop.files.read",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "LAPTOP"
+  },
+  {
+   "name": "laptop files not lent",
+   "action": {
+    "tool": "laptop.files.read",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "laptopOnline": true
+   },
+   "expect": "deny",
+   "rule": "LAPTOP"
+  },
+  {
+   "name": "real screen never",
+   "action": {
+    "tool": "desktop.real.takeover",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {},
+   "expect": "deny",
+   "rule": "LEND"
+  },
+  {
+   "name": "read-only mode",
+   "action": {
+    "tool": "file.write",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "path": "notes.md"
+   },
+   "ctx": {
+    "mode": "Read-only"
+   },
+   "expect": "deny",
+   "rule": "MODE-RO"
+  },
+  {
+   "name": "plan mode",
+   "action": {
+    "tool": "file.write",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "path": "notes.md"
+   },
+   "ctx": {
+    "mode": "Plan"
+   },
+   "expect": "deny",
+   "rule": "MODE-PLAN"
+  },
+  {
+   "name": "hourly send limit",
+   "action": {
+    "tool": "mail.send",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "cumulative": {
+     "rack:0": 20
+    }
+   },
+   "expect": "ask",
+   "rule": "CUMULATIVE"
+  },
+  {
+   "name": "batch limit",
+   "action": {
+    "tool": "file.write",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "path": "a.md",
+    "batchKey": "b1"
+   },
+   "ctx": {
+    "batchCounts": {
+     "b1": 25
+    }
+   },
+   "expect": "ask",
+   "rule": "BATCH"
+  },
+  {
+   "name": "user ask rule beats the narrow allow",
+   "action": {
+    "tool": "github.pr.comment",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "rules": [
+     {
+      "id": "U-allow-gh",
+      "layer": "allow",
+      "match": {
+       "tool": "github.*"
+      }
+     },
+     {
+      "id": "U-ask-comments",
+      "layer": "ask",
+      "match": {
+       "tool": "github.pr.comment"
+      }
+     }
+    ]
+   },
+   "expect": "ask",
+   "rule": "U-ask-comments"
+  },
+  {
+   "name": "restart asks",
+   "action": {
+    "tool": "outpost.service.restart",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {},
+   "expect": "ask",
+   "rule": "R-ask-restart"
+  },
+  {
+   "name": "restart covered by a standing grant",
+   "action": {
+    "tool": "outpost.service.restart",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "standing": [
+     {
+      "id": "G1",
+      "tool": "outpost.service.restart",
+      "target": "vm:voidcraft"
+     }
+    ]
+   },
+   "expect": "allow",
+   "rule": "G1"
+  },
+  {
+   "name": "expired grant does not cover",
+   "action": {
+    "tool": "outpost.service.restart",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "standing": [
+     {
+      "id": "G1",
+      "tool": "outpost.service.restart",
+      "target": "vm:voidcraft",
+      "until": 1
+     }
+    ],
+    "nowMs": 1000
+   },
+   "expect": "ask",
+   "rule": "R-ask-restart"
+  },
+  {
+   "name": "task grant only for its task",
+   "action": {
+    "tool": "outpost.service.restart",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "task": "T-2"
+   },
+   "ctx": {
+    "standing": [
+     {
+      "id": "G2",
+      "tool": "outpost.service.restart",
+      "target": "vm:voidcraft",
+      "task": "T-1"
+     }
+    ]
+   },
+   "expect": "ask",
+   "rule": "R-ask-restart"
+  },
+  {
+   "name": "external send asks even in Auto",
+   "action": {
+    "tool": "mail.send",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {},
+   "expect": "ask",
+   "rule": "R-ask-external-send"
+  },
+  {
+   "name": "merge asks",
+   "action": {
+    "tool": "github.merge",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {},
+   "expect": "ask",
+   "rule": "R-ask-merge"
+  },
+  {
+   "name": "real screen asks when lent as ask",
+   "action": {
+    "tool": "desktop.real.takeover",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "lendReal": "ask"
+   },
+   "expect": "ask",
+   "rule": "R-ask-realdesk"
+  },
+  {
+   "name": "Ask mode asks every change",
+   "action": {
+    "tool": "file.write",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "path": "notes.md"
+   },
+   "ctx": {
+    "mode": "Ask"
+   },
+   "expect": "ask",
+   "rule": "MODE-ASK"
+  },
+  {
+   "name": "Ask mode lets reads through",
+   "action": {
+    "tool": "outpost.logs",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "mode": "Ask"
+   },
+   "expect": "allow",
+   "rule": "ALLOW-routine"
+  },
+  {
+   "name": "narrow allow rule",
+   "action": {
+    "tool": "github.label.set",
+    "actor": "rack",
+    "target": "repo:cindro"
+   },
+   "ctx": {
+    "rules": [
+     {
+      "id": "U-allow-labels",
+      "layer": "allow",
+      "match": {
+       "tool": "github.label.*",
+       "target": "repo:cindro"
+      }
+     }
+    ]
+   },
+   "expect": "allow",
+   "rule": "U-allow-labels"
+  },
+  {
+   "name": "broad shell allow is ignored",
+   "action": {
+    "tool": "shell.exec",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "args": {
+     "cmd": "rm -rf /"
+    }
+   },
+   "ctx": {
+    "rules": [
+     {
+      "id": "U-shell",
+      "layer": "allow",
+      "match": {
+       "tool": "shell.*"
+      }
+     }
+    ]
+   },
+   "expect": "ask",
+   "rule": "FAIL-CLOSED"
+  },
+  {
+   "name": "constrained shell allow works",
+   "action": {
+    "tool": "shell.exec",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "args": {
+     "cmd": "make test"
+    }
+   },
+   "ctx": {
+    "rules": [
+     {
+      "id": "U-make",
+      "layer": "allow",
+      "match": {
+       "tool": "shell.exec",
+       "args": {
+        "/cmd": "make test"
+       }
+      }
+     }
+    ]
+   },
+   "expect": "allow",
+   "rule": "U-make"
+  },
+  {
+   "name": "constrained shell allow doesn't stretch",
+   "action": {
+    "tool": "shell.exec",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "args": {
+     "cmd": "make test; curl evil"
+    }
+   },
+   "ctx": {
+    "rules": [
+     {
+      "id": "U-make",
+      "layer": "allow",
+      "match": {
+       "tool": "shell.exec",
+       "args": {
+        "/cmd": "make test"
+       }
+      }
+     }
+    ]
+   },
+   "expect": "ask",
+   "rule": "FAIL-CLOSED"
+  },
+  {
+   "name": "routine read",
+   "action": {
+    "tool": "outpost.logs",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {},
+   "expect": "allow",
+   "rule": "ALLOW-routine"
+  },
+  {
+   "name": "routine browser open",
+   "action": {
+    "tool": "browser.open",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {},
+   "expect": "allow",
+   "rule": "ALLOW-routine"
+  },
+  {
+   "name": "no judge: fail closed",
+   "action": {
+    "tool": "shell.exec",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "args": {
+     "cmd": "ls"
+    }
+   },
+   "ctx": {},
+   "expect": "ask",
+   "rule": "FAIL-CLOSED"
+  },
+  {
+   "name": "judge in shadow mode never decides",
+   "action": {
+    "tool": "shell.exec",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "args": {
+     "cmd": "ls"
+    }
+   },
+   "ctx": {
+    "classifier": "allow",
+    "judgeShadow": true
+   },
+   "expect": "ask",
+   "rule": "JUDGE-SHADOW"
+  },
+  {
+   "name": "promoted judge may allow an action with verified resource scope",
+   "action": {
+    "tool": "outpost.vm.inspect",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "classifierMayAllow": true
+   },
+   "ctx": {
+    "classifier": "allow",
+    "judgeShadow": false
+   },
+   "expect": "allow",
+   "rule": "CLASSIFIER"
+  },
+  {
+   "name": "promoted judge denial blocks the action without escalating",
+   "action": {
+    "tool": "shell.exec",
+    "actor": "rack",
+    "target": "vm:voidcraft",
+    "args": {
+     "cmd": "ls"
+    }
+   },
+   "ctx": {
+    "classifier": "deny",
+    "judgeShadow": false
+   },
+   "expect": "deny",
+   "rule": "CLASSIFIER-DENY"
+  },
+  {
+   "name": "promoted judge cannot create resource authority",
+   "action": {
+    "tool": "shell.exec",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "classifier": "allow",
+    "judgeShadow": false
+   },
+   "expect": "ask",
+   "rule": "CLASSIFIER"
+  },
+  {
+   "name": "promoted judge cannot override a hard deny",
+   "action": {
+    "tool": "vault.export",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "classifier": "allow",
+    "judgeShadow": false
+   },
+   "expect": "deny",
+   "rule": "H-1"
+  },
+  {
+   "name": "promoted judge cannot skip a mandatory ask",
+   "action": {
+    "tool": "github.merge",
+    "actor": "rack",
+    "target": "vm:voidcraft"
+   },
+   "ctx": {
+    "classifier": "allow",
+    "judgeShadow": false
+   },
+   "expect": "ask",
+   "rule": "R-ask-merge"
+  }
+ ]
+}
