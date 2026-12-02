@@ -251,6 +251,12 @@ def test_download_paths_and_missing_results_fail_truthfully():
         tools_browser._j({"error": "stale"})
 
 
+def test_personal_upload_fails_closed_without_linux_descriptor_gateway(monkeypatch):
+    monkeypatch.setattr(tools_browser.sys, "platform", "win32")
+    with pytest.raises(PermissionError, match="isolated Linux desktop file gateway"):
+        tools_browser.upload_payload(["C:/Users/test/report.txt"])
+
+
 def test_oauth_callback_credentials_are_withheld_from_browser_outputs():
     output = tools_browser._j({"url": "https://fixture.test/callback?code=private-code&state=private-state&view=report",
                                "text": "URL: https://fixture.test/?SAMLResponse=private-assertion"})
@@ -264,7 +270,16 @@ def test_isolated_chromium_uses_egress_broker_and_keeps_its_sandbox(monkeypatch,
     monkeypatch.delenv("JARVIS_DESKTOP_DOWNLOADS_DIR", raising=False)
     flags = apps._managed_chromium_flags()
     assert "--proxy-server=http://127.0.0.1:3128" in flags
-    assert not any("no-sandbox" in flag or "disable-setuid-sandbox" in flag for flag in flags)
+    assert "--disable-setuid-sandbox" in flags
+    assert not any(flag in {"--no-sandbox", "--disable-namespace-sandbox", "--disable-seccomp-filter-sandbox",
+                            "--no-zygote-sandbox"} for flag in flags)
+
+
+def test_physical_browser_retains_its_default_sandbox_selection(monkeypatch, tmp_path):
+    monkeypatch.delenv("CINDRO_ISOLATED_DESKTOP", raising=False)
+    monkeypatch.setenv("JARVIS_DESKTOP_PROFILE_DIR", str(tmp_path / "profile"))
+    monkeypatch.delenv("JARVIS_DESKTOP_DOWNLOADS_DIR", raising=False)
+    assert "--disable-setuid-sandbox" not in apps._managed_chromium_flags()
 
 
 def test_transfer_tools_are_discovered_only_for_managed_personal_browsers(monkeypatch):

@@ -13,6 +13,7 @@ import json
 import urllib.error
 import urllib.request
 import os
+import sys
 import time
 
 import pytest
@@ -566,7 +567,14 @@ def test_personal_browser_actual_download_and_upload_snapshots(lab, monkeypatch)
         source.write_text("IMMUTABLE_AUTHORIZED_UPLOAD")
         lab.eval("document.body.insertAdjacentHTML('beforeend','<input id=upload type=file>')", tab)
         uploaded = lab.call("browser_upload", paths=[str(source)], selector="#upload", tab_id=tab)
-        assert uploaded["selected"] == 1, uploaded
+        if sys.platform != "linux":
+            # Paired Windows clients view Linux Core desktops; Windows itself
+            # cannot provide the Linux descriptor-bound file gateway. Keep
+            # actual download coverage above and prove uploads fail closed.
+            assert "isolated Linux desktop file gateway" in uploaded.get("error", ""), uploaded
+            assert lab.eval("document.querySelector('#upload').files.length", tab) == 0
+            return
+        assert uploaded.get("selected") == 1, uploaded
         source.write_text("CHANGED_AFTER_SELECTION")
         assert lab.eval("document.querySelector('#upload').files[0].name", tab) == "safe-report.txt"
         assert lab.eval("document.querySelector('#upload').files[0].text()", tab) == "IMMUTABLE_AUTHORIZED_UPLOAD"

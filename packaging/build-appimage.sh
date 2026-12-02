@@ -33,6 +33,7 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" \
          "$APPDIR/usr/share/applications" \
          "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 install -m755 "$BUILD/daemon/jarvisd"         "$APPDIR/usr/bin/jarvisd"
+install -m755 "$REPO/packaging/cindro-core/desktop-sandbox.py" "$APPDIR/usr/bin/cindro-desktop-sandbox"
 install -m755 "$BUILD/desktop/cindro-sidebar" "$APPDIR/usr/bin/cindro-sidebar"
 install -m644 "$REPO/packaging/cindro.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/cindro.svg"
 cp "$REPO/packaging/cindro.svg" "$APPDIR/cindro.svg"   # top-level icon AppImage wants

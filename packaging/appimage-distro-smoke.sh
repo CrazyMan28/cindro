@@ -29,7 +29,7 @@ else
     libX11 libX11-xcb libxcb xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms \
     xcb-util-renderutil libxkbcommon-x11 systemd-libs alsa-lib pulseaudio-libs pipewire-libs \
     libdrm mesa-libgbm harfbuzz procps-ng nodejs22 npm python3-websockets python3-pynacl \
-    python3-cryptography shadow-utils util-linux sway grim wl-clipboard bubblewrap \
+    python3-cryptography shadow-utils util-linux sway grim wl-clipboard bubblewrap dbus-daemon \
     >/dev/null || { echo "dnf install failed" >&2; exit 2; }
 fi
 
@@ -40,6 +40,9 @@ env -u PYTHONPATH python3 "$HERE/appimage-server-smoke.py" "$IMG" "$W/cli/node_m
 
 if [[ "${ID}" == "fedora" ]]; then
   useradd --create-home cindro-smoke
+  # Fail with the actual host restriction before attempting the packaged desktop.
+  runuser -u cindro-smoke -- bwrap --unshare-all --die-with-parent --new-session \
+    --ro-bind / / --proc /proc --dev /dev /usr/bin/true
   chmod o+x "$W"
   install -d -o cindro-smoke -g cindro-smoke "$W/native"
   # Sway refuses root; use the same unprivileged launch mode as the system unit.

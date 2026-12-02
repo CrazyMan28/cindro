@@ -12,6 +12,7 @@ import mimetypes
 import os
 import re
 import stat
+import sys
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -206,6 +207,8 @@ def upload_payload(paths: list[str]) -> list[dict]:
     component with O_NOFOLLOW and passing immutable bytes prevents a later
     symlink replacement from turning an authorized upload into a profile read.
     """
+    if sys.platform != "linux":
+        raise PermissionError("Personal desktop uploads require the isolated Linux desktop file gateway")
     files = upload_files(paths)
     remaining = 16 * 1024 * 1024
     payload = []

@@ -63,6 +63,11 @@ def _managed_chromium_flags() -> list[str]:
         # The namespace has no external interface. Only its own loopback engine
         # bypasses the domain-filtering egress broker; Chromium's sandbox stays on.
         flags.append("--proxy-server=http://127.0.0.1:3128")
+        # Host root is unmapped and privilege elevation is prohibited here.
+        # Exclude the unusable legacy SUID helper, retaining Chromium's own
+        # user/PID/network namespaces and seccomp renderer sandbox. Chromium
+        # fails closed if its unprivileged namespace backend is unavailable.
+        flags.append("--disable-setuid-sandbox")
     return flags
 
 

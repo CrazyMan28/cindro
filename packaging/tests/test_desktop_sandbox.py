@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -477,6 +478,81 @@ def test_real_core_crash_kills_desktop_descendants(config):
     assert heartbeat.read_text() == last, "desktop survived death of its owning Core process"
 
 
+def chromium_namespace_diagnostics(value, filename):
+    """Reproduce Chromium's clone/map/drop-caps/unshare probe after a failure.
+
+    This runs separately from Chromium: tracing a browser can itself prevent
+    sandbox setup. Never include environment variables or application data.
+    """
+    probe = r'''
+import ctypes, json, os, platform, signal
+from pathlib import Path
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+CLONE_NEWUSER = 0x10000000
+def snapshot(stage, **details):
+    result = {"stage": stage, **details}
+    for name in ("uid_map", "gid_map", "setgroups", "attr/current"):
+        try: result[name] = Path("/proc/self", name).read_text().strip()
+        except OSError as error: result[name] = str(error)
+    for name in ("user", "pid", "mnt"):
+        try: result["ns/" + name] = os.readlink("/proc/self/ns/" + name)
+        except OSError as error: result["ns/" + name] = str(error)
+    wanted = {"Uid", "Gid", "NSpid", "CapInh", "CapPrm", "CapEff", "CapBnd", "NoNewPrivs", "Seccomp", "Seccomp_filters"}
+    for line in Path("/proc/self/status").read_text().splitlines():
+        key, _, text = line.partition(":")
+        if key in wanted: result[key] = text.strip()
+    for name in ("kernel/unprivileged_userns_clone", "kernel/apparmor_restrict_unprivileged_userns", "user/max_user_namespaces"):
+        try: result["sys/" + name] = Path("/proc/sys", name).read_text().strip()
+        except OSError as error: result["sys/" + name] = str(error)
+    print(json.dumps(result), flush=True)
+def failure(stage, error=None):
+    number = ctypes.get_errno() if error is None else error.errno
+    snapshot(stage, errno=number, error=os.strerror(number))
+    os._exit(1)
+snapshot("before_clone", resuid=os.getresuid(), resgid=os.getresgid())
+uid, gid = os.getuid(), os.getgid()
+clone_number = {"x86_64": 56, "aarch64": 220}.get(platform.machine())
+if clone_number is None:
+    raise RuntimeError("unsupported diagnostic architecture: " + platform.machine())
+pid = libc.syscall(clone_number, CLONE_NEWUSER | signal.SIGCHLD, 0, 0, 0, 0)
+if pid == -1: failure("clone_newuser_failed")
+if pid == 0:
+    snapshot("after_clone")
+    for name, text in (("setgroups", "deny"), ("gid_map", f"{gid} {gid} 1"), ("uid_map", f"{uid} {uid} 1")):
+        try: Path("/proc/self", name).write_text(text)
+        except OSError as error: failure("write_" + name + "_failed", error)
+    snapshot("after_mapping")
+    class Header(ctypes.Structure):
+        _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+    class Data(ctypes.Structure):
+        _fields_ = [("effective", ctypes.c_uint32), ("permitted", ctypes.c_uint32), ("inheritable", ctypes.c_uint32)]
+    header, data = Header(0x20080522, 0), (Data * 2)()
+    if libc.capset(ctypes.byref(header), ctypes.byref(data)) != 0: failure("drop_capabilities_failed")
+    snapshot("after_drop_capabilities")
+    if libc.unshare(CLONE_NEWUSER) != 0: failure("nested_unshare_newuser_failed")
+    snapshot("nested_unshare_newuser_succeeded")
+    os._exit(0)
+_, status = os.waitpid(pid, 0)
+snapshot("probe_completed", child_status=status)
+raise SystemExit(os.waitstatus_to_exitcode(status))
+'''
+    output = []
+    for label, command in (("outside_desktop", ["/usr/bin/python3", "-c", probe]),
+                           ("inside_desktop", None)):
+        if command is None:
+            diagnostic = dict(value, command=["/usr/bin/python3", "-c", probe])
+            path = filename.with_suffix(".namespace-diagnostic.json")
+            path.write_text(json.dumps(diagnostic))
+            command = ["/usr/bin/python3", str(SCRIPT), "--config", str(path)]
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            output.append(f"{label}: exit={result.returncode}\n{result.stdout}\n{result.stderr}")
+        except subprocess.TimeoutExpired:
+            output.append(label + ": namespace diagnostic timed out")
+    return "\n".join(output)
+
+
 @pytest.mark.skipif(os.environ.get("CINDRO_TEST_REAL_DESKTOP_SANDBOX") != "1",
                     reason="requires Linux namespaces and Chromium")
 def test_real_chromium_retains_security_sandbox(config):
@@ -485,14 +561,20 @@ def test_real_chromium_retains_security_sandbox(config):
         pytest.skip("Chromium is not installed")
     value, filename = config
     value["command"] = [chromium, "--headless=new", "--disable-gpu", "--no-first-run",
+        "--disable-setuid-sandbox", "--allow-chrome-scheme-url",
         "--no-default-browser-check", "--disable-background-networking", "--timeout=5000",
         "--proxy-server=http://127.0.0.1:3128", "--dump-dom",
         "--user-data-dir=" + str(Path(value["home_dir"]) / "profile"),
-        "data:text/html,<title>Sandbox preserved</title><p>real Chromium</p>"]
+        "chrome://sandbox"]
     filename.write_text(json.dumps(value))
     result = subprocess.run(["/usr/bin/python3", str(SCRIPT), "--config", str(filename)],
                             capture_output=True, text=True, timeout=15)
-    assert result.returncode == 0, result.stderr
-    assert "<title>Sandbox preserved</title>" in result.stdout
-    assert "<p>real Chromium</p>" in result.stdout
-    assert "--no-sandbox" not in value["command"]
+    if result.returncode:
+        pytest.fail(result.stderr + "\nChromium namespace diagnostics:\n" + chromium_namespace_diagnostics(value, filename))
+    rows = dict(re.findall(r"<tr>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*>(.*?)</td>\s*</tr>", result.stdout, re.S))
+    assert rows.get("Layer 1 Sandbox") == "Namespace" or rows.get("Namespace sandbox") == "Yes", rows
+    for mechanism in ("PID namespaces", "Network namespaces", "Seccomp-BPF sandbox"):
+        assert rows.get(mechanism) == "Yes", rows
+    assert "You are adequately sandboxed" in result.stdout
+    assert not any(flag in value["command"] for flag in
+        ("--no-sandbox", "--disable-namespace-sandbox", "--disable-seccomp-filter-sandbox", "--no-zygote-sandbox"))

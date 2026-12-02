@@ -65,6 +65,8 @@ def selftest(image, home):
 
 
 def check_packaged_engine(app):
+    sandbox = app / "usr/bin/cindro-desktop-sandbox"
+    assert sandbox.is_file() and os.access(sandbox, os.X_OK), "Missing executable personal-desktop sandbox helper"
     engine = app / "usr/bin/engine/jarvis-engine/jarvis-engine"
     assets = engine.parent / "_internal/extension"
     for asset in ("manifest.json", "managed.js", "sw.js", "content.js", "visual.js"):
