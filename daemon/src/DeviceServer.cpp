@@ -729,13 +729,15 @@ void DeviceServer::handleProviderHello(QWebSocket *client, Conn &c, const QJsonO
     const auto row = m_control->devices().get(deviceId);
     const bool pair = obj.value(QStringLiteral("pair")).toBool();
     const bool rotate = obj.value(QStringLiteral("rotate")).toBool();
+    const bool verify = obj.value(QStringLiteral("verify")).toBool();
     const bool enrolled = row && row->role == QStringLiteral("provider");
     const bool unusedKey = !m_control->devices().keyInUse(pk);
     if (obj.value(QStringLiteral("provider_protocol")).toInt() != 1 || pk.size() != crypto_sign_PUBLICKEYBYTES ||
-        (pair && (rotate || !requestedId.isEmpty() || row || !unusedKey)) ||
-        (rotate && (requestedId.isEmpty() || !enrolled || !unusedKey)) ||
+        (pair && (rotate || verify || !requestedId.isEmpty() || row || !unusedKey)) ||
+        (rotate && (verify || requestedId.isEmpty() || !enrolled || !unusedKey)) ||
+        (verify && requestedId.isEmpty()) ||
         (!pair && !rotate && (!enrolled || row->pubkey != pk)) ||
-        (!rotate && !m_control->allowsLauncherPreview(deviceId))) {
+        (!rotate && !verify && !m_control->allowsLauncherPreview(deviceId))) {
         client->close(QWebSocketProtocol::CloseCodePolicyViolated, QStringLiteral("provider enrollment required"));
         return;
     }
@@ -747,8 +749,10 @@ void DeviceServer::handleProviderHello(QWebSocket *client, Conn &c, const QJsonO
     }
     c.providerPair = pair;
     c.providerRotate = rotate;
+    c.providerVerify = verify;
     if (!requestedId.isEmpty())
-        c.providerBinding = (rotate ? QByteArrayLiteral("\0rotate\0") : QByteArrayLiteral("\0reconnect\0")) + requestedId.toLatin1();
+        c.providerBinding = (rotate ? QByteArrayLiteral("\0rotate\0") : verify ? QByteArrayLiteral("\0verify\0") :
+            QByteArrayLiteral("\0reconnect\0")) + requestedId.toLatin1();
     c.deviceId = deviceId;
     c.pubkey = pk;
     c.providerChannel = std::move(channel);
@@ -772,7 +776,7 @@ void DeviceServer::handleProviderProof(QWebSocket *client, Conn &c, const QJsonO
     if (sig.size() != crypto_sign_BYTES || crypto_sign_verify_detached(
             reinterpret_cast<const unsigned char *>(sig.constData()), reinterpret_cast<const unsigned char *>(message.constData()),
             static_cast<unsigned long long>(message.size()), reinterpret_cast<const unsigned char *>(c.pubkey.constData())) != 0 ||
-        (!c.providerRotate && !m_control->allowsLauncherPreview(c.deviceId))) {
+        (!c.providerRotate && !c.providerVerify && !m_control->allowsLauncherPreview(c.deviceId))) {
         reject();
         return;
     }
@@ -803,6 +807,13 @@ void DeviceServer::handleProviderProof(QWebSocket *client, Conn &c, const QJsonO
             reject();
             return;
         }
+    }
+    if (c.providerVerify) {
+        if (sendProvider(client, {{QStringLiteral("type"), QStringLiteral("verified")}, {QStringLiteral("device_id"), c.deviceId}}))
+            client->close(QWebSocketProtocol::CloseCodeNormal);
+        else
+            reject();
+        return;
     }
     const QPointer<QWebSocket> socket(client);
     const QString deviceId = c.deviceId;

@@ -64,7 +64,7 @@ class ResponseSlot:
         # CREATE_NEW and no delete sharing pin the identity while mapped.
         self.handle = win32file.CreateFile(str(self.path), win32con.GENERIC_READ | win32con.GENERIC_WRITE,
             win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE, None, win32con.CREATE_NEW,
-            win32con.FILE_ATTRIBUTE_NORMAL | win32con.FILE_FLAG_OPEN_REPARSE_POINT, None)
+            win32con.FILE_ATTRIBUTE_NORMAL | 0x00200000, None)  # FILE_FLAG_OPEN_REPARSE_POINT
 
     def read(self) -> dict:
         import win32file

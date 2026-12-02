@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+from contextlib import contextmanager
 from getpass import getpass
 import hashlib
 import json
@@ -36,28 +37,53 @@ def _load_identity(config: dict) -> Identity:
     return Identity(Ed25519PrivateKey.from_private_bytes(secret), config["core_fingerprint"], config.get("device_id", ""))
 
 
-def _promote_rotation(path: Path, pending: Path, stage: dict) -> None:
-    config = json.loads(path.read_text(encoding="utf-8"))
-    if config["identity"] == stage["previous"]:
-        config.update(device_id=stage["device_id"], identity=stage["identity"])
-        _save_config(path, config)
-    if config["identity"] == stage["identity"]:
-        pending.unlink(missing_ok=True)
+@contextmanager
+def _config_lock(path: Path):
+    import msvcrt
+
+    with path.with_name("provider-config.lock").open("a+b") as lock:
+        if lock.tell() == 0:
+            lock.write(b"\0")
+            lock.flush()
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        yield
+
+
+def _read_config(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def _promote_rotation(path: Path, pending: Path, stage: dict) -> bool:
+    with _config_lock(path):
+        config = _read_config(path)
+        staged = _read_config(pending)
+        if not config or staged != stage:
+            return config.get("identity") == stage["identity"]
+        if config["identity"] == stage["previous"]:
+            config.update(device_id=stage["device_id"], identity=stage["identity"])
+            _save_config(path, config)
+        if config["identity"] == stage["identity"]:
+            pending.unlink()
+            return True
+        return False
 
 
 async def _recover_rotation(path: Path, pending: Path, config: dict) -> bool:
     if not pending.is_file():
         return False
     try:
-        stage = json.loads(pending.read_text(encoding="utf-8"))
+        stage = _read_config(pending)
         if stage["identity"] == config["identity"]:
-            pending.unlink(missing_ok=True)
+            _promote_rotation(path, pending, stage)
             return False
         if stage["previous"] != config["identity"]:
             return False
         await verify_identity(config["core_url"], _load_identity(config | stage))
-        _promote_rotation(path, pending, stage)
-        return True
+        return _promote_rotation(path, pending, stage)
     except Exception:
         return False
 
@@ -190,8 +216,17 @@ class WindowsProvider(WindowsInventory):
 
 def _save_config(path: Path, config: dict) -> None:
     temporary = path.with_suffix(".new")
-    temporary.write_text(json.dumps(config), encoding="utf-8")
-    os.replace(temporary, path)
+    with temporary.open("w", encoding="utf-8") as stream:
+        json.dump(config, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    if os.name == "nt":
+        import win32file
+
+        # MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+        win32file.MoveFileEx(str(temporary), str(path), 0x01 | 0x08)
+    else:
+        os.replace(temporary, path)
 
 
 async def _test_inventory() -> None:
@@ -283,11 +318,14 @@ def main(argv: list[str]) -> None:
             raise SystemExit("Invalid Core fingerprint.")
         identity = Identity(Ed25519PrivateKey.generate(), fingerprint)
         name = input("Device name: ").strip() or os.environ.get("COMPUTERNAME", "Windows laptop")
-        device_id = asyncio.run(enroll(url, identity, {"pair_code": getpass("Provider pairing code: "),
-                                                      "kind": "laptop", "platform": "windows", "name": name}))
-        protected = win32crypt.CryptProtectData(identity.private_key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
-        _save_config(path, {"core_url": url, "core_fingerprint": fingerprint, "lend_inventory": True,
-                            "permission_revision": 1, "identity": base64.b64encode(protected).decode("ascii")})
+        code = getpass("Provider pairing code: ")
+        with _config_lock(path):
+            if path.exists():
+                raise SystemExit("This Windows provider is already enrolled.")
+            device_id = asyncio.run(enroll(url, identity, {"pair_code": code, "kind": "laptop", "platform": "windows", "name": name}))
+            protected = win32crypt.CryptProtectData(identity.private_key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
+            _save_config(path, {"core_url": url, "core_fingerprint": fingerprint, "lend_inventory": True, "device_id": device_id,
+                                "permission_revision": 1, "identity": base64.b64encode(protected).decode("ascii")})
         if getattr(sys, "frozen", False):
             subprocess.Popen([sys.executable, "--device-provider"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -296,22 +334,26 @@ def main(argv: list[str]) -> None:
     if not path.is_file():
         return
     if options.forget:
-        path.unlink()
-        pending.unlink(missing_ok=True)
+        with _config_lock(path):
+            path.unlink(missing_ok=True)
+            pending.unlink(missing_ok=True)
         return
-    config = json.loads(path.read_text(encoding="utf-8"))
     if options.rotate:
-        if asyncio.run(_recover_rotation(path, pending, config)):
+        if asyncio.run(_recover_rotation(path, pending, _read_config(path))):
             print("Recovered the earlier provider credential rotation.")
             return
-        current = _load_identity(config)
-        device_id = current.device_id or hashlib.sha256(current.private_key.public_key().public_bytes_raw()).hexdigest()[:16]
-        stage = json.loads(pending.read_text(encoding="utf-8")) if pending.is_file() else {}
-        if stage.get("previous") != config["identity"] or stage.get("device_id") != device_id:
-            key = Ed25519PrivateKey.generate()
-            protected = win32crypt.CryptProtectData(key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
-            stage = {"previous": config["identity"], "device_id": device_id, "identity": base64.b64encode(protected).decode("ascii")}
-            _save_config(pending, stage)
+        with _config_lock(path):
+            config = _read_config(path)
+            if not config:
+                return
+            current = _load_identity(config)
+            device_id = current.device_id or hashlib.sha256(current.private_key.public_key().public_bytes_raw()).hexdigest()[:16]
+            stage = _read_config(pending)
+            if stage.get("previous") != config["identity"] or stage.get("device_id") != device_id:
+                key = Ed25519PrivateKey.generate()
+                protected = win32crypt.CryptProtectData(key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
+                stage = {"previous": config["identity"], "device_id": device_id, "identity": base64.b64encode(protected).decode("ascii")}
+                _save_config(pending, stage)
         code = getpass(f"Core rotation code for provider {device_id}: ").strip()
         if not re.fullmatch(r"[0-9]{6}", code):
             raise SystemExit("Enter the single-use Core rotation code.")
@@ -321,7 +363,8 @@ def main(argv: list[str]) -> None:
             if not asyncio.run(_recover_rotation(path, pending, config)):
                 raise SystemExit("Core did not confirm rotation. The candidate key is staged for recovery.")
         else:
-            _promote_rotation(path, pending, stage)
+            if not _promote_rotation(path, pending, stage):
+                raise SystemExit("Local enrollment changed while Core was rotating the key.")
         print(f"Rotated the provider credential for {device_id}.")
         return
     engine = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
@@ -367,10 +410,12 @@ def main(argv: list[str]) -> None:
             if not re.fullmatch(r"[A-Za-z]:\\", options.enable_sandbox):
                 parser.error("Specify the dedicated result volume as a drive root such as S:\\")
             changes["sandbox_result_drive"] = options.enable_sandbox
-        if any(config.get(key) != value for key, value in changes.items()):
-            config.update(changes)
-            config["permission_revision"] = config.get("permission_revision", 0) + 1
-            _save_config(path, config)
+        with _config_lock(path):
+            config = _read_config(path)
+            if config and any(config.get(key) != value for key, value in changes.items()):
+                config.update(changes)
+                config["permission_revision"] = config.get("permission_revision", 0) + 1
+                _save_config(path, config)
         return
     with (root / "provider.lock").open("a+b") as lock:
         if lock.tell() == 0:
@@ -383,6 +428,12 @@ def main(argv: list[str]) -> None:
             return
         logging.basicConfig(filename=root / "provider.log", level=logging.WARNING)
         journal = ExecutionJournal(root / "operations.sqlite")
+
+        async def recover_while_running() -> None:
+            while current := _read_config(path):
+                await _recover_rotation(path, pending, current)
+                await asyncio.sleep(5)
+
         async def run_connection(current: dict) -> bool:
             identity = _load_identity(current)
             device = WindowsProvider(path, engine)
@@ -403,11 +454,14 @@ def main(argv: list[str]) -> None:
                 await device.chrome.close()
 
         async def run() -> None:
-            current = json.loads(path.read_text(encoding="utf-8"))
-            if await _recover_rotation(path, pending, current):
-                current = json.loads(path.read_text(encoding="utf-8"))
-            while await run_connection(current):
-                current = json.loads(path.read_text(encoding="utf-8"))
+            recovery = asyncio.create_task(recover_while_running())
+            try:
+                while current := _read_config(path):
+                    if not await run_connection(current):
+                        break
+            finally:
+                recovery.cancel()
+                await asyncio.gather(recovery, return_exceptions=True)
 
         try:
             asyncio.run(run())

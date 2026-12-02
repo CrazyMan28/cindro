@@ -19,7 +19,7 @@ from websockets.exceptions import ConnectionClosedError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "computer-use"))
 from computer_use_mcp.device_provider import (
-    ExecutionJournal, Identity, _verified_invocation, authenticate, enroll, rotate_identity, serve_connection,
+    ExecutionJournal, Identity, _verified_invocation, authenticate, enroll, rotate_identity, serve_connection, verify_identity,
 )
 
 from mcp_gateway_smoke import catalog_stream, next_catalog_update
@@ -286,14 +286,24 @@ async def run(daemon):
         assert "__error__" not in await phone.approve(refreshed["approval_id"], session_id=sid)
         ok((await action_outcome(admin, refreshed["action_id"]))["status"] == "completed",
            "Core and the provider agree on the new key revision when dispatching")
+        await verify_identity(daemon.device_url(), identity)
+        ok((await studio())["online"] and "remote__echo" in await catalog(auth),
+           "proof-only key verification leaves the active provider connection and catalog intact")
+        personal = await call_raw(auth, "remote__use_personal_core")
+        ok(personal["environment"] == "personal_core" and "remote__echo" not in await catalog(auth),
+           "an explicit return to the personal desktop removes the selected remote tools")
 
         assert "__error__" not in await admin.call("policy.mode.set", {"mode": "Auto"})
         group = {"agent": "exec", "group": f"device.{device_id}"}
         assert "__error__" not in await admin.call("grants.set_agent", group | {"mode": "y"})
+        sandbox = {"device_id": device_id, "environment": "windows_sandbox"}
+        assert "__error__" not in await admin.call("devices.lend.set", {
+            "device_id": device_id, "patch": {"desktop": True}})
+        ok("not_lent" in await call_raw(auth, "remote__select_target", sandbox),
+           "the device desktop grant alone cannot enable a named isolated environment")
         assert "__error__" not in await admin.call("devices.lend.set", {
             "device_id": device_id, "patch": {"desktop": True,
                 "provider_environments": {"fixture": "ask", "real_fixture": "ask", "windows_sandbox": "on"}}})
-        sandbox = {"device_id": device_id, "environment": "windows_sandbox"}
         assert (await call_raw(auth, "remote__select_target", sandbox))["state"] == "ready"
         sandbox_tools = next(env["tools"] for env in (await studio())["environments"]
                              if env["id"] == "windows_sandbox")
@@ -329,6 +339,8 @@ async def run(daemon):
         assert "__error__" not in await admin.call("emergency.stop", {"reason": "Provider smoke fixture"})
         await until(studio, lambda device: device["state"] == "offline", timeout=10)
         ok(not (await studio())["online"], "emergency stop closes the enrolled provider channel")
+        await verify_identity(daemon.device_url(), identity)
+        ok(not (await studio())["online"], "an interrupted key rotation can verify its saved key during emergency stop")
         revoke = await admin.call("devices.revoke", {"id": device_id})
         assert "__error__" not in revoke, revoke
         async with connect(daemon.device_url(), proxy=None) as socket:

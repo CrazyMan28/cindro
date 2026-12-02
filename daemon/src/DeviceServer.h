@@ -95,6 +95,7 @@ private:
         bool authed = false;
         bool providerPair = false;
         bool providerRotate = false;
+        bool providerVerify = false;
         QByteArray providerBinding;
         QString providerGeneration;
         std::optional<DeviceProviderChannel> providerChannel;

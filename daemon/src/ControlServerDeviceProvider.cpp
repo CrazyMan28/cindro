@@ -46,6 +46,12 @@ QString deviceGroup(const QString &deviceId)
     return QStringLiteral("device.") + deviceId;
 }
 
+bool isRemoteControlTool(const QString &name)
+{
+    return name == QStringLiteral("list_devices") || name == QStringLiteral("select_target") ||
+        name == QStringLiteral("wait_for_device") || name == QStringLiteral("use_personal_core");
+}
+
 QJsonObject field(const char *type)
 {
     return {{QStringLiteral("type"), QLatin1String(type)}};
@@ -81,7 +87,8 @@ bool lendAllows(const DeviceLend &lend, const QJsonObject &environment, bool com
 {
     const auto type = environment.value(QStringLiteral("type")).toString();
     const auto mode = lend.providerEnvironments.value(environment.value(QStringLiteral("id")).toString()).toString();
-    return !lend.paused && ((type == QStringLiteral("isolated") && lend.desktop && computerAllowed) ||
+    return !lend.paused && ((type == QStringLiteral("isolated") && lend.desktop && computerAllowed &&
+                            (mode == QStringLiteral("on") || mode == QStringLiteral("ask"))) ||
         (type == QStringLiteral("real") && lend.real == QStringLiteral("ask") && mode == QStringLiteral("ask") && computerAllowed) ||
         (type == QStringLiteral("native") && (mode == QStringLiteral("on") || mode == QStringLiteral("ask"))));
 }
@@ -482,17 +489,35 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
         int readyTools = 0;
         for (const auto &entry : report.value(QStringLiteral("environments")).toArray()) {
             auto environment = entry.toObject();
+            const auto environmentId = environment.value(QStringLiteral("id")).toString();
+            const auto target = QStringLiteral("device:") + id + QLatin1Char('/') + environmentId;
+            if (row) {
+                auto access = nativeToolAction(*row, QStringLiteral("device.status.read"), {});
+                access.target = target;
+                if (decideAction(access, row->id, true).decision == QStringLiteral("deny"))
+                    continue;
+            }
             const bool lent = lendAllows(lend, environment, m_settings.letJarvisUseComputer());
             QJsonArray tools;
+            int environmentReady = 0;
             for (const auto &item : environment.value(QStringLiteral("tools")).toArray()) {
                 auto tool = item.toObject();
-                const bool toolLent = lent && lendsToolResources(lend, tool);
-                const bool ready = connected && !live.report.isEmpty() && pinned && toolLent &&
-                    !m_emergency.isEngaged() && allowsLauncherPreview(id) && tool.value(QStringLiteral("available")).toBool();
-                readyTools += ready;
+                const auto name = tool.value(QStringLiteral("name")).toString();
+                if (row && isRemoteControlTool(name))
+                    continue;
+                bool authorized = lent && lendsToolResources(lend, tool) && !m_emergency.isEngaged() && allowsLauncherPreview(id);
+                if (row && authorized) {
+                    auto preview = nativeToolAction(*row, operationName, {{QStringLiteral("tool"), name}});
+                    preview.target = target;
+                    authorized = decideAction(preview, row->id, true).decision != QStringLiteral("deny");
+                }
+                const bool ready = connected && !live.report.isEmpty() && pinned && authorized &&
+                    !isRemoteControlTool(name) && tool.value(QStringLiteral("available")).toBool();
+                environmentReady += ready;
                 tool.insert(QStringLiteral("schema_hash"), deviceProviderToolHash(tool));
-                tool.insert(QStringLiteral("state"), !healthy ? QStringLiteral("offline") : !pinned ? QStringLiteral("quarantined") :
-                    !toolLent ? QStringLiteral("denied") : ready ? QStringLiteral("ready") : QStringLiteral("unavailable"));
+                tool.insert(QStringLiteral("state"), !authorized ? QStringLiteral("denied") : !healthy ? QStringLiteral("offline") :
+                    live.report.isEmpty() ? QStringLiteral("connecting") : !pinned ? QStringLiteral("quarantined") :
+                    ready ? QStringLiteral("ready") : QStringLiteral("unavailable"));
                 if (row) {
                     tool.remove(QStringLiteral("description"));
                     tool.remove(QStringLiteral("inputSchema"));
@@ -504,6 +529,8 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
                 tools.append(tool);
             }
             environment.insert(QStringLiteral("tools"), tools);
+            environment.insert(QStringLiteral("ready_tools"), environmentReady);
+            readyTools += environmentReady;
             environments.append(environment);
         }
         QJsonObject info{{QStringLiteral("device_id"), id}, {QStringLiteral("name"), Redactor::redact(device.name)},
@@ -582,7 +609,9 @@ QJsonArray ControlServer::remoteDeviceTools(const SessionRow &row)
         gatewaySchema(remotePrefix + QStringLiteral("select_target"),
             QStringLiteral("Select the exact authorized device and environment for subsequent remote tools. Your personal Core computer remains available separately."),
             {{QStringLiteral("device_id"), field("string")}, {QStringLiteral("environment"), field("string")}},
-            {QStringLiteral("device_id"), QStringLiteral("environment")})};
+            {QStringLiteral("device_id"), QStringLiteral("environment")}),
+        gatewaySchema(remotePrefix + QStringLiteral("use_personal_core"),
+            QStringLiteral("Clear the remote target and return to your personal Core computer."), {})};
     const auto selected = m_remoteTargets.value(row.id);
     const auto id = selected.value(QStringLiteral("device_id")).toString();
     const auto environmentId = selected.value(QStringLiteral("environment")).toString();
@@ -596,8 +625,7 @@ QJsonArray ControlServer::remoteDeviceTools(const SessionRow &row)
     for (const auto &entry : environment.value(QStringLiteral("tools")).toArray()) {
         const auto tool = entry.toObject();
         const auto name = tool.value(QStringLiteral("name")).toString();
-        if (!tool.value(QStringLiteral("available")).toBool() || !lendsToolResources(lend, tool) ||
-            name == QStringLiteral("list_devices") || name == QStringLiteral("select_target") || name == QStringLiteral("wait_for_device"))
+        if (!tool.value(QStringLiteral("available")).toBool() || !lendsToolResources(lend, tool) || isRemoteControlTool(name))
             continue;
         auto preview = nativeToolAction(row, operationName, {{QStringLiteral("tool"), name}});
         preview.target = QStringLiteral("device:") + id + QLatin1Char('/') + environmentId;
@@ -630,13 +658,24 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         isManagedNativeWorker(row) || m_sessionProfile.value(row.id).chatOnly || m_emergency.isEngaged() || m_shuttingDown ||
         m_userStopped.contains(row.id))
         return remoteError("forbidden", "Remote devices are unavailable for this conversation.");
+    const auto desktop = m_agentDesktops.info(row.id);
+    const QString personal = !m_settings.letJarvisUseComputer() ? QStringLiteral("denied") :
+        desktop.up ? QStringLiteral("ready") : desktop.suspended ? QStringLiteral("sleeping") : desktop.state;
     if (tool == QStringLiteral("list_devices")) {
         if (!args.isEmpty())
             return remoteError("bad_arguments", "Listing devices takes no arguments.");
         return Response::success(0, {{QStringLiteral("devices"), remoteDeviceInventory(&row)},
             {QStringLiteral("selected"), m_remoteTargets.value(row.id)},
             {QStringLiteral("personal_core"), QJsonObject{{QStringLiteral("tools"), QStringLiteral("computer_use")},
-             {QStringLiteral("state"), m_settings.letJarvisUseComputer() ? QStringLiteral("available") : QStringLiteral("denied")}}}});
+             {QStringLiteral("state"), personal}}}});
+    }
+    if (tool == QStringLiteral("use_personal_core")) {
+        if (!args.isEmpty())
+            return remoteError("bad_arguments", "Returning to the personal Core computer takes no arguments.");
+        if (m_remoteTargets.remove(row.id))
+            notifyGatewayToolsChanged(row.id);
+        return Response::success(0, {{QStringLiteral("environment"), QStringLiteral("personal_core")},
+            {QStringLiteral("state"), personal}});
     }
     const auto id = args.value(QStringLiteral("device_id")).toString();
     const auto environmentId = args.value(QStringLiteral("environment")).toString();
@@ -656,8 +695,16 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     if (decideAction(access, row.id, true).decision == QStringLiteral("deny"))
         return remoteError("permission_denied", "This environment is outside this bot's policy.");
     const auto tools = environment.value(QStringLiteral("tools")).toArray();
-    const bool ready = !live.report.isEmpty() && std::any_of(tools.begin(), tools.end(), [](const auto &entry) {
-        return entry.toObject().value(QStringLiteral("available")).toBool();
+    const bool pinned = !report.isEmpty() && m_toolPins.value(pinKey(id)).toObject().value(QStringLiteral("schema_hash")) ==
+        deviceProviderManifestHash(report);
+    const bool ready = pinned && !live.report.isEmpty() && std::any_of(tools.begin(), tools.end(), [&](const auto &entry) {
+        const auto descriptor = entry.toObject();
+        const auto name = descriptor.value(QStringLiteral("name")).toString();
+        if (isRemoteControlTool(name) || !descriptor.value(QStringLiteral("available")).toBool() || !lendsToolResources(lend, descriptor))
+            return false;
+        auto preview = nativeToolAction(row, operationName, {{QStringLiteral("tool"), name}});
+        preview.target = access.target;
+        return decideAction(preview, row.id, true).decision != QStringLiteral("deny");
     });
     if (tool == QStringLiteral("select_target")) {
         if (args != target)
@@ -665,8 +712,9 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         m_remoteTargets.insert(row.id, target);
         notifyGatewayToolsChanged(row.id);
         auto result = target;
-        result.insert(QStringLiteral("state"), live.report.isEmpty() ? QStringLiteral("offline") :
-                      ready ? QStringLiteral("ready") : QStringLiteral("unavailable"));
+        result.insert(QStringLiteral("state"), live.generation.isEmpty() ? QStringLiteral("offline") :
+            live.report.isEmpty() ? QStringLiteral("connecting") : !pinned ? QStringLiteral("quarantined") :
+            ready ? QStringLiteral("ready") : QStringLiteral("unavailable"));
         return Response::success(0, result);
     }
     if (tool == QStringLiteral("wait_for_device")) {

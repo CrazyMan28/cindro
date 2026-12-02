@@ -116,7 +116,7 @@ def _read_windows(path: Path, limit: int) -> bytes:
 
     handle = win32file.CreateFile(
         str(path), win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None, win32con.OPEN_EXISTING,
-        win32con.FILE_FLAG_OPEN_REPARSE_POINT, None,
+        0x00200000, None,  # FILE_FLAG_OPEN_REPARSE_POINT is absent from pywin32's win32con.
     )
     try:
         final_path = win32file.GetFinalPathNameByHandle(handle, 0)
@@ -125,7 +125,7 @@ def _read_windows(path: Path, limit: int) -> bytes:
         info = win32file.GetFileInformationByHandle(handle)
         attributes, links = info[0], info[7]
         if (Path(final_path) != path or win32file.GetFileType(handle) != 1 or links != 1 or
-                attributes & (win32con.FILE_ATTRIBUTE_REPARSE_POINT | win32con.FILE_ATTRIBUTE_DIRECTORY)):
+                attributes & (0x400 | 0x10)):  # FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY
             raise PermissionError("The Windows file handle does not match the approved document")
         length = win32file.GetFileSize(handle)
         if length > limit:

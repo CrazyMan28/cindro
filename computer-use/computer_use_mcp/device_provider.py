@@ -96,7 +96,8 @@ class Channel:
         return message
 
 
-async def authenticate(ws, identity: Identity, *, enrollment: dict | None = None, rotation_code: str | None = None):
+async def authenticate(ws, identity: Identity, *, enrollment: dict | None = None, rotation_code: str | None = None,
+                       verify_only: bool = False):
     public = identity.private_key.public_key().public_bytes_raw()
     ephemeral = X25519PrivateKey.generate()
     public_ephemeral = ephemeral.public_key().public_bytes_raw()
@@ -104,13 +105,18 @@ async def authenticate(ws, identity: Identity, *, enrollment: dict | None = None
     hello = {"provider_protocol": 1, "device_pubkey": _b64(public), "pair": enrollment is not None,
              "client_nonce": _b64(nonce), "ephemeral": _b64(public_ephemeral)}
     binding = b""
+    if verify_only and (not identity.device_id or enrollment is not None or rotation_code is not None):
+        raise ValueError("Verify the current key against a previously enrolled device ID")
     if identity.device_id and enrollment is None:
         hello["device_id"] = identity.device_id
-        binding = (b"\0rotate\0" if rotation_code is not None else b"\0reconnect\0") + identity.device_id.encode("ascii")
+        mode = b"rotate" if rotation_code is not None else b"verify" if verify_only else b"reconnect"
+        binding = b"\0" + mode + b"\0" + identity.device_id.encode("ascii")
     if rotation_code is not None:
         if not binding or enrollment is not None:
             raise ValueError("Use the enrolled device ID to rotate credentials")
         hello["rotate"] = True
+    if verify_only:
+        hello["verify"] = True
     await ws.send(json.dumps(hello))
     answer = json.loads(await asyncio.wait_for(ws.recv(), 10))
     core_key = _decode(answer["server_pk"])
@@ -128,7 +134,8 @@ async def authenticate(ws, identity: Identity, *, enrollment: dict | None = None
         proof = {"pair_code": rotation_code}
     await ws.send(channel.seal({**proof, "sig": _b64(signature)}))
     accepted = channel.open(await asyncio.wait_for(ws.recv(), 10))
-    if (accepted.get("type") != ("rotated" if rotation_code is not None else "accepted") or
+    expected = "rotated" if rotation_code is not None else "verified" if verify_only else "accepted"
+    if (accepted.get("type") != expected or
             accepted.get("device_id") != (identity.device_id or _fingerprint(public))):
         raise ValueError("Core did not accept this provider")
     return channel, core, accepted
@@ -155,7 +162,7 @@ async def rotate_identity(url: str, identity: Identity, code: str) -> None:
 
 async def verify_identity(url: str, identity: Identity) -> None:
     async with _socket(url) as ws:
-        await authenticate(ws, identity)
+        await authenticate(ws, identity, verify_only=True)
 
 
 def _tool_hash(descriptor: dict) -> str:
@@ -245,6 +252,13 @@ async def serve_connection(url: str, identity: Identity, provider: Provider, jou
             async with send_lock:
                 await ws.send(channel.seal(frame))
 
+        async def cancel(operation: Operation) -> bool:
+            try:
+                # Allow a bounded native stop to verify process or Sandbox teardown.
+                return await asyncio.wait_for(provider.cancel(operation.authorization), timeout=10)
+            except Exception:
+                return False
+
         async def advertise():
             nonlocal report
             while True:
@@ -298,7 +312,7 @@ async def serve_connection(url: str, identity: Identity, provider: Provider, jou
                     continue
                 if kind == "cancel":
                     operation = pending.get(frame.get("operation_id"))
-                    if operation and operation.digest == frame.get("digest") and await asyncio.wait_for(provider.cancel(operation.authorization), timeout=2):
+                    if operation and operation.digest == frame.get("digest") and await cancel(operation):
                         operation.canceled = True
                         operation.task.cancel()
                     continue
@@ -335,10 +349,7 @@ async def serve_connection(url: str, identity: Identity, provider: Provider, jou
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             for operation in list(pending.values()):
-                try:
-                    operation.canceled = await asyncio.wait_for(provider.cancel(operation.authorization), timeout=2)
-                except Exception:
-                    operation.canceled = False
+                operation.canceled = await cancel(operation)
                 operation.task.cancel()
                 await asyncio.gather(operation.task, return_exceptions=True)
             disconnected = getattr(provider, "disconnected", None)

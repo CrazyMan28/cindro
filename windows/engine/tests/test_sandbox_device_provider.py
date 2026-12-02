@@ -5,6 +5,7 @@ import asyncio
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import sys
 import time
 from xml.etree import ElementTree
 
@@ -12,6 +13,20 @@ import pytest
 
 import sandbox_device_provider as provider
 import sandbox_tools
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Win32 file handles")
+def test_native_sandbox_response_slot_keeps_its_file_handle(tmp_path):
+    slot = provider.ResponseSlot(tmp_path)
+    try:
+        assert slot.read() == {}
+        slot.path.write_text('{"operation_id":"fixture"}', encoding="utf-8")
+        assert slot.read() == {"operation_id": "fixture"}
+        with pytest.raises(OSError):
+            slot.path.unlink()
+    finally:
+        slot.close()
+    slot.path.unlink()
 
 
 def test_sandbox_launch_disables_all_host_redirection():
