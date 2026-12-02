@@ -153,6 +153,16 @@ resolves the actual session/bot desktop and authorizes the exact operation
 using existing permissions, task scope and durable actions. Routine authorized
 private-computer work does not require real-user-screen takeover.
 
+Core's Codex conversations use the existing app-server adapter with no local
+execution environment, including specialists and temporary workers. The pinned
+0.133 exec API advertised `apply_patch` and `view_image` despite compatibility
+configuration flags; those flags are not a security boundary. Empty environments
+remove native file/image/shell tools while retaining MCP image inputs. Actual CLI
+acceptance verifies their absence, and an existing exec thread resumed with its
+original ID and history. Standing conversations refuse a silent fresh-thread
+fallback if resume fails. Claude's existing conversation-only configuration and
+Core gateway routing remain in place.
+
 Only an Ed25519 public verification key enters an isolated engine. Core retains
 the signing key. Execution grants bind the session, tool, exact arguments,
 nonce and a short expiry; the engine checks them and rejects replay. The

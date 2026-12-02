@@ -66,8 +66,9 @@ There is no simulated desktop or mocked browser in these checks.
 | Malicious webpage | Core withholds actual injected page instructions; this is boundary verification, not a claim of model prompt-injection immunity |
 
 The full workflow completed 33 checks. Separate workers, workspace, pool and
-security modes exercise the additional rows above. The resource measurements
-and their accounting limitations are in [ADR 0005](adr/0005-bot-desktop-footprint.md).
+security modes exercise the additional rows above. Separate component samples measured Sway/supervisor at 48.520 MiB PSS,
+engine/supervisor at 104.947 MiB PSS and Chromium at 356.768 MiB PSS.
+The resource measurements and their accounting limitations are in [ADR 0005](adr/0005-bot-desktop-footprint.md).
 The lab's public proxy CA was imported only into disposable browser trust stores;
 TLS verification and Chromium sandboxing were not disabled.
 
@@ -89,6 +90,10 @@ TLS verification and Chromium sandboxing were not disabled.
 - Android APK and 73 unit tests passed; Qt desktop build and six offscreen
   page checks passed. Hosted Android tag build passed after one transient
   dependency-resolution retry.
+- Actual pinned Codex CLI acceptance passed with native file/image/shell tools
+  absent from every Core role, MCP screenshot pixels retained, and the existing
+  exec thread resumed through the MCP-only app-server with the same ID/history.
+  The endpoint was a disposable protocol fixture, not a remote model.
 - Actual daemon MCP/SSE smoke passed live catalog revocation/rediscovery,
   signed actions, schema quarantine and audit checks.
 - Static acceptance/trace/design checks passed. The broad redesign suite

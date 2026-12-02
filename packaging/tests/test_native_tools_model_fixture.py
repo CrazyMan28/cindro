@@ -65,7 +65,6 @@ def test_legacy_upfront_core_namespace_still_calls_without_search(model):
     {"type": "namespace", "name": "mcp__foreign__", "tools": []},
 ])
 def test_discovery_never_allows_host_or_foreign_mcp_tools(model, foreign):
-    model.exec_mode = True
     search = model.next_item(request(tools=[SEARCH]))
     output = discovered(search["call_id"])
     output["tools"] = [foreign]
@@ -74,7 +73,8 @@ def test_discovery_never_allows_host_or_foreign_mcp_tools(model, foreign):
 
 
 def test_host_execution_and_server_search_remain_rejected(model):
-    with pytest.raises(AssertionError):
-        model.next_item(request(tools=[{"type": "function", "name": "exec_command"}]))
+    for name in ("exec_command", "apply_patch", "view_image"):
+        with pytest.raises(AssertionError):
+            model.next_item(request(tools=[{"type": "function", "name": name}]))
     with pytest.raises(AssertionError):
         model.next_item(request(tools=[{"type": "tool_search", "execution": "server"}]))

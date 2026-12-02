@@ -162,3 +162,27 @@ were not available. Their real service test and R710 measurements remain owed.
 A separate three-identity pool run resumed a suspended browser in 491 ms and
 verified its DOM state remained intact. The suspended row above includes its
 retained memory; the lab used signal suspension, not a delegated cgroup freezer.
+
+### Component sample and coverage check
+
+A separate 10.034-second idle example.com run took 11 samples of disjoint
+process groups. Chromium's root was identified through its private profile lock
+and namespace PID/ancestry, since the lab hid its argv. The original combined
+sampler was independently compared with the complete supervisor descendant
+tree: all 28 processes, including all 13 Chromium processes, were included;
+none were missing or duplicated. All host UIDs matched the supervisor owner,
+and PSS was readable for every included process.
+
+| Component | Median RSS MiB | Median PSS MiB | Median CPU cores |
+| --- | ---: | ---: | ---: |
+| Sway and its supervisor | 74.398 | 48.520 | 0.005 |
+| Engine and its supervisor | 121.535 | 104.947 | 0.000 |
+| Chromium process tree | 685.164 | 356.768 | 0.005 |
+| Complete desktop | 881.098 | 510.234 | 0.010 |
+| Core, measured separately | 39.363 | 33.966 | 0.000 |
+
+This sample had no stream or active model workload. CPU uses surviving-process
+deltas; RSS duplicates shared pages across processes. The provider used for
+setup was a Python protocol fixture, so its overhead is deliberately excluded
+from production-provider claims. All disposable processes stopped and their
+private lab directories were removed after measurement.

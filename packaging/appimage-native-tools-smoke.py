@@ -27,7 +27,6 @@ class Model:
         self.results = {}
         self.errors = []
         self.requests = []
-        self.exec_mode = False
         self.validate_catalog = True
         self.search_calls = 0
         self.active_searches = set()
@@ -104,8 +103,6 @@ class Model:
                 # These helpers only target Cindro's configured MCP server.
                 builtin = {"request_user_input", "update_plan", "list_mcp_resources",
                            "list_mcp_resource_templates", "read_mcp_resource", "tool_search"}
-                if self.exec_mode:
-                    builtin.update({"apply_patch", "view_image"})  # CLI sandbox stays read-only
                 assert name in builtin, name
         self.catalog = set(tools)
         self.read_outputs(request)
@@ -377,7 +374,6 @@ async def main(args, model):
 
             specialist = await ctl.call("bots.standing", {"id": hire["id"]}, timeout=130)
             specialist_sid = specialist["session_id"]
-            model.exec_mode = True
             model.results.clear()
             model.expected = [("computer_use__session_info", {})]
             request_count = len(model.requests)
@@ -391,7 +387,7 @@ async def main(args, model):
             assert "team__list_bots" not in model.catalog
             geometry = str(model.results["call_computer_use__session_info"])
             assert "HEADLESS-1" in geometry, geometry[:1000]
-            print("PASS real Codex CLI received the specialist identity and called its desktop with no executive tools", flush=True)
+            print("PASS real Codex received the specialist identity and called its desktop without executive or host-native tools", flush=True)
     except Exception:
         print(Path(daemon.home, "jarvisd.log").read_text(), file=sys.stderr)
         print("Model endpoint errors:", model.errors, file=sys.stderr)

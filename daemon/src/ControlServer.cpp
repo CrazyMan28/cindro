@@ -3388,7 +3388,11 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
         // E14.14: a ChatGPT-subscription bot runs on ONE long-lived official
         // `codex app-server` (Sign in with ChatGPT) — a turn per message, not
         // a full `codex exec` process per message.
-        if (isExecutiveConversation(row) ||
+        // Core sessions use the app-server's explicit empty environment list.
+        // Codex exec 0.133 always registers view_image/apply_patch for its local
+        // environment, even with the legacy disable flags. Never offer those
+        // host tools to a standing bot or worker; its computer is the MCP one.
+        if (m_config.isServer() || isExecutiveConversation(row) ||
             (hasModelProfile && profile->provider == QStringLiteral("chatgpt"))) {
             CodexAppServerBrain::Options ao;
             ao.program = opts.program;
@@ -3397,7 +3401,7 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             ao.model = opts.model;
             ao.effort = hasModelProfile ? profile->effort : opts.effort;
             ao.forceChatGptLogin = hasModelProfile && profile->provider == QStringLiteral("chatgpt");
-            ao.requireResume = row.standingBotId == QStringLiteral("exec");
+            ao.requireResume = !row.standingBotId.isEmpty();
             ao.useLocalEnvironment = opts.nativeExec;
             ao.sandbox = opts.sandboxMode;
             ao.resumeThreadId = opts.resumeThreadId;
