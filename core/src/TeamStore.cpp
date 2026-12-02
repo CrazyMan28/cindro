@@ -224,6 +224,9 @@ bool TeamStore::migrate()
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_msgs_thread ON agent_messages(thread, id)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_msgs_sender ON agent_messages(from_agent, created)"),
     });
+    mig.addStep(4, QStringLiteral("companion communication preferences"), QStringList{
+        QStringLiteral("CREATE TABLE companion_preferences (bot_id TEXT PRIMARY KEY, preferences TEXT NOT NULL)"),
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -236,6 +239,76 @@ QString TeamStore::newBotId()
     for (char &c : rnd)
         c = char(QRandomGenerator::system()->bounded(256));
     return QStringLiteral("b_") + QString::fromLatin1(rnd.toHex());
+}
+
+QJsonObject TeamStore::companionPreferences(const QString &botId)
+{
+    const auto owner = bot(botId);
+    if (!owner || owner->kind == QStringLiteral("worker"))
+        return {};
+    QJsonObject result{{QStringLiteral("proactivity"), QStringLiteral("proactive")},
+                       {QStringLiteral("progress"), QStringLiteral("milestones")},
+                       {QStringLiteral("style"), QStringLiteral("natural")}};
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT preferences FROM companion_preferences WHERE bot_id=?"));
+    q.addBindValue(owner->id);
+    if (q.exec() && q.next()) {
+        const auto stored = QJsonDocument::fromJson(q.value(0).toByteArray()).object();
+        for (auto it = stored.begin(); it != stored.end(); ++it)
+            result.insert(it.key(), it.value());
+    }
+    return result;
+}
+
+bool TeamStore::setCompanionPreferences(const QString &botId, const QJsonObject &patch)
+{
+    for (auto it = patch.begin(); it != patch.end(); ++it) {
+        if (!it.value().isString())
+            return false;
+        const QString value = it.value().toString();
+        const QStringList allowed = it.key() == QStringLiteral("proactivity")
+            ? QStringList{QStringLiteral("reactive"), QStringLiteral("proactive"), QStringLiteral("highly_proactive")}
+            : it.key() == QStringLiteral("progress")
+            ? QStringList{QStringLiteral("minimal"), QStringLiteral("milestones"), QStringLiteral("frequent")}
+            : it.key() == QStringLiteral("style")
+            ? QStringList{QStringLiteral("natural"), QStringLiteral("concise"), QStringLiteral("technical"), QStringLiteral("casual")}
+            : QStringList{};
+        if (!allowed.contains(value))
+            return false;
+    }
+    if (!QSqlQuery(m_db).exec(QStringLiteral("BEGIN IMMEDIATE")))
+        return false;
+    const auto owner = bot(botId);
+    if (!owner || owner->kind == QStringLiteral("worker")) {
+        m_db.rollback();
+        return false;
+    }
+    QJsonObject merged = companionPreferences(owner->id);
+    for (auto it = patch.begin(); it != patch.end(); ++it)
+        merged.insert(it.key(), it.value());
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT INTO companion_preferences(bot_id,preferences) VALUES(?,?) "
+                             "ON CONFLICT(bot_id) DO UPDATE SET preferences=excluded.preferences"));
+    q.addBindValue(owner->id);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(merged).toJson(QJsonDocument::Compact)));
+    if (!q.exec() || !m_db.commit()) {
+        m_db.rollback();
+        return false;
+    }
+    return true;
+}
+
+QString TeamStore::companionCommunicationGuidance(const QString &botId)
+{
+    const auto prefs = companionPreferences(botId);
+    if (prefs.isEmpty())
+        return {};
+    return QStringLiteral("Communication preferences: progress updates %1; style %2. "
+                          "Communicate naturally in your own personality. Give meaningful results, "
+                          "essential blockers, security warnings and approval requests even when updates are minimal. "
+                          "Avoid narrating routine individual operations. Preferences never grant authority; "
+                          "follow existing policy and task scope.")
+        .arg(prefs.value(QStringLiteral("progress")).toString(), prefs.value(QStringLiteral("style")).toString());
 }
 
 BotRow TeamStore::ensureExecutive()

@@ -5497,6 +5497,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                            .arg(bot->name, bot->kind, bot->stage) + QLatin1Char(' ') + instructions;
         if (!bot->personality.trimmed().isEmpty())
             instructions += QStringLiteral("\nPersonality: ") + bot->personality;
+        if (canonical)
+            instructions += QLatin1Char('\n') + m_team.companionCommunicationGuidance(bot->id);
         if (m_store.standingBot(sessionId) == QStringLiteral("exec"))
             instructions += QStringLiteral("\nYou coordinate the user's specialist team. Discover available "
                 "team tools through Cindro. Use them to propose specialists and manage their configuration "
@@ -5508,6 +5510,15 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                 m_sessionAgentPrompt.insert(sessionId, def->systemPrompt);
     }
     if (canonical) {
+        if (!onboarding && m_kanban.isOpen()) {
+            const auto states = m_kanban.companionTaskStates(m_store.standingBot(sessionId));
+            if (!states.isEmpty())
+                effectiveText = QStringLiteral("[CORE TASK STATE: up to 12 records, current at turn start; "
+                    "may change. Use native__task_get or native__task_list before claiming progress or completion. "
+                    "Do not infer outcomes from status alone.]\n")
+                    + QString::fromUtf8(QJsonDocument(states).toJson(QJsonDocument::Compact))
+                    + QStringLiteral("\n---\n") + effectiveText;
+        }
         if (!m_sessionProfile.value(sessionId).chatOnly)
             instructions += QStringLiteral("\nTo show the user your private desktop in chat, including requests such as "
                 "\"show me your screen\" or \"send me a screenshot,\" call computer_use__share_desktop_screenshot directly. "

@@ -99,6 +99,12 @@ public:
     bool setArchived(const QString &id, bool archived);
     int activeWorkers(const QString &parentId);
 
+    // Per-standing-bot communication settings. A patch changes only the
+    // supplied keys; invalid values or unknown bots are rejected.
+    QJsonObject companionPreferences(const QString &botId);
+    bool setCompanionPreferences(const QString &botId, const QJsonObject &patch);
+    QString companionCommunicationGuidance(const QString &botId);
+
     // ---- sessions -----------------------------------------------------------------------
     bool bindSession(const QString &sessionId, const QString &botId, const QString &role);
     QString botForSession(const QString &sessionId);

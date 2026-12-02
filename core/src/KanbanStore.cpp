@@ -9,11 +9,41 @@
 #include <QJsonDocument>
 #include <QSet>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
 
 namespace jarvis {
+
+QJsonArray KanbanStore::companionTaskStates(const QString &ownerAgent, int limit)
+{
+    QJsonArray states;
+    if (ownerAgent.isEmpty() || !isOpen())
+        return states;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT id,status,updated FROM work_queue WHERE owner_agent=? "
+                             "ORDER BY CASE WHEN status IN ('pending','running','waiting','held','blocked') "
+                             "THEN 0 ELSE 1 END, updated DESC, id LIMIT ?"));
+    q.addBindValue(ownerAgent);
+    q.addBindValue(qBound(1, limit, 25));
+    if (!q.exec())
+        return states;
+    static const QRegularExpression safeId(QStringLiteral("^work_[a-f0-9]{1,64}$"));
+    static const QSet<QString> knownStates{QStringLiteral("pending"), QStringLiteral("running"),
+        QStringLiteral("waiting"), QStringLiteral("held"), QStringLiteral("blocked"),
+        QStringLiteral("done"), QStringLiteral("error"), QStringLiteral("cancelled")};
+    while (q.next()) {
+        const QString id = q.value(0).toString();
+        if (!safeId.match(id).hasMatch())
+            continue;
+        const QString status = q.value(1).toString();
+        states.append(QJsonObject{{QStringLiteral("id"), id},
+                                  {QStringLiteral("status"), knownStates.contains(status) ? status : QStringLiteral("unknown")},
+                                  {QStringLiteral("updated_ms"), q.value(2).toLongLong()}});
+    }
+    return states;
+}
 
 namespace {
 constexpr const char *kCols =
@@ -280,6 +310,9 @@ bool KanbanStore::migrate()
             if (!SchemaMigrator::exec(db, QString::fromLatin1(q), err))
                 return false;
         return true;
+    });
+    mig.addStep(3, QStringLiteral("index companion task ownership"), QStringList{
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_work_queue_owner ON work_queue(owner_agent, updated DESC)"),
     });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)

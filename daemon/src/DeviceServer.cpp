@@ -844,6 +844,7 @@ QString DeviceServer::tierFor(const QString &method)
         // E13 team reads.
         method == QStringLiteral("bots.list") || method == QStringLiteral("bots.get") ||
         method == QStringLiteral("bots.panel") || method == QStringLiteral("bots.propose") ||
+        method == QStringLiteral("bots.preferences.get") ||
         method == QStringLiteral("inbox.list") || method == QStringLiteral("inbox.threads") ||
         method == QStringLiteral("inbox.thread") || method == QStringLiteral("ledger.list") ||
         method == QStringLiteral("team.links.list") ||
@@ -1118,6 +1119,7 @@ QJsonObject DeviceServer::capabilityMap()
         // E13 the team: roster, panel, standing chats, inbox, stages (raising a
         // stage is itself a fingerprint approval), links, priority holds.
         QStringLiteral("bots.list"), QStringLiteral("bots.get"), QStringLiteral("bots.panel"),
+        QStringLiteral("bots.preferences.get"), QStringLiteral("bots.preferences.set"),
         QStringLiteral("bots.propose"), QStringLiteral("bots.hire"), QStringLiteral("bots.identity.set"),
         QStringLiteral("bots.archive"), QStringLiteral("bots.restore"), QStringLiteral("bots.stage.set"),
         QStringLiteral("bots.standing"), QStringLiteral("bots.suggestion.hide"), QStringLiteral("bots.voice.set"),

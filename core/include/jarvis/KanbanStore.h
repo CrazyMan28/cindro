@@ -13,6 +13,7 @@
 // stores. States: pending -> running -> done | error | cancelled.
 
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QSqlDatabase>
 #include <QString>
 #include <QVector>
@@ -117,6 +118,8 @@ public:
     std::optional<WorkItem> get(const QString &id);
     // status filter empty = all; newest first.
     QVector<WorkItem> list(const QString &status = QString(), int limit = 200);
+    // A bounded, text-free snapshot of one bot's task states for conversation.
+    QJsonArray companionTaskStates(const QString &ownerAgent, int limit = 12);
     int pendingCount();
 
     bool updateStatus(const QString &id, const QString &status,

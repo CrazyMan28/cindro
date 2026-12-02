@@ -49,6 +49,22 @@ int main(int argc, char **argv)
         check(t.bot(sc->id)->voiceId == "en_paul_neutral", "renaming preserves the bot’s voice");
         check(t.standingSession(sc->id) == "sess_a", "one standing session");
 
+        const auto defaults = t.companionPreferences(sc->id);
+        check(defaults.value("proactivity").toString() == "proactive" &&
+              defaults.value("progress").toString() == "milestones" &&
+              defaults.value("style").toString() == "natural", "companion preferences have natural defaults");
+        check(t.setCompanionPreferences(sc->id, {{"proactivity", "reactive"}, {"progress", "minimal"}}),
+              "save per-bot communication preferences");
+        check(!t.setCompanionPreferences(sc->id, {{"proactivity", "unbounded"}}), "reject invalid proactivity");
+        check(!t.setCompanionPreferences(sc->id, {{"progress", "frequent"}, {"unknown", "value"}}) &&
+              t.companionPreferences(sc->id).value("progress") == "minimal", "invalid patches apply no partial changes");
+        check(!t.setCompanionPreferences("missing", {{"progress", "frequent"}}), "reject unknown bot");
+        check(t.companionPreferences(sc->id).value("proactivity") == "reactive" &&
+              t.companionPreferences("exec").value("proactivity") == "proactive", "preferences are isolated per bot");
+        const QString guidance = t.companionCommunicationGuidance(sc->id);
+        check(guidance.contains("minimal", Qt::CaseInsensitive) && guidance.contains("approval", Qt::CaseInsensitive),
+              "communication guidance preserves essential approvals when updates are minimal");
+
         BotRow w;
         w.kind = "worker";
         w.parentId = sc->id;
@@ -108,6 +124,8 @@ int main(int argc, char **argv)
         check(t.queued().size() == 1, "queued inbox message survives a restart");
         check(t.bot("scout")->voiceId == "en_paul_neutral" && t.ensureExecutive().voiceId.isEmpty(),
               "the specialist’s voice survives restart independently of the executive");
+        check(t.companionPreferences(t.bot("scout")->id).value("progress") == "minimal",
+              "companion preferences survive restart");
     }
 
     // ToolLabeler: every built-in tool maps; unknown falls back to the name.
