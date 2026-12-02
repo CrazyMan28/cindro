@@ -201,6 +201,15 @@ def activate(app):
     overlay = Gtk.Overlay()
     overlay.set_child(field)
     window.set_child(overlay)
+    # Use an inert surface for the manual pointer stream. The text entry can
+    # claim otherwise identical motion as a selection gesture.
+    gesture_area = Gtk.DrawingArea()
+    gesture_area.set_size_request(240, 230)
+    gesture_area.set_halign(Gtk.Align.START)
+    gesture_area.set_valign(Gtk.Align.START)
+    gesture_area.set_margin_start(240)
+    gesture_area.set_margin_top(330)
+    overlay.add_overlay(gesture_area)
     field.set_tooltip_text("Cindro hover fixture")
     field.connect("query-tooltip", lambda *_: log("tooltip") or False)
     field.connect("changed", lambda entry: log("text", entry.get_text()))
@@ -332,13 +341,23 @@ def test_real_sway_gtk_input_watchdog_and_unicode(private_desktop, tmp_path, mon
 
             before = len(path.read_text().splitlines())
             advanced_input.mouse_down(300, 400, coord_space="desktop")
+            events = _wait_events(path, lambda ev: any(e[0] == "down" for e in ev[before:]))
+            down = next(e for e in events[before:] if e[0] == "down")
             basic_input.move(350, 425, coord_space="desktop")
-            time.sleep(.05)
+            button1_mask = 1 << 8  # GDK_BUTTON1_MASK
+            _wait_events(path, lambda ev: any(e[0] == "motion" and e[3] & button1_mask
+                                             for e in ev[before:]))
             advanced_input.mouse_up(400, 450, coord_space="desktop")
-            events = _wait_events(path, lambda ev: any(e[0] == "up" for e in ev[before:]))
-            down, up = [e for e in events[before:] if e[0] in {"down", "up"}]
-            assert (up[2] - down[2], up[3] - down[3]) == (100, 50)
-            assert up[4] & 256
+            drop = [down[2] + 100, down[3] + 50]
+            events = _wait_events(path, lambda ev: any(e[0] == "motion" and e[1:3] == drop
+                                                       and e[3] & button1_mask for e in ev[before:]))
+            assert advanced_input.mouse_position()["desktop_pos"] == (400, 450)
+            # GTK can cancel the click gesture when drag motion crosses its
+            # threshold. The next real pointer event proves the button is up.
+            basic_input.move(420, 475, coord_space="desktop")
+            after_drop = [drop[0] + 20, drop[1] + 25]
+            _wait_events(path, lambda ev: any(e[0] == "motion" and e[1:3] == after_drop
+                                              and not (e[3] & button1_mask) for e in ev[len(events):]))
             advanced_input.mouse_drag_smooth(200, 860, 1380, 860, steps=20)
             _wait_events(path, lambda ev: ["file-drop", "Cindro drag fixture"] in ev)
             advanced_input.mouse_hover(450, 300, dwell_ms=750, coord_space="desktop")

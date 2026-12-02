@@ -1,7 +1,7 @@
 """Advanced gestures on the engine's bound, isolated Wayland desktop."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from itertools import groupby
 import math
 import time
@@ -276,12 +276,14 @@ def _text_units(text):
 def _type_mixed(info, text, delay_ms, deadline, replace):
     from computer_use_mcp.input import _clipboard_paste_combo
 
-    for needs_paste, units in groupby(_text_units(text), lambda unit: any(ord(char) > 0xffff for char in unit)):
-        if not needs_paste:
-            _type_native(info, "".join(units), delay_ms, deadline)
-            continue
-        shortcut = vkbd.resolve_combo(_clipboard_paste_combo())
-        with held_input.keyboard(info) as keyboard:
+    # Keep the US device alive across paste and ordinary typing. Destroying
+    # and replacing it can generate a focus transition between adjacent keys.
+    with held_input.keyboard(info) as keyboard:
+        for needs_paste, units in groupby(_text_units(text), lambda unit: any(ord(char) > 0xffff for char in unit)):
+            if not needs_paste:
+                _type_native(info, "".join(units), delay_ms, deadline, ascii_keyboard=keyboard)
+                continue
+            shortcut = vkbd.resolve_combo(_clipboard_paste_combo())
             for unit in units:
                 _assert_typing_time(deadline)
                 selection = replace(unit)
@@ -299,9 +301,9 @@ def _assert_typing_time(deadline):
         raise TimeoutError("Paced typing ran out of time")
 
 
-def _type_native(info, text, delay_ms, deadline):
+def _type_native(info, text, delay_ms, deadline, ascii_keyboard=None):
     if all(char in vkbd._CHAR_KEYS for char in text):
-        with held_input.keyboard(info) as keyboard:
+        with (nullcontext(ascii_keyboard) if ascii_keyboard else held_input.keyboard(info)) as keyboard:
             _type_keys(keyboard, [vkbd._CHAR_KEYS[char] for char in text], delay_ms, deadline)
     else:
         for keymap, keys in vkbd.unicode_keymaps(text):
