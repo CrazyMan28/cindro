@@ -27,6 +27,54 @@ operator credential revokes enrollment while retaining the pairing. The operator
 also uses this bearer for the paired-machine REST API. Existing MCP clients keep
 their current bearer, which only grants the agent surface.
 
+## Laptop desktop availability
+
+The Outpost relay currently negotiates shell execution and physical screen
+capture. A connected client or saved lending preference does not provide a
+remote GUI backend. Core reports isolated laptop desktop and real-screen
+control tasks as unavailable when the requested laptop is online. These tasks
+need an exact remote desktop binding before they can run. An offline laptop or
+a different dual-boot OS can still leave the work queued.
+Explicit shell tasks remain separate from GUI tasks. The laptop preference
+also needs an exact Outpost connection binding before queued shell work can
+run. The existing fleet call keeps its explicitly selected machine binding.
+
+Fleet calls bind to the enrolled machine ID, trust domain, groups, and live
+Outpost socket generation. Reconnecting, re-pairing or changing local
+permissions retires the previous connection and in-flight results. Core
+requires a separate approval for each model-requested physical screenshot.
+The operator console uses its own user-authenticated path and both paths
+require the laptop's local screenshot opt-in. An Outpost screenshot is a
+physical display capture from the agent's interactive login and has no input
+control.
+The approved image is available once on an identical call from the same
+authorized task and live connection. Core keeps the pixels in a bounded
+memory cache for up to one minute. The durable approval records text status.
+
+Explicitly approved legacy shell operations run as the local Outpost agent
+account. That authority is separate from the isolation and takeover controls
+required for a laptop GUI session. The shell relay does not provide either
+laptop desktop mode.
+
+[#585](https://github.com/CrazyMan28/cindro/issues/585) still needs device-bound
+Fedora and Windows desktop/browser endpoints, signed operation dispatch,
+per-task capability discovery, and visible local takeover with a stop control.
+[#571](https://github.com/CrazyMan28/cindro/issues/571) still needs the Windows
+Sandbox v2 or child-session backend to connect to Core's remote execution
+contract and demonstrate the busy-queue and no-physical-screen-fallback
+paths on Windows.
+
+The relay's live Linux smoke ran a real Go agent and FastAPI server against a
+disposable Debian X11 display. It verified a 640×480 PNG, local opt-in changes,
+connection generation changes, stale-scope rejection, and cancellation after
+both HTTP disconnect and local permission revocation. The measured local
+revocation interrupted the request in 0.36 seconds. Separate tests exercised
+concurrent captures. The [Core fleet smoke](../scripts/outpost_fleet_gateway_smoke.py)
+used real MCP calls to verify signed shell execution, stale approval refusal,
+and a one-use 640×480 image with no pixel data in the approval record.
+Windows amd64 and 386 test binaries cross-compiled. Physical Windows and
+Fedora execution remain to be verified.
+
 ## Bringing up outpost-mcp
 
 Outpost is a standalone MCP service, `outpost-mcp` (port `8798`), that owns
@@ -188,14 +236,18 @@ workload manager installed.
   own `secrets.token_urlsafe(32)` bearer, returned to it exactly once at
   pairing time; only its SHA-256 hash is persisted in
   `~/.config/jarvis/outpost_machines.json` (0600). Losing that file doesn't
-  leak usable tokens.
-- **Pairing grants nothing (M1, E04.04).** A freshly paired machine lends no
-  shell exec. The agent advertises what it lends in its `hello`
-  (`caps: ["screenshot"]` by default) and refuses `exec` itself unless the
-  user sets `"allow_exec": true` in that machine's own
+  leak usable tokens. Updated agents send the token in the authorization
+  header. The relay removes legacy WebSocket query parameters from its logs.
+- **Pairing grants nothing (M1, E04.04).** The agent and relay both require
+  a local opt-in. Set `"allow_exec": true` for shell execution or
+  `"allow_screenshot": true` for physical screen capture in
   `~/.config/outpost-agent/agent.json` (`%APPDATA%\outpost-agent\agent.json`
-  on Windows); the relay refuses `exec` for a machine that did not advertise it
-  before anything is sent. The Proxmox host that runs `install_workload` is
+  on Windows). `"deny_screenshot": true` takes precedence. A screenshot needs
+  an interactive Windows session with PowerShell, Wayland with a compatible
+  `grim` capture protocol, or X11 with `scrot` or ImageMagick `import`.
+  Wayland does not fall back to XWayland's root window. Existing installations
+  must upgrade their agent and opt in again to enable physical screenshots.
+  The Proxmox host that runs `install_workload` is
   given the grant explicitly at install time:
   `OUTPOST_ALLOW_EXEC=1 curl -fsSL …/pair/<id>/sh | bash`. Which commands may
   run is then the policy engine's decision (M2, E08/E24) — not full trust.
@@ -208,7 +260,14 @@ workload manager installed.
   one-liners use it). `X-Forwarded-Proto` is not trusted.
 - **Heartbeat (E04.02).** The agent pings every 20 s with exponential reconnect
   backoff (1 s → 60 s); three missed pings mark the machine offline and drop
-  its socket.
+  its socket. The current agent reloads its local configuration at one-second
+  intervals and renegotiates capabilities on the same running process.
+  The relay invalidates pending calls when their socket goes away and sends
+  an operation cancel when the HTTP caller disconnects. The current agent
+  cancels active Linux process groups and Windows jobs. Legacy agents do not
+  support operation cancellation. A permitted shell can already have made
+  external changes before cancellation, and Linux process groups do not
+  contain deliberately detached programs.
 - **Windows agent runs unelevated.** The Scheduled Task uses `RunLevel Limited`
   unless `OUTPOST_ELEVATED=1` is set when installing.
 - **Output is capped.** `outpost-agent`'s exec path buffers stdout+stderr

@@ -104,7 +104,8 @@ class SessionInfo:
         e.pop("PYTHONPATH", None)  # victus exports a 3.14 PYTHONPATH that breaks venvs
         runtime_dir = self.runtime_dir or RUNTIME_DIR
         e["XDG_RUNTIME_DIR"] = runtime_dir
-        e["DBUS_SESSION_BUS_ADDRESS"] = USER_BUS
+        if os.environ.get("CINDRO_ISOLATED_DESKTOP") != "1":
+            e["DBUS_SESSION_BUS_ADDRESS"] = USER_BUS
         if self.wayland_display:
             e["WAYLAND_DISPLAY"] = self.wayland_display
         if self.swaysock:

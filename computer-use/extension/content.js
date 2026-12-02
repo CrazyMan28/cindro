@@ -292,6 +292,14 @@
       return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
     },
 
+    verifyPoint: (p) => {
+      const el = resolve(p.ref, p.selector);
+      const receiver = document.elementFromPoint(p.x, p.y);
+      if (!receiver || (receiver !== el && !el.contains(receiver)))
+        throw new Error("The target moved or is covered; inspect the page again before clicking");
+      return { ok: true };
+    },
+
     click: (p) => {
       const el = resolve(p.ref, p.selector);
       el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
@@ -352,6 +360,8 @@
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || !ACTIONS[msg.type]) return false;
     try {
+      if (msg.expectedTarget && JSON.stringify(targetContext(msg)) !== JSON.stringify(msg.expectedTarget))
+        throw new Error("The target control changed after Core authorized it; request a fresh action decision");
       sendResponse(ACTIONS[msg.type](msg));
     } catch (e) {
       sendResponse({ error: String(e && e.message || e) });

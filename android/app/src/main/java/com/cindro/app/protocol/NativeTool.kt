@@ -10,6 +10,8 @@ data class NativeTool(
     val category: String,
     val description: String,
     val access: List<ToolAccess>,
+    val executionTarget: String = "",
+    val platforms: List<String> = emptyList(),
 ) {
     companion object {
         fun from(row: JsonObject): NativeTool {
@@ -19,7 +21,11 @@ data class NativeTool(
                 val item = element.asJsonObject
                 ToolAccess(item.value("bot_id"), item.value("bot"), item.value("status"), item.value("reason"))
             }.orEmpty()
-            return NativeTool(row.value("id"), row.value("label"), row.value("category"), row.value("description"), access)
+            val platforms = row.getAsJsonArray("platforms")?.mapNotNull { element ->
+                element.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+            }.orEmpty()
+            return NativeTool(row.value("id"), row.value("label"), row.value("category"), row.value("description"),
+                access, row.value("execution_target"), platforms)
         }
     }
 }

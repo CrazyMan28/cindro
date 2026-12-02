@@ -74,6 +74,7 @@ if ( set -e
         --collect-data jsonschema_specifications --collect-data jsonschema \
         --copy-metadata mcp \
         --add-data "$REPO/computer-use/extension:extension" \
+        --add-data "$REPO/computer-use/computer_use_mcp/office_uno_worker.py:computer_use_mcp" \
         --collect-all faster_whisper --collect-all ctranslate2 --collect-all av \
         --collect-all onnxruntime \
         --collect-data huggingface_hub --copy-metadata huggingface_hub \

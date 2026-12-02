@@ -527,8 +527,10 @@ PKGS=(
   sway grim slurp wl-clipboard foot xdg-desktop-portal-wlr xorg-x11-server-Xwayland
   dolphin konsole kate okular gwenview ark breeze-icon-theme plasma-breeze kde-cli-tools
   chromium google-noto-sans-fonts dejavu-sans-fonts
+  at-spi2-core tesseract tesseract-langpack-eng
+  libreoffice-calc libreoffice-writer libreoffice-impress libreoffice-pyuno libreoffice-gtk3
 )
-desc_packages() { echo "Fedora packages: runtime, headless Sway + KDE pieces for bot desktops, bubblewrap, node"; }
+desc_packages() { echo "Fedora packages: runtime, headless Sway, desktop applications, OCR, accessibility, and office automation"; }
 # --whatprovides: on Fedora 44 "nodejs"/"npm" are provides of nodejs22/nodejs22-npm, not package names
 check_packages() { rpm -q --whatprovides "${PKGS[@]}" >/dev/null 2>&1; }
 apply_packages() { run dnf -y install --setopt=install_weak_deps=False "${PKGS[@]}"; }

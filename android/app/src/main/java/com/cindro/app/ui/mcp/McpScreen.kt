@@ -136,7 +136,8 @@ fun McpScreen(viewModel: McpViewModel, activity: FragmentActivity, onBack: () ->
                 }
                 if (showCapabilities) {
                     val results = state.nativeTools.filter {
-                        "${it.label} ${it.category} ${it.description}".contains(query.trim(), ignoreCase = true)
+                        "${it.label} ${it.category} ${it.executionTarget} ${it.platforms.joinToString()} ${it.description}"
+                            .contains(query.trim(), ignoreCase = true)
                     }
                     items(results, key = { "companion-tool-${it.id}" }) { tool ->
                         val access = tool.access.firstOrNull { it.botId == selectedBot?.botId }
@@ -153,6 +154,11 @@ fun McpScreen(viewModel: McpViewModel, activity: FragmentActivity, onBack: () ->
                                 Text(tool.label, style = MaterialTheme.typography.titleSmall)
                                 Text("${tool.category} · $stateLabel", style = MaterialTheme.typography.labelMedium,
                                     color = if (access?.status == "blocked") JarvisPalette.Error else JarvisPalette.TextSecondary)
+                                val location = (listOf(tool.executionTarget) + tool.platforms).filter { it.isNotEmpty() }
+                                if (location.isNotEmpty()) {
+                                    Text(location.joinToString(" · "), style = MaterialTheme.typography.labelMedium,
+                                        color = JarvisPalette.TextSecondary)
+                                }
                                 Text(if (access == null || access.status == "available") tool.description else access.reason,
                                     style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
                             }

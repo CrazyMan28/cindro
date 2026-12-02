@@ -15,11 +15,24 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = (
     "tools_desktop", "tools_browser", "tools_browser_visual", "tools_bg",
-    "tools_lsp", "tools_jarvis_ops", "tools_phone",
+    "tools_lsp", "tools_jarvis_ops", "tools_phone", "tools_advanced_input",
+    "tools_screen_linux", "tools_accessibility_linux", "tools_office",
 )
 EXCLUDED = {"ask_user", "monitor", "watch", "wake_me_in"}
 CORE_WORKERS = {"agent_start", "agent_status", "agent_result", "agent_send", "agent_stop"}
 CORE_PHONE = {"call_user", "twilio_call_and_wait", "device_sms", "twilio_sms", "notify_user"}
+
+
+def core_dependencies(module: str, name: str) -> list[str]:
+    if module == "tools_advanced_input":
+        return ["wl-copy", "wl-paste"] if name.startswith("clipboard_") else ["swaymsg"]
+    if module == "tools_screen_linux":
+        return ["grim", "tesseract"] if name in {"screen_ocr", "screen_find_text", "click_text"} else ["grim"]
+    if module == "tools_accessibility_linux":
+        return ["/usr/libexec/at-spi-bus-launcher"]
+    if module == "tools_office":
+        return ["libreoffice", "libreoffice-pyuno"]
+    return []
 
 
 def annotation_schema(node: ast.expr | None) -> dict:
@@ -30,6 +43,8 @@ def annotation_schema(node: ast.expr | None) -> dict:
     if isinstance(node, ast.Name):
         kind = {"str": "string", "int": "integer", "float": "number", "bool": "boolean",
                 "dict": "object", "list": "array"}.get(node.id)
+        if kind == "array":
+            return {"type": "array", "items": {}}
         return {"type": kind} if kind else {}
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
         return {"anyOf": [annotation_schema(node.left), annotation_schema(node.right)]}
@@ -106,7 +121,13 @@ def catalog() -> list[dict]:
                              and isinstance(decorator.func, ast.Attribute)
                              and decorator.func.attr == "tool" for decorator in function.decorator_list)
             if registered:
-                result.append(tool_schema(function))
+                row = tool_schema(function)
+                dependencies = core_dependencies(module, function.name)
+                if dependencies:
+                    row["coreDependencies"] = dependencies
+                result.append(row)
+    if len({tool["name"] for tool in result}) != len(result):
+        raise ValueError("Duplicate personal computer gateway tool name")
     return result
 
 

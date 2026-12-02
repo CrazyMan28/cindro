@@ -2,12 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
-	"os/exec"
 	"runtime"
 	"sync"
 	"testing"
@@ -27,7 +27,7 @@ func TestPngDims(t *testing.T) {
 }
 
 func TestChooseLinuxToolNoneAvailable(t *testing.T) {
-	got := chooseLinuxTool(func(string) (string, error) { return "", errors.New("nope") })
+	got := chooseLinuxTool(func(string) (string, error) { return "", errors.New("nope") }, false, true)
 	if got != nil {
 		t.Fatalf("expected nil when no tool is on PATH, got %v", got)
 	}
@@ -39,9 +39,21 @@ func TestChooseLinuxToolPicksScrot(t *testing.T) {
 			return "/usr/bin/scrot", nil
 		}
 		return "", errors.New("nope")
-	})
+	}, false, true)
 	if got == nil || got[0] != "scrot" {
 		t.Fatalf("expected scrot, got %v", got)
+	}
+}
+
+func TestWaylandDoesNotFallBackToX11Root(t *testing.T) {
+	lookup := func(name string) (string, error) {
+		if name == "scrot" {
+			return "/usr/bin/scrot", nil
+		}
+		return "", errors.New("nope")
+	}
+	if got := chooseLinuxTool(lookup, true, true); got != nil {
+		t.Fatalf("Wayland capture cannot substitute XWayland: %v", got)
 	}
 }
 
@@ -73,8 +85,8 @@ func TestCaptureScreenTempPathsAreUnique(t *testing.T) {
 // shared fixed temp path. Skips if no capture tool is available in this
 // environment.
 func TestCaptureScreenConcurrent(t *testing.T) {
-	if runtime.GOOS != "windows" && chooseLinuxTool(exec.LookPath) == nil {
-		t.Skip("no screenshot tool available in this environment")
+	if runtime.GOOS != "windows" && !screenshotAvailable() {
+		t.Skip("no screenshot tool for the active display")
 	}
 	// A capture tool on PATH is not enough on Linux: headless CI boxes (and
 	// GitHub's ubuntu-latest) ship ImageMagick's `import` with no X/Wayland
@@ -94,7 +106,7 @@ func TestCaptureScreenConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, w, h, err := captureScreen()
+			_, w, h, err := captureScreen(context.Background())
 			results[i] = result{w: w, h: h, err: err}
 		}(i)
 	}

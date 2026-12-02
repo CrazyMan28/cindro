@@ -1,5 +1,59 @@
 # E23 personal computer acceptance
 
+## Cross-platform capability follow-up
+
+The audit baseline is `0bad3670` on `main`, which includes #758 and #763–#766.
+The generated matrix records each registration, implementation, execution target,
+policy disposition and functional acceptance check. Matching tool signatures
+document model compatibility. Live evidence below records the behavior exercised.
+[Capability and acceptance matrix](COMPUTER_USE_CAPABILITY_MATRIX.md)
+
+| Catalog | Baseline | Follow-up |
+| --- | ---: | ---: |
+| Linux engine with managed browser | 226 | 283 |
+| Linux standalone engine | 223 | 280 |
+| Windows standalone registration | 272 | 280 |
+| Windows-only logical names with Linux counterparts | 0 of 49 | 49 of 49 |
+| Core personal computer schemas before per-bot and dependency filtering | 68 | 125 |
+| Core personal computer schemas with phone service | 73 | 130 |
+| Typed native Core registry, Linux / Windows | 55 / 54 | 55 / 54 |
+
+| Live test layer | Evidence |
+| --- | --- |
+| Sway and GTK4 | Actual modifier double-click, held Shift, separate mouse down/move/up, horizontal scroll, paced Unicode, and TSV, HTML and PNG round-trips. Signed MCP release fenced an old task. The native test suite passed five consecutive runs. [Input tests](../computer-use/tests/test_advanced_input.py) |
+| Sway, GTK3 and Tesseract | Signed MCP exercised 15 screen and AT-SPI operations across two private desktop owners. OCR click changed a real control. AT-SPI wrote, toggled, expanded and selected controls, rejected a stale target and withheld observation during human takeover. [Observation smoke](../scripts/linux_desktop_observation_smoke.py) |
+| LibreOffice on Wayland | Signed MCP exercised 13 Office and seven Calc interaction tools. The smoke verified XLSX, ODS, DOCX, ODT, PPTX, ODP and PDF outputs and reopened the Office formats. Separate user, PID and network namespaces hid the engine endpoint and configuration from the document process. [Office smoke](../scripts/office_uno_smoke.py) |
+| Sandboxed Chrome for Testing | 58 passed and four managed-only cases skipped in the side-panel extension parameterization. Both extensions exercised window and tab operations, DOM, AX, selectors, history and dialog handoff. Signed requests rejected stale dialogs and cross-origin history traversal. [Browser tests](../computer-use/tests/test_browser_vm_chromium.py) |
+| Outpost Go and FastAPI | 22 assertions with a real 640×480 Xvfb PNG, capability changes, stale enrollment and client disconnect. Four Core-to-device tests exercised signed approvals, including a one-use PNG response that remained out of the approval record. Local authority withdrawal stopped the process group in 0.36 s in the final relay sample. Windows Go binaries cross-compiled for amd64 and 386. [Outpost](OUTPOST.md) [Fleet gateway smoke](../scripts/outpost_fleet_gateway_smoke.py) |
+| Installed Windows or Fedora laptop | Pending #585 and #571. The current transport can lend scoped commands and observation when locally enabled. Core explicitly reports unavailable GUI routes. |
+
+The component measurements are from a disposable Debian Cloud machine.
+Observed OCR latency was 271–422 ms on a cache miss and 47–90 ms on a cache
+hit. Three miss samples used 259–337 ms CPU and two hit samples used 42–56 ms
+CPU. The 12-node AT-SPI fixture took 49–103 ms. Chromium bridge startup took
+1.65 s. Across 30 warm calls per operation, median/p95 was 6.60/35.13 ms for
+click, 3.45/14.08 ms for selector wait, 8.17/32.77 ms for DOM snapshot and
+5.77/18.28 ms for AX snapshot. Cold Calc startup took 2.48 s. First Writer
+and Impress operations took 1.53 s and 1.36 s, with most warm UNO calls at
+106–350 ms. LibreOffice used 538.8 MiB RSS and 1.0% of one CPU in a one-second
+idle sample with the three applications and several documents open.
+
+Remaining acceptance includes browser spreadsheet adapters with cell read-back
+(#769), protected Vaultwarden browsing (#768), authorized laptop GUI end-to-end,
+physical Windows native and Fedora installed application checks, authenticated
+providers, and the R710's managed cgroups, concurrent workloads and streaming
+measurements. The authenticated Codex attempt opened the disposable Core desktop,
+but Codex could not refresh its access token, so no model tool calls completed.
+The legacy vault fill shares a writable profile and local DevTools endpoint with
+its browser session. A protected broker-owned profile is required before Core
+can offer vault fill to a standing bot that also has terminal, screenshots,
+OCR or browser script access. Native window capture reads visible compositor
+pixels and can include an overlapping window. A spreadsheet on the Linux
+computer can be edited directly through Calc. Browser spreadsheet ranges still
+require provider-specific validation or independent visual verification.
+
+## Evidence from #763–#766
+
 This report separates real cloud execution from authenticated-provider and
 installed-device acceptance. The baseline was main `cadd3d4`, including the
 Action Manager from #758. Initial implementation landed in #763; #764 repairs

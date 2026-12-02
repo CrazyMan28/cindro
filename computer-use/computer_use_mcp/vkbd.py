@@ -8,9 +8,9 @@ keystrokes never reach it. Instead we bind a Wayland *virtual keyboard*
 key events directly into its seat — isolated from the user's real screen, the
 keyboard analogue of the swaymsg `seat - cursor` mouse path in input.py.
 
-A short-lived client is created per type/key_press call (connect, upload an xkb
-keymap, emit key down/up events, disconnect). This keeps no global Wayland
-connection in the engine and tolerates the nested compositor restarting.
+A short-lived client ordinarily serves each type/key_press call. Held chords
+keep one device open so subsequent keyboard and pointer actions see the same
+modifier state.
 """
 
 from __future__ import annotations
@@ -92,6 +92,7 @@ _CHAR_KEYS.update({
 })
 
 _MOD_SHIFT = 1  # xkb mods_depressed bit for Shift
+MODIFIERS = {42: 1, 54: 1, 29: 4, 97: 4, 56: 8, 100: 128, 125: 64, 126: 64}
 
 
 def _manager_class():
@@ -103,10 +104,12 @@ class _Keyboard:
     """A connected virtual keyboard on the nested compositor. Use as a context
     manager so the Wayland connection is always torn down."""
 
-    def __init__(self, info: SessionInfo):
+    def __init__(self, info: SessionInfo, keymap: str = _XKB_KEYMAP):
         self.info = info
+        self.keymap = keymap
         self._d = None
         self._vk = None
+        self.pressed: list[int] = []
 
     def __enter__(self):
         try:
@@ -146,7 +149,7 @@ class _Keyboard:
         seat = reg.bind(found["seat"], WlSeat, min(found["seat_ver"], 7))
         d.roundtrip()
         vk = mgr.create_virtual_keyboard(seat)
-        km = _XKB_KEYMAP.encode()
+        km = self.keymap.encode() + b"\0"
         fd = os.memfd_create("cindro-keyboard-map", os.MFD_CLOEXEC)
         try:
             os.write(fd, km)
@@ -162,29 +165,44 @@ class _Keyboard:
     def __exit__(self, *exc):
         if self._d is not None:
             try:
-                self._d.roundtrip()
+                self.sync()
             finally:
                 self._d.disconnect()
+                self._d = None
 
-    def _key(self, code: int, state: int) -> None:
+    def sync(self):
+        if self._d.roundtrip() < 0:
+            raise RuntimeError("The private keyboard lost its compositor connection")
+
+    def _key(self, code: int, state: int, *, cleanup: bool = False) -> None:
         from computer_use_mcp.desktop_control import assert_bot_access
-        assert_bot_access()
-        t = int(time.time() * 1000) & 0xFFFFFFFF
+        if not cleanup:
+            assert_bot_access()
+        t = int(time.monotonic() * 1000) & 0xFFFFFFFF
         self._vk.key(t, code, state)
         self._d.flush()
         time.sleep(0.008)
 
-    def _set_shift(self, on: bool) -> None:
-        self._vk.modifiers(_MOD_SHIFT if on else 0, 0, 0, 0)
+    def _set_modifiers(self, extra: int = 0) -> None:
+        mask = extra
+        for code in self.pressed:
+            mask |= MODIFIERS.get(code, 0)
+        self._vk.modifiers(mask, 0, 0, 0)
         self._d.flush()
 
     def tap(self, code: int, shift: bool = False) -> None:
-        if shift:
-            self._set_shift(True)
-        self._key(code, 1)
-        self._key(code, 0)
-        if shift:
-            self._set_shift(False)
+        from computer_use_mcp.desktop_control import assert_bot_access
+        assert_bot_access()
+        if code in self.pressed:
+            raise ValueError("Release the held key before typing it")
+        try:
+            if shift:
+                self._set_modifiers(_MOD_SHIFT)
+            self._key(code, 1)
+        finally:
+            self._key(code, 0, cleanup=True)
+            if shift:
+                self._set_modifiers()
 
     def type_text(self, text: str) -> int:
         typed = 0
@@ -196,24 +214,33 @@ class _Keyboard:
             typed += 1
         return typed
 
-    def combo(self, codes: list[int]) -> None:
-        """Press codes in order, release in reverse (modifier chord)."""
+    def down(self, code: int) -> None:
         # zwp_virtual_keyboard sends modifier state explicitly. wlroots does
         # not derive it from synthetic Ctrl/Alt key events (update_state=false).
-        bits = {42: 1, 54: 1, 29: 4, 97: 4, 56: 8, 100: 128, 125: 64, 126: 64}
-        depressed = 0
-        for c in codes:
-            self._key(c, 1)
-            if c in bits:
-                depressed |= bits[c]
-                self._vk.modifiers(depressed, 0, 0, 0)
-                self._d.flush()
-        for c in reversed(codes):
-            self._key(c, 0)
-            if c in bits:
-                depressed &= ~bits[c]
-                self._vk.modifiers(depressed, 0, 0, 0)
-                self._d.flush()
+        if code not in self.pressed:
+            self.pressed.append(code)
+            self._key(code, 1)
+            if code in MODIFIERS:
+                self._set_modifiers()
+
+    def up(self, code: int) -> None:
+        if code in self.pressed:
+            self._key(code, 0, cleanup=True)
+            self.pressed.remove(code)
+            if code in MODIFIERS:
+                self._set_modifiers()
+
+    def combo(self, codes: list[int]) -> None:
+        """Tap a chord while preserving keys held before this operation."""
+        transient = [code for code in codes if code not in self.pressed]
+        if not transient:
+            raise ValueError("The keys in this shortcut are already held")
+        try:
+            for code in transient:
+                self.down(code)
+        finally:
+            for code in reversed(transient):
+                self.up(code)
 
 
 def type_text(info: SessionInfo, text: str) -> int:
@@ -224,6 +251,12 @@ def type_text(info: SessionInfo, text: str) -> int:
 
 def key_press(info: SessionInfo, combo: str, repeat: int = 1) -> None:
     """Press a key/chord (e.g. 'Return', 'ctrl+c') on the nested agent seat."""
+    codes = resolve_combo(combo)
+    with _Keyboard(info) as kb:
+        press(kb, codes, repeat)
+
+
+def resolve_combo(combo: str) -> list[int]:
     parts = [p.strip().lower() for p in combo.split("+") if p.strip()]
     if not parts:
         raise ValueError("Empty key combo")
@@ -232,10 +265,43 @@ def key_press(info: SessionInfo, combo: str, repeat: int = 1) -> None:
         code = KEY_CODES.get(p)
         if code is None:
             raise ValueError(f"Unknown key name {p!r}")
-        codes.append(code)
+        if code not in codes:
+            codes.append(code)
+    return codes
+
+
+def press(kb: _Keyboard, codes: list[int], repeat: int) -> None:
     repeat = max(1, int(repeat))
-    with _Keyboard(info) as kb:
-        for i in range(repeat):
-            kb.combo(codes)
-            if i + 1 < repeat:
-                time.sleep(0.03)
+    for i in range(repeat):
+        kb.combo(codes)
+        if i + 1 < repeat:
+            time.sleep(0.03)
+    kb.sync()
+
+
+def unicode_keymaps(text: str):
+    """Map Unicode keysyms to virtual keys, with physical Enter/Tab preserved."""
+    if any(ord(ch) < 32 and ch not in "\n\t" or 0xd800 <= ord(ch) <= 0xdfff for ch in text):
+        raise ValueError("Paced typing accepts printable Unicode, Tab and Enter")
+    # XKB keycodes include the eight-code evdev offset. Fresh maps serve chunks
+    # with more unique characters than the remaining keycodes.
+    offset = 40
+    start = 0
+    while start < len(text):
+        codes = {"\n": (28, "Return"), "\t": (15, "Tab")}
+        end = start
+        for char in text[start:]:
+            if char not in codes:
+                if offset + len(codes) > 247:
+                    break
+                codes[char] = offset + len(codes), f"U{ord(char):04X}"
+            end += 1
+        names = {char: f"U{i:03X}" for i, char in enumerate(codes)}
+        keycodes = "\n".join(f"<{names[char]}> = {code + 8};" for char, (code, _) in codes.items())
+        symbols = "\n".join(f'key <{names[char]}> {{ type="ONE_LEVEL", [ {sym} ] }};'
+                            for char, (_, sym) in codes.items())
+        keymap = (f'xkb_keymap {{ xkb_keycodes {{ minimum=8; maximum=255; {keycodes} }}; '
+                  'xkb_types { include "complete" }; xkb_compat { include "complete" }; '
+                  f'xkb_symbols {{ {symbols} }}; }};\n')
+        yield keymap, [(codes[char][0], False) for char in text[start:end]]
+        start = end

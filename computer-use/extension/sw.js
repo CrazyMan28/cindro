@@ -7,6 +7,7 @@
 
 // Graphical/VM control (page.inspect, input.sequence, ...): see visual.js.
 importScripts("visual.js");
+importScripts("page_tools.js");
 
 let ws = null;
 let reconnectDelay = 1000;
@@ -36,7 +37,7 @@ function connectionState(sock) {
 function targetRequest(tool, args, point = null) {
   const elementTools = new Set(["browser_click", "browser_type", "browser_select", "browser_scroll", "browser_upload",
     "page.click", "page.type", "page.select", "page.scroll", "page.upload"]);
-  const visualTools = /^(browser_(?:click_xy|move_xy|drag_xy|scroll_xy|mouse_|key_press|type_trusted)|input\.sequence|mouse_click|mouse_drag|key_press|type_text)/;
+  const visualTools = /^(browser_(?:click_xy|move_xy|drag_xy|scroll_xy|mouse_|key_press|type_trusted)|input\.sequence|mouse_(?:click|drag|down|up|move|hover)|scroll_smooth|key_(?:press|down|up)|type_text|click_text)/;
   if (elementTools.has(tool)) return { ref: args.ref, selector: args.selector };
   if (point || visualTools.test(tool)) return { point: point || args.pointer || null };
   return { selection: "document" };
@@ -53,7 +54,9 @@ async function targetDescription(tab, tool, args, point = null, nativeWindow = n
     }
   }
   let target;
-  if (/^(?:https?):/.test(tab.url || "")) {
+  if (/^(?:browser_dialog_|dialogs\.)/.test(tool)) {
+    target = await dialogTarget(tab, tool, args);
+  } else if (/^(?:https?):/.test(tab.url || "")) {
     target = await contentCall(tab, { type: "context", ...targetRequest(tool, args, point), native_window: nativeWindow });
     if (endPoint) target.destination = await contentCall(tab, { type: "context", point: endPoint, native_window: nativeWindow });
   } else {
@@ -79,6 +82,7 @@ function recordSocketInput(connection, tabId, event) {
     if (p.type === "mousePressed") held.buttons.set(p.button, p);
     if (p.type === "mouseReleased") held.buttons.delete(p.button);
   }
+  if (!held.keys.size && !held.buttons.size) connection.inputs.delete(tabId);
 }
 
 async function releaseSocketInputs(connection) {
@@ -90,7 +94,7 @@ async function releaseSocketInputs(connection) {
     for (const button of held.buttons.keys())
       await chrome.debugger.sendCommand({ tabId }, "Input.dispatchMouseEvent",
         { type: "mouseReleased", button, x: held.x, y: held.y, clickCount: 1 });
-    held.keys.clear(); held.buttons.clear();
+    connection.inputs.delete(tabId);
   }
 }
 
@@ -149,7 +153,7 @@ async function ensureConnected() {
         event: "hello",
         params: {
           extVersion: chrome.runtime.getManifest().version, userAgent: navigator.userAgent,
-          visual: CINDRO_VISUAL_VERSION,
+          visual: CINDRO_VISUAL_VERSION, pageTools: 1,
         },
       }));
     };
@@ -256,6 +260,7 @@ async function onCommand(sock, raw) {
       const description = await targetDescription(tab, msg.method, params, params.pointer || null);
       if (description.target_fingerprint !== params.expectedTargetFingerprint)
         throw new Error("The target control changed after Core authorized it; request a fresh action decision");
+      state.target = description.target;
     };
     await state.validate();
     if (state.canceled) throw new Error("Computer operation canceled");
@@ -283,9 +288,7 @@ async function targetTab(params) {
   }
   if (!tab) throw new Error("no active tab");
   if (params?.expectedTabId != null) {
-    let origin = "";
-    try { const parsed = new URL(tab.url); if (["http:", "https:"].includes(parsed.protocol)) origin = parsed.origin; } catch (_) {}
-    if (tab.id !== params.expectedTabId || origin !== params.expectedOrigin)
+    if (tab.id !== params.expectedTabId || webOrigin(tab.url) !== params.expectedOrigin)
       throw new Error("Browser context changed after Core authorized the action; request a fresh policy decision");
   }
   return tab;
@@ -304,6 +307,7 @@ async function contentCall(tab, payload) {
   try {
     result = await chrome.tabs.sendMessage(tab.id, payload);
   } catch (e) {
+    if (!String(e?.message || e).includes("Receiving end does not exist")) throw e;
     // Content script not there (tab opened before install / discarded) — inject and retry.
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
     result = await chrome.tabs.sendMessage(tab.id, payload);
@@ -313,28 +317,9 @@ async function contentCall(tab, payload) {
   return result;
 }
 
-function waitForLoad(tabId, timeoutMs = 25000) {
-  return new Promise((resolve, reject) => {
-    let done = false;
-    const finish = (error) => { if (!done) { done = true; cleanup(); error ? reject(error) : resolve(); } };
-    const listener = (id, info, tab) => {
-      if (id !== tabId || info.status !== "complete") return;
-      finish(tab?.url?.startsWith("chrome-error://") ? new Error("The browser failed to load the page") : null);
-    };
-    const removed = (id) => { if (id === tabId) finish(new Error("The tab closed while loading")); };
-    const cleanup = () => {
-      chrome.tabs.onUpdated.removeListener(listener);
-      chrome.tabs.onRemoved.removeListener(removed);
-      clearTimeout(timer);
-    };
-    chrome.tabs.onUpdated.addListener(listener);
-    chrome.tabs.onRemoved.addListener(removed);
-    const timer = setTimeout(() => finish(new Error("The page did not finish loading before the timeout")), timeoutMs);
-    // Already complete?
-    chrome.tabs.get(tabId).then((t) => {
-      if (t.status === "complete") finish(t.url?.startsWith("chrome-error://") ? new Error("The browser failed to load the page") : null);
-    }).catch(finish);
-  });
+async function elementCall(tab, p, payload) {
+  const target = p.__command?.target;
+  return await contentCall(tab, { ...payload, expectedTarget: target });
 }
 
 function tabInfo(t) {
@@ -371,6 +356,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (userControl) return; // manual authentication must not become model logs
   const tabId = source.tabId;
   if (tabId == null) return;
+  pageToolEvent(tabId, method, params);
   if (method === "Runtime.consoleAPICalled") {
     const text = (params.args || []).map((a) => {
       if (a.value !== undefined) return String(a.value);
@@ -385,7 +371,10 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 });
 
 chrome.debugger.onDetach.addListener((source) => {
-  if (source.tabId != null) attached.delete(source.tabId);
+  if (source.tabId != null) {
+    attached.delete(source.tabId);
+    resetPageTools(source.tabId);
+  }
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -394,6 +383,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     attached.delete(tabId);
   }
   consoleBuffers.delete(tabId);
+  for (const sock of commandConnections) connectionWork.get(sock)?.inputs.delete(tabId);
+  resetPageTools(tabId);
 });
 
 async function cdp(tabId, method, params) {
@@ -408,6 +399,7 @@ const HANDLERS = {
     if (typeof p.held !== "boolean") throw new Error("Invalid desktop control state");
     userControl = p.held;
     consoleBuffers.clear();
+    if (userControl) openDialogs.clear();
     if (userControl) {
       const stopped = await Promise.all([...commandConnections].map(sock => cancelSocketCommands(sock)));
       if (stopped.some(result => !result.quiescent))
@@ -426,7 +418,9 @@ const HANDLERS = {
   },
 
   async "tabs.create"(p) {
-    const tab = await chrome.tabs.create({ url: p.url || "about:blank", active: p.active !== false });
+    const windowId = p.expectedTabId != null ? (await targetTab(p)).windowId : undefined;
+    const tab = await chrome.tabs.create({ url: p.url || "about:blank", active: p.active !== false,
+      ...(windowId == null ? {} : { windowId }) });
     await waitForLoad(tab.id);
     return tabInfo(await chrome.tabs.get(tab.id));
   },
@@ -462,7 +456,7 @@ const HANDLERS = {
 
   async "nav.reload"(p) {
     const tab = await targetTab(p);
-    await chrome.tabs.reload(tab.id);
+    await chrome.tabs.reload(tab.id, { bypassCache: p.bypassCache === true });
     await waitForLoad(tab.id);
     return tabInfo(await chrome.tabs.get(tab.id));
   },
@@ -470,18 +464,17 @@ const HANDLERS = {
   async "nav.goto"(p) {
     const tab = await targetTab(p);
     if (p.url === "back" || p.url === "forward") {
-      let history;
+      let entry;
       try {
-        history = await cdp(tab.id, "Page.getNavigationHistory");
-      } catch (_) {
-        // DevTools and internal pages may prevent debugger attachment.
+        entry = await historyEntry(tab, p.url, p.expectedTabId != null);
+      } catch (error) {
+        if (p.expectedTabId != null) throw error;
+        // DevTools and internal pages may prevent debugger attachment in standalone use.
         if (p.url === "back") await chrome.tabs.goBack(tab.id);
         else await chrome.tabs.goForward(tab.id);
       }
-      if (history) {
-        const index = history.currentIndex + (p.url === "back" ? -1 : 1);
-        const entry = history.entries[index];
-        if (!entry) return tabInfo(tab);
+      if (entry) {
+        await confirmPageTarget(p, tab.id);
         await cdp(tab.id, "Page.navigateToHistoryEntry", { entryId: entry.id });
       }
     } else {
@@ -501,14 +494,23 @@ const HANDLERS = {
   async "page.click"(p) {
     const tab = await targetTab(p);
     if (p.trusted) {
-      const pt = await contentCall(tab, { type: "clickPoint", ref: p.ref, selector: p.selector });
-      if (pt && pt.error) throw new Error(pt.error);
+      await ensureAttached(tab.id);
+      const pt = await elementCall(tab, p, { type: "clickPoint", ref: p.ref, selector: p.selector });
+      await confirmPageTarget(p, tab.id);
+      await elementCall(tab, p, { type: "verifyPoint", ref: p.ref, selector: p.selector, x: pt.x, y: pt.y });
       const base = { x: pt.x, y: pt.y, button: "left", clickCount: 1 };
-      await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mousePressed", ...base });
-      await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", ...base });
+      const pressed = { type: "mousePressed", ...base };
+      const released = { type: "mouseReleased", ...base };
+      try {
+        await chrome.debugger.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", pressed);
+        p.__command?.record(tab.id, { method: "Input.dispatchMouseEvent", params: pressed });
+      } finally {
+        await chrome.debugger.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", released);
+        p.__command?.record(tab.id, { method: "Input.dispatchMouseEvent", params: released });
+      }
       return { clicked: true, trusted: true, point: pt, note: "debugger attached (Chrome shows an automation banner)" };
     }
-    const result = await contentCall(tab, { type: "click", ref: p.ref, selector: p.selector });
+    const result = await elementCall(tab, p, { type: "click", ref: p.ref, selector: p.selector });
     if (p.native) {
       if (result?.error) throw new Error(result.error);
       return { id: tab.id };
@@ -518,7 +520,7 @@ const HANDLERS = {
 
   async "page.type"(p) {
     const tab = await targetTab(p);
-    return await contentCall(tab, {
+    return await elementCall(tab, p, {
       type: "type", ref: p.ref, selector: p.selector,
       text: p.text, clear: p.clear !== false, submit: !!p.submit,
     });
@@ -526,22 +528,19 @@ const HANDLERS = {
 
   async "page.select"(p) {
     const tab = await targetTab(p);
-    return await contentCall(tab, { type: "select", ref: p.ref, selector: p.selector, value: p.value });
+    return await elementCall(tab, p, { type: "select", ref: p.ref, selector: p.selector, value: p.value });
   },
 
   async "page.scroll"(p) {
     const tab = await targetTab(p);
-    return await contentCall(tab, { type: "scroll", direction: p.direction, amount: p.amount, ref: p.ref });
+    return await elementCall(tab, p, { type: "scroll", direction: p.direction, amount: p.amount, ref: p.ref });
   },
 
   async "page.screenshot"(p) {
     const tab = await targetTab(p);
-    if (!p.fullPage && tab.active) {
-      const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-      return { dataUrl, tabId: tab.id, method: "captureVisibleTab" };
-    }
     const res = await cdp(tab.id, "Page.captureScreenshot",
       p.fullPage ? { format: "png", captureBeyondViewport: true } : { format: "png" });
+    await confirmPageTarget(p, tab.id);
     return { dataUrl: `data:image/png;base64,${res.data}`, tabId: tab.id, method: "cdp" };
   },
 
@@ -568,8 +567,7 @@ const HANDLERS = {
   async "cdp.send"(p) {
     const tab = await targetTab(p);
     if (chrome.runtime.getManifest().name === "Cindro Desktop Browser" && !new Set([
-      "Page.captureScreenshot", "Page.getLayoutMetrics", "Page.getNavigationHistory",
-      "Page.navigateToHistoryEntry", "Page.navigate", "Page.reload", "Page.getFrameTree",
+      "Page.captureScreenshot", "Page.getLayoutMetrics", "Page.reload", "Page.getFrameTree",
       "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.getProperties", "Runtime.releaseObject",
       "Runtime.enable", "DOM.getDocument", "DOM.querySelector", "DOM.querySelectorAll",
       "DOM.describeNode", "DOM.getBoxModel", "DOM.getOuterHTML", "DOM.resolveNode",
@@ -633,3 +631,4 @@ function downloadInfo(item) {
 }
 
 Object.assign(HANDLERS, VISUAL_HANDLERS);
+Object.assign(HANDLERS, PAGE_TOOL_HANDLERS);

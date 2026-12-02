@@ -32,7 +32,7 @@ namespace jarvis {
 
 struct RouteSpec {
     QString text;       // the user's words for the task (placement is read from here)
-    QString needs;      // explicit spec need: "" | claude-code | laptop-files | laptop-app | real-screen
+    QString needs;      // explicit spec need: "" | claude-code | laptop-files | laptop-app | laptop-exec | real-screen
     QString placement;  // explicit spec placement: "" | server | laptop | real
     QString os;         // required laptop OS: "" (any) | linux | windows
     QStringList syncedRoots; // folders synced to the server (e.g. "school")
@@ -48,6 +48,7 @@ struct LendSettings {
     bool desktop = true;   // laptop isolated desktop lent
     bool claude = true;    // Claude Code lent
     QString real = QStringLiteral("ask"); // real screen: ask | never
+    bool exec = false;     // laptop shell execution lent
 };
 
 struct RouteResult {

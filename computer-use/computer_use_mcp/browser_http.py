@@ -62,22 +62,36 @@ def _redact(value):
 
 @router.get("/context")
 async def context(request: Request, tab_id: int | None = None, tool: str = "", arguments: str = "{}"):
-    """Authenticated observation for Core's domain and selected-tab binding."""
     try:
         import json
         if len(arguments) > 131072:
             raise ValueError("Target arguments exceed the context observation limit")
-        parsed_arguments = json.loads(arguments)
-        if not isinstance(parsed_arguments, dict) or not re.fullmatch(r"[a-z_]{0,80}", tool):
+        return await _context(request, tab_id, tool, json.loads(arguments))
+    except ValueError as exc:
+        raise HTTPException(400, policy.redact_text(str(exc))) from None
+
+
+@router.post("/context")
+async def context_post(body: dict, request: Request):
+    """Keep signed input and form data out of URLs."""
+    if set(body) != {"tab_id", "tool", "arguments"}:
+        raise HTTPException(400, "Invalid target context request")
+    return await _context(request, body["tab_id"], body["tool"], body["arguments"], http_body=await request.body())
+
+
+async def _context(request: Request, tab_id: int | None, tool: str, arguments: dict, *, http_body: bytes | None = None):
+    try:
+        if ((tab_id is not None and type(tab_id) is not int) or not isinstance(arguments, dict)
+                or not isinstance(tool, str) or not re.fullmatch(r"[a-z_]{0,80}", tool)):
             raise ValueError("Invalid target context request")
         authorization = {"tab_id": tab_id}
         if tool:
-            authorization.update(tool=tool, arguments=parsed_arguments)
-        with desktop_authorization.request_grant(request.headers):
+            authorization.update(tool=tool, arguments=arguments)
+        with desktop_authorization.request_grant(request.headers, http_body=http_body):
             if desktop_authorization.enabled():
                 await asyncio.to_thread(policy.authorize_tool_call, "browser_context", authorization,
                                         require_decision=True, allow_prompt=False)
-            return await browser_context(tab_id, tool, parsed_arguments)
+            return await browser_context(tab_id, tool, arguments)
     except (ValueError, TypeError) as exc:
         raise HTTPException(400, policy.redact_text(str(exc))) from None
     except PermissionError as exc:

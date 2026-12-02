@@ -8,6 +8,8 @@ their desktop_reset safety rule, and tool registration on a FastMCP instance.
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
+import io
 import json
 import random
 import types
@@ -169,6 +171,19 @@ def test_watchdog_sweep_releases_only_stale_entries(rec, monkeypatch):
     assert rec == [("key", 0x10, "up")]
 
 
+def test_watchdog_retries_failed_native_release(rec, monkeypatch):
+    held = ("key", 0x10)
+    bw._HELD[held] = (100.0, False)
+    monkeypatch.setattr(bw, "_HOLD_MAX_S", 15.0)
+    with monkeypatch.context() as patch:
+        def denied(*_events):
+            raise RuntimeError("UI access temporarily denied")
+
+        patch.setattr(bw, "_send", denied)
+        assert not bw._watchdog_sweep(now=116.0) and held in bw._HELD
+    assert bw._watchdog_sweep(now=117.0) == ["key:16"] and held not in bw._HELD
+
+
 # ---------------------------------------------------------------------------
 # click_ex / scroll_smooth / type_text_paced
 # ---------------------------------------------------------------------------
@@ -241,6 +256,27 @@ def test_cf_html_offsets_point_at_the_fragment():
     assert "&lt;x&gt;" in frag
 
 
+def test_typed_clipboard_png_and_dib_formats(monkeypatch):
+    from PIL import Image
+
+    formats = {}
+    clipboard = types.SimpleNamespace(RegisterClipboardFormat=lambda name: name,
+                                      IsClipboardFormatAvailable=formats.__contains__,
+                                      GetClipboardData=formats.__getitem__,
+                                      EmptyClipboard=formats.clear,
+                                      SetClipboardData=formats.__setitem__)
+    monkeypatch.setattr(wp, "_Clipboard", lambda: nullcontext(clipboard))
+    png = io.BytesIO()
+    Image.new("RGBA", (3, 2), (12, 34, 56, 70)).save(png, format="PNG")
+
+    wp.clipboard_write_typed("image/png", png.getvalue(), "active")
+    assert wp.clipboard_read_typed("image/png", "active") == png.getvalue()
+    del formats["PNG"]
+    with Image.open(io.BytesIO(wp.clipboard_read_typed("image/png", "active"))) as image:
+        assert image.size == (3, 2)
+        assert image.getpixel((1, 1)) == (12, 34, 56)
+
+
 # ---------------------------------------------------------------------------
 # platform patches + safety
 # ---------------------------------------------------------------------------
@@ -250,6 +286,7 @@ def test_apply_patches_rebinds_platform_modules():
     from computer_use_mcp import apps, clipboard, windows, workspaces
 
     assert clipboard.copy is wp.clipboard_copy and clipboard.paste is wp.clipboard_paste
+    assert clipboard.read_typed is wp.clipboard_read_typed and clipboard.write_typed is wp.clipboard_write_typed
     assert windows.list_windows is wp.list_windows and windows.close is wp.close
     assert windows.activate is wp.activate and windows.set_state is wp.set_state
     assert apps.launch is wp.launch and apps.list_apps is wp.list_apps

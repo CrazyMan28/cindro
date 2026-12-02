@@ -92,7 +92,7 @@ const vm = require('vm'), fs = require('fs');
 const event=()=>({addListener:()=>{},removeListener:()=>{}});
 let evaluations=0, executed=0, debuggerEvent, protocol=[];
 const scope={Map,Set,Promise,Date,URL,console:{warn:()=>{},log:()=>{}},
-  setTimeout,clearTimeout,importScripts:()=>{},VISUAL_HANDLERS:{},CINDRO_VISUAL_VERSION:'fixture',cancelNativeDrag:async()=>{},
+  setTimeout,clearTimeout,VISUAL_HANDLERS:{},CINDRO_VISUAL_VERSION:'fixture',cancelNativeDrag:async()=>{},
   chrome:{action:{setBadgeText:()=>Promise.resolve(),setBadgeBackgroundColor:()=>Promise.resolve()},
     storage:{local:{get:async()=>({token:''})}},alarms:{create:()=>{},onAlarm:event()},
     runtime:{getManifest:()=>({name:'fixture'}),onStartup:event(),onInstalled:event(),onMessage:event()},
@@ -104,7 +104,11 @@ const scope={Map,Set,Promise,Date,URL,console:{warn:()=>{},log:()=>{}},
       if(method==='Runtime.evaluate'){evaluations++;return {exceptionDetails:{text:'fixture script failed'}}}
       return {};
     }}}};
-vm.runInNewContext(fs.readFileSync(SCRIPT,'utf8')+'\nglobalThis.handlers=HANDLERS;globalThis.waitForLoad=waitForLoad;',scope);
+vm.createContext(scope);
+scope.importScripts = file => {
+  if (file === 'page_tools.js') vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(SCRIPT), file), 'utf8'), scope);
+};
+vm.runInContext(fs.readFileSync(SCRIPT,'utf8')+'\nglobalThis.handlers=HANDLERS;globalThis.waitForLoad=waitForLoad;',scope);
 '''.replace("SCRIPT", json.dumps(str(REPO / "computer-use/extension/sw.js")))
 
 
@@ -207,6 +211,7 @@ def test_user_takeover_cancels_all_engine_connections_before_acknowledging():
 def test_managed_cdp_cannot_bypass_upload_or_expose_credentials(monkeypatch):
     monkeypatch.setattr(managed_browser, "enabled", lambda: True)
     for method in ("DOM.setFileInputFiles", "Network.getAllCookies", "Storage.getCookies",
+                   "Page.getNavigationHistory", "Page.navigateToHistoryEntry", "Page.navigate",
                    "Browser.getBrowserCommandLine", "Target.createTarget", "Fetch.enable"):
         with pytest.raises(PermissionError):
             tools_browser.validate_cdp_method(method)
@@ -313,7 +318,7 @@ def test_physical_browser_retains_its_default_sandbox_selection(monkeypatch, tmp
 
 
 def test_transfer_tools_are_discovered_only_for_managed_personal_browsers(monkeypatch):
-    for managed, count in ((False, 28), (True, 31)):
+    for managed, count in ((False, 36), (True, 39)):
         monkeypatch.setattr(managed_browser, "enabled", lambda: managed)
         mcp = FastMCP("personal-browser-catalog")
         tools_browser.register(mcp)

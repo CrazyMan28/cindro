@@ -68,6 +68,7 @@ async def test_exec_offline_and_unknown(tmp_path):
 async def test_screenshot_roundtrip(tmp_path):
     reg = MachineRegistry(tmp_path / "m.json")
     row = reg.add("box", "linux")["row"]
+    reg.set_meta(row["id"], caps=["screenshot"])
     hub = AgentHub(reg)
     ws = FakeWs()
     conn = AgentConnection(row["id"], ws)
@@ -147,6 +148,7 @@ async def test_exec_treats_dead_socket_send_as_machine_offline(tmp_path, exc):
 async def test_screenshot_treats_dead_socket_send_as_machine_offline(tmp_path):
     reg = MachineRegistry(tmp_path / "m.json")
     row = reg.add("box", "linux")["row"]
+    reg.set_meta(row["id"], caps=["screenshot"])
     hub = AgentHub(reg)
     conn = AgentConnection(row["id"], DeadWs(WebSocketDisconnect(code=1006)))
     hub.register(conn)
@@ -176,6 +178,37 @@ async def test_exec_refused_when_not_lent(tmp_path):
     res = await hub.exec("box", "rm -rf /")
     assert res["ok"] is False and res["error"].startswith("exec_not_lent")
     assert ws.sent == []  # nothing ever reached the agent
+
+
+async def test_disconnect_invalidates_in_flight_request(tmp_path):
+    reg = MachineRegistry(tmp_path / "m.json")
+    row = reg.add("box", "linux")["row"]
+    reg.set_meta(row["id"], caps=["exec"])
+    hub = AgentHub(reg)
+    ws = FakeWs()
+    conn = AgentConnection(row["id"], ws)
+    hub.register(conn)
+    active = asyncio.create_task(hub.exec("box", "echo hi"))
+    while not ws.sent:
+        await asyncio.sleep(0)
+    replacement = AgentConnection(row["id"], FakeWs())
+    hub.register(replacement)
+    result = await asyncio.wait_for(active, timeout=1)
+    assert result["error"] == "machine_offline"
+    assert conn._pending == {}
+    assert hub.current(replacement)
+    assert (await hub.exec("box", "echo hi", expected_generation=conn.generation))["error"] == "fleet_target_changed"
+    assert replacement.ws.sent == []
+
+
+async def test_timed_out_request_cancels_its_remote_operation():
+    conn = AgentConnection("m1", FakeWs())
+    with pytest.raises(TimeoutError):
+        await conn.request({"type": "screenshot"}, timeout=0.01)
+    assert conn.ws.sent == [
+        {"type": "screenshot", "req_id": "r1"},
+        {"type": "cancel", "req_id": "r1"},
+    ]
 
 
 def test_heartbeat_and_offline_sweep(tmp_path):

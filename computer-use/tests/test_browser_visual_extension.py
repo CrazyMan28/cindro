@@ -15,6 +15,15 @@ def test_visual_js_is_identical_in_both_extensions():
         "extension/visual.js and computer-use/extension/visual.js diverged — copy one over the other")
 
 
+def test_browser_page_tools_are_identical_and_loaded_by_both_workers():
+    a, b = (e / "page_tools.js" for e in EXTS)
+    assert a.read_bytes() == b.read_bytes()
+    for ext in EXTS:
+        worker = (ext / "sw.js").read_text()
+        assert 'importScripts("page_tools.js");' in worker
+        assert "Object.assign(HANDLERS, PAGE_TOOL_HANDLERS);" in worker
+
+
 def test_service_workers_load_visual_js_and_expose_its_handlers():
     for ext in EXTS:
         sw = (ext / "sw.js").read_text()

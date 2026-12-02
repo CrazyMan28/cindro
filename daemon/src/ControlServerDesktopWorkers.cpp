@@ -153,7 +153,9 @@ QString ControlServer::desktopWorkerToolRefusal(const SessionRow &row, const QSt
          tool.startsWith(QStringLiteral("clipboard_")) || tool == QStringLiteral("browser_eval") ||
          tool == QStringLiteral("browser_cdp") || tool == QStringLiteral("browser_upload") ||
          tool == QStringLiteral("desktop_reset") || tool == QStringLiteral("app_launch") ||
-         tool.startsWith(QStringLiteral("lsp_"))))
+         tool.startsWith(QStringLiteral("lsp_")) || tool.startsWith(QStringLiteral("sheet_")) ||
+         tool.startsWith(QStringLiteral("office_")) || tool.startsWith(QStringLiteral("excel_")) ||
+         tool.startsWith(QStringLiteral("word_")) || tool.startsWith(QStringLiteral("ppt_"))))
         return QStringLiteral("Use a throwaway computer for terminal, file, clipboard or browser script operations.");
     return {};
 }

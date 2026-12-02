@@ -108,8 +108,9 @@ def check_packaged_engine(app):
     assert sandbox.is_file() and os.access(sandbox, os.X_OK), "Missing executable personal-desktop sandbox helper"
     engine = app / "usr/bin/engine/jarvis-engine/jarvis-engine"
     assets = engine.parent / "_internal/extension"
-    for asset in ("manifest.json", "managed.js", "sw.js", "content.js", "visual.js"):
+    for asset in ("manifest.json", "managed.js", "sw.js", "content.js", "visual.js", "page_tools.js"):
         assert (assets / asset).is_file(), f"Missing packaged browser asset: {asset}"
+    assert (engine.parent / "_internal/computer_use_mcp/office_uno_worker.py").is_file(), "Missing system PyUNO worker source"
     with tempfile.TemporaryDirectory(prefix="cindro-packaged-engine-") as temporary:
         root = Path(temporary)
         port = free_port()

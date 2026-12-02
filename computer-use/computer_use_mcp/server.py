@@ -46,6 +46,12 @@ tools_commands.register(mcp)     # create_slash_command/list_slash_commands/remo
 tools_video.register(mcp)        # video_watch/analyze/detail/info/setup/configure — watch + hear videos (YouTube or local)
 tools_workflows.register(mcp)   # workflow_create/list/delete — managed jobs (proxied to jarvisd)
 tools_plan.register(mcp)         # present_plan/enter_plan_mode/exit_plan_mode — Plan Mode
+if os.name == "posix":
+    from computer_use_mcp import tools_accessibility_linux, tools_office, tools_screen_linux
+
+    tools_screen_linux.register(mcp)
+    tools_accessibility_linux.register(mcp)
+    tools_office.register(mcp)
 policy.install(mcp)              # trust-policy + plan-mode gate over EVERY tool call (jarvis#71)
 desktop_control.install_mcp_gate(mcp)
 mcp_app = mcp.streamable_http_app()
