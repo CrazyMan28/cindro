@@ -252,7 +252,8 @@ fun ChatScreen(
         if (micGranted) viewModel.startRecording() else requestMic.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    val newestId = state.items.lastOrNull()?.id
+    val visibleItems = remember(state.items, state.detailed) { state.items.filter { showChatItem(it, state.detailed) } }
+    val newestId = visibleItems.lastOrNull()?.id
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     var follow by remember(state.sessionId) { mutableStateOf(true) }
     LaunchedEffect(dragged) {
@@ -261,9 +262,9 @@ fun ChatScreen(
     LaunchedEffect(follow, dragged) {
         if (!follow && !dragged && !listState.canScrollForward) follow = true
     }
-    LaunchedEffect(newestId, state.busy, state.partial.length, state.historyLoading) {
+    LaunchedEffect(newestId, state.detailed, state.busy, state.partial.length, state.historyLoading) {
         if (!follow || dragged || state.historyLoading) return@LaunchedEffect
-        val last = state.items.lastIndex + (if (state.hasOlder) 1 else 0) + (if (state.busy || state.partial.isNotEmpty()) 1 else 0)
+        val last = visibleItems.lastIndex + (if (state.hasOlder) 1 else 0) + (if (state.busy || state.partial.isNotEmpty()) 1 else 0)
         if (last >= 0) listState.scrollToItem(last)
     }
     val colors = MaterialTheme.colorScheme
@@ -376,7 +377,7 @@ fun ChatScreen(
                         Text(if (state.loadingOlder) "Loading history…" else "Load earlier messages")
                     }
                 }
-                items(state.items, key = { it.id }) { item ->
+                items(visibleItems, key = { it.id }) { item ->
                     // Each new bubble fades + slides in as it's added (and animates
                     // out of the way on delete) instead of just popping into place.
                     // A streaming assistant bubble's height keeps growing every
@@ -435,7 +436,7 @@ fun ChatScreen(
                 if (state.partial.isNotEmpty() || state.busy) {
                     item(key = "typing") {
                         if (state.partial.isNotEmpty()) ChatMarkdown(state.partial, Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
-                        else TypingIndicator(label = if (activeTool) latestTool?.label ?: "Using a tool…" else "Preparing a response…")
+                        else TypingIndicator(label = if (!state.detailed) "Working…" else if (activeTool) latestTool?.label ?: "Using a tool…" else "Preparing a response…")
                     }
                 }
             }

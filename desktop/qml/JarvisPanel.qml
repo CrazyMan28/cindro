@@ -1714,7 +1714,7 @@ Item {
                 anchors.margins: panel.compact ? 0 : 14
                 anchors.topMargin: panel.compact ? 12 : 14
                 clip: true
-                spacing: panel.compact ? 18 : 12
+                spacing: 0
                 model: chatModel
                 // Animated session switch: fade + slide the transcript in when the
                 // session changes (e.g. opening a subagent or jumping back).
@@ -1898,6 +1898,8 @@ Item {
                 delegate: ChatDelegate {
                     id: chatRow
                     width: chatView.width
+                    filterCompanionActivity: true
+                    height: showRow ? implicitHeight + (panel.compact ? 18 : 12) : 0
                     botName: panel.botName
                     botBody: panel.botBody
                     botColour: panel.botColour
@@ -1961,7 +1963,7 @@ Item {
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("Thinking…")
+                            text: Theme.detailedChat ? qsTr("Thinking…") : qsTr("Working…")
                             color: Theme.accent
                             opacity: 0.92
                             font.family: Theme.fontDisplay

@@ -136,3 +136,13 @@ data class PendingImage(val mime: String, val b64: String, val previewUri: Strin
 
 /** E13.10 Simple / Detailed chat (Detailed shows tool names + the detail record). */
 val LocalDetailedChat = androidx.compose.runtime.compositionLocalOf { false }
+
+/** Presentation only: the original items remain available when Detail is selected. */
+internal fun showChatItem(item: ChatItem, detailed: Boolean): Boolean {
+    if (detailed) return true
+    return when (item) {
+        is ChatItem.Thinking -> false
+        is ChatItem.ToolCall -> item.ok == false || item.images.isNotEmpty()
+        else -> true
+    }
+}
