@@ -13,6 +13,8 @@ The Windows adapter offers installed application and Office dependency inventory
 
 Use `mcp.provider.group` with a provider device ID and a common `physical_id` to associate separate OS enrollments for a dual-boot laptop. Core admits one connected provider identity in that group at a time. Set or clear the association from the Core administrator.
 
+Use **Rotate key** in Tool Studio, or call `mcp.provider.rotate_start` as the Core administrator with the enrolled `device_id`. Enter the one-time code with `engine\jarvis-engine.exe --device-provider --rotate` on Windows. Core keeps the device ID, grants and catalog pin, invalidates the old connection and checks the credential revision on subsequent actions. Windows stores the candidate key with DPAPI before sending the rotation. It can recover a lost acknowledgment by authenticating with that staged key.
+
 A bot can call `remote__list_devices`, select the exact device and environment, then call tools under `remote__`. The personal Core computer uses `computer_use__`. The selection stays in the live gateway session across turns and provider reconnections. Every remote call carries the explicit device, environment and schema hash. The returned Action ID is available through `native__action_get`. Use a fresh `operation_key` for each new operation, including intentionally repeated arguments. Use the same key and arguments for a retry within that task while the receipt is retained.
 
 ## Lend the actual Windows desktop
@@ -28,6 +30,12 @@ To lend Office COM automation, run `engine\jarvis-engine.exe --device-provider -
 
 The optional `windows_sandbox` is a distinct execution target. It needs the Windows 11 24H2 Sandbox CLI, an installed engine, its own lending setting, and a dedicated result volume such as `S:\\` of at most 512 MiB. Configure it with `--device-provider --enable-sandbox S:\\`. The model starts the Sandbox through its own authorized action. The guest disables networking and host clipboard, device and printer redirection.
 
+**Enable Sandbox Auto** sets the isolated environment's lending mode, and **Permit Sandbox Auto** enables it for a specific bot. In Core Auto mode, the signed Sandbox start can then authorize listed routine UI operations for the same bot, task, connection and permission revisions for up to 15 minutes. Hand-back ends that scope. Real desktop, browser and resource transfers still require explicit approval.
+
+## Lend Windows documents
+
+Use `--device-provider --enable-files "C:\Work"`, approve that folder in Tool Studio and lend `windows_workspace` to the bot. It can inspect an exact document, read UTF-8 text or view a bounded image. Both the device and Core must grant the folder. Use the existing synchronized workspace tools for replicated edits and the Office tools to edit supported native documents. Use the existing Outpost fleet gateway for separately enrolled and authorized terminal execution.
+
 ## Lend a Chrome profile on Windows
 
 1. Run `engine\jarvis-engine.exe --device-provider --enable-chrome https://example.com` on the laptop. Give it each origin you intend to lend. Website paths cannot be used as origins.
@@ -35,7 +43,12 @@ The optional `windows_sandbox` is a distinct execution target. It needs the Wind
 3. In Core Tool Studio, approve the current catalog and lend `windows_chrome` for the intended bot. The bot selects that target and requests `browser_lend_begin`. The laptop asks for consent and displays an indicator.
 4. The bot lists tabs on approved origins and uses `browser_bind_tab` to obtain the document scope before operating on a tab. A reconnect or document replacement invalidates old scopes. The broker excludes incognito tabs and rejects document reads or commands outside the configured origins.
 
-Use `--device-provider --disable-chrome` to stop local Chrome lending. The broker checks the actual window, tab, origin and document before dispatch. Semantic element actions also check the target fingerprint and reject detected cross-origin links and form targets. The origin list limits direct tab access and explicit navigation. Websites retain their normal Chrome network behavior. Raw script evaluation and Chrome upload/download tools need separate protection. [Current tool list](WINDOWS_PROVIDER_TOOL_MATRIX.tsv)
+Use `--device-provider --disable-chrome` to stop local Chrome lending. The broker checks the actual window, tab, origin and document before dispatch. Semantic element actions also check the target fingerprint and reject detected cross-origin links and form targets. The origin list limits direct tab access and explicit navigation. Websites retain their normal Chrome network behavior. Chrome evaluation supports listed read-only document expressions.
+
+- Enable uploads locally with `--device-provider --enable-chrome-uploads "C:\Work"`, then grant the same folder in Core. Use `browser_upload_file` to inspect the document digest and size, bind the actual file input with `browser_bind_tab`, then approve `browser_upload` with the exact bytes bound by that digest. The site may submit files as soon as they are selected.
+- Enable downloads locally with `--device-provider --enable-chrome-downloads`. A signed `browser_download` fetches at most 4 MiB from the current document origin without browser credentials or redirects, and saves through Chrome in its configured Downloads directory under `Cindro`. `browser_downloads` checks receipts from the current lease. Hand-back cancels unfinished Chrome downloads.
+
+[Current tool list](WINDOWS_PROVIDER_TOOL_MATRIX.tsv)
 
 ## Implement an adapter
 
@@ -63,4 +76,4 @@ The `workspace.files` permission requires the device's existing Core file-lendin
 
 The inventory environment probes Office installation. Document-level Office COM automation requires workspace-scoped authorization. Sandbox instances are single-owner, disposable and network-disabled. Real Windows control is tied to an active interactive Windows session and an exclusive task lease.
 
-The Windows installer currently ships the top-level `extension/` version. It has 22 inbound operations and supports 28 engine browser schemas. The private Core bridge in `computer-use/extension/` uses different target and transfer machinery, including profile and tab/origin controls and cancellation. Windows Chrome access depends on a Windows-specific trusted profile and origin boundary before the gateway can authorize it.
+The Windows installer ships the standalone extension and the paired Chrome extension. The paired extension uses a local authenticated loopback channel for profile selection and the existing encrypted outbound provider connection for Core dispatch.

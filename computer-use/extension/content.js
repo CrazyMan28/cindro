@@ -285,6 +285,21 @@
   const ACTIONS = {
     context: p => targetContext(p),
     snapshot: (p) => snapshot(p.maxNodes || 600, p.structured === true),
+    readExpression: (p) => {
+      const values = {
+        "document.title": () => document.title.slice(0, 1024),
+        "document.readyState": () => document.readyState,
+        "document.documentElement.lang": () => document.documentElement.lang,
+        "window.innerWidth": () => innerWidth,
+        "window.innerHeight": () => innerHeight,
+      };
+      if (Object.hasOwn(values, p.expression))
+        return { value: values[p.expression](), method: "document-read" };
+      const count = /^document\.querySelectorAll\(("(?:[^"\\]|\\.)*")\)\.length$/.exec(p.expression);
+      if (count && count[1].length <= 512)
+        return { value: document.querySelectorAll(JSON.parse(count[1])).length, method: "document-read" };
+      throw new Error("Only the supported read-only document expressions are available");
+    },
 
     clickPoint: (p) => {
       const el = resolve(p.ref, p.selector);
@@ -344,6 +359,24 @@
       el.dispatchEvent(new Event("input", { bubbles: true }));
       el.dispatchEvent(new Event("change", { bubbles: true }));
       return { selected: opt.textContent.trim() };
+    },
+
+    upload: (p) => {
+      const input = resolve(null, p.selector);
+      if (location.origin !== p.origin || input.tagName !== "INPUT" || input.type !== "file" ||
+          input.disabled || input.hasAttribute("webkitdirectory") || sensitiveField(input) ||
+          (input.form && new URL(input.form.action, location.href).origin !== p.origin))
+        throw new Error("Choose an eligible file input on the approved origin");
+      if (p.files.length > 1 && !input.multiple) throw new Error("The file input accepts one file");
+      const transfer = new DataTransfer();
+      for (const item of p.files) {
+        const bytes = Uint8Array.from(atob(item.base64), char => char.charCodeAt(0));
+        transfer.items.add(new File([bytes], item.name, { type: item.type || "application/octet-stream" }));
+      }
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      return { selected: p.files.length, submission: "site-controlled" };
     },
 
     scroll: (p) => {

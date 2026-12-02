@@ -10,6 +10,7 @@
 // asks consume() — which removes the code so it is single-use.
 
 #include <QDateTime>
+#include <QJsonObject>
 #include <QString>
 #include <QVector>
 
@@ -20,6 +21,7 @@ struct PairingCode {
     QString payload;     // jarvis://pair?host=..&code=..&fp=..
     QString qrSvg;       // inline <svg> of the payload
     qint64 expiresAt = 0; // unix ms
+    QJsonObject context; // authoritative issuance scope, never serialized
 
     QJsonObject toJson() const; // {code,payload,qr_svg,expires_at}
 };
@@ -34,7 +36,8 @@ public:
     // Mint a fresh pairing code. `host` is the tailnet endpoint the phone should
     // dial (e.g. "100.x.y.z:8796"); `fp` is the daemon identity fingerprint.
     PairingCode start(const QString &host, const QString &fp,
-                      qint64 ttlMs = kDefaultTtlMs);
+                      qint64 ttlMs = kDefaultTtlMs, const QJsonObject &context = {});
+    QJsonObject context(const QString &code);
 
     // True if `code` is currently active (exists and not expired). Prunes
     // expired entries as a side effect.

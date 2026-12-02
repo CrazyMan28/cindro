@@ -30,8 +30,10 @@ browser_click_xy	tools_browser_visual	windows_chrome	Selected profile, signed ap
 browser_console	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_dialog_respond	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_dialog_status	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_download	Windows provider	windows_chrome	Credential-free same-origin downloads with no redirects and a 4 MiB limit.
+browser_downloads	Windows provider	windows_chrome	Tracks only receipts started by the current lending lease.
 browser_drag_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
-browser_eval	tools_browser	unavailable	Browser JavaScript can affect external state. Pin profile/tab/origin and judge the script.
+browser_eval	tools_browser	windows_chrome	Approved read-only document expressions. Arbitrary evaluation is excluded from a personal profile.
 browser_history	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_input_release	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_key_press	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
@@ -58,6 +60,8 @@ browser_tab_new	tools_browser	windows_chrome	Selected profile, signed approval, 
 browser_tabs	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_type	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_type_trusted	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_upload	Windows provider	windows_chrome	Signed exact bytes from mutually granted folders and a bound file control.
+browser_upload_file	Windows provider	windows_chrome	Returns the size and digest required to authorize an upload.
 browser_visual_inspect	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_wait	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_window_new	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
@@ -283,6 +287,9 @@ workflow_delete	tools_workflows	unavailable	Core workflow state; use existing du
 workflow_list	tools_workflows	unavailable	Core workflow state; use existing durable tasks.
 workflow_update	tools_workflows	unavailable	Core workflow state; use existing durable tasks.
 workspace_create	tools_desktop	windows_real, windows_sandbox	Signed approval and the environment's local lending and lease checks apply.
+workspace_file_metadata	Windows provider	windows_workspace	Returns metadata for an exact, regular file in a shared folder.
+workspace_file_read	Windows provider	windows_workspace	Reads eligible UTF-8 text and bounded images through the workspace broker.
+workspace_folders	Windows provider	windows_workspace	Lists folders shared by the local and Core approvals.
 workspace_list	tools_desktop	windows_real, windows_sandbox	Signed approval and the environment's local lending and lease checks apply.
 workspace_rename	tools_desktop	unavailable	Backend explicitly returns unsupported on Windows.
 workspace_switch	tools_desktop	windows_real, windows_sandbox	Signed approval and the environment's local lending and lease checks apply.

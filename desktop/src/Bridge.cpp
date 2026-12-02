@@ -2477,7 +2477,7 @@ void Bridge::policyCall(const QString &method, const QVariantMap &params)
         QStringLiteral("constitution.set"), QStringLiteral("constitution.remove"), QStringLiteral("constitution.rollback"),
         // E24.07 MCP Studio
         QStringLiteral("mcp.studio.matrix"), QStringLiteral("mcp.studio.native"),
-        QStringLiteral("mcp.studio.devices"), QStringLiteral("mcp.provider.approve"),
+        QStringLiteral("mcp.studio.devices"), QStringLiteral("mcp.provider.approve"), QStringLiteral("mcp.provider.rotate_start"),
         QStringLiteral("mcp.pins.approve"), QStringLiteral("mcp.pins.list")};
     if (!allowed.contains(method)) {
         emit policyResult(method, {}, QStringLiteral("not a policy method"));
@@ -5713,7 +5713,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
             || method == QStringLiteral("intent.active")
             || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))
-            || method == QStringLiteral("mcp.provider.approve")) {
+            || method == QStringLiteral("mcp.provider.approve") || method == QStringLiteral("mcp.provider.rotate_start")) {
             emit policyResult(method, {}, code == QStringLiteral("unknown_method")
                                               ? QStringLiteral("This server has no policy engine yet.")
                                               : msg);
@@ -6525,7 +6525,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
                || method == QStringLiteral("intent.active")
                || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))
-            || method == QStringLiteral("mcp.provider.approve")) {
+            || method == QStringLiteral("mcp.provider.approve") || method == QStringLiteral("mcp.provider.rotate_start")) {
         emit policyResult(method, result, QString());
     } else if (method == QStringLiteral("devices.overview")) {
         emit devicesOverviewLoaded(result);

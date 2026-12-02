@@ -94,6 +94,8 @@ private:
     struct Conn {
         bool authed = false;
         bool providerPair = false;
+        bool providerRotate = false;
+        QByteArray providerBinding;
         QString providerGeneration;
         std::optional<DeviceProviderChannel> providerChannel;
         qint64 providerSeen = 0;

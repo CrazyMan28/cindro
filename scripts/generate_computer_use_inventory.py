@@ -483,6 +483,8 @@ CONTENT_OPERATIONS = {
     "click": "Focus and activate the selected DOM element",
     "type": "Enter text while preserving input/change semantics",
     "select": "Change the selected HTML option and emit DOM events",
+    "upload": "Select verified file bytes using a bound paired Chrome input",
+    "readExpression": "Evaluate limited read-only paired Chrome document expressions",
     "scroll": "Reveal a referenced control or scroll the document",
     "pointAt": "Move the visible takeover cursor to a dispatched event",
     "driving": "Set explicit active driving state",

@@ -581,10 +581,12 @@ to testing actual visible browser effects.
 | `context` | Core bridge | Resolve control metadata for policy and fingerprint binding | Internal content-script operation |
 | `driving` | Standalone extension | Set explicit active driving state | Internal content-script operation |
 | `pointAt` | Standalone extension | Move the visible takeover cursor to a dispatched event | Internal content-script operation |
+| `readExpression` | Core bridge | Evaluate limited read-only paired Chrome document expressions | Internal content-script operation |
 | `scroll` | Both copies | Reveal a referenced control or scroll the document | Internal content-script operation |
 | `select` | Both copies | Change the selected HTML option and emit DOM events | Internal content-script operation |
 | `snapshot` | Both copies | Serialize relevant page elements and stable references for the current snapshot | Internal content-script operation |
 | `type` | Both copies | Enter text while preserving input/change semantics | Internal content-script operation |
+| `upload` | Core bridge | Select verified file bytes using a bound paired Chrome input | Internal content-script operation |
 | `verifyPoint` | Both copies | Revalidate that a click point still targets the intended visible element | Internal content-script operation |
 
 | Runtime message or event | Platform | Purpose | Disposition |

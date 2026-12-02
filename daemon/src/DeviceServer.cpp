@@ -511,6 +511,11 @@ void DeviceServer::onTextMessage(const QString &message)
     QJsonParseError perr{};
     const QJsonDocument doc = QJsonDocument::fromJson(message.toUtf8(), &perr);
     if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (c.providerChannel) {
+            m_control->disconnectDeviceProvider(c.deviceId, c.providerGeneration);
+            client->close(QWebSocketProtocol::CloseCodePolicyViolated, QStringLiteral("invalid provider frame"));
+            return;
+        }
         sendResponse(client, Response::failure(0, QStringLiteral("bad_request"),
                                                QStringLiteral("malformed JSON frame")));
         return;
@@ -581,7 +586,8 @@ void DeviceServer::handleHello(QWebSocket *client, Conn &c, const QJsonObject &o
 
     const QString pairCode = obj.value(QStringLiteral("pair_code")).toString();
     const auto existing = m_control->devices().get(DeviceRegistry::fingerprintFor(pubkey));
-    if (existing && existing->role == QStringLiteral("provider")) {
+    if ((existing && existing->role == QStringLiteral("provider")) ||
+        (!existing && m_control->devices().keyInUse(pubkey))) {
         client->close(QWebSocketProtocol::CloseCodePolicyViolated, QStringLiteral("provider protocol required"));
         return;
     }
@@ -718,12 +724,18 @@ void DeviceServer::handleProviderHello(QWebSocket *client, Conn &c, const QJsonO
 {
     const auto decode = [&obj](const QString &key) { return QByteArray::fromBase64(obj.value(key).toString().toLatin1()); };
     const auto pk = decode(QStringLiteral("device_pubkey"));
-    const auto deviceId = DeviceRegistry::fingerprintFor(pk);
+    const auto requestedId = obj.value(QStringLiteral("device_id")).toString();
+    const auto deviceId = requestedId.isEmpty() ? DeviceRegistry::fingerprintFor(pk) : requestedId;
     const auto row = m_control->devices().get(deviceId);
     const bool pair = obj.value(QStringLiteral("pair")).toBool();
+    const bool rotate = obj.value(QStringLiteral("rotate")).toBool();
+    const bool enrolled = row && row->role == QStringLiteral("provider");
+    const bool unusedKey = !m_control->devices().keyInUse(pk);
     if (obj.value(QStringLiteral("provider_protocol")).toInt() != 1 || pk.size() != crypto_sign_PUBLICKEYBYTES ||
-        (pair ? row.has_value() : !row || row->role != QStringLiteral("provider") || row->pubkey != pk) ||
-        !m_control->allowsLauncherPreview(deviceId)) {
+        (pair && (rotate || !requestedId.isEmpty() || row || !unusedKey)) ||
+        (rotate && (requestedId.isEmpty() || !enrolled || !unusedKey)) ||
+        (!pair && !rotate && (!enrolled || row->pubkey != pk)) ||
+        (!rotate && !m_control->allowsLauncherPreview(deviceId))) {
         client->close(QWebSocketProtocol::CloseCodePolicyViolated, QStringLiteral("provider enrollment required"));
         return;
     }
@@ -734,12 +746,15 @@ void DeviceServer::handleProviderHello(QWebSocket *client, Conn &c, const QJsonO
         return;
     }
     c.providerPair = pair;
+    c.providerRotate = rotate;
+    if (!requestedId.isEmpty())
+        c.providerBinding = (rotate ? QByteArrayLiteral("\0rotate\0") : QByteArrayLiteral("\0reconnect\0")) + requestedId.toLatin1();
     c.deviceId = deviceId;
     c.pubkey = pk;
     c.providerChannel = std::move(channel);
     c.providerSeen = QDateTime::currentMSecsSinceEpoch();
     const QByteArray signature = m_control->devices().signWithIdentity(
-        QByteArrayLiteral("cindro-provider-core-v1") + pk + c.providerChannel->transcript());
+        QByteArrayLiteral("cindro-provider-core-v1") + pk + c.providerChannel->transcript() + c.providerBinding);
     sendJson(client, {{QStringLiteral("challenge"), QString::fromLatin1(challenge.toBase64())},
                       {QStringLiteral("ephemeral"), QString::fromLatin1(c.providerChannel->publicKey().toBase64())},
                       {QStringLiteral("server_pk"), m_control->devices().identityPublicKeyB64()},
@@ -750,15 +765,23 @@ void DeviceServer::handleProviderProof(QWebSocket *client, Conn &c, const QJsonO
 {
     const auto proof = c.providerChannel->open(obj);
     const QByteArray sig = proof ? QByteArray::fromBase64(proof->value(QStringLiteral("sig")).toString().toLatin1()) : QByteArray();
-    const QByteArray message = QByteArrayLiteral("cindro-provider-device-v1") + c.pubkey + c.providerChannel->transcript();
+    const QByteArray message = QByteArrayLiteral("cindro-provider-device-v1") + c.pubkey + c.providerChannel->transcript() + c.providerBinding;
     const auto reject = [client] {
         client->close(QWebSocketProtocol::CloseCodePolicyViolated, QStringLiteral("invalid provider proof"));
     };
     if (sig.size() != crypto_sign_BYTES || crypto_sign_verify_detached(
             reinterpret_cast<const unsigned char *>(sig.constData()), reinterpret_cast<const unsigned char *>(message.constData()),
             static_cast<unsigned long long>(message.size()), reinterpret_cast<const unsigned char *>(c.pubkey.constData())) != 0 ||
-        !m_control->allowsLauncherPreview(c.deviceId)) {
+        (!c.providerRotate && !m_control->allowsLauncherPreview(c.deviceId))) {
         reject();
+        return;
+    }
+    if (c.providerRotate) {
+        if (!m_control->rotateDeviceProvider(c.deviceId, proof->value(QStringLiteral("pair_code")).toString(), c.pubkey) ||
+            !sendProvider(client, {{QStringLiteral("type"), QStringLiteral("rotated")}, {QStringLiteral("device_id"), c.deviceId}}))
+            reject();
+        else
+            client->close(QWebSocketProtocol::CloseCodeNormal);
         return;
     }
     if (c.providerPair) {
@@ -791,8 +814,10 @@ void DeviceServer::handleProviderProof(QWebSocket *client, Conn &c, const QJsonO
     m_conns[socket].providerGeneration = generation;
     socket->setMaxAllowedIncomingMessageSize(3 * 1024 * 1024);
     socket->setMaxAllowedIncomingFrameSize(3 * 1024 * 1024);
-    if (generation.isEmpty() || !sendProvider(socket, {{QStringLiteral("type"), QStringLiteral("accepted")},
+    const auto acceptedDevice = m_control->devices().get(deviceId);
+    if (generation.isEmpty() || !acceptedDevice || !sendProvider(socket, {{QStringLiteral("type"), QStringLiteral("accepted")},
             {QStringLiteral("device_id"), deviceId}, {QStringLiteral("generation"), generation},
+            {QStringLiteral("credential_revision"), acceptedDevice->credentialRevision},
             {QStringLiteral("heartbeat_ms"), heartbeatMs()}}))
         reject();
 }

@@ -30,7 +30,7 @@ const connectionWork = new WeakMap();
 const commandConnections = new Set();
 
 function connectionState(sock) {
-  if (!connectionWork.has(sock)) connectionWork.set(sock, { active: new Map(), inputs: new Map() });
+  if (!connectionWork.has(sock)) connectionWork.set(sock, { active: new Map(), inputs: new Map(), downloads: new Set() });
   commandConnections.add(sock);
   return connectionWork.get(sock);
 }
@@ -104,6 +104,7 @@ async function cancelSocketCommands(sock, commandId = null) {
   const commands = [...connection.active.values()].filter(command => commandId == null || command.id === commandId);
   for (const command of commands) {
     command.canceled = true;
+    command.aborter.abort();
     for (const reject of command.sleepers) reject(new Error("Computer operation canceled before the next input event"));
     command.sleepers.clear();
     if (command.tabId != null && ["page.eval", "page.upload", "cdp.send"].includes(command.method))
@@ -118,6 +119,18 @@ async function cancelSocketCommands(sock, commandId = null) {
   if (!settled) return { quiescent: false, canceled: commands.length };
   try { await releaseSocketInputs(connection); }
   catch (_) { return { quiescent: false, canceled: commands.length }; }
+  if (commandId == null) {
+    for (const id of connection.downloads) {
+      const [download] = await chrome.downloads.search({ id });
+      if (download?.state === "in_progress") {
+        await chrome.downloads.cancel(id).catch(() => {});
+        const [current] = await chrome.downloads.search({ id });
+        if (current?.state === "in_progress")
+          return { quiescent: false, canceled: commands.length };
+      }
+    }
+    connection.downloads.clear();
+  }
   if (sock.readyState === 3) commandConnections.delete(sock);
   return { quiescent: true, canceled: commands.length };
 }
@@ -234,7 +247,8 @@ async function onCommand(sock, raw) {
   }
   const connection = connectionState(sock);
   let finish;
-  const state = { id: msg.id, method: msg.method, canceled: false, sleepers: new Set(),
+  const state = { id: msg.id, method: msg.method, canceled: false, sleepers: new Set(), aborter: new AbortController(),
+    downloads: connection.downloads,
     done: new Promise(resolve => { finish = resolve; }),
     record: (tabId, event) => recordSocketInput(connection, tabId, event),
     release: () => releaseSocketInputs(connection) };
@@ -598,6 +612,11 @@ const HANDLERS = {
   async "page.eval"(p) {
     const tab = await targetTab(p);
     checkScriptable(tab);
+    if (pairedChrome) {
+      if (!tab.cindroDocumentId)
+        throw new Error("Bind the document before evaluating an approved read-only expression");
+      return await contentCall(tab, { type: "readExpression", expression: p.js });
+    }
     // One evaluation only: a failed script may already have changed the page.
     // CDP also awaits promises and reports JavaScript exceptions truthfully.
     const out = await cdp(tab.id, "Runtime.evaluate", { expression: p.js, returnByValue: true, awaitPromise: true });
@@ -632,16 +651,27 @@ const HANDLERS = {
     const url = new URL(p.url);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
       throw new Error("Downloads require an HTTP or HTTPS URL");
-    const id = await chrome.downloads.download({ url: url.href, ...(p.filename ? { filename: p.filename } : {}),
+    const source = pairedChrome ? await pairedDownload(url, p) : url.href;
+    if (p.__command.canceled) throw new Error("Download was canceled before Chrome saved it");
+    const id = await chrome.downloads.download({ url: source, ...(p.filename ? { filename: p.filename } : {}),
       saveAs: false, conflictAction: "uniquify" });
+    if (pairedChrome) {
+      p.__command.downloads.add(id);
+      if (p.__command.canceled) {
+        await chrome.downloads.cancel(id).catch(() => {});
+        throw new Error("Download was interrupted and may have saved a file");
+      }
+    }
     const [item] = await chrome.downloads.search({ id });
     if (!item) throw new Error("The browser did not record the requested download");
-    return downloadInfo(item);
+    return downloadInfo(item, pairedChrome);
   },
 
   async "downloads.list"(p) {
+    if (pairedChrome && !p.__command.downloads.has(p.id))
+      throw new Error("This download was not started by the current Chrome lease");
     const items = await chrome.downloads.search(p.id == null ? { limit: 100, orderBy: ["-startTime"] } : { id: p.id });
-    return items.map(downloadInfo);
+    return items.map(item => downloadInfo(item, pairedChrome));
   },
 
   async "page.upload"(p) {
@@ -649,6 +679,11 @@ const HANDLERS = {
     checkScriptable(tab);
     if (typeof p.selector !== "string" || !p.selector || !Array.isArray(p.files) || !p.files.length)
       throw new Error("Choose desktop files and an input[type=file] selector");
+    if (pairedChrome) {
+      if (!tab.cindroDocumentId || !p.__command.target || p.__command.canceled)
+        throw new Error("The file control must be bound before upload");
+      return await elementCall(tab, p, { type: "upload", selector: p.selector, files: p.files, origin: p.expectedOrigin });
+    }
     const [selection] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: (selector, files) => {
@@ -675,7 +710,42 @@ const HANDLERS = {
   },
 };
 
-function downloadInfo(item) {
+async function pairedDownload(url, p) {
+  if (!p.expectedDocumentId || webOrigin(url.href) !== p.expectedOrigin ||
+      !/^Cindro\/[a-zA-Z0-9][a-zA-Z0-9_. -]{0,95}$/.test(p.filename || ""))
+    throw new Error("Choose a same-origin URL and a file name in the Cindro downloads folder");
+  if (p.__command.downloads.size >= 64) throw new Error("The Chrome lease download limit was reached");
+  const signal = p.__command.aborter.signal;
+  const response = await fetch(url.href, { credentials: "omit", redirect: "error", cache: "no-store",
+    referrerPolicy: "no-referrer", signal });
+  if (!response.ok || !response.body || webOrigin(response.url) !== p.expectedOrigin)
+    throw new Error("The authorized download did not return a file");
+  const reader = response.body.getReader();
+  const bytes = new Uint8Array(4 * 1024 * 1024);
+  let offset = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (offset + value.byteLength > bytes.byteLength) throw new Error("The download exceeds 4 MiB");
+      bytes.set(value, offset);
+      offset += value.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  await targetTab(p);
+  let binary = "";
+  for (let start = 0; start < offset; start += 16384)
+    binary += String.fromCharCode(...bytes.subarray(start, Math.min(start + 16384, offset)));
+  return `data:application/octet-stream;base64,${btoa(binary)}`;
+}
+
+function downloadInfo(item, restricted = false) {
+  if (restricted) {
+    return { id: item.id, state: item.state, bytes_received: item.bytesReceived, total_bytes: item.totalBytes,
+      exists: item.exists, danger: item.danger };
+  }
   return { id: item.id, url: item.finalUrl || item.url, filename: item.filename, state: item.state,
     bytes_received: item.bytesReceived, total_bytes: item.totalBytes, error: item.error || null,
     exists: item.exists, danger: item.danger };

@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import mimetypes
 from pathlib import Path
 import re
 import secrets
@@ -23,6 +24,8 @@ from computer_use_mcp.browser_bridge import bridge, paired_browser_scope
 from computer_use_mcp.device_provider import OperationUncertain
 
 from real_desktop_provider import WindowsRealDesktop
+from office_device_tools import roots, shared_roots
+from windows_workspace_files import SNAPSHOT_LIMIT, document_snapshot
 
 ENVIRONMENT = "windows_chrome"
 _EXTENSION_KEY = (
@@ -36,9 +39,10 @@ _VISUAL_ACTIONS = tools_browser.VISUAL_INPUT_TOOLS | {"browser_visual_inspect"}
 _DOCUMENT_ACTIONS = set("""
 browser_tab_new browser_tab_activate browser_tab_close browser_navigate browser_reload browser_wait browser_history
 browser_snapshot browser_click browser_type browser_select browser_scroll
-browser_screenshot browser_accessibility_snapshot browser_dialog_status browser_dialog_respond browser_console browser_cdp
+browser_screenshot browser_accessibility_snapshot browser_dialog_status browser_dialog_respond browser_console browser_cdp browser_eval
 """.split()) | _VISUAL_ACTIONS
-_ELEMENT_ACTIONS = {"browser_click", "browser_type", "browser_select"}
+_ELEMENT_ACTIONS = {"browser_click", "browser_type", "browser_select", "browser_upload"}
+_TRANSFER_ACTIONS = {"browser_download", "browser_downloads", "browser_upload", "browser_upload_file"}
 _READ_CDP = {"Page.getLayoutMetrics", "Page.getFrameTree"}
 _SCOPE = {"type": "object", "additionalProperties": False,
           "properties": {key: {"type": kind} for key, kind in {
@@ -106,12 +110,15 @@ class ChromeChannel:
 
 
 class WindowsChrome:
-    def __init__(self, root: Path, source: Path, policy, allowed_origins, *, desktop=None):
+    def __init__(self, root: Path, source: Path, policy, allowed_origins, *, desktop=None,
+                 uploads=None, downloads=None):
         self.root = root
         self.target = root / "chrome-extension"
         self.source = source
         self.policy = policy
         self.origins = allowed_origins
+        self.uploads = uploads or (lambda: ())
+        self.downloads = downloads or (lambda: False)
         self.authority = WindowsRealDesktop(policy, desktop=desktop, label="the enrolled Chrome profile")
         self.channel = ChromeChannel(root)
         self.registry = FastMCP("cindro-windows-chrome")
@@ -123,6 +130,7 @@ class WindowsChrome:
         self.watcher = None
         self.owner_instance = ""
         self.inspections: dict[int, tuple[str, str]] = {}
+        self.download_receipts: dict[str, tuple[int, str]] = {}
 
     def _start_server(self):
         if self.server_task is not None:
@@ -202,8 +210,14 @@ class WindowsChrome:
             if handler.name == "browser_cdp":
                 properties["method"] = {"type": "string", "enum": sorted(_READ_CDP)}
                 properties.pop("params_json", None)
+            description = handler.description
+            if handler.name == "browser_eval":
+                properties["js"] = {"type": "string", "maxLength": 600}
+                description = ("Read document.title, document.readyState, document.documentElement.lang, "
+                               "window.innerWidth, window.innerHeight, or document.querySelectorAll(\"selector\").length. "
+                               "The paired browser does not run arbitrary scripts.")
             schema.update(properties=properties, required=required, additionalProperties=False)
-            tools.append(self._describe(handler.name, handler.description, schema, available))
+            tools.append(self._describe(handler.name, description, schema, available))
         for name, description, properties in [
             ("browser_lend_begin", "Request local consent to use the enrolled Windows Chrome profile.", {}),
             ("browser_lend_end", "Return the Chrome profile to the user and release browser input.", {}),
@@ -215,7 +229,32 @@ class WindowsChrome:
             if properties:
                 schema["required"] = ["tab_id"]
             tools.append(self._describe(name, description, schema, available))
+        tools.extend(self._transfer_catalog(available))
         return {"id": ENVIRONMENT, "type": "real", "permission_revision": revision, "tools": tools}
+
+    def _transfer_catalog(self, available):
+        text = {"type": "string"}
+        file = {"type": "object", "additionalProperties": False, "required": ["path", "sha256", "bytes"],
+                "properties": {"path": text, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+                               "bytes": {"type": "integer", "minimum": 0, "maximum": SNAPSHOT_LIMIT}}}
+        tools = []
+        for name, description, fields in (
+            ("browser_download", "Download a bounded same-origin file without browser credentials into the profile's Cindro Downloads folder.",
+             {"scope": _SCOPE, "url": text, "filename": text}),
+            ("browser_downloads", "Check a download started by this Chrome lease.", {"receipt": text}),
+            ("browser_upload_file", "Inspect the size and digest of an approved document before authorizing its upload.", {"path": text}),
+            ("browser_upload", "Select exact approved documents on the bound file input. The site may submit the files.",
+             {"scope": _SCOPE, "files": {"type": "array", "items": file, "minItems": 1, "maxItems": 4}, "selector": text}),
+        ):
+            upload = name.startswith("browser_upload")
+            enabled = bool(self.uploads()) if upload else self.downloads()
+            descriptor = self._describe(name, description,
+                {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False},
+                available and enabled)
+            if upload:
+                descriptor["permissions"] = ["workspace.files"]
+            tools.append(descriptor)
+        return tools
 
     @staticmethod
     def _describe(name, description, schema, available):
@@ -241,6 +280,7 @@ class WindowsChrome:
     async def _pause(self):
         self.owner_instance = ""
         self.inspections.clear()
+        self.download_receipts.clear()
         if bridge.connected:
             try:
                 await self._control(True)
@@ -297,6 +337,8 @@ class WindowsChrome:
         permit()
         if name == "browser_bind_tab":
             return await self._bind(args, permit)
+        if name in _TRANSFER_ACTIONS:
+            return await self._transfer(name, args, call, permit)
         if name not in _ACCOUNT_ACTIONS | _DOCUMENT_ACTIONS:
             raise ValueError("The enrolled Chrome profile does not provide this operation")
         if name == "browser_status" and not args:
@@ -320,6 +362,8 @@ class WindowsChrome:
                 raise PermissionError("Use a separately authorized semantic click to submit a form")
             if name == "browser_cdp" and (args.get("method") not in _READ_CDP or "params_json" in args):
                 raise PermissionError("The paired Chrome profile allows only the listed read-only CDP methods")
+            if name == "browser_eval" and (not isinstance(args.get("js"), str) or len(args["js"]) > 600):
+                raise ValueError("Supply a supported read-only expression")
             if name in _VISUAL_ACTIONS:
                 self._check_visual(name, args, scope)
         if name in {"browser_navigate", "browser_window_new", "browser_tab_new"} and not self._allowed(args.get("url", "")):
@@ -354,6 +398,75 @@ class WindowsChrome:
             raise PermissionError("Bind the exact Chrome element before executing")
         if name not in _ELEMENT_ACTIONS and fingerprint is not None:
             raise PermissionError("Bind a document scope for this browser operation")
+
+    async def _transfer(self, name, args, call, permit):
+        if name.startswith("browser_upload"):
+            shared = shared_roots(self.uploads(), roots(call.get("approved_directories")))
+            if not shared:
+                raise PermissionError("The local and Core upload folder grants do not overlap")
+            if name == "browser_upload_file" and args.keys() == {"path"}:
+                path, data, digest = await asyncio.to_thread(document_snapshot, args["path"], shared)
+                permit()
+                return {"path": str(path), "bytes": len(data), "sha256": digest}
+            return await self._upload(args, shared, permit)
+        if not self.downloads():
+            raise PermissionError("Chrome downloads have not been enabled on the laptop")
+        if name == "browser_downloads" and args.keys() == {"receipt"}:
+            receipt = args["receipt"]
+            item = self.download_receipts.get(receipt) if isinstance(receipt, str) else None
+            if item is None:
+                raise PermissionError("This Chrome lease does not own the download receipt")
+            download_id, filename = item
+            with paired_browser_scope({}, permit):
+                results = await bridge.send_command("downloads.list", {"id": download_id}, timeout=5)
+            result = results[0] if results else {"state": "unknown"}
+            return {key: value for key, value in result.items() if key != "id"} | {
+                "receipt": receipt, "requested_filename": filename}
+        if name != "browser_download" or args.keys() != {"scope", "url", "filename"}:
+            raise ValueError("Specify a document, exact URL and filename")
+        scope, url, filename = args["scope"], args["url"], args["filename"]
+        self._check_scope(scope, name)
+        if origin(url) != scope["origin"]:
+            raise PermissionError("Downloads must come from the current document origin")
+        if (not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,95}", filename) or
+                filename.rstrip(" .") != filename or Path(filename).is_reserved() or
+                re.fullmatch(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", filename)):
+            raise ValueError("Choose one regular filename for the Cindro Downloads folder")
+        try:
+            with paired_browser_scope(scope, permit):
+                result = await bridge.send_command("downloads.start", {"url": url, "filename": "Cindro/" + filename}, timeout=15)
+            receipt = secrets.token_hex(16)
+            self.download_receipts[receipt] = (result["id"], filename)
+            return {key: value for key, value in result.items() if key != "id"} | {
+                "receipt": receipt, "requested_filename": filename}
+        except (RuntimeError, PermissionError, TimeoutError):
+            raise OperationUncertain("Chrome did not confirm the requested download") from None
+
+    async def _upload(self, args, shared, permit):
+        if args.keys() != {"scope", "files", "selector"}:
+            raise ValueError("Specify documents and a bound Chrome file input")
+        self._check_scope(args["scope"], "browser_upload")
+        files, selector = args["files"], args["selector"]
+        if not isinstance(files, list) or not 1 <= len(files) <= 4 or not isinstance(selector, str) or not 1 <= len(selector) <= 1000:
+            raise ValueError("Specify up to four documents and an exact file input selector")
+        payload, remaining = [], SNAPSHOT_LIMIT
+        for item in files:
+            if (not isinstance(item, dict) or item.keys() != {"path", "sha256", "bytes"} or
+                    type(item["bytes"]) is not int or not 0 <= item["bytes"] <= remaining or
+                    not isinstance(item["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"])):
+                raise ValueError("Each document needs its exact approved size and digest")
+            permit()
+            path, data, digest = await asyncio.to_thread(document_snapshot, item["path"], shared, remaining)
+            if len(data) != item["bytes"] or not hmac.compare_digest(digest, item["sha256"]):
+                raise PermissionError("The approved document changed before upload")
+            remaining -= len(data)
+            payload.append({"name": path.name, "type": mimetypes.guess_type(path.name)[0],
+                            "base64": base64.b64encode(data).decode("ascii")})
+        try:
+            with paired_browser_scope(args["scope"], permit):
+                return await bridge.send_command("page.upload", {"selector": selector, "files": payload}, timeout=10)
+        except (RuntimeError, PermissionError, TimeoutError):
+            raise OperationUncertain("Chrome could not confirm the file selection or site submission") from None
 
     def _check_visual(self, name, args, scope):
         saved = self.inspections.get(scope["tab_id"])

@@ -8604,13 +8604,23 @@ Response ControlServer::handleDevicesPairStart(const Request &req)
     if (role != QStringLiteral("phone") && currentActor() != QStringLiteral("admin"))
         return Response::failure(req.id, QStringLiteral("forbidden"),
                                  QStringLiteral("only the desktop app on the server can pair a client"));
-    const PairingCode pc = m_pairing.start(host, fp);
+    QJsonObject binding{{QStringLiteral("role"), role}};
+    if (req.params.contains(QStringLiteral("device_id"))) {
+        const auto device = m_deviceReg.get(req.params.value(QStringLiteral("device_id")).toString());
+        if (role != QStringLiteral("provider") || !m_config.isServer() || !device || device->role != role)
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Choose an enrolled provider to rotate"));
+        binding.insert(QStringLiteral("device_id"), device->id);
+        binding.insert(QStringLiteral("credential_revision"), device->credentialRevision);
+    }
+    const PairingCode pc = m_pairing.start(host, fp, PairingManager::kDefaultTtlMs, binding);
     // Forget roles of codes that can no longer be used.
     for (auto it = m_pairCodeRole.begin(); it != m_pairCodeRole.end();)
         it = m_pairing.isValid(it.key()) ? std::next(it) : m_pairCodeRole.erase(it);
     m_pairCodeRole.insert(pc.code, role);
     QJsonObject out = pc.toJson();
     out.insert(QStringLiteral("role"), role);
+    if (binding.contains(QStringLiteral("device_id")))
+        out.insert(QStringLiteral("device_id"), binding.value(QStringLiteral("device_id")));
     if (role == QStringLiteral("provider"))
         out.insert(QStringLiteral("provider_fingerprint"), QString::fromLatin1(
             QCryptographicHash::hash(m_deviceReg.identityPublicKey(), QCryptographicHash::Sha256).toHex()));
@@ -8628,6 +8638,7 @@ Response ControlServer::handleExtensionPairStart(const Request &req)
                          QString::number(m_config.devicePort);
     const QString fp = m_deviceReg.identityFingerprint();
     const PairingCode pc = m_pairing.start(host, fp);
+    m_pairCodeRole.remove(pc.code);
     QJsonObject out;
     out.insert(QStringLiteral("code"), pc.code);
     out.insert(QStringLiteral("expires_at"), pc.expiresAt);
@@ -19561,6 +19572,13 @@ Response ControlServer::dispatchGateway(const Request &req)
     }
     if (m == QStringLiteral("mcp.provider.approve"))
         return approveDeviceProvider(req);
+    if (m == QStringLiteral("mcp.provider.rotate_start")) {
+        const auto id = p.value(QStringLiteral("device_id")).toString();
+        if (id.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Choose an enrolled provider to rotate"));
+        return handleDevicesPairStart({req.id, QStringLiteral("devices.pair_start"),
+            {{QStringLiteral("role"), QStringLiteral("provider")}, {QStringLiteral("device_id"), id}}});
+    }
     if (m == QStringLiteral("mcp.provider.group")) {
         const auto id = p.value(QStringLiteral("device_id")).toString();
         const auto physical = p.value(QStringLiteral("physical_id"));

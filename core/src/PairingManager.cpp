@@ -34,7 +34,7 @@ void PairingManager::prune()
     }
 }
 
-PairingCode PairingManager::start(const QString &host, const QString &fp, qint64 ttlMs)
+PairingCode PairingManager::start(const QString &host, const QString &fp, qint64 ttlMs, const QJsonObject &context)
 {
     prune();
 
@@ -45,12 +45,22 @@ PairingCode PairingManager::start(const QString &host, const QString &fp, qint64
     } while (isValid(pc.code));
 
     pc.expiresAt = QDateTime::currentMSecsSinceEpoch() + ttlMs;
+    pc.context = context;
     pc.payload = QStringLiteral("jarvis://pair?host=%1&code=%2&fp=%3")
                      .arg(host, pc.code, fp);
     pc.qrSvg = renderQrSvg(pc.payload);
 
     m_codes.push_back(pc);
     return pc;
+}
+
+QJsonObject PairingManager::context(const QString &code)
+{
+    prune();
+    for (const auto &entry : m_codes)
+        if (entry.code == code)
+            return entry.context;
+    return {};
 }
 
 bool PairingManager::isValid(const QString &code)

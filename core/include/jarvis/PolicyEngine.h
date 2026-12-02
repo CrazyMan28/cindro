@@ -72,6 +72,7 @@ struct CanonicalAction {
     QString verifiedBotId;   // native gateway identity, never taken from an RPC action
     bool verifiedNativeScope = false;  // native capability verified current ownership and arguments
     bool verifiedDesktopScope = false; // Core verified OS isolation and the desktop lease; never accepted from RPC
+    bool verifiedRemoteSandbox = false; // Core checked the current explicitly approved task lease
     bool classifierMayAllow = false;   // an executor has independently confirmed resource authority
     QJsonObject reviewContext;        // bounded policy metadata assembled by Core, not part of signed arguments
 

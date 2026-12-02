@@ -61,6 +61,7 @@ def _fingerprint(public_key: bytes) -> str:
 class Identity:
     private_key: Ed25519PrivateKey
     core_fingerprint: str
+    device_id: str = ""
 
 
 class Channel:
@@ -95,13 +96,22 @@ class Channel:
         return message
 
 
-async def authenticate(ws, identity: Identity, *, enrollment: dict | None = None):
+async def authenticate(ws, identity: Identity, *, enrollment: dict | None = None, rotation_code: str | None = None):
     public = identity.private_key.public_key().public_bytes_raw()
     ephemeral = X25519PrivateKey.generate()
     public_ephemeral = ephemeral.public_key().public_bytes_raw()
     nonce = os.urandom(32)
-    await ws.send(json.dumps({"provider_protocol": 1, "device_pubkey": _b64(public), "pair": enrollment is not None,
-                              "client_nonce": _b64(nonce), "ephemeral": _b64(public_ephemeral)}))
+    hello = {"provider_protocol": 1, "device_pubkey": _b64(public), "pair": enrollment is not None,
+             "client_nonce": _b64(nonce), "ephemeral": _b64(public_ephemeral)}
+    binding = b""
+    if identity.device_id and enrollment is None:
+        hello["device_id"] = identity.device_id
+        binding = (b"\0rotate\0" if rotation_code is not None else b"\0reconnect\0") + identity.device_id.encode("ascii")
+    if rotation_code is not None:
+        if not binding or enrollment is not None:
+            raise ValueError("Use the enrolled device ID to rotate credentials")
+        hello["rotate"] = True
+    await ws.send(json.dumps(hello))
     answer = json.loads(await asyncio.wait_for(ws.recv(), 10))
     core_key = _decode(answer["server_pk"])
     core_ephemeral = _decode(answer["ephemeral"])
@@ -110,12 +120,16 @@ async def authenticate(ws, identity: Identity, *, enrollment: dict | None = None
         raise ValueError("Core does not match the enrolled fingerprint")
     transcript = nonce + challenge + public_ephemeral + core_ephemeral
     core = Ed25519PublicKey.from_public_bytes(core_key)
-    core.verify(_decode(answer["server_sig"]), b"cindro-provider-core-v1" + public + transcript)
+    core.verify(_decode(answer["server_sig"]), b"cindro-provider-core-v1" + public + transcript + binding)
     channel = Channel(transcript, ephemeral.exchange(X25519PublicKey.from_public_bytes(core_ephemeral)))
-    signature = identity.private_key.sign(b"cindro-provider-device-v1" + public + transcript)
-    await ws.send(channel.seal({**(enrollment or {}), "sig": _b64(signature)}))
+    signature = identity.private_key.sign(b"cindro-provider-device-v1" + public + transcript + binding)
+    proof = enrollment or {}
+    if rotation_code is not None:
+        proof = {"pair_code": rotation_code}
+    await ws.send(channel.seal({**proof, "sig": _b64(signature)}))
     accepted = channel.open(await asyncio.wait_for(ws.recv(), 10))
-    if accepted.get("type") != "accepted" or accepted.get("device_id") != _fingerprint(public):
+    if (accepted.get("type") != ("rotated" if rotation_code is not None else "accepted") or
+            accepted.get("device_id") != (identity.device_id or _fingerprint(public))):
         raise ValueError("Core did not accept this provider")
     return channel, core, accepted
 
@@ -132,6 +146,16 @@ async def enroll(url: str, identity: Identity, enrollment: dict) -> str:
     async with _socket(url) as ws:
         _, _, accepted = await authenticate(ws, identity, enrollment=enrollment)
         return accepted["device_id"]
+
+
+async def rotate_identity(url: str, identity: Identity, code: str) -> None:
+    async with _socket(url) as ws:
+        await authenticate(ws, identity, rotation_code=code)
+
+
+async def verify_identity(url: str, identity: Identity) -> None:
+    async with _socket(url) as ws:
+        await authenticate(ws, identity)
 
 
 def _tool_hash(descriptor: dict) -> str:
@@ -203,6 +227,7 @@ def _verified_invocation(frame: dict, core: Ed25519PublicKey, accepted: dict, re
             arguments["device_id"] != request["device_id"] or arguments["provider"] != report["provider"] or
             arguments["manifest_hash"] != _manifest_hash(report) or not descriptor or not descriptor["available"] or
             arguments["local_permission_revision"] != environment.get("permission_revision", 0) or
+            arguments.get("credential_revision", 0) != accepted.get("credential_revision", 0) or
             arguments["schema_hash"] != _tool_hash(descriptor)):
         raise ValueError("invocation is outside the local capability catalog")
     return request, hashlib.sha256(payload).hexdigest()

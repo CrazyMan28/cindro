@@ -138,6 +138,6 @@ jobs:
         env:
           PYTHONPATH: ''
         run: |
-          python -m pip install cryptography
+          python -m pip install cryptography pywin32
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pytest -q -rs windows/engine/tests/test_chrome_device_provider.py
+          python -m pytest -q -rs --basetemp "$env:RUNNER_TEMP\paired-chrome-provider" windows/engine/tests/test_chrome_device_provider.py windows/engine/tests/test_windows_workspace_files.py

@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import base64
 from getpass import getpass
+import hashlib
 import json
 import logging
 import os
@@ -16,15 +17,49 @@ from tempfile import TemporaryDirectory
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from computer_use_mcp.device_provider import ExecutionJournal, Identity, enroll, serve
+from computer_use_mcp.device_provider import ExecutionJournal, Identity, enroll, rotate_identity, serve, verify_identity
 
 from chrome_device_provider import ENVIRONMENT as CHROME_ENVIRONMENT, WindowsChrome, origin, stage_extension
 import office_device_tools as office
 import win_office
 import win_platform
 from real_desktop_provider import ENVIRONMENT as REAL_ENVIRONMENT, WindowsRealDesktop
+from windows_workspace_files import ENVIRONMENT as WORKSPACE_ENVIRONMENT, WindowsWorkspace
 
 _ENVIRONMENT = "windows_inventory"
+
+
+def _load_identity(config: dict) -> Identity:
+    import win32crypt
+
+    _, secret = win32crypt.CryptUnprotectData(base64.b64decode(config["identity"], validate=True), None, None, None, 1)
+    return Identity(Ed25519PrivateKey.from_private_bytes(secret), config["core_fingerprint"], config.get("device_id", ""))
+
+
+def _promote_rotation(path: Path, pending: Path, stage: dict) -> None:
+    config = json.loads(path.read_text(encoding="utf-8"))
+    if config["identity"] == stage["previous"]:
+        config.update(device_id=stage["device_id"], identity=stage["identity"])
+        _save_config(path, config)
+    if config["identity"] == stage["identity"]:
+        pending.unlink(missing_ok=True)
+
+
+async def _recover_rotation(path: Path, pending: Path, config: dict) -> bool:
+    if not pending.is_file():
+        return False
+    try:
+        stage = json.loads(pending.read_text(encoding="utf-8"))
+        if stage["identity"] == config["identity"]:
+            pending.unlink(missing_ok=True)
+            return False
+        if stage["previous"] != config["identity"]:
+            return False
+        await verify_identity(config["core_url"], _load_identity(config | stage))
+        _promote_rotation(path, pending, stage)
+        return True
+    except Exception:
+        return False
 
 
 def _extension_assets(engine: Path | None) -> Path:
@@ -107,11 +142,17 @@ class WindowsProvider(WindowsInventory):
         self.real = WindowsRealDesktop(lambda: self._policy("lend_real"),
             office_paths=lambda: office.roots(self._config().get("office_directories")) if self._policy("lend_office")[0] else ())
         self.chrome = WindowsChrome(config_path.parent, _extension_assets(engine), lambda: self._policy("lend_chrome"),
-                                   lambda: self._config().get("chrome_origins", []))
+                                   lambda: self._config().get("chrome_origins", []),
+                                   uploads=lambda: office.roots(self._config().get("chrome_upload_directories"))
+                                   if self._policy("lend_chrome_uploads")[0] else (),
+                                   downloads=lambda: self._policy("lend_chrome_downloads")[0])
+        self.workspace = WindowsWorkspace(lambda: self._policy("lend_workspace"),
+                                          lambda: office.roots(self._config().get("workspace_directories")))
 
     async def report(self) -> dict:
         report = await super().report()
-        report["environments"].extend([await self.sandbox.report(), await self.real.report(), await self.chrome.report()])
+        report["environments"].extend([await self.sandbox.report(), await self.real.report(),
+                                       await self.chrome.report(), self.workspace.report()])
         return report
 
     async def invoke(self, authorization: dict, progress) -> dict:
@@ -121,6 +162,8 @@ class WindowsProvider(WindowsInventory):
             return await self.real.invoke(authorization, progress)
         if authorization["args"]["environment"] == CHROME_ENVIRONMENT:
             return await self.chrome.invoke(authorization, progress)
+        if authorization["args"]["environment"] == WORKSPACE_ENVIRONMENT:
+            return await self.workspace.invoke(authorization, progress)
         return await self.sandbox.invoke(authorization, progress)
 
     async def cancel(self, authorization: dict) -> bool:
@@ -130,6 +173,8 @@ class WindowsProvider(WindowsInventory):
             return await self.real.cancel(authorization)
         if authorization["args"]["environment"] == CHROME_ENVIRONMENT:
             return await self.chrome.cancel(authorization)
+        if authorization["args"]["environment"] == WORKSPACE_ENVIRONMENT:
+            return False
         return await self.sandbox.cancel(authorization)
 
     async def disconnected(self) -> None:
@@ -176,7 +221,7 @@ async def _test_inventory() -> None:
         engine = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
         full = WindowsProvider(config_path, engine)
         reported = {item["id"]: item for item in (await full.report())["environments"]}
-        if reported.keys() != {_ENVIRONMENT, "windows_sandbox", REAL_ENVIRONMENT, CHROME_ENVIRONMENT}:
+        if reported.keys() != {_ENVIRONMENT, "windows_sandbox", REAL_ENVIRONMENT, CHROME_ENVIRONMENT, WORKSPACE_ENVIRONMENT}:
             raise RuntimeError("The packaged provider did not register its execution environments.")
         if any(tool["available"] for item in reported.values() for tool in item["tools"]):
             raise RuntimeError("The packaged provider enabled execution without local lending.")
@@ -198,6 +243,7 @@ def main(argv: list[str]) -> None:
     mode.add_argument("--enroll", action="store_true")
     mode.add_argument("--pause", action="store_true")
     mode.add_argument("--resume", action="store_true")
+    mode.add_argument("--rotate", action="store_true", help="Replace the Windows provider key using a Core rotation code")
     mode.add_argument("--enable-sandbox", metavar="RESULT_DRIVE", help="Lend offline Sandbox automation using a dedicated writable volume, e.g. S:\\")
     mode.add_argument("--disable-sandbox", action="store_true")
     mode.add_argument("--enable-real", action="store_true", help="Allow desktop control requests with local consent")
@@ -205,6 +251,12 @@ def main(argv: list[str]) -> None:
     mode.add_argument("--enable-chrome", nargs="+", metavar="ORIGIN",
                       help="Prepare a Chrome profile extension with a local list of approved origins")
     mode.add_argument("--disable-chrome", action="store_true", help="Stop paired Chrome lending")
+    mode.add_argument("--enable-chrome-uploads", nargs="+", metavar="FOLDER", help="Lend document uploads from exact folders")
+    mode.add_argument("--disable-chrome-uploads", action="store_true")
+    mode.add_argument("--enable-chrome-downloads", action="store_true", help="Allow bounded downloads into Chrome's Cindro Downloads folder")
+    mode.add_argument("--disable-chrome-downloads", action="store_true")
+    mode.add_argument("--enable-files", nargs="+", metavar="FOLDER", help="Lend read-only workspace documents")
+    mode.add_argument("--disable-files", action="store_true")
     mode.add_argument("--enable-office", nargs="+", metavar="FOLDER", help="Lend local directories for desktop Office automation")
     mode.add_argument("--disable-office", action="store_true", help="Stop Windows Office automation lending")
     mode.add_argument("--forget", action="store_true")
@@ -221,6 +273,7 @@ def main(argv: list[str]) -> None:
     root = Path(os.environ["LOCALAPPDATA"]) / "Cindro" / "device-provider"
     root.mkdir(parents=True, exist_ok=True)
     path = root / "provider.json"
+    pending = root / "provider-rotation.json"
     if options.enroll:
         if path.exists():
             raise SystemExit("This Windows provider is already enrolled.")
@@ -244,27 +297,63 @@ def main(argv: list[str]) -> None:
         return
     if options.forget:
         path.unlink()
+        pending.unlink(missing_ok=True)
         return
     config = json.loads(path.read_text(encoding="utf-8"))
+    if options.rotate:
+        if asyncio.run(_recover_rotation(path, pending, config)):
+            print("Recovered the earlier provider credential rotation.")
+            return
+        current = _load_identity(config)
+        device_id = current.device_id or hashlib.sha256(current.private_key.public_key().public_bytes_raw()).hexdigest()[:16]
+        stage = json.loads(pending.read_text(encoding="utf-8")) if pending.is_file() else {}
+        if stage.get("previous") != config["identity"] or stage.get("device_id") != device_id:
+            key = Ed25519PrivateKey.generate()
+            protected = win32crypt.CryptProtectData(key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
+            stage = {"previous": config["identity"], "device_id": device_id, "identity": base64.b64encode(protected).decode("ascii")}
+            _save_config(pending, stage)
+        code = getpass(f"Core rotation code for provider {device_id}: ").strip()
+        if not re.fullmatch(r"[0-9]{6}", code):
+            raise SystemExit("Enter the single-use Core rotation code.")
+        try:
+            asyncio.run(rotate_identity(config["core_url"], _load_identity(config | stage), code))
+        except Exception:
+            if not asyncio.run(_recover_rotation(path, pending, config)):
+                raise SystemExit("Core did not confirm rotation. The candidate key is staged for recovery.")
+        else:
+            _promote_rotation(path, pending, stage)
+        print(f"Rotated the provider credential for {device_id}.")
+        return
     engine = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
     if (options.pause or options.resume or options.enable_sandbox or options.disable_sandbox or options.enable_real or
-            options.disable_real or options.enable_chrome or options.disable_chrome or options.enable_office or options.disable_office):
+            options.disable_real or options.enable_chrome or options.disable_chrome or options.enable_office or options.disable_office or
+            options.enable_chrome_uploads or options.disable_chrome_uploads or options.enable_chrome_downloads or options.disable_chrome_downloads or
+            options.enable_files or options.disable_files):
         if options.pause or options.resume:
             category, enabled = "paused", options.pause
         elif options.enable_real or options.disable_real:
             category, enabled = "lend_real", options.enable_real
         elif options.enable_chrome or options.disable_chrome:
             category, enabled = "lend_chrome", bool(options.enable_chrome)
+        elif options.enable_chrome_uploads or options.disable_chrome_uploads:
+            category, enabled = "lend_chrome_uploads", bool(options.enable_chrome_uploads)
+        elif options.enable_chrome_downloads or options.disable_chrome_downloads:
+            category, enabled = "lend_chrome_downloads", options.enable_chrome_downloads
+        elif options.enable_files or options.disable_files:
+            category, enabled = "lend_workspace", bool(options.enable_files)
         elif options.enable_office or options.disable_office:
             category, enabled = "lend_office", bool(options.enable_office)
         else:
             category, enabled = "lend_sandbox", bool(options.enable_sandbox)
         changes = {category: enabled}
-        if options.enable_office:
-            paths = office.roots(options.enable_office)
-            if len(paths) != len(options.enable_office):
-                parser.error("Specify existing local Office folders with canonical absolute paths")
-            changes["office_directories"] = sorted({str(directory) for directory in paths})
+        folders = options.enable_office or options.enable_chrome_uploads or options.enable_files
+        if folders:
+            paths = office.roots(folders)
+            if len(paths) != len(folders):
+                parser.error("Specify existing local folders with canonical absolute paths")
+            key = {"lend_office": "office_directories", "lend_chrome_uploads": "chrome_upload_directories",
+                   "lend_workspace": "workspace_directories"}[category]
+            changes[key] = sorted({str(directory) for directory in paths})
         if options.enable_chrome:
             try:
                 changes["chrome_origins"] = sorted({origin(value, origin_only=True) for value in options.enable_chrome})
@@ -293,26 +382,32 @@ def main(argv: list[str]) -> None:
         except OSError:
             return
         logging.basicConfig(filename=root / "provider.log", level=logging.WARNING)
-        _, secret = win32crypt.CryptUnprotectData(base64.b64decode(config["identity"], validate=True), None, None, None, 1)
-        identity = Identity(Ed25519PrivateKey.from_private_bytes(secret), config["core_fingerprint"])
         journal = ExecutionJournal(root / "operations.sqlite")
-        async def run() -> None:
+        async def run_connection(current: dict) -> bool:
+            identity = _load_identity(current)
             device = WindowsProvider(path, engine)
-            runner = asyncio.create_task(serve(config["core_url"], identity, device, journal))
+            runner = asyncio.create_task(serve(current["core_url"], identity, device, journal))
             try:
                 while not runner.done():
                     await asyncio.sleep(1)
-                    try:
-                        current = json.loads(path.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        return
-                    if not isinstance(current, dict) or current.get("identity") != config["identity"]:
-                        return
+                    updated = device._config()
+                    if not updated:
+                        return False
+                    if updated.get("identity") != current["identity"]:
+                        return True
                 await runner
+                return False
             finally:
                 runner.cancel()
                 await asyncio.gather(runner, return_exceptions=True)
                 await device.chrome.close()
+
+        async def run() -> None:
+            current = json.loads(path.read_text(encoding="utf-8"))
+            if await _recover_rotation(path, pending, current):
+                current = json.loads(path.read_text(encoding="utf-8"))
+            while await run_connection(current):
+                current = json.loads(path.read_text(encoding="utf-8"))
 
         try:
             asyncio.run(run())

@@ -56,15 +56,36 @@ class FixtureDesktop:
 
 class Page(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/download":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.end_headers()
+            self.wfile.write(b"verified download")
+            return
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{self.server.server_port}/outside")
+            self.end_headers()
+            return
+        if self.path == "/outside":
+            self.server.outside_hits += 1
         body = (b'<!DOCTYPE html><title>Paired fixture</title><button id="action" style="width:160px;height:40px" '
                 b'onclick="this.textContent = \'Verified result\'">Test action</button>'
                 + f'<form action="http://localhost:{self.server.server_port}/external">'
-                  '<button id="external">Outside origin</button></form>'.encode())
+                  '<button id="external">Outside origin</button></form>'.encode()
+                + b'<form action="/upload"><input name="document" id="upload" type="file"></form>'
+                  b'<script>document.getElementById("upload").onchange = e => '
+                  b'fetch("/upload", {method:"POST",body:new FormData(e.target.form)});</script>')
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        self.server.uploaded = self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(204)
+        self.end_headers()
 
     def log_message(self, *_):
         pass
@@ -77,14 +98,21 @@ def test_paired_browser_rejects_old_document_on_real_chrome(tmp_path, monkeypatc
     monkeypatch.setattr(bridge, "paired_channel", None)
     monkeypatch.setattr(backend_windows, "release_all", lambda: {})
     http = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    http.outside_hits = 0
+    http.uploaded = b""
     thread = threading.Thread(target=http.serve_forever, daemon=True)
     thread.start()
     allowed = f"http://127.0.0.1:{http.server_port}"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    attachment = workspace / "attachment.txt"
+    attachment.write_bytes(b"approved browser transfer fixture")
 
     def signed(tool, args=None):
         return {"connection_generation": "generation", "bot_id": "browser-lab", "session_id": "session", "task": "task",
                 "operation_expires": int(time.time() * 1000) + 20000,
-                "args": {"tool": tool, "arguments": args or {}, "environment": ENVIRONMENT, "local_permission_revision": 1}}
+                "args": {"tool": tool, "arguments": args or {}, "environment": ENVIRONMENT, "local_permission_revision": 1,
+                         "approved_directories": [str(workspace)]}}
 
     async def select_profile(profile, page):
         for _ in range(50):
@@ -114,11 +142,18 @@ def test_paired_browser_rejects_old_document_on_real_chrome(tmp_path, monkeypatc
 
     async def run():
         provider = WindowsChrome(tmp_path, _REPO / "computer-use" / "extension", lambda: (True, 1),
-                                 lambda: [allowed], desktop=FixtureDesktop())
+                                 lambda: [allowed], desktop=FixtureDesktop(), uploads=lambda: (workspace,),
+                                 downloads=lambda: True)
         process = None
         try:
             assert not any(tool["available"] for tool in (await provider.report())["tools"])
             profile = tmp_path / "profile"
+            preferences = profile / "Default" / "Preferences"
+            preferences.parent.mkdir(parents=True)
+            download_root = tmp_path / "received"
+            download_root.mkdir()
+            preferences.write_text(json.dumps({"download": {"default_directory": str(download_root),
+                                                               "prompt_for_download": False}}), encoding="utf-8")
             page = f"{provider.channel.extension_origin()}/paired.html"
             process = subprocess.Popen([_CHROMIUM, "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
                 "--remote-debugging-port=0", f"--user-data-dir={profile}", f"--load-extension={provider.target}",
@@ -167,12 +202,49 @@ def test_paired_browser_rejects_old_document_on_real_chrome(tmp_path, monkeypatc
                 await provider.invoke(signed("browser_cdp", {"scope": new_document, "method": "Network.getCookies"}), None)
             metrics = await provider.invoke(signed("browser_cdp", {"scope": new_document, "method": "Page.getLayoutMetrics"}), None)
             assert "cssVisualViewport" in metrics
+            expression = await provider.invoke(signed("browser_eval", {"scope": new_document,
+                "js": 'document.querySelectorAll("#action").length'}), None)
+            assert expression["value"] == 1
+            with pytest.raises(OperationUncertain):
+                await provider.invoke(signed("browser_eval", {"scope": new_document, "js": "document.cookie"}), None)
             visual = await provider.invoke(signed("browser_visual_inspect", {"scope": new_document, "max_width": 320}), None)
             assert visual["mcp_image"]["mimeType"] == "image/png" and visual["capture"]["inspect_id"]
             await provider.invoke(signed("browser_click_xy", {"scope": new_document, "x": 20, "y": 20,
                                                                "coord_space": "viewport"}), None)
             visual_effect = await provider.invoke(signed("browser_snapshot", {"scope": new_document}), None)
             assert "Verified result" in str(visual_effect)
+            upload_scope = await provider.invoke(signed("browser_bind_tab", {"tab_id": tab, "tool": "browser_upload",
+                                                                           "selector": "#upload"}), None)
+            metadata = await provider.invoke(signed("browser_upload_file", {"path": str(attachment)}), None)
+            false_metadata = metadata | {"sha256": "0" * 64}
+            with pytest.raises(PermissionError):
+                await provider.invoke(signed("browser_upload", {"scope": upload_scope, "files": [false_metadata],
+                                                                "selector": "#upload"}), None)
+            selected = await provider.invoke(signed("browser_upload", {"scope": upload_scope, "files": [metadata],
+                                                                       "selector": "#upload"}), None)
+            assert selected["selected"] == 1
+            for _ in range(40):
+                if http.uploaded:
+                    break
+                await asyncio.sleep(0.05)
+            assert b'filename="attachment.txt"' in http.uploaded
+            assert attachment.read_bytes() in http.uploaded
+            with pytest.raises(OperationUncertain):
+                await provider.invoke(signed("browser_download", {"scope": new_document, "url": allowed + "/redirect",
+                                                                   "filename": "redirect.txt"}), None)
+            assert http.outside_hits == 0
+            download = await provider.invoke(signed("browser_download", {"scope": new_document, "url": allowed + "/download",
+                                                                        "filename": "proof.txt"}), None)
+            receipt = download["receipt"]
+            for _ in range(40):
+                state = await provider.invoke(signed("browser_downloads", {"receipt": receipt}), None)
+                if state["state"] == "complete":
+                    break
+                await asyncio.sleep(0.05)
+            assert state["state"] == "complete"
+            assert (download_root / "Cindro" / "proof.txt").read_bytes() == b"verified download"
+            with pytest.raises(PermissionError):
+                await provider.invoke(signed("browser_downloads", {"receipt": "foreign"}), None)
             assert (await provider.invoke(signed("browser_lend_end"), None))["state"] == "released"
             with pytest.raises(PermissionError):
                 await provider.invoke(signed("browser_snapshot", {"scope": new_document}), None)

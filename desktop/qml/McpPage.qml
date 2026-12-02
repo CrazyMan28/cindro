@@ -285,6 +285,12 @@ Item {
             property var bots: []
             property bool canApprove: false
             property string error: ""
+            property var rotation: ({})
+
+            Timer {
+                id: rotateExpiry
+                onTriggered: deviceStudio.rotation = ({})
+            }
 
             function refresh() { bridge.policyCall("mcp.studio.devices", {}) }
 
@@ -305,6 +311,13 @@ Item {
                     } else if (method === "mcp.provider.approve") {
                         if (error) deviceStudio.error = error
                         else deviceStudio.refresh()
+                    } else if (method === "mcp.provider.rotate_start") {
+                        if (error) deviceStudio.error = error
+                        else {
+                            deviceStudio.rotation = result
+                            rotateExpiry.interval = Math.max(1, result.expires_at - Date.now())
+                            rotateExpiry.restart()
+                        }
                     }
                 }
             }
@@ -315,6 +328,7 @@ Item {
                 onClicked: {
                     deviceStudio.expanded = !deviceStudio.expanded
                     if (deviceStudio.expanded) deviceStudio.refresh()
+                    else deviceStudio.rotation = ({})
                 }
             }
             Text {
@@ -417,6 +431,20 @@ Item {
                                     onClicked: bridge.lendSet(deviceRow.modelData.device_id,
                                                 {paused: !deviceRow.modelData.lend.paused})
                                 }
+                                Btn {
+                                    text: qsTr("Rotate key")
+                                    visible: deviceStudio.canApprove
+                                    onClicked: bridge.policyCall("mcp.provider.rotate_start", {device_id: deviceRow.modelData.device_id})
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: deviceRow.details && deviceStudio.rotation.device_id === deviceRow.modelData.device_id
+                                text: qsTr("Rotation code %1. Enter it with --device-provider --rotate on the device.")
+                                      .arg(deviceStudio.rotation.code || "")
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WordWrap
+                                color: Tokens.fg
                             }
                             Repeater {
                                 model: deviceRow.details ? deviceStudio.bots : []
@@ -433,6 +461,14 @@ Item {
                                         text: granted ? qsTr("Revoke access") : qsTr("Grant access with approval")
                                         onClicked: bridge.policyCall("grants.set_agent", {agent: permissionRow.modelData.id,
                                                                     group: deviceRow.modelData.grant_group, mode: granted ? "n" : "a"})
+                                    }
+                                    Btn {
+                                        visible: deviceStudio.canApprove &&
+                                            (deviceRow.modelData.environments || []).some(env => env.id === "windows_sandbox")
+                                        readonly property bool autoGranted: (deviceRow.modelData.grants || {})[permissionRow.modelData.id] === "y"
+                                        text: autoGranted ? qsTr("Require every approval") : qsTr("Permit Sandbox Auto")
+                                        onClicked: bridge.policyCall("grants.set_agent", {agent: permissionRow.modelData.id,
+                                                                    group: deviceRow.modelData.grant_group, mode: autoGranted ? "a" : "y"})
                                     }
                                 }
                             }
@@ -464,6 +500,17 @@ Item {
                                                 if (realDesktop && !lent)
                                                     patch.real = "ask"
                                                 bridge.lendSet(deviceRow.modelData.device_id, patch)
+                                            }
+                                        }
+                                        Btn {
+                                            visible: deviceStudio.canApprove && deviceEnvironment.modelData.id === "windows_sandbox"
+                                            readonly property var environments: deviceRow.modelData.lend.provider_environments || ({})
+                                            readonly property bool autoEnabled: environments.windows_sandbox === "on"
+                                            text: autoEnabled ? qsTr("Turn off Sandbox Auto") : qsTr("Enable Sandbox Auto")
+                                            onClicked: {
+                                                const next = Object.assign({}, environments)
+                                                next.windows_sandbox = autoEnabled ? "ask" : "on"
+                                                bridge.lendSet(deviceRow.modelData.device_id, {desktop: true, provider_environments: next})
                                             }
                                         }
                                     }

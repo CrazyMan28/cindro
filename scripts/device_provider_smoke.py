@@ -19,7 +19,7 @@ from websockets.exceptions import ConnectionClosedError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "computer-use"))
 from computer_use_mcp.device_provider import (
-    ExecutionJournal, Identity, _verified_invocation, authenticate, enroll, serve_connection,
+    ExecutionJournal, Identity, _verified_invocation, authenticate, enroll, rotate_identity, serve_connection,
 )
 
 from mcp_gateway_smoke import catalog_stream, next_catalog_update
@@ -45,7 +45,7 @@ class ReferenceProvider:
         self.executions = 0
 
     async def report(self):
-        return {"provider": "fixture", "version": "1", "environments": [{"id": "fixture", "type": "native", "tools": [
+        return {"provider": "windows", "version": "1", "environments": [{"id": "fixture", "type": "native", "tools": [
             {"name": "echo", "description": "Echo a test value", "schemaVersion": self.version, "available": self.available,
              "inputSchema": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"],
                              "additionalProperties": False}},
@@ -57,6 +57,10 @@ class ReferenceProvider:
         ]}, {"id": "real_fixture", "type": "real", "tools": [
             {"name": "real_fixture_observe", "description": "Observe a synthetic real desktop", "schemaVersion": 1,
              "available": True, "inputSchema": {"type": "object", "additionalProperties": False}}
+        ]}, {"id": "windows_sandbox", "type": "isolated", "tools": [
+            {"name": tool, "description": tool, "schemaVersion": 1, "available": True,
+             "inputSchema": {"type": "object", "additionalProperties": False}}
+            for tool in ("sandbox_start", "sandbox_stop", "mouse_position")
         ]}]}
 
     async def invoke(self, authorization, progress):
@@ -70,6 +74,8 @@ class ReferenceProvider:
             return {"environment": authorization["args"]["environment"]}
         if authorization["args"]["tool"] == "workspace_fixture":
             return {"workspace": authorization["args"].get("approved_directories", [])}
+        if authorization["args"]["tool"] in {"sandbox_start", "sandbox_stop", "mouse_position"}:
+            return {"state": "ready" if authorization["args"]["tool"] == "sandbox_start" else "ok"}
         values = authorization["args"]["arguments"]
         if values["value"] == "block":
             await self.release.wait()
@@ -257,6 +263,61 @@ async def run(daemon):
             await asyncio.wait_for(socket.wait_closed(), 10)
         ok((await studio())["state"] != "online", "replaying an encrypted frame retires the connection")
         task = await launch()
+
+        rotation = await admin.call("devices.pair_start", {"role": "provider", "device_id": device_id})
+        replacement = Identity(Ed25519PrivateKey.generate(), fingerprint, device_id)
+        await rotate_identity(daemon.device_url(), replacement, rotation["code"])
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 10)
+        await until(studio, lambda device: device["state"] == "offline", timeout=10)
+        async with connect(daemon.device_url(), proxy=None) as socket:
+            try:
+                await authenticate(socket, identity)
+            except ConnectionClosedError:
+                pass
+            else:
+                raise AssertionError("The replaced provider key authenticated")
+        identity = replacement
+        task = await launch()
+        status = await studio()
+        ok(status["pinned"] and status["manifest_hash"] == manifest and "remote__echo" in await catalog(auth),
+           "rotation retires the old authenticated generation without dropping the stable device grants or pin")
+        refreshed = await call_raw(auth, "remote__echo", invocation | {"operation_key": "rotation_confirmation"})
+        assert refreshed["status"] == "awaiting_approval", refreshed
+        assert "__error__" not in await phone.approve(refreshed["approval_id"], session_id=sid)
+        ok((await action_outcome(admin, refreshed["action_id"]))["status"] == "completed",
+           "Core and the provider agree on the new key revision when dispatching")
+
+        assert "__error__" not in await admin.call("policy.mode.set", {"mode": "Auto"})
+        group = {"agent": "exec", "group": f"device.{device_id}"}
+        assert "__error__" not in await admin.call("grants.set_agent", group | {"mode": "y"})
+        assert "__error__" not in await admin.call("devices.lend.set", {
+            "device_id": device_id, "patch": {"desktop": True,
+                "provider_environments": {"fixture": "ask", "real_fixture": "ask", "windows_sandbox": "on"}}})
+        sandbox = {"device_id": device_id, "environment": "windows_sandbox"}
+        assert (await call_raw(auth, "remote__select_target", sandbox))["state"] == "ready"
+        sandbox_tools = next(env["tools"] for env in (await studio())["environments"]
+                             if env["id"] == "windows_sandbox")
+        sandbox_tools = {tool["name"]: tool["schema_hash"] for tool in sandbox_tools}
+
+        async def sandbox_call(tool, key):
+            return await call_raw(auth, "remote__" + tool, sandbox | {
+                "schema_hash": sandbox_tools[tool], "operation_key": key, "arguments": {}, "continuation": "silent"})
+
+        unleased = await sandbox_call("mouse_position", "sandbox_unleased")
+        assert unleased["status"] == "awaiting_approval", unleased
+        begin = await sandbox_call("sandbox_start", "sandbox_begin_proof")
+        assert begin["status"] == "awaiting_approval", begin
+        assert "__error__" not in await phone.approve(begin["approval_id"], session_id=sid)
+        assert (await action_outcome(admin, begin["action_id"]))["status"] == "completed"
+        routine = await sandbox_call("mouse_position", "sandbox_verified_routine")
+        assert routine["status"] != "awaiting_approval", routine
+        ok((await action_outcome(admin, routine["action_id"]))["status"] == "completed",
+           "Auto reuses the task's signed offline Sandbox start only for eligible actions")
+        end = await sandbox_call("sandbox_stop", "sandbox_end_proof")
+        assert "__error__" not in await phone.approve(end["approval_id"], session_id=sid)
+        assert (await action_outcome(admin, end["action_id"]))["status"] == "completed"
+        assert (await sandbox_call("mouse_position", "sandbox_returned"))["status"] == "awaiting_approval"
+        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
 
         fixture.version += 1
         await until(studio, lambda device: device["manifest_hash"] != manifest, timeout=10)

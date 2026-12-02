@@ -162,8 +162,11 @@ public:
     {
         return !m_kills.corrupt() && !m_kills.isKilled(QStringLiteral("device"), deviceId);
     }
-    bool providerPairCode(const QString &code) const { return m_pairCodeRole.value(code) == QStringLiteral("provider"); }
+    bool providerPairCode(const QString &code) {
+        return m_pairing.context(code).value(QStringLiteral("role")) == QStringLiteral("provider");
+    }
     bool consumeProviderPairCode(const QString &code);
+    bool rotateDeviceProvider(const QString &id, const QString &code, const QByteArray &key);
     QString connectDeviceProvider(const QString &deviceId, std::function<bool(const QJsonObject &)> send,
                                   std::function<void()> close);
     void disconnectDeviceProvider(const QString &deviceId, const QString &generation);
@@ -1273,6 +1276,7 @@ private:
         std::function<void()> close;
         qint64 lastReport = 0;
         bool receiptsReceived = false;
+        QString approvedSandboxAction;
     };
     struct RemoteDeviceCall {
         QString deviceId, generation, digest;
@@ -1293,6 +1297,7 @@ private:
     Response callRemoteDevice(const SessionRow &row, const QString &tool, QJsonObject args,
                               const ActionRow *execution = nullptr);
     bool remoteDeviceResultAllowed(const ActionRow &action);
+    bool hasRemoteSandboxScope(const SessionRow &row, const CanonicalAction &action);
     void revokeRemoteCalls(const QString &deviceId = {}, const QString &sessionId = {});
     void remoteDeviceChanged(const QString &deviceId);
     bool sendRemoteCancel(const QString &actionId);
