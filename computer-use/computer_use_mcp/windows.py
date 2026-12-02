@@ -198,14 +198,19 @@ def set_state(window_id: str, action: str,
         info = _sway_session()
         crit = f"[con_id={int(ident)}]"
         if action == "move_resize":
+            commands = []
             if x is not None and y is not None or w is not None and h is not None:
-                _sway_command(info, crit, "floating", "enable")
+                commands.append("floating enable")
             if w is not None and h is not None:
-                _sway_command(info, crit, "resize", "set", str(w), str(h))
-            # Sway resizes floating windows around their centre. Position
-            # after resize so the requested origin survives that operation.
+                commands.append(f"resize set width {w} px height {h} px")
+            # Apply one Sway transaction. Separate IPC requests can let the
+            # initial floating configure overwrite the requested resize.
+            # Commas retain the selected window, and moving after resizing
+            # preserves the requested origin instead of its old centre.
             if x is not None and y is not None:
-                _sway_command(info, crit, "move", "absolute", "position", str(x), str(y))
+                commands.append(f"move absolute position {x} {y}")
+            if commands:
+                _sway_command(info, crit, ", ".join(commands))
         elif action == "minimize":
             _sway_command(info, crit, "move", "scratchpad")  # sway's closest equivalent
         elif action == "unminimize":
