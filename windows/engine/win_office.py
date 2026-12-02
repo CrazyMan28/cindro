@@ -29,10 +29,17 @@ _EXT_APP = {".xlsx": "excel", ".xlsm": "excel", ".xls": "excel", ".csv": "excel"
             ".pptx": "powerpoint", ".ppt": "powerpoint"}
 _MAX_CELLS = 20_000
 workspace_scope = ContextVar("windows_office_workspace", default=None)
+workspace_opened_documents = ContextVar("windows_office_opened_documents", default=None)
 
 
 def _workspace_document(collection):
     expected, check = workspace_scope.get()
+    opened = workspace_opened_documents.get()
+    if opened is not None:
+        item = opened.get(expected)
+        if item is None or check(item.FullName) != expected:
+            raise PermissionError("The Office document opened for this lease is no longer available")
+        return item
     for index in range(1, collection.Count + 1):
         item = collection.Item(index)
         try:
@@ -56,8 +63,10 @@ def _verify_workspace_range(rng):
 
 
 def _workspace_export(path, write):
+    from windows_file_scope import pinned_path
+
     destination = Path(_workspace_path(path, exists=False))
-    with TemporaryDirectory(prefix=".cindro-office-", dir=destination.parent) as directory:
+    with pinned_path(destination.parent, directory=True), TemporaryDirectory(prefix=".cindro-office-", dir=destination.parent) as directory:
         staged = Path(directory) / destination.name
         _bw._check_input_permit()
         write(str(staged))
@@ -169,12 +178,13 @@ def status() -> dict:
 
 
 def open_file(path: str) -> dict:
-    path = os.path.abspath(os.path.expandvars(os.path.expanduser(path)))
+    scoped = workspace_scope.get() is not None
+    if not scoped:
+        path = os.path.abspath(os.path.expandvars(os.path.expanduser(path)))
     app = _EXT_APP.get(os.path.splitext(path)[1].lower())
     if app is None:
         raise ValueError(f"don't know which Office app opens {path!r}")
     obj = _app(app)
-    scoped = workspace_scope.get() is not None
     previous_security = obj.AutomationSecurity if scoped else None
     if scoped:
         collection = getattr(obj, {"excel": "Workbooks", "word": "Documents", "powerpoint": "Presentations"}[app])
@@ -189,13 +199,18 @@ def open_file(path: str) -> dict:
     try:
         path = _workspace_path(path)
         if app == "excel" and scoped:
-            obj.Workbooks.Open(path, UpdateLinks=0)
+            document = obj.Workbooks.Open(path, UpdateLinks=0, ReadOnly=True)
         elif app == "excel":
-            obj.Workbooks.Open(path)
+            document = obj.Workbooks.Open(path)
         elif app == "word":
-            obj.Documents.Open(path)
+            document = obj.Documents.Open(path, ReadOnly=True) if scoped else obj.Documents.Open(path)
         else:
-            obj.Presentations.Open(path)
+            document = obj.Presentations.Open(path, ReadOnly=-1) if scoped else obj.Presentations.Open(path)
+        opened = workspace_opened_documents.get()
+        if opened is not None:
+            if Path(_workspace_path(document.FullName)) != Path(path):
+                raise PermissionError("Office opened a different document")
+            opened[Path(path)] = document
     finally:
         if scoped:
             obj.AutomationSecurity = previous_security
@@ -269,11 +284,10 @@ def excel_run(action: str, arg: str | None = None, sheet: str | None = None,
     elif action == "save_as":
         if not arg:
             raise ValueError("save_as needs arg=<path>")
-        target = os.path.abspath(os.path.expanduser(arg))
         if workspace_scope.get() is None:
-            wb.SaveAs(target)
+            wb.SaveAs(os.path.abspath(os.path.expanduser(arg)))
         else:
-            _workspace_export(target, wb.SaveCopyAs)
+            _workspace_export(arg, wb.SaveCopyAs)
     elif action == "recalc":
         xl.Calculate()
     elif action == "autofit":

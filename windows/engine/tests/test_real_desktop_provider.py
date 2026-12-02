@@ -30,6 +30,9 @@ class TestDesktop:
     def available(self):
         return self.open
 
+    def foreground_window(self):
+        return 10, "a" * 64
+
     def watch(self, lease: real.Lease, approved: Future, valid):
         self.lease = lease
         if self.consent and valid():
@@ -53,7 +56,7 @@ def test_catalog_is_bound_to_real_desktop():
         report = await provider.report()
         assert report["id"] == "windows_real" and report["type"] == "real"
         tools = {tool["name"]: tool for tool in report["tools"]}
-        assert set(tools) == real_desktop_tools._REAL_TOOLS | {"real_desktop_begin", "real_desktop_end"}
+        assert set(tools) == real_desktop_tools._REAL_TOOLS | {"real_desktop_begin", "real_desktop_bind_window", "real_desktop_end"}
         assert "desktop_reset" not in tools
         assert {"desktop_screenshot", "ui_tree", "screen_ocr", "sheet_read_range"} <= set(tools)
         for tool in tools.values():
@@ -76,7 +79,7 @@ def test_laptop_consent_task_and_generation(monkeypatch):
             return {"tool": name, "args": values}
 
         monkeypatch.setattr(real_desktop_tools, "execute", handler)
-        monkeypatch.setattr(backend_windows, "release_all", lambda: {"released": []})
+        monkeypatch.setattr(backend_windows, "release_all", lambda: {"released": [], "pending": 0})
         begin = auth("real_desktop_begin")
         with pytest.raises(PermissionError):
             await provider.invoke(begin, None)
@@ -119,9 +122,16 @@ def test_takeover_denies_further_input_and_reconciles_active_operation(monkeypat
             return {"applied": True}
 
         monkeypatch.setattr(real_desktop_tools, "execute", handler)
-        monkeypatch.setattr(backend_windows, "release_all", cleanup.set)
+
+        def confirm_cleanup():
+            cleanup.set()
+            return {"pending": 0}
+
+        monkeypatch.setattr(backend_windows, "release_all", confirm_cleanup)
         await provider.invoke(auth("real_desktop_begin"), None)
-        operation = asyncio.create_task(provider.invoke(auth("mouse_click"), None))
+        scope = await provider.invoke(auth("real_desktop_bind_window"), None)
+        operation = asyncio.create_task(provider.invoke(auth("mouse_click", arguments={
+            "window_scope": scope["window_scope"]}), None))
         assert await asyncio.to_thread(dispatch.wait, 2)
         desktop.lease.revoked.set()
         assert await asyncio.to_thread(cleanup.wait, 2)
@@ -198,6 +208,9 @@ def test_windows_lent_notepad_input_accessibility_and_ocr(verify_ocr):
         marker = "CINDRO WINDOW TEST"
 
         async def call(name, **arguments):
+            if name in real_desktop_tools.FOREGROUND_BOUND:
+                binding = await call("real_desktop_bind_window")
+                arguments["window_scope"] = binding["window_scope"]
             result = await provider.invoke(auth(name, arguments=arguments), None)
             assert "error" not in result, result
             return result
@@ -207,7 +220,8 @@ def test_windows_lent_notepad_input_accessibility_and_ocr(verify_ocr):
             names = (await call("app_list", filter="Notepad"))["apps"]
             assert any(app["name"].casefold() == "notepad" for app in names), names
             before = {row["id"] for row in (await call("window_list"))["windows"]}
-            await call("app_launch", app="Notepad", wait_for_window=False)
+            notepad = next(app for app in names if app["name"].casefold() == "notepad")
+            await call("app_launch", **notepad, wait_for_window=False)
             deadline = time.monotonic() + 8
             window = None
             while time.monotonic() < deadline and not window:

@@ -283,6 +283,18 @@
   })();
 
   const ACTIONS = {
+    sensitiveSurface: () => {
+      const roots = [document];
+      for (const root of roots) {
+        for (const element of root.querySelectorAll("*")) {
+          if (element.tagName === "INPUT" && sensitiveField(element) && isRendered(element))
+            return { sensitive: true };
+          if (element.shadowRoot) roots.push(element.shadowRoot);
+          if (roots.length > 100) return { sensitive: true };
+        }
+      }
+      return { sensitive: false };
+    },
     context: p => targetContext(p),
     snapshot: (p) => snapshot(p.maxNodes || 600, p.structured === true),
     readExpression: (p) => {

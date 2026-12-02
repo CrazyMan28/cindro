@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
 import win_office
+from windows_file_scope import pinned_path
 
 _APPS = {"excel": ".xlsx", "word": ".docx", "powerpoint": ".pptx"}
 _TYPES = {".xlsx", ".docx", ".pptx"}
@@ -17,7 +19,7 @@ _TOOLS = frozenset("""
 office_open office_status excel_read_range excel_write_range excel_run word_read
 word_insert word_find_replace word_save_as ppt_list_slides ppt_add_slide ppt_set_text ppt_export
 """.split())
-_EXCEL_ACTIONS = {"save", "save_as", "autofit", "add_sheet", "activate_sheet", "list_sheets", "select"}
+_EXCEL_ACTIONS = {"save_as", "autofit", "add_sheet", "activate_sheet", "list_sheets", "select"}
 _PACKAGE_TYPES = {
     ".xlsx": ("/xl/workbook.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"),
     ".docx": ("/word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"),
@@ -39,7 +41,8 @@ def validate_package(path: Path) -> None:
     try:
         with ZipFile(path) as package:
             names = package.namelist()
-            if len(names) > 4000 or len(names) != len(set(names)) or expected[0][1:] not in names:
+            if (len(names) > 4000 or len(names) != len({name.casefold() for name in names}) or
+                    expected[0][1:] not in names or sum(member.file_size for member in package.infolist()) > 64 * 1024 * 1024):
                 raise ValueError("unexpected Office package")
             overrides = {(item.get("PartName"), item.get("ContentType"))
                          for item in _xml(package, "[Content_Types].xml")}
@@ -48,12 +51,22 @@ def validate_package(path: Path) -> None:
                     for name in ("macro", "activex", "oleobject", "vba")):
                 raise ValueError("Office active content")
             for name in names:
-                if any(part in name.casefold() for part in
-                       ("vbaproject", "/macrosheets/", "/activex/", "/embeddings/", "/externallinks/")):
+                lower = name.casefold()
+                if any(part in lower for part in ("vbaproject", "/macrosheets/", "/activex/", "/embeddings/",
+                                             "/externallinks/", "/connections.xml", "/querytables/", "/model/")):
                     raise ValueError("Office active or external content")
-                if name.endswith(".rels") and any(
+                if lower.endswith(".rels") and any(
                         item.get("TargetMode", "").casefold() == "external" for item in _xml(package, name)):
                     raise ValueError("Office external relationships")
+                if path.suffix.lower() == ".xlsx" and (lower == "xl/workbook.xml" or
+                        (lower.startswith(("xl/worksheets/", "xl/tables/")) and lower.endswith(".xml"))):
+                    if package.getinfo(name).file_size > 8 * 1024 * 1024:
+                        raise ValueError("The worksheet exceeds the validation limit")
+                    for field in ElementTree.fromstring(package.read(name)).iter():
+                        if field.tag.rsplit("}", 1)[-1] in {"f", "definedName", "calculatedColumnFormula", "totalsRowFormula"} and re.search(
+                                r"(?:\b(?:WEBSERVICE|HYPERLINK|RTD|CALL|REGISTER|INDIRECT|STOCKHISTORY|IMAGE)\s*\(|[|\[\]])",
+                                field.text or "", re.IGNORECASE):
+                            raise ValueError("Excel formula uses an external-capable operation")
     except (BadZipFile, ElementTree.ParseError, KeyError, ValueError) as error:
         raise PermissionError("Office lending requires a standard document without macros, embedded objects or external links") from error
 
@@ -172,7 +185,7 @@ async def catalog(registry, available: bool) -> list[dict]:
     return answer
 
 
-async def execute(registry, name: str, arguments: dict, allowed: tuple[Path, ...], permit, opened: set[Path]) -> dict:
+async def execute(registry, name: str, arguments: dict, allowed: tuple[Path, ...], permit, opened: dict[Path, object]) -> dict:
     if name not in _TOOLS or not allowed:
         raise PermissionError("Office workspace automation is unavailable")
     handler = registry._tool_manager.get_tool(name)
@@ -182,6 +195,7 @@ async def execute(registry, name: str, arguments: dict, allowed: tuple[Path, ...
         raise ValueError("Unknown Office operation arguments")
     app = _app(name)
     document = None
+    source = None
     if app in _APPS:
         document = approved(document_path, allowed)
         if document.suffix.lower() != _APPS[app]:
@@ -194,7 +208,6 @@ async def execute(registry, name: str, arguments: dict, allowed: tuple[Path, ...
         source = approved(params["path"], allowed)
         if source.suffix.lower() not in _TYPES:
             raise ValueError("Only macro-free Office documents are eligible")
-        validate_package(source)
         params["path"] = str(source)
     output = None
     if name == "excel_run":
@@ -230,15 +243,19 @@ async def execute(registry, name: str, arguments: dict, allowed: tuple[Path, ...
         return approved(path, allowed, exists=exists)
 
     token = win_office.workspace_scope.set((document, check))
+    opened_token = win_office.workspace_opened_documents.set(opened)
     try:
-        permit()
-        result = json.loads(await handler.run(params))
-        permit()
+        guarded = source or document
+        with pinned_path(guarded) if guarded is not None else nullcontext():
+            if source is not None:
+                validate_package(source)
+            permit()
+            result = json.loads(await handler.run(params))
+            permit()
         if not result.get("error"):
             if name == "office_status":
                 result["approved_directories"] = [str(folder) for folder in allowed]
-            elif name == "office_open":
-                opened.add(source)
         return result
     finally:
+        win_office.workspace_opened_documents.reset(opened_token)
         win_office.workspace_scope.reset(token)

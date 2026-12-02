@@ -1289,6 +1289,9 @@ private:
     QByteArray takeRemoteActionImage(const QString &sessionId, const QString &actionId);
     void revokeRemoteLeases(const QString &deviceId = {}, const QString &sessionId = {});
     QJsonArray remoteDeviceTools(const SessionRow &row);
+    Decision decideRemoteDeviceOperation(const CanonicalAction &transport, const QString &sessionId,
+                                         bool dryRun, bool *judgePending = nullptr);
+    static QString desktopPolicyName(QString tool);
     QJsonArray remoteDeviceInventory(const SessionRow *row = nullptr);
     Response approveDeviceProvider(const Request &req);
     QString remoteDeviceGrant(const SessionRow &row, const QString &deviceId);

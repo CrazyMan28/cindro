@@ -27,10 +27,10 @@ browser_bind_tab	Windows provider	windows_chrome	Signed provider lease or docume
 browser_cdp	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.Read-only Page.getLayoutMetrics and Page.getFrameTree.
 browser_click	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_click_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
-browser_console	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_console	tools_browser	windows_chrome	Event levels only for a signed, active Chrome document scope.
 browser_dialog_respond	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_dialog_status	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
-browser_download	Windows provider	windows_chrome	Credential-free same-origin downloads with no redirects and a 4 MiB limit.
+browser_download	Windows provider	windows_chrome	Credential-free same-origin downloads without redirects. Limited to supported text, image and PDF extensions and 4 MiB.
 browser_downloads	Windows provider	windows_chrome	Tracks only receipts started by the current lending lease.
 browser_drag_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
 browser_eval	tools_browser	windows_chrome	Approved read-only document expressions. Arbitrary evaluation is excluded from a personal profile.
@@ -181,7 +181,8 @@ proxmox_vm_profile	tools_jarvis_ops	unavailable	Core or service proxy; no laptop
 queue_add	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
 queue_cancel	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
 queue_list	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
-real_desktop_begin	Windows provider	windows_real	Signed provider lease or document-scope operation.
+real_desktop_begin	Windows provider	windows_real	Signed operation requiring on-device consent for an interactive desktop lease.
+real_desktop_bind_window	Windows provider	windows_real	Bind the current foreground app and focus for a later signed operation.
 real_desktop_end	Windows provider	windows_real	Signed provider lease or document-scope operation.
 recall	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
 red_alert	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.

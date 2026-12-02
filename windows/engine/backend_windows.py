@@ -68,6 +68,7 @@ WHEEL_DELTA = 120
 
 _BUTTONS = ("left", "right", "middle")
 input_permit = ContextVar("windows_input_permit", default=None)
+pointer_permit = ContextVar("windows_pointer_permit", default=None)
 INPUT_MARKER = secrets.randbits(31) | 1
 
 
@@ -325,16 +326,40 @@ def _check_input_permit() -> None:
 
 
 def _send(*inputs) -> None:
-    _check_input_permit()
     w = _winapi()
     n = len(inputs)
     if n == 0:
         return
     arr = (w.INPUT * n)(*inputs)
-    sent = w.user32.SendInput(n, arr, w.ctypes.sizeof(w.INPUT))
+    with _HELD_LOCK:
+        _check_input_permit()
+        check_pointer = pointer_permit.get()
+        if input_permit.get() is not None and check_pointer is not None and any(
+                event.type == w.INPUT_MOUSE and event.u.mi.dwFlags & (
+                    w.MOUSEEVENTF_LEFTDOWN | w.MOUSEEVENTF_RIGHTDOWN | w.MOUSEEVENTF_MIDDLEDOWN |
+                    w.MOUSEEVENTF_WHEEL | w.MOUSEEVENTF_HWHEEL) for event in inputs):
+            check_pointer(_cursor_pos())
+        sent = w.user32.SendInput(n, arr, w.ctypes.sizeof(w.INPUT))
+        error = w.ctypes.get_last_error() if sent != n else 0
+        for event in inputs[:sent]:
+            if event.type == w.INPUT_KEYBOARD:
+                key = event.u.ki
+                unicode = bool(key.dwFlags & w.KEYEVENTF_UNICODE)
+                identity = ("unicode", key.wScan) if unicode else ("key", key.wVk)
+                if key.dwFlags & w.KEYEVENTF_KEYUP:
+                    _HELD.pop(identity, None)
+                else:
+                    _HELD[identity] = (time.monotonic(), bool(key.dwFlags & w.KEYEVENTF_EXTENDEDKEY))
+            elif event.type == w.INPUT_MOUSE:
+                for button in ("left", "right", "middle"):
+                    down, up = _button_flags(button)
+                    if event.u.mi.dwFlags & down:
+                        _HELD[("button", button)] = (time.monotonic(), False)
+                    if event.u.mi.dwFlags & up:
+                        _HELD.pop(("button", button), None)
+        _arm_watchdog()
     if sent != n:
-        err = w.ctypes.get_last_error()
-        raise RuntimeError(f"SendInput injected {sent}/{n} events (GetLastError={err})")
+        raise RuntimeError(f"SendInput injected {sent}/{n} events (GetLastError={error})")
 
 
 def _send_release(*inputs) -> None:
@@ -357,6 +382,9 @@ def _cursor_pos() -> tuple[int, int] | None:
 
 
 def _mouse_move_abs(gx: int, gy: int) -> None:
+    check_pointer = pointer_permit.get()
+    if check_pointer is not None:
+        check_pointer((gx, gy))
     w = _winapi()
     nx, ny = _normalize_abs(gx, gy)
     flags = w.MOUSEEVENTF_MOVE | w.MOUSEEVENTF_ABSOLUTE | w.MOUSEEVENTF_VIRTUALDESK
@@ -670,6 +698,8 @@ def _release_entry(key: tuple[str, object], extended: bool) -> None:
     kind, ident = key
     if kind == "button":
         _send_release(_mouse_input(0, 0, 0, _button_flags(str(ident))[1]))
+    elif kind == "unicode":
+        _send_release(_key_input(0, scan=int(ident), unicode=True, up=True))
     else:
         _send_release(_key_input(int(ident), up=True, extended=extended))
 

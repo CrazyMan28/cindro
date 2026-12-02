@@ -862,7 +862,7 @@ void DeviceServer::onDeviceAuthed(QWebSocket *client, Conn &c)
     // never online together. The identity that just connected wins.
     if (!row->machineId.isEmpty()) {
         for (const DeviceRow &other : reg.list()) {
-            if (other.id != row->id && other.machineId == row->machineId) {
+            if (other.id != row->id && other.role != QStringLiteral("provider") && other.machineId == row->machineId) {
                 m_control->noteDeviceOffline(other.id);
                 closeDeviceSockets(other.id, QStringLiteral("the same machine came online as another OS"));
             }

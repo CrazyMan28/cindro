@@ -26,6 +26,71 @@ const consoleBuffers = new Map();    // tabId -> [{ts, level, text}]
 const CONSOLE_RING = 500;
 const pairedChrome = chrome.runtime.getManifest().name === "Cindro Paired Chrome";
 let userControl = pairedChrome;
+const navigationRules = new Map();
+const navigationEpochs = new Map();
+let nextNavigationRule = 1;
+const documentRequests = ["main_frame", "sub_frame"];
+// A restarted worker must pause before accepting a new lending session.
+const navigationReady = pairedChrome
+  ? chrome.declarativeNetRequest.getSessionRules().then(rules =>
+      rules.length ? chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: rules.map(rule => rule.id) }) : undefined)
+  : Promise.resolve();
+
+async function guardTabOrigin(tabId, origin) {
+  if (!pairedChrome) return;
+  if (!origin || webOrigin(origin) !== origin) throw new Error("A browser document requires an authorized origin");
+  await navigationReady;
+  const previous = navigationRules.get(tabId);
+  if (previous?.origin === origin) return;
+  if (!previous && navigationRules.size >= 128) throw new Error("The paired browser has reached its scoped tab limit");
+  const ids = previous?.ids || [nextNavigationRule++, nextNavigationRule++];
+  const condition = { tabIds: [tabId], resourceTypes: documentRequests };
+  const escaped = [...origin].map(char => "^$.*+?()[]{}|\\".includes(char) ? "\\" + char : char).join("");
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: previous?.ids || [],
+    addRules: [
+      { id: ids[0], priority: 1, action: { type: "block" }, condition },
+      { id: ids[1], priority: 2, action: { type: "allow" },
+        condition: { ...condition, regexFilter: "^" + escaped + "(/|$)", isUrlFilterCaseSensitive: true } },
+    ],
+  });
+  navigationRules.set(tabId, { origin, ids });
+}
+
+async function addPairedTabUrl(tabId, url) {
+  if (!pairedChrome || !url || url === "about:blank") return;
+  await guardTabOrigin(tabId, webOrigin(url));
+  await chrome.tabs.update(tabId, { url });
+}
+
+function checkPairedNavigation(tab, url) {
+  if (pairedChrome && webOrigin(tab.url) !== webOrigin(url))
+    throw new Error("Chrome did not commit the authorized origin");
+  return tabInfo(tab);
+}
+
+async function clearPairedNavigation() {
+  if (!pairedChrome) return;
+  await navigationReady;
+  const rules = await chrome.declarativeNetRequest.getSessionRules();
+  if (rules.length)
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: rules.map(rule => rule.id) });
+  navigationRules.clear();
+}
+
+async function checkSensitiveSurface(tab, params) {
+  const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
+  if (!frames?.length) throw new Error("Chrome could not verify the visible browser document");
+  for (const frame of frames) {
+    if (frame.documentLifecycle !== "active") continue;
+    if (webOrigin(frame.url) !== params.expectedOrigin || !frame.documentId)
+      throw new Error("The observation contains a frame outside the authorized origin");
+    const result = await chrome.tabs.sendMessage(tab.id, { type: "sensitiveSurface" }, { documentId: frame.documentId });
+    if (result?.sensitive !== false)
+      throw new Error("Browser observations pause while a credential field is visible");
+  }
+}
+const protectedObservations = new Set(["page.screenshot", "page.inspect", "page.accessibility", "cdp.send"]);
 const connectionWork = new WeakMap();
 const commandConnections = new Set();
 
@@ -269,6 +334,16 @@ async function onCommand(sock, raw) {
     if (params.expectedTabId != null || params.tabId != null ||
         msg.method.startsWith("page.") || msg.method.startsWith("input.") || msg.method.startsWith("console."))
       state.tabId = (await targetTab(params)).id;
+    const guardDocument = pairedChrome && params.expectedDocumentId &&
+      !["tabs.document", "page.context", "tabs.close"].includes(msg.method);
+    const changesDocument = ["nav.goto", "tabs.close", "nav.reload"].includes(msg.method);
+    const checkObservation = pairedChrome && protectedObservations.has(msg.method);
+    const epoch = navigationEpochs.get(state.tabId);
+    if (guardDocument && !changesDocument) {
+      await guardTabOrigin(state.tabId, params.expectedOrigin);
+      await targetTab(params);
+    }
+    if (checkObservation) await checkSensitiveSurface(await targetTab(params), params);
     state.validate = async () => {
       const pairedInput = pairedChrome && msg.method === "input.sequence";
       if (!params.expectedTargetFingerprint && !pairedInput) return;
@@ -290,8 +365,12 @@ async function onCommand(sock, raw) {
     if (state.canceled) throw new Error("Computer operation canceled");
     const result = await handler(params);
     if (state.canceled) throw new Error("Computer operation canceled; earlier events may already have been applied");
-    if (params.expectedDocumentId && !["nav.goto", "tabs.close", "nav.reload"].includes(msg.method))
-      await targetTab(params);
+    if (params.expectedDocumentId && !changesDocument) {
+      const tab = await targetTab(params);
+      if (checkObservation) await checkSensitiveSurface(tab, params);
+      if (pairedChrome && navigationEpochs.get(state.tabId) !== epoch)
+        throw new Error("A Chrome document changed during this operation; inspect the tab again");
+    }
     respond({ id: msg.id, result: result === undefined ? null : result });
   } catch (e) {
     respond({ id: msg.id, error: { message: String(e && e.message || e) } });
@@ -401,6 +480,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
   if (tabId == null) return;
   pageToolEvent(tabId, method, params);
+  if (pairedChrome && ["Runtime.consoleAPICalled", "Log.entryAdded"].includes(method)) {
+    const level = method === "Log.entryAdded" ? params.entry?.level : params.type;
+    if (["log", "debug", "info", "warning", "warn", "error", "verbose"].includes(level))
+      pushConsole(tabId, { level });
+    return;
+  }
   if (method === "Runtime.consoleAPICalled") {
     const text = (params.args || []).map((a) => {
       if (a.value !== undefined) return String(a.value);
@@ -422,9 +507,12 @@ chrome.debugger.onDetach.addListener((source) => {
 });
 
 if (pairedChrome) {
-  chrome.webNavigation.onCommitted.addListener(details => {
-    if (details.frameId === 0) consoleBuffers.delete(details.tabId);
-  });
+  const documentChanged = details => {
+    navigationEpochs.set(details.tabId, (navigationEpochs.get(details.tabId) || 0) + 1);
+    consoleBuffers.delete(details.tabId);
+  };
+  chrome.webNavigation.onBeforeNavigate.addListener(documentChanged);
+  chrome.webNavigation.onCommitted.addListener(documentChanged);
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -433,6 +521,12 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     attached.delete(tabId);
   }
   consoleBuffers.delete(tabId);
+  navigationEpochs.delete(tabId);
+  const rule = navigationRules.get(tabId);
+  if (rule) {
+    chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: rule.ids })
+      .then(() => navigationRules.delete(tabId)).catch(() => {});
+  }
   for (const sock of commandConnections) connectionWork.get(sock)?.inputs.delete(tabId);
   resetPageTools(tabId);
 });
@@ -458,6 +552,7 @@ const HANDLERS = {
         await Promise.all([...attached].map(tabId => chrome.debugger.detach({ tabId }).catch(() => {})));
         attached.clear();
         consoleBuffers.clear();
+        await clearPairedNavigation();
       }
     }
     return { user_control: userControl, quiescent: true };
@@ -482,10 +577,11 @@ const HANDLERS = {
 
   async "tabs.create"(p) {
     const windowId = p.expectedTabId != null || pairedChrome ? (await targetTab(p)).windowId : undefined;
-    const tab = await chrome.tabs.create({ url: p.url || "about:blank", active: p.active !== false,
+    const tab = await chrome.tabs.create({ url: pairedChrome ? "about:blank" : p.url || "about:blank", active: p.active !== false,
       ...(windowId == null ? {} : { windowId }) });
+    await addPairedTabUrl(tab.id, p.url);
     await waitForLoad(tab.id);
-    return tabInfo(await chrome.tabs.get(tab.id));
+    return checkPairedNavigation(await chrome.tabs.get(tab.id), p.url);
   },
 
   async "tabs.activate"(p) {
@@ -521,14 +617,20 @@ const HANDLERS = {
 
   async "nav.reload"(p) {
     const tab = await targetTab(p);
+    await guardTabOrigin(tab.id, p.expectedOrigin);
+    await targetTab(p);
     await chrome.tabs.reload(tab.id, { bypassCache: p.bypassCache === true });
     await waitForLoad(tab.id);
-    return tabInfo(await chrome.tabs.get(tab.id));
+    return checkPairedNavigation(await chrome.tabs.get(tab.id), tab.url);
   },
 
   async "nav.goto"(p) {
     const tab = await targetTab(p);
-    if (p.url === "back" || p.url === "forward") {
+    const historyNavigation = p.url === "back" || p.url === "forward";
+    const url = historyNavigation ? tab.url : /^[a-z][a-z0-9+.-]*:/i.test(p.url) ? p.url : `https://${p.url}`;
+    await guardTabOrigin(tab.id, webOrigin(url));
+    await targetTab(p);
+    if (historyNavigation) {
       let entry;
       try {
         entry = await historyEntry(tab, p.url, p.expectedTabId != null);
@@ -543,12 +645,11 @@ const HANDLERS = {
         await cdp(tab.id, "Page.navigateToHistoryEntry", { entryId: entry.id });
       }
     } else {
-      const url = /^[a-z][a-z0-9+.-]*:/i.test(p.url) ? p.url : `https://${p.url}`;
       const navigation = await cdp(tab.id, "Page.navigate", { url });
       if (navigation.errorText) throw new Error(`Navigation failed: ${navigation.errorText}`);
     }
     await waitForLoad(tab.id);
-    return tabInfo(await chrome.tabs.get(tab.id));
+    return checkPairedNavigation(await chrome.tabs.get(tab.id), url);
   },
 
   async "page.snapshot"(p) {
@@ -743,7 +844,8 @@ async function pairedDownload(url, p) {
 
 function downloadInfo(item, restricted = false) {
   if (restricted) {
-    return { id: item.id, state: item.state, bytes_received: item.bytesReceived, total_bytes: item.totalBytes,
+    const localName = /(?:^|[\\/])Cindro[\\/]([^\\/]+)$/.exec(item.filename || "")?.[1];
+    return { id: item.id, state: item.state, ...(localName ? { filename: localName } : {}), bytes_received: item.bytesReceived, total_bytes: item.totalBytes,
       exists: item.exists, danger: item.danger };
   }
   return { id: item.id, url: item.finalUrl || item.url, filename: item.filename, state: item.state,

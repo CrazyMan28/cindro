@@ -13002,6 +13002,8 @@ QJsonArray ControlServer::remoteFleetInventory(const SessionRow &row)
     access.grants = fleetRouteGrants(ctx, bot->id);
     QHash<QString, QString> routeTools;
     for (const auto &server : m_mcp ? m_mcp->list() : QVector<McpServerRow>{}) {
+        if (m_config.isServer())
+            break; // legacy bearer-only execution is operator-only on Core
         const QUrl endpoint(server.endpoint);
         const auto host = endpoint.host();
         if (!server.enabled || server.builtin || server.transport != QStringLiteral("http") ||
@@ -13055,6 +13057,7 @@ QJsonArray ControlServer::remoteFleetInventory(const SessionRow &row)
             {QStringLiteral("name"), Redactor::redact(machine.value(QStringLiteral("name")).toString().left(80))},
             {QStringLiteral("platform"), Redactor::redact(machine.value(QStringLiteral("os")).toString().left(64))},
             {QStringLiteral("kind"), QStringLiteral("fleet")}, {QStringLiteral("route"), QStringLiteral("fleet__route")},
+            {QStringLiteral("operator_only"), m_config.isServer()},
             {QStringLiteral("online"), online}, {QStringLiteral("state"), ready ? QStringLiteral("ready") :
                 online ? QStringLiteral("degraded") : QStringLiteral("offline")},
             {QStringLiteral("last_seen"), machine.value(QStringLiteral("last_seen"))},
@@ -16574,6 +16577,7 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
                                               {QStringLiteral("policy_rev"), rev},
                                               {QStringLiteral("shadow"), shadow},
                                               {QStringLiteral("verdict"), v.toJson()}});
+            scheduleActionPump();
             const auto replies = m_judgeReplies.take(jkey);
             for (const auto &reply : replies)
                 reply();
@@ -16718,6 +16722,7 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
                                  QStringLiteral("agents cannot change policy, grants or the mode"));
     QString err;
     bool ok = false;
+    const auto initialPolicyRevision = m_policy.rev();
     if (m == QStringLiteral("policy.rules.add")) {
         const auto r = PolicyRule::fromJson(p.value(QStringLiteral("rule")).toObject(), &err);
         ok = r && m_policy.addRule(*r, &err);
@@ -16781,13 +16786,13 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
             ok = m_policy.revokeAgentGroup(p.value(QStringLiteral("agent")).toString(),
                                            p.value(QStringLiteral("group")).toString());
         if (!ok)
-            err = QStringLiteral("no such grant");
+            err = m_policy.lastError().isEmpty() ? QStringLiteral("no such grant") : m_policy.lastError();
     } else if (m == QStringLiteral("grants.set_agent")) {
         ok = m_policy.setAgentGrant(p.value(QStringLiteral("agent")).toString(),
                                     p.value(QStringLiteral("group")).toString(),
                                     p.value(QStringLiteral("mode")).toString());
         if (!ok)
-            err = QStringLiteral("agent, group and mode (y|a|n) are required");
+            err = m_policy.lastError().isEmpty() ? QStringLiteral("agent, group and mode (y|a|n) are required") : m_policy.lastError();
     } else if (m == QStringLiteral("policy.mode.set")) {
         ok = m_policy.setMode(p.value(QStringLiteral("mode")).toString(), &err);
     } else if (m == QStringLiteral("policy.profile.set")) {
@@ -16798,6 +16803,12 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
                                  p.value(QStringLiteral("base")).toString(), gs, &err);
     } else if (m == QStringLiteral("policy.profile.remove")) {
         ok = m_policy.removeProfile(p.value(QStringLiteral("name")).toString(), &err);
+    }
+    if (!ok && m_policy.rev() != initialPolicyRevision) {
+        // Withdrawal that could not be saved still takes effect for the running Core.
+        onPolicyChanged(m);
+        return Response::failure(req.id, QStringLiteral("storage_error"),
+            QStringLiteral("Running access was withdrawn, but Core could not persist the change: %1").arg(err));
     }
     if (!ok)
         return Response::failure(req.id, QStringLiteral("bad_request"), err.isEmpty() ? m_policy.lastError() : err);
@@ -19143,10 +19154,17 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
         if (key == QStringLiteral("team") || key == QStringLiteral("native") || key == QStringLiteral("fleet") ||
             key == QStringLiteral("computer_use") || key == QStringLiteral("real_screen") || key == QStringLiteral("remote"))
             continue;
+        const QUrl upstream(srv.endpoint);
+        const bool ownOutpost = srv.transport == QStringLiteral("http") &&
+            (upstream.host() == QStringLiteral("127.0.0.1") || upstream.host() == QStringLiteral("localhost") ||
+             upstream.host() == QStringLiteral("::1")) && upstream.port() == outpostPort().toInt();
         const bool firstListing = !m_toolPins.contains(srv.id + QStringLiteral("/*"));
         for (const QJsonValue &v : t.tools) {
             const QJsonObject tool = v.toObject();
             const QString name = tool.value(QStringLiteral("name")).toString();
+            if (ownOutpost && (name == QStringLiteral("outpost_revoke") ||
+                (m_config.isServer() && (name == QStringLiteral("outpost_exec") || name == QStringLiteral("outpost_screenshot")))))
+                continue;
             const QString pinKey = srv.id + QLatin1Char('/') + name;
             const QString h = ActionCanon::hash(QJsonObject{{QStringLiteral("name"), name},
                                                             {QStringLiteral("description"), tool.value(QStringLiteral("description"))},
@@ -19482,6 +19500,8 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     const bool fleetCapture = ownOutpost && tool == QStringLiteral("outpost_screenshot");
     if (ownOutpost && tool == QStringLiteral("outpost_revoke"))
         return toolText(QStringLiteral("Only the operator can revoke a paired machine."), true);
+    if (m_config.isServer() && (fleetExec || fleetCapture))
+        return toolText(QStringLiteral("Legacy Outpost execution requires the Core operator. Select a signed device provider for bot execution."), true);
     QJsonObject routeMachine;
     if (fleetExec || fleetCapture) {
         if (m_shuttingDown || m_userStopped.contains(sessionId))

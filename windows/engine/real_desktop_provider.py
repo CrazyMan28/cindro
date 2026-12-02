@@ -6,8 +6,11 @@ from concurrent.futures import Future, ThreadPoolExecutor
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, field
+import hashlib
+import json
 import os
 from pathlib import Path
+import re
 import threading
 import time
 
@@ -21,8 +24,16 @@ import win_ocr
 ENVIRONMENT = "windows_real"
 _BEGIN = "real_desktop_begin"
 _END = "real_desktop_end"
+_BIND = "real_desktop_bind_window"
 _LEASE_SECONDS = 300
 _DESKTOP_OWNER = threading.Lock()
+
+
+class GuiThreadInfo(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD),
+        ("active", wintypes.HWND), ("focus", wintypes.HWND), ("capture", wintypes.HWND),
+        ("menu_owner", wintypes.HWND), ("move_size", wintypes.HWND), ("caret", wintypes.HWND),
+        ("caret_rect", wintypes.RECT)]
 
 
 class InteractiveDesktop:
@@ -40,6 +51,9 @@ class InteractiveDesktop:
         )
         self.user32.GetThreadDesktop.argtypes = (wintypes.DWORD,)
         self.user32.GetThreadDesktop.restype = wintypes.HANDLE
+        self.user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+        self.user32.GetAncestor.restype = wintypes.HWND
+        self.user32.GetGUIThreadInfo.argtypes = (wintypes.DWORD, ctypes.POINTER(GuiThreadInfo))
         self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
         self.kernel32.GetModuleHandleW.argtypes = (wintypes.LPCWSTR,)
         self.kernel32.GetModuleHandleW.restype = wintypes.HMODULE
@@ -84,9 +98,34 @@ class InteractiveDesktop:
                            wintypes.UINT, wintypes.WORD, wintypes.DWORD)
         prompt.restype = ctypes.c_int
         bot = "".join(char for char in lease.owner[1] if char.isalnum() or char in "-_")[:80]
-        return prompt(None, f"Allow bot {bot} to see and control {lease.label} for up to five minutes? "
+        scope = (" This includes visible windows and desktop clipboard contents." if lease.label == "this Windows desktop" else "")
+        return prompt(None, f"Allow bot {bot} to see and control {lease.label} for up to five minutes?{scope} "
                          "Moving the mouse or using the keyboard returns control to you.",
                       "Cindro desktop lending", 0x50000 | 0x100 | 0x24, 0, 16000) == 6
+
+    def foreground_window(self) -> tuple[int, str]:
+        import win32gui
+        import win32process
+
+        hwnd = win32gui.GetForegroundWindow()
+        if not hwnd:
+            raise PermissionError("Windows has no foreground application")
+        thread, process = win32process.GetWindowThreadProcessId(hwnd)
+        info = GuiThreadInfo()
+        info.size = ctypes.sizeof(info)
+        if not process or not self.user32.GetGUIThreadInfo(thread, ctypes.byref(info)) or info.active != hwnd:
+            raise PermissionError("Windows could not identify the foreground focus")
+        identity = (hwnd, thread, process, info.focus, win32gui.GetClassName(hwnd), win32gui.GetWindowText(hwnd))
+        if win32gui.GetForegroundWindow() != hwnd:
+            raise PermissionError("The foreground application changed")
+        return hwnd, hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+    def check_pointer(self, hwnd: int, point: tuple[int, int] | None) -> None:
+        import win32gui
+
+        target = win32gui.WindowFromPoint(point) if point is not None else None
+        if not target or self.user32.GetAncestor(target, 2) != hwnd:  # GA_ROOT
+            raise PermissionError("The Windows pointer is outside the authorized foreground window")
 
     def watch(self, lease: Lease, approved: Future, valid) -> None:
         import win32api
@@ -179,15 +218,18 @@ class Lease:
     label: str
     ready: threading.Event = field(default_factory=threading.Event)
     revoked: threading.Event = field(default_factory=threading.Event)
-    office_documents: set[Path] = field(default_factory=set)
+    external_released: threading.Event = field(default_factory=threading.Event)
+    released: threading.Event = field(default_factory=threading.Event)
+    office_documents: dict[Path, object] = field(default_factory=dict)
 
 
 class WindowsRealDesktop:
-    def __init__(self, policy, desktop=None, label="this Windows desktop", office_paths=None):
+    def __init__(self, policy, desktop=None, label="this Windows desktop", office_paths=None, *, external_handoff=False):
         self.policy = policy
         self.desktop = desktop if desktop is not None else InteractiveDesktop()
         self.label = label
         self.office_paths = office_paths
+        self.external_handoff = external_handoff
         self.registry = real_desktop_tools.registry()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cindro-desktop")
         self.active: Future | None = None
@@ -225,8 +267,16 @@ class WindowsRealDesktop:
                         active.result()
                     except Exception:
                         pass  # The signed action reports its own result.
+                if lease.office_documents:
+                    self.worker.submit(lease.office_documents.clear).result()
+                while backend_windows.release_all()["pending"]:
+                    time.sleep(0.1)
+                if self.external_handoff and lease.ready.is_set():
+                    lease.external_released.wait()
+                lease.released.set()
             finally:
-                _DESKTOP_OWNER.release()
+                if lease.released.is_set():
+                    _DESKTOP_OWNER.release()
 
     async def report(self) -> dict:
         enabled, revision = self.policy()
@@ -241,6 +291,7 @@ class WindowsRealDesktop:
         for name, description in (
             (_BEGIN, "Ask the person at the Windows laptop to lend its real desktop to this task."),
             (_END, "Release this task's real Windows desktop lease and all held input."),
+            (_BIND, "Bind the exact foreground Windows window and focus for a signed input or UI operation."),
         ):
             tools.append({"name": name, "description": description, "schemaVersion": 1, "available": available,
                           "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -273,7 +324,7 @@ class WindowsRealDesktop:
         if (args["environment"] != ENVIRONMENT or self.policy() != (True, args["local_permission_revision"]) or
                 not self.desktop.available()):
             raise PermissionError("Real Windows desktop lending is unavailable")
-        name, arguments = args["tool"], args["arguments"]
+        name, arguments = args["tool"], dict(args["arguments"])
         if name == _BEGIN and not arguments:
             return await self._begin(auth)
         lease = self.lease
@@ -281,12 +332,10 @@ class WindowsRealDesktop:
             raise PermissionError("This task does not own the real Windows desktop")
         if name == _END and not arguments:
             lease.revoked.set()
+            if not await asyncio.to_thread(lease.released.wait, 2):
+                raise OperationUncertain("Windows has not confirmed desktop hand-back")
             if self.monitor is not None:
                 await asyncio.to_thread(self.monitor.join, 2)
-                if self.monitor.is_alive():
-                    raise OperationUncertain("Windows has not confirmed desktop hand-back")
-            if self.active is not None and not self.active.done():
-                raise OperationUncertain("A dispatched desktop operation is still finalizing")
             return {"state": "released"}
         if (not lease.ready.is_set() or not self._valid(lease) or
                 (self.active is not None and not self.active.done())):
@@ -297,16 +346,48 @@ class WindowsRealDesktop:
                 raise PermissionError("The real Windows desktop lease or request expired")
 
         permit()
+        if name == _BIND and not arguments:
+            hwnd, fingerprint = self.desktop.foreground_window()
+            permit()
+            return {"window_id": f"win:{hwnd}", "window_scope": fingerprint}
+        expected = arguments.pop("window_scope", None)
+        if name in real_desktop_tools.FOREGROUND_BOUND and (not isinstance(expected, str) or
+                not re.fullmatch(r"[a-f0-9]{64}", expected)):
+            raise PermissionError("Bind the foreground window before authorizing this operation")
+        if expected is not None and name not in real_desktop_tools.FOREGROUND_BOUND:
+            raise ValueError("This operation does not use a foreground scope")
+
+        def permit_target():
+            permit()
+            if expected is not None and self.desktop.foreground_window()[1] != expected:
+                raise PermissionError("The authorized Windows window or control is no longer focused")
 
         def run():
-            token = backend_windows.input_permit.set(permit)
+            token = backend_windows.input_permit.set(permit_target)
+            pointer_token = None
             try:
                 if name in office._TOOLS and self.office_paths is not None:
                     core = office.roots(args.get("approved_directories"))
                     roots = office.shared_roots(self.office_paths(), core)
                     result = asyncio.run(office.execute(self.registry, name, arguments, roots, permit, lease.office_documents))
                 else:
-                    result = asyncio.run(real_desktop_tools.execute(self.registry, name, arguments, permit=permit))
+                    if expected is not None:
+                        permit_target()
+                        hwnd, fingerprint = self.desktop.foreground_window()
+                        if fingerprint != expected:
+                            raise PermissionError("The authorized Windows application changed")
+                        if name in real_desktop_tools.POINTER_BOUND or name == "ui_click":
+                            pointer_token = backend_windows.pointer_permit.set(
+                                lambda point: self.desktop.check_pointer(hwnd, point))
+                        if name.startswith(("ui_", "sheet_")) and name != "ui_focused":
+                            if arguments.get("window", "foreground") not in {"foreground", f"win:{hwnd}"}:
+                                raise PermissionError("The requested control is outside the signed window")
+                            if arguments.get("eid") and arguments["eid"].split(":", 1)[0] != str(hwnd):
+                                raise PermissionError("The requested UI Automation element belongs to another window")
+                            handler = self.registry._tool_manager.get_tool(name)
+                            if handler and "window" in handler.parameters["properties"]:
+                                arguments["window"] = f"win:{hwnd}"
+                    result = asyncio.run(real_desktop_tools.execute(self.registry, name, arguments, permit=permit_target))
                 permit()
                 if result.get("error"):
                     raise OperationUncertain("The desktop backend did not confirm the operation")
@@ -314,6 +395,8 @@ class WindowsRealDesktop:
             except PermissionError:
                 raise OperationUncertain("Real desktop control ended during execution") from None
             finally:
+                if pointer_token is not None:
+                    backend_windows.pointer_permit.reset(pointer_token)
                 backend_windows.input_permit.reset(token)
                 if not self._valid(lease):
                     backend_windows.release_all()

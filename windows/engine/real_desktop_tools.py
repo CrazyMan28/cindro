@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import re
 
 from mcp.server.fastmcp import FastMCP, Image
 
@@ -27,6 +28,11 @@ sheet_set_cell sheet_shortcut
 """.split())
 _OCR = {"click_text", "screen_find_text", "screen_ocr"}
 _IMAGE_TOOLS = {"clipboard_get", "desktop_screenshot", "window_screenshot"}
+POINTER_BOUND = frozenset({"click_text", "mouse_click", "mouse_click_ex", "mouse_down", "mouse_drag",
+    "mouse_drag_smooth", "mouse_hover", "mouse_move", "mouse_up", "scroll", "scroll_smooth"})
+FOREGROUND_BOUND = frozenset({"key_down", "key_press", "type_text", "type_text_paced", "ui_focused",
+    "ui_click", "ui_set_value", "ui_toggle", "ui_expand", "ui_select"} |
+    {name for name in _REAL_TOOLS if name.startswith("sheet_")}) | POINTER_BOUND
 
 
 def registry() -> FastMCP:
@@ -48,8 +54,14 @@ async def catalog(mcp: FastMCP, *, available: bool, detected: set[str] | None = 
         description = tool.description or tool.name
         if tool.name == "app_launch":
             properties["app"] = {"type": "string", "minLength": 1, "maxLength": 160}
-            description = "Launch an installed app by its exact name from app_list."
+            properties["app_ref"] = {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+            schema["required"] = [*schema.get("required", []), "app_ref"]
+            description = "Launch a pinned installed app using its exact name and app_ref from app_list."
         schema.update(properties=properties, additionalProperties=False)
+        if tool.name in FOREGROUND_BOUND:
+            properties["window_scope"] = {"type": "string", "pattern": "^[a-f0-9]{64}$",
+                                          "description": "Current window fingerprint from real_desktop_bind_window"}
+            schema["required"] = [*schema.get("required", []), "window_scope"]
         descriptor = {"name": tool.name, "description": description,
                       "schemaVersion": 1, "inputSchema": schema, "outputSchema": {"type": "object"},
                       "available": available and (detected is None or tool.name in detected),
@@ -80,7 +92,8 @@ async def execute(mcp: FastMCP, tool: str, arguments: dict, *, permit) -> dict:
     if handler is None:
         raise ValueError("This Windows desktop backend is unavailable")
     properties = handler.parameters.get("properties", {})
-    if set(arguments) - (properties.keys() - {"which", "session_name"}):
+    provider_fields = {"app_ref"} if tool == "app_launch" else set()
+    if set(arguments) - ((properties.keys() - {"which", "session_name"}) | provider_fields):
         raise ValueError("The Windows desktop arguments contain an unknown field")
     bound = dict(arguments)
     limits = {"repeat": 40, "amount": 120, "steps": 80, "step_delay_ms": 250, "hold_ms": 3000,
@@ -103,19 +116,22 @@ async def execute(mcp: FastMCP, tool: str, arguments: dict, *, permit) -> dict:
         search = bound.get("filter")
         if search is not None and (not isinstance(search, str) or len(search) > 160):
             raise ValueError("Invalid application filter")
-        entries = win_platform.list_apps(search)
+        entries = win_platform.lent_applications(search)
         permit()
-        names = [{"name": entry["name"]} for entry in entries[:300]]
+        names = [{"name": item["name"], "app_ref": item["app_ref"]} for item in entries[:300]]
         return {"count": len(names), "apps": names}
     if tool == "app_launch":
         app = bound.get("app")
-        if not isinstance(app, str) or not 0 < len(app) <= 160:
-            raise ValueError("Specify an exact installed application name")
-        entries = [entry for entry in win_platform.list_apps() if entry["name"].casefold() == app.casefold()]
-        if len(entries) != 1:
-            raise ValueError("Choose an exact installed application name from app_list")
+        ref = bound.get("app_ref")
+        if (not isinstance(app, str) or not 0 < len(app) <= 160 or
+                not isinstance(ref, str) or not re.fullmatch(r"[a-f0-9]{64}", ref)):
+            raise ValueError("Specify an exact installed application name and app_ref")
+        entry = next((item for item in win_platform.lent_applications(app)
+                      if item["name"] == app and item["app_ref"] == ref), None)
+        if entry is None:
+            raise PermissionError("The approved application identity is no longer available")
         permit()
-        return win_platform.launch_registered(entries[0], bound.get("wait_for_window", True))
+        return win_platform.launch_lent_application(entry, bound.get("wait_for_window", True))
     if tool in _IMAGE_TOOLS and "max_width" in properties:
         width = bound.get("max_width")
         if width is None:

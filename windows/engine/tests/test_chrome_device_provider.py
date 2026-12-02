@@ -32,11 +32,11 @@ def test_browser_channel_pins_one_profile(tmp_path):
     broker = ChromeChannel(tmp_path)
     assert broker.accepts_token(broker.token)
     assert not broker.accepts_token("untrusted")
-    assert broker.accepts_hello({"profileId": first})
+    assert broker.accepts_hello({"profileId": first, "pairedSecurity": 1})
     instance = broker.instance
-    assert not broker.accepts_hello({"profileId": second})
-    assert broker.accepts_hello({"profileId": first}) and broker.instance != instance
-    assert not ChromeChannel(tmp_path).accepts_hello({"profileId": second})
+    assert not broker.accepts_hello({"profileId": second, "pairedSecurity": 1})
+    assert broker.accepts_hello({"profileId": first, "pairedSecurity": 1}) and broker.instance != instance
+    assert not ChromeChannel(tmp_path).accepts_hello({"profileId": second, "pairedSecurity": 1})
     assert origin("https://example.test:443/home") == "https://example.test"
     for unsafe in ("https://example.test@other.test", "chrome://settings", "https://example.test\\@other.test"):
         with pytest.raises(ValueError):
@@ -96,7 +96,7 @@ def test_paired_browser_rejects_old_document_on_real_chrome(tmp_path, monkeypatc
     import backend_windows
 
     monkeypatch.setattr(bridge, "paired_channel", None)
-    monkeypatch.setattr(backend_windows, "release_all", lambda: {})
+    monkeypatch.setattr(backend_windows, "release_all", lambda: {"pending": 0})
     http = ThreadingHTTPServer(("127.0.0.1", 0), Page)
     http.outside_hits = 0
     http.uploaded = b""

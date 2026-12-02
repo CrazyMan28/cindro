@@ -417,6 +417,24 @@ QJsonObject ControlServer::remoteDeviceEnvironment(const QJsonObject &report, co
     return {};
 }
 
+Decision ControlServer::decideRemoteDeviceOperation(const CanonicalAction &transport, const QString &sessionId,
+                                                     bool dryRun, bool *judgePending)
+{
+    const auto transportDecision = decideAction(transport, sessionId, true);
+    if (transportDecision.decision == QStringLiteral("deny"))
+        return transportDecision;
+    auto operation = transport;
+    operation.tool = desktopPolicyName(transport.args.value(QStringLiteral("tool")).toString());
+    operation.args = transport.args.value(QStringLiteral("arguments")).toObject();
+    // Use the same operation identity as local desktop tools for policy cuts.
+    // The separate device grant and signed transport approval still apply.
+    const auto decision = decideAction(operation, sessionId, dryRun);
+    if (judgePending)
+        *judgePending = m_judgeProfile && !m_policy.judgeShadow() &&
+            m_judgeInflight.contains(judgeKey(operation.hash(), decision.policyRev, sessionId));
+    return decision;
+}
+
 QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
 {
     QJsonArray inventory;
@@ -458,7 +476,7 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
                 if (row && authorized) {
                     auto preview = nativeToolAction(*row, operationName, {{QStringLiteral("tool"), name}});
                     preview.target = target;
-                    authorized = decideAction(preview, row->id, true).decision != QStringLiteral("deny");
+                    authorized = decideRemoteDeviceOperation(preview, row->id, true).decision != QStringLiteral("deny");
                 }
                 const bool ready = connected && !live.report.isEmpty() && pinned && authorized &&
                     !isRemoteControlTool(name) && tool.value(QStringLiteral("available")).toBool();
@@ -492,6 +510,14 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
                 (providerDevice && live.report.isEmpty() ? QStringLiteral("connecting") : QStringLiteral("online")) : QStringLiteral("offline")},
             {QStringLiteral("last_seen"), qMax(qMax(live.lastSeen, device.providerSeen), device.lastSeen)},
             {QStringLiteral("ready_tools"), readyTools}, {QStringLiteral("environments"), environments}};
+        if (row) {
+            for (const auto &key : {QStringLiteral("name"), QStringLiteral("platform"), QStringLiteral("kind"),
+                                    QStringLiteral("provider"), QStringLiteral("provider_version")}) {
+                const auto value = info.value(key).toString().left(120);
+                info.insert(key, InjectionGuard::shouldGate(InjectionGuard::scanText(value))
+                    ? QStringLiteral("[withheld]") : Redactor::redact(value));
+            }
+        }
         if (!row && providerDevice) {
             info.insert(QStringLiteral("manifest_hash"), hash);
             info.insert(QStringLiteral("pinned"), pinned);
@@ -580,7 +606,7 @@ QJsonArray ControlServer::remoteDeviceTools(const SessionRow &row)
             continue;
         auto preview = nativeToolAction(row, operationName, {{QStringLiteral("tool"), name}});
         preview.target = QStringLiteral("device:") + id + QLatin1Char('/') + environmentId;
-        if (decideAction(preview, row.id, true).decision == QStringLiteral("deny"))
+        if (decideRemoteDeviceOperation(preview, row.id, true).decision == QStringLiteral("deny"))
             continue;
         // The provider validates the full schema locally. Model-facing schemas
         // omit descriptive metadata supplied by the device.
@@ -670,7 +696,7 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
             return false;
         auto preview = nativeToolAction(row, operationName, {{QStringLiteral("tool"), name}});
         preview.target = access.target;
-        return decideAction(preview, row.id, true).decision != QStringLiteral("deny");
+        return decideRemoteDeviceOperation(preview, row.id, true).decision != QStringLiteral("deny");
     });
     if (tool == QStringLiteral("select_target")) {
         if (args != target)
@@ -758,7 +784,8 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         action.args.insert(QStringLiteral("approved_directories"), QJsonArray::fromStringList(lend.approvedDirs));
     if (execution)
         action.source = execution->details.value(QStringLiteral("origin")).toString();
-    auto decision = decideAction(action, row.id, execution != nullptr);
+    bool judgePending = false;
+    auto decision = decideRemoteDeviceOperation(action, row.id, false, &judgePending);
     if (decision.decision == QStringLiteral("deny"))
         return Response::failure(0, QStringLiteral("policy_denied"), decision.reason);
     if (!execution) {
@@ -776,7 +803,7 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     if (execution->hash != action.hash() || execution->policyRev != decision.policyRev ||
         execution->approvalId.isEmpty())
         return remoteError("authorization_changed", "The device schema, permission or task changed before execution.");
-    if (live.report.isEmpty() || std::any_of(m_remoteCalls.cbegin(), m_remoteCalls.cend(), [&id](const auto &call) {
+    if (judgePending || live.report.isEmpty() || std::any_of(m_remoteCalls.cbegin(), m_remoteCalls.cend(), [&id](const auto &call) {
             return call.deviceId == id;
         }))
         return Response::deferredReply(0); // neither offline nor busy work holds a runner slot
@@ -838,7 +865,7 @@ bool ControlServer::remoteDeviceResultAllowed(const ActionRow &action)
         args.value(QStringLiteral("local_permission_revision")) == environment.value(QStringLiteral("permission_revision")) &&
         pin.value(QStringLiteral("schema_hash")) == deviceProviderManifestHash(report) && args.value(QStringLiteral("manifest_hash")) == pin.value(QStringLiteral("schema_hash")) &&
         args.value(QStringLiteral("pin_revision")) == pin.value(QStringLiteral("approved_at")) && action.policyRev == m_policy.rev() &&
-        decideAction(canonical, row->id, true).decision != QStringLiteral("deny");
+        decideRemoteDeviceOperation(canonical, row->id, true).decision != QStringLiteral("deny");
 }
 
 } // namespace jarvis

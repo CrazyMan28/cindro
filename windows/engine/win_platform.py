@@ -18,10 +18,13 @@ from __future__ import annotations
 import csv
 import difflib
 import html
+import hashlib
 import importlib
 import io
 import json
 import os
+from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -505,6 +508,79 @@ def list_apps(filter_text: str | None = None) -> list[dict]:
         ft = filter_text.lower()
         out = [a for a in out if ft in a["name"].lower() or ft in a["id"].lower()]
     return out
+
+
+_PACKAGE_APP = re.compile(r"[A-Za-z0-9_.-]+_[a-z0-9]{13}![A-Za-z0-9_.-]+")
+
+
+def _machine_executable(path: str) -> Path | None:
+    try:
+        source = Path(path)
+        if not source.is_absolute():
+            return None
+        target = source.resolve(strict=True)
+        if target.suffix.casefold() != ".exe" or not target.is_file():
+            return None
+        roots = [Path(value).resolve(strict=True) for variable in
+                 ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")
+                 if (value := os.environ.get(variable)) and Path(value).is_dir()]
+        if any(target.is_relative_to(root) for root in roots):
+            return target
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def lent_applications(search: str | None = None) -> list[dict]:
+    """List packaged apps and direct machine-installed executable targets."""
+    out = {}
+    program_data = os.environ.get("ProgramData")
+    shortcut_root = (Path(program_data) / r"Microsoft\Windows\Start Menu\Programs").resolve() if program_data else None
+    for entry in [*list_apps(search), *_start_menu_lnks()]:
+        name, identifier = entry["name"], entry["id"]
+        if name.casefold() in out or (search and search.casefold() not in f"{name} {identifier}".casefold()):
+            continue
+        if _PACKAGE_APP.fullmatch(identifier):
+            kind, target = "aumid", identifier
+        else:
+            path = Path(identifier)
+            if path.suffix.casefold() == ".lnk" and shortcut_root and path.is_absolute():
+                try:
+                    if not path.resolve(strict=True).is_relative_to(shortcut_root):
+                        continue
+                    pythoncom = _mod("pythoncom")
+                    pythoncom.CoInitialize()
+                    try:
+                        shortcut = _mod("win32com.client").Dispatch("WScript.Shell").CreateShortcut(str(path))
+                        identifier = shortcut.TargetPath if not shortcut.Arguments else ""
+                        del shortcut
+                    finally:
+                        pythoncom.CoUninitialize()
+                except Exception:
+                    continue
+            executable = _machine_executable(identifier)
+            if executable is None:
+                continue
+            kind, target = "installed_executable", str(executable)
+        fingerprint = hashlib.sha256(json.dumps([name, kind, target], ensure_ascii=False).encode("utf-8")).hexdigest()
+        out[name.casefold()] = {"name": name, "app_ref": fingerprint, "kind": kind, "target": target}
+    return sorted(out.values(), key=lambda entry: entry["name"].casefold())
+
+
+def launch_lent_application(entry: dict, wait_for_window: bool) -> dict:
+    from windows_file_scope import pinned_path
+
+    before = {window["id"] for window in _host_windows()} if wait_for_window else set()
+    target = entry["target"]
+    if entry["kind"] == "aumid":
+        explorer = Path(os.environ["SystemRoot"]) / "explorer.exe"
+        _bw._check_input_permit()
+        subprocess.Popen([str(explorer), f"shell:AppsFolder\\{target}"], creationflags=_CREATE_NO_WINDOW)
+    else:
+        with pinned_path(Path(target), single_link=False):
+            _bw._check_input_permit()
+            subprocess.Popen([target], executable=target, cwd=str(Path(target).parent))
+    return _launch_result(entry["name"], entry["kind"], before, wait_for_window, 10.0)
 
 
 def match_app(app: str, apps: list[dict]) -> dict | None:

@@ -111,6 +111,20 @@ def _rect(ctl) -> list[int]:
         return [0, 0, 0, 0]
 
 
+def _password_control(ctl) -> bool:
+    try:
+        # UIA_IsPasswordPropertyId
+        return ctl.GetPropertyValue(30019) is True
+    except Exception:
+        return False
+
+
+def _writable_control(ctl, eid: str):
+    if _bw.input_permit.get() is not None and _password_control(ctl):
+        raise PermissionError("Windows UI Automation identified a protected password control")
+    return ctl, eid
+
+
 def _describe(ctl, eid: str, depth: int, with_patterns: bool = True) -> dict:
     node = {"eid": eid, "depth": depth, "name": (ctl.Name or "")[:200],
             "type": (ctl.ControlTypeName or "").replace("Control", ""),
@@ -128,7 +142,7 @@ def _describe(ctl, eid: str, depth: int, with_patterns: bool = True) -> dict:
                  if (p := _pat(ctl, pattern)) is not None}
         if found:
             node["patterns"] = list(found)
-        if "value" in found:
+        if "value" in found and not _password_control(ctl):
             try:
                 v = found["value"].Value
                 if v:
@@ -244,9 +258,10 @@ def _resolve(eid: str | None, name: str | None, control_type: str | None,
         if ctl is not None:
             try:
                 ctl.Name  # still alive?
-                return ctl, eid
             except Exception:
                 pass
+            else:
+                return _writable_control(ctl, eid)
         hwnd, path = parse_eid(eid)
         ctl = auto.ControlFromHandle(hwnd)
         for i in path:
@@ -255,14 +270,14 @@ def _resolve(eid: str | None, name: str | None, control_type: str | None,
                 raise RuntimeError(f"element {eid!r} no longer exists (UI changed) -- "
                                    "re-run ui_tree/ui_find")
             ctl = kids[i]
-        return ctl, eid
+        return _writable_control(ctl, eid)
     res = find(name=name, control_type=control_type, automation_id=automation_id,
                window=window, max_results=1)
     if not res["elements"]:
         raise RuntimeError(f"no element matches name={name!r} type={control_type!r} "
                            f"aid={automation_id!r} in {res['window']}")
     e = res["elements"][0]["eid"]
-    return _CACHE[e], e
+    return _writable_control(_CACHE[e], e)
 
 
 def _center(ctl) -> tuple[int, int]:

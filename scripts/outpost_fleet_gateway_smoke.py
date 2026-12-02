@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise signed fleet calls across a real jarvisd, Outpost relay, and Go agent.
+"""Exercise the Core boundary for legacy Outpost tools with a real relay and Go agent.
 
 env -u PYTHONPATH uv run --with websockets --with pynacl --with cryptography \
     python scripts/outpost_fleet_gateway_smoke.py --jarvisd build/daemon/jarvisd
@@ -11,19 +11,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
 import json
 import os
 from pathlib import Path
 import re
 import shlex
-import struct
 import subprocess
 import tempfile
 
 from mcp_gateway_smoke import gw, tool_text
 from outpost_lend_toggle import http, _up
-from smoke_lib import Daemon, admin_allow, control, find_jarvisd, free_port, wait_for
+from smoke_lib import Daemon, control, find_jarvisd, free_port, wait_for
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -36,12 +34,6 @@ def stop(process):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-
-
-def approval_id(response):
-    found = re.search(r"Waiting for approval \(([^)]+)\)", tool_text(response))
-    assert response["result"].get("isError") and found, tool_text(response)
-    return found.group(1)
 
 
 async def smoke(jarvisd, x11_size):
@@ -111,32 +103,14 @@ async def smoke(jarvisd, x11_size):
                 assert code == 200, (method, code, response)
                 return response
 
-            async def ask_shell(marker):
-                call = await mcp("tools/call", {"name": "outpost__outpost_exec", "arguments": {
-                    "machine": machine, "cmd": "touch " + shlex.quote(str(marker)),
-                }})
-                assert not marker.exists()
-                return approval_id(call)
-
             async def inventory():
                 result = await mcp("tools/call", {"name": "remote__list_devices", "arguments": {}})
                 return json.loads(tool_text(result))["devices"]
 
-            async def approve(id_value, expected):
-                allowed = await admin_allow(admin, {"approval_id": id_value})
-                assert "__error__" not in allowed, allowed
-
-                async def state():
-                    response = await admin.call("approval.status", {"approval_id": id_value})
-                    return response if response.get("action_state") in {"completed", "failed"} else None
-
-                response = await wait_for(state, 15)
-                assert response and response["action_state"] == expected, response
-                return response
-
             await mcp("initialize")
             tools = await mcp("tools/list")
-            assert "outpost__outpost_exec" in [tool["name"] for tool in tools["result"]["tools"]]
+            tool_names = {tool["name"] for tool in tools["result"]["tools"]}
+            assert {"outpost__outpost_exec", "outpost__outpost_screenshot"}.isdisjoint(tool_names)
             route = await mcp("tools/call", {"name": "fleet__route",
                 "arguments": {"machine_id": machine, "capability": "exec"}})
             assert not route["result"].get("isError"), tool_text(route)
@@ -144,48 +118,29 @@ async def smoke(jarvisd, x11_size):
             assert "connection_generation" not in model_route and "approved_dirs" not in model_route, model_route
             print("PASS  Core MCP selected the exact enrolled Go agent", flush=True)
             known = next(row for row in await inventory() if row["device_id"] == machine)
-            assert known["state"] == "ready" and known["route"] == "fleet__route", known
-            assert {"name": "outpost__outpost_exec", "state": "approval_required"} in known["environments"][0]["tools"], known
-            print("PASS  the same bot can see its authorized Outpost agent in the device inventory", flush=True)
+            assert known["online"] and known["operator_only"] and known["route"] == "fleet__route", known
+            assert not known["environments"][0]["tools"], known
+            print("PASS  the bot can see its enrolled legacy Outpost agent as operator-only", flush=True)
 
             marker = root / "approved"
-            await approve(await ask_shell(marker), "completed")
-            assert marker.exists()
-            print("PASS  signed Core approval reached the selected Go agent", flush=True)
-
-            stale_marker = root / "stale"
-            stale_approval = await ask_shell(stale_marker)
-            old_generation = await generation()
-            assert (await api("PUT", fleet_url, {**enrollment, "approved_dirs": [str(root)]}))[0] == 200
-
-            async def reconnected():
-                current = await generation()
-                return current and current != old_generation
-
-            assert await wait_for(reconnected, 15), "Go agent failed to reconnect"
-            await approve(stale_approval, "failed")
-            assert not stale_marker.exists()
-            print("PASS  signed approval on the replaced connection was refused", flush=True)
-
+            call = {"name": "outpost__outpost_exec", "arguments": {
+                "machine": machine, "cmd": "touch " + shlex.quote(str(marker)),
+            }}
+            denied = await mcp("tools/call", call)
+            assert denied["result"].get("isError") and not marker.exists(), denied
             if x11_size:
                 capture = {"name": "outpost__outpost_screenshot", "arguments": {"machine": machine}}
-                capture_approval = approval_id(await mcp("tools/call", capture))
-                receipt = await approve(capture_approval, "completed")
-                response = (await mcp("tools/call", capture))["result"]
-                image = next((item for item in response.get("content", []) if item["type"] == "image"), None)
-                assert not response.get("isError") and image and image["mimeType"] == "image/png"
-                png = base64.b64decode(image["data"], validate=True)
-                assert png.startswith(b"\x89PNG\r\n\x1a\n") and struct.unpack(">II", png[16:24]) == x11_size
-                assert image["data"] not in json.dumps(receipt), "approval record contains screenshot pixels"
-                assert approval_id(await mcp("tools/call", capture)) != capture_approval
-                print(f"PASS  signed one-use {x11_size[0]}×{x11_size[1]} PNG through Core MCP", flush=True)
+                assert (await mcp("tools/call", capture))["result"].get("isError")
+            operator_result = await admin.call("outpost.exec", call["arguments"])
+            assert "__error__" not in operator_result and marker.exists(), operator_result
+            print("PASS  cached bot calls are denied while the authenticated operator path still works", flush=True)
 
             stop(agent)
 
             async def offline():
                 for row in await inventory():
                     if row["device_id"] == machine and row["state"] == "offline":
-                        return {"name": "outpost__outpost_exec", "state": "offline"} in row["environments"][0]["tools"]
+                        return row["operator_only"] and not row["environments"][0]["tools"]
                 return False
 
             assert await wait_for(offline, 10)

@@ -19,13 +19,14 @@ function openManagedSocket(port, token, profileId) {
       event: "hello",
       params: {
         extVersion: chrome.runtime.getManifest().version, userAgent: navigator.userAgent,
-        visual: CINDRO_VISUAL_VERSION, pageTools: 1, profileId,
+        visual: CINDRO_VISUAL_VERSION, pageTools: 1, profileId, ...(profileId ? { pairedSecurity: 1 } : {}),
       },
     }));
   };
   sock.onmessage = (event) => onCommand(sock, event.data);
   sock.onclose = () => {
-    cancelSocketCommands(sock).catch(() => {});
+    if (profileId) HANDLERS["control.user"]({ held: true }).catch(() => {});
+    else cancelSocketCommands(sock).catch(() => {});
     if (managedSockets.get(port)?.sock === sock) managedSockets.delete(port);
     setBadge([...managedSockets.values()].some(({ sock }) => sock.readyState === WebSocket.OPEN));
   };

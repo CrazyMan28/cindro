@@ -76,8 +76,11 @@ def stage_extension(source: Path, target: Path) -> None:
     manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
     for name in ("content.js", "managed.js", "page_tools.js", "paired.html", "paired.js", "sw.js", "visual.js"):
         shutil.copyfile(source / name, target / name)
-    manifest.update(name="Cindro Paired Chrome", key=_EXTENSION_KEY)
+    manifest.update(name="Cindro Paired Chrome", version="0.3.4", key=_EXTENSION_KEY)
     manifest.pop("options_page", None)
+    manifest["permissions"].append("declarativeNetRequestWithHostAccess")
+    for script in manifest["content_scripts"]:
+        script["all_frames"] = True
     manifest["action"]["default_popup"] = "paired.html"
     _write(target / "manifest.json", manifest)
 
@@ -96,8 +99,10 @@ class ChromeChannel:
         return hmac.compare_digest(token.encode(), self.token.encode())
 
     def accepts_hello(self, hello: dict) -> bool:
-        profile = hello.get("profileId") if isinstance(hello, dict) else None
-        if not isinstance(profile, str) or not re.fullmatch(r"[a-f0-9-]{36}", profile):
+        if not isinstance(hello, dict):
+            return False
+        profile = hello.get("profileId")
+        if hello.get("pairedSecurity") != 1 or not isinstance(profile, str) or not re.fullmatch(r"[a-f0-9-]{36}", profile):
             return False
         pin = self.root / "chrome-profile.json"
         if pin.exists():
@@ -119,7 +124,7 @@ class WindowsChrome:
         self.origins = allowed_origins
         self.uploads = uploads or (lambda: ())
         self.downloads = downloads or (lambda: False)
-        self.authority = WindowsRealDesktop(policy, desktop=desktop, label="the enrolled Chrome profile")
+        self.authority = WindowsRealDesktop(policy, desktop=desktop, label="the enrolled Chrome profile", external_handoff=True)
         self.channel = ChromeChannel(root)
         self.registry = FastMCP("cindro-windows-chrome")
         tools_browser.register(self.registry)
@@ -156,10 +161,10 @@ class WindowsChrome:
     async def _stop_server(self):
         if self.server_task is None:
             return
-        try:
-            await self._pause()
-        except OperationUncertain:
-            pass
+        lease = self.authority.lease
+        if lease is not None and lease.ready.is_set() and not lease.external_released.is_set():
+            lease.revoked.set()
+            await asyncio.to_thread(lease.external_released.wait, 4)
         self.server.should_exit = True
         self.ping_task.cancel()
         try:
@@ -275,18 +280,26 @@ class WindowsChrome:
                 await asyncio.sleep(0.05)
         finally:
             lease.revoked.set()
-            await self._pause()
+            await self._pause(lease)
 
-    async def _pause(self):
+    async def _pause(self, lease):
         self.owner_instance = ""
         self.inspections.clear()
         self.download_receipts.clear()
-        if bridge.connected:
-            try:
-                await self._control(True)
-            except Exception:
-                await bridge.disconnect()
-                raise OperationUncertain("Chrome did not confirm that input stopped") from None
+        while True:
+            if bridge.connected:
+                try:
+                    await self._control(True)
+                except (RuntimeError, TimeoutError):
+                    await bridge.disconnect()
+                else:
+                    lease.external_released.set()
+                    return
+            await asyncio.sleep(0.25)
+
+    def _track_handback(self, lease):
+        self.watcher = asyncio.create_task(self._pause(lease))
+        self.watcher.add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
 
     @staticmethod
     async def _control(held: bool) -> None:
@@ -318,15 +331,15 @@ class WindowsChrome:
                 return result
             except BaseException:
                 lease.revoked.set()
-                await self._pause()
+                self._track_handback(lease)
                 raise
         lease = self.authority.lease
         if lease is None or lease.owner != self.authority._owner(auth):
             raise PermissionError("This task does not own the Chrome lease")
         if name == "browser_lend_end" and not args:
             lease.revoked.set()
-            if self.watcher is not None:
-                await asyncio.shield(self.watcher)
+            if not await asyncio.to_thread(lease.released.wait, 5):
+                raise OperationUncertain("Windows has not confirmed browser hand-back")
             return {"state": "released"}
 
         def permit():
@@ -430,6 +443,8 @@ class WindowsChrome:
             raise PermissionError("Downloads must come from the current document origin")
         if (not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,95}", filename) or
                 filename.rstrip(" .") != filename or Path(filename).is_reserved() or
+                Path(filename).suffix.casefold() not in {".csv", ".gif", ".jpeg", ".jpg", ".json",
+                    ".pdf", ".png", ".tsv", ".txt", ".webp"} or
                 re.fullmatch(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", filename)):
             raise ValueError("Choose one regular filename for the Cindro Downloads folder")
         try:
@@ -539,3 +554,6 @@ class WindowsChrome:
         await self.disconnected()
         async with self.server_lock:
             await self._stop_server()
+        if self.watcher is not None and not self.watcher.done():
+            self.watcher.cancel()
+            await asyncio.gather(self.watcher, return_exceptions=True)

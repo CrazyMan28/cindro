@@ -296,34 +296,54 @@ def main(argv: list[str]) -> None:
     root.mkdir(parents=True, exist_ok=True)
     path = root / "provider.json"
     pending = root / "provider-rotation.json"
+    enrolling = root / "provider-enrollment.json"
     if options.enroll:
-        if path.exists():
-            raise SystemExit("This Windows provider is already enrolled.")
-        url = input("Core device WebSocket URL: ").strip()
-        fingerprint = input("Core pairing fingerprint: ").strip().lower()
-        if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
-            raise SystemExit("Invalid Core fingerprint.")
-        identity = Identity(Ed25519PrivateKey.generate(), fingerprint)
-        name = input("Device name: ").strip() or os.environ.get("COMPUTERNAME", "Windows laptop")
-        code = getpass("Provider pairing code: ")
         with _config_lock(path):
             if path.exists():
                 raise SystemExit("This Windows provider is already enrolled.")
-            device_id = asyncio.run(enroll(url, identity, {"pair_code": code, "kind": "laptop", "platform": "windows", "name": name}))
-            protected = win32crypt.CryptProtectData(identity.private_key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
-            _save_config(path, {"core_url": url, "core_fingerprint": fingerprint, "lend_inventory": True, "device_id": device_id,
-                                "permission_revision": 1, "identity": base64.b64encode(protected).decode("ascii")})
+            config = _read_config(enrolling)
+            if not config:
+                url = input("Core device WebSocket URL: ").strip()
+                fingerprint = input("Core pairing fingerprint: ").strip().lower()
+                if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+                    raise SystemExit("Invalid Core fingerprint.")
+                key = Ed25519PrivateKey.generate()
+                device_id = hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()[:16]
+                protected = win32crypt.CryptProtectData(key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
+                config = {"core_url": url, "core_fingerprint": fingerprint, "lend_inventory": True, "device_id": device_id,
+                          "permission_revision": 1, "identity": base64.b64encode(protected).decode("ascii")}
+                _save_config(enrolling, config)
+            identity = _load_identity(config)
+            url = config["core_url"]
+            device_id = identity.device_id
+            try:
+                asyncio.run(verify_identity(url, identity))
+            except Exception:
+                name = input("Device name: ").strip() or os.environ.get("COMPUTERNAME", "Windows laptop")
+                code = getpass("Provider pairing code: ")
+                try:
+                    accepted_id = asyncio.run(enroll(url, identity, {"pair_code": code, "kind": "laptop", "platform": "windows", "name": name}))
+                    if accepted_id != device_id:
+                        raise ValueError("Core returned an unexpected device identity")
+                except Exception:
+                    try:
+                        asyncio.run(verify_identity(url, identity))
+                    except Exception:
+                        raise SystemExit("Enrollment was not confirmed. Run --enroll again to recover this staged key, or --forget to choose a different Core.") from None
+            _save_config(path, config)
+            enrolling.unlink(missing_ok=True)
         if getattr(sys, "frozen", False):
             subprocess.Popen([sys.executable, "--device-provider"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
         print(f"Windows inventory provider enrolled as {device_id}.")
         return
-    if not path.is_file():
-        return
     if options.forget:
         with _config_lock(path):
             path.unlink(missing_ok=True)
             pending.unlink(missing_ok=True)
+            enrolling.unlink(missing_ok=True)
+        return
+    if not path.is_file():
         return
     if options.rotate:
         if asyncio.run(_recover_rotation(path, pending, _read_config(path))):

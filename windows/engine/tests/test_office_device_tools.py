@@ -45,14 +45,14 @@ def test_office_handler_reads_the_signed_document_even_if_another_is_active(tmp_
     monkeypatch.setattr(win_office, "_app", lambda *args, **kwargs: app)
     registry = real_desktop_tools.registry()
     call = lambda args, opened: asyncio.run(office.execute(registry, "word_read", args, (folder,), lambda: None, opened))
-    result = call({"document_path": str(selected)}, {selected})
+    result = call({"document_path": str(selected)}, {selected: documents[1]})
     assert result["document"] == "allowed.docx" and result["text"] == "allowed"
     with pytest.raises(PermissionError):
-        call({"document_path": str(foreign)}, {foreign})
+        call({"document_path": str(foreign)}, {foreign: documents[0]})
     with pytest.raises(PermissionError):
-        call({"document_path": str(selected)}, set())
+        call({"document_path": str(selected)}, {})
     with pytest.raises(ValueError):
-        call({"document_path": str(selected), "doc": str(foreign)}, {selected})
+        call({"document_path": str(selected), "doc": str(foreign)}, {selected: documents[1]})
 
 
 def test_office_checks_package_and_excel_addresses(tmp_path):
