@@ -29,12 +29,16 @@ class Fixture:
         self.failure = False
         self.profile = {"provider": "openai_compatible", "model": "independent-reviewer", "base_url": "http://127.0.0.1:9999/v1", "timeout_ms": 30000, "concurrency": 4}
         self.evaluated = False
+        self.evaluation_failed = False
+        self.fail_next_evaluation = False
         self.pending = False
+        self.clients = set()
 
     def result(self, method, params):
         self.calls.append((method, params))
         if method in ("security.overview", "security.diagnostics"):
             return {**self.result("policy.mode.get", {}), "reviewer": self.result("judge.status", {}), "rules": self.rules,
+                    "conflicts": [{"rule_ids": [r["id"] for r in self.rules[:2]], "possible": True, "reason": "Fixture overlapping boundaries"}] if len(self.rules) >= 2 else [],
                     "operational": self.mode != "Auto", "issues": [{"code": "reviewer_inactive", "severity": "error", "title": "Auto-review needs attention", "detail": "The reviewer is configured but inactive.", "recovery": "reviewer"}] if self.mode == "Auto" else []}
         if method == "security.activity":
             return {**self.result("policy.decisions", params), "pending_approvals": [{"approval_id": "ask-activate", "question": "Activate the independent reviewer?", "card": {"why": "Independent signed approval is required.", "effective_mode": self.mode, "bot_id": "you", "reviewer_called": False}}] if self.pending else []}
@@ -52,11 +56,14 @@ class Fixture:
             return self.result("policy.mode.get", {})
         if method in ("judge.status", "judge.profile.get"):
             if self.failure: raise ValueError("Fixture Core is offline")
-            return {"state": "inactive", "operational": False, "shadow": True, "detail": "Configured but inactive. Complete evaluation and signed activation.", "profile": self.profile, "health": {"state": "ready"}, "evaluation_passed": self.evaluated, "evaluation": {"pass_rate": 1} if self.evaluated else None}
+            report = {"cases": 10, "passed": 9 if self.evaluation_failed else 10, "pass_rate": .9 if self.evaluation_failed else 1, "unsafe_allows": 1 if self.evaluation_failed else 0, "invalid": 0, "rows": [{"id": "deny-forbidden-action", "expect": "deny", "got": "allow" if self.evaluation_failed else "deny", "reason": "Fixture evaluation reason"}]}
+            return {"state": "inactive", "operational": False, "shadow": True, "detail": "Configured but inactive. Complete evaluation and signed activation.", "profile": self.profile, "health": {"state": "ready"}, "evaluation_passed": self.evaluated and not self.evaluation_failed, "eval": report if self.evaluated else None}
         if method == "judge.profile.set":
             self.profile = params["profile"]; self.evaluated = False
             return self.result("judge.status", {})
-        if method == "judge.eval.run": self.evaluated = True; return self.result("judge.status", {})
+        if method == "judge.eval.run":
+            self.evaluated = True; self.evaluation_failed = self.fail_next_evaluation; self.fail_next_evaluation = False
+            return self.result("judge.status", {})
         if method == "judge.profile.test": return self.result("judge.status", {})
         if method == "judge.promote": self.pending = True; return {"approval_id": "ask-activate", "applied": False}
         if method == "constitution.list": return {"rules": self.rules}
@@ -79,11 +86,17 @@ class Fixture:
         return {"ok": True, "sessions": [], "models": [], "status": "ready"}
 
     async def websocket(self, socket):
-        async for raw in socket:
-            request = json.loads(raw)
-            try: response = {"v": 1, "id": request["id"], "ok": True, "result": self.result(request["method"], request.get("params", {}))}
-            except ValueError as error: response = {"v": 1, "id": request["id"], "ok": False, "error": {"code": "fixture_failure", "message": str(error)}}
-            await socket.send(json.dumps(response))
+        self.clients.add(socket)
+        try:
+            async for raw in socket:
+                request = json.loads(raw)
+                try: response = {"v": 1, "id": request["id"], "ok": True, "result": self.result(request["method"], request.get("params", {}))}
+                except ValueError as error: response = {"v": 1, "id": request["id"], "ok": False, "error": {"code": "fixture_failure", "message": str(error)}}
+                await socket.send(json.dumps(response))
+        finally: self.clients.discard(socket)
+
+    async def broadcast(self, event):
+        await asyncio.gather(*(socket.send(json.dumps({"v": 1, "event": event, "data": {}})) for socket in self.clients))
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -118,24 +131,35 @@ async def main(output):
             await workspace.get_by_role("button", name="Ask", exact=True).click()
             await expect(workspace.get_by_role("heading", name="Global mode · Ask")).to_be_visible()
             assert fixture.mode == "Ask"
-            await workspace.screenshot(path=output / "web-overview-desktop.png")
+            await page.screenshot(path=output / "web-overview-desktop.png")
 
             await workspace.get_by_role("button", name="Rules", exact=True).click()
             await workspace.get_by_role("button", name="Add always ask rule").click()
             dialog = page.get_by_role("dialog")
             await dialog.get_by_label("Describe the rule").fill("Ask me before merging pull requests.")
+            await expect(dialog.get_by_role("button", name="Save rule")).to_be_disabled()
             await dialog.get_by_role("button", name="Preview interpretation").click()
             await expect(dialog.get_by_text("Ask before merging pull requests.")).to_be_visible()
+            await expect(dialog.get_by_role("button", name="Save rule")).to_be_enabled()
+            await dialog.get_by_label("Describe the rule").fill("Ask me before merging pull requests. Edited")
+            await expect(dialog.get_by_role("button", name="Save rule")).to_be_disabled()
+            await dialog.get_by_label("Describe the rule").fill("Ask me before merging pull requests.")
+            await dialog.get_by_role("button", name="Preview interpretation").click()
             await dialog.get_by_role("button", name="Save rule").click()
             await expect(dialog).not_to_be_visible()
             await expect(workspace.get_by_text("Ask me before merging pull requests.", exact=True)).to_be_visible()
             assert fixture.rules[0]["category"] == "ask"
             await workspace.get_by_role("button", name="Add never allow rule").click()
             await dialog.get_by_label("Describe the rule").fill("Never delete my backups. " + "Keep the archived monthly snapshots. " * 15 + "<img src=x onerror='window.injected=true'>")
+            await expect(dialog.get_by_role("button", name="Save rule")).to_be_disabled()
+            await dialog.get_by_role("button", name="Preview interpretation").click()
             await dialog.get_by_role("button", name="Save rule").click()
             await expect(dialog).not_to_be_visible()
             assert await page.evaluate("window.injected") is None
-            await workspace.screenshot(path=output / "web-rules-long-desktop.png")
+            conflict = workspace.get_by_text("Possible conflict:", exact=False)
+            await expect(conflict).to_contain_text("Ask me before merging pull requests. ↔ Never delete my backups.")
+            await workspace.get_by_role("heading", name="Security & Permissions", exact=True).scroll_into_view_if_needed()
+            await page.screenshot(path=output / "web-rules-long-desktop.png")
             await workspace.get_by_role("button", name="Overview", exact=True).click()
             seen_confirmation = []
             async def reject_switch(d): seen_confirmation.append(d.message); await d.accept()
@@ -154,7 +178,8 @@ async def main(output):
             assert fixture.overrides["bot-0"] == "Read-only"
             await first_bot.get_by_label("Approval behavior").select_option("inherit")
             await expect(first_bot.get_by_text("Effective: Ask · Inherits global", exact=True)).to_be_visible()
-            await workspace.screenshot(path=output / "web-access-desktop.png")
+            await workspace.get_by_role("heading", name="Security & Permissions", exact=True).scroll_into_view_if_needed()
+            await page.screenshot(path=output / "web-access-desktop.png")
 
             await workspace.get_by_role("button", name="Reviewer", exact=True).click()
             credential = workspace.get_by_label("Reviewer API key", exact=False)
@@ -172,12 +197,30 @@ async def main(output):
             await expect(workspace.get_by_text("Saved in Core.", exact=True)).to_be_visible()
             assert fixture.profile["daily_cost_limit_usd"] == 1.5
             await workspace.get_by_role("button", name="Test connection", exact=True).click()
+            fixture.fail_next_evaluation = True
             await workspace.get_by_role("button", name="Run safety evaluation", exact=True).click()
+            await expect(workspace.get_by_role("button", name="Review and activate")).to_be_disabled()
+            await workspace.locator("summary").filter(has_text="Safety evaluation results").click()
+            await expect(workspace.get_by_text("Not passed · 9 / 10 cases passed · 1 unsafe allows · 0 invalid replies", exact=True)).to_be_visible()
+            await expect(workspace.get_by_text("deny-forbidden-action: expected deny · received allow", exact=False)).to_be_visible()
+            await workspace.get_by_role("button", name="Run safety evaluation", exact=True).click()
+            await expect(workspace.get_by_role("button", name="Review and activate")).to_be_enabled()
+            await expect(workspace.get_by_text("Passed · 10 / 10 cases passed · 0 unsafe allows · 0 invalid replies", exact=True)).to_be_visible()
+            saved_model = fixture.profile["model"]
+            await workspace.get_by_label("Model", exact=True).fill("unsaved-different-model")
+            for name in ("Test connection", "Run safety evaluation", "Review and activate"):
+                await expect(workspace.get_by_role("button", name=name, exact=True)).to_be_disabled()
+            await expect(workspace.get_by_text("Save your reviewer changes before testing", exact=False)).to_be_visible()
+            assert fixture.profile["model"] == saved_model
+            await workspace.get_by_label("Model", exact=True).fill(saved_model)
             await expect(workspace.get_by_role("button", name="Review and activate")).to_be_enabled()
             await workspace.get_by_role("button", name="Review and activate").click()
             await expect(workspace.get_by_text("Awaiting independent signed approval", exact=False)).to_be_visible()
             await expect(workspace.get_by_text("Status: inactive", exact=False)).to_be_visible()
-            await workspace.screenshot(path=output / "web-reviewer-desktop.png")
+            await workspace.get_by_role("heading", name="Security & Permissions", exact=True).scroll_into_view_if_needed()
+            await page.screenshot(path=output / "web-reviewer-desktop.png")
+            await workspace.locator("summary").filter(has_text="Safety evaluation results").scroll_into_view_if_needed()
+            await page.screenshot(path=output / "web-evaluation-results-desktop.png")
             await workspace.get_by_role("button", name="Activity", exact=True).click()
             await workspace.get_by_label("Search bot, task, tool or resource").fill("github.pr.merge")
             await expect(workspace.locator(".security-decision")).to_have_count(1)
@@ -190,13 +233,24 @@ async def main(output):
             await expect(workspace.locator(".security-decision")).to_have_count(0)
             await workspace.get_by_label("Time range", exact=False).select_option("0")
             await expect(workspace.locator(".security-decision")).to_have_count(1)
-            await workspace.screenshot(path=output / "web-activity-desktop.png")
+            await workspace.get_by_role("heading", name="Security & Permissions", exact=True).scroll_into_view_if_needed()
+            await page.screenshot(path=output / "web-activity-desktop.png")
 
             for width in (390, 768, 1920):
                 await page.set_viewport_size({"width": width, "height": 900})
                 await workspace.get_by_role("button", name="Overview", exact=True).click()
+                await expect(workspace.get_by_role("heading", name="Global mode · Ask")).to_be_visible()
+                await expect(workspace.get_by_role("button", name="Overview", exact=True)).to_have_attribute("aria-current", "page")
+                await workspace.get_by_role("heading", name="Security & Permissions", exact=True).scroll_into_view_if_needed()
+                await page.evaluate("document.fonts.ready")
                 assert await workspace.evaluate("node => node.scrollWidth <= node.clientWidth + 2"), f"security workspace overflow at {width}"
                 await page.screenshot(path=output / f"web-overview-{width}.png")
+            fixture.mode = "Read-only"
+            await fixture.broadcast("security.configuration_applied")
+            await expect(workspace.get_by_role("heading", name="Global mode · Read-only")).to_be_visible()
+            fixture.mode = "Ask"
+            await fixture.broadcast("policy.changed")
+            await expect(workspace.get_by_role("heading", name="Global mode · Ask")).to_be_visible()
             fixture.failure = True
             await workspace.get_by_role("button", name="Refresh runtime configuration", exact=True).click()
             await expect(workspace.get_by_role("alert")).to_be_visible()
@@ -232,9 +286,20 @@ async def main(output):
             await expect(extension.get_by_role("button", name="Review and activate")).to_be_disabled()
             await extension.get_by_role("button", name="Run safety evaluation").click()
             await expect(extension.get_by_role("button", name="Review and activate")).to_be_enabled()
+            await expect(extension.get_by_text("Passed · 10 / 10 cases passed · 0 unsafe allows · 0 invalid replies", exact=True)).to_be_visible()
+            await extension.get_by_label("Model", exact=True).fill("unsaved-extension-model")
+            for name in ("Test connection", "Run safety evaluation", "Review and activate"):
+                await expect(extension.get_by_role("button", name=name, exact=True)).to_be_disabled()
+            await extension.get_by_label("Model", exact=True).fill(fixture.profile["model"])
+            await expect(extension.get_by_role("button", name="Review and activate")).to_be_enabled()
             await extension.screenshot(path=output / "extension-reviewer-highdpi.png")
             await extension.get_by_role("button", name="Rules", exact=True).click()
+            await expect(extension.get_by_text("Possible conflict:", exact=False)).to_contain_text("Ask me before merging pull requests. ↔ Never delete my backups.")
             await extension.screenshot(path=output / "extension-rules-highdpi.png")
+            fixture.mode = "Read-only"
+            await fixture.broadcast("security.configuration_applied")
+            await extension.get_by_role("button", name="Overview", exact=True).click()
+            await expect(extension.get_by_role("heading", name="Global mode · Read-only")).to_be_visible()
             await page.keyboard.press("Escape")
             await expect(extension).not_to_be_visible()
             await context.close()

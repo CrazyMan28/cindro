@@ -113,7 +113,7 @@ class SecuritySettingsController(private val repo: JarvisRepository, private val
             val result = repo.securityRequest(method, params)
             val approval = result.securityText("approval_id")
             _state.update { it.copy(notice = if (approval.isNotBlank())
-                "Awaiting independent approval. Open the pending approval to review and authorize activation."
+                "Awaiting independent approval. Open the pending approval to authorize the proposed configuration change."
                 else if (method == "judge.eval.run") "Safety evaluation started. Results appear here when Core finishes."
                 else "Saved in Core.") }
             onSaved()

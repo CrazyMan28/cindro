@@ -46,4 +46,11 @@ final class SecurityConfigurationTests: XCTestCase {
         invalid = challenge; invalid["expires_at"] = 123456789.5
         XCTAssertThrowsError(try ApprovalMessage.message(invalid, approvalID: "ask-1", scope: "once", method: "biometric", deviceID: "phone", daemonFingerprint: "paired-core", now: 123))
     }
+
+    func testConflictAssociationAndCanonicalSafetyReport() {
+        let config = SecurityConfiguration(mode: ["conflicts": [["rule_ids": ["a", "b"], "possible": true]]], rules: [["id": "a", "text": "Ask before merging"], ["id": "b", "text": "Never merge"]])
+        XCTAssertTrue(config.conflictDescription(config.conflicts[0]).contains("Ask before merging ↔ Never merge"))
+        let reviewer: JSONObject = ["eval": ["passed": 8, "cases": 10, "unsafe_allows": 1, "invalid": 1]]
+        XCTAssertEqual(reviewer.securityEvaluation.securityEvaluationSummary, "8 / 10 cases passed · 1 unsafe allows · 1 invalid replies")
+    }
 }

@@ -302,6 +302,9 @@ function rpc(method, params, timeoutMs = 30000) {
 function onFrame(raw) {
   let msg;
   try { msg = JSON.parse(raw); } catch (e) { return; }
+  if (["policy.changed", "security.configuration_applied", "approval.resolved", "approval.withdrawn"].includes(msg.event)) {
+    window.dispatchEvent(new Event("cindro-security-configuration-changed"));
+  }
 
   // Unsolicited events. Scope STRICTLY to the panel's current session: with no
   // session yet (fresh panel), accept NOTHING — the daemon broadcasts every

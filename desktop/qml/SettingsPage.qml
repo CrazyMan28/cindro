@@ -71,8 +71,6 @@ Item {
     property string autoContinue: "off"          // off|capped|on (goal auto-continue)
     property int skillArchiveDays: 30            // stale-skill archive sweep (0=off)
     property int apiContextMaxTokens: 0          // api-brain compression budget (0=off)
-    property bool hasDesktopPin: false           // a desktop unlock PIN is set
-    property string pendingPin: ""               // new PIN to save (write-only)
     property bool dirty: false
     property bool saving: false
     property string securityNotice: ""
@@ -230,8 +228,6 @@ Item {
                                     ? Number(s.skill_archive_days) : 30
             page.apiContextMaxTokens = (s.api_context_max_tokens !== undefined)
                                        ? Number(s.api_context_max_tokens) : 0
-            page.hasDesktopPin = (s.has_desktop_pin === true)
-            page.pendingPin = ""
             page.autoUpdate = (s.auto_update === undefined) ? true : (s.auto_update === true)
             page.autoUpdateApply = (s.auto_update_apply === true)
             page.appVersion = s.version !== undefined ? s.version : ""
@@ -500,9 +496,6 @@ Item {
             "video_enable_index": page.videoEnableIndex,
             "theme": { "glow": page.glow, "compact": page.compact }
         }
-        // PIN is write-only: only send when the user typed/cleared one.
-        if (page.pendingPin.length > 0)
-            patch["desktop_pin"] = (page.pendingPin === "__CLEAR__") ? "" : page.pendingPin
         // only send keys the user actually typed (write-only)
         var hasKeys = false
         var keys = {}
@@ -1430,44 +1423,20 @@ Item {
                 }
             }
 
-            // Desktop unlock PIN — the reliable fallback when the phone can't approve.
             Widgets.SectionCard {
                 Layout.fillWidth: true
-                ColumnLayout {
+                Text {
                     Layout.fillWidth: true
-                    spacing: 8
-                    Text {
-                        text: "Unlock PIN" + (page.hasDesktopPin ? "  — set ✓" : "")
-                        color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 13
-                        Layout.fillWidth: true
-                    }
-                    Text {
-                        text: "A local PIN to unlock the desktop when your phone can't approve (or isn't paired). Leave blank to keep the current one."
-                        color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11
-                        Layout.fillWidth: true; wrapMode: Text.WordWrap
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        Widgets.StyledField {
-                            id: pinSetField
-                            Layout.fillWidth: true
-                            masked: true
-                            placeholder: page.hasDesktopPin ? "New PIN (4–8 digits)" : "Set a PIN (4–8 digits)"
-                            onTextChanged: { page.pendingPin = text; if (text.length > 0) page.dirty = true }
-                        }
-                        Widgets.PillButton {
-                            visible: page.hasDesktopPin
-                            label: "Clear"; danger: true
-                            onClicked: { page.pendingPin = "__CLEAR__"; page.dirty = true; pinSetField.text = "" }
-                        }
-                    }
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Manage the recovery PIN for desktop unlock and protected actions in Security & Permissions.")
+                    color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
                 }
+                Btn { text: qsTr("Manage approval methods"); onClicked: page.openSecurity() }
             }
 
             // ===== Mode ===================================================
             Text {
-                text: "// MODE"
+                text: qsTr("Task strategy")
                 color: Theme.accent
                 font.family: Theme.fontDisplay
                 font.pixelSize: 11
@@ -1483,7 +1452,7 @@ Item {
                     spacing: 12
 
                     Text {
-                        text: "How Cindro works with you (also the HUD chip — click it to switch live)"
+                        text: qsTr("Choose how Cindro approaches the task. Approval behavior comes from Security & Permissions.")
                         color: Theme.text
                         font.family: Theme.fontSans
                         font.pixelSize: 13
@@ -1496,9 +1465,9 @@ Item {
                         spacing: 8
                         Repeater {
                             model: [
-                                { key: "plan",     name: "Plan",      sub: "Research + plan, no changes", tint: Theme.violet },
-                                { key: "coworker", name: "Co-worker", sub: "Balanced, ask before risky",  tint: Theme.accent },
-                                { key: "build",    name: "Build",     sub: "Execute autonomously",        tint: Theme.amber }
+                                { key: "plan",     name: qsTr("Plan"),      sub: qsTr("Read-only until plan approval"), tint: Theme.violet },
+                                { key: "coworker", name: qsTr("Co-worker"), sub: qsTr("Collaborate on the task"), tint: Theme.accent },
+                                { key: "build",    name: qsTr("Build"),     sub: qsTr("Work through the task"), tint: Theme.amber }
                             ]
                             delegate: Rectangle {
                                 id: mseg
@@ -1552,6 +1521,15 @@ Item {
                                 }
                             }
                         }
+                    }
+
+                    Text {
+                        text: qsTr("Plan allows inspection and planning until you approve that exact plan. Co-worker and Build follow your Security & Permissions mode and resource access.")
+                        color: Theme.textMuted
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
                     }
 
                     Text {
@@ -2418,62 +2396,6 @@ Item {
                         }
                     }
                     Text { text: vaultCard.err; color: Theme.amber; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight }
-                }
-            }
-
-            // ---- E10: approvals = your phone's fingerprint; recovery PIN ------------
-            Widgets.SectionCard {
-                id: approvalsCard
-                Layout.fillWidth: true
-                property var st: ({})
-                property string msg: ""
-                Component.onCompleted: if (bridge.connected) bridge.loadRecoveryPinStatus()
-                Connections {
-                    target: bridge
-                    function onRecoveryPinStatus(status) { approvalsCard.st = status }
-                    function onRecoveryPinResult(ok, message) { approvalsCard.msg = message }
-                    function onConnectedChanged() { if (bridge.connected) bridge.loadRecoveryPinStatus() }
-                }
-                Text {
-                    text: "Approvals"
-                    color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.Medium
-                }
-                Text {
-                    Layout.fillWidth: true; wrapMode: Text.Wrap
-                    text: (approvalsCard.st.approval_phones || []).length > 0
-                          ? "Every approval is signed on your phone with your fingerprint. This computer only forwards them. "
-                            + (approvalsCard.st.approval_phones || []).length + " phone(s) can approve."
-                          : "No phone can approve yet — open the Cindro app on your phone to set up fingerprint approvals. "
-                            + "Until then the recovery PIN below is the only way to approve."
-                    color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 12
-                }
-                Text {
-                    Layout.fillWidth: true; wrapMode: Text.Wrap
-                    text: "Recovery PIN: " + (approvalsCard.st.set ? "set" : "not set")
-                          + (approvalsCard.st.usable === false ? " (only usable after a lost phone is revoked)" : "")
-                          + (approvalsCard.st.locked_until > Date.now() ? " — locked after wrong tries" : "")
-                    color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12
-                }
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 8
-                    CindroTextField { id: curPin; visible: approvalsCard.st.set === true; implicitWidth: 120
-                                placeholderText: "current PIN"; echoMode: TextInput.Password
-                                color: Theme.text; placeholderTextColor: Theme.textFaint
-                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                    CindroTextField { id: newPin; implicitWidth: 120; placeholderText: "new PIN (6–12)"; echoMode: TextInput.Password
-                                color: Theme.text; placeholderTextColor: Theme.textFaint
-                                background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                    Widgets.PillButton {
-                        label: approvalsCard.st.set ? "Change PIN" : "Set recovery PIN"
-                        enabledBtn: bridge.connected && newPin.text.length >= 6
-                        onClicked: { bridge.setRecoveryPin(newPin.text, curPin.text); newPin.text = ""; curPin.text = "" }
-                    }
-                    Text { text: approvalsCard.msg; color: Theme.textFaint; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight }
-                }
-                Text {
-                    Layout.fillWidth: true; wrapMode: Text.Wrap
-                    text: "Lost your phone? Revoke it below — its approval keys stop working at once. Pair the new phone and it sets up its keys (or confirm with the recovery PIN)."
-                    color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
                 }
             }
 

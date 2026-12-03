@@ -49,6 +49,8 @@ class Bridge(QObject):
     approvalForwarded = Signal(str, str, str)
     approvalsChanged = Signal()
     securityConfigurationApplied = Signal(str, bool, str, str)
+    recoveryPinStatus = Signal("QVariantMap")
+    recoveryPinResult = Signal(bool, str)
     workspaceReviewResult = Signal(str, "QVariantMap", str)
 
     def __init__(self):
@@ -92,6 +94,18 @@ class Bridge(QObject):
     @Slot(str, "QVariantMap")
     def intelCall(self, method, params):
         self.calls.append((method, dict(params)))
+
+    @Slot()
+    def loadRecoveryPinStatus(self):
+        self.calls.append(("recovery_pin.status", {}))
+
+    @Slot(str, str)
+    def setRecoveryPin(self, pin, current):
+        self.calls.append(("recovery_pin.set", {"pin": pin, "current_pin": current}))
+
+    @Slot(str)
+    def devicesRevoke(self, device_id):
+        self.calls.append(("devices.revoke", {"id": device_id}))
 
     @Slot()
     def loadSecurity(self):
@@ -191,6 +205,7 @@ def view(app, tmp_path):
 
 
 def populate(bridge):
+    bridge.recoveryPinStatus.emit({"set": True, "usable": True, "approval_phones": [], "locked_until": 0})
     bridge.policyResult.emit("policy.mode.get", {"mode": "Auto", "global_mode": "Auto", "rev": 12, "bots": [
         {"id": "cindro", "name": "Cindro", "effective_mode": "Auto", "inherits_global": True, "stage": "inherit"},
         {"id": "tech", "name": "Tech Scout", "effective_mode": "Ask", "inherits_global": False, "override": "Ask", "stage": "supervised", "restriction_reason": "Explicit supervised restriction"},
@@ -660,3 +675,94 @@ Item {
     assert bridge.calls[-1][1]["choice"] == "standing"
     QTest.qWait(150)
     capture(window, f"security-approval-{width}")
+
+
+def test_recovery_pin_setup_is_available_in_reviewer_activation(view):
+    window, page, bridge = view
+    populate(bridge)
+    bridge.recoveryPinStatus.emit({"set": False, "usable": True, "approval_phones": [], "locked_until": 0})
+    page.setProperty("reviewerOpen", True)
+    QTest.qWait(80)
+    setup = child(page, "reviewerApprovalMethodSetup")
+    reveal(page, setup)
+    click(window, setup)
+    assert page.property("approvalMethodsOpen")
+    assert "No approval method" in child(page, "approvalMethodsStatus").property("text")
+    new = child(page, "newRecoveryPin")
+    confirm = child(page, "confirmRecoveryPin")
+    save = child(page, "saveRecoveryPin")
+    new.setProperty("text", "123456")
+    confirm.setProperty("text", "654321")
+    assert not save.property("enabledBtn")
+    confirm.setProperty("text", "123456")
+    assert save.property("enabledBtn")
+    reveal(page, save)
+    click(window, save)
+    assert bridge.calls[-1] == ("recovery_pin.set", {"pin": "123456", "current_pin": ""})
+    assert new.property("text") == confirm.property("text") == ""
+    assert page.property("pinSaving")
+    assert not variant(page.property("approvalMethods"))["set"]
+    bridge.recoveryPinResult.emit(False, "Core could not save the PIN.")
+    assert not page.property("pinSaving")
+    assert "could not" in child(page, "recoveryPinMessage").property("text")
+    new.setProperty("text", "654321")
+    confirm.setProperty("text", "654321")
+    invoke(page, "saveRecoveryPin")
+    bridge.recoveryPinResult.emit(True, "Recovery PIN saved")
+    assert bridge.calls[-1][0] == "recovery_pin.status"
+    bridge.recoveryPinStatus.emit({"set": True, "usable": True, "approval_phones": [], "locked_until": 0})
+    assert "configured" in child(page, "approvalMethodsStatus").property("text")
+    new.setProperty("text", "123456")
+    confirm.setProperty("text", "123456")
+    assert not save.property("enabledBtn")  # changes require the current PIN
+    child(page, "currentRecoveryPin").setProperty("text", "654321")
+    assert save.property("enabledBtn")
+    window.resize(320, 600)
+    QTest.qWait(80)
+    # A representative setup capture contains no entered PIN, even masked.
+    invoke(page, "clearPinFields")
+    reveal(page, new)
+    QTest.qWait(50)
+    capture(window, "security-recovery-pin-narrow")
+    window.resize(960, 900)
+    QTest.qWait(80)
+    reveal(page, child(page, "approvalMethodsPanel"))
+    capture(window, "security-recovery-pin-setup")
+
+
+def test_recovery_pin_pending_proof_and_enrolled_phone_are_truthful(view):
+    window, page, bridge = view
+    populate(bridge)
+    invoke(page, "openApprovalMethods")
+    child(page, "currentRecoveryPin").setProperty("text", "123456")
+    child(page, "newRecoveryPin").setProperty("text", "654321")
+    child(page, "confirmRecoveryPin").setProperty("text", "654321")
+    invoke(page, "saveRecoveryPin")
+    bridge.policyResult.emit("recovery_pin.set", {"pending_approval": True, "applied": False, "approval_id": "pin-change", "card": {"why": "Independent authorization required"}}, "")
+    assert not page.property("pinSaving")
+    assert page.property("configurationMethod") == "recovery_pin.set"
+    assert "has not changed" in page.property("pinMessage")
+    bridge.securityConfigurationApplied.emit("recovery_pin.set", True, "", "other-change")
+    assert page.property("pending") == "authorization"
+    bridge.securityConfigurationApplied.emit("recovery_pin.set", True, "", "pin-change")
+    assert page.property("pending") == ""
+    bridge.recoveryPinStatus.emit({"set": True, "usable": False, "approval_phones": [{"device_id": "phone-1", "name": "My phone"}], "locked_until": 0})
+    assert "unavailable while a phone is enrolled" in child(page, "approvalMethodsStatus").property("text")
+    QTest.qWait(60)
+    revoke = child(page, "revokeApprovalPhone_phone-1")
+    reveal(page, revoke)
+    click(window, revoke)
+    dialog = page.findChild(QObject, "revokeApprovalPhoneDialog")
+    assert dialog is not None and dialog.property("visible")
+    assert not any(method == "devices.revoke" for method, _ in bridge.calls)
+    click(window, child(page, "confirmRevokeApprovalPhone"))
+    assert bridge.calls[-1] == ("devices.revoke", {"id": "phone-1"})
+    bridge.recoveryPinStatus.emit({"set": True, "usable": True, "approval_phones": [], "locked_until": 9999999999999})
+    child(page, "currentRecoveryPin").setProperty("text", "123456")
+    child(page, "newRecoveryPin").setProperty("text", "654321")
+    child(page, "confirmRecoveryPin").setProperty("text", "654321")
+    assert not child(page, "saveRecoveryPin").property("enabledBtn")
+    bridge.online = False
+    bridge.connectedChanged.emit()
+    assert child(page, "currentRecoveryPin").property("text") == ""
+    assert child(page, "newRecoveryPin").property("text") == ""

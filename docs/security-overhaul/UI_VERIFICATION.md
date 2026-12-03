@@ -33,6 +33,12 @@ rules, resource access, reviewer health and decisions.
   and an explicitly estimated cost budget map to persisted backend fields.
   API keys are masked, never read back, and unsaved credentials are cleared when
   changing provider or endpoint.
+- Approval-method setup is in the same Overview, with a direct action from reviewer
+  activation. The recovery PIN manager requires 6–12 digits, confirmation and
+  the current PIN for changes. Fields clear on submission/disconnection. Real
+  phone enrollment and lockout determine availability; revoking a lost approval
+  phone requires an explicit confirmation. The same authoritative PIN supports
+  desktop unlock; both obsolete Settings PIN editors were removed. A pending independently signed PIN change is never called saved.
 - The chat composer provides an explicit next-message **Start a new task** option.
   It tells the user to restate their complete request, binds the replacement to
   the exact queued message and clears the toggle on session changes. Eligible
@@ -106,11 +112,13 @@ and UI evidence; these desktop captures do not establish their rendering.
 - History filters prefer canonical bot identity. Live pending approvals and
   historical escalation decisions have distinct labels and data sources.
 
-Latest complete desktop production-QML run: **45 passed**. The targeted proof
+Latest complete desktop production-QML run: **47 passed**. The targeted proof
 update rerun also passed after approval IDs were added to configuration result
 signals. Shared Windows-sharing QML regression: **6 passed**. Both scale-factor
 runs passed their overview/rule-preview checks. These results do not replace the
 compiled Bridge/native Core checks below.
+
+![Recovery PIN setup in primary Security](evidence/ui-recovery-pin-setup.png)
 
 ![Live pending approval section](evidence/ui-activity-pending.png)
 

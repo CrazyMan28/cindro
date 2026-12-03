@@ -25,6 +25,12 @@ struct SecurityConfiguration {
     var globalMode: String { mode.str("global_mode") ?? mode.str("mode") ?? "" }
     var bots: [JSONObject] { mode.objArr("bots") ?? [] }
     var issues: [JSONObject] { mode.objArr("issues") ?? [] }
+    var conflicts: [JSONObject] { mode.objArr("conflicts") ?? [] }
+    func conflictDescription(_ conflict: JSONObject) -> String {
+        let ids = conflict.arr("rule_ids") as? [String] ?? []
+        let affected = ids.map { id in rules.first { $0.str("id") == id }?.str("text") ?? id }
+        return (conflict.bool("possible") == true ? "Possible conflict: " : "Conflicting rules: ") + affected.joined(separator: " ↔ ") + (conflict.str("reason").map { " · " + $0 } ?? "")
+    }
     var operational: Bool {
         guard let value = reviewer["operational"] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
         return value.boolValue
@@ -32,6 +38,8 @@ struct SecurityConfiguration {
 }
 
 extension Dictionary where Key == String, Value == Any {
+    var securityEvaluation: JSONObject { obj("eval") ?? obj("evaluation") ?? [:] }
+    var securityEvaluationSummary: String { "\(int("passed") ?? 0) / \(int("cases") ?? 0) cases passed · \(int("unsafe_allows") ?? 0) unsafe allows · \(int("invalid") ?? 0) invalid replies" }
     func securityDecisionText(_ key: String) -> String {
         let canonical = key == "actor" ? "bot_id" : key == "task" ? "task_id" : key == "mode" ? "effective_mode" : key
         return [str(canonical), obj("card")?.str(canonical), str(key), obj("card")?.str(key)].compactMap { $0 }.first { !$0.isEmpty } ?? ""

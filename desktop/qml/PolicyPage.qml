@@ -41,6 +41,12 @@ Item {
     property string configurationMethod: ""
     property bool loading: true
     property bool reviewerOpen: false
+    property var approvalMethods: ({})
+    property bool approvalMethodsLoaded: false
+    property bool approvalMethodsOpen: false
+    property bool pinSaving: false
+    property string pinMessage: ""
+    property bool pinError: false
     property bool profileLoaded: false
     property bool profileDirty: false
     property bool costLimitsOpen: false
@@ -268,6 +274,27 @@ Item {
         viewport.contentY = 0;
         refresh();
     }
+    function clearPinFields() {
+        currentRecoveryPin.clear();
+        newRecoveryPin.clear();
+        confirmRecoveryPin.clear();
+    }
+    function openApprovalMethods() {
+        approvalMethodsOpen = true;
+        Qt.callLater(() => {
+            approvalMethodsPanel.forceActiveFocus();
+            revealControl(approvalMethodsPanel);
+        });
+    }
+    function saveRecoveryPin() {
+        if (!online || pinSaving || pending || !approvalMethodsLoaded || Number(approvalMethods.locked_until || 0) > Date.now() || !/^[0-9]{6,12}$/.test(newRecoveryPin.text) || newRecoveryPin.text !== confirmRecoveryPin.text || approvalMethods.set && !currentRecoveryPin.text)
+            return;
+        pinSaving = true;
+        pinMessage = "";
+        pinError = false;
+        bridge.setRecoveryPin(newRecoveryPin.text, currentRecoveryPin.text);
+        clearPinFields();
+    }
     function refresh() {
         if (!online) {
             loading = false;
@@ -284,6 +311,7 @@ Item {
         bridge.policyCall("intent.active", {});
         bridge.teamCall("bots.list", {});
         bridge.loadSecurity();
+        bridge.loadRecoveryPinStatus();
         bridge.policyList();
         bridge.intelCall("emergency.status", {});
         bridge.workspaceReviewCall("workspace.list", {}, "security-access/roots");
@@ -426,7 +454,7 @@ Item {
             if (owner !== content)
                 continue;
             const pos = item.mapToItem(viewport.contentItem, 0, 0);
-            if (pos.y < viewport.contentY)
+            if (item.height > viewport.height || pos.y < viewport.contentY)
                 viewport.contentY = pos.y;
             else if (pos.y + item.height > viewport.contentY + viewport.height)
                 viewport.contentY = pos.y + item.height - viewport.height;
@@ -442,6 +470,8 @@ Item {
         running: page.visible && page.online
         onTriggered: {
             bridge.policyCall("judge.status", {});
+            if (page.approvalMethodsOpen)
+                bridge.loadRecoveryPinStatus();
             if (page.tab === "activity")
                 bridge.policyCall("security.activity", {
                     limit: 200
@@ -458,6 +488,9 @@ Item {
         target: bridge
         function onConnectedChanged() {
             page.pending = "";
+            page.pinSaving = false;
+            page.clearPinFields();
+            page.approvalMethodsLoaded = false;
             page.configurationAsk = ({});
             page.configurationMethod = "";
             if (page.online)
@@ -472,6 +505,22 @@ Item {
                 reviewerKey.clear();
                 ruleDialog.close();
             }
+        }
+        function onRecoveryPinStatus(status) {
+            page.approvalMethods = status;
+            page.approvalMethodsLoaded = true;
+        }
+        function onRecoveryPinResult(ok, message) {
+            page.pinSaving = false;
+            page.pinMessage = message;
+            page.pinError = !ok;
+            page.clearPinFields();
+            if (ok && page.online)
+                bridge.loadRecoveryPinStatus();
+        }
+        function onDevicesChanged() {
+            if (page.online)
+                bridge.loadRecoveryPinStatus();
         }
         function onPolicyChanged() {
             page.refresh();
@@ -496,6 +545,10 @@ Item {
                 return;
             }
             page.pending = "";
+            if (method === "recovery_pin.set") {
+                page.pinMessage = ok ? qsTr("Recovery PIN saved.") : error || qsTr("Core did not change the recovery PIN.");
+                page.pinError = !ok;
+            }
             page.configurationMethod = "";
             page.errorText = error || (ok ? "" : qsTr("Core did not apply the security change."));
             page.notice = ok ? qsTr("Authorized security change applied. Effective settings have been refreshed.") : "";
@@ -514,6 +567,10 @@ Item {
                 return;
             const outcome = bridge.approvalOutcomes[page.configurationAsk.id] || "";
             if (outcome === "failed") {
+                if (page.configurationMethod === "recovery_pin.set") {
+                    page.pinMessage = qsTr("Core could not change the recovery PIN. Try again after reviewing the error.");
+                    page.pinError = true;
+                }
                 page.pending = "";
                 page.configurationMethod = "";
                 page.notice = "";
@@ -522,6 +579,10 @@ Item {
                 return;
             }
             if (["deny", "denied", "expired", "canceled", "cancelled"].includes(outcome)) {
+                if (page.configurationMethod === "recovery_pin.set") {
+                    page.pinMessage = qsTr("The PIN change was not authorized. Your previous PIN remains in effect.");
+                    page.pinError = true;
+                }
                 page.pending = "";
                 page.configurationMethod = "";
                 page.notice = qsTr("The security change was not authorized. Your previous settings remain in effect.");
@@ -572,6 +633,11 @@ Item {
                 return;
             }
             if ((result.pending_approval === true || result.needs_approval === true) && result.applied === false) {
+                if (method === "recovery_pin.set") {
+                    page.pinSaving = false;
+                    page.pinMessage = qsTr("Waiting for independent approval. Your recovery PIN has not changed.");
+                    page.clearPinFields();
+                }
                 page.awaitConfigurationApproval(method, result);
                 return;
             }
@@ -1445,6 +1511,18 @@ Item {
                                 text: qsTr("Activation requires a passing evaluation and a separate authenticated approval. Saving a profile alone does not activate it.")
                                 font.pixelSize: 12
                             }
+                            Copy {
+                                objectName: "reviewerApprovalMethodStatus"
+                                text: !page.approvalMethodsLoaded ? qsTr("Checking approval methods…") : (page.approvalMethods.approval_phones || []).length ? qsTr("Approve activation on your enrolled phone.") : Number(page.approvalMethods.locked_until || 0) > Date.now() ? qsTr("Recovery PIN is temporarily locked. Review approval methods below.") : page.approvalMethods.set ? qsTr("Your recovery PIN can authorize activation.") : qsTr("Set up an approval method before activation. Use your phone, or create a recovery PIN here.")
+                                color: page.approvalMethodsLoaded && !page.approvalMethods.set && !(page.approvalMethods.approval_phones || []).length ? Tokens.amber : Tokens.mut
+                                font.pixelSize: 12
+                            }
+                            Btn {
+                                objectName: "reviewerApprovalMethodSetup"
+                                text: page.approvalMethods.set || (page.approvalMethods.approval_phones || []).length ? qsTr("Manage approval methods") : qsTr("Set up recovery PIN")
+                                enabledBtn: page.online && page.approvalMethodsLoaded
+                                onClicked: page.openApprovalMethods()
+                            }
                             Flow {
                                 Layout.fillWidth: true
                                 spacing: 8
@@ -1463,6 +1541,124 @@ Item {
                                     enabledBtn: page.online && !page.pending
                                     onClicked: page.call("judge.demote", {})
                                 }
+                            }
+                        }
+                    }
+                    Panel {
+                        id: approvalMethodsPanel
+                        objectName: "approvalMethodsPanel"
+                        activeFocusOnTab: false
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Heading {
+                                text: qsTr("Approval methods")
+                                Layout.fillWidth: true
+                            }
+                            Btn {
+                                objectName: "manageApprovalMethods"
+                                small: true
+                                text: page.approvalMethodsOpen ? qsTr("Close") : qsTr("Manage")
+                                enabledBtn: page.online
+                                onClicked: {
+                                    page.approvalMethodsOpen = !page.approvalMethodsOpen;
+                                    if (!page.approvalMethodsOpen)
+                                        page.clearPinFields();
+                                }
+                            }
+                        }
+                        Copy {
+                            objectName: "approvalMethodsStatus"
+                            text: !page.approvalMethodsLoaded ? (page.online ? qsTr("Checking approval methods…") : qsTr("Reconnect to check approval methods.")) : (page.approvalMethods.approval_phones || []).length ? qsTr("%1 enrolled phone(s) can approve. Recovery PIN approval is unavailable while a phone is enrolled.").arg(page.approvalMethods.approval_phones.length) : page.approvalMethods.set ? qsTr("Recovery PIN is configured. No approval phone is enrolled.") : qsTr("No approval method is configured. Set up fingerprint approvals in the Cindro phone app, or create a recovery PIN below.")
+                        }
+                        ColumnLayout {
+                            visible: page.approvalMethodsOpen
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Copy {
+                                text: qsTr("Keep this PIN private. It can unlock the desktop. For protected action approvals, it works only when no approval phone is enrolled.")
+                                font.pixelSize: 12
+                            }
+                            Copy {
+                                visible: Number(page.approvalMethods.locked_until || 0) > Date.now()
+                                text: qsTr("Recovery PIN is temporarily locked after incorrect attempts. Try again after %1.").arg(new Date(Number(page.approvalMethods.locked_until)).toLocaleTimeString())
+                                color: Tokens.amber
+                            }
+                            CindroTextField {
+                                id: currentRecoveryPin
+                                objectName: "currentRecoveryPin"
+                                visible: page.approvalMethods.set === true
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("Current recovery PIN")
+                                Accessible.name: placeholderText
+                                echoMode: TextInput.Password
+                                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                                maximumLength: 12
+                            }
+                            CindroTextField {
+                                id: newRecoveryPin
+                                objectName: "newRecoveryPin"
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("New recovery PIN (6–12 digits)")
+                                Accessible.name: placeholderText
+                                echoMode: TextInput.Password
+                                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                                maximumLength: 12
+                                validator: RegularExpressionValidator { regularExpression: /[0-9]{6,12}/ }
+                            }
+                            CindroTextField {
+                                id: confirmRecoveryPin
+                                objectName: "confirmRecoveryPin"
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("Confirm recovery PIN")
+                                Accessible.name: placeholderText
+                                echoMode: TextInput.Password
+                                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                                maximumLength: 12
+                                onAccepted: page.saveRecoveryPin()
+                            }
+                            Copy {
+                                visible: !!confirmRecoveryPin.text && confirmRecoveryPin.text !== newRecoveryPin.text
+                                text: qsTr("PINs must match.")
+                                color: Tokens.amber
+                                font.pixelSize: 12
+                            }
+                            Btn {
+                                objectName: "saveRecoveryPin"
+                                text: page.pinSaving ? qsTr("Saving…") : page.approvalMethods.set ? qsTr("Change recovery PIN") : qsTr("Set recovery PIN")
+                                variant: "pri"
+                                enabledBtn: page.online && page.approvalMethodsLoaded && !page.pinSaving && !page.pending && newRecoveryPin.acceptableInput && newRecoveryPin.text === confirmRecoveryPin.text && (!page.approvalMethods.set || !!currentRecoveryPin.text) && Number(page.approvalMethods.locked_until || 0) <= Date.now()
+                                onClicked: page.saveRecoveryPin()
+                            }
+                            Copy {
+                                objectName: "recoveryPinMessage"
+                                visible: !!page.pinMessage
+                                text: page.pinMessage
+                                color: page.pinError ? Tokens.amber : Tokens.mut
+                            }
+                            Repeater {
+                                model: page.approvalMethods.approval_phones || []
+                                delegate: ColumnLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Copy {
+                                        text: modelData.device_name || modelData.name || modelData.device_id
+                                    }
+                                    Btn {
+                                        objectName: "revokeApprovalPhone_" + modelData.device_id
+                                        text: qsTr("Revoke lost phone")
+                                        variant: "danger"
+                                        enabledBtn: page.online && !page.pending
+                                        onClicked: {
+                                            revokeApprovalPhone.deviceId = modelData.device_id;
+                                            revokeApprovalPhone.open();
+                                        }
+                                    }
+                                }
+                            }
+                            Copy {
+                                visible: (page.approvalMethods.approval_phones || []).length > 0
+                                text: qsTr("Revoking a lost phone ends its access and approval keys immediately. A configured recovery PIN becomes usable only after all approval phones have been revoked.")
+                                font.pixelSize: 12
                             }
                         }
                     }
@@ -2555,6 +2751,41 @@ Item {
                             mode: "inherit",
                             adopt_global: true
                         });
+                    }
+                }
+            }
+        }
+    }
+    CindroDialog {
+        id: revokeApprovalPhone
+        objectName: "revokeApprovalPhoneDialog"
+        property string deviceId: ""
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(480, page.width - 32)
+        modal: true
+        title: qsTr("Revoke this approval phone?")
+        height: Math.min(page.height - 32, revokePhoneBody.implicitHeight + topPadding + bottomPadding + implicitHeaderHeight + spacing * 2)
+        contentItem: ColumnLayout {
+            id: revokePhoneBody
+            spacing: 14
+            Copy {
+                text: qsTr("This phone will lose its access and approval keys. You will need to pair it again to restore access.")
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Btn {
+                    text: qsTr("Cancel")
+                    onClicked: revokeApprovalPhone.close()
+                }
+                Btn {
+                    objectName: "confirmRevokeApprovalPhone"
+                    text: qsTr("Revoke phone")
+                    variant: "danger"
+                    onClicked: {
+                        bridge.devicesRevoke(revokeApprovalPhone.deviceId);
+                        revokeApprovalPhone.close();
                     }
                 }
             }

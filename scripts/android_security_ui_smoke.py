@@ -4,8 +4,8 @@
 The optional --container executes Core in an existing build container and relays
 only host-loopback test connections over docker exec stdio. No Core listen
 addresses, container publishing, personal devices or production state change.
-Reviewer inference and the separate approval phone are explicit test fixtures;
-this does not attest Android hardware signing or release-key upgrade continuity.
+The separate approval phone is an explicit test fixture; reviewer inference is
+not configured. This does not attest hardware signing or release-key continuity.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import struct
@@ -89,9 +90,13 @@ class ContainerCore(Daemon):
 
 
 class SlowDevice(Device):
+    def __init__(self, adb, captures, serial):
+        super().__init__(adb, captures)
+        self.serial = serial
+
     async def run(self, *args):
         timeout = 240 if args and args[0] in ("install", "uninstall") else 120
-        result = await asyncio.to_thread(subprocess.run, [self.adb, *args], capture_output=True, timeout=timeout)
+        result = await asyncio.to_thread(subprocess.run, [self.adb, "-s", self.serial, *args], capture_output=True, timeout=timeout)
         if result.returncode: raise RuntimeError(f"adb {args[0]} failed: {(result.stdout + result.stderr).decode(errors='replace')}")
         return result.stdout
 
@@ -106,7 +111,11 @@ class SlowDevice(Device):
 
 async def keyboard(device, label, value):
     await device.tap(label, scroll=True)
-    await device.run("shell", "input", "text", value.replace(" ", "%s"))
+    for offset in range(0, len(value), 8):
+        await device.run("shell", "input", "text", value[offset:offset + 8].replace(" ", "%s"))
+        expected = value[:offset + 8]
+        await device.wait_matching("complete rule text", lambda node:
+            node.attrib.get("class") == "android.widget.EditText" and device.label(node) == expected, timeout=120)
     await device.run("shell", "input", "keyevent", "4")
 
 
@@ -205,7 +214,7 @@ async def mode_is(admin, value):
 async def main(args):
     args.captures.mkdir(parents=True, exist_ok=True)
     core = ContainerCore(args.jarvisd, args.container) if args.container else Daemon(args.jarvisd, "mobile-security-")
-    device = SlowDevice(args.adb, args.captures)
+    device = SlowDevice(args.adb, args.captures, args.serial)
     try:
         if args.container: await core.open_proxies()
         core.start(); await core.wait_ready(timeout=90)
@@ -228,7 +237,10 @@ if __name__ == "__main__":
     parser.add_argument("--container", help="existing build container with the repository mounted at the same path")
     parser.add_argument("--apk", required=True)
     parser.add_argument("--adb", default="adb")
+    parser.add_argument("--serial", default="emulator-5554", help="disposable Android emulator serial; physical devices are not supported")
     parser.add_argument("--captures", type=Path, default=REPO / "docs/security-overhaul/evidence/mobile-web")
     parser.add_argument("--keep-home", action="store_true")
     parser.add_argument("--reset-app", action="store_true", help="clear only this debug app's state on the disposable test emulator before pairing")
-    asyncio.run(main(parser.parse_args()))
+    args = parser.parse_args()
+    if not re.fullmatch(r"emulator-\d+", args.serial): parser.error("This acceptance test only supports a disposable emulator serial")
+    asyncio.run(main(args))

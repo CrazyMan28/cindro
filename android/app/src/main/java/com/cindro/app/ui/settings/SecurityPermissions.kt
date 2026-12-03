@@ -36,9 +36,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cindro.app.protocol.SecurityModes
 import com.cindro.app.protocol.securityBool
 import com.cindro.app.protocol.securityObject
+import com.cindro.app.protocol.securityRows
 import com.cindro.app.protocol.securityText
 import com.cindro.app.protocol.securityDecisionText
 import com.cindro.app.protocol.securityReviewerSummary
+import com.cindro.app.protocol.securityEvaluation
+import com.cindro.app.protocol.securityEvaluationSummary
 import com.cindro.app.ui.theme.ChoiceField
 import com.cindro.app.ui.theme.GlowCard
 import com.cindro.app.ui.theme.JarvisPalette
@@ -128,6 +131,7 @@ internal fun SecurityPermissions(controller: SecuritySettingsController, activit
                 }
                 "rules" -> {
                     Text("Describe your boundaries in your own words. Explicit denies take precedence. Rules needing interpretation require an active reviewer.", style = MaterialTheme.typography.bodySmall)
+                    config.conflicts.forEach { conflict -> Text(config.conflictDescription(conflict) + ". Denies and mandatory asks take precedence.", color = JarvisPalette.Warning, style = MaterialTheme.typography.bodySmall) }
                     listOf("ask" to "Always ask", "allow" to "Allow without asking", "deny" to "Never allow", "" to "Existing advanced rules").forEach { (category, title) ->
                         Text(title, style = MaterialTheme.typography.titleMedium)
                         val rules = config.rules.filter { it.securityText("category") == category }
@@ -252,10 +256,13 @@ internal fun SecurityPermissions(controller: SecuritySettingsController, activit
                 OutlinedTextField(text, { text = it; preview = null }, label = { Text("Describe the rule") }, placeholder = { Text("Ask me before spending money.") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
                 ChoiceField("Applies to", listOf("" to "All bots") + config.bots.map { it.securityText("id") to it.securityText("name") }, actor, onSelect = { actor = it; preview = null })
                 Text("Core validates the interpretation. Ambiguous rules are sent to the reviewer, never silently turned into broad permissions.", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(enabled = text.isNotBlank(), onClick = { controller.preview(rule.deepCopy().apply { addProperty("text", text.trim()); addProperty("actor", actor) }) { preview = it } }) { Text("Preview interpretation") }
+                OutlinedButton(enabled = text.isNotBlank(), onClick = {
+                    val requestedText = text.trim(); val requestedActor = actor
+                    controller.preview(rule.deepCopy().apply { addProperty("text", requestedText); addProperty("actor", requestedActor) }) { result -> if (text.trim() == requestedText && actor == requestedActor) preview = result }
+                }) { Text("Preview interpretation") }
                 preview?.let { Text(it.securityObject("rule").securityText("interpretation").ifBlank { "Requires contextual interpretation by the security reviewer." }, style = MaterialTheme.typography.bodySmall) }
             } },
-            confirmButton = { TextButton(enabled = text.isNotBlank() && enabled, onClick = { change("constitution.set", JsonObject().apply { add("rule", rule.deepCopy().apply { addProperty("text", text.trim()); addProperty("actor", actor) }) }) { editingRule = null } }) { Text("Save rule") } },
+            confirmButton = { TextButton(enabled = text.isNotBlank() && enabled && preview != null, onClick = { change("constitution.set", JsonObject().apply { add("rule", rule.deepCopy().apply { addProperty("text", text.trim()); addProperty("actor", actor) }) }) { editingRule = null } }) { Text("Save rule") } },
             dismissButton = { TextButton(onClick = { editingRule = null }) { Text("Cancel") } },
         )
     }
@@ -295,17 +302,26 @@ private fun SecurityReviewerEditor(reviewer: JsonObject, enabled: Boolean, verif
     listOf(Triple("Daily estimated USD cap · 0 means unlimited", cost, { value: String -> cost = value }), Triple("Input USD per million tokens", inputRate, { value: String -> inputRate = value }), Triple("Output USD per million tokens", outputRate, { value: String -> outputRate = value })).forEach { (label, value, set) -> OutlinedTextField(value, set, label = { Text(label) }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth()) }
     val costValid = listOf(cost, inputRate, outputRate).all { it.toDoubleOrNull()?.let { n -> n.isFinite() && n >= 0 } == true } && (cost.toDoubleOrNull() == 0.0 || ((inputRate.toDoubleOrNull() ?: 0.0) > 0 && (outputRate.toDoubleOrNull() ?: 0.0) > 0))
     val valid = model.isNotBlank() && timeout.toIntOrNull()?.let { it in 1000..120000 } == true && concurrency.toIntOrNull()?.let { it in 1..8 } == true && calls.toIntOrNull()?.let { it >= 0 } == true && tokens.toLongOrNull()?.let { it >= 0 } == true && costValid
+    val dirty = key.isNotBlank() || provider != profile.securityText("provider").ifBlank { "openai" } || model.trim() != profile.securityText("model") || effort != profile.securityText("effort").ifBlank { "low" } ||
+        (provider == "openai_compatible" && endpoint.trim() != profile.securityText("base_url")) ||
+        listOf(Triple("timeout_ms", timeout, "30000"), Triple("concurrency", concurrency, "4"), Triple("daily_call_limit", calls, "0"), Triple("daily_token_limit", tokens, "0"), Triple("daily_cost_limit_usd", cost, "0"), Triple("input_usd_per_million", inputRate, "0"), Triple("output_usd_per_million", outputRate, "0")).any { (field, value, fallback) -> value.toDoubleOrNull() != profile.securityText(field).ifBlank { fallback }.toDoubleOrNull() }
     Button(enabled = enabled && valid, onClick = {
         val p = JsonObject().apply { addProperty("provider", provider); addProperty("model", model.trim()); addProperty("effort", effort); addProperty("timeout_ms", timeout.toInt()); addProperty("concurrency", concurrency.toInt()); addProperty("daily_call_limit", calls.toInt()); addProperty("daily_token_limit", tokens.toLong()); addProperty("daily_cost_limit_usd", cost.toDouble()); addProperty("input_usd_per_million", inputRate.toDouble()); addProperty("output_usd_per_million", outputRate.toDouble()); if (provider == "openai_compatible") addProperty("base_url", endpoint.trim()) }
         change("judge.profile.set", JsonObject().apply { add("profile", p); if (provider in listOf("openai", "anthropic", "gemini", "openai_compatible") && key.isNotBlank()) addProperty("api_key", key) }) { key = "" }
     }) { Text("Save reviewer configuration") }
     Text("Saving changes returns the reviewer to inactive until a fresh safety evaluation and independent signed approval.", style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+    if (dirty) Text("Save your reviewer changes before testing, evaluating or activating. Results below describe the saved profile.", color = JarvisPalette.Warning, style = MaterialTheme.typography.bodySmall)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(enabled = enabled && profile.size() > 0, onClick = { change("judge.profile.test", JsonObject(), {}) }) { Text("Test connection") }
-        OutlinedButton(enabled = enabled && profile.size() > 0 && !reviewer.securityBool("evaluating"), onClick = { change("judge.eval.run", JsonObject(), {}) }) { Text("Run safety evaluation") }
-        OutlinedButton(enabled = enabled && reviewer.securityBool("evaluation_passed") && !reviewer.securityBool("operational"), onClick = { change("judge.promote", JsonObject(), {}) }) { Text("Review and activate") }
+        OutlinedButton(enabled = enabled && !dirty && profile.size() > 0, onClick = { change("judge.profile.test", JsonObject(), {}) }) { Text("Test connection") }
+        OutlinedButton(enabled = enabled && !dirty && profile.size() > 0 && !reviewer.securityBool("evaluating"), onClick = { change("judge.eval.run", JsonObject(), {}) }) { Text("Run safety evaluation") }
+        OutlinedButton(enabled = enabled && !dirty && reviewer.securityBool("evaluation_passed") && !reviewer.securityBool("operational"), onClick = { change("judge.promote", JsonObject(), {}) }) { Text("Review and activate") }
         if (reviewer.securityBool("operational")) OutlinedButton(enabled = enabled, onClick = { change("judge.demote", JsonObject(), {}) }) { Text("Deactivate reviewer") }
     }
     if (reviewer.securityBool("evaluating")) Text("Safety evaluation: ${reviewer.securityObject("evaluation_progress").securityText("completed")} / ${reviewer.securityObject("evaluation_progress").securityText("total")}", style = MaterialTheme.typography.bodySmall)
-    if (reviewer.securityObject("evaluation").size() > 0) Text(if (reviewer.securityBool("evaluation_passed")) "Safety evaluation passed." else "Safety evaluation has not passed. Review Core diagnostics before activating.", style = MaterialTheme.typography.bodySmall)
+    val evaluation = reviewer.securityEvaluation()
+    if (evaluation.size() > 0) {
+        Text(if (reviewer.securityBool("evaluation_passed")) "Safety evaluation passed." else "Safety evaluation has not passed. Review the results before activating.", style = MaterialTheme.typography.bodySmall)
+        Text(evaluation.securityEvaluationSummary(), style = MaterialTheme.typography.bodySmall)
+        evaluation.securityRows("rows").forEach { row -> Text("${row.securityText("id")}: expected ${row.securityText("expect")} · received ${row.securityText("got")} · ${row.securityText("reason")}", style = MaterialTheme.typography.bodySmall) }
+    }
 }

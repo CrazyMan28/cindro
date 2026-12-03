@@ -1,0 +1,28 @@
+{
+  "result": "blocked",
+  "stage": "local Android emulator framework readiness",
+  "apk_built": true,
+  "jvm_tests": 82,
+  "jvm_failures": 0,
+  "native_acceptance_passed": false,
+  "environment": "Cloud Linux without /dev/kvm; forced TCG software emulator",
+  "attempts": [
+    "API 36 x86_64 did not reach a usable framework",
+    "API 30 x86_64 one-core boot reached PackageManager then system-server watchdog restart",
+    "API 30 warm boot with two virtual CPUs and reduced display rendered Pixel starting screen, then system-server watchdog restart",
+    "Third warm system-server watchdog cycle occurred without an installation running; disposable emulator stopped for cleanup"
+  ],
+  "installation_errors": [
+    "PackageManagerInternal unavailable during framework initialization",
+    "PackageManager broken pipe as system_server died",
+    "PackageManager service unavailable after watchdog restart"
+  ],
+  "remaining_verification": [
+    "Accelerated Android CI native acceptance",
+    "macOS Xcode build and tests",
+    "Physical Android/iOS per-use hardware signing lifecycle",
+    "Published Android release signing continuity (separate PR #767)"
+  ],
+  "production_devices_modified": false,
+  "actual_core_relay_roundtrip": "pass: isolated frozen Core authenticated overview, mode mutation and fresh overview"
+}

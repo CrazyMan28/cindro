@@ -40,6 +40,7 @@ struct SecuritySettingsView: View {
         }
         .navigationTitle("Security & Permissions")
         .task { await vm.load() }
+        .onReceive(repo.client.securityConfigurationChanged) { _ in Task { await vm.load() } }
         .refreshable { await vm.load() }
         .errorAlert($vm.operationError, title: "Core rejected the change")
         .alert("Run Everything?", isPresented: $confirmRunEverything) {
@@ -109,6 +110,13 @@ struct SecuritySettingsView: View {
     private var rules: some View {
         Group {
             Section { Text("Describe your boundaries in your own words. Explicit denies take precedence. Rules needing interpretation require an active reviewer.").font(.footnote) }
+            if !config.conflicts.isEmpty {
+                Section("Rule conflicts") {
+                    ForEach(config.conflicts.indices, id: \.self) { index in
+                        Text(config.conflictDescription(config.conflicts[index]) + ". Denies and mandatory asks take precedence.").font(.footnote).foregroundStyle(.orange)
+                    }
+                }
+            }
             ForEach(["ask", "allow", "deny", ""], id: \.self) { category in
                 Section(category == "ask" ? "Always ask" : category == "allow" ? "Allow without asking" : category == "deny" ? "Never allow" : "Existing advanced rules") {
                     let matches = config.rules.filter { ($0.str("category") ?? "") == category }
@@ -252,6 +260,7 @@ private struct SecurityRuleEditor: View {
     @State private var actor = ""
     @State private var interpretation: String?
     @State private var previewing = false
+    @State private var previewSucceeded = false
 
     var body: some View {
         NavigationStack {
@@ -266,11 +275,13 @@ private struct SecurityRuleEditor: View {
                 Section {
                     Button("Preview interpretation") {
                         previewing = true
+                        previewSucceeded = false
+                        let requestedText = text.trimmingCharacters(in: .whitespacesAndNewlines); let requestedActor = actor
                         Task {
                             defer { previewing = false }
-                            var rule = draft.raw; rule["text"] = text.trimmingCharacters(in: .whitespacesAndNewlines); rule["actor"] = actor
-                            do { let result = try await preview(rule); interpretation = result.obj("rule")?.str("interpretation") ?? "Requires contextual review." }
-                            catch { interpretation = error.localizedDescription }
+                            var rule = draft.raw; rule["text"] = requestedText; rule["actor"] = requestedActor
+                            do { let result = try await preview(rule); if text.trimmingCharacters(in: .whitespacesAndNewlines) == requestedText && actor == requestedActor { interpretation = result.obj("rule")?.str("interpretation") ?? "Requires contextual review."; previewSucceeded = true } }
+                            catch { if text.trimmingCharacters(in: .whitespacesAndNewlines) == requestedText && actor == requestedActor { interpretation = error.localizedDescription } }
                         }
                     }.disabled(previewing || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if let interpretation { Text(interpretation).font(.footnote).foregroundStyle(.secondary) }
@@ -281,12 +292,12 @@ private struct SecurityRuleEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { var rule = draft.raw; rule["text"] = text.trimmingCharacters(in: .whitespacesAndNewlines); rule["actor"] = actor; onSave(rule) }
-                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !previewSucceeded || previewing)
                 }
             }
             .onAppear { text = draft.raw.str("text") ?? ""; actor = draft.raw.str("actor") ?? "" }
-            .onChange(of: text) { _ in interpretation = nil }
-            .onChange(of: actor) { _ in interpretation = nil }
+            .onChange(of: text) { _ in interpretation = nil; previewSucceeded = false }
+            .onChange(of: actor) { _ in interpretation = nil; previewSucceeded = false }
         }
     }
 }
@@ -359,7 +370,7 @@ final class SecuritySettingsViewModel: ObservableObject {
             guard await Biometric.authenticate(reason: reason) else { return }
             do {
                 let result = try await repo.securityRequest(method, params)
-                notice = result.str("approval_id") == nil ? "Saved in Core." : "Awaiting independent signed approval. Review the pending approval to activate the reviewer."
+                notice = result.str("approval_id") == nil ? "Saved in Core." : "Awaiting independent signed approval. Review the pending approval to authorize the proposed configuration change."
                 onSaved()
                 await load()
                 if method == "judge.eval.run" {
@@ -391,8 +402,14 @@ private struct SecurityReviewerSection: View {
     @State private var inputRate = "0"
     @State private var outputRate = "0"
     private var profile: JSONObject { vm.configuration.reviewer.obj("profile") ?? [:] }
+    private var profileIdentity: String { (try? JSONSerialization.data(withJSONObject: profile, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "" }
     private var validCost: Bool { [cost, inputRate, outputRate].allSatisfy { Double($0).map { $0.isFinite && $0 >= 0 } == true } && (Double(cost) == 0 || ((Double(inputRate) ?? 0) > 0 && (Double(outputRate) ?? 0) > 0)) }
     private var valid: Bool { !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (1000...120000).contains(Int(timeout) ?? 0) && (1...8).contains(Int(concurrency) ?? 0) && (Int(calls) ?? -1) >= 0 && (Int(tokens) ?? -1) >= 0 && validCost }
+    private var profileDirty: Bool {
+        !key.isEmpty || provider != (profile.str("provider") ?? "openai") || model.trimmingCharacters(in: .whitespacesAndNewlines) != (profile.str("model") ?? "") || effort != (profile.str("effort") ?? "low") ||
+        (provider == "openai_compatible" && endpoint.trimmingCharacters(in: .whitespacesAndNewlines) != (profile.str("base_url") ?? "")) ||
+        [("timeout_ms", timeout, 30000.0), ("concurrency", concurrency, 4.0), ("daily_call_limit", calls, 0.0), ("daily_token_limit", tokens, 0.0), ("daily_cost_limit_usd", cost, 0.0), ("input_usd_per_million", inputRate, 0.0), ("output_usd_per_million", outputRate, 0.0)].contains { field, value, fallback in Double(value) != (profile.dbl(field) ?? fallback) }
+    }
 
     var body: some View {
         Group {
@@ -427,12 +444,21 @@ private struct SecurityReviewerSection: View {
                 }.disabled(!valid)
             }.disabled(!enabled)
             Section("Verify and activate") {
-                Button("Test connection") { vm.change("judge.profile.test", reason: "Test the security reviewer") }
-                Button("Run safety evaluation") { vm.change("judge.eval.run", reason: "Evaluate the security reviewer") }
-                Button("Review and activate") { vm.change("judge.promote", reason: "Request reviewer activation") }.disabled(vm.configuration.operational || vm.configuration.reviewer.bool("evaluation_passed") != true)
+                if profileDirty { Text("Save your reviewer changes before testing, evaluating or activating. Results below describe the saved profile.").font(.footnote).foregroundStyle(.orange) }
+                Button("Test connection") { vm.change("judge.profile.test", reason: "Test the security reviewer") }.disabled(profileDirty)
+                Button("Run safety evaluation") { vm.change("judge.eval.run", reason: "Evaluate the security reviewer") }.disabled(profileDirty || vm.configuration.reviewer.bool("evaluating") == true)
+                Button("Review and activate") { vm.change("judge.promote", reason: "Request reviewer activation") }.disabled(profileDirty || vm.configuration.operational || vm.configuration.reviewer.bool("evaluation_passed") != true)
                 if vm.configuration.operational { Button("Deactivate reviewer") { vm.change("judge.demote", reason: "Deactivate the reviewer") } }
                 if vm.configuration.reviewer.bool("evaluating") == true { Text("Evaluation: \(vm.configuration.reviewer.obj("evaluation_progress")?.int("completed") ?? 0) / \(vm.configuration.reviewer.obj("evaluation_progress")?.int("total") ?? 0)").font(.footnote) }
-                if vm.configuration.reviewer.obj("evaluation") != nil { Text(vm.configuration.reviewer.bool("evaluation_passed") == true ? "Safety evaluation passed." : "Safety evaluation has not passed.").font(.footnote) }
+                if !vm.configuration.reviewer.securityEvaluation.isEmpty {
+                    Text(vm.configuration.reviewer.bool("evaluation_passed") == true ? "Safety evaluation passed." : "Safety evaluation has not passed.").font(.footnote)
+                    Text(vm.configuration.reviewer.securityEvaluation.securityEvaluationSummary).font(.footnote)
+                    let rows = vm.configuration.reviewer.securityEvaluation.objArr("rows") ?? []
+                    ForEach(rows.indices, id: \.self) { index in
+                        let row = rows[index]
+                        Text("\(row.str("id") ?? "Case"): expected \(row.str("expect") ?? "") · received \(row.str("got") ?? "") · \(row.str("reason") ?? "")").font(.caption)
+                    }
+                }
             } footer: { Text("A changed profile remains inactive until a fresh safety evaluation and independent signed approval. Saving configuration does not activate it.") }
                 .disabled(!enabled || profile.isEmpty)
             Section("Independent signed approvals") {
@@ -456,7 +482,7 @@ private struct SecurityReviewerSection: View {
             }
         }
         .onAppear { loadProfile() }
-        .onChange(of: vm.configuration.reviewer.str("evaluation_id")) { _ in loadProfile() }
+        .onChange(of: profileIdentity) { _ in key = ""; loadProfile() }
         .onChange(of: provider) { _ in key = "" }
         .onChange(of: endpoint) { _ in key = "" }
     }

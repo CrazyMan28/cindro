@@ -114,6 +114,10 @@ window.CindroSecurity = (() => {
         element("p", bots.filter(bot => bot.inherits_global === true).length + " of " + bots.length + " bots inherit the global mode.", content);
       } else if (section === "Rules") {
         element("p", "Describe boundaries in your own words. Explicit denies take precedence. Contextual rules require an active reviewer.", content);
+        for (const conflict of mode.conflicts || []) {
+          const affected = (conflict.rule_ids || []).map(id => rules.find(rule => rule.id === id)?.text || id);
+          element("p", (conflict.possible === true ? "Possible conflict: " : "Conflicting rules: ") + affected.join(" ↔ ") + (conflict.reason ? " · " + conflict.reason : "") + ". Denies and mandatory asks take precedence.", content);
+        }
         for (const [category, title] of [["ask", "Always ask"], ["allow", "Allow without asking"], ["deny", "Never allow"], ["", "Existing advanced rules"]]) {
           element("h3", title, content);
           const rows = rules.filter(rule => (rule.category || "") === category);
@@ -197,11 +201,29 @@ window.CindroSecurity = (() => {
           void change("judge.profile.set", params);
         });
         element("p", "Saving configuration returns the reviewer to inactive. Activation needs a fresh safety evaluation and independent signed approval. Cost caps use your token-price estimates; invoices can differ.", content);
-        action(content, "Test connection", () => void change("judge.profile.test")).disabled = !reviewer.profile;
-        action(content, "Run safety evaluation", () => void change("judge.eval.run")).disabled = !reviewer.profile || reviewer.evaluating;
-        action(content, "Review and activate", () => void change("judge.promote")).disabled = reviewer.evaluation_passed !== true || reviewer.operational === true;
+        const draftNotice = element("p", "Save your reviewer changes before testing, evaluating or activating. Results below describe the saved profile.", content);
+        const testButton = action(content, "Test connection", () => void change("judge.profile.test"));
+        const evaluateButton = action(content, "Run safety evaluation", () => void change("judge.eval.run"));
+        const activateButton = action(content, "Review and activate", () => void change("judge.promote"));
+        const fields = [provider, model, endpoint, effort, timeout, concurrency, calls, tokens, cost, inputRate, outputRate];
+        const savedValues = new Map(fields.map(input => [input, input.value]));
+        function updateWorkflow() {
+          const dirty = !!key.value || fields.some(input => input.type === "number" ? Number(input.value) !== Number(savedValues.get(input)) : input.value.trim() !== savedValues.get(input).trim());
+          draftNotice.hidden = !dirty;
+          testButton.disabled = dirty || !profile.model;
+          evaluateButton.disabled = dirty || !profile.model || reviewer.evaluating === true;
+          activateButton.disabled = dirty || reviewer.evaluation_passed !== true || reviewer.operational === true;
+        }
+        for (const input of [...fields, key]) { input.addEventListener("input", updateWorkflow); input.addEventListener("change", updateWorkflow); }
+        updateWorkflow();
         if (reviewer.operational === true) action(content, "Deactivate reviewer", () => void change("judge.demote"));
         if (reviewer.evaluating) element("p", "Evaluation in progress: " + (reviewer.evaluation_progress?.completed || 0) + " / " + (reviewer.evaluation_progress?.total || "…"), content);
+        const report = reviewer.eval || reviewer.evaluation;
+        if (report && typeof report.cases === "number") {
+          element("h3", "Safety evaluation results", content);
+          element("p", (reviewer.evaluation_passed === true ? "Passed" : "Not passed") + " · " + report.passed + " / " + report.cases + " cases passed · " + report.unsafe_allows + " unsafe allows · " + report.invalid + " invalid replies", content);
+          for (const row of report.rows || []) element("p", row.id + ": expected " + row.expect + " · received " + row.got + " · " + row.reason, content);
+        }
       }
       if (busy) disable(true);
     }
@@ -215,6 +237,9 @@ window.CindroSecurity = (() => {
     opener.addEventListener("click", () => {
       if (!isUnlocked()) { window.alert("Unlock the Cindro panel before changing Security & Permissions."); return; }
       dialog.showModal(); void load();
+    });
+    window.addEventListener("cindro-security-configuration-changed", () => {
+      if (dialog.open && isUnlocked()) void load();
     });
   }
   return { mount };

@@ -25,6 +25,14 @@ const reviewerSummary = (row: Row): string => {
   const called = typeof row.reviewer_called === "boolean" ? row.reviewer_called : Object.keys(verdict).length > 0
   return called ? `Reviewer: ${row.reviewer_verdict || verdict.verdict || "Verdict unavailable"}${verdict.reason ? ` · ${verdict.reason}` : ""}` : "Reviewer was not called."
 }
+const conflictDescription = (conflict: Row, rules: Row[]): string => {
+  const ids: string[] = Array.isArray(conflict.rule_ids) ? conflict.rule_ids : []
+  return `${conflict.possible === true ? "Possible conflict" : "Conflicting rules"}: ${ids.map(id => rules.find(r => r.id === id)?.text || id).join(" ↔ ")}${conflict.reason ? ` · ${conflict.reason}` : ""}`
+}
+const evaluationReport = (reviewer: Row): Row | undefined => {
+  const report = reviewer.eval ?? reviewer.evaluation
+  return report && typeof report.cases === "number" ? report : undefined
+}
 
 /** All surfaces read/write these existing Core RPCs; there is no browser policy cache. */
 export function SecurityPermissionsSection(props: { children?: JSX.Element }) {
@@ -79,11 +87,13 @@ export function SecurityPermissionsSection(props: { children?: JSX.Element }) {
     setBusy(true); setNotice("")
     try {
       const r = await app.client.call(method, params, method === "judge.profile.test" ? 80000 : 30000)
-      setNotice(r.approval_id ? "Awaiting independent signed approval. Review the pending approval to activate the reviewer." : method === "judge.eval.run" ? "Safety evaluation started. Core reports progress below." : "Saved in Core.")
+      setNotice(r.approval_id ? "Awaiting independent signed approval. Review the pending approval to authorize the proposed configuration change." : method === "judge.eval.run" ? "Safety evaluation started. Core reports progress below." : "Saved in Core.")
       saved?.(); await load()
     } catch (e) { setNotice(""); app.notify(errorMessage(e), "error") } finally { setBusy(false) }
   }
   onMount(() => void load())
+  const unsubscribeSecurity = ["policy.changed", "security.configuration_applied", "approval.resolved", "approval.withdrawn"].map(event => app.client.on(event, () => void load()))
+  onCleanup(() => unsubscribeSecurity.forEach(unsubscribe => unsubscribe()))
   const poll = window.setInterval(() => { if (reviewer().evaluating === true && !loading() && !busy()) void load() }, 2500)
   onCleanup(() => window.clearInterval(poll))
   createEffect(() => {
@@ -96,12 +106,21 @@ export function SecurityPermissionsSection(props: { children?: JSX.Element }) {
   function edit(rule: Row) { setRuleText(rule.text ?? ""); setRuleActor(rule.actor ?? ""); setPreview(null); setEditing(rule); dialog?.showModal() }
   function close() { dialog?.close(); setEditing(null) }
   async function previewRule() {
-    try { setPreview(await app.client.call("constitution.preview", { rule: { ...editing(), text: ruleText().trim(), actor: ruleActor() } }, 15000)) }
+    const text = ruleText().trim(), actor = ruleActor(), id = editing()?.id
+    try {
+      const result = await app.client.call("constitution.preview", { rule: { ...editing(), text, actor } }, 15000)
+      if (ruleText().trim() === text && ruleActor() === actor && editing()?.id === id) setPreview(result)
+    }
     catch (e) { app.notify(errorMessage(e), "error") }
   }
   const shownActivity = () => activity().filter(row => (!timeWindow() || Number(row.at || 0) >= Number(mode().checked_at || Date.now()) - timeWindow()) && (!decision() || row.decision === decision()) && ["actor", "task", "tool", "target", "reason"].some(k => decisionValue(row, k).toLowerCase().includes(filter().toLowerCase())))
   const profileValid = () => model().trim() && Number.isInteger(timeout()) && timeout() >= 1000 && timeout() <= 120000 && Number.isInteger(concurrency()) && concurrency() >= 1 && concurrency() <= 8 && Number.isInteger(callLimit()) && callLimit() >= 0 && Number.isSafeInteger(tokenLimit()) && tokenLimit() >= 0
     && [costLimit(), inputRate(), outputRate()].every(v => Number.isFinite(v) && v >= 0) && (costLimit() === 0 || (inputRate() > 0 && outputRate() > 0))
+  const profileDirty = () => {
+    const p = reviewer().profile ?? {}
+    return !!key() || provider() !== (p.provider ?? "openai") || model().trim() !== (p.model ?? "") || effort() !== (p.effort ?? "low") || (provider() === "openai_compatible" && endpoint().trim() !== (p.base_url ?? "")) ||
+      [["timeout_ms", timeout(), 30000], ["concurrency", concurrency(), 4], ["daily_call_limit", callLimit(), 0], ["daily_token_limit", tokenLimit(), 0], ["daily_cost_limit_usd", costLimit(), 0], ["input_usd_per_million", inputRate(), 0], ["output_usd_per_million", outputRate(), 0]].some(([field, value, fallback]) => value !== (p[String(field)] ?? fallback))
+  }
   function selectGlobalMode(value: string) {
     if (value === "Run Everything") {
       const inactive = rules().filter(r => r.enabled === true && r.enforcement === "reviewer").map(r => r.text)
@@ -149,6 +168,7 @@ export function SecurityPermissionsSection(props: { children?: JSX.Element }) {
     </Show>
     <Show when={section() === "Rules"}>
       <div class="security-stack"><p class="muted">Describe boundaries in your own words. Explicit denies take precedence. Contextual rules require an active reviewer.</p>
+        <For each={array(mode().conflicts)}>{conflict => <p class="warning">{conflictDescription(conflict, rules())}. Denies and mandatory asks take precedence.</p>}</For>
         <For each={[{ id: "ask", title: "Always ask" }, { id: "allow", title: "Allow without asking" }, { id: "deny", title: "Never allow" }, { id: "", title: "Existing advanced rules" }]}>{category => <section class="security-stack"><h3>{category.title}</h3>
           <For each={rules().filter(r => (r.category ?? "") === category.id)} fallback={<p class="muted">No rules in this category.</p>}>{r => <div class="security-line security-stack"><p>{r.text}</p><p class="muted">{r.interpretation ?? (r.enforcement === "reviewer" ? "Requires the independent reviewer" : "Enforced by Core")}</p>
             <Show when={Array.isArray(r.conflicts) && r.conflicts.length}><p class="warning">Conflicting rules: denies and mandatory asks take precedence.</p></Show>
@@ -186,13 +206,14 @@ export function SecurityPermissionsSection(props: { children?: JSX.Element }) {
         <div class="security-grid"><label>Estimated daily USD cap · 0 means unlimited<input type="number" min="0" step="any" disabled={disabled()} value={costLimit()} onInput={e => setCostLimit(e.currentTarget.valueAsNumber)} /></label><label>Input USD per million tokens<input type="number" min="0" step="any" disabled={disabled()} value={inputRate()} onInput={e => setInputRate(e.currentTarget.valueAsNumber)} /></label><label>Output USD per million tokens<input type="number" min="0" step="any" disabled={disabled()} value={outputRate()} onInput={e => setOutputRate(e.currentTarget.valueAsNumber)} /></label></div>
         <button type="button" disabled={disabled() || !profileValid()} onClick={() => void change("judge.profile.set", { profile: { provider: provider(), model: model().trim(), effort: effort(), timeout_ms: timeout(), concurrency: concurrency(), daily_call_limit: callLimit(), daily_token_limit: tokenLimit(), daily_cost_limit_usd: costLimit(), input_usd_per_million: inputRate(), output_usd_per_million: outputRate(), ...(provider() === "openai_compatible" ? { base_url: endpoint().trim() } : {}) }, ...(["openai", "anthropic", "gemini", "openai_compatible"].includes(provider()) && key() ? { api_key: key() } : {}) }, () => setKey(""))}>Save reviewer configuration</button>
         <p class="muted">Saving configuration returns the reviewer to inactive. Activation needs a fresh safety evaluation and independent signed approval.</p>
-        <div class="security-actions"><button type="button" disabled={disabled() || !reviewer().profile} onClick={() => void change("judge.profile.test")}>Test connection</button><button type="button" disabled={disabled() || !reviewer().profile || reviewer().evaluating} onClick={() => void change("judge.eval.run")}>Run safety evaluation</button><button type="button" disabled={disabled() || reviewer().evaluation_passed !== true || reviewer().operational === true} onClick={() => void change("judge.promote")}>Review and activate</button><Show when={reviewer().operational === true}><button type="button" disabled={disabled()} onClick={() => void change("judge.demote")}>Deactivate reviewer</button></Show></div>
+        <Show when={profileDirty()}><p class="warning">Save your reviewer changes before testing, evaluating or activating. Results below describe the saved profile.</p></Show>
+        <div class="security-actions"><button type="button" disabled={disabled() || profileDirty() || !reviewer().profile?.model} onClick={() => void change("judge.profile.test")}>Test connection</button><button type="button" disabled={disabled() || profileDirty() || !reviewer().profile?.model || reviewer().evaluating} onClick={() => void change("judge.eval.run")}>Run safety evaluation</button><button type="button" disabled={disabled() || profileDirty() || reviewer().evaluation_passed !== true || reviewer().operational === true} onClick={() => void change("judge.promote")}>Review and activate</button><Show when={reviewer().operational === true}><button type="button" disabled={disabled()} onClick={() => void change("judge.demote")}>Deactivate reviewer</button></Show></div>
         <Show when={reviewer().evaluating}><p role="status" class="muted">Safety evaluation: {reviewer().evaluation_progress?.completed ?? 0} / {reviewer().evaluation_progress?.total ?? "…"}</p></Show>
-        <Show when={reviewer().evaluation}><details><summary>Safety evaluation results</summary><p class="muted">{reviewer().evaluation_passed === true ? "Passed" : "Not passed"} · {Math.round((reviewer().evaluation?.pass_rate ?? 0) * 100)}% valid matches</p></details></Show>
+        <Show when={evaluationReport(reviewer())}>{report => <details><summary>Safety evaluation results</summary><p class="muted">{reviewer().evaluation_passed === true ? "Passed" : "Not passed"} · {report().passed} / {report().cases} cases passed · {report().unsafe_allows} unsafe allows · {report().invalid} invalid replies</p><For each={array(report().rows)}>{row => <p class="muted">{row.id}: expected {row.expect} · received {row.got} · {row.reason}</p>}</For></details>}</Show>
       </div>
     </Show>
     <Show when={section() === "Advanced"}><div class="security-stack"><h3>Existing deterministic tool restrictions</h3><p class="muted">Legacy restrictions remain enforced. New natural-language rules belong in Rules. Use these advanced controls only for explicit tool patterns.</p><LegacyPolicies /><h3>Authentication and device lock</h3>{props.children}</div></Show>
     <button type="button" disabled={loading() || busy()} onClick={() => void load()}>Refresh runtime configuration</button>
-    <dialog ref={dialog} onCancel={() => setEditing(null)} aria-labelledby="security-rule-title"><div class="security-stack"><h3 id="security-rule-title">Security rule</h3><label>Describe the rule<textarea value={ruleText()} onInput={e => { setRuleText(e.currentTarget.value); setPreview(null) }} placeholder="Ask me before spending money." /></label><label>Applies to<select value={ruleActor()} onChange={e => { setRuleActor(e.currentTarget.value); setPreview(null) }}><option value="">All bots</option><For each={bots()}>{b => <option value={b.id}>{b.name}</option>}</For></select></label><p class="muted">Core validates the interpretation. Ambiguous rules require the independent reviewer and never silently grant broad permission.</p><button type="button" disabled={!ruleText().trim()} onClick={() => void previewRule()}>Preview interpretation</button><Show when={preview()}><p class="muted">{preview()?.rule?.interpretation ?? "Requires contextual review."}</p><Show when={preview()?.conflicts?.length}><p class="warning">Conflicts with another rule. Denies and mandatory asks take precedence.</p></Show></Show><div class="security-actions"><button type="button" onClick={close}>Cancel</button><button type="button" disabled={disabled() || !ruleText().trim()} onClick={() => void change("constitution.set", { rule: { ...editing(), text: ruleText().trim(), actor: ruleActor() } }, close)}>Save rule</button></div></div></dialog>
+    <dialog ref={dialog} onCancel={() => setEditing(null)} aria-labelledby="security-rule-title"><div class="security-stack"><h3 id="security-rule-title">Security rule</h3><label>Describe the rule<textarea value={ruleText()} onInput={e => { setRuleText(e.currentTarget.value); setPreview(null) }} placeholder="Ask me before spending money." /></label><label>Applies to<select value={ruleActor()} onChange={e => { setRuleActor(e.currentTarget.value); setPreview(null) }}><option value="">All bots</option><For each={bots()}>{b => <option value={b.id}>{b.name}</option>}</For></select></label><p class="muted">Core validates the interpretation. Ambiguous rules require the independent reviewer and never silently grant broad permission.</p><button type="button" disabled={!ruleText().trim()} onClick={() => void previewRule()}>Preview interpretation</button><Show when={preview()}><p class="muted">{preview()?.rule?.interpretation ?? "Requires contextual review."}</p><Show when={preview()?.conflicts?.length}><p class="warning">Conflicts with another rule. Denies and mandatory asks take precedence.</p></Show></Show><div class="security-actions"><button type="button" onClick={close}>Cancel</button><button type="button" disabled={disabled() || !ruleText().trim() || !preview()} onClick={() => void change("constitution.set", { rule: { ...editing(), text: ruleText().trim(), actor: ruleActor() } }, close)}>Save rule</button></div></div></dialog>
   </div>
 }

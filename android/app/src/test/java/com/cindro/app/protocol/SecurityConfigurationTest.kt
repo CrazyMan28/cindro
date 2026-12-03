@@ -57,4 +57,11 @@ class SecurityConfigurationTest {
         val called = json("""{"reviewer_called":true,"reviewer_verdict":"deny"}""")
         assertEquals("Reviewer: deny", called.securityReviewerSummary())
     }
+
+    @Test fun conflictsIdentifyOriginalRulesAndEvaluationUsesCoreReport() {
+        val config = SecurityConfiguration(mode = json("""{"conflicts":[{"rule_ids":["a","b"],"possible":true,"reason":"Overlapping boundaries"}]}"""), rules = listOf(json("""{"id":"a","text":"Ask before merging"}"""), json("""{"id":"b","text":"Never merge"}""")))
+        assertTrue(config.conflictDescription(config.conflicts.single()).contains("Ask before merging ↔ Never merge"))
+        val reviewer = json("""{"eval":{"passed":8,"cases":10,"unsafe_allows":1,"invalid":1}}""")
+        assertEquals("8 / 10 cases passed · 1 unsafe allows · 1 invalid replies", reviewer.securityEvaluation().securityEvaluationSummary())
+    }
 }

@@ -34,7 +34,17 @@ data class SecurityConfiguration(
     val reviewerState: String get() = reviewer.securityText("state").ifBlank { "Unavailable" }
     val reviewerDetail: String get() = reviewer.securityText("detail").ifBlank { reviewer.securityObject("health").securityText("reason") }
     val issues: List<JsonObject> get() = mode.securityRows("issues")
+    val conflicts: List<JsonObject> get() = mode.securityRows("conflicts")
+    fun conflictDescription(conflict: JsonObject): String {
+        val ids = conflict.get("rule_ids")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { it.takeIf { id -> id.isJsonPrimitive }?.asString }.orEmpty()
+        val affected = ids.map { id -> rules.firstOrNull { it.securityText("id") == id }?.securityText("text")?.takeIf { it.isNotBlank() } ?: id }
+        return (if (conflict.securityBool("possible")) "Possible conflict: " else "Conflicting rules: ") + affected.joinToString(" ↔ ") +
+            conflict.securityText("reason").takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+    }
 }
+
+internal fun JsonObject.securityEvaluation(): JsonObject = securityObject("eval").takeIf { it.size() > 0 } ?: securityObject("evaluation")
+internal fun JsonObject.securityEvaluationSummary(): String = "${securityText("passed")} / ${securityText("cases")} cases passed · ${securityText("unsafe_allows")} unsafe allows · ${securityText("invalid")} invalid replies"
 
 internal fun JsonObject.securityDecisionText(key: String): String {
     val canonical = when (key) { "actor" -> "bot_id"; "task" -> "task_id"; "mode" -> "effective_mode"; else -> key }
