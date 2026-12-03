@@ -275,6 +275,11 @@ int main(int argc, char **argv)
     check(natural.hasSemanticRules(&merge), "opaque commands cannot bypass natural operation restrictions");
     merge.tool = "mcp.example.read";
     merge.opaqueOperation = true;
+    merge.reviewContext = {{"operation_changes_state", false}};
+    const auto opaquePayload = SecurityJudge::payload(merge, Decision{}, nullptr, 1);
+    check(opaquePayload.value("review_context").toObject().value("operation_changes_state").toBool() &&
+          opaquePayload.value("review_context").toObject().value("operation_is_opaque").toBool(),
+          "trusted reviewer metadata treats read-shaped opaque integration operations as potentially changing state");
     check(natural.hasSemanticRules(&merge), "provider-controlled read names cannot bypass a natural ask restriction");
     ruleCtx.semanticRulesApplicable = natural.hasSemanticRules(&merge);
     merge.classifierMayAllow = true;

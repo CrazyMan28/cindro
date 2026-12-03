@@ -1,0 +1,17 @@
+PASS  recovery_pin.status from the phone
+PASS  a short PIN is refused
+PASS  the phone sets the recovery PIN
+PASS  now set
+PASS  changing it needs the current PIN
+PASS  changed with the current PIN
+PASS  auth.pin is not reachable from the phone
+PASS  the phone saves what it lends
+PASS  devices.lend.get reads it back
+PASS  only off|ask|on
+PASS  a phone can't change another device's lends
+PASS  the paired phone can open executive setup
+PASS  pairing alone does not finish executive setup
+PASS  the phone can postpone the conversation
+PASS  the phone can resume choosing an executive
+PASS  pausing setup leaves the phone's grants in place
+ALL PASS

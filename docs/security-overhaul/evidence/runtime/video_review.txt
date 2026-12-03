@@ -1,0 +1,10 @@
+PASS  Core installs the video skill and both slash commands
+PASS  a legacy engine cannot queue a review through an unscoped RPC
+PASS  a legacy engine cannot queue a review through an unscoped RPC
+PASS  a legacy engine cannot queue a review through an unscoped RPC
+PASS  Home starts with no phantom review cards
+PASS  the existing user-specific video proposal stays in Home
+PASS  existing bundled seed duplicates are retired with history retained
+PASS  obsolete review links cannot trigger an action
+PASS  obsolete notifications cannot be replayed
+ALL PASS

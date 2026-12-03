@@ -16,6 +16,7 @@ from pathlib import Path
 import time
 
 from native_capabilities_smoke import PROVIDER, action_outcome, call
+from judge_eval import active_fixture_reviewer
 from onboarding_smoke import history, start, turn, until
 from smoke_lib import ApprovalPhone, Daemon, approval_phone, control, finish, find_jarvisd, ok, pair_device, wait_for
 
@@ -248,9 +249,14 @@ async def run(daemon):
 
     notify = await call(auth, "workspace_request", {"name": "Notify workspace", "continuation": "notify"})
     assert notify.get("status") == "awaiting_approval", notify
-    await turn(admin, sid, "An unrelated turn can finish while approval is pending.")
+    # Independent work belongs to another conversation. A new user task in
+    # this conversation changes its signed scope and must stale old approvals.
+    independent = await admin.call("session.create", {"profile": "coder", "brain": "codex",
+                                                     "title": "Independent action smoke conversation"})
+    assert "__error__" not in independent, independent
+    await turn(admin, independent["session_id"], "An unrelated turn can finish while approval is pending.")
     ok((await get_action(admin, notify["action_id"]))["status"] == "awaiting_approval",
-       "notify mode allows the standing bot to finish independent work")
+       "notify mode allows another conversation to finish independent work")
     notify_before = await turns(admin, sid)
     await phone.approve(notify["approval_id"], session_id=sid)
     notified = await action_outcome(admin, notify["action_id"])
@@ -332,28 +338,32 @@ async def run(daemon):
     await admin.call("policy.mode.set", {"mode": "Auto"})
     await verify_standing_permissions(admin, phone, auth)
 
-    auto_before = await turns(admin, sid)
-    await turn(admin, sid, "Remind me in five seconds to pick up my campus ID.")
-    records = (await admin.call("action.list", {"session_id": sid}))["actions"]
-    routine = next(a for a in records if "Campus ID" in a.get("changes", {}).get("text", ""))
-    succeeded = await action_outcome(admin, routine["action_id"])
-    ok(not routine["approval_required"] and succeeded["status"] == "completed",
-       "Auto allows an explicit one-time reminder in the authenticated user's intent")
-    scopes = await phone.rpc.call("intent.active")
-    ok(any(item.get("bot_id") == "exec" and item.get("routine_operations", {}).get("checkin.create") == ["schedule:exec"]
-           and "signature" not in item for item in scopes.get("intents", [])),
-       "the paired phone receives the active task scope without its signing metadata", scopes)
-    campus_schedule = succeeded["result"]["id"]
-    delivered = await wait_for(lambda: any(e["event"] == "notify.event"
-        and e["data"].get("payload", {}).get("schedule_id") == campus_schedule for e in phone.rpc.events), 15)
-    ok(delivered and await turns(admin, sid) == auto_before + 1,
-       "the Auto reminder reaches the paired device without an extra model turn")
+    reminder_request = "Remind me in five seconds to pick up my campus ID."
+    async with active_fixture_reviewer(admin, phone, ("checkin.create",),
+            {("checkin.create", "schedule:exec"): {reminder_request}}):
+        auto_before = await turns(admin, sid)
+        await turn(admin, sid, reminder_request, new_task=True)
+        records = (await admin.call("action.list", {"session_id": sid}))["actions"]
+        routine = next(a for a in records if "Campus ID" in a.get("changes", {}).get("text", ""))
+        succeeded = await action_outcome(admin, routine["action_id"])
+        ok(not routine["approval_required"] and succeeded["status"] == "completed",
+           "Auto allows an explicit one-time reminder in the authenticated user's intent")
+        activity = await phone.rpc.call("security.activity", {"task_id": succeeded["task_id"], "tool": "checkin.create"})
+        ok("__error__" not in activity and any(item.get("bot_id") == "exec"
+               and item.get("task_id") == succeeded["task_id"] and item.get("effective_mode") == "Auto"
+               for item in activity.get("decisions", [])) and '"signature"' not in json.dumps(activity),
+           "the paired phone receives the actual Auto reminder task decision without signing metadata", activity)
+        campus_schedule = succeeded["result"]["id"]
+        delivered = await wait_for(lambda: any(e["event"] == "notify.event"
+            and e["data"].get("payload", {}).get("schedule_id") == campus_schedule for e in phone.rpc.events), 15)
+        ok(delivered and await turns(admin, sid) == auto_before + 1,
+           "the Auto reminder reaches the paired device without an extra model turn")
 
-    stopped = await call(auth, "workspace_request", {"name": "Stopped workspace", "continuation": "silent"})
-    await admin.call("emergency.stop", {"reason": "Test cancellation"})
-    terminal = await action_outcome(admin, stopped["action_id"])
-    ok(terminal["status"] in {"canceled", "denied"} and not await phone.challenge(stopped["approval_id"]),
-       "emergency stop withdraws an unexecuted action and its approval")
+        stopped = await call(auth, "workspace_request", {"name": "Stopped workspace", "continuation": "silent"})
+        await admin.call("emergency.stop", {"reason": "Test cancellation"})
+        terminal = await action_outcome(admin, stopped["action_id"])
+        ok(terminal["status"] in {"canceled", "denied"} and not await phone.challenge(stopped["approval_id"]),
+           "emergency stop withdraws an unexecuted action and its approval")
     await phone.rpc.close()
     await admin.close()
 

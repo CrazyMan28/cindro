@@ -1,0 +1,36 @@
+PASS  Tool Studio distinguishes a desktop pairing, a restricted device session and an empty inventory
+PASS  paired app rotates a provider credential without another code, preserving its device ID and permissions
+PASS  normal paired Windows app enrolls once, pins the installed catalog, grants only selected bots, executes signed tools in an existing conversation and respects revocation
+PASS  pairing plus capability reporting grants no model access and explains the empty inventory
+PASS  the existing permanent session receives the catalog notification and discovers the selected provider
+PASS  official MCP SDK automatically subscribes, refreshes after selection, and terminates its bound transport session
+PASS  the real environment needs explicit real-screen and computer-use lending and stays on its selected target
+PASS  an existing MCP transport ID cannot cross conversation audiences or be terminated by a foreign bearer
+PASS  two bot sessions apply independent grants and selected environments on the same device
+PASS  Codex adapter invokes a newly enrolled tool through its frozen model-facing catalog (protocol fixture)
+PASS  a signed action ran through the authenticated provider and returned the result
+PASS  a second bot with a device grant cannot read a different bot's action result
+PASS  stable dispatcher preserves schema pins; target and personal-Core switches revoke provider authority and cancel queued approvals without revival
+PASS  authorized remote captures are validated and delivered once as MCP image content
+PASS  a workspace capability receives only the directories approved and signed by Core
+PASS  the existing session sees an offline device and live tools are removed
+PASS  unchanged tools return after authenticated reconnection
+PASS  the Action Manager waits for the provider to confirm cancellation
+PASS  the durable wait action completes when the selected environment returns
+PASS  the provider rejects a forged Core signature
+PASS  disconnection after dispatch records uncertainty
+PASS  an authenticated receipt reconciles without executing again
+PASS  replaying an encrypted frame retires the connection
+PASS  rotation retires the old authenticated generation without dropping the stable device grants or pin
+PASS  Core and the provider agree on the new key revision when dispatching
+PASS  proof-only key verification leaves the active provider connection and catalog intact
+PASS  an explicit return to the personal desktop removes the selected remote tools
+PASS  Auto still requires signed approval for actual desktop operations
+PASS  the sibling OS retires the previous generation without redirecting the selected Windows target
+PASS  Core restart keeps the same permanent conversation and selected offline target without authorizing it
+PASS  schema change withdraws tools and denies stale calls without another list
+PASS  live grant revocation removes device and target visibility
+PASS  emergency stop closes the enrolled provider channel
+PASS  an interrupted key rotation can verify its saved key during emergency stop
+PASS  revoked provider cannot authenticate again
+ALL PASS

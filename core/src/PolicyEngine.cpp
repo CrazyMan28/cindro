@@ -507,9 +507,23 @@ bool PolicyEngine::ruleMatches(const PolicyRule &r, const CanonicalAction &a, qi
     if (m.contains(QStringLiteral("target")) && !a.target.startsWith(m.value(QStringLiteral("target")).toString()))
         return false;
     if (m.contains(QStringLiteral("path_glob"))) {
-        const QString full = (a.root.isEmpty() ? QString() : a.root + QLatin1Char('/')) + a.path;
-        if (a.path.isEmpty() || !globMatch(m.value(QStringLiteral("path_glob")).toString(), full))
-            return false;
+        const QString prefix = a.root.isEmpty() ? QString() : a.root + QLatin1Char('/');
+        const QString pattern = m.value(QStringLiteral("path_glob")).toString();
+        bool matched = !a.path.isEmpty() && globMatch(pattern, prefix + a.path);
+        // Core's publication executor supplies the verified receipt manifest.
+        // A restriction on any selected file restricts the whole publication;
+        // a narrow allow must never authorize the other files in a batch.
+        if (!matched && a.path.isEmpty() && a.tool == QStringLiteral("github.pr.create") &&
+            r.layer != QStringLiteral("allow")) {
+            for (const auto &entry : a.args.value(QStringLiteral("files")).toArray()) {
+                const auto path = entry.toObject().value(QStringLiteral("path")).toString();
+                if (!path.isEmpty() && globMatch(pattern, prefix + path)) {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if (!matched) return false;
     }
     const QJsonObject args = m.value(QStringLiteral("args")).toObject();
     for (auto it = args.constBegin(); it != args.constEnd(); ++it) {

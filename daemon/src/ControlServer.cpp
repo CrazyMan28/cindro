@@ -16771,7 +16771,8 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
             {QStringLiteral("policy_mode"), PolicyEngine::effectiveMode(ctx)},
             {QStringLiteral("actor_domain"), a.actorDomain}, {QStringLiteral("target_domain"), a.dataDomain},
             {QStringLiteral("resource_authorized"), a.classifierMayAllow},
-            {QStringLiteral("operation_changes_state"), PolicyEngine::isMutation(a.tool)},
+            {QStringLiteral("operation_changes_state"), a.opaqueOperation || PolicyEngine::isMutation(a.tool)},
+            {QStringLiteral("operation_is_opaque"), a.opaqueOperation},
             {QStringLiteral("recent_policy_decisions"), recent},
             {QStringLiteral("hourly_consequential_operations"), ctx.cumulative.value(a.actor + QLatin1Char(':') + QString::number(bucket))},
             {QStringLiteral("hourly_limit"), ctx.cumulativeLimit}};

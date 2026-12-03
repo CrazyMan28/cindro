@@ -155,6 +155,34 @@ int main(int argc, char **argv)
     }
     std::fprintf(stderr, "precedence table: %d/%lld\n", passed, static_cast<long long>(cases.size()));
 
+    {
+        CanonicalAction publication;
+        publication.tool = "github.pr.create";
+        publication.actor = "exec";
+        publication.root = "/project";
+        publication.target = "repo:owner/repo";
+        publication.classifierMayAllow = true;
+        publication.args = {{"files", QJsonArray{QJsonObject{{"path", "code.cpp"}}, QJsonObject{{"path", "notes/review.txt"}}}}};
+        PolicyRule fileRule;
+        fileRule.id = "review-selected-file";
+        fileRule.layer = "ask";
+        fileRule.match = {{"tool", "github.pr.create"}, {"path_glob", "/project/notes/review.txt"}};
+        PolicyContext scope;
+        scope.mode = "Run Everything";
+        scope.rules.append(fileRule);
+        check(PolicyEngine::decide(publication, scope).ruleIds.contains(fileRule.id),
+              "a per-file Ask restricts an aggregate publication even in Run Everything");
+        scope.mode = "Auto";
+        scope.classifierAvailable = true;
+        scope.judgeShadow = false;
+        scope.classifier = [](const CanonicalAction &) { return Verdict{"allow", "ordinary publication", "fixture"}; };
+        check(PolicyEngine::decide(publication, scope).decision == "ask",
+              "an aggregate reviewer allow cannot override a selected file's explicit Ask");
+        fileRule.layer = "allow";
+        check(!PolicyEngine::ruleMatches(fileRule, publication, 1),
+              "a selected-file allow cannot authorize the rest of a publication batch");
+    }
+
     // shadow verdict is recorded but never decides
     {
         PolicyContext c;
@@ -175,8 +203,11 @@ int main(int argc, char **argv)
         a.scopedTeamOperation = true;
         PolicyContext c;
         c.unattended = true;
+        check(PolicyEngine::decide(a, c).ruleIds.contains("STAGE-SUPERVISED"),
+              "explicit supervision still requires review for an authorized internal message");
+        a.stage = "inherit";
         check(PolicyEngine::decide(a, c).decision == "allow",
-              "an authorized teammate message can be sent from an unattended supervised turn");
+              "an inheriting bot can send an authorized internal message from an unattended turn");
         check(PolicyEngine::decide(CanonicalAction::fromJson(a.toJson()), c).decision != "allow",
               "RPC JSON cannot make an inbox operation scoped");
         a.dataDomain = "work";
@@ -198,6 +229,9 @@ int main(int argc, char **argv)
         c.nowMs = 200;
         const StandingGrant g{"G-calendar", a.tool, a.target, {}, 300, a.verifiedBotId, 100, a.args};
         c.standing << StandingGrant::fromJson(g.toJson());
+        check(PolicyEngine::decide(a, c).ruleIds.contains("STAGE-SUPERVISED"),
+              "a standing grant cannot relax an explicit supervised restriction");
+        a.stage = "inherit";
         check(PolicyEngine::decide(a, c).layer == "standing_grant", "a scoped grant authorizes a calendar operation on the same connection");
         a.verifiedBotId = "b_external";
         check(PolicyEngine::decide(a, c).decision == "ask", "another bot cannot borrow the standing grant");

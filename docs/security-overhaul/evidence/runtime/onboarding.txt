@@ -1,0 +1,59 @@
+PASS  appearance and provider selection precede the conversation
+PASS  the built-in skill is installed
+PASS  engine tokens cannot read onboarding
+PASS  engine tokens cannot change setup status
+PASS  speech status exposes only configuration metadata
+PASS  an engine token cannot configure speech credentials
+PASS  malformed speech credentials are refused before network requests
+PASS  cannot finish before choosing an executive
+PASS  old scripted actions cannot write
+PASS  unavailable models cannot start setup
+PASS  appearance is applied on cindro-core
+PASS  a genuine brain invocation wakes the executive
+PASS  engine cannot drive onboarding session
+PASS  engine cannot read private setup history
+PASS  engine cannot replay private setup events
+PASS  credential-shaped user text is refused before persistence
+PASS  paired phone free text reaches the same session
+PASS  turn finishes before the next message
+PASS  provider uses earlier context after a topic change
+PASS  setup does not stream unreviewed proposal text
+PASS  only final text is stored
+PASS  model creates only allowlisted pending cards
+PASS  model proposals have no side effects
+PASS  user can edit and apply a typed identity card
+PASS  memory confirmation is idempotent across devices
+PASS  the edited fact is in shared memory
+PASS  Google OAuth refuses a non-loopback redirect
+PASS  Google consent carries only explicit service scopes
+PASS  a different paired device cannot finish that OAuth flow
+PASS  bot needs structured approval
+PASS  bot rejects an allow without proof
+PASS  paired approval applies bot
+PASS  briefing needs structured approval
+PASS  briefing rejects an allow without proof
+PASS  paired approval applies briefing
+PASS  hire creates exactly one specialist
+PASS  the hire uses the edited model and effort
+PASS  the specialist can open its standing conversation
+PASS  the user can approve a model switch for an existing bot
+PASS  the specialist keeps its standing conversation on the new model
+PASS  weekday briefing uses the native schedule
+PASS  the reviewed memory has a durable ID
+PASS  a reviewed correction updates the same memory
+PASS  a connector grant requires a distinct proof
+PASS  approval cannot grant access to an unconnected account
+PASS  no connector permissions changed
+PASS  an unavailable voice cannot be saved through onboarding
+PASS  the voice card updates the executive's own voice
+PASS  provider failure stays visible and leaves onboarding active
+PASS  a model switch retains the session and selects the requested model
+PASS  the failed turn can be retried on the selected provider
+PASS  the user can pause from a different device
+PASS  restart retains phase and session
+PASS  a reconnecting device reads the same persisted history
+PASS  resume does not create a new conversation
+PASS  the reconnected provider can continue the conversation
+PASS  completion is an explicit user action
+PASS  setup can reopen without losing the executive
+ALL PASS

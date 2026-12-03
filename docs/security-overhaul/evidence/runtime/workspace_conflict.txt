@@ -1,0 +1,17 @@
+PASS  Review discovers both sync transports and skips a forged symlink
+PASS  Both filename conventions recover the original relative path
+PASS  The conflict notice waits for the user to leave setup
+PASS  The workspace notice reaches the provider without fabricating a user message
+PASS  Compare returns both text versions
+PASS  Conflict inspection rejects traversal
+PASS  A stale review cannot resolve changed input
+PASS  A merged version cannot overwrite an existing file
+PASS  Resolution publishes the merged draft and keeps both inputs
+PASS  The reviewed conflict is recorded in workspace history
+PASS  Identical review retries neither overwrite files nor duplicate history
+PASS  Large conflicts can be reviewed without loading contents
+PASS  Keep both works on large conflicts
+PASS  Bounded history never reopens older reviewed files
+PASS  Folder paging reaches conflict copies beyond the first page
+PASS  A new edit reopens the conflict
+ALL PASS

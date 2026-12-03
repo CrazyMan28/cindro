@@ -1028,6 +1028,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     const bool coding = tool.family == Family::Coding;
     const bool publishing = toolName == QLatin1String("github_submit_changes");
     QJsonArray publishFiles;
+    bool publicationNeedsApproval = false;
     const bool externalMutation = toolName == QLatin1String("calendar_create") || toolName == QLatin1String("github_merge") || publishing;
     const bool scheduleMutation = tool.family == Family::Schedule && toolName != QLatin1String("schedule_list");
     const bool routineCompletion = scheduleMutation || toolName == QLatin1String("inbox_ack") ||
@@ -1114,6 +1115,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         if (!result.ok)
             return result;
         publishFiles = result.result.value(QStringLiteral("files")).toArray();
+        publicationNeedsApproval = result.result.value(QStringLiteral("review")).toBool();
         if (!execution)
             requestHash = ActionCanon::hash(QJsonArray{method, action.target, args.value(QStringLiteral("base"))});
     }
@@ -1329,7 +1331,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     }
     // Creating access is separate from discretionary action review. All other
     // mutations obey the one policy decision (including explicit Always ask).
-    const bool forceReview = parentNeedsApproval || permissionRequest || workspaceRequest;
+    const bool forceReview = parentNeedsApproval || publicationNeedsApproval || permissionRequest || workspaceRequest;
     const bool needsApproval = decision.decision == QStringLiteral("ask") || forceReview;
     if (decision.decision == QStringLiteral("deny"))
         return fail("policy_denied", decision.reason);

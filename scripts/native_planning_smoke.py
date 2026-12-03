@@ -23,7 +23,7 @@ async def run(daemon):
     (project / 'note.txt').write_text('before')
     await admin.call('policy.mode.set', {'mode': 'Run Everything'})
     await admin.call('settings.set', {'patch': {'agent_mode': 'plan'}})
-    created = await admin.call('session.create', {'brain': 'codex', 'model': 'fixture-native',
+    created = await admin.call('session.create', {'brain': 'codex', 'model': 'fixture-a',
         'profile': 'coder', 'cwd': str(project)})
     sid = created['session_id']
     await turn(admin, sid, 'Research this project and propose changing note.txt after I approve the complete plan.')
@@ -93,7 +93,7 @@ async def run(daemon):
     ok(True, 'new tasks, voluntary research and policy changes invalidate old plan authority and pending proofs')
     # Full authoritative constraints must reach the real reviewer. A simple
     # development verb cannot authorize a constrained request or erase history.
-    await admin.call('settings.set', {'patch': {'agent_mode': 'build'}})
+    await admin.call('settings.set', {'patch': {'agent_mode': 'coworker'}})
     reviewer, port = serve_fake('strict')
     try:
         profile = {'provider': 'openai_compatible', 'model': 'planning-constraint-reviewer',
@@ -105,7 +105,7 @@ async def run(daemon):
         reviewer.verdict_function = lambda payload: {'verdict': 'escalate',
             'reason': 'The authoritative request requires patch approval.', 'rule_ids': [], 'risk': 'high', 'uncertainty': 0}
         await admin.call('policy.mode.set', {'mode': 'Auto'})
-        fresh = await admin.call('session.create', {'brain': 'codex', 'model': 'fixture-native',
+        fresh = await admin.call('session.create', {'brain': 'codex', 'model': 'fixture-a',
             'profile': 'coder', 'cwd': str(project)})
         constrained_sid = fresh['session_id']
         constrained_auth = await admin.call('mcp.gateway.token', {'session_id': constrained_sid})

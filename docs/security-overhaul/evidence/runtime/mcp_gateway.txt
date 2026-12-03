@@ -1,0 +1,36 @@
+PASS  refused remote endpoint http://example.com/mcp
+PASS  refused remote endpoint https://10.1.2.3/mcp
+PASS  refused remote endpoint https://169.254.169.254/mcp
+PASS  refused remote endpoint https://metadata.google.internal/x
+PASS  loopback upstream added
+PASS  codex gets one gateway server + a session token, never the upstream bearer
+PASS  gateway initialize
+PASS  gateway advertises catalog changes in a permanent connection
+PASS  authenticated MCP catalog stream connected
+PASS  policy change pushes a catalog update
+PASS  same conversation loses a revoked capability
+PASS  same conversation discovers the capability after authorization changes
+PASS  tools prefixed; the denied tool is not listed
+PASS  another session's token is refused (audience-bound)
+PASS  MCP event streams reject a foreign session token
+PASS  a forged token is refused
+PASS  the explicitly allowed fixture read passes and its upstream secret is redacted
+PASS  upstream sees its own bearer, never the session token (no passthrough)
+PASS  an ask tool needs approval first
+PASS  no upstream mutation before the signed decision
+PASS  the approved action was accepted
+PASS  approval runs one exact upstream request without a tool retry
+PASS  an exact retry reads the previous receipt without another mutation
+PASS  a different payload needs its own approval
+PASS  a denied tool is refused even if called
+PASS  gateway calls are audited
+PASS  changed schema + new tool are quarantined
+PASS  a quarantined tool cannot be called
+PASS  approved again after review
+PASS  the schema change is an incident
+PASS  the engine cannot call outpost.exec directly (its only path is the policy gateway)
+PASS  not even a harmless command bypasses it
+PASS  the deny rule binds the user's own command too
+PASS  stdio server added
+PASS  the sandboxed stdio server could not write outside its dir
+ALL PASS

@@ -1,0 +1,18 @@
+PASS  a legacy server-default UTC setting gives way to paired device time
+PASS  the provider sees a fresh Core clock and the phone's IANA zone
+PASS  provider time guidance does not alter the persisted user message
+PASS  clock tool returns the same local zone and the running Core's actual clock
+PASS  local time and UTC identify the same instant
+PASS  an explicitly chosen time zone takes precedence over the device hint
+PASS  past times are rejected before approval
+PASS  the past time produced no approval
+PASS  a pending request has not installed a reminder
+PASS  signed approval automatically persists the authorized reminder and local zone
+PASS  deadline was anchored before approval, using Core's clock
+PASS  one actual due notification reaches the phone, paired laptop and local desktop
+PASS  delivery occurred at the approved deadline and carries the approved text and conversation link
+PASS  the reminder text persists in the originating conversation
+PASS  the one-off reminder is disabled after firing
+PASS  a reconnecting laptop can still receive the same reminder after phone acknowledgement
+PASS  an approval after the deadline reports failure without creating a past reminder
+ALL PASS

@@ -162,9 +162,9 @@ async def history(rpc, sid):
     return (await rpc.call("session.history", {"session_id": sid}))["events"]
 
 
-async def turn(rpc, sid, text, timeout=40):
+async def turn(rpc, sid, text, timeout=40, *, new_task=False):
     before = len(await history(rpc, sid))
-    result = await rpc.call("session.send", {"session_id": sid, "text": text, "request_id": f"setup-{sid}-{before}-{text[:30]}"})
+    result = await rpc.call("session.send", {"session_id": sid, "text": text, "replace_task_scope": new_task, "request_id": f"setup-{sid}-{before}-{text[:30]}"})
     if rejected(result):
         raise AssertionError(result)
     async def recent():

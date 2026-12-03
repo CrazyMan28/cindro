@@ -7,7 +7,7 @@
 //          plan.approve, approval.respond, phone.policy.set, mcp.add,
 //          plugins.install; the ADMIN token works.
 //   E44.02 audit.list rows carry the actor (engine for the refusal, admin).
-//   E44.03 approval.request -> unguessable id; forged .answer files and a
+//   E44.03 authenticated registry diagnostic -> unguessable id; forged .answer files and a
 //          free-text "yes" approve nothing; a structured admin allow does; a
 //          plan approval is granted by the daemon.
 //   E44.04 a coworker target="real" session gets NO real-screen engine and a
@@ -243,14 +243,14 @@ int main(int argc, char **argv)
         const QJsonObject r = eng.call(fc.first, fc.second);
         check(isForbidden(r), qPrintable(QStringLiteral("engine -> %1 is forbidden").arg(fc.first)), r);
     }
-    check(eng.call(QStringLiteral("plan.status")).value(QStringLiteral("ok")).toBool() &&
-              eng.call(QStringLiteral("memory.list")).value(QStringLiteral("ok")).toBool() &&
-              eng.call(QStringLiteral("settings.set"),
-                       QJsonObject{{QStringLiteral("patch"),
-                                    QJsonObject{{QStringLiteral("video_max_frames"), 100}}}})
-                  .value(QStringLiteral("ok"))
-                  .toBool(),
-          "engine keeps plan.status / memory.list / video_* settings");
+    check(eng.call(QStringLiteral("ping")).value(QStringLiteral("ok")).toBool() &&
+              eng.call(QStringLiteral("status.get")).value(QStringLiteral("ok")).toBool(),
+          "metadata-only engine retains process liveness");
+    for (const auto &method : {"plan.status", "memory.list", "approval.request", "approval.status", "policy.decide"})
+        check(isForbidden(eng.call(QLatin1String(method))), "shared engine cannot use conversation data or authority RPCs");
+    check(isForbidden(eng.call(QStringLiteral("settings.set"),
+        {{QStringLiteral("patch"), QJsonObject{{QStringLiteral("video_max_frames"), 100}}}})),
+          "engine cannot rewrite global video preferences either");
     check(adm.call(QStringLiteral("policy.set_default"),
                    QJsonObject{{QStringLiteral("action"), QStringLiteral("allow")}})
               .value(QStringLiteral("ok"))
@@ -283,7 +283,7 @@ int main(int argc, char **argv)
 
     std::fprintf(stderr, "[E44.03 approval registry]\n");
     {
-        const QJsonObject r = eng.call(QStringLiteral("approval.request"),
+        const QJsonObject r = adm.call(QStringLiteral("approval.request"),
                                        QJsonObject{{QStringLiteral("kind"), QStringLiteral("tool")},
                                                    {QStringLiteral("question"), QStringLiteral("allow X?")}});
         const QString aid = r.value(QStringLiteral("result")).toObject()
@@ -297,7 +297,7 @@ int main(int argc, char **argv)
             f.write("{\"answer\":\"yes\"}");
         }
         auto state = [&]() {
-            return eng.call(QStringLiteral("approval.status"),
+            return adm.call(QStringLiteral("approval.status"),
                             QJsonObject{{QStringLiteral("approval_id"), aid}})
                 .value(QStringLiteral("result")).toObject()
                 .value(QStringLiteral("state")).toString();
@@ -319,16 +319,21 @@ int main(int argc, char **argv)
         adm.call(QStringLiteral("settings.set"),
                  QJsonObject{{QStringLiteral("patch"),
                               QJsonObject{{QStringLiteral("agent_mode"), QStringLiteral("plan")}}}});
-        const QString pid = eng.call(QStringLiteral("approval.request"),
+        const QString planSession = adm.call(QStringLiteral("session.create"),
+            {{QStringLiteral("profile"), QStringLiteral("coder")}, {QStringLiteral("brain"), QStringLiteral("codex")},
+             {QStringLiteral("title"), QStringLiteral("Research this task and present its plan.")}})
+            .value(QStringLiteral("result")).toObject().value(QStringLiteral("session_id")).toString();
+        check(!planSession.isEmpty(), "plan diagnostic uses a real authenticated task");
+        const QString pid = adm.call(QStringLiteral("approval.request"),
                                      QJsonObject{{QStringLiteral("kind"), QStringLiteral("plan")},
-                                                 {QStringLiteral("session_id"), QStringLiteral("sess_t")},
+                                                 {QStringLiteral("session_id"), planSession},
                                                  {QStringLiteral("question"), QStringLiteral("# plan")}})
                                 .value(QStringLiteral("result")).toObject()
                                 .value(QStringLiteral("approval_id")).toString();
         // E10.07: a bare admin "allow" approves nothing (it is forwarded to a
         // phone); with no phone enrolled, only the recovery PIN can approve.
         const QJsonObject bare = adm.call(QStringLiteral("approval.respond"),
-                 QJsonObject{{QStringLiteral("session_id"), QStringLiteral("sess_t")},
+                 QJsonObject{{QStringLiteral("session_id"), planSession},
                              {QStringLiteral("approval_id"), pid},
                              {QStringLiteral("decision"), QStringLiteral("allow")}});
         check(!bare.value(QStringLiteral("ok")).toBool()
@@ -337,12 +342,12 @@ int main(int argc, char **argv)
               "a bare admin allow is refused (no proof, no PIN)", bare);
         adm.call(QStringLiteral("recovery_pin.set"), QJsonObject{{QStringLiteral("pin"), QStringLiteral("482913")}});
         adm.call(QStringLiteral("approval.respond"),
-                 QJsonObject{{QStringLiteral("session_id"), QStringLiteral("sess_t")},
+                 QJsonObject{{QStringLiteral("session_id"), planSession},
                              {QStringLiteral("approval_id"), pid},
                              {QStringLiteral("decision"), QStringLiteral("allow")},
                              {QStringLiteral("recovery_pin"), QStringLiteral("482913")}});
-        const QJsonObject ps = eng.call(QStringLiteral("plan.status"),
-                                        QJsonObject{{QStringLiteral("session_id"), QStringLiteral("sess_t")}})
+        const QJsonObject ps = adm.call(QStringLiteral("plan.status"),
+                                        QJsonObject{{QStringLiteral("session_id"), planSession}})
                                    .value(QStringLiteral("result")).toObject();
         check(pid.startsWith(QStringLiteral("plan-")) &&
                   ps.value(QStringLiteral("source")).toString() == QStringLiteral("approved"),

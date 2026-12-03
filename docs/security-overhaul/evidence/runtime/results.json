@@ -1,0 +1,180 @@
+{
+  "date_utc": "2026-12-03",
+  "source_base": "245f15cc",
+  "environment": "Disposable Fedora 44 cindro-isolation; Qt 6.11; real namespaces and installed dependencies",
+  "scope": "Real Core/gateway/store/approval/transport and, where applicable, compiled desktop or actual private Sway desktop; deterministic model/reviewer/remote-OS fixtures; no production or personal device changes",
+  "latest_daemon_sha256": "100b89e9a3b23517e7a106942a9129232b41471b4c56c079e2899de818501ff3",
+  "checkpoint_note": "Suites ran at coherent implementation checkpoints. The selected-file publication Ask regression was rerun after its final C++ fix; other suites exercise unaffected paths. This is not a claim that every suite ran against the latest hash.",
+  "suites": [
+    {
+      "script": "scripts/connector_actions_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 32,
+      "command": "python3 scripts/connector_actions_smoke.py --jarvisd build/daemon/jarvisd --keep",
+      "evidence": "connector_actions.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-connector_actions-publication-fix.log",
+      "full_log_sha256": "d935f3eb76c98076e8b48a5915879aee52aec069d4084006d12a8d028d194862",
+      "checkpoint": "publication-rule fix"
+    },
+    {
+      "script": "scripts/video_review_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 9,
+      "command": "python3 scripts/video_review_smoke.py --jarvisd build/daemon/jarvisd --keep",
+      "evidence": "video_review.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-video_review.log",
+      "full_log_sha256": "9ff3cfddf1fac2c692cd744a1893e7cdfca616fc0491a6928513e003a847dcb7",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/action_continuation_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 48,
+      "command": "python3 scripts/action_continuation_smoke.py --jarvisd build/daemon/jarvisd --keep",
+      "evidence": "action_continuation.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-action_continuation-final.log",
+      "full_log_sha256": "217c004f8230bfe258d055b59727344a12a0dc314926c84802b814b071522afc",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/native_capabilities_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 79,
+      "command": "python3 scripts/native_capabilities_smoke.py --jarvisd build/daemon/jarvisd --keep",
+      "evidence": "native_capabilities.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-native_capabilities.log",
+      "full_log_sha256": "91c2f56e978d6f4667b45bb3bc8dba5a8e2f26977d1d8969c66a064b477645a4",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/mcp_gateway_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 35,
+      "command": "python3 scripts/mcp_gateway_smoke.py --jarvisd build/daemon/jarvisd --keep",
+      "evidence": "mcp_gateway.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-mcp_gateway-final.log",
+      "full_log_sha256": "8f76887663d5ce5158882cb0180350fffe43721f9a5e4dc20a887e3a293ed4d7",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/device_provider_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 35,
+      "command": "python3 scripts/device_provider_smoke.py --jarvisd build/daemon/jarvisd --keep",
+      "evidence": "device_provider.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-device_provider-repeat2.log",
+      "full_log_sha256": "2b6669608771a5432b96d51e32b6ad9045865be191275ca462d81e50239d2e91",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/reminder_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 17,
+      "command": "python3 scripts/reminder_smoke.py --jarvisd build/daemon/jarvisd --keep",
+      "evidence": "reminder.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-reminder.log",
+      "full_log_sha256": "047d0782f3384b11e76ee98d2fc29ee3db35d58c5957223e2099d04a6e179c68",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/chat_widgets_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 30,
+      "command": "python3 scripts/chat_widgets_smoke.py --jarvisd build/daemon/jarvisd --keep",
+      "evidence": "chat_widgets.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-chat_widgets.log",
+      "full_log_sha256": "c5b571f9d28b9caafbc6402f21d2653e62f9742dd14d0f313e4c26d56787215b",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/phone_setup_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 16,
+      "command": "python3 scripts/phone_setup_smoke.py --jarvisd build/daemon/jarvisd --keep",
+      "evidence": "phone_setup.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-phone_setup.log",
+      "full_log_sha256": "d327f52a340459c7fd73ef47c68ab7c926f783f4611f724882c868596ddb16ac",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/onboarding_pair_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 7,
+      "command": "python3 scripts/onboarding_pair_smoke.py --jarvisd build/daemon/jarvisd --keep --sidebar build/desktop/cindro-sidebar",
+      "evidence": "onboarding_pair.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-onboarding_pair-final.log",
+      "full_log_sha256": "56ad75d5605f0d21eeb99cb66d67575f812563f6263929fc68584191a13a8669",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/onboarding_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 58,
+      "command": "python3 scripts/onboarding_smoke.py --jarvisd build/daemon/jarvisd --keep",
+      "evidence": "onboarding.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-onboarding.log",
+      "full_log_sha256": "47c5f2ffef8d374cef0587a59aed535531b5bc9ce5764fba76861df281e983f1",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/workspace_conflict_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 16,
+      "command": "python3 scripts/workspace_conflict_smoke.py --jarvisd build/daemon/jarvisd --keep",
+      "evidence": "workspace_conflict.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-workspace_conflict.log",
+      "full_log_sha256": "f853a7a13f30a91d49d8e29d0b5fd27e56b35ca9ca563a30eebaa6d16cae0319",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/workspace_retention_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 7,
+      "command": "python3 scripts/workspace_retention_smoke.py --jarvisd build/daemon/jarvisd --keep",
+      "evidence": "workspace_retention.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-workspace_retention.log",
+      "full_log_sha256": "6c9532a1f1a969c936b2a80d8877a8b3d26b94b81f0211226ff14698e2a029c9",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/workspace_runtime_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 6,
+      "command": "python3 scripts/workspace_runtime_smoke.py --jarvisd build/daemon/jarvisd --keep --sidebar build/desktop/cindro-sidebar",
+      "evidence": "workspace_runtime.txt",
+      "workspace_log": "/workspace/scratch/cindro-runtime-workspace_runtime.log",
+      "full_log_sha256": "57103813a77afba43b6f46dc365ca0d7065ec01bb0f69c80ffcfc3afb8fc5ebe",
+      "checkpoint": "coherent implementation checkpoint"
+    },
+    {
+      "script": "scripts/desktop_relay_smoke.py",
+      "return_code": 0,
+      "result": "pass",
+      "passing_assertions": 17,
+      "command": "python3 scripts/desktop_relay_smoke.py --jarvisd build/daemon/jarvisd --keep --engine-dir /home/cindro-test/cindro-engine-runtime/computer-use --engine-venv /home/cindro-test/cindro-engine-runtime/computer-use/.venv",
+      "evidence": "desktop_relay.txt",
+      "workspace_log": "/workspace/scratch/cindro-real-core-desktop-relay-supported2.log",
+      "full_log_sha256": "50ae91da6240b0b0c58b968dc64a654f4cc9b5f19caa77919831003496d6ada4",
+      "checkpoint": "coherent implementation checkpoint"
+    }
+  ],
+  "device_provider_repeat_results": {
+    "repeat1_rc": 0,
+    "repeat2_rc": 0
+  },
+  "initial_findings": "Initial fixture preconditions were corrected as documented in RUNTIME_VERIFICATION.md. A single SDK catalog miss at an earlier checkpoint did not recur in three subsequent complete runs; diagnostics remain to capture SDK/raw catalog differences if repeated."
+}

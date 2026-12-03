@@ -156,7 +156,15 @@ async def exercise_sdk_refresh(auth, target):
                 changed.clear()
                 assert not (await sdk.call_tool("remote__select_target", target)).isError
                 await asyncio.wait_for(changed.wait(), 10)
-                assert "remote__echo" in {tool.name for tool in (await sdk.list_tools()).tools}
+                sdk_names = {tool.name for tool in (await sdk.list_tools()).tools}
+                if "remote__echo" not in sdk_names:
+                    raw = await client.post(auth["url"], headers={"Mcp-Session-Id": transport_id},
+                        json={"jsonrpc": "2.0", "id": "sdk-catalog-diagnostic", "method": "tools/list", "params": {}})
+                    raw_names = [tool["name"] for tool in raw.json().get("result", {}).get("tools", [])]
+                    print(json.dumps({"sdk_catalog": sorted(sdk_names), "same_transport_raw_catalog": raw_names,
+                        "fresh_transport_raw_catalog": sorted(await catalog(auth)),
+                        "selected_target": await call_raw(auth, "remote__list_devices")}), flush=True)
+                assert "remote__echo" in sdk_names, sorted(sdk_names)
                 invalid = await client.post(auth["url"], headers={"Mcp-Session-Id": "foreign-transport"},
                     json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
                 assert invalid.status_code == 404

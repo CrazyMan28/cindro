@@ -10,10 +10,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
 import traceback
+import uuid
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from native_capabilities_smoke import PROVIDER, action_outcome, call
-from onboarding_smoke import start, turn, until
+from judge_eval import active_fixture_reviewer
+from onboarding_smoke import history, start, turn, until
 from smoke_lib import Daemon, approval_phone, control, find_jarvisd, finish, ok, wait_for
 
 
@@ -226,7 +228,14 @@ async def verify_git_publication(admin, phone, sid, auth, fixture):
     affirmative = f"Update the source files in workspace {root}. Open a draft pull request in https://github.com/{REPOSITORY}"
 
     async def authorize(message=affirmative + "."):
-        await turn(admin, sid, message)
+        # Each scenario is a new task, including the negative examples. Earlier
+        # quotations must not contaminate a later independent publishing task.
+        before = len(await history(admin, sid))
+        sent = await admin.call("session.send", {"session_id": sid, "text": message,
+            "replace_task_scope": True, "request_id": str(uuid.uuid4())})
+        assert "__error__" not in sent, sent
+        await until(lambda: history(admin, sid),
+                    lambda events: any(row["ev"].get("kind") in {"final", "error"} for row in events[before:]))
 
     async def workspace_write(path, content, revision=None):
         arguments = {
@@ -414,6 +423,8 @@ async def run(daemon, fixture):
     sid = (await start(admin, False))["session_id"]
     await until(lambda: admin.call("onboarding.get"), lambda state: not state["busy"], timeout=60)
     assert "__error__" not in await admin.call("onboarding.finish")
+    # Setup alone is not user authorization for later external effects.
+    await turn(admin, sid, "Create and review the calendar appointments and GitHub changes in this test task; ask me to approve each concrete write.")
     phone = await approval_phone(daemon, admin, "connector-fixture-phone")
     auth = await admin.call("mcp.gateway.token", {"session_id": sid})
     event = {"description": "Bring the folder.", "start": "2027-01-12T13:30:00.125-06:00",
@@ -437,6 +448,7 @@ async def run(daemon, fixture):
     assert isinstance(missing_offset, str) and json.loads(missing_offset).get("code") == "bad_time", missing_offset
     created = await request("calendar_create", {**event, "summary": "Music appointment"})
     outcome = await approve(created)
+    assert outcome["status"] == "completed" and fixture.requests(), outcome
     path, bearer, payload = fixture.requests()[-1]
     key = created["action_id"].removeprefix("act_").replace("-", "")
     ok(outcome["status"] == "completed" and outcome["result"]["provider_event_id"] == key and
@@ -556,7 +568,15 @@ async def run(daemon, fixture):
     invalidated = await request("calendar_create", {**event, "summary": "Reconnected calendar"})
     ok(invalidated["approval_required"], "reconnecting even the same calendar account invalidates the prior standing grant")
     await admin.call("action.cancel", {"action_id": invalidated["action_id"]})
-    await verify_git_publication(admin, phone, sid, auth, fixture)
+    affirmative = f"Update the source files in workspace primary-exec. Open a draft pull request in https://github.com/{REPOSITORY}."
+    exact_requests = {
+        ("workspace.write", "workspace:primary-exec"): {
+            affirmative, "Update the source files in workspace primary-exec with the earlier tempo notes.",
+            "Update the source files in workspace primary-exec to prepare release notes."},
+        ("github.pr.create", "repo:" + REPOSITORY): {affirmative},
+    }
+    async with active_fixture_reviewer(admin, phone, ("workspace.write", "github.pr.create"), exact_requests):
+        await verify_git_publication(admin, phone, sid, auth, fixture)
     await phone.rpc.close()
     await admin.close()
 

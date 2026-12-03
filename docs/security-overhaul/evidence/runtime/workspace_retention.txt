@@ -1,0 +1,8 @@
+PASS  Bulk delete needs the recovery factor or an approved device
+PASS  A repeated sync asks only once for the exact batch
+PASS  Changes since approval was requested block the whole batch before deletion
+PASS  A confirmed batch deletes only the named versions
+PASS  Every approved version is recorded in separate workspace retention
+PASS  Renaming retains the original bytes and preserves executable permissions
+PASS  Mapped laptop trash requires its own approval
+ALL PASS

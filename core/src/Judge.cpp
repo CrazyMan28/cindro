@@ -531,8 +531,12 @@ QJsonObject SecurityJudge::payload(const CanonicalAction &a, const Decision &d, 
                   {QStringLiteral("rule_ids"), QJsonArray::fromStringList(d.ruleIds)},
                   {QStringLiteral("policy_rev"), policyRev},
                   {QStringLiteral("provenance"), a.source}};
-    if (!a.reviewContext.isEmpty())
-        p.insert(QStringLiteral("review_context"), red(a.reviewContext));
+    if (!a.reviewContext.isEmpty()) {
+        auto context = a.reviewContext;
+        context.insert(QStringLiteral("operation_changes_state"), a.opaqueOperation || PolicyEngine::isMutation(a.tool));
+        context.insert(QStringLiteral("operation_is_opaque"), a.opaqueOperation);
+        p.insert(QStringLiteral("review_context"), red(context));
+    }
     if (intent)
         p.insert(QStringLiteral("intent"), red(intent->toJson(false)).toObject());
     p.insert(QStringLiteral("incomplete"), incomplete);
