@@ -158,6 +158,11 @@ update the Core installation's helper when installing this fix. On older Core in
 `--desktop`, an administrator can mint the same code using `devices.pair_start {"role":"client"}`
 on the local admin control socket. Do not use the restricted engine token.
 
+Before this fix, `status.get.version` was hardcoded to `0.12.0` in Core and `0.12.6`
+in Windows builds, regardless of the downloaded release. Those values alone do not
+identify an outdated installation. Release packaging now stamps the actual release
+version into both binaries; the source commit remains available when built from Git.
+
 ## Moving today's laptop state over (E03.12)
 
 ```bash

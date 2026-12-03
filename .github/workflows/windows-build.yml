@@ -196,7 +196,7 @@ jobs:
         run: |
           python -m pip install websockets pynacl cryptography
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/workspace_runtime_smoke.py --jarvisd windows/dist/payload/jarvisd.exe --sidebar windows/dist/payload/cindro-sidebar.exe
+          python scripts/workspace_runtime_smoke.py --jarvisd windows/dist/payload/jarvisd.exe --sidebar windows/dist/payload/cindro-sidebar.exe --expected-version "${{ steps.ver.outputs.version }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Route signed MCP calls to the packaged Windows provider

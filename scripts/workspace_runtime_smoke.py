@@ -37,11 +37,15 @@ async def process(*command, env=None):
     return text
 
 
-async def verify(d, sidebar):
+async def verify(d, sidebar, expected_version=None):
     admin = await control(d)
     engine = await control(d, d.engine_token())
     desktop = None
     try:
+        if expected_version:
+            status = await admin.call("status.get")
+            assert status.get("version") == expected_version, status
+            ok(True, "Packaged daemon reports the installer release version")
         # The exact command originally used on the deployed Core mints a PHONE.
         pair_cli = REPO / "packaging/cindro-core/cindro-pair.py"
         legacy = json.loads(await process(sys.executable, pair_cli, "--config-dir", d.cfg, "--wait", "60", "--json"))
@@ -130,6 +134,7 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jarvisd", required=True)
     parser.add_argument("--sidebar", required=True)
+    parser.add_argument("--expected-version")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
     binary = find_jarvisd(args.jarvisd)
@@ -144,7 +149,7 @@ async def main():
     try:
         d.start()
         await d.wait_ready()
-        await verify(d, Path(args.sidebar).resolve())
+        await verify(d, Path(args.sidebar).resolve(), args.expected_version)
     except Exception as exc:
         import traceback
         traceback.print_exc()
