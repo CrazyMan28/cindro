@@ -119,9 +119,29 @@ async def keyboard(device, label, value):
     await device.run("shell", "input", "keyevent", "4")
 
 
+async def tap_enabled(device, label, *, scroll=False, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        matches = [node for node in await device.screen() if device.label(node) == label]
+        ready = next((node for node in matches if node.attrib.get("enabled") == "true"), None)
+        if ready is not None:
+            await device.tap_node(ready)
+            return
+        # A preview can expand after Save first appears. Recover its current
+        # visible position instead of waiting on a previously found node.
+        if not matches and scroll:
+            await device.run("shell", "input", "swipe", "340", "1060", "340", "490", "420")
+        await asyncio.sleep(0.25)
+    raise AssertionError(f"Missing enabled Android control {label!r}. Visible labels: {device.last_labels}")
+
+
+async def scroll_to_top(device):
+    for _ in range(4):
+        await device.run("shell", "input", "swipe", "350", "350", "350", "1300", "200")
+
+
 async def section(device, current, selected):
-    # Scroll to the top before opening the shared section picker.
-    for _ in range(4): await device.run("shell", "input", "swipe", "350", "350", "350", "1300", "200")
+    await scroll_to_top(device)
     await device.tap(current)
     await device.tap(selected)
 
@@ -168,9 +188,11 @@ async def test(core, device, apk, captures, reset_app=False):
         await device.tap("Add always ask rule", scroll=True)
         await keyboard(device, "Describe the rule", "Ask me before merging pull requests.")
         await device.tap("Preview interpretation", scroll=True)
-        await device.tap("Save rule", scroll=True)
-        rules = await admin.call("constitution.list")
-        assert any(rule.get("text") == "Ask me before merging pull requests." and rule.get("category") == "ask" for rule in rules["rules"])
+        await tap_enabled(device, "Save rule", scroll=True)
+        # ADB confirms input injection before Compose's coroutine and the Core
+        # write finish. Require the exact persisted rule, as for mode changes.
+        saved = await wait_for(lambda: rule_is(admin, "Ask me before merging pull requests.", "ask"), 30)
+        assert saved, "Core did not persist the exact Android rule text and category after Save"
         await device.wait("Ask me before merging pull requests.", scroll=True)
         await device.capture("android-natural-language-rule")
 
@@ -179,6 +201,10 @@ async def test(core, device, apk, captures, reset_app=False):
         decision = await admin.call("policy.decide", {"action": {"tool": "github.merge", "target": "repo:mobile-smoke", "args": {}}})
         assert "__error__" not in decision, decision
         await section(device, "Rules", "Activity")
+        # Activity is an explicit snapshot. Reload after the external Core probe
+        # before asserting its exact decision row in the Android UI.
+        await tap_enabled(device, "Refresh runtime configuration", scroll=True)
+        await scroll_to_top(device)
         await device.wait("Ask · github.merge", scroll=True)
         await device.capture("android-real-security-activity")
 
@@ -206,8 +232,16 @@ async def test(core, device, apk, captures, reset_app=False):
         await admin.close()
 
 
+async def rule_is(admin, text, category):
+    result = await admin.call("constitution.list")
+    assert "__error__" not in result, result
+    return next((rule for rule in result["rules"]
+                 if rule.get("text") == text and rule.get("category") == category), None)
+
+
 async def mode_is(admin, value):
     current = await admin.call("security.overview")
+    assert "__error__" not in current, current
     return current if current.get("global_mode") == value else None
 
 

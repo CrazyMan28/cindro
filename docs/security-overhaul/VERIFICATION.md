@@ -24,6 +24,7 @@ limits are explicit, rather than counted as passes.
 | --- | --- |
 | Native Release build | Complete Core, daemon, sidebar and test targets built. Metadata/source-only increments were rebuilt coherently; early mixed-header artifacts were discarded. |
 | Full CTest, unprivileged with real namespace support | **79 passed, zero failures/skips**, 265.79 s. Includes actual workspace process tests, daemon token/scope gates and compiled desktop runtime. Log: `/workspace/scratch/cindro-ctest-isolated-final.log`. |
+| GitHub Linux native/runtime | At `0f61fde9`, [run 47107625214](https://github.com/CrazyMan28/cindro/actions/runs/47107625214) passed all five jobs. CTest 78 passed / 1 root-environment skip / 0 failures; actual unprivileged recipes and workers separately passed. UI 50 passed; packaging 161 passed / 7 environment skips; engine 1,216 passed / 26 skips; actual Sway/input 69 passed. All runtime/security smokes, desktop relay and LibreOffice passed. [Compact CI proof](evidence/runtime/ci-linux-0f61.txt). |
 | Affected CTests after final reviewer metadata correction | **6 passed**, 32.66 s: Judge, PolicyEngine, legacy trust policy, Engine gate, server worker workspace and desktop runtime. The new test rejects a false harmless-operation hint for opaque read-shaped MCP tools. |
 | Integrated mode/rule/reviewer/persistence smokes | Modes 23, rules 34, judge 49 and rule persistence 9 checks passed against real disposable Core. Guided HTTP evaluation and signed activation use deterministic provider fixtures. Rules smoke passed again after the metadata correction. |
 | Security settings and bound approvals | All pass: passive Engine socket receives no private broadcasts; retired raw authority RPCs refused; reviewer credentials do not configure acting provider pools; Plan diagnostics; paired-phone configuration; redaction; stale policy/task, substitution and replay refusals. |
@@ -38,6 +39,7 @@ limits are explicit, rather than counted as passes.
 | Real Sway capture, workspaces, personal controls and advanced input | **69 passed, zero skips**. Separate-namespace observation exercised 15 real MCP tools; signed LibreOffice workflows exercised 20 tools and actual output files. |
 | Packaging regression suite | **164 passed / 4 opt-in desktop skips**; those real desktop cases were separately enabled in the 55-test confinement run. Includes real watchdog restart and real PowerShell inventory verification. Focused installer/source/worker tests also pass; counts overlap, not additive. |
 | Actual AppImage and published upgrade | Fedora 42 artifact built, all 22 support assets and six peers checked. Debian Qt/server/private engine/frozen workers/Outpost authority and real npm Codex startup passed. Actual v0.12.168 → new packaged Core preserved restrictions, reviewer, identities, credentials and history; inheritance/deny persisted after restart. 688 ELFs: maximum glibc 2.39, below baseline 2.41. Final refresh after the last source fixes is recorded in [packaging evidence](../SECURITY_AUTONOMY_PACKAGING.md). |
+| GitHub Linux packaging | At `0f61fde9`, [run 47107625223](https://github.com/CrazyMan28/cindro/actions/runs/47107625223) passed all three jobs: AppImage build, glibc/offscreen/plugin/artifact gates, and actual Debian trixie plus Fedora 44 packaged distro checks. [Compact CI evidence](evidence/packaging/ci-linux-release-0f61.txt) distinguishes the PR head from CI's merge checkout and local model fixtures. |
 | Packaged native model/desktop pipeline | With bundled Qt, actual npm Codex against a local deterministic Responses endpoint: catalog isolation, signed setup changes, restart of the same provider thread, real desktop screenshot and durable attachment, specialist identity and separate computer all passed. Namespace confinement is independently verified above. |
 | Android | Production debug APK built; **82 unit tests** pass. The actual Core mobile stdio relay and authoritative mode read/write roundtrip pass. Local software emulator repeatedly hit Android framework watchdogs; native app acceptance is wired to accelerated CI and is not claimed locally. |
 | Web / extension / iOS | TypeScript, five Bun tests and production web build pass; production frontend fixture acceptance and 12 viewport images pass, including dirty-draft and fresh-preview guards. Actual Xcode build and **17 simulator tests** pass on `43a1b59f`; physical hardware remains separate. See [MOBILE_VERIFICATION.md](MOBILE_VERIFICATION.md). |
@@ -90,6 +92,21 @@ worker failure was also reproduced: CI now runs the two namespace-dependent
 security smokes as its already-verified unprivileged test user. Both exact smoke
 commands passed locally, including real offline builds and worker execution.
 Platform CI reruns remain a delivery gate.
+
+The Android native job passed its complete onboarding flow and then exposed a
+security-harness race: it queried rules immediately after injecting a Save tap.
+The actual failure capture already showed the exact saved rule and “Saved in
+Core.” The harness now waits for the enabled Save control after preview, retains
+scrolling, and polls for the same exact persisted text/category with Core-error
+rejection. It explicitly refreshes Activity after an external decision probe.
+No application logic changed. Full native acceptance is verified by the ensuing
+platform job; this earlier failed job is not counted as a pass.
+
+The Windows build subsequently reached MSVC's standard COFF section limit in
+`ControlServer.cpp` (fatal C1128), without source syntax errors. Its Windows-only
+build configuration uses `/bigobj` for that source; this changes the object-file
+format and leaves runtime behavior and Linux compilation unchanged. The native
+Windows rebuild and installer checks remain required.
 
 The final evidence audit also found an installer smoke assertion that expected
 only one changed step when helper repair now correctly requires both refresh and

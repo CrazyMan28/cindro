@@ -4,7 +4,7 @@ Branch: `feat/security-autonomy-overhaul`, based on `main` at `9302957c` (includ
 
 The authoritative scope is [REQUIREMENTS.md](REQUIREMENTS.md) and [UI_REQUIREMENTS.md](UI_REQUIREMENTS.md). No production Core or personal device deployment is authorized. No merge is authorized.
 
-Status: **implementation and available local/packaged verification complete; PR/CI delivery in progress**. Unchecked delivery items are outstanding, not verified. Hardware/vendor limits are recorded in VERIFICATION.md.
+Status: **implementation, independent reviews and available local/packaged verification complete**. Platform delivery is tracked by [live PR checks](https://github.com/CrazyMan28/cindro/pull/776/checks), rather than a frozen CI-status checkbox. Running checks are not passes. Hardware/vendor limits and tested checkpoints are recorded in VERIFICATION.md.
 
 ## Work and ownership
 
@@ -42,7 +42,12 @@ Status: **implementation and available local/packaged verification complete; PR/
 - [x] Run independent UI/UX review of rendered evidence and interactions; fix findings and repeat visual verification.
 - [x] Update user/admin architecture, migration and post-install instructions with exact evidence and limits.
 - [x] Commit meaningful milestones, push, open comprehensive PR targeting main, attach PR: [#776](https://github.com/CrazyMan28/cindro/pull/776).
-- [ ] Investigate relevant CI and automated review findings, fix and verify or record genuine external blockers.
+
+CI delivery: investigate all relevant failures and automated findings, fix and
+verify them, and wait for relevant checks to pass or record genuine external
+blockers. The [live PR checks](https://github.com/CrazyMan28/cindro/pull/776/checks)
+are authoritative for this gate; [VERIFICATION.md](VERIFICATION.md) records the
+actual completed checkpoints, corrections and platform limits.
 
 ## Evidence rules
 
