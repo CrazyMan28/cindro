@@ -57,7 +57,7 @@ int main(int argc, char **argv)
 
     QTcpServer capture;
     REQUIRE(capture.listen(QHostAddress::LocalHost));
-    int captures = 0, requestedWidth = 0, requestedQuality = 0;
+    int captures = 0, liveCaptures = 0, requestedWidth = 0, requestedQuality = 0, minimumLiveQuality = 100;
     QObject::connect(&capture, &QTcpServer::newConnection, &capture, [&] {
         auto *socket = capture.nextPendingConnection();
         QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
@@ -69,6 +69,10 @@ int main(int argc, char **argv)
             const QUrlQuery query(QUrl(QString::fromLatin1(request.split(' ').value(1))));
             requestedWidth = query.queryItemValue("width").toInt();
             requestedQuality = query.queryItemValue("quality").toInt();
+            if (requestedWidth >= 1400) {
+                ++liveCaptures;
+                minimumLiveQuality = qMin(minimumLiveQuality, requestedQuality);
+            }
             QImage image(1600, 1000, QImage::Format_RGB32);
             image.fill(Qt::white);
             QPainter painter(&image);
@@ -162,13 +166,15 @@ int main(int argc, char **argv)
     auto *expanded = stream(big.get());
     REQUIRE(expanded);
     for (int cycle = 0; cycle < 8; ++cycle) {
+        const int beforeLive = liveCaptures, beforeSequence = bridge.botDesktopSeq("exec");
         big->setProperty("open", true);
-        REQUIRE(until([&] { return expanded->property("live").toBool() && expanded->property("imageWidth").toInt() >= 1400; }));
+        REQUIRE(until([&] { return liveCaptures > beforeLive && bridge.botDesktopSeq("exec") > beforeSequence &&
+            expanded->property("live").toBool() && expanded->property("imageWidth").toInt() >= 1400; }));
         REQUIRE(until([&] {
             const QImage rendered = window.grabWindow();
             return !rendered.isNull() && qGray(rendered.pixel(rendered.width() / 2, rendered.height() / 2)) > 230;
         }));
-        REQUIRE(requestedQuality >= 80);
+        REQUIRE(minimumLiveQuality >= 80);
         const int before = captures;
         big->setProperty("open", false);
         REQUIRE(until([&] { return requestedWidth == 320 && captures > before; }));
