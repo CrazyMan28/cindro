@@ -115,6 +115,41 @@ int main(int argc, char **argv)
     st.updateStatus(runningRevision, QStringLiteral("running"));
     check(!st.appendContextRevision(runningRevision, 0, QStringLiteral("change scope"), QStringLiteral("admin")),
           "running work cannot accept a revision before execution is revision-bound");
+    check(st.setSession(runningRevision, QStringLiteral("revision-worker")) &&
+          st.stageRunningRevision(runningRevision, 0, QStringLiteral("revision-worker"), QStringLiteral("thread-1"), QStringLiteral("turn-1"),
+                                  QStringLiteral("change scope"), QStringLiteral("admin")),
+          "running revision and its pending delivery are recorded atomically");
+    check(st.revisionDelivery(runningRevision, 1).value_or(QJsonObject()).value(QStringLiteral("state")) == QStringLiteral("pending") &&
+          !st.stageRunningRevision(runningRevision, 1, QStringLiteral("revision-worker"), QStringLiteral("thread-1"), QStringLiteral("turn-1"),
+                                   QStringLiteral("another change"), QStringLiteral("admin")),
+          "pending delivery survives and blocks overlapping corrections");
+    const QString acceptedRevision = st.create(spec("accepted revision fixture", "user"));
+    st.updateStatus(acceptedRevision, QStringLiteral("running"));
+    st.setSession(acceptedRevision, QStringLiteral("worker-2"));
+    check(st.stageRunningRevision(acceptedRevision, 0, QStringLiteral("worker-2"), QStringLiteral("thread-2"),
+                                  QStringLiteral("turn-2"), QStringLiteral("add detail"), QStringLiteral("admin")) &&
+          !st.acknowledgeRunningRevision(acceptedRevision, 1, QStringLiteral("worker-2"), QStringLiteral("thread-2"), QStringLiteral("wrong")) &&
+          st.acknowledgeRunningRevision(acceptedRevision, 1, QStringLiteral("worker-2"), QStringLiteral("thread-2"), QStringLiteral("turn-2")) &&
+          st.revisionDelivery(acceptedRevision, 1).value_or(QJsonObject()).value(QStringLiteral("state")) == QStringLiteral("accepted") &&
+          !st.stageRunningRevision(acceptedRevision, 1, QStringLiteral("worker-2"), QStringLiteral("thread-2"),
+                                   QStringLiteral("turn-2"), QStringLiteral("another change"), QStringLiteral("admin")),
+          "only an exact acknowledgment is recorded and accepted delivery remains held until safely applied");
+    const QString stoppedRevision = st.create(spec("stopped revision fixture", "user"));
+    st.updateStatus(stoppedRevision, QStringLiteral("running"));
+    st.setSession(stoppedRevision, QStringLiteral("worker-3"));
+    check(st.stageRunningRevision(stoppedRevision, 0, QStringLiteral("worker-3"), QStringLiteral("thread-3"),
+                                  QStringLiteral("turn-3"), QStringLiteral("new detail"), QStringLiteral("admin")) &&
+          st.cancel(stoppedRevision) &&
+          !st.acknowledgeRunningRevision(stoppedRevision, 1, QStringLiteral("worker-3"), QStringLiteral("thread-3"), QStringLiteral("turn-3")),
+          "a stopped task cannot accept a late provider acknowledgment");
+    {
+        TaskStore second;
+        check(second.open(db, QStringLiteral("delivery-reopen")) && second.recoverRevisionDeliveries() &&
+              second.revisionDelivery(runningRevision, 1).value_or(QJsonObject()).value(QStringLiteral("state")) == QStringLiteral("unconfirmed"),
+              "a pending delivery becomes unconfirmed after restart instead of replaying");
+    }
+    check(!st.acknowledgeRunningRevision(runningRevision, 1, QStringLiteral("revision-worker"), QStringLiteral("thread-1"), QStringLiteral("turn-1")),
+          "a late acknowledgment cannot resolve an unconfirmed delivery");
     st.cancel(runningRevision);
 
     TaskSpec own = spec("private title", "user");

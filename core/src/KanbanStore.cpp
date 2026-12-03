@@ -338,6 +338,12 @@ bool KanbanStore::migrate()
                 "task_id TEXT NOT NULL, revision INTEGER NOT NULL, text TEXT NOT NULL,"
                 "actor TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(task_id,revision))"), err);
     });
+    mig.addStep(5, QStringLiteral("running revision delivery records"), QStringList{
+        QStringLiteral("CREATE TABLE IF NOT EXISTS task_revision_delivery ("
+                       "task_id TEXT NOT NULL, revision INTEGER NOT NULL, session_id TEXT NOT NULL,"
+                       "thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, state TEXT NOT NULL,"
+                       "PRIMARY KEY(task_id,revision))"),
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -1018,6 +1024,75 @@ bool KanbanStore::appendContextRevision(const QString &id, qint64 expectedRevisi
         return false;
     }
     return true;
+}
+
+bool KanbanStore::stageRunningRevision(const QString &id, qint64 expectedRevision, const QString &sessionId,
+                                       const QString &threadId, const QString &turnId, const QString &text, const QString &actor)
+{
+    if (!isOpen() || expectedRevision < 0 || expectedRevision >= 16 || sessionId.isEmpty() || sessionId.size() > 256 ||
+        threadId.isEmpty() || threadId.size() > 256 || turnId.isEmpty() || turnId.size() > 256 ||
+        text.trimmed().isEmpty() || text.size() > 4000 || actor.trimmed().isEmpty() || actor.size() > 256)
+        return false;
+    if (!m_db.transaction()) return false;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QSqlQuery update(m_db);
+    update.prepare(QStringLiteral("UPDATE work_queue SET context_revision=context_revision+1,updated=? "
+        "WHERE id=? AND context_revision=? AND status='running' AND session_id=? "
+        "AND COALESCE((SELECT SUM(LENGTH(text)) FROM task_context_revisions WHERE task_id=work_queue.id),0)+?<=16000 "
+        "AND NOT EXISTS(SELECT 1 FROM task_revision_delivery WHERE task_id=work_queue.id AND state!='applied')"));
+    update.addBindValue(now); update.addBindValue(id); update.addBindValue(expectedRevision);
+    update.addBindValue(sessionId); update.addBindValue(text.size());
+    if (!update.exec() || update.numRowsAffected() != 1) { m_db.rollback(); return false; }
+    QSqlQuery revision(m_db);
+    revision.prepare(QStringLiteral("INSERT INTO task_context_revisions(task_id,revision,text,actor,created) VALUES(?,?,?,?,?)"));
+    revision.addBindValue(id); revision.addBindValue(expectedRevision + 1); revision.addBindValue(text);
+    revision.addBindValue(actor); revision.addBindValue(now);
+    QSqlQuery delivery(m_db);
+    delivery.prepare(QStringLiteral("INSERT INTO task_revision_delivery(task_id,revision,session_id,thread_id,turn_id,state) VALUES(?,?,?,?,?,'pending')"));
+    delivery.addBindValue(id); delivery.addBindValue(expectedRevision + 1); delivery.addBindValue(sessionId);
+    delivery.addBindValue(threadId); delivery.addBindValue(turnId);
+    QSqlQuery audit(m_db);
+    audit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) VALUES(?,?,?,?,?)"));
+    audit.addBindValue(id); audit.addBindValue(now); audit.addBindValue(actor);
+    audit.addBindValue(QStringLiteral("context_delivery_pending")); audit.addBindValue(QString::number(expectedRevision + 1));
+    if (!revision.exec() || !delivery.exec() || !audit.exec() || !m_db.commit()) { m_db.rollback(); return false; }
+    return true;
+}
+
+bool KanbanStore::acknowledgeRunningRevision(const QString &id, qint64 revision, const QString &sessionId,
+                                             const QString &threadId, const QString &turnId)
+{
+    if (!isOpen() || !m_db.transaction()) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE task_revision_delivery SET state='accepted' WHERE task_id=? AND revision=? "
+                             "AND session_id=? AND thread_id=? AND turn_id=? AND state='pending' "
+                             "AND EXISTS(SELECT 1 FROM work_queue WHERE id=task_revision_delivery.task_id "
+                             "AND context_revision=task_revision_delivery.revision AND session_id=task_revision_delivery.session_id AND status='running')"));
+    q.addBindValue(id); q.addBindValue(revision); q.addBindValue(sessionId); q.addBindValue(threadId); q.addBindValue(turnId);
+    if (!q.exec() || q.numRowsAffected() != 1) { m_db.rollback(); return false; }
+    QSqlQuery audit(m_db);
+    audit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) VALUES(?,?,?,?,?)"));
+    audit.addBindValue(id); audit.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    audit.addBindValue(QStringLiteral("provider")); audit.addBindValue(QStringLiteral("context_delivery_accepted"));
+    audit.addBindValue(QString::number(revision));
+    if (!audit.exec() || !m_db.commit()) { m_db.rollback(); return false; }
+    return true;
+}
+
+bool KanbanStore::recoverRevisionDeliveries()
+{
+    return isOpen() && QSqlQuery(m_db).exec(QStringLiteral("UPDATE task_revision_delivery SET state='unconfirmed' WHERE state='pending'"));
+}
+
+std::optional<QJsonObject> KanbanStore::revisionDelivery(const QString &id, qint64 revision)
+{
+    if (!isOpen()) return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT session_id,thread_id,turn_id,state FROM task_revision_delivery WHERE task_id=? AND revision=?"));
+    q.addBindValue(id); q.addBindValue(revision);
+    if (!q.exec() || !q.next()) return std::nullopt;
+    return QJsonObject{{QStringLiteral("session_id"), q.value(0).toString()}, {QStringLiteral("thread_id"), q.value(1).toString()},
+                       {QStringLiteral("turn_id"), q.value(2).toString()}, {QStringLiteral("state"), q.value(3).toString()}};
 }
 
 std::optional<QVector<QJsonObject>> KanbanStore::contextRevisions(const QString &id)
