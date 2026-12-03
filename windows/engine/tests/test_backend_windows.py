@@ -14,6 +14,46 @@ import pytest
 import backend_windows as bw
 
 
+@pytest.mark.parametrize("width,quality,size,sampling", [
+    (1920, 85, (1600, 1000), 0), (800, 85, (800, 500), 0), (320, 60, (320, 200), 2),
+])
+def test_desktop_frame_resolution_and_text_chroma(monkeypatch, width, quality, size, sampling):
+    import io
+    from types import SimpleNamespace
+    from PIL import Image, ImageDraw, JpegImagePlugin
+
+    pixels = Image.new("RGB", (1600, 1000), "white")
+    ImageDraw.Draw(pixels).text((20, 20), "Readable desktop text 0123456789", fill="blue")
+    monkeypatch.setattr(bw, "get_session", lambda which: SimpleNamespace(
+        outputs=[True], bbox={"x": 0, "y": 0, "w": 1600, "h": 1000}))
+    monkeypatch.setattr(bw, "_grab_region", lambda rect: pixels.copy())
+    result = Image.open(io.BytesIO(bw.grab_jpeg_frame("agent", width=width, quality=quality)))
+    assert result.size == size
+    assert JpegImagePlugin.get_sampling(result) == sampling
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920)])
+def test_dense_expanded_frames_fit_the_existing_core_wire_limit(monkeypatch, size):
+    import io
+    import random
+    from types import SimpleNamespace
+    from PIL import Image, JpegImagePlugin
+
+    pixels = Image.frombytes("RGB", size, random.Random(0).randbytes(size[0] * size[1] * 3))
+    unbounded = io.BytesIO()
+    pixels.save(unbounded, format="JPEG", quality=85, subsampling=0)
+    assert len(unbounded.getvalue()) > 2 * 1024 * 1024  # Core would drop the original frame.
+    monkeypatch.setattr(bw, "get_session", lambda which: SimpleNamespace(
+        outputs=[True], bbox={"x": 0, "y": 0, "w": size[0], "h": size[1]}))
+    monkeypatch.setattr(bw, "_grab_region", lambda rect: pixels.copy())
+    data = bw.grab_jpeg_frame("agent", width=1920, quality=85)
+    assert 0 < len(data) <= 2 * 1024 * 1024
+    result = Image.open(io.BytesIO(data))
+    assert result.width < size[0] and result.height < size[1]
+    assert abs(result.width / result.height - size[0] / size[1]) < 0.003
+    assert JpegImagePlugin.get_sampling(result) == 0
+
+
 # ---------------------------------------------------------------------------
 # (a) absolute-coordinate normalization math  (desktop px -> 0..65535)
 # ---------------------------------------------------------------------------

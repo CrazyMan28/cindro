@@ -9,6 +9,8 @@ Rectangle {
     property bool active: visible
     property bool wakeOnView: false
     property bool waking: false
+    property int liveWidth: 960
+    property int liveFps: 4
     readonly property bool live: img.status === Image.Ready && seq > 0 && up
     readonly property real imageWidth: img.sourceSize.width
     readonly property real imageHeight: img.sourceSize.height
@@ -33,10 +35,19 @@ Rectangle {
         if (watched.length) bridge.watchBotDesktop(watched, false, waking)
         watched = want
         waking = wakeOnView
-        seq = 0
+        seq = want.length ? bridge.botDesktopSeq(want) : 0
         up = want.length ? bridge.botDesktopUp(want) : false
-        if (want.length) bridge.watchBotDesktop(want, true, waking)
+        if (want.length) {
+            bridge.watchBotDesktop(want, true, waking)
+            updateQuality()
+        }
     }
+    function updateQuality() {
+        if (watched.length && waking) bridge.setBotDesktopQuality(watched, liveWidth, liveFps)
+    }
+    Timer { id: qualityDelay; interval: 150; onTriggered: th.updateQuality() }
+    onLiveWidthChanged: qualityDelay.restart()
+    onLiveFpsChanged: qualityDelay.restart()
     onBotIdChanged: sync()
     onActiveChanged: sync()
     onWakeOnViewChanged: sync()
@@ -45,7 +56,7 @@ Rectangle {
 
     Connections {
         target: bridge
-        function onBotFrameReady(id, s) { if (id === th.watched) { th.seq = s; img.source = "image://jarvisframe/bot/" + id + "?" + s } }
+        function onBotFrameReady(id, s) { if (id === th.watched) th.seq = s }
         function onBotDesktopChanged(id, isUp) { if (id === th.watched) { th.up = isUp; if (!isUp) th.seq = 0 } }
     }
     Image {
@@ -56,6 +67,8 @@ Rectangle {
         cache: false
         asynchronous: false
         smooth: true
+        source: th.watched.length && th.up && th.seq > 0
+            ? "image://jarvisframe/bot/" + th.watched + "?" + th.seq : ""
         visible: th.live
     }
     // asleep: dim screen with a faint "z" like the prototype's .bp-thumb.asleep

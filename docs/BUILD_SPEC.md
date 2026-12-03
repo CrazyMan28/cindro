@@ -81,7 +81,9 @@ plus `mode` (`thumb` or `live`), optional `width` and optional `fps`. The respon
 big-endian JSON length, a `desktop.frame` header (`t`, `watch_id`, `desk_id`, `len`), and the JPEG.
 `desktop.unwatch{watch_id}` releases the subscription. Disconnect also releases subscriptions.
 Thumbnails never wake a sleeping desk and are capped at 320 px and 1 fps. Live views are capped at
-960 px and 4 fps. Phone live views still use the biometric `mirror.start` and `mirror.stop` methods
+1920 px and 4 fps; omitted width retains the 960 px default for existing clients. Expanded desktop
+views request their viewport's physical width automatically (bounded at 1920); native frames are
+never enlarged by the capture service. Phone live views still use the biometric `mirror.start` and `mirror.stop` methods
 and `mirror.frame` envelope. Phone and desktop viewers share a capture budget per desk, and engine
 credentials stay on Core for both streams.
 

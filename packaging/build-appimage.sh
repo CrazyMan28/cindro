@@ -23,7 +23,7 @@ mkdir -p "$DIST" "$TOOLS"
 
 # 1. Build the C++ superbuild --------------------------------------------------
 say "Building jarvisd + cindro-sidebar..."
-env -u PYTHONPATH cmake -S "$REPO" -B "$BUILD" -G Ninja >/dev/null
+env -u PYTHONPATH cmake -S "$REPO" -B "$BUILD" -G Ninja -DJARVIS_VERSION="$VER" >/dev/null
 env -u PYTHONPATH cmake --build "$BUILD"   # not silenced: build errors must surface in CI logs
 
 # 2. AppDir skeleton -----------------------------------------------------------

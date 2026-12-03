@@ -139,6 +139,36 @@ pairing since E44) it calls `outpost.pair_start` and `devices.pair_start` on the
 prints the laptop one-liner (Fedora and Windows boots) and the phone's code + QR (`qrencode -t ANSIUTF8`). Codes
 are single-use and expire after a few minutes; run `sudo -u cindro /opt/cindro/bin/cindro-pair` for fresh ones.
 
+For the **Windows or Linux desktop app**, mint a desktop client code explicitly:
+
+```bash
+sudo -u cindro -H python3 /opt/cindro/bin/cindro-pair --config-dir /srv/cindro/state/config --desktop --wait 60
+```
+
+Enter this code in the desktop app's Settings → Server. The default command above issues a phone
+code and a separate Outpost enrollment; neither grants desktop-client RPC access. A desktop paired
+with the phone code can chat but receives `unknown_method: workspace.manifest` and cannot open a
+live desktop watch. Re-pair that same app with a desktop code. Core takes the role from the
+administrator-issued code; a device's hello cannot promote itself. No phone or provider role is
+automatically elevated. Existing server workspaces and conversations remain on Core.
+
+`workspace.manifest` is included in both daemon builds in v0.12.167. Updating only the client does
+not change a stored phone role. The helper is installed from `packaging/cindro-core/cindro-pair.py`;
+update the Core installation's helper when installing this fix. On older Core installations without
+`--desktop`, an administrator can mint the same code using `devices.pair_start {"role":"client"}`
+on the local admin control socket. Do not use the restricted engine token.
+
+Before this fix, `status.get.version` was hardcoded to `0.12.0` in Core and `0.12.6`
+in Windows builds, regardless of the downloaded release. Those values alone do not
+identify an outdated installation. Release packaging now stamps the actual release
+version into both binaries; the source commit remains available when built from Git.
+
+Expanded streams follow the viewing window up to 1920 pixels wide and 4 fps; per-bot
+thumbnails remain 320 pixels at 1 fps. Capture keeps native aspect ratio and avoids
+upscaling. Dense frames that exceed the existing 2 MiB protocol limit are reduced
+proportionally before transport, rather than being dropped. Older Core builds can
+negotiate their 960-pixel cap; install the updated Core for the higher-quality stream.
+
 ## Moving today's laptop state over (E03.12)
 
 ```bash

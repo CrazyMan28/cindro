@@ -60,6 +60,18 @@ def test_video_source_yields_a_jpeg_frame(agent_env):
     gen.close()
 
 
+def test_expanded_native_capture_preserves_resolution_and_text_chroma(agent_env):
+    from PIL import Image, JpegImagePlugin
+
+    native = session.get_session("agent").bbox
+    expanded = Image.open(io.BytesIO(screen.grab_jpeg_frame("agent", width=1920, quality=85)))
+    thumbnail = Image.open(io.BytesIO(screen.grab_jpeg_frame("agent", width=320, quality=60)))
+    assert expanded.size == (native["w"], native["h"]) == (1600, 1000)
+    assert thumbnail.size == (320, 200)
+    assert JpegImagePlugin.get_sampling(expanded) == 0  # 4:4:4 retains colored desktop text.
+    assert JpegImagePlugin.get_sampling(thumbnail) == 2  # Thumbnail keeps bandwidth-saving 4:2:0.
+
+
 @pytest.mark.parametrize("text", ["CINDRO_REAL_KEYBOARD", "Unicode café 漢字", "long-paste-" * 25])
 def test_real_terminal_receives_nested_keyboard_and_wheel(agent_env, tmp_path, text):
     """A successful virtual-key request must reach an application, not just IPC."""

@@ -43,11 +43,15 @@ Item {
     // arrival (the chat peek stops it when the chat page hides).
     property bool pageVisible: false
     readonly property bool wantMirror: pageVisible && hasLiveDesktop && bridge.connected
-    onWantMirrorChanged: wantMirror ? bridge.mirrorStart() : bridge.mirrorStop()
+    readonly property int mirrorWidth: Math.max(320, Math.min(1920, Math.ceil(width * Screen.devicePixelRatio)))
+    onWantMirrorChanged: bridge.watchMirror(page, wantMirror, mirrorWidth)
+    onMirrorWidthChanged: mirrorQualityDelay.restart()
+    Timer { id: mirrorQualityDelay; interval: 150; onTriggered: bridge.watchMirror(page, page.wantMirror, page.mirrorWidth) }
+    Component.onDestruction: bridge.watchMirror(page, false)
 
     Component.onCompleted: {
         if (bridge.connected) bridge.loadSettings()
-        if (wantMirror) bridge.mirrorStart()
+        bridge.watchMirror(page, wantMirror, mirrorWidth)
     }
 
     // ---- transcript helpers (mirror JarvisPanel.appendEvent, agent session) ----

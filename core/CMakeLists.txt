@@ -227,7 +227,7 @@ target_compile_features(jarvis-core PUBLIC cxx_std_20)
 # running SHA/version to `main`. PUBLIC so jarvisd, the desktop, and the unit
 # tests all inherit the same identity. The SHA is resolved at configure time
 # (falls back to "unknown" outside a git checkout).
-set(JARVIS_VERSION "0.12.0")
+set(JARVIS_VERSION "0.12.0" CACHE STRING "Release version supplied by the packager")
 execute_process(
     COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --short HEAD
     OUTPUT_VARIABLE JARVIS_GIT_SHA

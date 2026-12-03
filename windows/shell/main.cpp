@@ -108,6 +108,9 @@ int main(int argc, char **argv)
     QCommandLineOption selftestOpt(QStringLiteral("selftest"),
                                    QStringLiteral("Load the UI, verify it renders, then exit."));
     parser.addOption(selftestOpt);
+    QCommandLineOption syncOnceOpt(QStringLiteral("sync-once"),
+        QStringLiteral("Sync one bot folder, print the result, then exit."), QStringLiteral("bot=directory"));
+    parser.addOption(syncOnceOpt);
     // --shot <path>: render the UI, grab the window to a PNG, then exit. Works under
     // QT_QPA_PLATFORM=offscreen (like --selftest) so it can capture the GUI even on a
     // locked/headless screen where wlr screencopy isn't available.
@@ -127,7 +130,7 @@ int main(int argc, char **argv)
     parser.addOption(peekOpt);
     parser.process(app);
 
-    const bool diagnostics = parser.isSet(selftestOpt) || parser.isSet(shotOpt);
+    const bool diagnostics = parser.isSet(selftestOpt) || parser.isSet(shotOpt) || parser.isSet(syncOnceOpt);
     const QString endpoint = instanceName();
     const QString mutexName = QStringLiteral("Local\\") + endpoint;
     using MutexHandle = std::unique_ptr<void, decltype(&::CloseHandle)>;
@@ -175,6 +178,18 @@ int main(int argc, char **argv)
     // Bridge (Contract A WS client) — context property + QML_ELEMENT registered.
     auto *bridge = new Bridge(&app);
     bridge->setFrameProvider(frameProvider);
+    if (parser.isSet(syncOnceOpt)) {
+        const QString spec = parser.value(syncOnceOpt);
+        const QString bot = spec.section(QLatin1Char('='), 0, 0), dir = spec.section(QLatin1Char('='), 1);
+        QObject::connect(bridge, &Bridge::connectedChanged, bridge, [bridge, bot, dir] {
+            if (!bridge->isConnected()) return;
+            bridge->syncFolderNow(bot, dir, [](bool ok, const QString &summary) {
+                qInfo("folder-sync: %s %s", ok ? "ok" : "failed", qPrintable(summary));
+                QCoreApplication::exit(ok ? 0 : 3);
+            });
+        });
+        QTimer::singleShot(45000, [] { qInfo("folder-sync: timeout"); QCoreApplication::exit(4); });
+    }
     engine.rootContext()->setContextProperty(QStringLiteral("bridge"), bridge);
 
     // --voice: AppShell reads this context property in Component.onCompleted to

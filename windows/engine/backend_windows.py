@@ -1150,9 +1150,7 @@ def grab_jpeg_frame(which: str = "agent", *, width: int | None = None,
     img = _grab_region(rect)  # already RGB
     if width and img.width > width:
         img.thumbnail((width, 10_000_000), PILImage.LANCZOS)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=int(quality))
-    return buf.getvalue()
+    return _screen._encode_video_jpeg(img, quality)
 
 
 # ---------------------------------------------------------------------------

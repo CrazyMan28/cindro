@@ -591,7 +591,8 @@ def test_personal_browser_binds_sensitive_controls_without_exposing_values(lab):
         lab.eval("""document.body.insertAdjacentHTML('beforeend',
           '<form method=post action="https://fixture.test/send?token=hidden" onsubmit="event.preventDefault()">'
           + '<input type=password value=NEVER_RETURN_THIS><button id=send>Send message</button></form>');
-          window.sent=0; document.querySelector('#send').onclick=()=>window.sent++;""", tab)
+          window.sent=0; document.querySelector('#send').onclick=()=>window.sent++;
+          document.querySelector('#send').scrollIntoView({block:'center'});""", tab)
         request = {"tabId": tab, "tool": "browser_click", "arguments": {"selector": "#send"}}
         context = lab.run(lab.bridge.send_command("page.context", request))
         target = context["target"]
@@ -599,16 +600,25 @@ def test_personal_browser_binds_sensitive_controls_without_exposing_values(lab):
         assert target["form_method"] == "POST" and target["submit_control"] is True
         assert "NEVER_RETURN_THIS" not in json.dumps(context)
         assert target["form_action"] == "https://fixture.test/send"
-        geometry = lab.eval("""(()=>{const r=document.querySelector('#send').getBoundingClientRect();
-          return {x:r.x+r.width/2,y:r.y+r.height/2,w:innerWidth,h:innerHeight,dpr:devicePixelRatio}})()""", tab)
-        scale = geometry["dpr"]
-        native_context = lab.run(lab.bridge.send_command("page.context", {
-            "tabId": tab, "tool": "mouse_click", "arguments": {},
-            "point": {"x": geometry["x"] * scale, "y": 146 + geometry["y"] * scale, "desktop": True},
-            "native_window": {"client_rect": {"x": 0, "y": 0, "w": geometry["w"] * scale,
-                                              "h": geometry["h"] * scale + 146}, "output_scale": 1},
-        }))
-        assert native_context["target"]["target_id"] == target["target_id"]
+        # Attaching Chrome's debugger can resize the viewport. A synthetic
+        # compositor rectangle is valid only while those dimensions stay put.
+        for _ in range(3):
+            geometry = lab.eval("""(()=>{const r=document.querySelector('#send').getBoundingClientRect();
+              return {x:r.x+r.width/2,y:r.y+r.height/2,w:innerWidth,h:innerHeight,dpr:devicePixelRatio}})()""", tab)
+            scale = geometry["dpr"]
+            assert 0 < geometry["x"] < geometry["w"] and 0 < geometry["y"] < geometry["h"], geometry
+            native_context = lab.run(lab.bridge.send_command("page.context", {
+                "tabId": tab, "tool": "mouse_click", "arguments": {},
+                "point": {"x": geometry["x"] * scale, "y": 146 + geometry["y"] * scale, "desktop": True},
+                "native_window": {"client_rect": {"x": 0, "y": 0, "w": geometry["w"] * scale,
+                                                  "h": geometry["h"] * scale + 146}, "output_scale": 1},
+            }))
+            viewport = lab.eval("({w:innerWidth,h:innerHeight,dpr:devicePixelRatio})", tab)
+            if viewport == {key: geometry[key] for key in ("w", "h", "dpr")}:
+                break
+        else:
+            pytest.fail(f"Fixture viewport kept resizing: {geometry}, {viewport}")
+        assert native_context["target"]["target_id"] == target["target_id"], (geometry, native_context)
         assert native_context["target"]["label"] == "Send message"
         assert native_context["target"]["submit_control"] is True
         origin = lab.origin_a

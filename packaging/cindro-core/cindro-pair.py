@@ -197,6 +197,7 @@ def render(res: dict, out=sys.stdout) -> None:
     qr = qr_text(ph["payload"] or "")
     print(qr if qr else f"(install qrencode to draw the QR) payload: {ph['payload']}", file=out)
     print(f"Or type the code: {ph['code']}", file=out)
+    print("This code is for a phone. For the Windows or Linux desktop app, run cindro-pair --desktop.", file=out)
     exp = ph.get("expires_at")
     if exp:
         print(f"Codes expire at {time.strftime('%H:%M', time.localtime(int(exp) / 1000))}; "
@@ -251,6 +252,7 @@ def main(argv=None) -> int:
     ap.add_argument("--token-file")
     ap.add_argument("--name", default="laptop", help="name for the paired laptop")
     mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--desktop", action="store_true", help="pair the Windows/Linux desktop app (client role), not a phone or Outpost")
     mode.add_argument("--provider", action="store_true", help="generate a Windows tool provider setup code")
     mode.add_argument("--provider-status", action="store_true", help="show paired providers, catalog hashes, and bot IDs")
     mode.add_argument("--lend-provider", metavar="DEVICE", help="approve a reviewed catalog and grant one bot access")
@@ -281,7 +283,12 @@ def main(argv=None) -> int:
                 return 1
             time.sleep(2)
     try:
-        if a.provider:
+        if a.desktop:
+            desktop = ctl.call("devices.pair_start", {"role": "client"})
+            if desktop.get("role") != "client" or not desktop.get("code"):
+                raise WsError("Core did not mint a desktop client code. Update Core before pairing the desktop app.")
+            res = {"desktop": desktop}
+        elif a.provider:
             res = ctl.call("devices.pair_start", {"role": "provider"})
         elif a.provider_status:
             res = provider_inventory(ctl)
@@ -296,6 +303,11 @@ def main(argv=None) -> int:
         ctl.ws.close()
     if a.json:
         print(json.dumps(res))
+    elif a.desktop:
+        print("\n=== Pair your Windows or Linux desktop app ===")
+        print("Open Settings > Server, enter the Core address, and use this desktop client code:")
+        print(res["desktop"]["code"])
+        print("An existing phone-role pairing must be paired again with this code; it is never upgraded automatically.")
     elif a.provider_status:
         render_providers(res)
     elif a.lend_provider:
@@ -311,7 +323,7 @@ def main(argv=None) -> int:
         render(res)
     if a.provider_status or a.lend_provider:
         return 0
-    reply = res if a.provider else res["phone"]
+    reply = res["desktop"] if a.desktop else res if a.provider else res["phone"]
     return 0 if reply.get("code") else 1
 
 

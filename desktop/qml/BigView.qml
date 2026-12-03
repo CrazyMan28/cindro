@@ -16,6 +16,8 @@ Rectangle {
     property string kind: "desk"       // desk | app
     property bool open: false
     property bool ownsMirror: false
+    property int streamWidth: 0 // 0 follows the viewport, up to Core's 1920 px cap.
+    property int streamFps: 4
     property bool userControl: false
     property bool heldByYou: false
     property bool controllerConnected: false
@@ -82,6 +84,7 @@ Rectangle {
         networkNotice = ""
         userControl = false; heldByYou = false; controlError = ""
         open = true
+        fade.stop()
         refreshControl()
         t = 0; inAnim.restart()
         forceActiveFocus()
@@ -95,20 +98,14 @@ Rectangle {
         closed()
     }
     function syncMirror() {
-        if (open && kind === "desk" && !botId.length) {
-            if (!bridge.mirroring) {
-                ownsMirror = true
-                bridge.mirrorStart()
-            }
-        } else if (ownsMirror) {
-            ownsMirror = false
-            bridge.mirrorStop()
-        }
+        ownsMirror = open && kind === "desk" && !botId.length
+        bridge.watchMirror(bv, ownsMirror, streamWidth || Math.max(320, Math.min(1920, Math.ceil(width * Screen.devicePixelRatio))))
     }
     onOpenChanged: syncMirror()
     onKindChanged: syncMirror()
     onBotIdChanged: syncMirror()
-    Component.onDestruction: if (ownsMirror) bridge.mirrorStop()
+    Timer { id: mirrorQualityDelay; interval: 150; onTriggered: bv.syncMirror() }
+    Component.onDestruction: bridge.watchMirror(bv, false)
     Keys.onEscapePressed: close()
     Keys.onPressed: function(event) {
         if (!inputReady || userTyping.activeFocus) return
@@ -187,9 +184,12 @@ Rectangle {
             Item { Layout.fillWidth: true }
             CindroComboBox {
                 Layout.maximumWidth: 160
-                model: ["960 px · 4 fps", "640 px · 2 fps", "320 px · 1 fps"]
+                model: ["Auto · 4 fps", "960 px · 4 fps", "640 px · 2 fps", "320 px · 1 fps"]
                 Accessible.name: "Desktop stream quality"
-                onActivated: bridge.setBotDesktopQuality(bv.botId, currentIndex === 0 ? 960 : currentIndex === 1 ? 640 : 320, currentIndex === 0 ? 4 : currentIndex === 1 ? 2 : 1)
+                onActivated: {
+                    bv.streamWidth = currentIndex === 0 ? 0 : currentIndex === 1 ? 960 : currentIndex === 2 ? 640 : 320
+                    bv.streamFps = currentIndex <= 1 ? 4 : currentIndex === 2 ? 2 : 1
+                }
             }
             Text {
                 visible: bv.width >= 900; Layout.maximumWidth: 190; elide: Text.ElideRight
@@ -269,6 +269,9 @@ Rectangle {
                     botId: bv.botId
                     active: bv.open && bv.kind === "desk"
                     wakeOnView: true
+                    liveWidth: bv.streamWidth || Math.max(320, Math.min(1920, Math.ceil(width * Screen.devicePixelRatio)))
+                    liveFps: bv.streamFps
+                    onLiveWidthChanged: mirrorQualityDelay.restart()
                     opacity: live ? 1 : 0
                 }
                 MouseArea {

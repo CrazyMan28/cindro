@@ -246,7 +246,7 @@ target_compile_options(jarvis-core PRIVATE ${FORCE_INCLUDE_FLAGS})
 # Version stamp (matches core/CMakeLists.txt): the Updater compares the running
 # SHA/version to `main`. PUBLIC so jarvisd + the sidebar inherit it. SHA resolved
 # at configure time against the shared repo, "unknown" outside a checkout.
-set(JARVIS_VERSION "0.12.6")
+set(JARVIS_VERSION "0.12.6" CACHE STRING "Release version supplied by the packager")
 execute_process(
     COMMAND git -C "${REPO_ROOT}" rev-parse --short HEAD
     OUTPUT_VARIABLE JARVIS_GIT_SHA
@@ -406,3 +406,11 @@ target_compile_options(cindro-sidebar PRIVATE ${FORCE_INCLUDE_FLAGS})
 # GUI subsystem (no console window). qt_add_executable wires the Qt entry point so
 # WinMain -> main() works; WIN32_EXECUTABLE selects /SUBSYSTEM:WINDOWS.
 set_target_properties(cindro-sidebar PROPERTIES WIN32_EXECUTABLE TRUE)
+
+enable_testing()
+# Keep AOT test resources isolated from the app and their input paths below
+# their own source directory (Qt 6.10 cachegen + Windows path requirements).
+set(_runtime_test_source "${CMAKE_CURRENT_BINARY_DIR}/runtime-test-source")
+file(MAKE_DIRECTORY "${_runtime_test_source}")
+file(WRITE "${_runtime_test_source}/CMakeLists.txt" "include(\"${DESKTOP_DIR}/tests/runtime.cmake\")\n")
+add_subdirectory("${_runtime_test_source}" "${CMAKE_CURRENT_BINARY_DIR}/runtime-tests")

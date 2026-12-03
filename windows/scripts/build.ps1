@@ -483,6 +483,7 @@ $cfgArgs = @(
   '-S', $win, '-B', $build,
   '-G', 'Ninja',
   "-DCMAKE_BUILD_TYPE=$Config",
+  "-DJARVIS_VERSION=$Version",
   "-DCMAKE_TOOLCHAIN_FILE=$toolchain"
 )
 if ($qtPrefix) { $cfgArgs += "-DCMAKE_PREFIX_PATH=$qtPrefix" }
