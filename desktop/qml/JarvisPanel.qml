@@ -1995,6 +1995,27 @@ Item {
             }
         }
 
+        RowLayout {
+            Layout.fillWidth: true
+            visible: panel.chatSessionId === bridge.sessionId && bridge.pendingTurn.pending === true
+            Text {
+                Layout.fillWidth: true
+                text: bridge.pendingTurn.state === "unverified" ? qsTr("Queued message needs review")
+                    : bridge.pendingTurn.state === "unconfirmed" ? qsTr("Message may have started · check work")
+                    : bridge.pendingTurn.state === "held" ? qsTr("Queued message is held")
+                    : bridge.pendingTurn.state === "awaiting_approval" ? qsTr("Queued message awaits approval")
+                    : bridge.pendingTurn.state === "delivering" ? qsTr("Sending queued message…") : qsTr("Message queued")
+                color: Tokens.mut
+                font.family: Theme.fontSans
+                font.pixelSize: 12
+            }
+            Widgets.PillButton {
+                label: qsTr("Discard queued message")
+                enabled: bridge.connected && bridge.pendingTurn.state !== "delivering" && bridge.pendingTurn.state !== "unconfirmed"
+                onClicked: bridge.cancelPendingTurn(bridge.pendingTurn.token || "")
+            }
+        }
+
         // ---- pending image attachments (jarvis#76 bonus) --------------------
         // Ctrl+V thumbnails waiting to ride the next send; ✕ removes one.
         Flow {

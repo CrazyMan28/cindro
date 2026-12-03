@@ -194,6 +194,7 @@ NATIVE_POLICIES = {
     "Desktop": "Own computer or executive Core metrics scope",
     "Tasks": "Assigned task ownership",
     "Actions": "Originating conversation and live action authorization",
+    "Communication": "Active managed worker and verified parent conversation; scoped, rate-limited updates",
     "Clock": "Authenticated conversation",
     "Permissions": "Authenticated bot with signed authorization for grant changes",
 }

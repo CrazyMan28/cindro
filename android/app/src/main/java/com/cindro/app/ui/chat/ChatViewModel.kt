@@ -39,6 +39,8 @@ data class ChatUiState(
     val busy: Boolean = false, // a turn is in flight (between turn_started and final)
     val error: String? = null,
     val sendNotice: String? = null,
+    val queuedTurnToken: String = "",
+    val queuedTurnState: String = "",
     /** Multi-select mode in the message list (long-press a bubble to enter). */
     val selecting: Boolean = false,
     val selected: Set<String> = emptySet(),
@@ -95,6 +97,7 @@ class ChatViewModel(
     fun onStreamReveal() = haptics.streamTick(appPrefs.hapticsEnabled)
 
     private val seq = AtomicLong(0)
+    private val pendingTurnRequest = AtomicLong(0)
     private fun nextId() = "item-${seq.incrementAndGet()}"
 
     /** Buffers the latest assistant message of the in-flight turn for spoken read-back. */
@@ -293,6 +296,7 @@ class ChatViewModel(
         viewModelScope.launch {
             repo.connectionState.collect { connection ->
                 if (connection != DeviceClient.State.CONNECTED) return@collect
+                refreshPendingTurn()
                 liveState.value.items.filterIsInstance<ChatItem.Approval>().forEach { item ->
                     if (item.action == null) inspectApprovalAction(item.card)
                 }
@@ -312,6 +316,11 @@ class ChatViewModel(
                     }
                     active.forEach(::showPendingApproval)
                 }
+            }
+        }
+        viewModelScope.launch {
+            repo.pendingTurnChanges.collect { sid ->
+                if (sid == liveState.value.sessionId) refreshPendingTurn()
             }
         }
         // Canvases/widgets the model renders (widget.render). Same id replaces in
@@ -529,6 +538,33 @@ class ChatViewModel(
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { repo.cancel(_uiState.value.sessionId) } }
                 .onFailure { e -> _uiState.update { it.copy(error = "Stop failed: ${e.message}") } }
+        }
+    }
+
+    private fun refreshPendingTurn() {
+        val sid = liveState.value.sessionId
+        if (sid.isBlank()) return
+        val requestId = pendingTurnRequest.incrementAndGet()
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.pendingTurn(sid) } }
+                .onSuccess { result ->
+                    if (requestId != pendingTurnRequest.get() || sid != liveState.value.sessionId) return@onSuccess
+                    val pending = result.get("pending")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+                    val token = if (pending) result.get("token")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty() else ""
+                    val state = if (pending) result.get("state")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty() else ""
+                    liveState.update { it.copy(queuedTurnToken = token, queuedTurnState = state) }
+                }
+        }
+    }
+
+    fun cancelPendingTurn() {
+        val sid = liveState.value.sessionId
+        val token = liveState.value.queuedTurnToken
+        if (sid.isBlank() || token.isBlank()) return
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.cancelPendingTurn(sid, token) } }
+                .onFailure { e -> liveState.update { it.copy(error = e.message ?: "Could not discard the queued message.") } }
+            refreshPendingTurn()
         }
     }
 

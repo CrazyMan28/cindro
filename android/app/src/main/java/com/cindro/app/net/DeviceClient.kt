@@ -98,6 +98,8 @@ class DeviceClient(
     /** `session.opened` events: a new session was created (any surface) — open its chat. */
     private val _sessionOpened = MutableSharedFlow<SessionOpened>(extraBufferCapacity = 16)
     val sessionOpened: SharedFlow<SessionOpened> = _sessionOpened.asSharedFlow()
+    private val _pendingTurnChanges = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val pendingTurnChanges: SharedFlow<String> = _pendingTurnChanges.asSharedFlow()
 
     /** E08.09: bound policy asks (approval.requested) — the same card as the desktop. */
     private val _approvalCards = MutableSharedFlow<ApprovalCardEvent>(extraBufferCapacity = 16)
@@ -479,6 +481,10 @@ class DeviceClient(
                 return
             }
             when (val event = obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString) {
+                "session.pending.changed" -> {
+                    obj.getAsJsonObject("data")?.stringField("session_id")?.let { _pendingTurnChanges.tryEmit(it) }
+                    return
+                }
                 "profile.changed", "profile.test.result", "models.changed", "bots.changed",
                 "auth.health", "auth.chatgpt.login", "usage.chatgpt.limits", "desktop.changed" -> {
                     _modelEvents.tryEmit(event to (obj.getAsJsonObject("data") ?: JsonObject()))

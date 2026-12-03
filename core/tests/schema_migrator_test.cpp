@@ -161,8 +161,8 @@ int main(int argc, char **argv)
         expectCurrentSchema(p, "fresh");
         check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_version")) == 5,
               "fresh: one schema_version row per component");
-        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 17,
-              "fresh: seventeen schema steps logged");
+        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 18,
+              "fresh: eighteen schema steps logged");
         check(p.str(QStringLiteral("SELECT description FROM schema_migrations WHERE component='sessions' AND version=1"))
                   .indexOf(QStringLiteral("adopted")) < 0,
               "fresh: baseline not marked as adopted");

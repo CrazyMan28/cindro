@@ -443,7 +443,27 @@ void ControlServer::notifyHeldTurnUnverified(const QString &sessionId, const QJs
     warning.fields.insert(QStringLiteral("source"), QStringLiteral("queue_recovery"));
     warning.fields.insert(QStringLiteral("message_id"), id);
     warning.fields.insert(QStringLiteral("recovery_state"), QStringLiteral("unverified"));
+    QString raw;
+    bool found = false;
+    if (m_team.readHeldRaw(QStringLiteral("pending_turn"), sessionId, &raw, &found) && found &&
+        QJsonDocument::fromJson(raw.toUtf8()).object() == data)
+        warning.fields.insert(QStringLiteral("queue_token"), pendingTurnToken(sessionId, raw));
     publishLifecycleEvent(sessionId, warning);
+    notifyPendingTurnChanged(sessionId);
+}
+
+QString ControlServer::pendingTurnToken(const QString &sessionId, const QString &raw) const
+{
+    QByteArray material("cindro.pending-turn.v1\0", 23);
+    material += sessionId.toUtf8();
+    material += '\0';
+    material += raw.toUtf8();
+    return QString::fromLatin1(QCryptographicHash::hash(material, QCryptographicHash::Sha256).toHex());
+}
+
+void ControlServer::notifyPendingTurnChanged(const QString &sessionId)
+{
+    broadcastAdminEvent(QStringLiteral("session.pending.changed"), {{QStringLiteral("session_id"), sessionId}});
 }
 
 bool ControlServer::persistPendingTurn(const QString &sessionId)
@@ -481,10 +501,14 @@ void ControlServer::syncHeldQueues()
     turns.unite(m_recoveryHeldSessions);
     for (const QString &k : std::as_const(m_heldSyncedTurns))
         if (!turns.contains(k)) {
-            if (m_team.dropHeld(QStringLiteral("pending_turn"), k))
+            const bool removed = m_heldTurnData.contains(k) && m_team.dropHeldIfEquals(QStringLiteral("pending_turn"), k, m_heldTurnData.value(k));
+            const auto exists = removed ? std::optional<bool>(false) : m_team.heldExists(QStringLiteral("pending_turn"), k);
+            if (exists.has_value() && !*exists) {
                 m_heldTurnData.remove(k);
-            else
+                if (removed) notifyPendingTurnChanged(k);
+            } else {
                 turns.insert(k); // retain tracking and retry rather than forget a stale record
+            }
         }
     for (auto it = m_subagentPendingWake.cbegin(); it != m_subagentPendingWake.cend(); ++it) {
         wakes.insert(it.key());
@@ -557,8 +581,12 @@ void ControlServer::restoreHeldQueues()
                     "A queued message may have started before Core stopped. Check its actual work before retrying."));
                 warning.fields.insert(QStringLiteral("recovery_state"), QStringLiteral("uncertain"));
                 if (publishLifecycleEvent(sid, warning) >= 0 &&
-                    m_team.dropHeldIfEquals(QStringLiteral("pending_turn"), sid, v))
+                    m_team.dropHeldIfEquals(QStringLiteral("pending_turn"), sid, v)) {
                     m_recoveryHeldSessions.remove(sid);
+                    m_heldTurnData.remove(sid);
+                    m_heldSyncedTurns.remove(sid);
+                    notifyPendingTurnChanged(sid);
+                }
                 continue;
             }
             QStringList images;
@@ -577,8 +605,12 @@ void ControlServer::restoreHeldQueues()
                 continue;
             }
             if (disposition == QStringLiteral("started") || disposition == QStringLiteral("already_recorded")) {
-                if (m_team.dropHeldIfEquals(QStringLiteral("pending_turn"), sid, v))
+                if (m_team.dropHeldIfEquals(QStringLiteral("pending_turn"), sid, v)) {
                     m_recoveryHeldSessions.remove(sid);
+                    m_heldTurnData.remove(sid);
+                    m_heldSyncedTurns.remove(sid);
+                    notifyPendingTurnChanged(sid);
+                }
             } else if (disposition == QStringLiteral("queued")) {
                 // The live pending queue now owns the newly saved record.
                 m_recoveryHeldSessions.remove(sid);

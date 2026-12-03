@@ -160,6 +160,7 @@ bool DeviceServer::start()
                 const auto row = m_control->devices().get(it.value().deviceId);
                 // Paired phones receive only the admin events their UI consumes.
                 const bool phoneEvent = event == QStringLiteral("approval.requested") || event == QStringLiteral("action.updated")
+                    || event == QStringLiteral("session.pending.changed")
                     || event == QStringLiteral("policy.changed")
                     || event == QStringLiteral("profile.changed") || event == QStringLiteral("profile.test.result")
                     || event == QStringLiteral("models.changed") || event == QStringLiteral("bots.changed")
@@ -984,7 +985,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("device.heartbeat") ||
         method == QStringLiteral("device.capabilities") ||
         method == QStringLiteral("devices.overview") ||
-        method == QStringLiteral("session.search") ||
+        method == QStringLiteral("session.search") || method == QStringLiteral("session.pending.get") ||
         method == QStringLiteral("queue.list") ||
         method == QStringLiteral("queue.get") ||
         method == QStringLiteral("task.list") ||
@@ -1083,6 +1084,7 @@ QString DeviceServer::tierFor(const QString &method)
     if (method == QStringLiteral("session.create") ||
         method == QStringLiteral("session.send") ||
         method == QStringLiteral("session.cancel") ||
+        method == QStringLiteral("session.pending.cancel") ||
         method == QStringLiteral("session.delete") ||
         method == QStringLiteral("session.set_goals") ||
         method == QStringLiteral("task.queue") ||
@@ -1231,6 +1233,7 @@ QJsonObject DeviceServer::capabilityMap()
     const QStringList methods = {
         QStringLiteral("session.list"),    QStringLiteral("session.create"),
         QStringLiteral("session.send"),    QStringLiteral("session.cancel"),
+        QStringLiteral("session.pending.get"), QStringLiteral("session.pending.cancel"),
         QStringLiteral("session.delete"),
         QStringLiteral("session.history"), QStringLiteral("session.search"), QStringLiteral("session.diagnostics"),
         QStringLiteral("session.subscribe"), QStringLiteral("events.since"),
@@ -1503,6 +1506,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devSessionSend(c, req);
     } else if (m == QStringLiteral("session.cancel")) {
         resp = devSessionCancel(req);
+    } else if (m == QStringLiteral("session.pending.get") || m == QStringLiteral("session.pending.cancel")) {
+        resp = m_control->dispatchRequest(nullptr, req);
     } else if (m == QStringLiteral("session.delete")) {
         resp = devSessionDelete(req);
     } else if (m == QStringLiteral("session.history")) {

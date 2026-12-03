@@ -78,6 +78,37 @@ async def run(binary):
         advanced = await wait_for(advanced_intent, 15)
         ok(bool(advanced) and advanced.get("trigger") == "user",
            "the queued turn gets its verified user intent only when it starts", advanced)
+        isolated = await admin.call("session.create", {"profile":"coder", "brain":"codex", "title":"Cancel one queued message"})
+        isolated_sid = isolated["session_id"]
+        await admin.call("session.send", {"session_id":isolated_sid, "text":"Original running turn"})
+        await admin.call("session.send", {"session_id":isolated_sid, "text":"Discard this follow-up"})
+        pending = await admin.call("session.pending.get", {"session_id":isolated_sid})
+        phone_pending = await phone.call("session.pending.get", {"session_id":isolated_sid})
+        stale = await phone.call("session.pending.cancel", {"session_id":isolated_sid, "token":"not-the-token"})
+        removed = await phone.call("session.pending.cancel", {"session_id":isolated_sid, "token":pending.get("token", "")})
+        empty = await admin.call("session.pending.get", {"session_id":isolated_sid})
+        replacement = await admin.call("session.send", {"session_id":isolated_sid, "text":"Replacement follow-up"})
+        stale_again = await phone.call("session.pending.cancel", {"session_id":isolated_sid, "token":pending.get("token", "")})
+        current = await admin.call("session.pending.get", {"session_id":isolated_sid})
+        cleared = await admin.call("session.pending.cancel", {"session_id":isolated_sid, "token":current.get("token", "")})
+        await asyncio.sleep(0.1)
+        phone_events = [event for event in phone.events if event.get("event") == "session.pending.changed" and event.get("data", {}).get("session_id") == isolated_sid]
+        engine = await control(daemon, daemon.engine_token())
+        forged = await engine.call("session.pending.cancel", {"session_id":isolated_sid, "token":current.get("token", "")})
+        ok(pending.get("pending") is True and pending.get("token") == phone_pending.get("token") and
+           "__error__" in stale and removed.get("removed") is True and empty.get("pending") is False and
+           replacement.get("disposition") == "queued" and "__error__" in stale_again and cleared.get("removed") is True and
+           bool(phone_events) and "__error__" in forged,
+           "paired devices cancel only the matching queued message; stale tokens cannot remove a replacement",
+           (pending, phone_pending, stale, removed, empty, replacement, stale_again, cleared, forged))
+        await engine.close()
+        async def original_finished():
+            history = await admin.call("session.history", {"session_id":isolated_sid, "since_seq":-1})
+            events = [e.get("ev", {}) for e in history.get("events", [])]
+            return events if any(e.get("kind") == "final" and not e.get("cancelled") for e in events) else None
+        events = await wait_for(original_finished, 15)
+        ok(bool(events) and not any(e.get("text") in ("Discard this follow-up", "Replacement follow-up") for e in events),
+           "canceling queued messages leaves the original turn running", events)
     except Exception as exc:
         import traceback
         traceback.print_exc()

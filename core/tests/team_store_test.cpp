@@ -122,6 +122,12 @@ int main(int argc, char **argv)
         check(t.heldExists("pending_turn", "sess_race").value_or(false) &&
               t.heldExists("pending_turn", "missing") == std::optional<bool>(false),
               "saved and absent queued turns are distinguished");
+        QString raw;
+        bool found = false;
+        check(t.readHeldRaw("pending_turn", "sess_race", &raw, &found) && found && !raw.isEmpty(),
+              "read the exact saved queue value");
+        check(!t.dropHeldIfRawEquals("pending_turn", "sess_race", raw + " "),
+              "a stale raw value cannot remove the queued turn");
         check(!t.heldEquals("pending_turn", "sess_race", QJsonObject{{"text", "old"}}) &&
               t.heldEquals("pending_turn", "sess_race", QJsonObject{{"text", "new"}}),
               "recovery can detect a replaced held turn");
@@ -129,6 +135,11 @@ int main(int argc, char **argv)
               "a stale recovery cannot delete a newer queued turn");
         check(t.dropHeldIfEquals("pending_turn", "sess_race", QJsonObject{{"text", "new"}}),
               "the matching held turn can be removed");
+        check(t.putHeld("pending_turn", "sess_raw", QJsonObject{{"text", "raw"}}) &&
+              t.readHeldRaw("pending_turn", "sess_raw", &raw, &found) && found &&
+              t.dropHeldIfRawEquals("pending_turn", "sess_raw", raw) &&
+              t.heldExists("pending_turn", "sess_raw") == std::optional<bool>(false),
+              "a matching raw queue value is removed atomically");
         // queue a message that must survive a restart
         InboxMessage m2 = m;
         m2.dedupeKey = "k2";

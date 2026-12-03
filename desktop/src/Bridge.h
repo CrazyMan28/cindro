@@ -54,6 +54,7 @@ class Bridge : public QObject
 
     Q_PROPERTY(bool connected READ isConnected NOTIFY connectedChanged)
     Q_PROPERTY(QString sessionId READ sessionId NOTIFY sessionIdChanged)
+    Q_PROPERTY(QVariantMap pendingTurn READ pendingTurn NOTIFY pendingTurnChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     // E05.05: messages typed while the server is unreachable, held on this device
     // and sent once (same request_id) after reconnecting.
@@ -166,6 +167,7 @@ public:
     QString sessionBrain() const { return m_sessionBrain; }
     QString sessionModel() const { return m_sessionModel; }
     QString sessionId() const { return m_sessionId; }
+    QVariantMap pendingTurn() const { return m_pendingTurn; }
     QString status() const { return m_status; }
     QString agentMode() const { return m_agentMode; }
     bool browserReady() const { return m_connected && !m_sessionId.isEmpty(); }
@@ -218,6 +220,8 @@ public:
     // vision content array).
     Q_INVOKABLE void sendMessageWithImages(const QString &text,
                                            const QVariantList &images);
+    Q_INVOKABLE void refreshPendingTurn();
+    Q_INVOKABLE void cancelPendingTurn(const QString &token);
     // Client-side vision predicate so the composer can gate the paste with a
     // FRIENDLY notice instead of a silent drop. Mirrors the daemon's brains.
     Q_INVOKABLE bool supportsVision(const QString &brain, const QString &model) const;
@@ -920,6 +924,7 @@ signals:
     void pairingResult(bool ok, const QString &message);
     void outboxChanged();
     void sessionIdChanged();
+    void pendingTurnChanged();
     void statusChanged();
     void agentModeChanged();
 
@@ -1389,6 +1394,7 @@ private:
     bool handleRemoteHandshake(const QJsonObject &obj);
     int m_idCounter = 0;
     QString m_sessionId;
+    QVariantMap m_pendingTurn;
     QString m_onboardingSession;
     QString m_status = QStringLiteral("disconnected");
     // A chat message typed before any session existed; the auto-created session's

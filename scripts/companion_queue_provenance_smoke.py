@@ -68,7 +68,10 @@ async def run(binary):
         repeated = [(await admin.call('session.history', {'session_id':sid, 'since_seq':-1})).get('events', []) for sid in ids]
         ok(all(sum(e.get('ev', {}).get('source') == 'queue_recovery' for e in events) == 1 for events in repeated),
            'restarting again does not duplicate the recovery notices')
-        canceled = [await admin.call('session.cancel', {'session_id':sid}) for sid in ids]
+        canceled = []
+        for sid in ids:
+            pending = await admin.call('session.pending.get', {'session_id':sid})
+            canceled.append(await admin.call('session.pending.cancel', {'session_id':sid, 'token':pending.get('token', '')}))
         with sqlite3.connect(db_path) as db:
             count = db.execute("SELECT count(*) FROM held WHERE kind='pending_turn' AND key IN (?,?,?,?)", ids).fetchone()[0]
         ok(all('__error__' not in result for result in canceled) and count == 0,
@@ -85,7 +88,8 @@ async def run(binary):
         ok(live_queued.get('disposition') == 'queued' and retained == 1 and
            not any(e.get('ev', {}).get('text') == 'Revoked live follow-up' for e in history),
            'revoked author is also blocked at a live handoff')
-        await admin.call('session.cancel', {'session_id':live_sid})
+        pending = await admin.call('session.pending.get', {'session_id':live_sid})
+        await admin.call('session.pending.cancel', {'session_id':live_sid, 'token':pending.get('token', '')})
     except Exception as exc:
         import traceback
         traceback.print_exc()

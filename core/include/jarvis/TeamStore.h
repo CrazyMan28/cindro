@@ -150,6 +150,8 @@ public:
     bool dropHeld(const QString &kind, const QString &key);
     std::optional<bool> heldExists(const QString &kind, const QString &key);
     bool heldEquals(const QString &kind, const QString &key, const QJsonObject &expected);
+    bool readHeldRaw(const QString &kind, const QString &key, QString *value, bool *found);
+    bool dropHeldIfRawEquals(const QString &kind, const QString &key, const QString &expected);
     bool dropHeldIfEquals(const QString &kind, const QString &key, const QJsonObject &expected);
     QVector<QPair<QString, QJsonObject>> held(const QString &kind);
 

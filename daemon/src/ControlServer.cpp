@@ -927,6 +927,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handleSessionWake(req);
     else if (m == QStringLiteral("session.cancel"))
         resp = handleSessionCancel(req);
+    else if (m == QStringLiteral("session.pending.get") || m == QStringLiteral("session.pending.cancel"))
+        resp = handleSessionPending(req);
     else if (m == QStringLiteral("plan.enter"))
         resp = handlePlanEnter(req);
     else if (m == QStringLiteral("plan.exit"))
@@ -4736,9 +4738,22 @@ void ControlServer::onTurnFinished(const QString &sessionId)
     // Re-enter the normal send path (injection gate + memory prefetch re-applied).
     m_flushingPendingTurns.insert(sessionId);
     ActorScope actor(this, author.isEmpty() ? QStringLiteral("daemon") : author);
+    QString disposition;
     const bool sent = sendToSession(sessionId, pending.text, pending.images, &err, pending.source, pending.scheduleId,
-                                    false, pending.messageId, pending.clientTimeZone, nullptr, true, pending.queueId);
+                                    false, pending.messageId, pending.clientTimeZone, &disposition, true, pending.queueId);
     m_flushingPendingTurns.remove(sessionId);
+    if (sent && !saved.isEmpty() && (disposition == QStringLiteral("started") || disposition == QStringLiteral("already_recorded"))) {
+        if (m_team.dropHeldIfEquals(QStringLiteral("pending_turn"), sessionId, saved)) {
+            m_heldTurnData.remove(sessionId);
+            m_heldSyncedTurns.remove(sessionId);
+            m_recoveryHeldSessions.remove(sessionId);
+            notifyPendingTurnChanged(sessionId);
+        } else {
+            m_recoveryHeldSessions.insert(sessionId); // preserve an unexpected newer or uncertain record
+        }
+    } else if (sent && disposition == QStringLiteral("awaiting_approval")) {
+        notifyPendingTurnChanged(sessionId);
+    }
     if (!sent) {
         qWarning("jarvisd: queued turn for %s failed: %s", qPrintable(sessionId), qPrintable(err));
         if (!m_userStopped.contains(sessionId) && m_store.get(sessionId) && !m_pendingTurns.contains(sessionId)) {
@@ -5234,6 +5249,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             if (err) *err = QStringLiteral("Could not save the queued message.");
             return false;
         }
+        if (canonical || turnSource == QStringLiteral("user"))
+            notifyPendingTurnChanged(sessionId);
         if (disposition) *disposition = QStringLiteral("queued");
         return true;
     }
@@ -5924,6 +5941,8 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     if (savedTurnRemoved) {
         m_heldSyncedTurns.remove(sessionId);
         m_heldTurnData.remove(sessionId);
+        if (savedTurn)
+            notifyPendingTurnChanged(sessionId);
     }
     m_injectionHeld.remove(sessionId);
     for (auto it = m_pendingApprovals.begin(); it != m_pendingApprovals.end();) {
@@ -6525,6 +6544,7 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                 m_recoveryHeldSessions.remove(sessionId);
                 m_heldSyncedTurns.remove(sessionId);
                 m_heldTurnData.remove(sessionId);
+                notifyPendingTurnChanged(sessionId);
             } else {
                 // A restart must inspect the recorded identity, not blindly replay.
                 m_recoveryHeldSessions.insert(sessionId);
@@ -6812,6 +6832,71 @@ Response ControlServer::handleSessionCancel(const Request &req)
     if (!cancelSession(sessionId, &err))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
     return Response::success(req.id);
+}
+
+Response ControlServer::handleSessionPending(const Request &req)
+{
+    const QString actor = currentActor();
+    const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
+    if (actor != QStringLiteral("admin") && !(device && (device->role == QStringLiteral("phone") || device->role == QStringLiteral("client"))))
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Only a user app can manage queued messages."));
+    const QString sid = req.params.value(QStringLiteral("session_id")).toString();
+    if (sid.isEmpty() || !m_store.get(sid))
+        return Response::failure(req.id, QStringLiteral("no_session"), QStringLiteral("Unknown conversation."));
+    QString raw;
+    bool found = false;
+    if (!m_team.readHeldRaw(QStringLiteral("pending_turn"), sid, &raw, &found))
+        return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Could not check the queued message."));
+    if (!found) {
+        if (req.method == QStringLiteral("session.pending.get"))
+            return Response::success(req.id, {{QStringLiteral("pending"), false}});
+        return Response::failure(req.id, QStringLiteral("stale"), QStringLiteral("There is no queued message to cancel."));
+    }
+    const QString token = pendingTurnToken(sid, raw);
+    const QJsonDocument document = QJsonDocument::fromJson(raw.toUtf8());
+    const QJsonObject data = document.object();
+    const QString queueId = data.value(QStringLiteral("queue_id")).toString();
+    const QString originalId = data.value(QStringLiteral("message_id")).toString();
+    const QString messageId = originalId.isEmpty() && !queueId.isEmpty() ? QStringLiteral("queue:") + queueId : originalId;
+    const auto recorded = messageId.isEmpty() ? std::optional<bool>(false) : m_store.userMessageExists(sid, messageId);
+    if (req.method == QStringLiteral("session.pending.get")) {
+        const QString state = m_flushingPendingTurns.contains(sid) ? QStringLiteral("delivering")
+            : m_injectionHeld.contains(sid) ? QStringLiteral("awaiting_approval")
+            : !recorded.has_value() || *recorded ? QStringLiteral("unconfirmed")
+            : !document.isObject() || !verifiedHeldTurnActor(sid, data).has_value() ? QStringLiteral("unverified")
+            : m_recoveryHeldSessions.contains(sid) && !m_pendingTurns.contains(sid) ? QStringLiteral("held") : QStringLiteral("queued");
+        return Response::success(req.id, {{QStringLiteral("pending"), true}, {QStringLiteral("token"), token}, {QStringLiteral("state"), state}});
+    }
+    if (req.params.value(QStringLiteral("token")).toString() != token || m_flushingPendingTurns.contains(sid))
+        return Response::failure(req.id, QStringLiteral("stale"), QStringLiteral("The queued message changed or is being delivered. Refresh and try again."));
+    if (!recorded.has_value() || *recorded)
+        return Response::failure(req.id, QStringLiteral("delivery_unconfirmed"), QStringLiteral("This message may already have started. Check the work before retrying."));
+    if (!m_team.dropHeldIfRawEquals(QStringLiteral("pending_turn"), sid, raw))
+        return Response::failure(req.id, QStringLiteral("stale"), QStringLiteral("The queued message changed. Refresh and try again."));
+    m_pendingTurns.remove(sid);
+    if (!m_injectionHeld.value(sid).queueId.isEmpty()) {
+        m_injectionHeld.remove(sid);
+        QStringList approvals;
+        for (auto it = m_pendingApprovals.begin(); it != m_pendingApprovals.end();) {
+            if (it->sessionId == sid && it->kind == QStringLiteral("inject")) {
+                approvals << it.key();
+                it = m_pendingApprovals.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (const QString &id : approvals) {
+            m_challenges.remove(id);
+            announceApprovalResolved({{QStringLiteral("approval_id"), id}, {QStringLiteral("session_id"), sid},
+                                      {QStringLiteral("decision"), QStringLiteral("cancelled")}});
+        }
+    }
+    m_heldTurnData.remove(sid);
+    m_heldSyncedTurns.remove(sid);
+    m_recoveryHeldSessions.remove(sid);
+    m_audit.record(QStringLiteral("session.pending.cancel"), true, QStringLiteral("low"), QStringLiteral("Canceled a queued message"), sid);
+    notifyPendingTurnChanged(sid);
+    return Response::success(req.id, {{QStringLiteral("removed"), true}});
 }
 
 void ControlServer::markPlanRebindIfClaudeLive(const QString &sessionId)

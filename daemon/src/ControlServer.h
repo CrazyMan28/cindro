@@ -546,6 +546,7 @@ private:
     // their work finishes. Also drives the wake_notify phone behavior.
     Response handleSessionWake(const Request &req);
     Response handleSessionCancel(const Request &req);
+    Response handleSessionPending(const Request &req);
     // plan.enter/plan.exit/plan.status — Plan Mode's self-initiated (ephemeral,
     // per-session) entry path, engine-facing only (see m_selfPlanModeSessions).
     // Distinct from the global, Settings-driven agent_mode == "plan".
@@ -1831,6 +1832,8 @@ private:
     bool sealHeldTurn(const QString &sessionId, HeldTurn &turn);
     std::optional<QString> verifiedHeldTurnActor(const QString &sessionId, const QJsonObject &data) const;
     void notifyHeldTurnUnverified(const QString &sessionId, const QJsonObject &data);
+    QString pendingTurnToken(const QString &sessionId, const QString &raw) const;
+    void notifyPendingTurnChanged(const QString &sessionId);
     void restoreHeldQueues();
     void applyTeamApproval(const QJsonObject &action, const QString &approvalId);
     QString askTeamApproval(const QString &sid, const QString &question, const QJsonObject &action, const QString &tool);

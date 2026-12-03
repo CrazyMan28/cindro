@@ -823,6 +823,33 @@ bool TeamStore::heldEquals(const QString &kind, const QString &key, const QJsonO
     return q.exec() && q.next();
 }
 
+bool TeamStore::readHeldRaw(const QString &kind, const QString &key, QString *value, bool *found)
+{
+    if (!isOpen() || !value || !found)
+        return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT value FROM held WHERE kind=? AND key=?"));
+    q.addBindValue(kind);
+    q.addBindValue(key);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    *found = q.next();
+    *value = *found ? q.value(0).toString() : QString();
+    return true;
+}
+
+bool TeamStore::dropHeldIfRawEquals(const QString &kind, const QString &key, const QString &expected)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("DELETE FROM held WHERE kind=? AND key=? AND value=?"));
+    q.addBindValue(kind);
+    q.addBindValue(key);
+    q.addBindValue(expected);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
 bool TeamStore::dropHeldIfEquals(const QString &kind, const QString &key, const QJsonObject &expected)
 {
     QSqlQuery q(m_db);

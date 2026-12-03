@@ -152,6 +152,7 @@ class JarvisRepository(
 
     /** session.opened pushes: a new session was created (any surface) — open its chat. */
     val sessionOpened: SharedFlow<SessionOpened> get() = client.sessionOpened
+    val pendingTurnChanges: SharedFlow<String> get() = client.pendingTurnChanges
 
     /** E10: this phone's device id (set once authed). */
     val deviceId: String? get() = client.deviceId
@@ -401,6 +402,13 @@ class JarvisRepository(
 
     suspend fun cancel(sessionId: String) {
         client.request("session.cancel", Params.of("session_id" to sessionId)).orThrow()
+    }
+
+    suspend fun pendingTurn(sessionId: String): JsonObject =
+        client.request("session.pending.get", Params.of("session_id" to sessionId)).orThrow()
+
+    suspend fun cancelPendingTurn(sessionId: String, token: String) {
+        client.request("session.pending.cancel", Params.of("session_id" to sessionId, "token" to token)).orThrow()
     }
 
     /** Permanently delete a session (daemon cancels/tears it down first, then drops the row). */
@@ -1012,7 +1020,7 @@ class JarvisRepository(
          * [Tier.BIOMETRIC] methods behind a device BiometricPrompt.
          */
         fun tierOf(method: String): Tier = when (method) {
-            "session.list", "session.history", "task.list",
+            "session.list", "session.history", "session.pending.get", "task.list",
             "settings.get", "model.list", "mcp.list", "mcp.cli_list",
             "plugins.catalog", "plugins.list",
             "models.overview", "auth.chatgpt.status", "auth.chatgpt.limits",
@@ -1021,7 +1029,7 @@ class JarvisRepository(
             "memory.expand", "memory.life", "memory.bots", "context.budget", "history.expand",
             "skills.list", "skills.get", "skills.today" -> Tier.READ
 
-            "session.create", "session.send", "session.cancel", "session.delete",
+            "session.create", "session.send", "session.cancel", "session.pending.cancel", "session.delete",
             "task.queue", "push.register", "voice.stt", "voice.tts",
             "plugins.install", "plugins.set_enabled", "plugins.remove",
             "memory.add", "memory.remove",

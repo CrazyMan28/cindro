@@ -105,6 +105,13 @@ async def run(binary):
             ok('__error__' not in stopped and '__error__' in answer, 'stop invalidates the old approval', (stopped, answer))
             await asyncio.sleep(1)
             ok(len(requests) == count, 'canceled turn does not reach provider')
+        discard_sid, discard_card, count = await gate_another('Discard queued approval')
+        if ok(bool(discard_card), 'discarded turn reaches approval gate', discard_card):
+            pending = await admin.call('session.pending.get', {'session_id':discard_sid})
+            discarded = await admin.call('session.pending.cancel', {'session_id':discard_sid, 'token':pending.get('token', '')})
+            answer = await admin_allow(admin, {'session_id':discard_sid, 'approval_id':discard_card['approval_id']})
+            ok(pending.get('state') == 'awaiting_approval' and discarded.get('removed') is True and '__error__' in answer and len(requests) == count,
+               'discarding a queued turn invalidates its approval without sending it', (pending, discarded, answer))
         phone, device_id, _, _ = await pair_device(daemon, admin, 'approval-proof-phone')
         revoked_sid, revoked_card, count = await gate_another('Revoked author', phone)
         if ok(bool(revoked_card), 'revoked author reaches approval gate', revoked_card):

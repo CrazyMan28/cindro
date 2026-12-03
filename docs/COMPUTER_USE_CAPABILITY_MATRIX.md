@@ -20,8 +20,8 @@ current permission.
 | Windows operations with matching Linux adapter argument schemas | 0 | 49 |
 | Personal computer gateway without phone service | 68 | 125 |
 | Personal computer gateway including conditional phone | 73 | 130 |
-| Typed Core registry on Linux | 55 | 55 |
-| Typed Core registry on Windows | 54 | 54 |
+| Typed Core registry on Linux | 55 | 56 |
+| Typed Core registry on Windows | 54 | 55 |
 
 
 The Windows totals combine the applicable shared server operations and Windows
@@ -446,6 +446,7 @@ these per bot, task, provider, dependency and authorization.
 
 | Operation | Purpose | Platform implementation | Core gateway | Disposition | Permission, gap or equivalent | Real acceptance criterion |
 | --- | --- | --- | --- | --- | --- | --- |
+| `native__communicate` | Send a useful progress update, discovery or question to the parent conversation while this worker keeps running. | Linux/Windows Core | `communication.message` | Supported by Core | Active managed worker and verified parent conversation; scoped, rate-limited updates | Authenticated MCP, actual Core/resource state and denied role |
 | `native__memory_search` | Find relevant memories you can access. | Linux/Windows Core | `memory.search` | Supported by Core | Bot ownership and memory visibility/ACLs | Authenticated MCP, actual Core/resource state and denied role |
 | `native__memory_list` | List recent memories you can access. | Linux/Windows Core | `memory.list` | Supported by Core | Bot ownership and memory visibility/ACLs | Authenticated MCP, actual Core/resource state and denied role |
 | `native__memory_expand` | Read a visible memory and its revisions. | Linux/Windows Core | `memory.expand` | Supported by Core | Bot ownership and memory visibility/ACLs | Authenticated MCP, actual Core/resource state and denied role |

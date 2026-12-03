@@ -462,6 +462,19 @@ fun ChatScreen(
             // input to the top. The model chip lives HERE (part of the chat bar,
             // ChatGPT-style) rather than the top app bar.
             Column(Modifier.imePadding().navigationBarsPadding()) {
+                if (!readOnly && state.queuedTurnToken.isNotBlank()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(when (state.queuedTurnState) {
+                            "unverified" -> "Queued message needs review"
+                            "unconfirmed" -> "Message may have started · check work"
+                            "held" -> "Queued message is held"
+                            "awaiting_approval" -> "Queued message awaits approval"
+                            "delivering" -> "Sending queued message…"
+                            else -> "Message queued"
+                        }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = viewModel::cancelPendingTurn, enabled = connection == DeviceClient.State.CONNECTED && state.queuedTurnState !in setOf("delivering", "unconfirmed")) { Text("Discard") }
+                    }
+                }
                 if (!readOnly) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     ChatModelChip(
