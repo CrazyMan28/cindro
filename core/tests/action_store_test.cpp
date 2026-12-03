@@ -16,6 +16,7 @@ int main(int argc, char **argv)
     const QString file = dir.filePath(QStringLiteral("test.db"));
     ApprovalStore approvals;
     ActionStore actions(approvals);
+    CHECK(!actions.hasUnsettledWork(QStringLiteral("standing")).has_value());
     CHECK(approvals.open(file));
     CHECK(actions.migrate());
     ActionRow a;
@@ -46,6 +47,8 @@ int main(int argc, char **argv)
         {QStringLiteral("binding"), QJsonObject{{QStringLiteral("action_hash"), a.authorizationHash()},
                                                 {QStringLiteral("policy_rev"), 7}}}};
     CHECK(actions.insert(a, &approval));
+    CHECK(actions.hasUnsettledWork(a.sessionId) == std::optional<bool>(true));
+    CHECK(actions.hasUnsettledWork(QStringLiteral("another")) == std::optional<bool>(false));
     CHECK(actions.hasWaiting(a.sessionId, a.taskId));
     CHECK(!actions.counts(a.sessionId).contains(QStringLiteral("automatic_resolution_rate")));
     CHECK(actions.counts(a.sessionId).value(QStringLiteral("human_review_request_rate")).toDouble() == 1.0);
@@ -80,6 +83,7 @@ int main(int argc, char **argv)
     CHECK(actions.recover(26).size() == 1);
     const auto recovered = actions.get(a.id);
     CHECK(recovered->status == QStringLiteral("uncertain"));
+    CHECK(actions.hasUnsettledWork(a.sessionId) == std::optional<bool>(true));
     CHECK(recovered->result.value(QStringLiteral("progress")).toObject().value(QStringLiteral("job_id")) == QStringLiteral("actual-job"));
     CHECK(!actions.recordProgress(a.id, {{QStringLiteral("progress"), QJsonObject()}}, 27));
     CHECK(recovered->arguments.isEmpty());

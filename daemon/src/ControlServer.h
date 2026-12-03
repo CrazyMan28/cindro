@@ -1432,6 +1432,15 @@ private:
     QTimer *m_queueTimer = nullptr;
     QTimer *m_proxmoxMailboxTimer = nullptr;
     QHash<QString, QString> m_queueItemBySession; // sessionId -> work item id
+    struct PendingTaskStop {
+        QString taskId;
+        QString finalStatus;
+        bool accepted = false;
+        bool providerFinished = false;
+        bool deferredFinal = false;
+    };
+    QHash<QString, PendingTaskStop> m_pendingTaskStops;
+    void finishTaskStop(const QString &sessionId);
     void tickWorkQueue();
     NotifyService m_notify;
     // Sessions currently BLOCKED awaiting an injection-gate approval, mapped to

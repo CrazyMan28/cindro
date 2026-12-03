@@ -125,6 +125,7 @@ public:
     bool updateStatus(const QString &id, const QString &status,
                       const QString &sessionId = QString(),
                       const QString &result = QString());
+    bool finishStopping(const QString &id, const QString &expectedStatus);
     bool setPriority(const QString &id, int priority);
     // Refresh the heartbeat of a running item (worker liveness).
     bool heartbeat(const QString &id);
@@ -179,6 +180,8 @@ public:
     QVector<TaskEvent> events(const QString &id, int limit = 200);
     std::optional<WorkItem> findByIdempotencyKey(const QString &key);
     std::optional<WorkItem> findBySession(const QString &sessionId);
+    // nullopt means the stop state could not be checked; callers must fail closed.
+    std::optional<bool> hasUnconfirmedStop(const QString &sessionId);
 
 private:
     bool exec(const QString &sql);

@@ -29,7 +29,7 @@ Item {
     function stateLabel(st) {
         return ({ pending: "Ready", running: "Running", waiting: "Waiting for a device",
                   held: "On hold", blocked: "Blocked", error: "Failed", done: "Done",
-                  cancelled: "Cancelled" })[st] || st
+                  cancelled: "Cancelled", stopping_hold: "Stopping for hold", stopping_cancel: "Stopping for cancellation" })[st] || st
     }
     function typeLabel(t) {
         return ({ user: "You asked", agent: "Bot's own", side_effect: "Side effect" })[t] || t
@@ -229,7 +229,7 @@ Item {
                         }
                         Widgets.PillButton {
                             label: "Cancel"; danger: true
-                            visible: page.isOpen(row.status)
+                            visible: page.isOpen(row.status) && row.status.indexOf("stopping_") !== 0
                             onClicked: bridge.taskAction("cancel", row.tid)
                         }
                     }

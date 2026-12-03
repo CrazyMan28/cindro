@@ -23,7 +23,7 @@ QJsonArray KanbanStore::companionTaskStates(const QString &ownerAgent, int limit
         return states;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT id,status,updated FROM work_queue WHERE owner_agent=? "
-                             "ORDER BY CASE WHEN status IN ('pending','running','waiting','held','blocked') "
+                             "ORDER BY CASE WHEN status IN ('pending','running','waiting','held','blocked','stopping_hold','stopping_cancel') "
                              "THEN 0 ELSE 1 END, updated DESC, id LIMIT ?"));
     q.addBindValue(ownerAgent);
     q.addBindValue(qBound(1, limit, 25));
@@ -32,7 +32,8 @@ QJsonArray KanbanStore::companionTaskStates(const QString &ownerAgent, int limit
     static const QRegularExpression safeId(QStringLiteral("^work_[a-f0-9]{1,64}$"));
     static const QSet<QString> knownStates{QStringLiteral("pending"), QStringLiteral("running"),
         QStringLiteral("waiting"), QStringLiteral("held"), QStringLiteral("blocked"),
-        QStringLiteral("done"), QStringLiteral("error"), QStringLiteral("cancelled")};
+        QStringLiteral("done"), QStringLiteral("error"), QStringLiteral("cancelled"),
+        QStringLiteral("stopping_hold"), QStringLiteral("stopping_cancel")};
     while (q.next()) {
         const QString id = q.value(0).toString();
         if (!safeId.match(id).hasMatch())
@@ -476,6 +477,26 @@ bool KanbanStore::updateStatus(const QString &id, const QString &status,
     return q.numRowsAffected() > 0;
 }
 
+bool KanbanStore::finishStopping(const QString &id, const QString &expectedStatus)
+{
+    const bool holding = expectedStatus == QStringLiteral("stopping_hold");
+    if (!holding && expectedStatus != QStringLiteral("stopping_cancel"))
+        return false;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE work_queue SET status=?, updated=?, ended=?, lease_owner='', lease_until=0, heartbeat_at=0 WHERE id=? AND status=?"));
+    q.addBindValue(holding ? QStringLiteral("held") : QStringLiteral("cancelled"));
+    q.addBindValue(now);
+    q.addBindValue(holding ? 0 : now);
+    q.addBindValue(id);
+    q.addBindValue(expectedStatus);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return q.numRowsAffected() == 1;
+}
+
 bool KanbanStore::setPriority(const QString &id, int priority)
 {
     QSqlQuery q(m_db);
@@ -671,6 +692,18 @@ std::optional<WorkItem> KanbanStore::findBySession(const QString &sessionId)
     if (!q.exec() || !q.next())
         return std::nullopt;
     return itemFromQuery(q);
+}
+
+std::optional<bool> KanbanStore::hasUnconfirmedStop(const QString &sessionId)
+{
+    if (!m_db.isOpen())
+        return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM work_queue WHERE session_id=? AND status IN ('stopping_hold','stopping_cancel') LIMIT 1"));
+    q.addBindValue(sessionId);
+    if (!q.exec())
+        return std::nullopt;
+    return q.next();
 }
 
 QStringList KanbanStore::depsOf(const QString &id)

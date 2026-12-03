@@ -390,7 +390,7 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
 void ClaudeBrain::cancel()
 {
     jarvis::killProcessTree(m_proc);
-    if (m_busy) {
+    if (m_busy && (!m_proc || m_proc->state() == QProcess::NotRunning)) {
         m_busy = false;
         emit turnFinished(m_sessionId);
     }

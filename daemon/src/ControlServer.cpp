@@ -4482,6 +4482,37 @@ void ControlServer::wakeParentForSubagent(const QString &childSid)
         qWarning("jarvisd: subagent wake send failed: %s", qPrintable(werr));
 }
 
+void ControlServer::finishTaskStop(const QString &sessionId)
+{
+    auto it = m_pendingTaskStops.find(sessionId);
+    if (it == m_pendingTaskStops.end() || !it->providerFinished)
+        return;
+    if (!it->accepted)
+        return; // cancellation cleanup failed; do not claim a terminal task state
+    const auto unsettled = m_actions.hasUnsettledWork(sessionId);
+    if (!unsettled.has_value() || *unsettled)
+        return; // a pending or uncertain action may still have effects
+    const PendingTaskStop stop = it.value();
+    const auto task = m_kanban.get(stop.taskId);
+    const QString expected = stop.finalStatus == QStringLiteral("held")
+        ? QStringLiteral("stopping_hold") : QStringLiteral("stopping_cancel");
+    if (!task || task->status != expected || !m_kanban.finishStopping(stop.taskId, expected)) {
+        qWarning("jarvisd: could not finish stop for task %s", qPrintable(stop.taskId));
+        return; // leave the non-runnable stopping state if persistence failed
+    }
+    m_kanban.logEvent(stop.taskId, QStringLiteral("jarvisd"),
+                      stop.finalStatus == QStringLiteral("held") ? QStringLiteral("held") : QStringLiteral("cancelled"));
+    if (m_queueItemBySession.value(sessionId) == stop.taskId)
+        m_queueItemBySession.remove(sessionId);
+    m_pendingTaskStops.erase(it);
+    if (stop.deferredFinal) {
+        m_turnAnnounced.remove(sessionId);
+        publishLifecycleEvent(sessionId, NormalizedBrainEvent(NormalizedBrainEvent::Kind::Final,
+            QJsonObject{{QStringLiteral("cancelled"), true}}));
+        m_store.updateState(sessionId, QStringLiteral("idle"));
+    }
+}
+
 void ControlServer::onTurnFinished(const QString &sessionId)
 {
 #ifdef Q_OS_LINUX
@@ -4499,6 +4530,10 @@ void ControlServer::onTurnFinished(const QString &sessionId)
     // Do NOT wake a parent, replay a held turn, auto-continue a goal, or resolve a
     // queue item as "done" -- just clear the per-turn guardrail state.
     if (m_userStopped.contains(sessionId)) {
+        if (auto it = m_pendingTaskStops.find(sessionId); it != m_pendingTaskStops.end()) {
+            it->providerFinished = true;
+            finishTaskStop(sessionId);
+        }
         m_toolLoop.remove(sessionId);
         m_lastToolCall.remove(sessionId);
         m_toolLoopWarned.remove(sessionId);
@@ -4802,6 +4837,15 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     if (disposition)
         *disposition = QStringLiteral("started");
     if (m_shuttingDown) { if (err) *err = QStringLiteral("Core is shutting down"); return false; }
+    const auto stoppedTask = m_kanban.hasUnconfirmedStop(sessionId);
+    if (!stoppedTask.has_value()) {
+        if (err) *err = QStringLiteral("Could not check whether this task is stopping.");
+        return false;
+    }
+    if (m_pendingTaskStops.contains(sessionId) || *stoppedTask) {
+        if (err) *err = QStringLiteral("This task is still stopping; its worker cannot accept another turn.");
+        return false;
+    }
     if (!heldDispatch && m_flushingPendingTurns.contains(sessionId)) {
         if (err) *err = QStringLiteral("A queued message is being processed; try again shortly.");
         return false;
@@ -5725,9 +5769,13 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     m_subagentPendingWake.remove(sessionId);
     if (m_queueItemBySession.contains(sessionId)) {
         // A work-queue item whose worker the user stopped is not "running" any more.
-        const QString itemId = m_queueItemBySession.take(sessionId);
-        m_kanban.updateStatus(itemId, QStringLiteral("error"), sessionId,
-                              QStringLiteral("stopped by user"));
+        const QString itemId = m_queueItemBySession.value(sessionId);
+        const auto item = m_kanban.get(itemId);
+        if (!item || !item->status.startsWith(QStringLiteral("stopping_"))) {
+            m_queueItemBySession.remove(sessionId);
+            m_kanban.updateStatus(itemId, QStringLiteral("error"), sessionId,
+                                  QStringLiteral("stopped by user"));
+        }
     }
     // Stop on a parent also stops its RUNNING subagents/children: they are separate
     // brains (separate CLI processes) that would otherwise keep acting after the user
@@ -5746,12 +5794,18 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     }
     if (brain)
         brain->cancel();
+    const auto pendingActions = m_pendingTaskStops.contains(sessionId)
+        ? m_actions.hasUnsettledWork(sessionId) : std::optional<bool>(false);
+    const bool awaitingTaskProvider = m_pendingTaskStops.contains(sessionId) &&
+        ((brain && brain->isBusy()) || !pendingActions.has_value() || *pendingActions);
+    if (awaitingTaskProvider)
+        m_pendingTaskStops[sessionId].deferredFinal = true;
     // Tell every surface the turn is over. A killed CLI emits no `final`, so a
     // client that tracks busy from the event stream (the phone) used to stay
     // "busy" forever after Stop — Stop button stuck, Send hidden. `cancelled`
     // lets clients (and the push fan-out) skip "task done" side effects.
-    m_turnAnnounced.remove(sessionId);
-    {
+    if (!awaitingTaskProvider) {
+        m_turnAnnounced.remove(sessionId);
         QJsonObject f;
         f.insert(QStringLiteral("cancelled"), true);
         publishLifecycleEvent(sessionId,
@@ -5762,7 +5816,8 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
         cancelSession(child, &cerr);
     }
     abortOperatorApprovals(sessionId); // release any parked operator-permission gate
-    m_store.updateState(sessionId, QStringLiteral("idle"));
+    if (!awaitingTaskProvider)
+        m_store.updateState(sessionId, QStringLiteral("idle"));
     if (managedWorker) {
         if (Brain *provider = m_brains.take(sessionId)) {
             provider->disconnect(this);
@@ -5834,6 +5889,11 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
 
 bool ControlServer::deleteSession(const QString &sessionId, QString *err)
 {
+    const auto stopping = m_kanban.hasUnconfirmedStop(sessionId);
+    if (!stopping.has_value() || *stopping || m_pendingTaskStops.contains(sessionId)) {
+        if (err) *err = QStringLiteral("The worker stop is not confirmed; its session cannot be deleted yet.");
+        return false;
+    }
     // E12.05: a deleted session gives back its browser profile and leaves no
     // stray per-session Chrome profile behind.
     m_profiles.release(sessionId);
@@ -6485,7 +6545,7 @@ Response ControlServer::handleSessionSend(const Request &req)
     // the cap bounds unattended runs, not conversations the user is driving.
     if (auto r = m_store.get(sessionId); r && r->continuationCount > 0)
         m_store.setContinuationCount(sessionId, 0);
-    m_userStopped.remove(sessionId);   // a real user turn clears the Stop latch
+    // sendToSession clears the Stop latch only after its admission checks pass.
 
     QString err;
     if (m_emergency.isEngaged())
@@ -11550,6 +11610,9 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         r.insert(QStringLiteral("events"), arr);
         return Response::success(req.id, r);
     }
+    if (w->status.startsWith(QStringLiteral("stopping_")))
+        return Response::failure(req.id, QStringLiteral("stop_pending"),
+                                 QStringLiteral("This task is still stopping; its outcome has not been confirmed."));
     if (m == QStringLiteral("task.deps")) {
         for (const QJsonValue &v : p.value(QStringLiteral("add")).toArray()) {
             QString err;
@@ -11567,14 +11630,45 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
             return Response::failure(req.id, QStringLiteral("error"), m_kanban.lastError());
         return okTask(id);
     }
+    if ((m == QStringLiteral("task.hold") || m == QStringLiteral("task.cancel")) &&
+        w->status == QStringLiteral("running") && !w->sessionId.isEmpty()) {
+        const QString sid = w->sessionId;
+        if (m_pendingTaskStops.contains(sid))
+            return Response::failure(req.id, QStringLiteral("stop_pending"), QStringLiteral("This task is already stopping."));
+        const bool holding = m == QStringLiteral("task.hold");
+        const QString stopping = holding ? QStringLiteral("stopping_hold") : QStringLiteral("stopping_cancel");
+        const QString terminal = holding ? QStringLiteral("held") : QStringLiteral("cancelled");
+        if (!m_kanban.updateStatus(id, stopping))
+            return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Could not record the stop request."));
+        m_pendingTaskStops.insert(sid, PendingTaskStop{id, terminal, false, false, false});
+        QString stopError;
+        if (!cancelSession(sid, &stopError)) {
+            if (auto it = m_pendingTaskStops.find(sid); it != m_pendingTaskStops.end()) {
+                const Brain *brain = m_brains.value(sid, nullptr);
+                it->deferredFinal = it->deferredFinal || (brain && brain->isBusy());
+            }
+            return Response::failure(req.id, QStringLiteral("stop_unconfirmed"),
+                                     QStringLiteral("The stop was requested but could not be confirmed: ") + stopError);
+        }
+        if (auto it = m_pendingTaskStops.find(sid); it != m_pendingTaskStops.end()) {
+            it->accepted = true;
+            const Brain *brain = m_brains.value(sid, nullptr);
+            if (!brain || !brain->isBusy())
+                it->providerFinished = true;
+            else
+                it->deferredFinal = true;
+            finishTaskStop(sid);
+        }
+        m_kanban.logEvent(id, actor, holding ? QStringLiteral("hold_requested") : QStringLiteral("cancel_requested"));
+        m_audit.record(m, true, QStringLiteral("low"), QStringLiteral("stop requested for task ") + id);
+        return okTask(id);
+    }
+    if ((m == QStringLiteral("task.hold") || m == QStringLiteral("task.cancel")) &&
+        w->status == QStringLiteral("running"))
+        return Response::failure(req.id, QStringLiteral("stop_unconfirmed"),
+                                 QStringLiteral("The running task has no worker session; its stop cannot be verified."));
     bool ok = false;
     if (m == QStringLiteral("task.hold")) {
-        if (w->status == QStringLiteral("running") && !w->sessionId.isEmpty()) {
-            QString cerr;
-            cancelSession(w->sessionId, &cerr);
-            m_queueItemBySession.remove(w->sessionId);
-            m_kanban.updateStatus(id, QStringLiteral("pending")); // so hold() can take it
-        }
         ok = m_kanban.hold(id);
     } else if (m == QStringLiteral("task.resume")) {
         ok = m_kanban.resume(id);
@@ -11590,11 +11684,6 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         if (ok && w->status == QStringLiteral("waiting"))
             m_kanban.releaseWaiting(id); // re-routed on the next tick
     } else if (m == QStringLiteral("task.cancel")) {
-        if (w->status == QStringLiteral("running") && !w->sessionId.isEmpty()) {
-            QString cerr;
-            cancelSession(w->sessionId, &cerr);
-            m_queueItemBySession.remove(w->sessionId);
-        }
         ok = m_kanban.updateStatus(id, QStringLiteral("cancelled"));
         if (ok)
             m_kanban.logEvent(id, actor, QStringLiteral("cancelled"));
@@ -11621,6 +11710,9 @@ void ControlServer::tickWorkQueue()
     // (pending items stay pending; nothing is claimed or reclaimed).
     if (m_emergency.isEngaged())
         return;
+    const auto pendingStops = m_pendingTaskStops.keys();
+    for (const QString &sid : pendingStops)
+        finishTaskStop(sid); // an action may have settled after its provider finished
     // 1) Leases. Brain events renew them as they arrive (onBrainEvent); here a
     //    worker whose brain is still alive is renewed too (a long silent tool
     //    call). A worker whose session vanished is released for a fresh run.
@@ -16052,6 +16144,9 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     }
     // Workers whose sessions were cancelled: record why, so the queue shows it.
     for (auto it = queueBySession.constBegin(); it != queueBySession.constEnd(); ++it) {
+        const auto item = m_kanban.get(it.value());
+        if (item && item->status.startsWith(QStringLiteral("stopping_")))
+            continue; // do not turn an unconfirmed stop into retryable work
         m_kanban.updateStatus(it.value(), QStringLiteral("error"), it.key(),
                               QStringLiteral("stopped by emergency stop"));
         m_queueItemBySession.remove(it.key());

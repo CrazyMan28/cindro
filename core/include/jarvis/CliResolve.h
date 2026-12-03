@@ -83,8 +83,10 @@ inline void killProcessTree(QProcess *p)
     p->waitForFinished(2000);
 #else
     p->terminate();
-    if (!p->waitForFinished(2000))
+    if (!p->waitForFinished(2000)) {
         p->kill();
+        p->waitForFinished(2000);
+    }
 #endif
 }
 

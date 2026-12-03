@@ -58,6 +58,7 @@ int main(int argc, char **argv)
     QSqlDatabase::removeDatabase(QStringLiteral("raw"));
 
     TaskStore st;
+    check(!st.hasUnconfirmedStop(QStringLiteral("sess-1")).has_value(), "closed store cannot prove stop state");
     check(st.open(db, QStringLiteral("t1")), "TaskStore opens and migrates a v1 work_queue");
     {
         auto old = st.get(QStringLiteral("work_old"));
@@ -128,6 +129,16 @@ int main(int argc, char **argv)
     st.setCheckpoint(ida, QJsonObject{{QStringLiteral("step"), QStringLiteral("drafted")},
                                      {QStringLiteral("sent"), false}});
     check(st.findBySession(QStringLiteral("sess-1"))->id == ida, "findBySession");
+    check(st.hasUnconfirmedStop(QStringLiteral("sess-1")) == std::optional<bool>(false), "running task has no pending stop");
+    check(st.updateStatus(ida, QStringLiteral("stopping_hold")) &&
+          st.hasUnconfirmedStop(QStringLiteral("sess-1")) == std::optional<bool>(true) &&
+          st.hasUnconfirmedStop(QStringLiteral("other-session")) == std::optional<bool>(false),
+          "pending stop is scoped to its worker session");
+    check(!st.finishStopping(ida, QStringLiteral("stopping_cancel")) &&
+          st.get(ida)->status == QStringLiteral("stopping_hold"), "wrong stop revision cannot finalize a task");
+    check(st.finishStopping(ida, QStringLiteral("stopping_hold")) &&
+          st.get(ida)->status == QStringLiteral("held"), "matching stop finalizes atomically");
+    st.updateStatus(ida, QStringLiteral("running"));
     check(st.renewLease(ida, 1), "event-driven lease renewal");
     QThread::msleep(5);
     const QStringList reclaimed = st.reclaimExpiredLeases();

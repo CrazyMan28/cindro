@@ -53,6 +53,8 @@ public:
     QJsonObject counts(const QString &session);
     QVector<ActionRow> runnable(int limit);
     int outstanding(const QString &session);
+    // Includes uncertain outcomes, which must not be treated as confirmed stops.
+    std::optional<bool> hasUnsettledWork(const QString &session);
     bool hasWaiting(const QString &session, const QString &task = {});
     bool hasContinuationWork(const QString &session);
     bool queue(const ActionRow &action, qint64 now);

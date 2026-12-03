@@ -289,6 +289,18 @@ int ActionStore::outstanding(const QString &session)
     return ok && q.next() ? q.value(0).toInt() : 10000;
 }
 
+std::optional<bool> ActionStore::hasUnsettledWork(const QString &session)
+{
+    if (!isOpen() || session.isEmpty())
+        return std::nullopt;
+    QSqlQuery q(m_approvals.m_db);
+    const QString sql = QStringLiteral("SELECT 1 FROM actions WHERE session_id=? AND (status IN ") +
+        QLatin1String(active) + QStringLiteral(" OR status='uncertain') LIMIT 1");
+    if (!execute(q, sql, {session}))
+        return std::nullopt;
+    return q.next();
+}
+
 bool ActionStore::hasWaiting(const QString &session, const QString &task)
 {
     if (!isOpen())
