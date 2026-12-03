@@ -208,6 +208,23 @@ def _capture_png(info: session.SessionInfo, rect: Rect | None,
     return _spectacle_capture(info, cursor, timeout=timeout)
 
 
+def _encode_video_jpeg(img, quality: int) -> bytes:
+    # DesktopFrame::MaxImage is a protocol limit, including on older Core builds.
+    # Dense photos can exceed it at full-size 4:4:4. Keep normal desktop text at
+    # the requested resolution; shrink only oversized frames, preserving aspect.
+    from PIL import Image as PILImage
+
+    limit = 2 * 1024 * 1024
+    while True:
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=int(quality), subsampling=0 if quality >= 80 else 2)
+        data = buf.getvalue()
+        if len(data) <= limit:
+            return data
+        scale = min(0.9, (limit / len(data)) ** 0.5 * 0.9)
+        img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))), PILImage.LANCZOS)
+
+
 def grab_jpeg_frame(which: str = "agent", *, width: int | None = None,
                     quality: int = 70, include_cursor: bool = False,
                     capture_timeout: float = 4) -> bytes:
@@ -232,9 +249,7 @@ def grab_jpeg_frame(which: str = "agent", *, width: int | None = None,
     img = PILImage.open(io.BytesIO(png)).convert("RGB")
     if width and img.width > width:
         img.thumbnail((width, 10_000_000), PILImage.LANCZOS)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=int(quality), subsampling=0 if quality >= 80 else 2)
-    return buf.getvalue()
+    return _encode_video_jpeg(img, quality)
 
 
 def video_source(which: str = "agent", *, fps: float = 6.0,

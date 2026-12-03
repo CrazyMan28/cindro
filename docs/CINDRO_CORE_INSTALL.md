@@ -163,6 +163,12 @@ in Windows builds, regardless of the downloaded release. Those values alone do n
 identify an outdated installation. Release packaging now stamps the actual release
 version into both binaries; the source commit remains available when built from Git.
 
+Expanded streams follow the viewing window up to 1920 pixels wide and 4 fps; per-bot
+thumbnails remain 320 pixels at 1 fps. Capture keeps native aspect ratio and avoids
+upscaling. Dense frames that exceed the existing 2 MiB protocol limit are reduced
+proportionally before transport, rather than being dropped. Older Core builds can
+negotiate their 960-pixel cap; install the updated Core for the higher-quality stream.
+
 ## Moving today's laptop state over (E03.12)
 
 ```bash
