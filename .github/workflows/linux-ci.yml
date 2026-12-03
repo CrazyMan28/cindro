@@ -160,7 +160,6 @@ jobs:
             python3 -m pytest computer-use/tests/test_video_source.py computer-use/tests/test_workspaces.py \
               computer-use/tests/test_personal_window_controls.py computer-use/tests/test_advanced_input.py -q -p no:cacheprovider
           runuser -u cindro-test -- python3 scripts/linux_desktop_observation_smoke.py --separate-namespace
-          runuser -u cindro-test -- python3 scripts/office_uno_smoke.py
 
       - name: Real Core desktop relay and repeated expanded view subscriptions
         env:
@@ -170,6 +169,11 @@ jobs:
           python3 -m venv --system-site-packages computer-use/.venv
           runuser -u cindro-test -- python3 scripts/desktop_relay_smoke.py \
             --jarvisd "$GITHUB_WORKSPACE/build/daemon/jarvisd" --engine-venv "$GITHUB_WORKSPACE/computer-use/.venv"
+
+      - name: Real LibreOffice document workflows
+        env:
+          PYTHONPATH: ""
+        run: runuser -u cindro-test -- python3 scripts/office_uno_smoke.py
 
   # ---------------------------------------------------------------------------
   # Redesign gates (E01/E02). Small, independent jobs; the build-test job above is unchanged.
