@@ -53,6 +53,19 @@ request.
   activation state and canonical decision-context tests are included for Xcode.
   Linux parsing is not a substitute for an Xcode build or Apple hardware tests.
 
+## Actual Xcode CI
+
+[Run 47105148844](https://github.com/CrazyMan28/cindro/actions/runs/47105148844)
+at `43a1b59f` built the app and test bundle for the unsigned iOS Simulator and
+passed **17 XCTest tests, zero failures**: three CryptoTests, eight ProtocolTests
+and six SecurityConfigurationTests (4.696 s). Coverage includes canonical
+approval bytes, action/revision/scope binding, stale or foreign rejection,
+authoritative decision and reviewer fields, conflicts, safety evaluation and
+effective restrictions/activation. CI found and corrected the long SwiftUI
+alert expression and Section initializer that Linux syntax parsing could not
+type-check. The simulator run verifies neither physical Face ID/Secure Enclave
+prompts nor native UI screenshots. Tagged archive/IPA/signing steps did not run.
+
 ## Native verification
 
 `scripts/android_security_ui_smoke.py` installs the production APK and drives the

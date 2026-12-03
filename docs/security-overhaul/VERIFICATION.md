@@ -40,8 +40,8 @@ limits are explicit, rather than counted as passes.
 | Actual AppImage and published upgrade | Fedora 42 artifact built, all 22 support assets and six peers checked. Debian Qt/server/private engine/frozen workers/Outpost authority and real npm Codex startup passed. Actual v0.12.168 → new packaged Core preserved restrictions, reviewer, identities, credentials and history; inheritance/deny persisted after restart. 688 ELFs: maximum glibc 2.39, below baseline 2.41. Final refresh after the last source fixes is recorded in [packaging evidence](../SECURITY_AUTONOMY_PACKAGING.md). |
 | Packaged native model/desktop pipeline | With bundled Qt, actual npm Codex against a local deterministic Responses endpoint: catalog isolation, signed setup changes, restart of the same provider thread, real desktop screenshot and durable attachment, specialist identity and separate computer all passed. Namespace confinement is independently verified above. |
 | Android | Production debug APK built; **82 unit tests** pass. The actual Core mobile stdio relay and authoritative mode read/write roundtrip pass. Local software emulator repeatedly hit Android framework watchdogs; native app acceptance is wired to accelerated CI and is not claimed locally. |
-| Web / extension / iOS | TypeScript, five Bun tests and production web build pass; production frontend fixture acceptance and 12 viewport images pass, including dirty-draft and fresh-preview guards. 47 Swift files parse; Xcode/typechecking and hardware remain platform checks. See [MOBILE_VERIFICATION.md](MOBILE_VERIFICATION.md). |
-| Design and traceability | 27 design/acceptance-harness tests pass, generated tokens/catalogs current, trace has no unmapped criteria. Structural trace success is not a substitute for the product evidence above. |
+| Web / extension / iOS | TypeScript, five Bun tests and production web build pass; production frontend fixture acceptance and 12 viewport images pass, including dirty-draft and fresh-preview guards. Actual Xcode build and **17 simulator tests** pass on `43a1b59f`; physical hardware remains separate. See [MOBILE_VERIFICATION.md](MOBILE_VERIFICATION.md). |
+| Design and traceability | **31 design/acceptance-harness tests** pass, generated tokens/catalogs current, trace has no unmapped criteria. The actual isolated installer smoke passes **12 checks**; the harness now rejects any underlying script failure even when selected PASS markers exist. Structural trace success is not a substitute for the product evidence above. |
 
 ## Controlled before/after interruption comparison
 
@@ -90,6 +90,15 @@ worker failure was also reproduced: CI now runs the two namespace-dependent
 security smokes as its already-verified unprivileged test user. Both exact smoke
 commands passed locally, including real offline builds and worker execution.
 Platform CI reruns remain a delivery gate.
+
+The final evidence audit also found an installer smoke assertion that expected
+only one changed step when helper repair now correctly requires both refresh and
+service restart. Its replacement asserts exactly two steps, byte-for-byte helper
+restoration, one restart of both active services and no unit reload. The smoke
+passes 12/12. The acceptance harness now rejects nonzero script exits or any FAIL
+line; three negative cases and a positive control pass. Full static acceptance
+then reports five implemented passes, zero failures and 302 broader project
+criteria pending, with no hidden installer failure.
 
 - The final `8160f1d3` artifact passed actual server, published-version upgrade,
   native and frozen-worker checks. SHA-256:

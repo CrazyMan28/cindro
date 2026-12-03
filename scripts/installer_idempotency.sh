@@ -118,10 +118,16 @@ echo "      (run 1 made $first_changes machine changes before stopping)"
 # a step whose result disappears is redone, everything else stays a no-op
 rm -f "$V/root/opt/cindro/bin/cindro-pair"; : > "$V/state/calls.log"
 inst "$V" "n"
-if [ "$RC" -eq 0 ] && grep -q 'CINDRO_INSTALL_RESULT role=vm changed=1 failed=none' <<<"$OUT" \
-   && grep -q 'was done before but its check fails now: redoing it' <<<"$OUT" && [ -x "$V/root/opt/cindro/bin/cindro-pair" ]; then
-  ok "drift: a deleted helper is detected by its check and reinstalled (changed=1)"
-else bad "drift repaired" "rc=$RC out=$(grep -A3 'support-files' <<<"$OUT" | head -n 5)"; fi
+if [ "$RC" -eq 0 ] && grep -q 'CINDRO_INSTALL_RESULT role=vm changed=2 failed=none' <<<"$OUT" \
+   && grep -q 'was done before but its check fails now: redoing it' <<<"$OUT" \
+   && [ -x "$V/root/opt/cindro/bin/cindro-pair" ] \
+   && cmp -s "$REPO/packaging/cindro-core/cindro-pair.py" "$V/root/opt/cindro/bin/cindro-pair" \
+   && grep -qx 'runtime.restart=done' "$V/root/var/lib/cindro/install.state" \
+   && grep -qx 'CHANGE systemctl restart cindro-jarvisd.service cindro-outpost.service' "$V/state/calls.log" \
+   && [ "$(grep -c '^CHANGE systemctl restart ' "$V/state/calls.log")" -eq 1 ] \
+   && ! grep -q 'CHANGE systemctl daemon-reload' "$V/state/calls.log"; then
+  ok "drift: deleted helper restored byte-for-byte and both active runtime services restarted once (changed=2)"
+else bad "drift repaired" "rc=$RC result=$(grep '^CINDRO_INSTALL_RESULT' <<<"$OUT") calls=$(grep '^CHANGE' "$V/state/calls.log" | tr '\n' '|')"; fi
 
 # ------------------------------------------------------------------ dry-run writes nothing
 D="$T/dry"; new_vm_sandbox "$D"
