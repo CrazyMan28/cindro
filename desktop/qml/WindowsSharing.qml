@@ -68,13 +68,14 @@ ColumnLayout {
     Text {
         Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Tokens.mut
         text: sharing.busy ? qsTr("Saving and connecting…")
+            : sharing.local.damaged ? qsTr("Saved sharing credentials are damaged. Reset sharing to reconnect safely.")
             : sharing.local.other_core ? qsTr("Sharing belongs to another Core. Reset sharing to disconnect it and choose access for this Core.")
             : !bridge.connected ? qsTr("Core is offline. Local changes still stop sharing immediately; reconnect and retry to finish saving.")
             : !sharing.local.enrolled ? qsTr("Choose what to share and which bots may use it. Your existing Core pairing is all you need.")
             : sharing.online ? qsTr("Connected · %1 tools ready. Available in your existing conversations.").arg(sharing.device.ready_tools || 0)
             : qsTr("Computer is offline or reconnecting. Retry to check sharing; your conversations are preserved.")
     }
-    CindroCheckBox { id: enabledSharing; enabled: !sharing.busy && !sharing.local.other_core; text: qsTr("Share with the bots I select below") }
+    CindroCheckBox { id: enabledSharing; enabled: !sharing.busy && !sharing.local.other_core && !sharing.local.damaged; text: qsTr("Share with the bots I select below") }
     ColumnLayout {
         Layout.fillWidth: true; enabled: enabledSharing.checked && !sharing.busy && !sharing.local.other_core
         CindroCheckBox { id: inventory; text: qsTr("Installed applications and Office availability") }
@@ -122,12 +123,12 @@ ColumnLayout {
     }
     Flow {
         Layout.fillWidth: true; spacing: 8
-        Btn { text: qsTr("Save sharing"); enabledBtn: !sharing.busy && sharing.loaded && !sharing.local.other_core; onClicked: sharing.save() }
-        Btn { text: qsTr("Stop sharing"); visible: sharing.local.enrolled === true; enabledBtn: !sharing.busy
+        Btn { text: qsTr("Save sharing"); enabled: !sharing.busy && sharing.loaded && !sharing.local.other_core && !sharing.local.damaged; onClicked: sharing.save() }
+        Btn { text: qsTr("Stop sharing"); visible: sharing.local.enrolled === true; enabled: !sharing.busy
               onClicked: { enabledSharing.checked = false; sharing.save() } }
-        Btn { text: qsTr("Rotate sharing key"); visible: sharing.local.enrolled === true; enabledBtn: !sharing.busy && bridge.connected; onClicked: sharing.save(true) }
-        Btn { text: qsTr("Retry connection"); enabledBtn: !sharing.busy; onClicked: sharing.refresh() }
-        Btn { text: qsTr("Reset sharing"); visible: !!sharing.local.device_id; enabledBtn: !sharing.busy && bridge.connected
+        Btn { text: qsTr("Rotate sharing key"); visible: sharing.local.enrolled === true; enabled: !sharing.busy && bridge.connected; onClicked: sharing.save(true) }
+        Btn { text: qsTr("Retry connection"); enabled: !sharing.busy; onClicked: sharing.refresh() }
+        Btn { text: qsTr("Reset sharing"); visible: !!sharing.local.device_id || sharing.local.damaged === true; enabled: !sharing.busy && bridge.connected
               onClicked: { sharing.busy = true; bridge.windowsProviderSetup({reset: true}) } }
         Btn { text: qsTr("Connect Chrome"); visible: !!sharing.local.extension_path
               onClicked: { bridge.copyToClipboard(sharing.local.extension_path); Qt.openUrlExternally("https://support.google.com/chrome_webstore/answer/2664769") } }

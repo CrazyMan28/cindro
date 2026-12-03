@@ -106,7 +106,7 @@ async def exercise_windows_package(daemon, engine, allow_real_desktop):
         auth = await admin.call("mcp.gateway.token", {"session_id": sid})
         assert "remote__app_list" not in await catalog(auth)
         # Exercise the exact app/engine/Core setup contract using only normal pairing.
-        desktop, client_id, _, _ = await pair_device(daemon, admin, "Packaged Windows fixture",
+        desktop, client_id, _, client_key = await pair_device(daemon, admin, "Packaged Windows fixture",
             {"platform": "windows", "kind": "laptop"}, role="client")
         core_pk = base64.b64decode(Path(daemon.cfg, "identity.key").read_bytes())[:32]
         fingerprint = hashlib.sha256(core_pk).hexdigest()
@@ -177,6 +177,26 @@ async def exercise_windows_package(daemon, engine, allow_real_desktop):
             assert values and all(isinstance(value, str if name == "app_list" else bool) for value in values), data
             ok(True, f"the packaged Windows provider executed {name} through the live Core MCP gateway")
 
+        # Preserve the permanent conversation, selections and permissions across
+        # an actual Core process restart while the packaged provider reconnects.
+        await desktop.close()
+        await phone.rpc.close()
+        await admin.close()
+        daemon.stop()
+        daemon.start()
+        await daemon.wait_ready()
+        admin = await control(daemon)
+        desktop, _, _, _ = await pair_device(daemon, admin, "Packaged Windows fixture",
+            {"platform": "windows", "kind": "laptop"}, sk=client_key, role="client")
+        phone = await approval_phone(daemon, admin, "packaged-provider-approval-after-restart")
+        live = await until(status, lambda row: row["ready_tools"] > 0, timeout=90)
+        auth = await admin.call("mcp.gateway.token", {"session_id": sid})
+        assert (await call_raw(auth, "remote__list_devices"))["selected"] == target
+        assert "remote__app_list" in await catalog(auth)
+        assert live["device_id"] == device_id and live["grants"]["exec"] == "a"
+        ok(True, "Core restart retains the existing conversation and selected target while the packaged Windows provider reconnects automatically")
+        await turn(admin, sid, "Continue using my paired Windows computer in this conversation.")
+
         if allow_real_desktop:
             assert not (await admin.call("settings.get"))["let_jarvis_use_computer"]
             real_target = target | {"environment": "windows_real"}
@@ -221,6 +241,7 @@ async def exercise_windows_package(daemon, engine, allow_real_desktop):
         assert "remote__app_list" not in await catalog(auth)
         ok((await call_raw(auth, "remote__list_devices"))["selected"] == target,
            "the packaged provider going offline retained the conversation target and withdrew the live tools")
+        return sid
     finally:
         if process is not None and process.returncode is None:
             process.terminate()
@@ -637,6 +658,9 @@ async def main():
     parser.add_argument("--windows-engine", type=Path, help="Verify an actual packaged Windows engine over MCP")
     parser.add_argument("--windows-real-desktop", action="store_true",
                         help="Opt a disposable Windows desktop into the consent dialog and MCP screenshot test")
+    parser.add_argument("--windows-ui", type=Path, help="Packaged Windows app for real Settings controls")
+    parser.add_argument("--ui-capture", type=Path)
+    parser.add_argument("--windows-installer", type=Path)
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
     if args.windows_real_desktop and not args.windows_engine:
@@ -659,7 +683,11 @@ async def main():
     try:
         await daemon.wait_ready()
         if args.windows_engine:
-            await exercise_windows_package(daemon, args.windows_engine.resolve(), args.windows_real_desktop)
+            sid = await exercise_windows_package(daemon, args.windows_engine.resolve(), args.windows_real_desktop)
+            if args.windows_ui:
+                sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "windows" / "testlab"))
+                from device_lending_ui_smoke import exercise_sharing_ui
+                await exercise_sharing_ui(daemon, args.windows_ui.resolve(), sid, args.ui_capture, args.windows_installer)
         else:
             await run(daemon)
     finally:

@@ -142,6 +142,8 @@ int main(int argc, char **argv)
                                QStringLiteral("Start on page index <n> (or \"faces\" for the face gallery)."),
                                QStringLiteral("n"), QStringLiteral("-1"));
     parser.addOption(pageOpt);
+    parser.addOption(QCommandLineOption(QStringLiteral("settings"),
+        QStringLiteral("Open a Settings section."), QStringLiteral("section")));
     QCommandLineOption peekOpt(QStringLiteral("peek"),
                                QStringLiteral("Open the chat agent-peek panel (screenshots)."));
     parser.addOption(peekOpt);

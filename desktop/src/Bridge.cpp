@@ -764,8 +764,8 @@ void Bridge::windowsProviderSetup(const QVariantMap &settings)
         if (!error.isEmpty()) { finish({}, error); return; }
         if (clientId != m_remote.deviceId()) { finish({}, tr("Core pairing changed. Reopen This computer.")); return; }
         const auto registration = local.take(QStringLiteral("registration")).toObject();
-        const auto method = registration.isEmpty() ? QStringLiteral("mcp.provider.self.status")
-            : local.value(QStringLiteral("reset_requested")).toBool() ? QStringLiteral("mcp.provider.self.reset")
+        const auto method = local.value(QStringLiteral("reset_requested")).toBool() ? QStringLiteral("mcp.provider.self.reset")
+            : registration.isEmpty() ? QStringLiteral("mcp.provider.self.status")
             : QStringLiteral("mcp.provider.self.configure");
         const int rpc = callWith(method, registration.toVariantMap(),
             [this, input, local, registration, clientId, finish](bool ok, const QVariantMap &result, const QString &why) {
@@ -776,15 +776,20 @@ void Bridge::windowsProviderSetup(const QVariantMap &settings)
                     status.insert(QStringLiteral("core"), result);
                     finish(status, error);
                 };
-                if (local.value(QStringLiteral("reset_requested")).toBool() ||
-                    (!registration.isEmpty() && local.value(QStringLiteral("pending")).toBool())) {
+                if (local.value(QStringLiteral("reset_requested")).toBool() || !registration.isEmpty()) {
                     auto ack = input;
                     ack.remove(QStringLiteral("settings"));
                     ack.remove(QStringLiteral("reset"));
                     if (local.value(QStringLiteral("reset_requested")).toBool())
                         ack.insert(QStringLiteral("forget"), true);
-                    else
+                    else {
                         ack.insert(QStringLiteral("ack_revision"), local.value(QStringLiteral("revision")));
+                        for (const auto &entry : result.value(QStringLiteral("devices")).toList()) {
+                            const auto device = entry.toMap();
+                            if (device.value(QStringLiteral("device_id")).toString() == local.value(QStringLiteral("device_id")).toString())
+                                ack.insert(QStringLiteral("minimum_revision"), QJsonValue::fromVariant(device.value(QStringLiteral("setup_revision"))));
+                        }
+                    }
                     runWindowsSharingEngine(this, ack, complete);
                 } else {
                     complete({}, {});
@@ -872,6 +877,21 @@ bool Bridge::handleRemoteHandshake(const QJsonObject &obj)
 #ifdef Q_OS_WIN
         // Reconcile interrupted setup and the installed catalog on reconnect.
         windowsProviderSetup({});
+        if (!m_windowsProviderWatchdog) {
+            m_windowsProviderWatchdog = new QTimer(this);
+            m_windowsProviderWatchdog->setInterval(30000);
+            connect(m_windowsProviderWatchdog, &QTimer::timeout, this, [this] {
+                if (!m_remoteMode || !m_remoteAuthed || m_windowsProviderBusy || !m_remote.configured()) return;
+                const auto key = QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1());
+                runWindowsSharingEngine(this, {{QStringLiteral("core_url"), m_remote.url()},
+                    {QStringLiteral("client_id"), m_remote.deviceId()}, {QStringLiteral("supervise"), true},
+                    {QStringLiteral("fingerprint"), QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex())}},
+                    [this](QJsonObject status, QString error) {
+                        if (error.isEmpty() && status.value(QStringLiteral("pending")).toBool()) windowsProviderSetup({});
+                    });
+            });
+            m_windowsProviderWatchdog->start();
+        }
 #endif
         return true;
     }

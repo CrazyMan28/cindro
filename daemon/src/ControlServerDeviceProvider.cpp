@@ -142,7 +142,7 @@ bool ControlServer::providerOwnerAvailable(const QString &deviceId) const
     const auto owner = m_toolPins.value(pinKey(deviceId)).toObject().value(QStringLiteral("owner_client")).toString();
     if (owner.isEmpty()) return true; // legacy administrator-enrolled provider
     const auto row = m_deviceReg.get(owner);
-    return row && row->role == QStringLiteral("client");
+    return row && row->role == QStringLiteral("client") && allowsLauncherPreview(owner);
 }
 
 bool ControlServer::consumeProviderPairCode(const QString &code)
@@ -571,14 +571,44 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
         QJsonArray devices;
         for (const auto &entry : remoteDeviceInventory()) {
             const auto id = entry.toObject().value(QStringLiteral("device_id")).toString();
-            if (m_toolPins.value(pinKey(id)).toObject().value(QStringLiteral("owner_client")) == clientId)
-                devices.append(entry);
+            const auto pin = m_toolPins.value(pinKey(id)).toObject();
+            if (pin.value(QStringLiteral("owner_client")) == clientId) {
+                auto device = entry.toObject();
+                device.insert(QStringLiteral("setup_revision"), pin.value(QStringLiteral("setup_revision")));
+                devices.append(device);
+            }
         }
         return Response::success(req.id, {{QStringLiteral("devices"), devices}, {QStringLiteral("bots"), bots}});
     };
     if (req.method == QStringLiteral("mcp.provider.self.status"))
         return status();
     const auto p = req.params;
+    if (req.method == QStringLiteral("mcp.provider.self.configure") &&
+        (m_shuttingDown || !allowsLauncherPreview(clientId)))
+        return fail("stopped", "This paired app is stopped by Core security controls.");
+    if (req.method == QStringLiteral("mcp.provider.self.reset")) {
+        // Withdrawal needs the authenticated owner app, even when its local
+        // provider credential is damaged. It can never grant or affect a peer.
+        const auto requested = p.value(QStringLiteral("device_id")).toString();
+        const auto owner = m_toolPins.value(pinKey(requested)).toObject().value(QStringLiteral("owner_client")).toString();
+        const auto legacy = m_deviceReg.get(requested);
+        const auto key = QByteArray::fromBase64(p.value(QStringLiteral("public_key")).toString().toLatin1());
+        const auto proof = QByteArray::fromBase64(p.value(QStringLiteral("proof")).toString().toLatin1());
+        const bool legacyOwned = owner.isEmpty() && legacy && legacy->role == QStringLiteral("provider") && legacy->pubkey == key &&
+            m_deviceReg.verify(requested, QByteArrayLiteral("cindro-provider-owner-v1\0") + clientId.toUtf8() + '\0' + requested.toUtf8(), proof);
+        if (!requested.isEmpty() && owner != clientId && !legacyOwned)
+            return fail("forbidden", "Only this computer's owner can reset its sharing.");
+        const auto devices = remoteDeviceInventory();
+        for (const auto &entry : devices) {
+            const auto id = entry.toObject().value(QStringLiteral("device_id")).toString();
+            if ((!requested.isEmpty() && id != requested) ||
+                (m_toolPins.value(pinKey(id)).toObject().value(QStringLiteral("owner_client")) != clientId &&
+                 !(legacyOwned && id == requested))) continue;
+            const auto revoked = handleDevicesRevoke({req.id, QStringLiteral("devices.revoke"), {{QStringLiteral("id"), id}}});
+            if (!revoked.ok) return revoked;
+        }
+        return status();
+    }
     static const QSet<QString> fields{QStringLiteral("device_id"), QStringLiteral("public_key"), QStringLiteral("proof"),
         QStringLiteral("report"), QStringLiteral("sync_only"), QStringLiteral("enabled"), QStringLiteral("environments"),
         QStringLiteral("bots"), QStringLiteral("directories"), QStringLiteral("rotation"), QStringLiteral("setup_revision")};
@@ -599,19 +629,11 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
         return fail("forbidden", "This computer could not prove ownership of its lending identity.");
     const auto device = m_deviceReg.get(id);
     auto pin = m_toolPins.value(pinKey(id)).toObject();
-    if (req.method == QStringLiteral("mcp.provider.self.reset")) {
-        if ((!pin.value(QStringLiteral("owner_client")).toString().isEmpty() && pin.value(QStringLiteral("owner_client")) != clientId) ||
-            (device && device->pubkey != key) || (!device && pin.value(QStringLiteral("owner_client")) != clientId))
-            return fail("forbidden", "Only this computer's paired owner can reset its sharing.");
-        if (device) {
-            const auto revoked = handleDevicesRevoke({req.id, QStringLiteral("devices.revoke"), {{QStringLiteral("id"), id}}});
-            if (!revoked.ok) return revoked;
-        }
-        return status();
-    }
     const bool syncOnly = p.value(QStringLiteral("sync_only")).toBool();
     const auto setupRevision = p.value(QStringLiteral("setup_revision")).toInteger(-1);
-    if (setupRevision < 0 || (pin.value(QStringLiteral("revoked")).toBool() &&
+    const bool missingOwnedRow = !device && pin.value(QStringLiteral("owner_client")) == clientId &&
+        !pin.value(QStringLiteral("setup_incomplete")).toBool();
+    if (setupRevision < 0 || ((pin.value(QStringLiteral("revoked")).toBool() || missingOwnedRow) &&
         (syncOnly || setupRevision <= pin.value(QStringLiteral("setup_revision")).toInteger())))
         return fail("enrollment_revoked", "Sharing was revoked. Review your choices and save to authorize it again.");
     const bool rotating = device && device->pubkey != key;

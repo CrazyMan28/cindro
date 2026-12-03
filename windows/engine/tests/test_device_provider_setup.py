@@ -144,3 +144,27 @@ def test_stop_and_reset_work_with_missing_folders_and_other_core(setup):
     assert reset["reset_requested"] and not reset["enabled"]
     forgotten = provider._desktop_setup(path, pending, None, other | {"forget": True})
     assert not forgotten["enrolled"] and not path.exists()
+
+
+def test_damaged_state_has_an_app_recovery_path(setup):
+    path, pending, request, settings = setup
+    for raw in ("broken JSON", "[]", '{"identity": "damaged"}'):
+        path.write_text(raw)
+        status = provider._desktop_setup(path, pending, None, request)
+        assert status["damaged"] and not status["enabled"]
+        reset = provider._desktop_setup(path, pending, None, request | {"reset": True})
+        assert reset["reset_requested"]
+        provider._desktop_setup(path, pending, None, request | {"forget": True})
+        assert not path.exists()
+
+
+def test_restored_setup_revision_does_not_change_local_permission_or_key_age(setup):
+    path, pending, request, settings = setup
+    staged = provider._desktop_setup(path, pending, None, request | {"settings": settings})
+    first = provider._desktop_setup(path, pending, None, request | {"ack_revision": staged["revision"]})
+    age = provider._read_config(path)["credential_created"]
+    recovered = provider._desktop_setup(path, pending, None, request | {"ack_revision": first["revision"], "minimum_revision": 10})
+    assert recovered["revision"] == first["revision"]
+    assert provider._read_config(path)["credential_created"] == age
+    next_save = provider._desktop_setup(path, pending, None, request | {"settings": settings})
+    assert next_save["registration"]["setup_revision"] == 11

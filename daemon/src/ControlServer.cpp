@@ -8664,6 +8664,21 @@ Response ControlServer::handleDevicesRevoke(const Request &req)
     QString error;
     if (!revokeWorkspaceSync({}, id, &error))
         m_audit.record(QStringLiteral("workspace.revoke_pending"), false, QStringLiteral("high"), error);
+    const auto ownedPinKey = QStringLiteral("device:") + id + QStringLiteral("/*");
+    auto ownedPin = m_toolPins.value(ownedPinKey).toObject();
+    if (!ownedPin.value(QStringLiteral("owner_client")).toString().isEmpty()) {
+        ownedPin.remove(QStringLiteral("schema_hash"));
+        ownedPin.insert(QStringLiteral("revoked"), true);
+        m_toolPins.insert(ownedPinKey, ownedPin);
+        revokeRemoteCalls(id);
+        revokeRemoteLeases(id);
+        notifyGatewayToolsChanged();
+        // Persist the tombstone before deleting the credential row. A failed
+        // pin write must not turn a lost setup response into a new enrollment.
+        if (!saveToolPins())
+            return Response::failure(req.id, QStringLiteral("revoke_failed"),
+                QStringLiteral("Access is withdrawn in this Core, but revocation could not be saved. Retry before restarting Core."));
+    }
     if (!m_deviceReg.revoke(id))
         return Response::failure(req.id, QStringLiteral("revoke_failed"),
                                  QStringLiteral("could not revoke device: ") + id);

@@ -207,11 +207,11 @@ def test_windows_lent_notepad_input_accessibility_and_ocr(verify_ocr):
         hwnd = None
         marker = "CINDRO WINDOW TEST"
 
-        async def call(name, **arguments):
-            if name in real_desktop_tools.FOREGROUND_BOUND:
+        async def call(tool_name, **arguments):
+            if tool_name in real_desktop_tools.FOREGROUND_BOUND:
                 binding = await call("real_desktop_bind_window")
                 arguments["window_scope"] = binding["window_scope"]
-            result = await provider.invoke(auth(name, arguments=arguments), None)
+            result = await provider.invoke(auth(tool_name, arguments=arguments), None)
             assert "error" not in result, result
             return result
 

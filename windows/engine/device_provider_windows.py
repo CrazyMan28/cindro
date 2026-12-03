@@ -54,7 +54,10 @@ def _config_lock(path: Path):
 
 def _read_config(path: Path) -> dict:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("Invalid saved sharing state.")
+        return value
     except FileNotFoundError:
         return {}
 
@@ -306,6 +309,18 @@ def _enroll_windows(path: Path, pending: Path, url: str, fingerprint: str, crede
 
 def _start_enrolled_provider() -> None:
     if getattr(sys, "frozen", False):
+        import msvcrt
+        root = Path(os.environ["LOCALAPPDATA"]) / "Cindro" / "device-provider"
+        with (root / "provider.lock").open("a+b") as lock:
+            if lock.tell() == 0:
+                lock.write(b"\0")
+                lock.flush()
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return  # an enrolled provider already owns the lifecycle
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
         subprocess.Popen([sys.executable, "--device-provider"], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
 
@@ -316,7 +331,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
     The DPAPI identity and pending choices survive lost responses and upgrades.
     No client key or Core administrator credential enters the provider process.
     """
-    if not isinstance(request, dict) or not set(request) <= {"core_url", "fingerprint", "client_id", "settings", "ack_revision", "reset", "forget"}:
+    if not isinstance(request, dict) or not set(request) <= {"core_url", "fingerprint", "client_id", "settings", "ack_revision", "reset", "forget", "supervise", "minimum_revision"}:
         raise ValueError("Invalid Windows sharing input.")
     url, fingerprint, client_id = (request.get(k, "") for k in ("core_url", "fingerprint", "client_id"))
     if (not isinstance(url, str) or urlsplit(url).scheme not in {"ws", "wss"} or not urlsplit(url).hostname or
@@ -327,15 +342,27 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
     settings = request.get("settings")
     rotating = path.with_name("provider-rotation.json")
     with _config_lock(path):
-        config = _read_config(path) or _read_config(pending)
-        other_core = bool(config) and config.get("core_fingerprint") != fingerprint
         if request.get("forget") is True:
             path.unlink(missing_ok=True)
             pending.unlink(missing_ok=True)
             rotating.unlink(missing_ok=True)
             return {"enrolled": False, "enabled": False}
+        try:
+            config = _read_config(path) or _read_config(pending)
+        except (ValueError, KeyError):
+            return {"enrolled": False, "enabled": False, "damaged": True, "reset_requested": request.get("reset") is True}
+        if config and not {"identity", "device_id", "core_fingerprint"} <= config.keys():
+            return {"enrolled": False, "enabled": False, "damaged": True, "reset_requested": request.get("reset") is True}
+        other_core = bool(config) and config.get("core_fingerprint") != fingerprint
+        if request.get("supervise") is True:
+            if config and not other_core and not config.get("setup_pending"):
+                _start_enrolled_provider()
+            return {"pending": not other_core and (bool(config.get("setup_pending")) or
+                (config.get("owner_client") == client_id and config.get("paused") is not True and
+                 time.time() - config.get("credential_created", time.time()) > 90 * 86400))}
         if config and (request.get("reset") is True or (isinstance(settings, dict) and settings.get("enabled") is False)):
-            config.update(paused=True, bots=[], setup_pending=True, permission_revision=config.get("permission_revision", 0) + 1)
+            config.update(paused=True, bots=[], setup_pending=True, setup_revision=config.get("setup_revision", config.get("permission_revision", 0)) + 1,
+                          permission_revision=config.get("permission_revision", 0) + 1)
             _save_config(path, config)
             settings = None  # stopping must work even when a configured folder no longer exists
         if other_core and settings is not None:
@@ -384,7 +411,8 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
                           lend_office=settings["office"], office_directories=directories,
                           lend_chrome_uploads=settings["uploads"], chrome_upload_directories=directories,
                           lend_chrome_downloads=settings["downloads"], bots=sorted(set(settings["bots"])),
-                          setup_pending=True, permission_revision=config.get("permission_revision", 0) + 1)
+                          setup_pending=True, setup_revision=config.get("setup_revision", config.get("permission_revision", 0)) + 1,
+                          permission_revision=config.get("permission_revision", 0) + 1)
             _save_config(path, config)
             pending.unlink(missing_ok=True)
         # Rotate automatically through the same paired ownership proof; a
@@ -403,8 +431,14 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
             stage = _read_config(rotating)
             if stage and stage.get("previous") == config["identity"]:
                 config["identity"] = stage["identity"]
+                config["credential_created"] = time.time()
                 rotating.unlink()
-            config.update(setup_pending=False, enrolled=True, credential_created=time.time())
+            minimum = request.get("minimum_revision", 0)
+            if type(minimum) is not int or not 0 <= minimum < 2**53:
+                raise ValueError("Invalid saved sharing revision.")
+            config["setup_revision"] = max(config.get("setup_revision", config.get("permission_revision", 0)), minimum)
+            config.setdefault("credential_created", time.time())
+            config.update(setup_pending=False, enrolled=True)
             _save_config(path, config)
         if config and not other_core and config.get("core_url") != url:
             config["core_url"] = url
@@ -425,10 +459,20 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
               "directories": sorted(set(config.get("workspace_directories", []) + config.get("office_directories", []) +
                                         config.get("chrome_upload_directories", []))),
               "bots": config.get("bots", []), "device_id": config["device_id"],
-              "revision": config.get("permission_revision", 0), "pending": config.get("setup_pending", False) or rotation_pending,
+              "revision": config.get("permission_revision", 0), "setup_revision": config.get("setup_revision", config.get("permission_revision", 0)), "pending": config.get("setup_pending", False) or rotation_pending,
               "extension_path": str(target) if (target / "manifest.json").is_file() else ""}
     runtime = _read_config(path.parent / "status.json")
     result["chrome_connected"] = (time.time() - runtime.get("updated", 0) < 30 and runtime.get("chrome_connected") is True)
+    if request.get("reset") is True:
+        if not other_core:
+            result["registration"] = {"device_id": config["device_id"]}
+            try:
+                identity = _load_identity(config)
+                result["registration"].update(public_key=base64.b64encode(identity.private_key.public_key().public_bytes_raw()).decode(),
+                    proof=base64.b64encode(identity.private_key.sign(b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode())).decode())
+            except Exception:
+                pass  # a paired owner can withdraw even when this credential is damaged
+        return result
     # The GUI forwards this only over its already authenticated Core channel.
     # Building a catalog here must not bind the running provider's Chrome port.
     if client_id and not other_core and "ack_revision" not in request and (result["pending"] or config.get("owner_client") == client_id):
@@ -446,7 +490,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
         result["registration"] = {"device_id": identity.device_id,
             "public_key": base64.b64encode(identity.private_key.public_key().public_bytes_raw()).decode(),
             "proof": base64.b64encode(identity.private_key.sign(b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode())).decode(),
-            "report": asyncio.run(catalog()), "setup_revision": result["revision"], "sync_only": not config.get("setup_pending", False), "enabled": result["enabled"],
+            "report": asyncio.run(catalog()), "setup_revision": result["setup_revision"], "sync_only": not config.get("setup_pending", False), "enabled": result["enabled"],
             "environments": environments, "directories": result["directories"], "bots": result["bots"]}
         if rotation_pending:
             message = b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode()
