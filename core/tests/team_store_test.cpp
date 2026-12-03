@@ -27,6 +27,8 @@ int main(int argc, char **argv)
     const QString db = td.filePath("team.db");
     {
         TeamStore closed;
+        check(!closed.activeWorkersChecked("exec").has_value(), "unavailable team store cannot prove that no workers are active");
+        check(!closed.companionPreferencesChecked("exec").has_value(), "unavailable preference storage cannot authorize proactive work");
         check(!closed.heldExists("pending_turn", "s").has_value(),
               "an unavailable store is not mistaken for an empty queue");
         check(!closed.putHeld("pending_turn", "s", QJsonObject{{"text", "x"}}),
@@ -63,6 +65,26 @@ int main(int argc, char **argv)
         check(defaults.value("proactivity").toString() == "proactive" &&
               defaults.value("progress").toString() == "milestones" &&
               defaults.value("style").toString() == "natural", "companion preferences have natural defaults");
+        check(defaults.value("github_events") == "off" && t.companionPreferences("exec").value("github_events") == "on",
+              "the executive can receive relevant GitHub signals by default while other bots opt in");
+        {
+            QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "corrupt-preferences-fixture");
+            raw.setDatabaseName(db);
+            check(raw.open(), "open corrupt-preferences fixture");
+            QSqlQuery q(raw);
+            check(q.exec("INSERT INTO companion_preferences(bot_id,preferences) VALUES('exec','{')"),
+                  "write a malformed saved preference");
+            check(!t.companionPreferencesChecked("exec").has_value() &&
+                  !t.setCompanionPreferences("exec", {{"style", "casual"}}),
+                  "malformed saved settings fail closed instead of silently enabling defaults");
+            check(q.exec("DELETE FROM companion_preferences WHERE bot_id='exec'"), "remove malformed fixture");
+            raw.close();
+        }
+        QSqlDatabase::removeDatabase("corrupt-preferences-fixture");
+        check(t.setCompanionPreferences(sc->id, {{"github_events", "on"}}) &&
+              t.companionPreferences(sc->id).value("github_events") == "on" &&
+              !t.setCompanionPreferences(sc->id, {{"github_events", "all"}}),
+              "a bot's GitHub signal subscription is explicitly configurable");
         check(t.setCompanionPreferences(sc->id, {{"proactivity", "reactive"}, {"progress", "minimal"}}),
               "save per-bot communication preferences");
         check(!t.setCompanionPreferences(sc->id, {{"proactivity", "unbounded"}}), "reject invalid proactivity");

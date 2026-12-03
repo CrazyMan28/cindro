@@ -58,6 +58,7 @@ int main(int argc, char **argv)
     QSqlDatabase::removeDatabase(QStringLiteral("raw"));
 
     TaskStore st;
+    check(!st.hasOpenTaskForOwner(QStringLiteral("bot-a")).has_value(), "closed task store cannot prove the owner has no active task");
     check(!st.hasUnconfirmedStop(QStringLiteral("sess-1")).has_value(), "closed store cannot prove stop state");
     check(st.open(db, QStringLiteral("t1")), "TaskStore opens and migrates a v1 work_queue");
     {
@@ -119,6 +120,9 @@ int main(int argc, char **argv)
     TaskSpec own = spec("private title", "user");
     own.ownerAgent = QStringLiteral("bot-a");
     const QString ownId = st.create(own);
+    check(st.hasOpenTaskForOwner(QStringLiteral("bot-a")) == std::optional<bool>(true) &&
+          st.hasOpenTaskForOwner(QStringLiteral("bot-other")) == std::optional<bool>(false),
+          "open work is checked per owner");
     TaskSpec other = spec("other private title", "user");
     other.ownerAgent = QStringLiteral("bot-b");
     const QString otherId = st.create(other);

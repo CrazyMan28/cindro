@@ -16,6 +16,17 @@
 
 namespace jarvis {
 
+std::optional<bool> KanbanStore::hasOpenTaskForOwner(const QString &ownerAgent)
+{
+    if (!isOpen() || ownerAgent.isEmpty()) return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM work_queue WHERE owner_agent=? "
+                             "AND status NOT IN ('done','cancelled','error') LIMIT 1"));
+    q.addBindValue(ownerAgent);
+    if (!q.exec()) return std::nullopt;
+    return q.next();
+}
+
 QJsonArray KanbanStore::companionTaskStates(const QString &ownerAgent, int limit)
 {
     QJsonArray states;

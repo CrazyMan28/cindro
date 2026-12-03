@@ -99,10 +99,12 @@ public:
     QVector<BotRow> bots(bool includeArchived = false, bool includeWorkers = true);
     bool setArchived(const QString &id, bool archived);
     int activeWorkers(const QString &parentId);
+    std::optional<int> activeWorkersChecked(const QString &parentId);
 
     // Per-standing-bot communication settings. A patch changes only the
     // supplied keys; invalid values or unknown bots are rejected.
     QJsonObject companionPreferences(const QString &botId);
+    std::optional<QJsonObject> companionPreferencesChecked(const QString &botId);
     bool setCompanionPreferences(const QString &botId, const QJsonObject &patch);
     QString companionCommunicationGuidance(const QString &botId);
 

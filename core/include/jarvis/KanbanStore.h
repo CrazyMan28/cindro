@@ -121,6 +121,7 @@ public:
     QVector<WorkItem> list(const QString &status = QString(), int limit = 200);
     // A bounded, text-free snapshot of one bot's task states for conversation.
     QJsonArray companionTaskStates(const QString &ownerAgent, int limit = 12);
+    std::optional<bool> hasOpenTaskForOwner(const QString &ownerAgent);
     int pendingCount();
 
     bool updateStatus(const QString &id, const QString &status,

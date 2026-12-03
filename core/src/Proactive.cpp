@@ -122,6 +122,18 @@ bool ProactiveStore::open(const QString &dbPath, const QString &conn)
         QStringLiteral("CREATE INDEX IF NOT EXISTS reminders_replay ON notifications(sent_at)"
                        " WHERE kind='reminder' AND state IN ('sent','acked')"),
     });
+    mig.addStep(3, QStringLiteral("Durable per-bot investigation claims"), QStringList{
+        QStringLiteral("CREATE TABLE IF NOT EXISTS companion_investigations ("
+                       "bot_id TEXT NOT NULL, event_seq INTEGER NOT NULL, state TEXT NOT NULL,"
+                       "reserved_at INTEGER NOT NULL, claimed_at INTEGER NOT NULL DEFAULT 0,"
+                       "reported INTEGER NOT NULL DEFAULT 0,"
+                       "PRIMARY KEY(bot_id,event_seq))"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS investigation_budget ON companion_investigations(bot_id,claimed_at)"),
+    });
+    mig.addStep(4, QStringLiteral("Recover interrupted investigation notices"), [](QSqlDatabase &db, QString *err) {
+        return SchemaMigrator::addColumnIfMissing(db, QStringLiteral("companion_investigations"),
+                   QStringLiteral("reported"), QStringLiteral("INTEGER NOT NULL DEFAULT 0"), err);
+    });
     return mig.run().ok;
 }
 
@@ -164,6 +176,174 @@ qint64 ProactiveStore::cursor(const QString &consumer)
 }
 
 QVector<BusEvent> ProactiveStore::read(const QString &consumer, int limit) { return since(cursor(consumer), limit); }
+
+bool ProactiveStore::initializeInvestigationCursor(const QString &botId)
+{
+    if (!isOpen() || botId.trimmed().isEmpty() || botId.size() > 128)
+        return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT OR IGNORE INTO bus_cursors(consumer,seq) "
+                             "SELECT ?,COALESCE(MAX(seq),0) FROM bus_events"));
+    q.addBindValue(QStringLiteral("companion:") + botId);
+    return q.exec();
+}
+
+QVector<qint64> ProactiveStore::pendingInvestigations(const QString &botId, int limit)
+{
+    QVector<qint64> result;
+    if (!isOpen() || botId.trimmed().isEmpty())
+        return result;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT event_seq FROM companion_investigations "
+                             "WHERE bot_id=? AND state='pending' ORDER BY event_seq LIMIT ?"));
+    q.addBindValue(botId);
+    q.addBindValue(qBound(1, limit, 20));
+    if (q.exec())
+        while (q.next()) result.append(q.value(0).toLongLong());
+    return result;
+}
+
+std::optional<BusEvent> ProactiveStore::event(qint64 eventSeq)
+{
+    if (!isOpen() || eventSeq <= 0)
+        return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT seq,source,kind,key,subject,payload,ts FROM bus_events WHERE seq=?"));
+    q.addBindValue(eventSeq);
+    if (!q.exec() || !q.next())
+        return std::nullopt;
+    return eFrom(q);
+}
+
+bool ProactiveStore::dismissInvestigation(const QString &botId, qint64 eventSeq)
+{
+    if (!isOpen()) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE companion_investigations SET state='dismissed' "
+                             "WHERE bot_id=? AND event_seq=? AND state='pending'"));
+    q.addBindValue(botId);
+    q.addBindValue(eventSeq);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
+bool ProactiveStore::finishInvestigation(const QString &botId, qint64 eventSeq, bool completed)
+{
+    if (!isOpen()) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE companion_investigations SET state=? "
+                             "WHERE bot_id=? AND event_seq=? AND state='claimed'"));
+    q.addBindValue(completed ? QStringLiteral("done") : QStringLiteral("unconfirmed"));
+    q.addBindValue(botId);
+    q.addBindValue(eventSeq);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
+QVector<QPair<QString, qint64>> ProactiveStore::recoverInvestigations()
+{
+    QVector<QPair<QString, qint64>> result;
+    if (!isOpen() || !QSqlQuery(m_db).exec(QStringLiteral("BEGIN IMMEDIATE"))) return result;
+    QSqlQuery q(m_db);
+    if (!q.exec(QStringLiteral("SELECT bot_id,event_seq FROM companion_investigations WHERE state='claimed'"))) {
+        m_db.rollback();
+        return result;
+    }
+    while (q.next()) result.append(qMakePair(q.value(0).toString(), q.value(1).toLongLong()));
+    if (!QSqlQuery(m_db).exec(QStringLiteral("UPDATE companion_investigations SET state='unconfirmed' WHERE state='claimed'")) ||
+        !m_db.commit()) {
+        m_db.rollback();
+        result.clear();
+    }
+    return result;
+}
+
+QVector<QPair<QString, qint64>> ProactiveStore::unreportedInvestigations(int limit)
+{
+    QVector<QPair<QString, qint64>> result;
+    if (!isOpen()) return result;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT bot_id,event_seq FROM companion_investigations "
+                             "WHERE state='unconfirmed' AND reported=0 ORDER BY reserved_at,event_seq LIMIT ?"));
+    q.addBindValue(qBound(1, limit, 500));
+    if (q.exec())
+        while (q.next()) result.append(qMakePair(q.value(0).toString(), q.value(1).toLongLong()));
+    return result;
+}
+
+bool ProactiveStore::markInvestigationReported(const QString &botId, qint64 eventSeq)
+{
+    if (!isOpen()) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE companion_investigations SET reported=1 "
+                             "WHERE bot_id=? AND event_seq=? AND state='unconfirmed' AND reported=0"));
+    q.addBindValue(botId);
+    q.addBindValue(eventSeq);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
+bool ProactiveStore::reserveInvestigation(const QString &botId, qint64 eventSeq, qint64 nowMs)
+{
+    if (!isOpen() || botId.trimmed().isEmpty() || botId.size() > 128 || eventSeq <= 0 || nowMs <= 0 ||
+        !QSqlQuery(m_db).exec(QStringLiteral("BEGIN IMMEDIATE")))
+        return false;
+    QSqlQuery existing(m_db);
+    existing.prepare(QStringLiteral("SELECT 1 FROM companion_investigations WHERE bot_id=? AND event_seq=?"));
+    existing.addBindValue(botId);
+    existing.addBindValue(eventSeq);
+    if (!existing.exec()) { m_db.rollback(); return false; }
+    if (existing.next()) {
+        const bool committed = m_db.commit();
+        if (!committed) m_db.rollback();
+        return committed;
+    }
+    QSqlQuery insert(m_db);
+    insert.prepare(QStringLiteral("INSERT INTO companion_investigations(bot_id,event_seq,state,reserved_at) "
+        "SELECT ?,?,'pending',? WHERE EXISTS(SELECT 1 FROM bus_events WHERE seq=?) AND "
+        "(SELECT COUNT(*) FROM companion_investigations WHERE bot_id=? AND state='pending')<20"));
+    insert.addBindValue(botId);
+    insert.addBindValue(eventSeq);
+    insert.addBindValue(nowMs);
+    insert.addBindValue(eventSeq);
+    insert.addBindValue(botId);
+    if (!insert.exec() || insert.numRowsAffected() != 1 || !m_db.commit()) {
+        m_db.rollback();
+        return false;
+    }
+    return true;
+}
+
+ProactiveStore::WakeClaim ProactiveStore::claimInvestigation(const QString &botId, qint64 eventSeq,
+    qint64 nowMs, int maxPerDay, qint64 cooldownMs)
+{
+    constexpr qint64 day = 24LL * 60 * 60 * 1000;
+    if (!isOpen() || botId.trimmed().isEmpty() || botId.size() > 128 || eventSeq <= 0 || nowMs <= 0 ||
+        maxPerDay < 0 || maxPerDay > 100 || cooldownMs < 0 || cooldownMs > day ||
+        !QSqlQuery(m_db).exec(QStringLiteral("BEGIN IMMEDIATE")))
+        return WakeClaim::Unavailable;
+    const auto rollback = [this](WakeClaim result) { m_db.rollback(); return result; };
+    QSqlQuery pending(m_db);
+    pending.prepare(QStringLiteral("SELECT state FROM companion_investigations WHERE bot_id=? AND event_seq=?"));
+    pending.addBindValue(botId);
+    pending.addBindValue(eventSeq);
+    if (!pending.exec() || !pending.next()) return rollback(WakeClaim::Unavailable);
+    if (pending.value(0).toString() != QStringLiteral("pending")) return rollback(WakeClaim::AlreadyClaimed);
+    QSqlQuery budget(m_db);
+    budget.prepare(QStringLiteral("SELECT COUNT(*),COALESCE(MAX(claimed_at),0) FROM companion_investigations "
+                                  "WHERE bot_id=? AND claimed_at>0 AND claimed_at>?"));
+    budget.addBindValue(botId);
+    budget.addBindValue(nowMs - day);
+    if (!budget.exec() || !budget.next()) return rollback(WakeClaim::Unavailable);
+    if (budget.value(0).toInt() >= maxPerDay) return rollback(WakeClaim::BudgetExceeded);
+    const qint64 latest = budget.value(1).toLongLong();
+    if (latest > 0 && (latest > nowMs || nowMs - latest < cooldownMs)) return rollback(WakeClaim::Cooldown);
+    QSqlQuery claim(m_db);
+    claim.prepare(QStringLiteral("UPDATE companion_investigations SET state='claimed',claimed_at=? "
+                                 "WHERE bot_id=? AND event_seq=? AND state='pending'"));
+    claim.addBindValue(nowMs);
+    claim.addBindValue(botId);
+    claim.addBindValue(eventSeq);
+    if (!claim.exec() || claim.numRowsAffected() != 1 || !m_db.commit()) return rollback(WakeClaim::Unavailable);
+    return WakeClaim::Claimed;
+}
 
 bool ProactiveStore::ack(const QString &consumer, qint64 seq)
 {

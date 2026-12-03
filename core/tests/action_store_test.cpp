@@ -16,6 +16,7 @@ int main(int argc, char **argv)
     const QString file = dir.filePath(QStringLiteral("test.db"));
     ApprovalStore approvals;
     ActionStore actions(approvals);
+    CHECK(!actions.continuationWorkExists(QStringLiteral("standing")).has_value());
     CHECK(!actions.hasUnsettledWork(QStringLiteral("standing")).has_value());
     CHECK(approvals.open(file));
     CHECK(actions.migrate());
@@ -53,6 +54,7 @@ int main(int argc, char **argv)
     CHECK(!actions.counts(a.sessionId).contains(QStringLiteral("automatic_resolution_rate")));
     CHECK(actions.counts(a.sessionId).value(QStringLiteral("human_review_request_rate")).toDouble() == 1.0);
     CHECK(actions.hasContinuationWork(a.sessionId));
+    CHECK(actions.continuationWorkExists(a.sessionId) == std::optional<bool>(true));
     CHECK(actions.recent(a.sessionId, a.taskId, a.requestHash, 1)->id == a.id);
     CHECK(!actions.insert(a, &approval));
     CHECK(actions.byApproval(a.approvalId)->status == QStringLiteral("awaiting_approval"));

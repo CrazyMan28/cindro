@@ -1093,6 +1093,7 @@ Response ControlServer::dispatchTeam(const Request &req, bool fromNativeGateway)
                 !m_team.setCompanionPreferences(bot->id, p.value(QStringLiteral("preferences")).toObject()))
                 return fail(QStringLiteral("bad_request"), QStringLiteral("invalid companion preferences or settings could not be saved"));
             broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), bot->id}});
+            processCompanionInvestigations();
         }
         return ok({{QStringLiteral("id"), bot->id},
                    {QStringLiteral("preferences"), m_team.companionPreferences(bot->id)}});

@@ -58,6 +58,7 @@ public:
     std::optional<bool> hasUnsettledWork(const QString &session);
     bool hasWaiting(const QString &session, const QString &task = {});
     bool hasContinuationWork(const QString &session);
+    std::optional<bool> continuationWorkExists(const QString &session);
     bool queue(const ActionRow &action, qint64 now);
     bool claim(const ActionRow &action, qint64 now, const QJsonObject &dispatchBinding = {});
     bool recordProgress(const QString &id, const QJsonObject &result, qint64 now);

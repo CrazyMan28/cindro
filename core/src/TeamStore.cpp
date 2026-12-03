@@ -256,17 +256,28 @@ QString TeamStore::newBotId()
 
 QJsonObject TeamStore::companionPreferences(const QString &botId)
 {
+    return companionPreferencesChecked(botId).value_or(QJsonObject{});
+}
+
+std::optional<QJsonObject> TeamStore::companionPreferencesChecked(const QString &botId)
+{
     const auto owner = bot(botId);
     if (!owner || owner->kind == QStringLiteral("worker"))
-        return {};
+        return std::nullopt;
     QJsonObject result{{QStringLiteral("proactivity"), QStringLiteral("proactive")},
                        {QStringLiteral("progress"), QStringLiteral("milestones")},
-                       {QStringLiteral("style"), QStringLiteral("natural")}};
+                       {QStringLiteral("style"), QStringLiteral("natural")},
+                       {QStringLiteral("github_events"), owner->kind == QStringLiteral("executive")
+                           ? QStringLiteral("on") : QStringLiteral("off")}};
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT preferences FROM companion_preferences WHERE bot_id=?"));
     q.addBindValue(owner->id);
-    if (q.exec() && q.next()) {
-        const auto stored = QJsonDocument::fromJson(q.value(0).toByteArray()).object();
+    if (!q.exec()) return std::nullopt;
+    if (q.next()) {
+        QJsonParseError error;
+        const auto document = QJsonDocument::fromJson(q.value(0).toByteArray(), &error);
+        if (error.error != QJsonParseError::NoError || !document.isObject()) return std::nullopt;
+        const auto stored = document.object();
         for (auto it = stored.begin(); it != stored.end(); ++it)
             result.insert(it.key(), it.value());
     }
@@ -285,6 +296,8 @@ bool TeamStore::setCompanionPreferences(const QString &botId, const QJsonObject 
             ? QStringList{QStringLiteral("minimal"), QStringLiteral("milestones"), QStringLiteral("frequent")}
             : it.key() == QStringLiteral("style")
             ? QStringList{QStringLiteral("natural"), QStringLiteral("concise"), QStringLiteral("technical"), QStringLiteral("casual")}
+            : it.key() == QStringLiteral("github_events")
+            ? QStringList{QStringLiteral("on"), QStringLiteral("off")}
             : QStringList{};
         if (!allowed.contains(value))
             return false;
@@ -296,7 +309,12 @@ bool TeamStore::setCompanionPreferences(const QString &botId, const QJsonObject 
         m_db.rollback();
         return false;
     }
-    QJsonObject merged = companionPreferences(owner->id);
+    const auto current = companionPreferencesChecked(owner->id);
+    if (!current) {
+        m_db.rollback();
+        return false;
+    }
+    QJsonObject merged = *current;
     for (auto it = patch.begin(); it != patch.end(); ++it)
         merged.insert(it.key(), it.value());
     QSqlQuery q(m_db);
@@ -410,10 +428,17 @@ bool TeamStore::setArchived(const QString &id, bool archived)
 
 int TeamStore::activeWorkers(const QString &parentId)
 {
+    return activeWorkersChecked(parentId).value_or(0);
+}
+
+std::optional<int> TeamStore::activeWorkersChecked(const QString &parentId)
+{
+    if (!isOpen() || parentId.isEmpty()) return std::nullopt;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT COUNT(*) FROM bots WHERE kind='worker' AND parent_id=? AND archived=0"));
     q.addBindValue(parentId);
-    return q.exec() && q.next() ? q.value(0).toInt() : 0;
+    if (!q.exec() || !q.next()) return std::nullopt;
+    return q.value(0).toInt();
 }
 
 bool TeamStore::bindSession(const QString &sessionId, const QString &botId, const QString &role)

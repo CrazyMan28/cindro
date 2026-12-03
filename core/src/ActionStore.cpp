@@ -320,13 +320,19 @@ bool ActionStore::hasWaiting(const QString &session, const QString &task)
 
 bool ActionStore::hasContinuationWork(const QString &session)
 {
-    if (!isOpen())
-        return false;
+    return continuationWorkExists(session).value_or(false);
+}
+
+std::optional<bool> ActionStore::continuationWorkExists(const QString &session)
+{
+    if (!isOpen() || session.isEmpty())
+        return std::nullopt;
     QSqlQuery q(m_approvals.m_db);
     const QString condition = QStringLiteral("SELECT 1 FROM actions WHERE session_id=? AND (status IN ")
         + QLatin1String(active)
         + QStringLiteral(" OR (continuation<>'silent' AND acknowledged=0 AND deliveries<3)) LIMIT 1");
-    return execute(q, condition, {session}) && q.next();
+    if (!execute(q, condition, {session})) return std::nullopt;
+    return q.next();
 }
 
 bool ActionStore::queue(const ActionRow &a, qint64 now)

@@ -592,6 +592,9 @@ void ControlServer::finishStructuredTurn(const QString &sid)
         return;
     const bool canceled = m_userStopped.contains(sid) || m_emergency.isEngaged();
     const bool failed = m_structuredTurnErrors.remove(sid) || canceled;
+    const auto investigation = m_activeCompanionInvestigations.take(sid);
+    if (!investigation.first.isEmpty() && m_proactive.finishInvestigation(investigation.first, investigation.second, !failed) && failed)
+        reportUnconfirmedInvestigations();
     if (!failed || canceled) {
         for (const auto &entry : events) {
             const auto obj = entry.toObject();

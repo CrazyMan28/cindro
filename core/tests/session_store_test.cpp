@@ -310,6 +310,11 @@ int main(int argc, char **argv)
         check(store.appendEvent(a.id, warning) >= 0 && store.appendEvent(a.id, warning) < 0 &&
               store.userMessageExists(a.id, QStringLiteral("queue-unverified:fixture")) == std::optional<bool>(true),
               "queued recovery warnings are deduplicated per conversation");
+        auto proactiveWarning = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral("Investigation outcome unconfirmed"));
+        proactiveWarning.fields.insert(QStringLiteral("source"), QStringLiteral("proactive_recovery"));
+        proactiveWarning.fields.insert(QStringLiteral("message_id"), QStringLiteral("proactive-recovery:fixture"));
+        check(store.appendEvent(a.id, proactiveWarning) >= 0 && store.appendEvent(a.id, proactiveWarning) < 0,
+              "interrupted investigation notices are deduplicated per conversation");
         auto question = NormalizedBrainEvent::message(QStringLiteral("user"), QStringLiteral("How's it going?"));
         question.fields.insert(QStringLiteral("message_id"), QStringLiteral("progress:fixture"));
         auto reply = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral("Still working."));

@@ -1963,6 +1963,10 @@ private:
     Response ingestEvent(const Request &req);
     QList<BusEvent> githubWebhookEvents(const QString &ghEvent, const QString &delivery, const QJsonObject &j);
     void onBusPublished();
+    void processCompanionInvestigations();
+    void reportUnconfirmedInvestigations();
+    bool m_processingCompanionInvestigations = false;
+    QHash<QString, QPair<QString, qint64>> m_activeCompanionInvestigations;
     QJsonObject commandCenter();
     std::optional<Response> maybeProposeWrite(const Request &req);
 

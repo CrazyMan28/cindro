@@ -177,6 +177,27 @@ Rectangle {
                 Section {
                     visible: bp.tab === "activity" && !!bp.bot.id && bp.bot.kind !== "worker"
                     label: "Communication"
+                    Text { Layout.fillWidth: true; text: "Proactivity"; color: Tokens.faint }
+                    ComboBox {
+                        objectName: "companionProactivity"
+                        Layout.fillWidth: true
+                        enabled: !!bp.communication.proactivity && !bp.savingCommunication
+                        textRole: "label"; valueRole: "value"
+                        model: [{label: "Reactive", value: "reactive"}, {label: "Proactive", value: "proactive"}, {label: "Highly proactive", value: "highly_proactive"}]
+                        currentIndex: Math.max(0, indexOfValue(bp.communication.proactivity || "proactive"))
+                        onActivated: bp.setCommunication("proactivity", currentValue)
+                    }
+                    Text { Layout.fillWidth: true; text: "GitHub signals"; color: Tokens.faint }
+                    ComboBox {
+                        objectName: "companionGithubEvents"
+                        Layout.fillWidth: true
+                        enabled: !!bp.communication.github_events && !bp.savingCommunication
+                        textRole: "label"; valueRole: "value"
+                        model: [{label: "Off", value: "off"}, {label: "Investigate watched repositories", value: "on"}]
+                        currentIndex: Math.max(0, indexOfValue(bp.communication.github_events || "off"))
+                        onActivated: bp.setCommunication("github_events", currentValue)
+                    }
+                    Text { Layout.fillWidth: true; text: "Uses existing GitHub access and respects quiet hours and wake limits."; color: Tokens.faint; wrapMode: Text.Wrap }
                     Text { Layout.fillWidth: true; text: "Progress updates"; color: Tokens.faint }
                     ComboBox {
                         objectName: "companionProgress"

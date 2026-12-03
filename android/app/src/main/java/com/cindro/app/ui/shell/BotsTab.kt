@@ -339,6 +339,11 @@ private fun CompanionCommunication(repo: JarvisRepository, botId: String) {
     SectionLabel("Communication")
     val current = prefs
     if (current != null) {
+        CommunicationChoices("Proactivity", current.s("proactivity"),
+            listOf("reactive" to "Reactive", "proactive" to "Proactive", "highly_proactive" to "Highly proactive"), saving) { setPreference("proactivity", it) }
+        CommunicationChoices("GitHub signals", current.s("github_events"),
+            listOf("off" to "Off", "on" to "Watched repositories"), saving) { setPreference("github_events", it) }
+        Text("Uses existing GitHub access and respects quiet hours and wake limits.", color = JarvisPalette.TextSecondary, fontSize = 12.sp)
         CommunicationChoices("Progress updates", current.s("progress"),
             listOf("minimal" to "Minimal", "milestones" to "Milestones", "frequent" to "Frequent"), saving) { setPreference("progress", it) }
         CommunicationChoices("Style", current.s("style"),
