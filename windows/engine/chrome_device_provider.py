@@ -177,14 +177,14 @@ class WindowsChrome:
             self.channel = ChromeChannel(self.root)
             (self.target / "sessions.json").unlink(missing_ok=True)
 
-    async def report(self) -> dict:
+    async def report(self, *, start_bridge: bool = True) -> dict:
         enabled, revision = self.policy()
         installed = (self.source / "manifest.json").is_file()
         async with self.server_lock:
             try:
                 if self.server_task is not None and (not enabled or not installed or self.server_task.done()):
                     await self._stop_server()
-                if enabled and installed:
+                if enabled and installed and start_bridge:
                     self._start_server()
             except (OSError, ValueError):
                 installed = False

@@ -1574,6 +1574,11 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = m_control->dispatchRequest(nullptr, req);
     } else if (m == QStringLiteral("approval.pending")) {
         resp = m_control->dispatchRequest(nullptr, req);
+    } else if (m == QStringLiteral("mcp.studio.matrix")) {
+        // Paired desktop clients reach this read through Contract A above.
+        // The device channel exposes its scoped companion and provider views.
+        resp = Response::failure(req.id, QStringLiteral("forbidden"),
+                                 QStringLiteral("Tools & access requires a desktop client pairing or the Core administrator."));
     } else if (m == QStringLiteral("mcp.studio.native") || m == QStringLiteral("mcp.studio.devices")) {
         resp = selfRow && (selfRow->role == QStringLiteral("phone") || selfRow->role == QStringLiteral("client"))
             ? m_control->dispatchRequest(nullptr, req)

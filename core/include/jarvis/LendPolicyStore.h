@@ -27,6 +27,7 @@ namespace jarvis {
 struct DeviceLend {
     bool files = false;
     bool desktop = false;
+    bool providerComputer = false; // explicit control of this provider, independent of Core's own desktop
     bool claude = false;
     bool exec = false;          // Outpost shell exec (default OFF for client laptops)
     QString real = QStringLiteral("never"); // never (default) | ask

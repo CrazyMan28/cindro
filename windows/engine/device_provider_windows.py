@@ -14,6 +14,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
+from urllib.parse import urlsplit
 from tempfile import TemporaryDirectory
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -52,7 +54,10 @@ def _config_lock(path: Path):
 
 def _read_config(path: Path) -> dict:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("Invalid saved sharing state.")
+        return value
     except FileNotFoundError:
         return {}
 
@@ -64,7 +69,7 @@ def _promote_rotation(path: Path, pending: Path, stage: dict) -> bool:
         if not config or staged != stage:
             return config.get("identity") == stage["identity"]
         if config["identity"] == stage["previous"]:
-            config.update(device_id=stage["device_id"], identity=stage["identity"])
+            config.update(device_id=stage["device_id"], identity=stage["identity"], credential_created=time.time())
             _save_config(path, config)
         if config["identity"] == stage["identity"]:
             pending.unlink()
@@ -122,7 +127,10 @@ class WindowsInventory:
         revision = config.get("permission_revision", 0)
         if type(revision) is not int or revision < 0:
             return False, 0
-        return config.get(permission) is True and config.get("paused") is not True, revision
+        # Withdraw immediately while the paired app saves new grants/catalog.
+        # A lost Core response must not leave its previous bot grants usable.
+        return (config.get(permission) is True and config.get("paused") is not True and
+                config.get("setup_pending") is not True), revision
 
     async def report(self) -> dict:
         available, revision = self._policy()
@@ -174,6 +182,8 @@ class WindowsProvider(WindowsInventory):
     async def report(self) -> dict:
         report = await super().report()
         report["environments"].extend([await self.real.report(), await self.chrome.report(), self.workspace.report()])
+        from computer_use_mcp.browser_bridge import bridge
+        _save_config(self.config_path.parent / "status.json", {"updated": time.time(), "pid": os.getpid(), "chrome_connected": bridge.ready})
         return report
 
     async def invoke(self, authorization: dict, progress) -> dict:
@@ -256,6 +266,255 @@ async def _test_inventory() -> None:
             raise RuntimeError("The packaged paired Chrome extension did not prepare its profile selector.")
 
 
+def _windows_name() -> str:
+    return os.environ.get("COMPUTERNAME", "Windows laptop")[:80]
+
+
+def _enroll_windows(path: Path, pending: Path, url: str, fingerprint: str, credentials) -> dict:
+    import win32crypt
+
+    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        raise ValueError("The Core identity fingerprint is invalid.")
+    with _config_lock(path):
+        if path.exists():
+            raise ValueError("This Windows provider is already enrolled.")
+        config = _read_config(pending)
+        if config:
+            if config["core_fingerprint"] != fingerprint:
+                raise ValueError("A pending enrollment belongs to another Core. Clear it locally before switching servers.")
+        else:
+            key = Ed25519PrivateKey.generate()
+            device_id = hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()[:16]
+            protected = win32crypt.CryptProtectData(key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
+            config = {"core_fingerprint": fingerprint, "lend_inventory": True, "device_id": device_id,
+                      "permission_revision": 1, "identity": base64.b64encode(protected).decode("ascii")}
+        config["core_url"] = url
+        _save_config(pending, config)
+        identity = _load_identity(config)
+        try:
+            asyncio.run(verify_identity(url, identity))
+        except Exception:
+            code, name = credentials()
+            try:
+                accepted_id = asyncio.run(enroll(url, identity, {"pair_code": code, "kind": "laptop",
+                                                                  "platform": "windows", "name": name}))
+                if accepted_id != identity.device_id:
+                    raise ValueError("Core returned an unexpected device identity.")
+            except Exception:
+                try:
+                    asyncio.run(verify_identity(url, identity))
+                except Exception:
+                    raise ValueError("Core did not confirm enrollment. Check the connection and enter a fresh Windows tool pairing code.") from None
+        _save_config(path, config)
+        pending.unlink(missing_ok=True)
+        return config
+
+
+def _start_enrolled_provider() -> None:
+    if getattr(sys, "frozen", False):
+        import msvcrt
+        root = Path(os.environ["LOCALAPPDATA"]) / "Cindro" / "device-provider"
+        with (root / "provider.lock").open("a+b") as lock:
+            if lock.tell() == 0:
+                lock.write(b"\0")
+                lock.flush()
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return  # an enrolled provider already owns the lifecycle
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        subprocess.Popen([sys.executable, "--device-provider"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict) -> dict:
+    """Prepare locally, register through the paired app, then acknowledge.
+
+    The DPAPI identity and pending choices survive lost responses and upgrades.
+    No client key or Core administrator credential enters the provider process.
+    """
+    if not isinstance(request, dict) or not set(request) <= {"core_url", "fingerprint", "client_id", "settings", "ack_revision", "reset", "forget", "supervise", "minimum_revision"}:
+        raise ValueError("Invalid Windows sharing input.")
+    url, fingerprint, client_id = (request.get(k, "") for k in ("core_url", "fingerprint", "client_id"))
+    if (not isinstance(url, str) or urlsplit(url).scheme not in {"ws", "wss"} or not urlsplit(url).hostname or
+            not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint) or
+            not isinstance(client_id, str) or (client_id and not re.fullmatch(r"[0-9a-f]{16}", client_id))):
+        raise ValueError("Connect this Windows app to Core before sharing.")
+    target = path.parent / "chrome-extension"
+    settings = request.get("settings")
+    rotating = path.with_name("provider-rotation.json")
+    with _config_lock(path):
+        if request.get("forget") is True:
+            path.unlink(missing_ok=True)
+            pending.unlink(missing_ok=True)
+            rotating.unlink(missing_ok=True)
+            return {"enrolled": False, "enabled": False}
+        try:
+            config = _read_config(path) or _read_config(pending)
+        except (ValueError, KeyError):
+            return {"enrolled": False, "enabled": False, "damaged": True, "reset_requested": request.get("reset") is True}
+        if config and not {"identity", "device_id", "core_fingerprint"} <= config.keys():
+            return {"enrolled": False, "enabled": False, "damaged": True, "reset_requested": request.get("reset") is True}
+        if config:
+            try:
+                _load_identity(config)
+            except Exception:
+                # DPAPI damage must expose the same app recovery as damaged
+                # JSON. The paired owner can withdraw its enrollment without
+                # decrypting this key; no replacement is created implicitly.
+                return {"enrolled": False, "enabled": False, "damaged": True, "reset_requested": request.get("reset") is True}
+        other_core = bool(config) and config.get("core_fingerprint") != fingerprint
+        if not config and isinstance(settings, dict) and settings.get("enabled") is False:
+            return {"enrolled": False, "enabled": False}
+        if request.get("supervise") is True:
+            if config and not other_core and not config.get("setup_pending"):
+                _start_enrolled_provider()
+            return {"pending": not other_core and (bool(config.get("setup_pending")) or
+                (config.get("owner_client") == client_id and config.get("paused") is not True and
+                 time.time() - config.get("credential_created", time.time()) > 90 * 86400))}
+        if config and (request.get("reset") is True or (isinstance(settings, dict) and settings.get("enabled") is False)):
+            config.update(paused=True, bots=[], setup_pending=True, setup_revision=config.get("setup_revision", config.get("permission_revision", 0)) + 1,
+                          permission_revision=config.get("permission_revision", 0) + 1)
+            _save_config(path, config)
+            settings = None  # stopping must work even when a configured folder no longer exists
+        if other_core and settings is not None:
+            raise ValueError("This computer's tools belong to another Core. Turn off sharing there before switching Core.")
+        if settings is not None:
+            fields = {"enabled", "inventory", "real", "origins", "files", "office", "uploads", "downloads", "directories", "bots"}
+            if (not client_id or not isinstance(settings, dict) or not fields <= set(settings) or
+                    set(settings) - fields - {"rotate_key"}):
+                raise ValueError("Choose what to share and which bots may use it.")
+            if (any(type(settings[k]) is not bool for k in fields - {"origins", "directories", "bots"}) or
+                    ("rotate_key" in settings and type(settings["rotate_key"]) is not bool)):
+                raise ValueError("Invalid sharing switch.")
+            for key, limit in (("origins", 256), ("directories", 1024), ("bots", 120)):
+                values = settings[key]
+                if (not isinstance(values, list) or len(values) > 32 or
+                        any(not isinstance(value, str) or len(value) > limit or "\x00" in value for value in values)):
+                    raise ValueError("Choose at most 32 origins, folders and bots.")
+            try:
+                origins = sorted({origin(value, origin_only=True) for value in settings["origins"]})
+            except (ValueError, UnicodeError):
+                raise ValueError("Use Chrome origins such as https://example.com, without paths.") from None
+            paths = office.roots(settings["directories"])
+            if len(paths) != len(set(settings["directories"])):
+                raise ValueError("Choose existing local folders with absolute paths.")
+            if any(settings[k] for k in ("files", "office", "uploads")) and not paths:
+                raise ValueError("Choose folders before sharing files, Office documents or Chrome uploads.")
+            if settings["office"] and not settings["real"]:
+                raise ValueError("Office automation needs desktop control with local consent. Enable desktop control before sharing Office.")
+            if (settings["uploads"] or settings["downloads"]) and not origins:
+                raise ValueError("Choose Chrome origins before sharing uploads or downloads.")
+            if not config:
+                if not settings["enabled"]:
+                    return {"enrolled": False, "enabled": False}
+                import win32crypt
+                key = Ed25519PrivateKey.generate()
+                protected = win32crypt.CryptProtectData(key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
+                config = {"identity": base64.b64encode(protected).decode("ascii"),
+                          "device_id": hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()[:16],
+                          "core_fingerprint": fingerprint, "permission_revision": 0}
+            if origins:
+                target.mkdir(exist_ok=True)
+                # Refresh bundled code on upgrades while retaining profile credentials.
+                stage_extension(_extension_assets(engine), target)
+            enabled = settings["enabled"]
+            directories = sorted({str(folder) for folder in paths})
+            config.update(core_url=url, owner_client=client_id, paused=not enabled,
+                          lend_inventory=settings["inventory"], lend_real=settings["real"],
+                          lend_chrome=bool(origins), chrome_origins=origins,
+                          lend_workspace=settings["files"], workspace_directories=directories,
+                          lend_office=settings["office"], office_directories=directories,
+                          lend_chrome_uploads=settings["uploads"], chrome_upload_directories=directories,
+                          lend_chrome_downloads=settings["downloads"], bots=sorted(set(settings["bots"])),
+                          setup_pending=True, setup_revision=config.get("setup_revision", config.get("permission_revision", 0)) + 1,
+                          permission_revision=config.get("permission_revision", 0) + 1)
+            _save_config(path, config)
+            pending.unlink(missing_ok=True)
+        # Rotate automatically through the same paired ownership proof; a
+        # catalog-only refresh must preserve Core's current grants.
+        due = (config and config.get("owner_client") == client_id and
+               config.get("paused") is not True and time.time() - config.get("credential_created", time.time()) > 90 * 86400)
+        if config and (due or (settings is not None and settings.get("rotate_key") is True)) and not rotating.exists():
+            import win32crypt
+            candidate = Ed25519PrivateKey.generate()
+            protected = win32crypt.CryptProtectData(candidate.private_bytes_raw(), "Cindro provider", None, None, None, 1)
+            _save_config(rotating, {"previous": config["identity"], "identity": base64.b64encode(protected).decode("ascii"),
+                                    "device_id": config["device_id"]})
+        if config and "ack_revision" in request:
+            if request["ack_revision"] != config.get("permission_revision") or config.get("owner_client") != client_id:
+                raise ValueError("Sharing changed while Core was saving it. Retry with the current choices.")
+            stage = _read_config(rotating)
+            if stage and stage.get("previous") == config["identity"]:
+                config["identity"] = stage["identity"]
+                config["credential_created"] = time.time()
+                rotating.unlink()
+            minimum = request.get("minimum_revision", 0)
+            if type(minimum) is not int or not 0 <= minimum < 2**53:
+                raise ValueError("Invalid saved sharing revision.")
+            config["setup_revision"] = max(config.get("setup_revision", config.get("permission_revision", 0)), minimum)
+            config.setdefault("credential_created", time.time())
+            config.update(setup_pending=False, enrolled=True)
+            _save_config(path, config)
+        if config and not other_core and config.get("core_url") != url:
+            config["core_url"] = url
+            _save_config(path, config)
+    if not config:
+        return {"enrolled": False, "enabled": False}
+    if "ack_revision" in request or config.get("enrolled", not config.get("setup_pending", False)):
+        _start_enrolled_provider()
+    stage = _read_config(rotating)
+    rotation_pending = bool(stage and stage.get("previous") == config["identity"])
+    result = {"enrolled": config.get("enrolled", not config.get("setup_pending", False)),
+              "enabled": config.get("paused") is not True, "other_core": other_core,
+              "reset_requested": request.get("reset") is True, "inventory": config.get("lend_inventory") is True,
+              "real": config.get("lend_real") is True,
+              "origins": config.get("chrome_origins", []) if config.get("lend_chrome") else [],
+              "files": config.get("lend_workspace") is True, "office": config.get("lend_office") is True,
+              "uploads": config.get("lend_chrome_uploads") is True, "downloads": config.get("lend_chrome_downloads") is True,
+              "directories": sorted(set(config.get("workspace_directories", []) + config.get("office_directories", []) +
+                                        config.get("chrome_upload_directories", []))),
+              "bots": config.get("bots", []), "device_id": config["device_id"],
+              "revision": config.get("permission_revision", 0), "setup_revision": config.get("setup_revision", config.get("permission_revision", 0)), "pending": config.get("setup_pending", False) or rotation_pending,
+              "extension_path": str(target) if (target / "manifest.json").is_file() else ""}
+    runtime = _read_config(path.parent / "status.json")
+    result["chrome_connected"] = (time.time() - runtime.get("updated", 0) < 30 and runtime.get("chrome_connected") is True)
+    if request.get("reset") is True:
+        if not other_core:
+            result["registration"] = {"device_id": config["device_id"]}
+            try:
+                identity = _load_identity(config)
+                result["registration"].update(public_key=base64.b64encode(identity.private_key.public_key().public_bytes_raw()).decode(),
+                    proof=base64.b64encode(identity.private_key.sign(b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode())).decode())
+            except Exception:
+                pass  # a paired owner can withdraw even when this credential is damaged
+        return result
+    # The GUI forwards this only over its already authenticated Core channel.
+    # Building a catalog here must not bind the running provider's Chrome port.
+    if client_id and not other_core and "ack_revision" not in request and (result["pending"] or config.get("owner_client") == client_id):
+        current = _load_identity(config)
+        identity = _load_identity(config | stage) if rotation_pending else current
+        async def catalog():
+            provider = WindowsProvider(path, engine)
+            report = await WindowsInventory.report(provider)
+            report["environments"].extend([await provider.real.report(), await provider.chrome.report(start_bridge=False), provider.workspace.report()])
+            return report
+        environments = {"windows_inventory": "ask" if result["inventory"] else "off",
+                        "windows_real": "ask" if result["real"] else "off",
+                        "windows_chrome": "ask" if result["origins"] else "off",
+                        "windows_workspace": "ask" if result["files"] else "off"}
+        result["registration"] = {"device_id": identity.device_id,
+            "public_key": base64.b64encode(identity.private_key.public_key().public_bytes_raw()).decode(),
+            "proof": base64.b64encode(identity.private_key.sign(b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode())).decode(),
+            "report": asyncio.run(catalog()), "setup_revision": result["setup_revision"], "sync_only": not config.get("setup_pending", False), "enabled": result["enabled"],
+            "environments": environments, "directories": result["directories"], "bots": result["bots"]}
+        if rotation_pending:
+            message = b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode()
+            result["registration"]["rotation"] = base64.b64encode(current.private_key.sign(message + identity.private_key.public_key().public_bytes_raw())).decode()
+    return result
+
+
 def main(argv: list[str]) -> None:
     if sys.platform != "win32":
         raise RuntimeError("The Windows device provider requires Windows")
@@ -265,6 +524,7 @@ def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(prog="jarvis-engine --device-provider")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--enroll", action="store_true")
+    mode.add_argument("--desktop-setup", action="store_true", help=argparse.SUPPRESS)
     mode.add_argument("--pause", action="store_true")
     mode.add_argument("--resume", action="store_true")
     mode.add_argument("--rotate", action="store_true", help="Replace the Windows provider key using a Core rotation code")
@@ -294,48 +554,40 @@ def main(argv: list[str]) -> None:
         return
     root = Path(os.environ["LOCALAPPDATA"]) / "Cindro" / "device-provider"
     root.mkdir(parents=True, exist_ok=True)
+    engine = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
     path = root / "provider.json"
     pending = root / "provider-rotation.json"
     enrolling = root / "provider-enrollment.json"
+    if options.desktop_setup:
+        try:
+            raw = sys.stdin.buffer.read(16385)
+            if len(raw) > 16384:
+                raise ValueError("Windows lending setup input is too large.")
+            reply = _desktop_setup(path, enrolling, engine, json.loads(raw))
+        except ValueError as exc:
+            reply = {"error": str(exc) if type(exc) is ValueError else "Invalid Windows lending setup input."}
+        except Exception:
+            reply = {"error": "Windows could not save or verify its provider setup."}
+        print(json.dumps(reply))
+        return
     if options.enroll:
-        with _config_lock(path):
+        staged = _read_config(enrolling)
+        if staged:
+            url, fingerprint = staged["core_url"], staged["core_fingerprint"]
+        else:
             if path.exists():
                 raise SystemExit("This Windows provider is already enrolled.")
-            config = _read_config(enrolling)
-            if not config:
-                url = input("Core device WebSocket URL: ").strip()
-                fingerprint = input("Core pairing fingerprint: ").strip().lower()
-                if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
-                    raise SystemExit("Invalid Core fingerprint.")
-                key = Ed25519PrivateKey.generate()
-                device_id = hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()[:16]
-                protected = win32crypt.CryptProtectData(key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
-                config = {"core_url": url, "core_fingerprint": fingerprint, "lend_inventory": True, "device_id": device_id,
-                          "permission_revision": 1, "identity": base64.b64encode(protected).decode("ascii")}
-                _save_config(enrolling, config)
-            identity = _load_identity(config)
-            url = config["core_url"]
-            device_id = identity.device_id
-            try:
-                asyncio.run(verify_identity(url, identity))
-            except Exception:
-                name = input("Device name: ").strip() or os.environ.get("COMPUTERNAME", "Windows laptop")
-                code = getpass("Provider pairing code: ")
-                try:
-                    accepted_id = asyncio.run(enroll(url, identity, {"pair_code": code, "kind": "laptop", "platform": "windows", "name": name}))
-                    if accepted_id != device_id:
-                        raise ValueError("Core returned an unexpected device identity")
-                except Exception:
-                    try:
-                        asyncio.run(verify_identity(url, identity))
-                    except Exception:
-                        raise SystemExit("Enrollment was not confirmed. Run --enroll again to recover this staged key, or --forget to choose a different Core.") from None
-            _save_config(path, config)
-            enrolling.unlink(missing_ok=True)
-        if getattr(sys, "frozen", False):
-            subprocess.Popen([sys.executable, "--device-provider"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
-        print(f"Windows inventory provider enrolled as {device_id}.")
+            url = input("Core device WebSocket URL: ").strip()
+            fingerprint = input("Core pairing fingerprint: ").strip().lower()
+        def prompt():
+            name = input("Device name: ").strip() or _windows_name()
+            return getpass("Provider pairing code: "), name
+        try:
+            config = _enroll_windows(path, enrolling, url, fingerprint, prompt)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        _start_enrolled_provider()
+        print(f"Windows inventory provider enrolled as {config['device_id']}.")
         return
     if options.forget:
         with _config_lock(path):
@@ -374,7 +626,6 @@ def main(argv: list[str]) -> None:
                 raise SystemExit("Local enrollment changed while Core was rotating the key.")
         print(f"Rotated the provider credential for {device_id}.")
         return
-    engine = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
     if (options.pause or options.resume or options.enable_real or
             options.disable_real or options.enable_chrome or options.disable_chrome or options.enable_office or options.disable_office or
             options.enable_chrome_uploads or options.disable_chrome_uploads or options.enable_chrome_downloads or options.disable_chrome_downloads or
@@ -445,7 +696,7 @@ def main(argv: list[str]) -> None:
                     updated = device._config()
                     if not updated:
                         return False
-                    if updated.get("identity") != current["identity"]:
+                    if (updated.get("identity") != current["identity"] or updated.get("core_url") != current["core_url"]):
                         return True
                 await runner
                 return False

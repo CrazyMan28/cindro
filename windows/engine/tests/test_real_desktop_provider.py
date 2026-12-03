@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -40,6 +41,55 @@ class TestDesktop:
             approved.set_result(True)
             while valid():
                 lease.revoked.wait(0.005)
+
+
+def test_window_binding_survives_title_edits_but_changes_with_focus(monkeypatch):
+    state = {"hwnd": 10, "focus": 11, "title": "Untitled - Notepad", "process": 20}
+    monkeypatch.setitem(sys.modules, "win32gui", types.SimpleNamespace(
+        GetForegroundWindow=lambda: state["hwnd"], GetClassName=lambda hwnd: "Notepad",
+        GetWindowText=lambda hwnd: state["title"]))
+    monkeypatch.setitem(sys.modules, "win32process", types.SimpleNamespace(
+        GetWindowThreadProcessId=lambda hwnd: (30, state["process"])))
+    def thread_info(thread, pointer):
+        pointer._obj.active = state["hwnd"]
+        pointer._obj.focus = state["focus"]
+        return True
+    desktop = object.__new__(real.InteractiveDesktop)
+    desktop.user32 = types.SimpleNamespace(GetGUIThreadInfo=thread_info)
+    first = desktop.foreground_window()
+    state["title"] = "*Untitled - Notepad"
+    assert desktop.foreground_window() == first
+    state["focus"] += 1
+    assert desktop.foreground_window() != first
+    state["focus"] -= 1
+    state["process"] += 1
+    assert desktop.foreground_window() != first
+
+
+def test_signed_input_does_not_retry_a_partially_executed_backend(monkeypatch):
+    import tools_windows
+    attempts = []
+    monkeypatch.setattr(tools_windows.selfheal, "_enabled", lambda: False)
+    monkeypatch.setattr(tools_windows.selfheal, "_log", lambda entry: None)
+    monkeypatch.setattr(backend_windows, "release_all", lambda: {"pending": 0})
+    def partial():
+        attempts.append(True)
+        raise RuntimeError("input outcome is uncertain")
+    async def handler(*args, **kwargs):
+        return tools_windows._healed("type_text_paced", "active", partial)
+    monkeypatch.setattr(real_desktop_tools, "execute", handler)
+    async def run():
+        provider = real.WindowsRealDesktop(lambda: (True, 1), TestDesktop())
+        try:
+            await provider.invoke(auth("real_desktop_begin"), None)
+            with pytest.raises(RuntimeError, match="uncertain"):
+                await provider.invoke(auth("type_text_paced", arguments={"window_scope": "a" * 64}), None)
+            assert attempts == [True]
+        finally:
+            await provider.disconnected()
+            await asyncio.to_thread(provider.monitor.join, 2)
+            provider.worker.shutdown()
+    asyncio.run(run())
 
 
 def auth(tool, *, revision=1, task="task", generation="generation", arguments=None):
@@ -207,11 +257,11 @@ def test_windows_lent_notepad_input_accessibility_and_ocr(verify_ocr):
         hwnd = None
         marker = "CINDRO WINDOW TEST"
 
-        async def call(name, **arguments):
-            if name in real_desktop_tools.FOREGROUND_BOUND:
+        async def call(tool_name, **arguments):
+            if tool_name in real_desktop_tools.FOREGROUND_BOUND:
                 binding = await call("real_desktop_bind_window")
                 arguments["window_scope"] = binding["window_scope"]
-            result = await provider.invoke(auth(name, arguments=arguments), None)
+            result = await provider.invoke(auth(tool_name, arguments=arguments), None)
             assert "error" not in result, result
             return result
 
@@ -221,7 +271,7 @@ def test_windows_lent_notepad_input_accessibility_and_ocr(verify_ocr):
             assert any(app["name"].casefold() == "notepad" for app in names), names
             before = {row["id"] for row in (await call("window_list"))["windows"]}
             notepad = next(app for app in names if app["name"].casefold() == "notepad")
-            await call("app_launch", **notepad, wait_for_window=False)
+            await call("app_launch", app=notepad["name"], app_ref=notepad["app_ref"], wait_for_window=False)
             deadline = time.monotonic() + 8
             window = None
             while time.monotonic() < deadline and not window:
