@@ -4,6 +4,7 @@ Runs the installed catalog and Windows DPAPI on Windows; Linux uses a key wrappe
 fixture. It does not claim to exercise a GUI, Core or physical desktop.
 """
 from contextlib import nullcontext
+import asyncio
 import base64
 import csv
 import json
@@ -65,6 +66,31 @@ def test_pair_once_prepare_retry_ack_and_revocation(setup, tmp_path):
     assert chat.read_text() == "existing chat pairing and settings"
     with pytest.raises(ValueError, match="Sharing changed"):
         provider._desktop_setup(path, pending, None, request | {"ack_revision": staged["revision"]})
+
+
+def test_pending_choices_withhold_execution_until_core_acknowledges(setup, monkeypatch):
+    path, pending, request, settings = setup
+    calls = []
+    monkeypatch.setattr(provider.win_platform, "list_apps", lambda: calls.append(True) or [{"name": "Fixture app"}])
+    inventory = provider.WindowsInventory(path)
+    staged = provider._desktop_setup(path, pending, None, request | {"settings": settings})
+    def invoke(revision):
+        return asyncio.run(inventory.invoke({"args": {"environment": "windows_inventory",
+            "local_permission_revision": revision, "tool": "app_list", "arguments": {}}}, None))
+    with pytest.raises(PermissionError):
+        invoke(staged["revision"])
+    assert not calls
+    provider._desktop_setup(path, pending, None, request | {"ack_revision": staged["revision"]})
+    assert invoke(staged["revision"])["apps"] == [{"name": "Fixture app"}]
+    changed = provider._desktop_setup(path, pending, None, request | {"settings": settings | {"bots": []}})
+    # Even if Core learns the new local revision before replacing its old bot
+    # grants, it cannot execute while the paired app's write/response is pending.
+    provider._desktop_setup(path, pending, None, request)
+    with pytest.raises(PermissionError):
+        invoke(changed["revision"])
+    assert calls == [True]
+    provider._desktop_setup(path, pending, None, request | {"ack_revision": changed["revision"]})
+    assert inventory._policy() == (True, changed["revision"])
 
 
 def test_entire_windows_catalog_is_preserved(setup):

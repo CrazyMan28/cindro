@@ -127,7 +127,10 @@ class WindowsInventory:
         revision = config.get("permission_revision", 0)
         if type(revision) is not int or revision < 0:
             return False, 0
-        return config.get(permission) is True and config.get("paused") is not True, revision
+        # Withdraw immediately while the paired app saves new grants/catalog.
+        # A lost Core response must not leave its previous bot grants usable.
+        return (config.get(permission) is True and config.get("paused") is not True and
+                config.get("setup_pending") is not True), revision
 
     async def report(self) -> dict:
         available, revision = self._policy()

@@ -199,13 +199,31 @@ jobs:
           "CINDRO_TEST_INSTALL=$target" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "CINDRO_TEST_INSTALLER=$($installer.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Install the published v0.12.167 application for the paired upgrade regression
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $previous = Join-Path $env:RUNNER_TEMP 'cindro-0.12.167'
+          gh release download v0.12.167 --repo CrazyMan28/cindro --pattern Cindro-Setup-0.12.167.exe --dir $previous
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the published regression installer" }
+          $installer = Join-Path $previous 'Cindro-Setup-0.12.167.exe'
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9f8eded04ffc71b573f7f3cf8a5849abab10c238b8d88e45b9366ea585544b94') {
+            throw "The v0.12.167 release asset changed; review the regression input before using it"
+          }
+          $target = Join-Path $env:RUNNER_TEMP 'cindro-previous-install'
+          $result = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', ('/DIR="' + $target + '"'), '/TASKS=clientmode') -WindowStyle Hidden -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Previous Windows installation failed: $($result.ExitCode)" }
+          "CINDRO_TEST_PREVIOUS_INSTALL=$target" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Route signed MCP calls to the packaged Windows provider
         if: github.event_name == 'pull_request'
         shell: pwsh
         run: |
           python -m pip install "websockets>=15" pynacl "cryptography>=44" pywin32 uiautomation pillow
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/device_provider_smoke.py --jarvisd windows/dist/payload/jarvisd.exe --windows-engine "$env:CINDRO_TEST_INSTALL/engine/jarvis-engine.exe" --windows-real-desktop --windows-ui "$env:CINDRO_TEST_INSTALL/cindro-sidebar.exe" --windows-installer "$env:CINDRO_TEST_INSTALLER" --ui-capture windows/dist/verify/device-lending.png
+          python scripts/device_provider_smoke.py --jarvisd windows/dist/payload/jarvisd.exe --windows-engine "$env:CINDRO_TEST_INSTALL/engine/jarvis-engine.exe" --windows-real-desktop --windows-ui "$env:CINDRO_TEST_INSTALL/cindro-sidebar.exe" --windows-previous-ui "$env:CINDRO_TEST_PREVIOUS_INSTALL/cindro-sidebar.exe" --windows-installer "$env:CINDRO_TEST_INSTALLER" --ui-capture windows/dist/verify/device-lending.png
 
       - name: Render the onboarding cards in the Windows app
         if: github.event_name == 'pull_request'

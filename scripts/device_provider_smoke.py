@@ -662,6 +662,7 @@ async def main():
     parser.add_argument("--windows-real-desktop", action="store_true",
                         help="Opt a disposable Windows desktop into the consent dialog and MCP screenshot test")
     parser.add_argument("--windows-ui", type=Path, help="Packaged Windows app for real Settings controls")
+    parser.add_argument("--windows-previous-ui", type=Path, help="Installed v0.12.167 app to verify pairing before upgrading")
     parser.add_argument("--ui-capture", type=Path)
     parser.add_argument("--windows-installer", type=Path)
     parser.add_argument("--keep", action="store_true")
@@ -690,7 +691,8 @@ async def main():
             if args.windows_ui:
                 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "windows" / "testlab"))
                 from device_lending_ui_smoke import exercise_sharing_ui
-                await exercise_sharing_ui(daemon, args.windows_ui.resolve(), sid, args.ui_capture, args.windows_installer)
+                await exercise_sharing_ui(daemon, args.windows_ui.resolve(), sid, args.ui_capture, args.windows_installer,
+                    args.windows_previous_ui.resolve() if args.windows_previous_ui else None)
         else:
             await run(daemon)
     finally:

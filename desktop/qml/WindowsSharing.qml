@@ -58,7 +58,7 @@ ColumnLayout {
             sharing.folders = status.directories || []
             // Current Core grants are authoritative after a remote revocation.
             const device = sharing.device
-            sharing.selectedBots = device.grants ? sharing.authorizedBots : status.bots || []
+            sharing.selectedBots = status.pending ? status.bots || [] : device.grants ? sharing.authorizedBots : status.bots || []
             sharing.loaded = true
             sharing.edited = false
             sharing.applyingState = false
@@ -67,7 +67,7 @@ ColumnLayout {
         function onPolicyResult(method, result, error) {
             if (method === "mcp.provider.self.status" && !error) {
                 sharing.core = result
-                if (!sharing.edited && sharing.device.grants) sharing.selectedBots = sharing.authorizedBots
+                if (!sharing.edited && !sharing.local.pending && sharing.device.grants) sharing.selectedBots = sharing.authorizedBots
             }
         }
     }

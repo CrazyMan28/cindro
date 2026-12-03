@@ -17,7 +17,7 @@ from onboarding_smoke import until
 from native_capabilities_smoke import call_raw, catalog
 
 
-async def exercise_sharing_ui(daemon, sidebar, session_id, capture=None, installer=None):
+async def exercise_sharing_ui(daemon, sidebar, session_id, capture=None, installer=None, previous_sidebar=None):
     import uiautomation as ui
     import win32gui
     from PIL import ImageGrab
@@ -43,9 +43,11 @@ async def exercise_sharing_ui(daemon, sidebar, session_id, capture=None, install
     process = None
     log = log_path.open("ab")
 
-    def launch():
-        process = subprocess.Popen([str(sidebar), "--page", "settings", "--settings", "computer"],
-            cwd=sidebar.parent, env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+    def launch(program=None, settings=True):
+        program = program or sidebar
+        arguments = ["--page", "settings", "--settings", "computer"] if settings else []
+        process = subprocess.Popen([str(program), *arguments],
+            cwd=program.parent, env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
         deadline = time.monotonic() + 25
         while time.monotonic() < deadline:
             if process.poll() is not None:
@@ -75,7 +77,29 @@ async def exercise_sharing_ui(daemon, sidebar, session_id, capture=None, install
         devices = (await admin.call("mcp.studio.devices"))["devices"]
         return next((row for row in devices if row["protocol_version"] == 1 and row["name"] == "Windows sharing UI fixture"), {})
 
+    async def client():
+        devices = (await admin.call("devices.overview"))["devices"]
+        return next(row for row in devices if row["id"] == client_id)
+
+    async def install_into(target):
+        assert installer, "The upgrade regression requires the new installer"
+        result = await asyncio.to_thread(subprocess.run, [str(installer.resolve()), "/VERYSILENT", "/SUPPRESSMSGBOXES",
+            "/NORESTART", "/SP-", "/CURRENTUSER", "/CLOSEAPPLICATIONS", "/TASKS=clientmode", "/DIR=" + str(target)],
+            cwd=target, env=env, timeout=180, creationflags=subprocess.CREATE_NO_WINDOW)
+        assert result.returncode == 0, f"Paired Windows installation upgrade failed: {result.returncode}"
+
     try:
+        if previous_sidebar:
+            await until(client, lambda row: row.get("online") is False, timeout=15)
+            paired_files = {name: (client_config / name).read_bytes() for name in ("client_identity.key", "remote_server.json")}
+            process, window = launch(previous_sidebar, settings=False)
+            await until(client, lambda row: row.get("online") is True, timeout=30)
+            process.terminate()
+            process.wait(10)
+            await install_into(previous_sidebar.parent)
+            assert all((client_config / name).read_bytes() == data for name, data in paired_files.items())
+            sidebar = previous_sidebar  # this directory now contains the upgraded app/engine
+            ok(True, "the published v0.12.167 app authenticates with its normal pairing and upgrades in place with the same chat key and server pin")
         process, window = launch()
         bot_name = next(bot["name"] for bot in (await admin.call("mcp.studio.devices"))["bots"] if bot["id"] == "exec")
         checkbox(window, bot_name)  # Core/local status loaded before editing
@@ -101,10 +125,7 @@ async def exercise_sharing_ui(daemon, sidebar, session_id, capture=None, install
         process.terminate()
         process.wait(10)
         if installer:
-            result = await asyncio.to_thread(subprocess.run, [str(installer.resolve()), "/VERYSILENT", "/SUPPRESSMSGBOXES",
-                "/NORESTART", "/SP-", "/CURRENTUSER", "/CLOSEAPPLICATIONS", "/TASKS=clientmode", "/DIR=" + str(sidebar.parent)],
-                cwd=sidebar.parent, env=env, timeout=180, creationflags=subprocess.CREATE_NO_WINDOW)
-            assert result.returncode == 0, f"Paired Windows installation upgrade failed: {result.returncode}"
+            await install_into(sidebar.parent)
             assert json.loads(config.read_text())["identity"] == identity
             assert (client_config / "remote_server.json").is_file()
             ok(True, "running the real installer over an already paired app preserves its chat pairing and sharing identity")
