@@ -81,6 +81,21 @@ constexpr int kJudgeFailureBackoffMs = 30000;
 constexpr int kJudgeAllowCacheMs = 5 * 60 * 1000;
 constexpr int kJudgeInflightMax = 4;
 
+bool isSimpleProgressInquiry(const QString &text)
+{
+    QString normalized = text.simplified().toCaseFolded();
+    normalized.replace(QChar(0x2019), QLatin1Char('\''));
+    while (!normalized.isEmpty() && (normalized.endsWith(QLatin1Char('?')) ||
+           normalized.endsWith(QLatin1Char('!')) || normalized.endsWith(QLatin1Char('.'))))
+        normalized.chop(1);
+    normalized = normalized.trimmed();
+    static const QSet<QString> questions{QStringLiteral("how's it going"), QStringLiteral("how is it going"),
+        QStringLiteral("how is it coming along"), QStringLiteral("how's it coming along"),
+        QStringLiteral("any updates"), QStringLiteral("any update"), QStringLiteral("progress"),
+        QStringLiteral("what's the status"), QStringLiteral("what is the status")};
+    return questions.contains(normalized);
+}
+
 QString judgeEvaluationId(int generation)
 {
     static const QString startup = QString::number(QRandomGenerator::system()->generate64(), 16);
@@ -5006,6 +5021,12 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             *err = QStringLiteral("This conversation is waiting for an approval.");
         return false;
     }
+    const bool wasUserStopped = m_userStopped.contains(sessionId);
+    if (wasUserStopped && !heldDispatch && turnSource == QStringLiteral("user") && images.isEmpty() &&
+        browserContext.isEmpty() && !replaceTaskScope && isSimpleProgressInquiry(text)) {
+        if (err) *err = QStringLiteral("This conversation is stopped. Send a new instruction when you want to resume.");
+        return false;
+    }
     // Any new send (user, phone, scheduler, subagent) re-arms the session after a Stop.
     if (!heldDispatch)
         m_userStopped.remove(sessionId);
@@ -5210,6 +5231,29 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     if (brain->isBusy()) {
         if (structured)
             return false;
+        const QString actor = currentActor();
+        const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
+        const bool human = actor == QStringLiteral("admin") ||
+            (device && (device->role == QStringLiteral("phone") || device->role == QStringLiteral("client")));
+        if (!onboarding && !heldDispatch && !wasUserStopped && human && turnSource == QStringLiteral("user") &&
+            images.isEmpty() && browserContext.isEmpty() && !replaceTaskScope && isSimpleProgressInquiry(text)) {
+            auto question = makeUserEvent(text);
+            auto answer = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral(
+                "This work is still active. Check the activity for the latest recorded steps or any approval it needs."));
+            answer.fields.insert(QStringLiteral("source"), QStringLiteral("progress_status"));
+            if (!m_store.appendEventPair(sessionId, &question, &answer)) {
+                if (err) *err = QStringLiteral("Could not save the progress answer. Please try again.");
+                return false;
+            }
+            for (const auto &event : {question, answer}) {
+                noteFaceEvent(sessionId, event);
+                noteGlobalEvent(sessionId, event);
+                broadcastSessionEvent(sessionId, event);
+                emit sessionEvent(sessionId, event);
+            }
+            if (disposition) *disposition = QStringLiteral("answered");
+            return true;
+        }
         if (onboarding || (m_pendingTurns.contains(sessionId) &&
             (canonical || turnSource == QStringLiteral("user") ||
              m_pendingTurns.value(sessionId).source == QStringLiteral("user")))) {

@@ -310,6 +310,20 @@ int main(int argc, char **argv)
         check(store.appendEvent(a.id, warning) >= 0 && store.appendEvent(a.id, warning) < 0 &&
               store.userMessageExists(a.id, QStringLiteral("queue-unverified:fixture")) == std::optional<bool>(true),
               "queued recovery warnings are deduplicated per conversation");
+        auto question = NormalizedBrainEvent::message(QStringLiteral("user"), QStringLiteral("How's it going?"));
+        question.fields.insert(QStringLiteral("message_id"), QStringLiteral("progress:fixture"));
+        auto reply = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral("Still working."));
+        reply.fields.insert(QStringLiteral("source"), QStringLiteral("worker_communication"));
+        reply.fields.insert(QStringLiteral("message_id"), QStringLiteral("comm:fixture"));
+        const int beforePair = store.lastSeq(a.id);
+        check(!store.appendEventPair(a.id, &question, &reply) && store.lastSeq(a.id) == beforePair &&
+              store.userMessageExists(a.id, QStringLiteral("progress:fixture")) == std::optional<bool>(false),
+              "a failed second event rolls back the first event and its identity");
+        reply.fields.remove(QStringLiteral("message_id"));
+        reply.fields.insert(QStringLiteral("source"), QStringLiteral("progress_status"));
+        check(store.appendEventPair(a.id, &question, &reply) && question.seq == beforePair + 1 &&
+              reply.seq == question.seq + 1 && question.ts > 0 && reply.ts > 0,
+              "a question and answer commit together with ordered live event identities");
     }
 
     // --- delete clears the FTS mirror ----------------------------------------

@@ -3,35 +3,40 @@
 import argparse
 import asyncio
 import os
+import shlex
 import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from smoke_lib import Daemon, control, find_jarvisd, finish, ok, wait_for
+from smoke_lib import Daemon, FAKE_CODEX_APP_SERVER, control, find_jarvisd, finish, ok, wait_for
 
-LOOP_PROVIDER = r'''#!/bin/sh
-for arg in "$@"; do
-  if [ "$arg" = "exec" ]; then
-    if [ ! -f "$HOME/loop-was-run" ]; then
-      touch "$HOME/loop-was-run"
-      echo '{"type":"thread.started","thread_id":"loop-fixture"}'
-      echo '{"type":"turn.started"}'
-      sleep 2
-      for i in 1 2 3 4 5; do
-        echo "{\"type\":\"item.completed\",\"item\":{\"id\":\"$i\",\"type\":\"mcp_tool_call\",\"name\":\"fixture_tool\",\"arguments\":{},\"status\":\"completed\",\"output\":\"unchanged\"}}"
-      done
-      sleep 10
-    else
-      echo '{"type":"thread.started","thread_id":"loop-fixture"}'
-      echo '{"type":"turn.started"}'
-      echo '{"type":"item.completed","item":{"id":"reply","type":"agent_message","text":"Resumed."}}'
-      echo '{"type":"turn.completed"}'
-    fi
-    exit 0
-  fi
-done
-exit 0
+LOOP_COMPLETE = r'''
+def complete(turn, number, stopped):
+    global active
+    if stopped.wait(2 if number == 1 else 0.1):
+        return
+    if number == 1:
+        for i in range(5):
+            item = {"id": str(i), "type": "mcpToolCall", "server": "fixture",
+                    "tool": "fixture_tool", "arguments": {}, "status": "inProgress"}
+            emit(method="item/started", params={"threadId": thread_id, "turnId": turn, "item": item})
+            item = dict(item, status="completed", result={"content": [{"type":"text", "text":"unchanged"}]})
+            emit(method="item/completed", params={"threadId": thread_id, "turnId": turn, "item": item})
+        stopped.wait(10)
+        return
+    with state_lock:
+        if active != (turn, stopped) or stopped.is_set():
+            return
+        emit(method="item/completed", params={"threadId": thread_id, "turnId": turn,
+             "item": {"type": "agentMessage", "id": "reply", "text": "Resumed."}})
+        emit(method="turn/completed", params={"threadId": thread_id,
+             "turn": {"id": turn, "status": "completed"}})
+        active = None
+
 '''
+_before, _rest = FAKE_CODEX_APP_SERVER.split('def complete(turn, number, stopped):', 1)
+_old, _after = _rest.split('for line in sys.stdin:', 1)
+LOOP_PROVIDER = '#!/bin/sh\nexec python3 -u -c ' + shlex.quote(_before + LOOP_COMPLETE + 'for line in sys.stdin:' + _after) + '\n'
 
 
 async def run(binary):

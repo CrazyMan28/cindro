@@ -683,6 +683,27 @@ int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEve
     return seq;
 }
 
+bool SessionStore::appendEventPair(const QString &sessionId, NormalizedBrainEvent *first,
+                                   NormalizedBrainEvent *second)
+{
+    if (!isOpen() || !first || !second || first == second || !m_db.transaction())
+        return false;
+    qint64 firstTime = 0, secondTime = 0;
+    const int firstSeq = appendEvent(sessionId, *first, &firstTime);
+    const int secondSeq = firstSeq < 0 ? -1 : appendEvent(sessionId, *second, &secondTime);
+    if (secondSeq < 0 || !m_db.commit()) {
+        if (secondSeq >= 0)
+            m_lastError = m_db.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    first->seq = firstSeq;
+    first->ts = firstTime;
+    second->seq = secondSeq;
+    second->ts = secondTime;
+    return true;
+}
+
 std::optional<SessionStore::WidgetHistory> SessionStore::widgetHistory(const QString &sessionId, const QString &widgetId)
 {
     QSqlQuery q(m_db);

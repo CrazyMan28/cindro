@@ -176,6 +176,10 @@ public:
     // tsOut (optional) receives the unix-ms timestamp stored with the row.
     int appendEvent(const QString &sessionId, const NormalizedBrainEvent &ev,
                     qint64 *tsOut = nullptr);
+    // Atomically append two ordered events; fill their stored sequence/time only
+    // after both inserts commit. A failure leaves neither event in history.
+    bool appendEventPair(const QString &sessionId, NormalizedBrainEvent *first,
+                         NormalizedBrainEvent *second);
     // Events for a session ordered by seq ascending. limit<=0 => all.
     QVector<StoredEvent> listEvents(const QString &sessionId, int limit = 0);
     // E05.01 resume: events with seq > sinceSeq, ascending, at most `limit`
