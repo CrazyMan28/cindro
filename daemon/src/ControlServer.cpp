@@ -1003,7 +1003,7 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handleWidgetSubscribe(client, req);
     else if (m == QStringLiteral("phone.event.subscribe"))
         resp = handlePhoneEventSubscribe(client, req);
-    else if (m == QStringLiteral("action.list") || m == QStringLiteral("action.get") || m == QStringLiteral("action.cancel"))
+    else if (m == QStringLiteral("action.list") || m == QStringLiteral("action.get") || m == QStringLiteral("action.cancel") || m == QStringLiteral("action.reconcile"))
         resp = dispatchActions(req);
     else if (m == QStringLiteral("approval.respond"))
         resp = handleApprovalRespond(req);

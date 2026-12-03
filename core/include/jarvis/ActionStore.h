@@ -68,6 +68,7 @@ public:
     bool startDelivery(const ActionRow &action, qint64 now);
     void acknowledge(const QString &id);
     bool acknowledgeSession(const QString &session);
+    bool reviewUncertain(const ActionRow &action, qint64 now);
     void prune(qint64 cutoff);
 
 private:

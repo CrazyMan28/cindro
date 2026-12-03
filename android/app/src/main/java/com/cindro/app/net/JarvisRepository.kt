@@ -179,6 +179,10 @@ class JarvisRepository(
         client.request("action.cancel", Params.of("action_id" to id)).orThrow()
     }
 
+    suspend fun reviewUncertainAction(id: String) {
+        client.request("action.reconcile", Params.of("action_id" to id, "confirmed_reviewed" to true)).orThrow()
+    }
+
     suspend fun getAction(id: String): ActionRecord? =
         ActionRecord.parse(client.request("action.get", Params.of("action_id" to id)).orThrow())
 

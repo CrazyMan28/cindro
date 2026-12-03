@@ -237,6 +237,27 @@ Response ControlServer::dispatchActions(const Request &req, const QString &nativ
     if (req.method == QStringLiteral("action.get"))
         return Response::success(req.id, {{QStringLiteral("action"), nativeSession.isEmpty() ? a->publicJson() : actionForWorker(*a)}});
 
+    if (req.method == QStringLiteral("action.reconcile")) {
+        const QString actor = currentActor();
+        const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
+        const bool human = actor == QStringLiteral("admin") || (device && (device->role == QStringLiteral("client") || device->role == QStringLiteral("phone")));
+        if (!human || !nativeSession.isEmpty())
+            return fail("forbidden", QStringLiteral("Only the user can review an uncertain action."));
+        if (!req.params.value(QStringLiteral("confirmed_reviewed")).isBool() || !req.params.value(QStringLiteral("confirmed_reviewed")).toBool())
+            return fail("confirmation_required", QStringLiteral("Review the action's effects and confirm related work has stopped first."));
+        if (a->status != QStringLiteral("uncertain") || m_runningActions.contains(a->id))
+            return fail("bad_state", QStringLiteral("This action is not available for review."));
+        if (!m_actions.reviewUncertain(*a, QDateTime::currentMSecsSinceEpoch()))
+            return fail("stale", QStringLiteral("The action changed before the review was saved."));
+        const auto updated = m_actions.get(a->id);
+        if (!updated)
+            return fail("store_error", QStringLiteral("Could not reload the reviewed action."));
+        m_audit.record(QStringLiteral("action.reconcile"), true, QStringLiteral("medium"),
+                       QStringLiteral("User reviewed uncertain action ") + a->id, a->sessionId);
+        publishAction(*updated);
+        return Response::success(req.id, {{QStringLiteral("action"), updated->publicJson()}});
+    }
+
     if (a->status == QStringLiteral("awaiting_approval")) {
         const auto result = m_approvalStore.resolve(a->approvalId, QStringLiteral("cancelled"),
                                                   currentActor(), QStringLiteral("Canceled by request."));

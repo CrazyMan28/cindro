@@ -507,7 +507,7 @@ class DeviceClient(
                             _actions.value = ActionRecord.parseSnapshot(result).distinctBy { it.id }
                                 .sortedWith(actionOrder).take(200)
                         }
-                        "action.cancel", "action.get" -> ActionRecord.parse(result)?.let(::applyAction)
+                        "action.cancel", "action.reconcile", "action.get" -> ActionRecord.parse(result)?.let(::applyAction)
                         "approval.pending" -> {
                             val rows = result.get("approvals")?.takeIf { it.isJsonArray }?.asJsonArray
                             if (rows != null) publishApprovals(rows.mapNotNull {

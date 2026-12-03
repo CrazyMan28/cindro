@@ -584,6 +584,7 @@ public:
     QString actionHistoryError() const { return m_actionHistoryError; }
     Q_INVOKABLE void refreshActionHistory();
     Q_INVOKABLE void cancelAction(const QString &actionId);
+    Q_INVOKABLE void reviewUncertainAction(const QString &actionId);
     Q_INVOKABLE QVariantMap cachedAction(const QString &actionId) const;
     Q_INVOKABLE void inspectAction(const QString &actionId);
     // the effective Simple/Detailed level for one screen (override > global)

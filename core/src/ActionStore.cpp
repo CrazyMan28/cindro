@@ -43,7 +43,8 @@ bool ActionRow::terminal() const
 {
     return status == QStringLiteral("completed") || status == QStringLiteral("denied") ||
            status == QStringLiteral("expired") || status == QStringLiteral("canceled") ||
-           status == QStringLiteral("failed") || status == QStringLiteral("uncertain");
+           status == QStringLiteral("failed") || status == QStringLiteral("uncertain") ||
+           status == QStringLiteral("reviewed_uncertain");
 }
 
 QJsonObject ActionRow::publicJson() const
@@ -252,7 +253,7 @@ QJsonObject ActionStore::counts(const QString &session)
     QSqlQuery q(m_approvals.m_db);
     const QString sql = QStringLiteral(
         "SELECT COUNT(*), COALESCE(SUM(approval_id<>''),0), COALESCE(SUM(deliveries),0),"
-        " COALESCE(SUM(status IN ('completed','denied','expired','failed','canceled','uncertain')),0),"
+        " COALESCE(SUM(status IN ('completed','denied','expired','failed','canceled','uncertain','reviewed_uncertain')),0),"
         " COALESCE(SUM(approval_id='' AND status IN ('completed','denied','expired','failed')),0)"
         " FROM actions WHERE tool<>'core.event'");
     if (!(session.isEmpty() ? execute(q, sql, {}) : execute(q, sql + QStringLiteral(" AND session_id=?"), {session})) ||
@@ -424,6 +425,15 @@ bool ActionStore::acknowledgeSession(const QString &session)
         return false;
     QSqlQuery q(m_approvals.m_db);
     return execute(q, QStringLiteral("UPDATE actions SET acknowledged=1 WHERE session_id=? AND status IN ('completed','denied','expired','canceled','failed')"), {session});
+}
+
+bool ActionStore::reviewUncertain(const ActionRow &action, qint64 now)
+{
+    if (!isOpen() || action.status != QStringLiteral("uncertain"))
+        return false;
+    QSqlQuery q(m_approvals.m_db);
+    return execute(q, QStringLiteral("UPDATE actions SET status='reviewed_uncertain',acknowledged=1,updated_at=MAX(updated_at+1,?) WHERE id=? AND status='uncertain' AND updated_at=?"),
+                   {now, action.id, action.updatedAt}) && q.numRowsAffected() == 1;
 }
 
 void ActionStore::prune(qint64 cutoff)

@@ -39,6 +39,9 @@ async def run(binary):
                 db.execute("INSERT INTO actions (id,bot_id,session_id,task_id,tool,operation,action_hash,policy_rev,continuation,approval_id,status,created_at,expires_at,updated_at,details,args,request_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            ('fixture-pending', 'exec', task['session_id'], tid, 'fixture', 'fixture', 'hash', 1,
                             'silent', '', 'authorized', 1, 9999999999999, 1, '{}', '{}', 'fixture'))
+                db.execute("INSERT INTO actions (id,bot_id,session_id,task_id,tool,operation,action_hash,policy_rev,continuation,approval_id,status,created_at,expires_at,updated_at,details,args,request_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           ('fixture-unknown', 'exec', task['session_id'], tid, 'fixture', 'fixture', 'hash2', 1,
+                            'wait', '', 'executing', 1, 9999999999999, 1, '{}', '{}', 'fixture2'))
             os.killpg(daemon.proc.pid, signal.SIGKILL)
             daemon.proc.wait(timeout=10)
             daemon.start()
@@ -62,14 +65,17 @@ async def run(binary):
             ok('__error__' in unconfirmed and '__error__' in pending and '__error__' in unauthorized,
                'reconciliation requires a person, an explicit confirmation and settled actions', (unconfirmed, pending, unauthorized))
             canceled_action = await admin.call('action.cancel', {'action_id': 'fixture-pending'})
-            with sqlite3.connect(action_db) as db:
-                db.execute("UPDATE actions SET status='uncertain' WHERE id='fixture-pending'")
             uncertain = await admin.call('task.reconcile', {'id': tid, 'confirmed_stopped': True})
             ok(uncertain.get('__error__', {}).get('code') == 'actions_unsettled',
                'unknown action outcome still blocks reconciliation', uncertain)
-            with sqlite3.connect(action_db) as db:
-                db.execute("UPDATE actions SET status='canceled' WHERE id='fixture-pending'")
             phone, _, _, _ = await pair_device(daemon, admin, 'reconciliation-phone')
+            missing = await admin.call('action.reconcile', {'action_id':'fixture-unknown'})
+            forbidden = await engine.call('action.reconcile', {'action_id':'fixture-unknown', 'confirmed_reviewed':True})
+            reviewed = await phone.call('action.reconcile', {'action_id':'fixture-unknown', 'confirmed_reviewed':True})
+            action = reviewed.get('action', {})
+            ok('__error__' in missing and '__error__' in forbidden and action.get('status') == 'reviewed_uncertain' and
+               action.get('continuation_acknowledged') is True,
+               'a user can review an unknown action without claiming it succeeded or waking its worker', (missing, forbidden, reviewed))
             reconciled = await phone.call('task.reconcile', {'id': tid, 'confirmed_stopped': True})
             await asyncio.sleep(6)
             state = (await admin.call('task.get', {'id': tid})).get('task', {})

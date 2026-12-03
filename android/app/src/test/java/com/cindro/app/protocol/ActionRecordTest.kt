@@ -57,5 +57,13 @@ class ActionRecordTest {
         assertNull(ActionRecord.parse(json("""{"status":"completed","action_id":{}}""")))
     }
 
+    @Test
+    fun reviewedUnknownActionDoesNotClaimSuccessOrContinuation() {
+        val row = ActionRecord.parse(json("""{"action_id":"a1","status":"reviewed_uncertain","continuation":"wait"}"""))!!
+        assertEquals("Reviewed · outcome remains unknown", row.stateLabel)
+        assertEquals("Reviewed · no automatic continuation", row.continuationLabel)
+        assertTrue(row.problem)
+    }
+
     private fun json(text: String) = JsonParser.parseString(text).asJsonObject
 }

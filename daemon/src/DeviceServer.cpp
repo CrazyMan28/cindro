@@ -917,6 +917,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("task.reassign") ||
         method == QStringLiteral("task.cancel") ||
         method == QStringLiteral("task.reconcile") ||
+        method == QStringLiteral("action.reconcile") ||
         method == QStringLiteral("push.register") ||
         method == QStringLiteral("memory.add") ||
         method == QStringLiteral("memory.remove") ||
@@ -1067,7 +1068,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("task.cancel"),      QStringLiteral("task.reconcile"),
         QStringLiteral("devices.lend.get"), QStringLiteral("devices.lend.set"),
         QStringLiteral("approval.respond"), QStringLiteral("approval.pending"),
-        QStringLiteral("action.list"), QStringLiteral("action.get"), QStringLiteral("action.cancel"),
+        QStringLiteral("action.list"), QStringLiteral("action.get"), QStringLiteral("action.cancel"), QStringLiteral("action.reconcile"),
         QStringLiteral("device.approval_key.challenge"), QStringLiteral("device.approval_key.register"),
         QStringLiteral("desktop.watch"), QStringLiteral("desktop.unwatch"),
         QStringLiteral("desktop.browser"), QStringLiteral("desktop.input"), QStringLiteral("desktop.apps"),
@@ -1268,7 +1269,7 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         QStringLiteral("device.approval_key.challenge"), QStringLiteral("device.approval_key.register"),
     };
     const auto selfRow = m_control->devices().get(c.deviceId);
-    if ((m == QStringLiteral("action.list") || m == QStringLiteral("action.get") || m == QStringLiteral("action.cancel")) &&
+    if ((m == QStringLiteral("action.list") || m == QStringLiteral("action.get") || m == QStringLiteral("action.cancel") || m == QStringLiteral("action.reconcile")) &&
         (!selfRow || (selfRow->role != QStringLiteral("client") && selfRow->role != QStringLiteral("phone")))) {
         sendResponse(clientGuard, Response::failure(req.id, QStringLiteral("forbidden"),
                                                     QStringLiteral("Action history is available on your paired apps.")));
@@ -1395,7 +1396,7 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
             resp = Response::failure(req.id, QStringLiteral("forbidden"),
                                      QStringLiteral("Security activity and authorization controls require a paired user app."));
         }
-    } else if (m == QStringLiteral("action.list") || m == QStringLiteral("action.get") || m == QStringLiteral("action.cancel")) {
+    } else if (m == QStringLiteral("action.list") || m == QStringLiteral("action.get") || m == QStringLiteral("action.cancel") || m == QStringLiteral("action.reconcile")) {
         resp = m_control->dispatchRequest(nullptr, req);
     } else if (m == QStringLiteral("approval.pending")) {
         resp = m_control->dispatchRequest(nullptr, req);

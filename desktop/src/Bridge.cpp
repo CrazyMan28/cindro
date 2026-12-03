@@ -4427,6 +4427,12 @@ void Bridge::cancelAction(const QString &actionId)
         request(QStringLiteral("action.cancel"), {{QStringLiteral("action_id"), actionId}});
 }
 
+void Bridge::reviewUncertainAction(const QString &actionId)
+{
+    if (m_connected && m_actions.value(actionId).value(QStringLiteral("status")).toString() == QStringLiteral("uncertain"))
+        request(QStringLiteral("action.reconcile"), {{QStringLiteral("action_id"), actionId}, {QStringLiteral("confirmed_reviewed"), true}});
+}
+
 QVariantMap Bridge::cachedAction(const QString &actionId) const
 {
     return m_actions.value(actionId, m_inspectedActions.value(actionId));
@@ -5656,7 +5662,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             surfaceDaemonAsk(QJsonObject::fromVariantMap(v.toMap()), false);
         return;
     }
-    if (method == QStringLiteral("action.list") || method == QStringLiteral("action.cancel")) {
+    if (method == QStringLiteral("action.list") || method == QStringLiteral("action.cancel") || method == QStringLiteral("action.reconcile")) {
         QString message;
         if (ok) {
             if (method == QStringLiteral("action.list")) {

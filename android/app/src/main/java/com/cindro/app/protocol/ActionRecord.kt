@@ -42,17 +42,18 @@ data class ActionRecord(
         "canceled" -> "Canceled"
         "failed" -> "Failed"
         "uncertain", "uncertain_execution" -> "Execution outcome uncertain"
+        "reviewed_uncertain" -> "Reviewed · outcome remains unknown"
         else -> "Status unavailable"
     }
 
-    val continuationLabel: String get() = when (continuation) {
+    val continuationLabel: String get() = if (status == "reviewed_uncertain") "Reviewed · no automatic continuation" else when (continuation) {
         "wait" -> if (status == "awaiting_approval") "Task suspended until this action resolves" else "Resume the task with the outcome"
         "notify" -> "Bot can continue · notify it of the outcome"
         "silent" -> "Bot can continue · save the outcome without waking it"
         else -> ""
     }
 
-    val problem: Boolean get() = status in setOf("failed", "uncertain", "uncertain_execution")
+    val problem: Boolean get() = status in setOf("failed", "uncertain", "uncertain_execution", "reviewed_uncertain")
     val decisionLabel: String get() = when (decisionSource) {
         "routine" -> "Routine authorization"
         "allow" -> "Policy rule"

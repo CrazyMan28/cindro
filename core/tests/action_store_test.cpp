@@ -98,6 +98,12 @@ int main(int argc, char **argv)
     actions.acknowledge(a.id);
     CHECK(actions.deliverable(31000, 10).isEmpty());
     CHECK(!actions.hasContinuationWork(a.sessionId));
+    CHECK(actions.reviewUncertain(*recovered, 31001));
+    const auto reviewed = actions.get(a.id);
+    CHECK(reviewed && reviewed->status == QStringLiteral("reviewed_uncertain") && reviewed->terminal() && reviewed->acknowledged);
+    CHECK(actions.hasUnsettledWork(a.sessionId) == std::optional<bool>(false));
+    CHECK(!actions.reviewUncertain(*recovered, 31002));
+    CHECK(actions.deliverable(61000, 10).isEmpty());
 
     a.id = QStringLiteral("act_two");
     a.approvalId.clear();
