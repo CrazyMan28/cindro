@@ -1298,7 +1298,7 @@ private:
     void cancelActionTask(const QString &sessionId);
     bool sendStructuredTurn(const QString &sessionId, const QJsonArray &events, QString *error = nullptr);
     bool enqueueStructuredEvent(const QString &sessionId, const QString &eventId, const QJsonObject &event);
-    bool structuredTurnReady(const QString &sessionId) const;
+    bool structuredTurnReady(const QString &sessionId);
     void finishStructuredTurn(const QString &sessionId);
     QHash<QString, QString> m_actionTasks;
     QHash<QString, QString> m_actionObjectives;

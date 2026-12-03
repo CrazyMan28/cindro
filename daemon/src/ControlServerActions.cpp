@@ -447,8 +447,11 @@ void ControlServer::finishAction(const QString &id, const Response &response, in
     scheduleActionPump();
 }
 
-bool ControlServer::structuredTurnReady(const QString &sid) const
+bool ControlServer::structuredTurnReady(const QString &sid)
 {
+    const auto row = m_store.get(sid);
+    if (row && row->state == QStringLiteral("worker_uncertain"))
+        return false;
     const auto brain = m_brains.value(sid);
     return !m_emergency.isEngaged() && !m_userStopped.contains(sid) &&
         !m_pendingTurns.contains(sid) && !m_injectionHeld.contains(sid) &&
@@ -596,6 +599,9 @@ void ControlServer::pumpActions()
     if (m_emergency.isEngaged())
         return;
     for (const auto &runnable : m_actions.runnable(128)) {
+        const auto runnableSession = m_store.get(runnable.sessionId);
+        if (runnableSession && runnableSession->state == QStringLiteral("worker_uncertain"))
+            continue; // never continue work whose interrupted provider outcome is unknown
         int foreground = 0, background = 0;
         for (const auto &id : std::as_const(m_runningActions)) {
             const auto running = m_actions.get(id);

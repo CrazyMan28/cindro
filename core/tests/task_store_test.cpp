@@ -138,6 +138,10 @@ int main(int argc, char **argv)
           st.get(ida)->status == QStringLiteral("stopping_hold"), "wrong stop revision cannot finalize a task");
     check(st.finishStopping(ida, QStringLiteral("stopping_hold")) &&
           st.get(ida)->status == QStringLiteral("held"), "matching stop finalizes atomically");
+    check(st.updateStatus(ida, QStringLiteral("stopping_cancel")) && st.markInterruptedStops() &&
+          st.get(ida)->status == QStringLiteral("stop_unconfirmed_cancel") &&
+          st.hasUnconfirmedStop(QStringLiteral("sess-1")) == std::optional<bool>(true),
+          "an interrupted stop remains blocked and is labeled unconfirmed after restart");
     st.updateStatus(ida, QStringLiteral("running"));
     check(st.renewLease(ida, 1), "event-driven lease renewal");
     QThread::msleep(5);

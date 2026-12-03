@@ -391,6 +391,33 @@ bool ControlServer::start()
         if (worker && !worker->archived)
             m_activeNativeWorkers.insert(it.key());
     }
+    // A provider that was active when Core stopped has no confirmed outcome.
+    // Never replay it automatically or present an old partial summary as done.
+    for (const QString &sid : std::as_const(m_activeNativeWorkers)) {
+        const auto row = m_store.get(sid);
+        if (!row || (row->state != QStringLiteral("running") && row->state != QStringLiteral("worker_uncertain")))
+            continue;
+        if (row->state == QStringLiteral("running") && !m_store.updateState(sid, QStringLiteral("worker_uncertain"))) {
+            qWarning("jarvisd: could not mark interrupted worker %s uncertain", qPrintable(sid));
+            continue;
+        }
+        const auto parent = nativeWorkerParent(*row);
+        if (!parent || m_store.standingSession(parent->id) != row->parentSessionId)
+            continue;
+        const QString id = QStringLiteral("worker-recovery:") + sid;
+        const auto exists = m_store.userMessageExists(row->parentSessionId, id);
+        if (!exists.has_value() || *exists)
+            continue;
+        auto warning = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral(
+            "Core restarted while background work was active. Its outcome is unconfirmed; check the actual work before retrying."));
+        warning.fields.insert(QStringLiteral("source"), QStringLiteral("worker_communication"));
+        warning.fields.insert(QStringLiteral("communication_kind"), QStringLiteral("recovery"));
+        warning.fields.insert(QStringLiteral("worker_session_id"), sid);
+        warning.fields.insert(QStringLiteral("recovery_state"), QStringLiteral("uncertain"));
+        warning.fields.insert(QStringLiteral("message_id"), id);
+        if (publishLifecycleEvent(row->parentSessionId, warning) < 0)
+            qWarning("jarvisd: could not save uncertainty notice for worker %s", qPrintable(sid));
+    }
     // E24: user MCP servers are reached ONLY through the per-session gateway.
     // Outside $HOME on purpose: the sandbox masks the whole home directory.
     McpRegistry::setStdioSandboxDir(QDir::tempPath() + QStringLiteral("/cindro-mcp-") + QString::number(cindroSandboxUid()));
@@ -444,6 +471,8 @@ bool ControlServer::start()
     if (!m_kanban.open()) {
         qWarning("jarvisd: work queue unavailable: %s", qPrintable(m_kanban.lastError()));
     } else {
+        if (!m_kanban.markInterruptedStops())
+            qWarning("jarvisd: could not label interrupted task stops: %s", qPrintable(m_kanban.lastError()));
         // Brains never survive a restart: every 'running' row at boot is an
         // orphan by definition — reclaim NOW (staleMs=0), not after the tick
         // loop's 3-minute silence threshold.
@@ -4383,6 +4412,8 @@ QString ControlServer::subagentSummary(const QString &sessionId)
 void ControlServer::wakeParentForSubagent(const QString &childSid)
 {
     const auto row = m_store.get(childSid);
+    if (row && row->state == QStringLiteral("worker_uncertain"))
+        return;
     const bool managed = row && isManagedNativeWorker(*row);
     if (managed && (!nativeWorkerParent(*row) || m_userStopped.contains(childSid) ||
                     m_structuredTurnEvents.contains(childSid) || m_actions.hasContinuationWork(childSid)))
@@ -4843,7 +4874,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         return false;
     }
     if (m_pendingTaskStops.contains(sessionId) || *stoppedTask) {
-        if (err) *err = QStringLiteral("This task is still stopping; its worker cannot accept another turn.");
+        if (err) *err = QStringLiteral("This task's stop has not been confirmed; its worker cannot accept another turn.");
         return false;
     }
     if (!heldDispatch && m_flushingPendingTurns.contains(sessionId)) {
@@ -4914,6 +4945,10 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     }
     const bool canonical = !m_store.standingBot(sessionId).isEmpty();
     const bool managedWorker = setupRow && isManagedNativeWorker(*setupRow);
+    if (managedWorker && setupRow->state == QStringLiteral("worker_uncertain")) {
+        if (err) *err = QStringLiteral("This worker's previous outcome is unconfirmed. Check its work before retrying.");
+        return false;
+    }
     if (managedWorker && !nativeWorkerParent(*setupRow)) {
         if (err)
             *err = QStringLiteral("This worker's parent or assigned capabilities are no longer available.");
@@ -5758,6 +5793,10 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     Brain *brain = m_brains.value(sessionId, nullptr);
     const auto row = m_store.get(sessionId);
     const bool managedWorker = row && isManagedNativeWorker(*row);
+    if (managedWorker && row->state == QStringLiteral("worker_uncertain")) {
+        if (err) *err = QStringLiteral("This worker's previous outcome is unconfirmed. Check its work before retrying.");
+        return false;
+    }
     const auto worker = managedWorker ? botRowOf(sessionId) : std::nullopt;
     const auto recipe = m_actions.get(m_runningWorkspaceRecipe);
     const auto savedTurnState = m_team.heldExists(QStringLiteral("pending_turn"), sessionId);
@@ -6559,6 +6598,9 @@ Response ControlServer::handleSessionSend(const Request &req)
     if (!human && !workerParent && target && (!target->standingBotId.isEmpty() || managedWorker))
         return Response::failure(req.id, QStringLiteral("forbidden"),
                                  QStringLiteral("Use the scoped inbox to steer a managed conversation."));
+    if (managedWorker && target->state == QStringLiteral("worker_uncertain"))
+        return Response::failure(req.id, QStringLiteral("unconfirmed"),
+                                 QStringLiteral("This worker's previous outcome is unconfirmed. Check its work before retrying."));
     const QString text = req.params.value(QStringLiteral("text")).toString();
     const QString clientTimeZone = req.params.value(QStringLiteral("time_zone")).toString();
     if (const auto row = m_store.get(sessionId); row && isExecutiveSetup(*row)) {
@@ -11655,9 +11697,9 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         r.insert(QStringLiteral("events"), arr);
         return Response::success(req.id, r);
     }
-    if (w->status.startsWith(QStringLiteral("stopping_")))
+    if (w->status.startsWith(QStringLiteral("stopping_")) || w->status.startsWith(QStringLiteral("stop_unconfirmed_")))
         return Response::failure(req.id, QStringLiteral("stop_pending"),
-                                 QStringLiteral("This task is still stopping; its outcome has not been confirmed."));
+                                 QStringLiteral("This task's stop has not been confirmed."));
     if (m == QStringLiteral("task.deps")) {
         for (const QJsonValue &v : p.value(QStringLiteral("add")).toArray()) {
             QString err;

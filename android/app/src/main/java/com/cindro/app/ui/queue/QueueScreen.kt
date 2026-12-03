@@ -135,6 +135,8 @@ private fun stateLabel(st: String): String = when (st) {
     "cancelled" -> "Cancelled"
     "stopping_hold" -> "Stopping for hold"
     "stopping_cancel" -> "Stopping for cancellation"
+    "stop_unconfirmed_hold" -> "Hold unconfirmed · check work"
+    "stop_unconfirmed_cancel" -> "Stop unconfirmed · check work"
     else -> st
 }
 
@@ -189,7 +191,7 @@ private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
                         Text(if (toServer) "Run on server" else "Run anywhere")
                     }
                 }
-                if (task.isOpen && !st.startsWith("stopping_")) TextButton(onClick = { vm.action("cancel", task.id) }) { Text("Cancel", color = JarvisPalette.Error) }
+                if (task.isOpen && !st.startsWith("stopping_") && !st.startsWith("stop_unconfirmed_")) TextButton(onClick = { vm.action("cancel", task.id) }) { Text("Cancel", color = JarvisPalette.Error) }
             }
         }
     }

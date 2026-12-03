@@ -109,7 +109,7 @@ async def run(binary):
             await asyncio.sleep(6)
             state = (await admin.call('task.get', {'id':third_id})).get('task', {})
             send = await admin.call('session.send', {'session_id': worker['session_id'], 'text':'Do more work'})
-            ok(state.get('status') == 'stopping_cancel' and 'still stopping' in send.get('__error__', {}).get('message', ''),
+            ok(state.get('status') == 'stop_unconfirmed_cancel' and 'not been confirmed' in send.get('__error__', {}).get('message', ''),
                'restart leaves an unconfirmed stop non-runnable', (state, send))
     except Exception as exc:
         import traceback

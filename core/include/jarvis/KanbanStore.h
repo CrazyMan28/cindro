@@ -126,6 +126,7 @@ public:
                       const QString &sessionId = QString(),
                       const QString &result = QString());
     bool finishStopping(const QString &id, const QString &expectedStatus);
+    bool markInterruptedStops();
     bool setPriority(const QString &id, int priority);
     // Refresh the heartbeat of a running item (worker liveness).
     bool heartbeat(const QString &id);
