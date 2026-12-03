@@ -11725,6 +11725,29 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         r.insert(QStringLiteral("events"), arr);
         return Response::success(req.id, r);
     }
+    if (m == QStringLiteral("task.reconcile")) {
+        const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
+        const bool human = actor == QStringLiteral("admin") || (device && (device->role == QStringLiteral("client") || device->role == QStringLiteral("phone")));
+        if (!human)
+            return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Only the user can confirm the outcome of interrupted work."));
+        if (!p.value(QStringLiteral("confirmed_stopped")).isBool() || !p.value(QStringLiteral("confirmed_stopped")).toBool())
+            return Response::failure(req.id, QStringLiteral("confirmation_required"), QStringLiteral("Check that the external work has stopped and review any effects first."));
+        if (w->status != QStringLiteral("execution_unconfirmed") && w->status != QStringLiteral("stop_unconfirmed_hold") &&
+            w->status != QStringLiteral("stop_unconfirmed_cancel"))
+            return Response::failure(req.id, QStringLiteral("bad_state"), QStringLiteral("This task has no interrupted outcome to reconcile."));
+        const Brain *brain = m_brains.value(w->sessionId, nullptr);
+        if ((brain && brain->isBusy()) || m_pendingTaskStops.contains(w->sessionId))
+            return Response::failure(req.id, QStringLiteral("still_running"), QStringLiteral("The task is still stopping."));
+        const auto unsettled = m_actions.hasUnsettledWork(w->sessionId);
+        if (!unsettled.has_value() || *unsettled)
+            return Response::failure(req.id, QStringLiteral("actions_unsettled"), QStringLiteral("Review and settle the task's pending or uncertain actions first."));
+        // The interrupted turn is abandoned. Its old action outcomes must not
+        // later wake the worker after the user has checked the work.
+        if (!m_actions.acknowledgeSession(w->sessionId) || !m_kanban.reconcileInterrupted(id, w->status, actor))
+            return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Could not record the review; the task remains unconfirmed."));
+        m_audit.record(m, true, QStringLiteral("medium"), QStringLiteral("User reviewed interrupted task ") + id);
+        return okTask(id);
+    }
     if (w->status.startsWith(QStringLiteral("stopping_")) || w->status.startsWith(QStringLiteral("stop_unconfirmed_")) || w->status == QStringLiteral("execution_unconfirmed"))
         return Response::failure(req.id, QStringLiteral("stop_pending"),
                                  QStringLiteral("This task's stop has not been confirmed."));

@@ -418,6 +418,14 @@ void ActionStore::acknowledge(const QString &id)
     execute(q, QStringLiteral("UPDATE actions SET acknowledged=1 WHERE id=?"), {id});
 }
 
+bool ActionStore::acknowledgeSession(const QString &session)
+{
+    if (!isOpen() || session.isEmpty())
+        return false;
+    QSqlQuery q(m_approvals.m_db);
+    return execute(q, QStringLiteral("UPDATE actions SET acknowledged=1 WHERE session_id=? AND status IN ('completed','denied','expired','canceled','failed')"), {session});
+}
+
 void ActionStore::prune(qint64 cutoff)
 {
     QSqlQuery q(m_approvals.m_db);

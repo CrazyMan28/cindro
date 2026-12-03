@@ -916,6 +916,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("task.retry") ||
         method == QStringLiteral("task.reassign") ||
         method == QStringLiteral("task.cancel") ||
+        method == QStringLiteral("task.reconcile") ||
         method == QStringLiteral("push.register") ||
         method == QStringLiteral("memory.add") ||
         method == QStringLiteral("memory.remove") ||
@@ -1063,7 +1064,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("task.route"),      QStringLiteral("task.create"),
         QStringLiteral("task.hold"),       QStringLiteral("task.resume"),
         QStringLiteral("task.retry"),      QStringLiteral("task.reassign"),
-        QStringLiteral("task.cancel"),
+        QStringLiteral("task.cancel"),      QStringLiteral("task.reconcile"),
         QStringLiteral("devices.lend.get"), QStringLiteral("devices.lend.set"),
         QStringLiteral("approval.respond"), QStringLiteral("approval.pending"),
         QStringLiteral("action.list"), QStringLiteral("action.get"), QStringLiteral("action.cancel"),

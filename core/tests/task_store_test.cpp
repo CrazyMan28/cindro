@@ -148,6 +148,11 @@ int main(int argc, char **argv)
           "interrupted dispatched execution is not eligible for replay");
     check(!st.events(ida).isEmpty() && st.events(ida).last().action == QStringLiteral("execution_unconfirmed"),
           "interrupted execution is recorded in the task audit trail");
+    check(!st.reconcileInterrupted(ida, QStringLiteral("stop_unconfirmed_cancel"), QStringLiteral("admin")) &&
+          st.get(ida)->status == QStringLiteral("execution_unconfirmed"), "stale reconciliation cannot change the task");
+    check(st.reconcileInterrupted(ida, QStringLiteral("execution_unconfirmed"), QStringLiteral("admin")) &&
+          st.get(ida)->status == QStringLiteral("held") && st.events(ida).last().action == QStringLiteral("reconciled"),
+          "a reviewed interrupted task is held with an audit record");
     check(st.updateStatus(ida, QStringLiteral("running")) && st.renewLease(ida, 60'000) &&
           st.markInterruptedExecutions(QDateTime::currentMSecsSinceEpoch()) &&
           st.get(ida)->status == QStringLiteral("running"), "an unexpired lease is preserved");

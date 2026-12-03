@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -150,6 +151,16 @@ private fun typeLabel(t: String): String = when (t) {
 @Composable
 private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
     val st = task.status.ifEmpty { task.state ?: "queued" }
+    var reviewing by remember(task.id) { mutableStateOf(false) }
+    if (reviewing) {
+        AlertDialog(
+            onDismissRequest = { reviewing = false },
+            title = { Text("Review interrupted work") },
+            text = { Text("Confirm that you checked the external work has stopped and reviewed any effects. Pending or uncertain actions must be settled first.") },
+            confirmButton = { TextButton(onClick = { reviewing = false; vm.reconcile(task.id) }) { Text("I checked") } },
+            dismissButton = { TextButton(onClick = { reviewing = false }) { Text("Cancel") } },
+        )
+    }
     GlowCard(modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -183,6 +194,7 @@ private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
                 Text(task.result, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary, maxLines = 3)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (st.startsWith("stop_unconfirmed_") || st == "execution_unconfirmed") TextButton(onClick = { reviewing = true }) { Text("Review") }
                 if (st in setOf("pending", "queued", "running", "waiting")) TextButton(onClick = { vm.action("hold", task.id) }) { Text("Hold") }
                 if (st == "held") TextButton(onClick = { vm.action("resume", task.id) }) { Text("Resume") }
                 if (st in setOf("error", "cancelled", "blocked")) TextButton(onClick = { vm.action("retry", task.id) }) { Text("Retry") }

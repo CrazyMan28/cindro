@@ -409,6 +409,10 @@ class JarvisRepository(
         client.request("task.$action", Params.of("id" to id)).orThrow()
     }
 
+    suspend fun taskReconcile(id: String) {
+        client.request("task.reconcile", Params.of("id" to id, "confirmed_stopped" to true)).orThrow()
+    }
+
     /** E06.10: pin a task to a device ("" = anywhere, "server", "laptop"). */
     suspend fun taskReassign(id: String, affinity: String) {
         client.request("task.reassign", Params.of("id" to id, "device_affinity" to affinity)).orThrow()

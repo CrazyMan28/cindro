@@ -15,6 +15,22 @@ Item {
     ListModel { id: taskModel }
     property string filter: "open"   // open | done | all
     property string lastError: ""
+    property string reviewTaskId: ""
+
+    Dialog {
+        id: reviewDialog
+        title: "Review interrupted work"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: Text {
+            text: "Confirm that you checked the external work has stopped and reviewed any effects. Pending or uncertain actions must be settled first."
+            color: Theme.text
+            wrapMode: Text.WordWrap
+            width: 360
+        }
+        onAccepted: bridge.taskReconcile(page.reviewTaskId)
+    }
 
     function refresh() { if (bridge.connected) bridge.taskList() }
     Component.onCompleted: refresh()
@@ -212,6 +228,10 @@ Item {
                     RowLayout {
                         spacing: 6
                         visible: page.isOpen(row.status) || row.status === "error" || row.status === "cancelled"
+                        Widgets.PillButton {
+                            label: "Review"; visible: row.status.indexOf("stop_unconfirmed_") === 0 || row.status === "execution_unconfirmed"
+                            onClicked: { page.reviewTaskId = row.tid; reviewDialog.open() }
+                        }
                         Widgets.PillButton {
                             label: "Hold"; visible: ["pending", "running", "waiting"].indexOf(row.status) >= 0
                             onClicked: bridge.taskAction("hold", row.tid)

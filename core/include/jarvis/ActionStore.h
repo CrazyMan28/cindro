@@ -67,6 +67,7 @@ public:
     QVector<ActionRow> deliverable(qint64 now, int limit);
     bool startDelivery(const ActionRow &action, qint64 now);
     void acknowledge(const QString &id);
+    bool acknowledgeSession(const QString &session);
     void prune(qint64 cutoff);
 
 private:

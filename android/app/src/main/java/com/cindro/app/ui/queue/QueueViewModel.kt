@@ -54,13 +54,14 @@ class QueueViewModel(private val repo: JarvisRepository) : ViewModel() {
 
     /** E06.10 controls call the real task.* API, then re-sync. */
     fun action(action: String, id: String) = mutate { repo.taskAction(action, id) }
+    fun reconcile(id: String) = mutate { repo.taskReconcile(id) }
     fun reassign(id: String, affinity: String) = mutate { repo.taskReassign(id, affinity) }
 
     private fun mutate(block: suspend () -> Unit) {
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { block() } }
+                .onSuccess { refresh() }
                 .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
-            refresh()
         }
     }
 

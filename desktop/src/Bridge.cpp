@@ -2500,6 +2500,12 @@ void Bridge::taskReassign(const QString &id, const QString &affinity)
             QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("device_affinity"), affinity}});
 }
 
+void Bridge::taskReconcile(const QString &id)
+{
+    if (!id.isEmpty())
+        request(QStringLiteral("task.reconcile"), QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("confirmed_stopped"), true}});
+}
+
 void Bridge::taskCreate(const QString &title, const QString &prompt)
 {
     if (prompt.trimmed().isEmpty())

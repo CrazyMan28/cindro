@@ -66,6 +66,9 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
     };
     if (!m_actions.isOpen())
         return fail("action_unavailable", QStringLiteral("The action service is unavailable."));
+    const auto unconfirmedTask = m_kanban.hasUnconfirmedStop(row.id);
+    if (!unconfirmedTask || *unconfirmedTask || row.state == QStringLiteral("worker_uncertain"))
+        return fail("unconfirmed", QStringLiteral("The previous work outcome is unconfirmed; check it before starting another action."));
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const QString task = m_actionTasks.value(row.id, m_intents.value(row.id).intentId);

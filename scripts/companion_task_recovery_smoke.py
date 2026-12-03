@@ -10,7 +10,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from chatgpt_login_smoke import FAKE_APP_SERVER, fake_codex
-from smoke_lib import Daemon, control, find_jarvisd, finish, ok, wait_for
+from smoke_lib import Daemon, control, find_jarvisd, finish, ok, pair_device, wait_for
 
 old = '''        out({"method": "item/completed", "params": {"item": {"type": "agentMessage", "id": "i1", "text": "hello from your ChatGPT plan"}}})
         out({"method": "turn/completed", "params": {"turn": {"id": "t1", "status": "completed"}}})'''
@@ -55,6 +55,36 @@ async def run(binary):
                 action = db.execute("SELECT status FROM actions WHERE id='fixture-pending'").fetchone()
             ok('__error__' in send and '__error__' in cancel and '__error__' in queue_cancel and action == ('authorized',),
                'uncertain execution cannot accept turns, claim cancellation or execute pending actions', (send, cancel, queue_cancel, action))
+            unconfirmed = await admin.call('task.reconcile', {'id': tid})
+            pending = await admin.call('task.reconcile', {'id': tid, 'confirmed_stopped': True})
+            engine = await control(daemon, daemon.engine_token())
+            unauthorized = await engine.call('task.reconcile', {'id': tid, 'confirmed_stopped': True})
+            ok('__error__' in unconfirmed and '__error__' in pending and '__error__' in unauthorized,
+               'reconciliation requires a person, an explicit confirmation and settled actions', (unconfirmed, pending, unauthorized))
+            canceled_action = await admin.call('action.cancel', {'action_id': 'fixture-pending'})
+            with sqlite3.connect(action_db) as db:
+                db.execute("UPDATE actions SET status='uncertain' WHERE id='fixture-pending'")
+            uncertain = await admin.call('task.reconcile', {'id': tid, 'confirmed_stopped': True})
+            ok(uncertain.get('__error__', {}).get('code') == 'actions_unsettled',
+               'unknown action outcome still blocks reconciliation', uncertain)
+            with sqlite3.connect(action_db) as db:
+                db.execute("UPDATE actions SET status='canceled' WHERE id='fixture-pending'")
+            phone, _, _, _ = await pair_device(daemon, admin, 'reconciliation-phone')
+            reconciled = await phone.call('task.reconcile', {'id': tid, 'confirmed_stopped': True})
+            await asyncio.sleep(6)
+            state = (await admin.call('task.get', {'id': tid})).get('task', {})
+            ok('__error__' not in canceled_action and reconciled.get('task', {}).get('status') == 'held' and
+               state.get('status') == 'held' and log.read_text().count('turn/start') == starts,
+               'checked work becomes held without automatically starting a new turn', (canceled_action, reconciled, state))
+            resume = await phone.call('task.resume', {'id': tid})
+            async def explicitly_resumed():
+                row = (await admin.call('task.get', {'id': tid})).get('task', {})
+                return row if row.get('status') == 'running' and log.read_text().count('turn/start') > starts else None
+            resumed = await wait_for(explicitly_resumed, 25)
+            ok('__error__' not in resume and bool(resumed) and resumed.get('attempt') == 2,
+               'reviewed work resumes only after an explicit user request', resumed)
+            await engine.close()
+            await phone.close()
     except Exception as exc:
         import traceback
         traceback.print_exc()

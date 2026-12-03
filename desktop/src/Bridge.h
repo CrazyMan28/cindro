@@ -594,6 +594,7 @@ public:
                                    const QString &clientSecret = QString());
     // action: hold | resume | retry | cancel. Refreshes the list after.
     Q_INVOKABLE void taskAction(const QString &action, const QString &id);
+    Q_INVOKABLE void taskReconcile(const QString &id);
     // affinity: "" (any) | server | laptop | phone
     Q_INVOKABLE void taskReassign(const QString &id, const QString &affinity);
     Q_INVOKABLE void taskCreate(const QString &title, const QString &prompt);

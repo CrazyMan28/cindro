@@ -545,6 +545,44 @@ bool KanbanStore::markInterruptedExecutions(qint64 expiredBefore)
     return true;
 }
 
+bool KanbanStore::reconcileInterrupted(const QString &id, const QString &expectedStatus, const QString &actor)
+{
+    if (expectedStatus != QStringLiteral("execution_unconfirmed") &&
+        expectedStatus != QStringLiteral("stop_unconfirmed_hold") &&
+        expectedStatus != QStringLiteral("stop_unconfirmed_cancel"))
+        return false;
+    if (!m_db.transaction()) {
+        m_lastError = m_db.lastError().text();
+        return false;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const bool canceled = expectedStatus == QStringLiteral("stop_unconfirmed_cancel");
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE work_queue SET status=?,lease_owner='',lease_until=0,heartbeat_at=0,updated=?,ended=? WHERE id=? AND status=?"));
+    q.addBindValue(canceled ? QStringLiteral("cancelled") : QStringLiteral("held"));
+    q.addBindValue(now);
+    q.addBindValue(canceled ? now : 0);
+    q.addBindValue(id);
+    q.addBindValue(expectedStatus);
+    if (!q.exec() || q.numRowsAffected() != 1) {
+        m_lastError = q.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    QSqlQuery audit(m_db);
+    audit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) VALUES(?,?,?,'reconciled',?)"));
+    audit.addBindValue(id);
+    audit.addBindValue(now);
+    audit.addBindValue(actor);
+    audit.addBindValue(QStringLiteral("User confirmed the external work has stopped and reviewed its effects."));
+    if (!audit.exec() || !m_db.commit()) {
+        m_lastError = audit.lastError().isValid() ? audit.lastError().text() : m_db.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    return true;
+}
+
 bool KanbanStore::setPriority(const QString &id, int priority)
 {
     QSqlQuery q(m_db);
