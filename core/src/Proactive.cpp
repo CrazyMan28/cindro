@@ -238,6 +238,17 @@ bool ProactiveStore::finishInvestigation(const QString &botId, qint64 eventSeq, 
     return q.exec() && q.numRowsAffected() == 1;
 }
 
+bool ProactiveStore::abandonInvestigationClaim(const QString &botId, qint64 eventSeq)
+{
+    if (!isOpen()) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE companion_investigations SET state='dismissed' "
+                             "WHERE bot_id=? AND event_seq=? AND state='claimed'"));
+    q.addBindValue(botId);
+    q.addBindValue(eventSeq);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
 QVector<QPair<QString, qint64>> ProactiveStore::recoverInvestigations()
 {
     QVector<QPair<QString, qint64>> result;

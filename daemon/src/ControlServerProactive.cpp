@@ -637,8 +637,7 @@ void ControlServer::processCompanionInvestigations()
                 !structuredTurnReady(sid) || !policyPermits(*liveSession)) {
                 m_audit.record(QStringLiteral("companion.investigation"), false, QStringLiteral("low"),
                                QStringLiteral("Event claim held because authorization or work changed"), sid);
-                m_proactive.finishInvestigation(bot.id, sequence, false);
-                reportUnconfirmedInvestigations();
+                m_proactive.abandonInvestigationClaim(bot.id, sequence);
                 break;
             }
             QJsonObject data{{QStringLiteral("type"), QStringLiteral("companion.investigation")},

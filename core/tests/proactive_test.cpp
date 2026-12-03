@@ -75,6 +75,10 @@ int main(int argc, char **argv)
           "a dismissed wake cannot be recreated by event replay");
     const qint64 s4 = ps.publish(BusEvent{0, "github", "github.check.failed", "gh:check:4", "Another CI failure", {}, 0});
     check(ps.reserveInvestigation("exec", s4, base + 3000), "another event remains queued until budget is available");
+    check(ps.reserveInvestigation("unused", s4, base) &&
+          ps.claimInvestigation("unused", s4, base, 2, 1000) == ProactiveStore::WakeClaim::Claimed &&
+          ps.abandonInvestigationClaim("unused", s4) && !ps.abandonInvestigationClaim("unused", s4),
+          "a claim withdrawn before provider delivery is dismissed without an interrupted-work notice");
     {
         ProactiveStore reopened;
         check(reopened.open(td.filePath("p.db"), "proactive-reopen") &&

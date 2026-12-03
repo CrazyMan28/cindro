@@ -99,6 +99,7 @@ public:
     QVector<qint64> pendingInvestigations(const QString &botId, int limit = 20);
     std::optional<BusEvent> event(qint64 eventSeq);
     bool dismissInvestigation(const QString &botId, qint64 eventSeq);
+    bool abandonInvestigationClaim(const QString &botId, qint64 eventSeq);
     bool finishInvestigation(const QString &botId, qint64 eventSeq, bool completed);
     QVector<QPair<QString, qint64>> recoverInvestigations();
     QVector<QPair<QString, qint64>> unreportedInvestigations(int limit = 100);
