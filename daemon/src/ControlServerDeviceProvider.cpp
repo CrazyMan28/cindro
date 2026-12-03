@@ -731,6 +731,10 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
             return fail("store_error", "Core could not save sharing. Access is withheld; retry in This computer.");
         if (!device && !m_deviceReg.pairProvider(key, client->name, QStringLiteral("laptop"), QStringLiteral("windows")))
             return fail("store_error", "Core could not register this computer. Retry sharing with the same identity.");
+        // Keep the owner's validated installed catalog visible if first startup
+        // is interrupted. Execution still requires a live provider-signed report.
+        if ((!device || device->providerReport.isEmpty()) && !m_deviceReg.setProviderReport(id, *report, 0))
+            return fail("store_error", "Core could not save this computer's capabilities. Retry sharing with the same identity.");
         const auto group = deviceGroup(id);
         const auto grants = m_policy.grants();
         bool saved = true;

@@ -5,6 +5,7 @@ fixture. It does not claim to exercise a GUI, Core or physical desktop.
 """
 from contextlib import nullcontext
 import base64
+import csv
 import json
 from pathlib import Path
 import sys
@@ -74,6 +75,15 @@ def test_entire_windows_catalog_is_preserved(setup):
     assert {"desktop_screenshot", "mouse_click", "key_press", "ui_tree", "screen_ocr", "sheet_read_range", "word_insert", "excel_read_range"} <= catalog["windows_real"]
     assert {"browser_lend_begin", "browser_click", "browser_screenshot", "browser_upload", "browser_download"} <= catalog["windows_chrome"]
     assert sum(map(len, catalog.values())) >= 118
+    matrix = Path(__file__).resolve().parents[3] / "docs" / "WINDOWS_PROVIDER_TOOL_MATRIX.tsv"
+    with matrix.open(encoding="utf-8", newline="") as stream:
+        expected = {row["tool"]: {name.strip() for name in row["Windows provider availability"].split(",")}
+                    for row in csv.DictReader(stream, delimiter="\t") if row["Windows provider availability"].startswith("windows_")}
+    actual = {}
+    for environment, names in catalog.items():
+        for name in names:
+            actual.setdefault(name, set()).add(environment)
+    assert actual == expected  # independent per-tool disposition/scope contract
 
 
 def test_existing_enrollment_keeps_identity_and_needs_explicit_choices(setup):
@@ -96,7 +106,7 @@ def test_permission_validation_and_no_implicit_enrollment(setup):
     path, pending, request, settings = setup
     assert not provider._desktop_setup(path, pending, None, request | {"settings": settings | {"enabled": False}})["enrolled"]
     assert not path.exists()
-    for patch in ({"real": "true"}, {"origins": ["https://example.com/path"]}, {"files": True}, {"bots": [1]}, {"code": "123456"}):
+    for patch in ({"real": "true"}, {"downloads": True}, {"office": True, "directories": [str(path.parent)]}, {"origins": ["https://example.com/path"]}, {"files": True}, {"bots": [1]}, {"code": "123456"}):
         with pytest.raises(ValueError):
             provider._desktop_setup(path, pending, None, request | {"settings": settings | patch})
     assert not path.exists()

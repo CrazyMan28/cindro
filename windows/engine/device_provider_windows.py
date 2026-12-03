@@ -354,6 +354,8 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
         if config and not {"identity", "device_id", "core_fingerprint"} <= config.keys():
             return {"enrolled": False, "enabled": False, "damaged": True, "reset_requested": request.get("reset") is True}
         other_core = bool(config) and config.get("core_fingerprint") != fingerprint
+        if not config and isinstance(settings, dict) and settings.get("enabled") is False:
+            return {"enrolled": False, "enabled": False}
         if request.get("supervise") is True:
             if config and not other_core and not config.get("setup_pending"):
                 _start_enrolled_provider()
@@ -389,6 +391,10 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
                 raise ValueError("Choose existing local folders with absolute paths.")
             if any(settings[k] for k in ("files", "office", "uploads")) and not paths:
                 raise ValueError("Choose folders before sharing files, Office documents or Chrome uploads.")
+            if settings["office"] and not settings["real"]:
+                raise ValueError("Office automation needs desktop control with local consent. Enable desktop control before sharing Office.")
+            if (settings["uploads"] or settings["downloads"]) and not origins:
+                raise ValueError("Choose Chrome origins before sharing uploads or downloads.")
             if not config:
                 if not settings["enabled"]:
                     return {"enrolled": False, "enabled": False}

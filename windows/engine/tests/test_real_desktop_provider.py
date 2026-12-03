@@ -221,7 +221,7 @@ def test_windows_lent_notepad_input_accessibility_and_ocr(verify_ocr):
             assert any(app["name"].casefold() == "notepad" for app in names), names
             before = {row["id"] for row in (await call("window_list"))["windows"]}
             notepad = next(app for app in names if app["name"].casefold() == "notepad")
-            await call("app_launch", **notepad, wait_for_window=False)
+            await call("app_launch", app=notepad["name"], app_ref=notepad["app_ref"], wait_for_window=False)
             deadline = time.monotonic() + 8
             window = None
             while time.monotonic() < deadline and not window:

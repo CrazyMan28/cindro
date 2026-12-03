@@ -375,13 +375,13 @@ Item {
                 Layout.fillWidth: true
                 visible: deviceStudio.expanded && deviceStudio.canPair
                 Btn {
-                    text: qsTr("Generate Windows tool code")
+                    text: qsTr("Generate managed-provider code")
                     onClicked: bridge.policyCall("mcp.provider.pair_start", {})
                 }
                 Text {
                     Layout.fillWidth: true
                     visible: !!deviceStudio.enrollment.code
-                    text: qsTr("Enter %1 in Settings → This computer on the Windows laptop.").arg(deviceStudio.enrollment.code || "")
+                    text: qsTr("Managed-provider enrollment code: %1. Paired Windows apps use Settings → This computer without another code.").arg(deviceStudio.enrollment.code || "")
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
                     color: Tokens.fg

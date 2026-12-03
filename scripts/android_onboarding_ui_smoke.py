@@ -104,7 +104,14 @@ class Device:
         await self.tap(field, resource=True)
         if previous:
             await self.run("shell", "input", "keyevent", "123", *["67"] * len(previous))
-        await self.run("shell", "input", "text", text.replace(" ", "%s"))
+        # adb can finish injecting before Compose has consumed a long burst.
+        # Synchronize bounded chunks with the actual EditText before dismissing
+        # the IME or sending; otherwise the test submits a truncated prompt.
+        for offset in range(0, len(text), 8):
+            await self.run("shell", "input", "text", text[offset:offset + 8].replace(" ", "%s"))
+            expected = text[:offset + 8]
+            await self.wait_matching(f"complete input in {field}", lambda node:
+                node.attrib.get("resource-id") == field and self.label(node) == expected)
         await self.run("shell", "input", "keyevent", "4")
 
     async def replace_description(self, field, original, updated):
