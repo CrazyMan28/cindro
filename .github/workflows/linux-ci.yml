@@ -158,6 +158,15 @@ jobs:
           runuser -u cindro-test -- python3 scripts/linux_desktop_observation_smoke.py --separate-namespace
           runuser -u cindro-test -- python3 scripts/office_uno_smoke.py
 
+      - name: Real Core desktop relay and repeated expanded view subscriptions
+        env:
+          PYTHONPATH: ""
+        run: |
+          python3 -m pip install uv
+          python3 -m venv --system-site-packages /tmp/cindro-relay-engine
+          runuser -u cindro-test -- python3 scripts/desktop_relay_smoke.py \
+            --jarvisd "$GITHUB_WORKSPACE/build/daemon/jarvisd" --engine-venv /tmp/cindro-relay-engine
+
   # ---------------------------------------------------------------------------
   # Redesign gates (E01/E02). Small, independent jobs; the build-test job above is unchanged.
   # Hosted runners don't export a host PYTHONPATH, but blank it anyway (AGENTS.md: it breaks venvs).

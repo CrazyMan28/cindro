@@ -14,6 +14,24 @@ import pytest
 import backend_windows as bw
 
 
+@pytest.mark.parametrize("width,quality,size,sampling", [
+    (1920, 85, (1600, 1000), 0), (800, 85, (800, 500), 0), (320, 60, (320, 200), 2),
+])
+def test_desktop_frame_resolution_and_text_chroma(monkeypatch, width, quality, size, sampling):
+    import io
+    from types import SimpleNamespace
+    from PIL import Image, ImageDraw, JpegImagePlugin
+
+    pixels = Image.new("RGB", (1600, 1000), "white")
+    ImageDraw.Draw(pixels).text((20, 20), "Readable desktop text 0123456789", fill="blue")
+    monkeypatch.setattr(bw, "get_session", lambda which: SimpleNamespace(
+        outputs=[True], bbox={"x": 0, "y": 0, "w": 1600, "h": 1000}))
+    monkeypatch.setattr(bw, "_grab_region", lambda rect: pixels.copy())
+    result = Image.open(io.BytesIO(bw.grab_jpeg_frame("agent", width=width, quality=quality)))
+    assert result.size == size
+    assert JpegImagePlugin.get_sampling(result) == sampling
+
+
 # ---------------------------------------------------------------------------
 # (a) absolute-coordinate normalization math  (desktop px -> 0..65535)
 # ---------------------------------------------------------------------------

@@ -114,15 +114,24 @@ async def verify(daemon):
         mobile = await mirror("mirror.start", {"session_id": session})
         ok(mobile["session_id"] == session and "watch_id" not in mobile, "Phone mirror response remains compatible")
         watch = await call("desktop.watch", {"session_id": session, "mode": "live", "width": 2000, "fps": 100})
-        ok(watch["fps"] == 4 and watch["width"] == 960, "Live capture is capped")
+        ok(watch["fps"] == 4 and watch["width"] == 1920, "Expanded capture negotiates the high-resolution cap")
         width, height = await read_frame(client.ws, watch["watch_id"])
-        ok(width == 960 and height > 0, "Remote client decoded real Sway live frame")
+        ok(width == min(1920, ready["width"]) and width > 960 and height > 0,
+           "Remote client decodes native-resolution Sway frames instead of an enlarged thumbnail")
         width, height = await read_frame(phone.ws, session, legacy=True)
         ok(width == 960 and height > 0, "Phone decoded real Sway video with legacy framing")
         await mirror("mirror.stop", {"session_id": session})
         width, _ = await read_frame(client.ws, watch["watch_id"])
-        ok(width == 960, "Stopping the phone stream leaves the desktop stream running")
+        ok(width == min(1920, ready["width"]), "Stopping the phone stream leaves the desktop stream running")
         await call("desktop.unwatch", {"watch_id": watch["watch_id"]})
+
+        for _ in range(5):
+            for mode, size in (("live", 1600), ("thumb", 320)):
+                reopened = await call("desktop.watch", {"session_id": session, "mode": mode, "width": size})
+                width, height = await read_frame(client.ws, reopened["watch_id"])
+                assert width == min(size, ready["width"]) and height > 0
+                await call("desktop.unwatch", {"watch_id": reopened["watch_id"]})
+        ok(True, "Real Core and capture survive repeated expanded/thumbnail subscription lifecycles")
 
         second = await admin.call("session.create", {"profile": "coworker", "target": "agent",
                                                    "title": "Second conversation on the same desktop"}, timeout=60)

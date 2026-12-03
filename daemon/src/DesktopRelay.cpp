@@ -172,11 +172,11 @@ void DesktopRelay::capture(const AgentDesktopInfo &source, const QList<Viewer> &
                 if (size.width() <= requested) {
                     renditions.insert(requested, image);
                 } else {
-                reader.setScaledSize(QSize(requested, qMax(1, qRound(double(size.height()) * requested / size.width()))));
-                const QImage reduced = reader.read();
-                QBuffer output(&renditions[requested]);
-                output.open(QIODevice::WriteOnly);
-                reduced.save(&output, "JPEG", requested > 320 ? 85 : 60);
+                    reader.setScaledSize(QSize(requested, qMax(1, qRound(double(size.height()) * requested / size.width()))));
+                    const QImage reduced = reader.read();
+                    QBuffer output(&renditions[requested]);
+                    output.open(QIODevice::WriteOnly);
+                    reduced.save(&output, "JPEG", requested > 320 ? 85 : 60);
                 }
             }
             const QByteArray jpeg = renditions.value(requested);

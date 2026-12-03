@@ -122,6 +122,8 @@ int main(int argc, char **argv)
                 delay = 100; // Exercise close/reopen while watch creation is in flight.
             } else if (method == "desktop.unwatch") {
                 result.insert("removed", relay.unwatch(socket, params.value("watch_id").toString()));
+            } else if (method == "agent_desktop.info") {
+                result = {{"up", true}, {"session_id", "fixture-session"}, {"width", 1600}, {"height", 1000}};
             }
             const QJsonObject reply{{"v", 1}, {"id", req.value("id")}, {"ok", true}, {"result", result}};
             QTimer::singleShot(delay, socket, [socket, reply] {
@@ -188,20 +190,29 @@ int main(int argc, char **argv)
     // A legacy expanded view borrows the mirror while the thumbnail already
     // owns it. Hiding/destroying either view must release only its own lease.
     bridge.openSession("fixture-session");
-    QObject preview;
-    auto expandedOwner = std::make_unique<QObject>();
-    bridge.watchMirror(&preview, true, 320);
-    bridge.watchMirror(expandedOwner.get(), true, 1600);
+    REQUIRE(until([&] { return bridge.hasAgentDesktop(); }));
+    QQmlComponent peekComponent(&engine);
+    peekComponent.loadFromModule("CindroSidebar", "AgentPeek");
+    std::unique_ptr<QObject> preview(peekComponent.createWithInitialProperties({{"width", 300}, {"height", 200}}));
+    if (!preview) std::fprintf(stderr, "%s\n", qPrintable(peekComponent.errorString()));
+    REQUIRE(preview);
+    qobject_cast<QQuickItem *>(preview.get())->setParentItem(window.contentItem());
+    REQUIRE(until([&] { return bridge.mirroring() && bridge.frameSeq() > 0; }));
+    big->setProperty("botId", "");
+    big->setProperty("open", true);
     REQUIRE(until([&] { return bridge.frameSeq() > 0; }));
-    bridge.watchMirror(&preview, false);
+    preview->setProperty("visible", false);
     REQUIRE(bridge.mirroring());
     int seq = bridge.frameSeq();
     REQUIRE(until([&] { return bridge.frameSeq() > seq; }));
-    expandedOwner.reset();
+    preview.reset(); // Destruction cannot stop the expanded view either.
+    REQUIRE(bridge.mirroring());
+    big->setProperty("open", false);
     REQUIRE(!bridge.mirroring());
 
     // A disconnect invalidates socket-owned watches and all QML render state.
     cap = 1920;
+    big->setProperty("botId", "exec");
     big->setProperty("open", true);
     REQUIRE(until([&] { return expanded->property("live").toBool(); }));
     peer->close();
