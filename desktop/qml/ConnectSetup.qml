@@ -144,9 +144,22 @@ Rectangle {
                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: cs.step = "found" } }
                 }
 
+                // The same controls used by existing paired installations.
+                ScrollView {
+                    visible: cs.step === "lend" && Qt.platform.os === "windows"
+                    Layout.fillWidth: true; Layout.preferredHeight: Math.min(520, cs.height - 220)
+                    clip: true
+                    Loader {
+                        width: parent.width
+                        active: cs.step === "lend" && Qt.platform.os === "windows" && !cs.demo
+                        sourceComponent: Component { WindowsSharing { onSaved: cs.step = "connected" } }
+                    }
+                }
+                Btn { visible: cs.step === "lend" && Qt.platform.os === "windows"; text: qsTr("Continue without sharing")
+                      onClicked: cs.step = "connected" }
                 // lend: what this computer lends while it's on
                 ColumnLayout {
-                    visible: cs.step === "lend"
+                    visible: cs.step === "lend" && Qt.platform.os !== "windows"
                     Layout.fillWidth: true; spacing: 10
                     Rectangle {
                         Layout.fillWidth: true; implicitHeight: lendCol.implicitHeight + 12; radius: 16; color: Tokens.s1; border.width: 1; border.color: Tokens.line

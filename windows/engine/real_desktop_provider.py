@@ -15,6 +15,7 @@ import threading
 import time
 
 from computer_use_mcp.device_provider import OperationUncertain
+from computer_use_mcp import selfheal
 
 import backend_windows
 import office_device_tools as office
@@ -115,7 +116,11 @@ class InteractiveDesktop:
         info.size = ctypes.sizeof(info)
         if not process or not self.user32.GetGUIThreadInfo(thread, ctypes.byref(info)) or info.active != hwnd:
             raise PermissionError("Windows could not identify the foreground focus")
-        identity = (hwnd, thread, process, info.focus, win32gui.GetClassName(hwnd), win32gui.GetWindowText(hwnd))
+        # Titles are presentation: typing can add an unsaved marker or rename
+        # a document. Bind the real window and focused control instead, so an
+        # authorized edit does not invalidate itself after its first character.
+        # Hardware takeover still revokes the lease before further injection.
+        identity = (hwnd, thread, process, info.focus, win32gui.GetClassName(hwnd))
         if win32gui.GetForegroundWindow() != hwnd:
             raise PermissionError("The foreground application changed")
         return hwnd, hashlib.sha256(json.dumps(identity).encode()).hexdigest()
@@ -364,6 +369,7 @@ class WindowsRealDesktop:
 
         def run():
             token = backend_windows.input_permit.set(permit_target)
+            retry_token = selfheal.retry_allowed.set(False)
             pointer_token = None
             try:
                 if name in office._TOOLS and self.office_paths is not None:
@@ -395,6 +401,7 @@ class WindowsRealDesktop:
             except PermissionError:
                 raise OperationUncertain("Real desktop control ended during execution") from None
             finally:
+                selfheal.retry_allowed.reset(retry_token)
                 if pointer_token is not None:
                     backend_windows.pointer_permit.reset(pointer_token)
                 backend_windows.input_permit.reset(token)

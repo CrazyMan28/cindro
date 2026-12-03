@@ -35,3 +35,8 @@ Run the gateway fixture with `env -u PYTHONPATH uv run --with pynacl --with 'web
 ## Security review follow-up
 
 Two independent source reviews covered Core transport and policy, and the native Windows and Chrome lending boundary. The follow-up hardens exact-operation policy checks, persistent permission writes, recovery of interrupted enrollment, Windows window and app binding, scoped Office document handling, Chrome navigation and observation, and hand-back. It also keeps legacy Outpost shell and capture under operator control on Core. The execution results above refer to earlier revisions. The review follow-up has source and syntax checks only. Windows, Chrome, Office and permanent-provider acceptance of this revision remain open.
+
+
+## Windows product integration follow-up
+
+See [the PR #772 integration audit](WINDOWS_LENDING_INTEGRATION.md) for the one-pair Settings workflow, scoped security changes, current test evidence and remaining physical acceptance. Earlier verification above does not establish acceptance of this follow-up.

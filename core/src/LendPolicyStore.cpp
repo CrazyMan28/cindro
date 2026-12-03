@@ -15,6 +15,7 @@ QJsonObject DeviceLend::toJson() const
     QJsonObject o;
     o.insert(QStringLiteral("files"), files);
     o.insert(QStringLiteral("desktop"), desktop);
+    o.insert(QStringLiteral("provider_computer"), providerComputer);
     o.insert(QStringLiteral("claude"), claude);
     o.insert(QStringLiteral("exec"), exec);
     o.insert(QStringLiteral("real"), real);
@@ -41,6 +42,7 @@ DeviceLend DeviceLend::fromJson(const QJsonObject &o)
     DeviceLend d;
     d.files = o.value(QStringLiteral("files")).toBool(false);
     d.desktop = o.value(QStringLiteral("desktop")).toBool(false);
+    d.providerComputer = o.value(QStringLiteral("provider_computer")).toBool(false);
     d.claude = o.value(QStringLiteral("claude")).toBool(false);
     d.exec = o.value(QStringLiteral("exec")).toBool(false);
     d.real = o.value(QStringLiteral("real")).toString() == QStringLiteral("ask")
@@ -114,7 +116,7 @@ bool LendPolicyStore::set(const QString &deviceId, const QJsonObject &patch, QSt
 {
     static const QStringList kBools = {QStringLiteral("files"), QStringLiteral("desktop"),
                                        QStringLiteral("claude"), QStringLiteral("exec"),
-                                       QStringLiteral("paused")};
+                                       QStringLiteral("paused"), QStringLiteral("provider_computer")};
     static const QStringList kLists = {QStringLiteral("apps"), QStringLiteral("approved_dirs")};
     if (deviceId.isEmpty()) {
         if (err)

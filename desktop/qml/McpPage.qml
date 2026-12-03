@@ -284,19 +284,33 @@ Item {
             property var devices: []
             property var bots: []
             property bool canApprove: false
+            property bool canPair: false
+            property bool loading: false
             property string error: ""
             property var rotation: ({})
+            property var enrollment: ({})
 
             Timer {
                 id: rotateExpiry
                 onTriggered: deviceStudio.rotation = ({})
             }
 
-            function refresh() { bridge.policyCall("mcp.studio.devices", {}) }
+            Timer {
+                id: enrollmentExpiry
+                onTriggered: deviceStudio.enrollment = ({})
+            }
+
+            function refresh() {
+                loading = true
+                bridge.policyCall("mcp.studio.devices", {})
+            }
 
             Connections {
                 target: bridge
                 function onDevicesChanged() {
+                    if (deviceStudio.expanded && bridge.connected) deviceStudio.refresh()
+                }
+                function onConnectedChanged() {
                     if (deviceStudio.expanded && bridge.connected) deviceStudio.refresh()
                 }
                 function onPolicyChanged() {
@@ -307,13 +321,22 @@ Item {
                 }
                 function onPolicyResult(method, result, error) {
                     if (method === "mcp.studio.devices") {
+                        deviceStudio.loading = false
                         deviceStudio.devices = (result.devices || []).filter(device => device.protocol_version > 0)
                         deviceStudio.bots = result.bots || []
                         deviceStudio.canApprove = result.can_approve === true
+                        deviceStudio.canPair = result.can_pair === true
                         deviceStudio.error = error
                     } else if (method === "mcp.provider.approve") {
                         if (error) deviceStudio.error = error
                         else deviceStudio.refresh()
+                    } else if (method === "mcp.provider.pair_start") {
+                        deviceStudio.error = error
+                        if (!error) {
+                            deviceStudio.enrollment = result
+                            enrollmentExpiry.interval = Math.max(1, result.expires_at - Date.now())
+                            enrollmentExpiry.restart()
+                        }
                     } else if (method === "mcp.provider.rotate_start") {
                         if (error) deviceStudio.error = error
                         else {
@@ -331,16 +354,38 @@ Item {
                 onClicked: {
                     deviceStudio.expanded = !deviceStudio.expanded
                     if (deviceStudio.expanded) deviceStudio.refresh()
-                    else deviceStudio.rotation = ({})
+                    else {
+                        deviceStudio.rotation = ({})
+                        deviceStudio.enrollment = ({})
+                    }
                 }
             }
             Text {
                 Layout.fillWidth: true
-                visible: deviceStudio.expanded && (deviceStudio.error.length > 0 || deviceStudio.devices.length === 0)
-                text: deviceStudio.error || qsTr("No capability providers are enrolled.")
+                visible: deviceStudio.expanded && (deviceStudio.loading || deviceStudio.error.length > 0 || deviceStudio.devices.length === 0)
+                text: deviceStudio.loading ? qsTr("Checking Core for enrolled providers…")
+                      : deviceStudio.error || (Qt.platform.os === "windows" && bridge.remoteConfigured
+                          ? qsTr("Core has no enrolled tool providers. Open Settings → This computer, choose capabilities and authorize your bots. Your existing pairing is enough.")
+                          : qsTr("Core has no enrolled tool providers."))
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 color: Tokens.mut
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: deviceStudio.expanded && deviceStudio.canPair
+                Btn {
+                    text: qsTr("Generate managed-provider code")
+                    onClicked: bridge.policyCall("mcp.provider.pair_start", {})
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!deviceStudio.enrollment.code
+                    text: qsTr("Managed-provider enrollment code: %1. Paired Windows apps use Settings → This computer without another code.").arg(deviceStudio.enrollment.code || "")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    color: Tokens.fg
+                }
             }
             ScrollView {
                 id: deviceScroll
@@ -560,7 +605,15 @@ Item {
                     onClicked: { studio.open = !studio.open; if (studio.open) bridge.policyCall("mcp.studio.matrix", {}) }
                 }
             }
-            Text { visible: studio.err.length > 0; text: studio.err; color: Theme.amber; font.pixelSize: 11 }
+            Text {
+                Layout.fillWidth: true
+                visible: studio.open && studio.err.length > 0
+                text: studio.err
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: Theme.amber
+                font.pixelSize: 11
+            }
             Repeater {
                 model: studio.open ? (studio.matrix.servers || []) : []
                 delegate: Rectangle {

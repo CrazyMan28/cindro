@@ -47,6 +47,7 @@
 #include <QTextDocument>
 #include <QTextFragment>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QClipboard>
 #include <QDataStream>
@@ -695,6 +696,125 @@ void Bridge::pairWithServer(const QString &url, const QString &code)
     connectToDaemon();
 }
 
+#ifdef Q_OS_WIN
+namespace {
+void runWindowsSharingEngine(QObject *owner, const QJsonObject &request,
+                             std::function<void(QJsonObject, QString)> done)
+{
+    const auto program = QCoreApplication::applicationDirPath() + QStringLiteral("/engine/jarvis-engine.exe");
+    if (!QFileInfo::exists(program)) {
+        done({}, QObject::tr("The Windows sharing engine is missing. Repair the Cindro installation."));
+        return;
+    }
+    auto *process = new QProcess(owner);
+    auto *timeout = new QTimer(process);
+    timeout->setSingleShot(true);
+    QObject::connect(timeout, &QTimer::timeout, process, &QProcess::kill);
+    QObject::connect(process, &QProcess::started, process, [process, request] {
+        process->write(QJsonDocument(request).toJson(QJsonDocument::Compact));
+        process->closeWriteChannel();
+    });
+    QObject::connect(process, &QProcess::errorOccurred, owner, [process, done](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            done({}, QObject::tr("Could not start Windows sharing. Repair the Cindro installation."));
+            process->deleteLater();
+        }
+    });
+    QObject::connect(process, &QProcess::finished, owner, [process, timeout, done](int code, QProcess::ExitStatus status) {
+        const bool expired = !timeout->isActive();
+        timeout->stop();
+        const auto reply = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
+        const auto error = status != QProcess::NormalExit || code != 0 || reply.isEmpty()
+            ? (expired ? QObject::tr("Windows sharing timed out. Check your connection and retry.")
+                       : QObject::tr("Windows sharing could not finish. Retry from This computer."))
+            : reply.value(QStringLiteral("error")).toString();
+        done(reply, error);
+        process->deleteLater();
+    });
+    process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) { args->flags |= CREATE_NO_WINDOW; });
+    timeout->start(45000);
+    process->start(program, {QStringLiteral("--device-provider"), QStringLiteral("--desktop-setup")});
+}
+}
+#endif
+
+void Bridge::windowsProviderSetup(const QVariantMap &settings)
+{
+#ifdef Q_OS_WIN
+    if (m_windowsProviderBusy)
+        return;
+    const auto key = QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    const auto clientId = m_remote.deviceId();
+    if (!m_remote.configured() || key.size() != 32) {
+        emit windowsProviderSetupResult({}, tr("Pair this Windows app with Core before sharing."));
+        return;
+    }
+    m_windowsProviderBusy = true;
+    const auto finish = [this](const QVariantMap &status, const QString &error) {
+        m_windowsProviderBusy = false;
+        emit windowsProviderSetupResult(status, error);
+    };
+    QJsonObject input{{QStringLiteral("core_url"), m_remote.url()}, {QStringLiteral("client_id"), clientId},
+        {QStringLiteral("fingerprint"), QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex())}};
+    if (settings.value(QStringLiteral("reset")).toBool())
+        input.insert(QStringLiteral("reset"), true);
+    else if (!settings.isEmpty())
+        input.insert(QStringLiteral("settings"), QJsonObject::fromVariantMap(settings));
+    runWindowsSharingEngine(this, input, [this, input, clientId, finish](QJsonObject local, QString error) {
+        if (!error.isEmpty()) { finish({}, error); return; }
+        if (clientId != m_remote.deviceId() || input.value(QStringLiteral("core_url")).toString() != m_remote.url() ||
+            input.value(QStringLiteral("fingerprint")).toString() != QString::fromLatin1(QCryptographicHash::hash(
+                QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1()), QCryptographicHash::Sha256).toHex())) {
+            finish({}, tr("Core pairing changed. Reopen This computer.")); return;
+        }
+        const auto registration = local.take(QStringLiteral("registration")).toObject();
+        const auto method = local.value(QStringLiteral("reset_requested")).toBool() ? QStringLiteral("mcp.provider.self.reset")
+            : registration.isEmpty() ? QStringLiteral("mcp.provider.self.status")
+            : QStringLiteral("mcp.provider.self.configure");
+        const int rpc = callWith(method, registration.toVariantMap(),
+            [this, input, local, registration, clientId, finish](bool ok, const QVariantMap &result, const QString &why) {
+                if (!ok) { finish(local.toVariantMap(), why + tr(" Retry in Settings → This computer; update Core if it does not support sharing.")); return; }
+                if (clientId != m_remote.deviceId() || input.value(QStringLiteral("core_url")).toString() != m_remote.url() ||
+            input.value(QStringLiteral("fingerprint")).toString() != QString::fromLatin1(QCryptographicHash::hash(
+                QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1()), QCryptographicHash::Sha256).toHex())) {
+            finish({}, tr("Core pairing changed. Reopen This computer.")); return;
+        }
+                auto complete = [local, result, finish](QJsonObject committed, const QString &error) {
+                    auto status = committed.isEmpty() ? local.toVariantMap() : committed.toVariantMap();
+                    status.insert(QStringLiteral("core"), result);
+                    finish(status, error);
+                };
+                if (local.value(QStringLiteral("reset_requested")).toBool() || !registration.isEmpty()) {
+                    auto ack = input;
+                    ack.remove(QStringLiteral("settings"));
+                    ack.remove(QStringLiteral("reset"));
+                    if (local.value(QStringLiteral("reset_requested")).toBool())
+                        ack.insert(QStringLiteral("forget"), true);
+                    else {
+                        ack.insert(QStringLiteral("ack_revision"), local.value(QStringLiteral("revision")));
+                        for (const auto &entry : result.value(QStringLiteral("devices")).toList()) {
+                            const auto device = entry.toMap();
+                            if (device.value(QStringLiteral("device_id")).toString() == local.value(QStringLiteral("device_id")).toString())
+                                ack.insert(QStringLiteral("minimum_revision"), QJsonValue::fromVariant(device.value(QStringLiteral("setup_revision"))));
+                        }
+                    }
+                    runWindowsSharingEngine(this, ack, complete);
+                } else {
+                    complete({}, {});
+                }
+            });
+        if (rpc >= 0)
+            QTimer::singleShot(20000, this, [this, rpc] {
+                if (auto reply = m_callbacks.take(rpc))
+                    reply(false, {}, tr("Core did not respond. Your local sharing choices are saved."));
+            });
+    });
+#else
+    Q_UNUSED(settings)
+    emit windowsProviderSetupResult({}, tr("Windows sharing runs on the Windows computer."));
+#endif
+}
+
 void Bridge::forgetServer()
 {
     m_remote.forget();
@@ -762,6 +882,25 @@ bool Bridge::handleRemoteHandshake(const QJsonObject &obj)
         }
         m_remoteAuthed = true;
         onSessionReady();
+#ifdef Q_OS_WIN
+        // Reconcile interrupted setup and the installed catalog on reconnect.
+        windowsProviderSetup({});
+        if (!m_windowsProviderWatchdog) {
+            m_windowsProviderWatchdog = new QTimer(this);
+            m_windowsProviderWatchdog->setInterval(30000);
+            connect(m_windowsProviderWatchdog, &QTimer::timeout, this, [this] {
+                if (!m_remoteMode || !m_remoteAuthed || m_windowsProviderBusy || !m_remote.configured()) return;
+                const auto key = QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1());
+                runWindowsSharingEngine(this, {{QStringLiteral("core_url"), m_remote.url()},
+                    {QStringLiteral("client_id"), m_remote.deviceId()}, {QStringLiteral("supervise"), true},
+                    {QStringLiteral("fingerprint"), QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex())}},
+                    [this](QJsonObject status, QString error) {
+                        if (error.isEmpty() && status.value(QStringLiteral("pending")).toBool()) windowsProviderSetup({});
+                    });
+            });
+            m_windowsProviderWatchdog->start();
+        }
+#endif
         return true;
     }
     // Only a handshake-level refusal (no request id) ends the attempt; a stray
@@ -2480,6 +2619,7 @@ void Bridge::policyCall(const QString &method, const QVariantMap &params)
         // E24.07 MCP Studio
         QStringLiteral("mcp.studio.matrix"), QStringLiteral("mcp.studio.native"),
         QStringLiteral("mcp.studio.devices"), QStringLiteral("mcp.provider.approve"), QStringLiteral("mcp.provider.rotate_start"),
+        QStringLiteral("mcp.provider.pair_start"), QStringLiteral("mcp.provider.self.status"),
         QStringLiteral("mcp.pins.approve"), QStringLiteral("mcp.pins.list")};
     if (!allowed.contains(method)) {
         emit policyResult(method, {}, QStringLiteral("not a policy method"));
@@ -5786,10 +5926,14 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
             || method == QStringLiteral("intent.active")
             || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))
-            || method == QStringLiteral("mcp.provider.approve") || method == QStringLiteral("mcp.provider.rotate_start")) {
-            emit policyResult(method, {}, code == QStringLiteral("unknown_method")
-                                              ? QStringLiteral("This server has no policy engine yet.")
-                                              : msg);
+            || method.startsWith(QStringLiteral("mcp.provider."))) {
+            QString message = msg;
+            if (code == QStringLiteral("unknown_method")) {
+                message = method.startsWith(QStringLiteral("mcp."))
+                    ? tr("This Core connection does not offer this Tool Studio view.")
+                    : tr("This Core connection does not offer this security setting.");
+            }
+            emit policyResult(method, {}, message);
             return;
         }
         // E06.10: a refused task action (bad_state, an older daemon) shows on the
@@ -6598,7 +6742,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
                || method == QStringLiteral("intent.active")
                || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))
-            || method == QStringLiteral("mcp.provider.approve") || method == QStringLiteral("mcp.provider.rotate_start")) {
+            || method.startsWith(QStringLiteral("mcp.provider."))) {
         emit policyResult(method, result, QString());
     } else if (method == QStringLiteral("devices.overview")) {
         emit devicesOverviewLoaded(result);

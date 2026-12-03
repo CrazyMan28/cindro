@@ -476,7 +476,7 @@ BRIDGE_OPERATIONS = {
 }
 
 CONTENT_OPERATIONS = {
-    "sensitiveSurface": "Detect a sensitive paired Chrome surface before exposing its contents",
+    "sensitiveSurface": "Refuse observation while a visible credential field is present",
     "context": "Resolve control metadata for policy and fingerprint binding",
     "snapshot": "Serialize relevant page elements and stable references for the current snapshot",
     "clickPoint": "Resolve and scroll a targeted element before providing viewport coordinates",
