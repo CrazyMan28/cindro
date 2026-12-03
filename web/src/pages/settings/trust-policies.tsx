@@ -296,11 +296,13 @@ function TrustPoliciesSection() {
                   }
                   onClick={() => void setDefault(a)}
                 >
-                  {a.toUpperCase()}
+                  {a === "ask" ? "Ask by default" : a.toUpperCase()}
                 </button>
               )}
             </For>
           </div>
+
+          <p class="tpol-desc">Run Everything skips Ask by default only within already authorized resources. Explicit Ask and Deny rules, a Deny default, and local consent still apply.</p>
 
           <div class="tpol-rules">
             <Show when={rules().length > 0} fallback={<div class="tpol-empty">No rules yet — everything falls through to the default above.</div>}>

@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import "ModelSettings.js" as Models
-import "Configuration.js" as Configuration
 
 CindroPopup {
     id: panel
@@ -32,19 +31,14 @@ CindroPopup {
         var bot = (snapshot.bots || []).find(entry => (entry.brain_settings || {}).key === roleKey)
         return bot ? bot.brain_settings : settings
     }
-    readonly property var catalog: Models.models(snapshot, chosenProvider)
-    readonly property var capability: catalog.find(m => m.id === chosenModel)
-    readonly property var effortOptions: capability ? (capability.efforts || []) : ((snapshot.efforts || {})[chosenProvider] || [])
+    readonly property var catalog: modelPicker.catalog
+    readonly property var capability: modelPicker.capability
+    readonly property var effortOptions: modelPicker.efforts
     readonly property bool chatRequired: chosenProvider === "api:anthropic" || chosenProvider === "api:gemini"
                                          || (!!capability && capability.tools === false)
     readonly property bool fingerprint: roleKey === "classifier" || roleKey === "escalation"
     readonly property bool hasOverride: !!Models.own(snapshot, roleKey)
     readonly property bool usable: !!chosenProvider && (!chatRequired || chatOnly) && !saving
-    readonly property var providerOptions: [{ key: "", label: "Select a provider" }]
-        .concat(Models.selectableProviders(snapshot, chosenProvider).map(p => ({ key: p, label: Models.name(p) })))
-    readonly property var modelOptions: [{ key: "", label: "Provider default" }]
-        .concat(catalog.map(m => ({ key: m.id, label: m.label || m.display_name || m.name || m.id })))
-        .concat(chosenModel && !capability ? [{ key: chosenModel, label: chosenModel + " · outside catalog" }] : [])
     readonly property var availableFallbacks: (snapshot.profiles || []).filter(p =>
         p.role_key !== roleKey && !p.unsupported && !fallback.includes(p.role_key))
 
@@ -217,11 +211,20 @@ CindroPopup {
                 Layout.fillWidth: true
                 visible: !panel.loading && !!panel.snapshot.providers
                 spacing: 14
-                ModelChoice { label: "Provider"; key: panel.chosenProvider; options: panel.providerOptions; onPicked: value => panel.chooseProvider(value) }
-                ModelChoice {
-                    visible: !!panel.chosenProvider
-                    label: "Model"; key: panel.chosenModel; options: panel.modelOptions; searchable: true
-                    onPicked: value => { panel.dirty = true; panel.chosenModel = value; if (!panel.effortOptions.includes(panel.effort)) panel.effort = "" }
+                ProviderModelPicker {
+                    id: modelPicker
+                    objectName: "botModelPicker"
+                    snapshot: panel.snapshot
+                    selectedProvider: panel.chosenProvider
+                    selectedModel: panel.chosenModel
+                    selectedEffort: panel.effort
+                    onProviderPicked: value => panel.chooseProvider(value)
+                    onModelPicked: value => {
+                        panel.dirty = true
+                        panel.chosenModel = value
+                        if (!Models.efforts(panel.snapshot, panel.chosenProvider, value).includes(panel.effort)) panel.effort = ""
+                    }
+                    onEffortPicked: value => { panel.dirty = true; panel.effort = value }
                 }
                 CindroTextField {
                     Layout.fillWidth: true
@@ -230,12 +233,6 @@ CindroPopup {
                     text: panel.chosenModel
                     onTextEdited: { panel.dirty = true; panel.chosenModel = text }
                     Accessible.name: "Custom model ID"
-                }
-                ModelChoice {
-                    visible: panel.effortOptions.length > 0
-                    label: "Reasoning effort"; key: panel.effort
-                    options: [{ key: "", label: "Provider default" }].concat(panel.effortOptions.map(e => ({ key: e, label: Configuration.reasoningLabel(e) })))
-                    onPicked: value => { panel.dirty = true; panel.effort = value }
                 }
                 Text {
                     visible: !!panel.capability || panel.chatRequired

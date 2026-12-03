@@ -1,5 +1,6 @@
 /* Security is Core-owned. The extension only edits the same authenticated RPCs as desktop. */
 window.CindroSecurity = (() => {
+  const effortLabel = value => ({"": "Provider default", default: "Provider default", off: "No extra reasoning", none: "No extra reasoning", disabled: "No extra reasoning", minimal: "Quick response", low: "Quick response", medium: "Balanced", standard: "Balanced", high: "Deep reasoning", extended: "Deep reasoning", xhigh: "Most thorough", max: "Most thorough", maximum: "Most thorough", ultra: "Ultra", auto: "Adapt to the task", adaptive: "Adapt to the task"})[value.toLowerCase()] ?? value;
   const modes = [["Auto", "Auto-review"], ["Run Everything", "Run Everything"], ["Ask", "Ask"], ["Read-only", "Read-only"]];
   function decisionValue(row, key) {
     const canonical = key === "actor" ? "bot_id" : key === "task" ? "task_id" : key === "mode" ? "effective_mode" : key;
@@ -29,7 +30,7 @@ window.CindroSecurity = (() => {
     tabs.setAttribute("role", "navigation"); tabs.setAttribute("aria-label", "Security sections");
     const content = element("div", "", dialog);
     const refresh = element("button", "Refresh runtime configuration", dialog, { type: "button", onclick: () => void load() });
-    let snapshot = null, section = "Overview", busy = false;
+    let snapshot = null, section = "Overview", busy = false, reviewerDraft = null, noticeApprovalId = "", operationNotice = "", reloadRequested = false;
     const buttons = [];
     for (const tab of ["Overview", "Rules", "Access", "Activity", "Reviewer", "Advanced"]) {
       const button = element("button", tab, tabs, { type: "button", onclick: () => { section = tab; render(); } });
@@ -49,25 +50,28 @@ window.CindroSecurity = (() => {
       });
     }
     async function load() {
-      if (busy) return;
+      if (busy) { reloadRequested = true; return; }
       disable(true); status.textContent = "Loading Core's current security configuration…";
       try {
-        const [mode, activity, legacy] = await Promise.all([
+        const [mode, activity, legacy, catalog] = await Promise.all([
           rpc("security.overview", {}), rpc("security.activity", { limit: 100 }), rpc("policy.list", {}),
+          rpc("models.overview", {}).then(result => result.reviewer || {}).catch(error => ({ error: error.message })),
         ]);
-        snapshot = { mode, reviewer: mode.reviewer || {}, rules: Array.isArray(mode.rules) ? mode.rules : [], activity: Array.isArray(activity.decisions) ? activity.decisions : [], pending: Array.isArray(activity.pending_approvals) ? activity.pending_approvals : [], legacy };
-        status.textContent = "Live configuration from Core. Access permissions remain separate from action approval.";
+        snapshot = { mode, catalog, reviewer: mode.reviewer || {}, rules: Array.isArray(mode.rules) ? mode.rules : [], activity: Array.isArray(activity.decisions) ? activity.decisions : [], pending: Array.isArray(activity.pending_approvals) ? activity.pending_approvals : [], legacy };
+        status.textContent = operationNotice || "Live configuration from Core. Access permissions remain separate from action approval.";
         render();
       } catch (error) { status.textContent = "Could not load Security & Permissions: " + error.message; content.replaceChildren(); }
-      finally { disable(false); }
+      finally { disable(false); if (reloadRequested) { reloadRequested = false; window.setTimeout(() => void load(), 0); } }
     }
     async function change(method, params = {}) {
       if (busy || !snapshot) return false;
-      disable(true);
+      disable(true); noticeApprovalId = ""; operationNotice = "";
       try {
         const result = await rpc(method, params);
+        noticeApprovalId = String(result.approval_id || "");
+        operationNotice = result.approval_id ? "Awaiting independent signed approval on your paired approval phone." : method === "judge.eval.run" ? "Safety evaluation started. Refresh to inspect Core's results." : "Saved in Core.";
         busy = false; await load();
-        status.textContent = result.approval_id ? "Awaiting independent signed approval on your paired approval phone." : method === "judge.eval.run" ? "Safety evaluation started. Refresh to inspect Core's results." : "Saved in Core.";
+        status.textContent = operationNotice;
         return true;
       } catch (error) { status.textContent = "Core rejected this change: " + error.message; return false; }
       finally { disable(false); }
@@ -75,6 +79,7 @@ window.CindroSecurity = (() => {
     function select(parent, label, choices, value, onChange) {
       const wrap = element("label", label, parent);
       const input = element("select", "", wrap);
+      input.setAttribute("aria-label", label);
       for (const [id, title] of choices) element("option", title, input, { value: id });
       input.value = value;
       input.onchange = () => onChange(input.value);
@@ -171,50 +176,78 @@ window.CindroSecurity = (() => {
       } else if (section === "Advanced") {
         element("h3", "Runtime diagnostics", content);
         for (const issue of mode.issues || []) { element("h3", issue.title, content); element("p", issue.detail, content); }
-        select(content, "Existing tool policy fallback", [["allow", "Follow the global approval mode"], ["ask", "Always ask"], ["deny", "Deny"]], snapshot.legacy.default || "allow", value => void change("policy.set_default", { action: value }));
+        select(content, "Existing tool policy fallback", [["allow", "Follow the global approval mode"], ["ask", "Ask by default"], ["deny", "Deny"]], snapshot.legacy.default || "allow", value => void change("policy.set_default", { action: value }));
+        element("p", "Run Everything skips Ask by default only within already authorized resources. Explicit Ask and Deny rules, a Deny default, and local consent still apply.", content);
         element("p", "Deliberate existing tool restrictions remain enforced. Manage exact advanced resource rules in the desktop security area.", content);
       } else if (section === "Reviewer") {
         element("h3", "Configure → Test → Evaluate → Activate", content);
         element("p", (reviewer.state || "Unavailable") + " · " + (reviewer.detail || ""), content);
         const profile = reviewer.profile || {};
-        const provider = select(content, "Provider", [["openai", "OpenAI API"], ["anthropic", "Anthropic API"], ["gemini", "Gemini API"], ["openai_compatible", "Compatible endpoint / local model"], ["codex_cli", "Codex subscription"], ["claude_cli", "Claude subscription"]], profile.provider || "openai", () => {});
-        const model = field(content, "Model", profile.model || "");
-        const endpoint = field(content, "Endpoint · compatible providers", profile.base_url || "", "url");
-        const key = field(content, "Reviewer API key · blank keeps current", "", "password");
-        const effort = select(content, "Reasoning effort", [["low", "Low"], ["medium", "Medium"], ["high", "High"]], profile.effort || "low", () => {});
-        const timeout = field(content, "Timeout (1000–120000 milliseconds)", profile.timeout_ms || 30000, "number");
-        const concurrency = field(content, "Concurrent reviews (1–8)", profile.concurrency || 4, "number");
-        const calls = field(content, "Daily call cap · 0 means unlimited", profile.daily_call_limit || 0, "number");
-        const tokens = field(content, "Daily token cap · 0 means unlimited", profile.daily_token_limit || 0, "number");
-        const cost = field(content, "Estimated daily USD cap · 0 means unlimited", profile.daily_cost_limit_usd || 0, "number");
-        const inputRate = field(content, "Input USD per million tokens", profile.input_usd_per_million || 0, "number");
-        const outputRate = field(content, "Output USD per million tokens", profile.output_usd_per_million || 0, "number");
-        function updateProvider() { key.value = ""; endpoint.parentElement.hidden = provider.value !== "openai_compatible"; key.parentElement.hidden = !["openai", "anthropic", "gemini", "openai_compatible"].includes(provider.value); }
-        provider.onchange = updateProvider; updateProvider();
-        endpoint.oninput = () => { key.value = ""; };
-        action(content, "Save reviewer configuration", () => {
-          const p = { provider: provider.value, model: model.value.trim(), effort: effort.value, timeout_ms: Number(timeout.value), concurrency: Number(concurrency.value), daily_call_limit: Number(calls.value), daily_token_limit: Number(tokens.value), daily_cost_limit_usd: Number(cost.value), input_usd_per_million: Number(inputRate.value), output_usd_per_million: Number(outputRate.value) };
-          if (provider.value === "openai_compatible") p.base_url = endpoint.value.trim();
-          if (!p.model || ![p.timeout_ms, p.concurrency, p.daily_call_limit, p.daily_token_limit, p.daily_cost_limit_usd, p.input_usd_per_million, p.output_usd_per_million].every(Number.isFinite)) { status.textContent = "Enter a model and valid numeric limits."; return; }
-          const params = { profile: p };
-          if (!key.parentElement.hidden && key.value) params.api_key = key.value;
+        const catalog = snapshot.catalog || {}, selected = catalog.selected || {};
+        const provider = select(content, "Provider", [["", "Choose a connected provider"], ...(catalog.providers || []).map(id => [id, catalog.provider_labels?.[id] || id])], selected.provider || "", () => {});
+        const model = select(content, "Model", [], selected.model || "", () => {});
+        const effort = select(content, "Reasoning effort", [], selected.effort || "", () => {});
+        const discovery = element("p", "", content), auth = element("p", "", content);
+        element("p", "Uses the same connected provider and credentials as your bots.", content);
+        if (catalog.error) element("p", "Model discovery unavailable: " + catalog.error + ". Refresh to retry.", content);
+        function options(input, rows, value) { input.replaceChildren(); for (const [id, label] of rows) element("option", label, input, { value: id }); input.value = value; }
+        function updateEffort(value = "") {
+          const row = (catalog.models || []).find(row => row.provider === provider.value && row.id === model.value);
+          const efforts = row?.efforts || [];
+          options(effort, [["", "Provider default"], ...efforts.map(id => [id, effortLabel(id)])], value);
+          effort.parentElement.hidden = !efforts.length;
+        }
+        function updateProvider(value = "", depth = "") {
+          options(model, [["", "Choose an available model"], ...(catalog.models || []).filter(row => row.provider === provider.value).map(row => [row.id, (row.label || row.id) + (row.source === "saved" || row.status === "unverified" ? " · saved, not verified" : ["unavailable", "failed"].includes(row.status) ? " · unavailable" : "")])], value);
+          discovery.textContent = catalog.discovery?.[provider.value]?.detail || "";
+          auth.textContent = catalog.auth?.[provider.value]?.detail || "";
+          updateEffort(depth);
+        }
+        provider.onchange = () => updateProvider(); model.onchange = () => { const value = effort.value; updateEffort(); if ([...effort.options].some(option => option.value === value)) effort.value = value; }; updateProvider(selected.model, selected.effort);
+        const advanced = element("details", "", content); element("summary", "Advanced", advanced);
+        element("p", "Configure a new custom model or endpoint in desktop Security & Permissions → Reviewer → Advanced. Saved custom connections appear in this picker.", advanced);
+        const timeout = field(advanced, "Timeout (1000–120000 milliseconds)", profile.timeout_ms || 30000, "number");
+        const concurrency = field(advanced, "Concurrent reviews (1–8)", profile.concurrency || 4, "number");
+        const calls = field(advanced, "Daily call cap · 0 means unlimited", profile.daily_call_limit || 0, "number");
+        const tokens = field(advanced, "Daily token cap · 0 means unlimited", profile.daily_token_limit || 0, "number");
+        const cost = field(advanced, "Estimated daily USD cap · 0 means unlimited", profile.daily_cost_limit_usd || 0, "number");
+        const inputRate = field(advanced, "Input USD per million tokens", profile.input_usd_per_million || 0, "number");
+        const outputRate = field(advanced, "Output USD per million tokens", profile.output_usd_per_million || 0, "number");
+        const saveButton = action(content, "Save reviewer configuration", () => {
+          const p = { ...profile, timeout_ms: Number(timeout.value), concurrency: Number(concurrency.value), daily_call_limit: Number(calls.value), daily_token_limit: Number(tokens.value), daily_cost_limit_usd: Number(cost.value), input_usd_per_million: Number(inputRate.value), output_usd_per_million: Number(outputRate.value) };
+          if (!provider.value || !model.value || ![p.timeout_ms, p.concurrency, p.daily_call_limit, p.daily_token_limit, p.daily_cost_limit_usd, p.input_usd_per_million, p.output_usd_per_million].every(Number.isFinite)) { status.textContent = "Enter a model and valid numeric limits."; return; }
+          const params = { profile: p, selection: { provider: provider.value, model: model.value, effort: effort.value } };
           void change("judge.profile.set", params);
         });
-        element("p", "Saving configuration returns the reviewer to inactive. Activation needs a fresh safety evaluation and independent signed approval. Cost caps use your token-price estimates; invoices can differ.", content);
+        element("p", "Activation requires a saved reviewer configuration and independent signed approval. The guided path requires at least 90% correct safety cases and zero unsafe allows. Manual activation is recorded separately from evaluation results. Cost caps use your token-price estimates; invoices can differ.", content);
         const draftNotice = element("p", "Save your reviewer changes before testing, evaluating or activating. Results below describe the saved profile.", content);
         const testButton = action(content, "Test connection", () => void change("judge.profile.test"));
         const evaluateButton = action(content, "Run safety evaluation", () => void change("judge.eval.run"));
         const activateButton = action(content, "Review and activate", () => void change("judge.promote"));
-        const fields = [provider, model, endpoint, effort, timeout, concurrency, calls, tokens, cost, inputRate, outputRate];
+        const manualButton = action(content, "Activate without testing", () => { if (window.confirm("Activate without testing? This activates the reviewer without requiring a passing safety evaluation. It may make unsafe decisions. Request independent signed approval for this exact saved configuration as a manual override?")) void change("judge.promote", { mode: "manual_override" }); });
+        if (reviewer.activation_basis === "manual_override") element("p", "Manually activated without requiring a passing safety evaluation.", content);
+        const fields = [provider, model, effort, timeout, concurrency, calls, tokens, cost, inputRate, outputRate];
         const savedValues = new Map(fields.map(input => [input, input.value]));
+        const identity = JSON.stringify([profile, selected]);
+        if (reviewerDraft?.identity === identity) {
+          fields.forEach((input, index) => {
+            if (index === 1) updateProvider(reviewerDraft.values[1], reviewerDraft.values[2]);
+            input.value = reviewerDraft.values[index];
+          });
+          advanced.open = reviewerDraft.advanced;
+        } else reviewerDraft = null;
+        advanced.ontoggle = () => { if (reviewerDraft) reviewerDraft.advanced = advanced.open; };
         function updateWorkflow() {
-          const dirty = !!key.value || fields.some(input => input.type === "number" ? Number(input.value) !== Number(savedValues.get(input)) : input.value.trim() !== savedValues.get(input).trim());
+          const dirty = fields.some(input => input.type === "number" ? Number(input.value) !== Number(savedValues.get(input)) : input.value.trim() !== savedValues.get(input).trim());
           draftNotice.hidden = !dirty;
+          saveButton.disabled = !dirty && !!profile.model;
           testButton.disabled = dirty || !profile.model;
           evaluateButton.disabled = dirty || !profile.model || reviewer.evaluating === true;
           activateButton.disabled = dirty || reviewer.evaluation_passed !== true || reviewer.operational === true;
+          manualButton.disabled = dirty || !profile.model || reviewer.evaluating === true || reviewer.operational === true;
         }
-        for (const input of [...fields, key]) { input.addEventListener("input", updateWorkflow); input.addEventListener("change", updateWorkflow); }
+        function draftChanged() { reviewerDraft = { identity, values: fields.map(input => input.value), advanced: advanced.open }; updateWorkflow(); }
+        for (const input of fields) { input.addEventListener("input", draftChanged); input.addEventListener("change", draftChanged); }
         updateWorkflow();
         if (reviewer.operational === true) action(content, "Deactivate reviewer", () => void change("judge.demote"));
         if (reviewer.evaluating) element("p", "Evaluation in progress: " + (reviewer.evaluation_progress?.completed || 0) + " / " + (reviewer.evaluation_progress?.total || "…"), content);
@@ -238,7 +271,18 @@ window.CindroSecurity = (() => {
       if (!isUnlocked()) { window.alert("Unlock the Cindro panel before changing Security & Permissions."); return; }
       dialog.showModal(); void load();
     });
-    window.addEventListener("cindro-security-configuration-changed", () => {
+    window.addEventListener("cindro-security-configuration-changed", event => {
+      const frame = event.detail || {}, data = frame.data || {};
+      if (noticeApprovalId && data.approval_id === noticeApprovalId) {
+        if (frame.event === "security.configuration_applied") {
+          operationNotice = data.ok === true ? "Approved configuration applied in Core." : "Configuration change was not applied: " + (data.error || "Core rejected the change.");
+          noticeApprovalId = "";
+        } else if (frame.event === "approval.resolved" || frame.event === "approval.withdrawn") {
+          const decision = String(data.decision || "withdrawn");
+          operationNotice = data.apply_error ? "Configuration change was not applied: " + data.apply_error : decision === "allow" ? "Signed approval received. Waiting for Core to apply the configuration." : "Configuration approval " + (decision === "deny" ? "denied" : decision) + ". The change was not applied.";
+          if (decision !== "allow" || data.apply_error) noticeApprovalId = "";
+        }
+      }
       if (dialog.open && isUnlocked()) void load();
     });
   }

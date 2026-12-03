@@ -358,7 +358,7 @@ Item {
         Text {
             Layout.fillWidth: true
             visible: card.canRespond
-            text: qsTr("Approval is verified on your paired device. Allow once authorizes only this bound action.")
+            text: qsTr("Approval requires independent authentication. Allow once authorizes only this bound action.")
             textFormat: Text.PlainText
             color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; wrapMode: Text.Wrap
         }

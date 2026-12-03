@@ -12,6 +12,7 @@
 #include "jarvis/ModelCatalog.h"
 
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonValue>
 #include <QString>
 #include <QStringList>
@@ -134,6 +135,27 @@ int main()
         QJsonArray baseline{QStringLiteral("gpt-5.5"), QStringLiteral("o4-mini")};
         const QJsonArray merged = mergeModelCatalogs(baseline, {});
         check(merged == baseline, "merge: empty live catalog leaves baseline untouched");
+    }
+
+    {
+        const auto catalog = jarvis::parseCodexAccountModelCatalog(QJsonDocument::fromJson(R"({"data":[
+            {"id":"account-entry","model":"gpt-new","displayName":"New account model","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"unknown"}]},
+            {"id":"hidden-model","hidden":true}],"nextCursor":"page-two"})").object());
+        check(catalog.ok && catalog.models == QJsonArray{"gpt-new"} && catalog.nextCursor == "page-two",
+            "authenticated app-server discovery uses the canonical model ID and keeps pagination");
+        check(catalog.capabilities.first().toObject().value("efforts").toArray() == QJsonArray{"low", "xhigh"},
+            "model-specific reported reasoning efforts are filtered without provider-wide invention");
+        check(!jarvis::parseCodexAccountModelCatalog({{"data", "unexpected"}}).ok,
+            "malformed account catalog fails visibly rather than inventing success");
+        check(!jarvis::parseApiModelCatalog(R"({"data":null})").ok,
+            "a malformed API catalog preserves the previous successful result");
+        check(jarvis::parseApiModelCatalog(R"({"models":[{"name":"local-custom:latest"}]})", true).models == QJsonArray{"local-custom:latest"},
+            "local Ollama discovery preserves actual installed model identifiers");
+        check(jarvis::parseApiModelCatalog(R"({"data":[{"id":"chat-model","capabilities":{"completion_chat":true}},
+            {"id":"embed-only","capabilities":{"completion_chat":false}},{"id":"whisper-1"}]})").models == QJsonArray{"chat-model"},
+            "API reviewer discovery excludes declared non-chat and audio-only models");
+        check(!jarvis::parseApiModelCatalog(QByteArray(2 * 1024 * 1024 + 1, ' ')).ok,
+            "oversized catalog payload is rejected without partial discovery");
     }
 
     if (g_failures) {

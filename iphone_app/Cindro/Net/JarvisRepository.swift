@@ -101,7 +101,7 @@ final class JarvisRepository: ObservableObject {
 
     /// Security surfaces use Core's existing authority; mutations clear Face ID in the view model.
     func securityRequest(_ method: String, _ params: JSONObject = [:]) async throws -> JSONObject {
-        let methods: Set<String> = ["security.overview", "security.diagnostics", "security.activity", "policy.mode.get", "policy.mode.set", "policy.decisions", "policy.list", "policy.set_default", "grants.list", "grants.revoke", "intent.active", "constitution.list", "constitution.preview",
+        let methods: Set<String> = ["models.overview", "security.overview", "security.diagnostics", "security.activity", "policy.mode.get", "policy.mode.set", "policy.decisions", "policy.list", "policy.set_default", "grants.list", "grants.revoke", "intent.active", "constitution.list", "constitution.preview",
             "constitution.set", "constitution.remove", "judge.status", "judge.profile.get", "judge.profile.set",
             "judge.profile.test", "judge.eval.run", "judge.promote", "judge.demote"]
         guard methods.contains(method) else { throw RepoError.daemon("Unsupported security operation") }

@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -30,6 +31,7 @@ data class SecuritySettingsState(
     val intents: List<JsonObject> = emptyList(),
     val legacyPolicy: JsonObject = JsonObject(),
     val configurationCurrent: Boolean = false,
+    val reviewerCatalog: JsonObject = JsonObject(),
 )
 
 /** Thin settings client: only server-acknowledged snapshots change effective state. */
@@ -37,6 +39,18 @@ class SecuritySettingsController(private val repo: JarvisRepository, private val
     private val _state = MutableStateFlow(SecuritySettingsState())
     val state = _state.asStateFlow()
     private var refreshing = false
+
+    init {
+        scope.launch {
+            repo.modelEvents.collect { (event, _) ->
+                if (event == "models.changed") {
+                    try { val catalog = repo.modelsOverview().securityObject("reviewer"); _state.update { it.copy(reviewerCatalog = catalog) } }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { _state.update { it.copy(reviewerCatalog = JsonObject().apply { addProperty("error", e.message ?: "Model discovery unavailable. Refresh to retry.") }) } }
+                }
+            }
+        }
+    }
 
     fun refresh() = scope.launch { load() }
 
@@ -88,13 +102,15 @@ class SecuritySettingsController(private val repo: JarvisRepository, private val
                 val grants = async { repo.securityRequest("grants.list") }
                 val intents = async { repo.securityRequest("intent.active") }
                 val legacy = async { repo.securityRequest("policy.list") }
+                val catalog = async { try { repo.modelsOverview().securityObject("reviewer") } catch (e: CancellationException) { throw e } catch (e: Exception) { JsonObject().apply { addProperty("error", e.message ?: "Model discovery unavailable. Retry refresh.") } } }
                 val overview = modes.await()
                 val snapshot = SecurityConfiguration(overview, overview.securityObject("reviewer"), overview.securityRows("rules"), decisions.await().securityRows("decisions"))
                 val pending = approvals.await().securityRows("approvals")
                 val standing = grants.await().securityRows("standing")
                 val active = intents.await().securityRows("intents")
                 val legacyPolicy = legacy.await()
-                _state.update { it.copy(configuration = snapshot, approvals = pending, grants = standing, intents = active, legacyPolicy = legacyPolicy, configurationCurrent = true) }
+                val discovered = catalog.await()
+                _state.update { it.copy(configuration = snapshot, approvals = pending, grants = standing, intents = active, legacyPolicy = legacyPolicy, reviewerCatalog = discovered, configurationCurrent = true) }
             }
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {

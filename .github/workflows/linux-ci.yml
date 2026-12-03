@@ -151,6 +151,7 @@ jobs:
           python3 scripts/host_security_proof_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/native_planning_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/security_rules_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/reviewer_models_smoke.py --jarvisd build/daemon/jarvisd
           runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/security_autonomy_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/operator_gate_async_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/approval_binding_smoke.py --jarvisd build/daemon/jarvisd
@@ -185,6 +186,24 @@ jobs:
           python3 -m pip install -e ./computer-use
           # The advanced input suite runs as the unprivileged desktop user below.
           python3 -m pytest computer-use/tests --ignore=computer-use/tests/test_advanced_input.py -q
+
+      - name: Actual Codex Windows authorization and local consent regression
+        env:
+          PYTHONPATH: ""
+        run: |
+          dnf -y install --setopt=install_weak_deps=False nodejs22-npm
+          npm install --prefix "$RUNNER_TEMP/cindro-codex-regression" @openai/codex@0.172.0-alpha.2
+          python3 scripts/windows_remote_autonomy_smoke.py --jarvisd build/daemon/jarvisd \
+            --codex "$RUNNER_TEMP/cindro-codex-regression/node_modules/.bin/codex" \
+            --report "$RUNNER_TEMP/windows-remote-autonomy.json"
+
+      - name: Upload Windows remote authorization evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-remote-authorization-regression
+          path: ${{ runner.temp }}/windows-remote-autonomy.json
+          if-no-files-found: ignore
 
       - name: Real Sway capture and input (required, unprivileged compositor)
         env:

@@ -70,6 +70,10 @@ CodexAppServerBrain *ControlServer::chatgptAccount()
     m_chatgptAccount->setAccountOnly(true);
     connect(m_chatgptAccount, &CodexAppServerBrain::accountResult, this,
             [this](const QString &method, const QJsonObject &result, const QString &error) {
+                if (method == QStringLiteral("model/list")) {
+                    receiveCodexModelCatalog(result, error);
+                    return;
+                }
                 auto &q = m_chatgptPending[method];
                 if (q.isEmpty())
                     return;
@@ -190,6 +194,12 @@ void ControlServer::seedCapabilities()
             if (!v.toString().isEmpty())
                 m_caps.upsert(ModelCapability{v.toString(), QStringLiteral("claude"), claudeEff, true, true,
                                               QStringLiteral("laptop"), now});
+    for (const QString &connection : ProfileStore::providers()) {
+        if (!connection.startsWith(QStringLiteral("api:"))) continue;
+        for (const auto &model : m_liveModelCache.value(connection).models)
+            m_caps.upsert(ModelCapability{model.toString(), connection, ProfileStore::efforts(connection), false, true,
+                QStringLiteral("connection"), m_liveModelCache.value(connection).fetchedAtMs});
+    }
 }
 
 // The provider a session's turns are billed to.
@@ -559,7 +569,7 @@ void ControlServer::refreshAuthHealth()
             h.insert(QStringLiteral("claude"), laptop);
         }
     }
-    for (const char *p : {"anthropic", "openai", "gemini", "mistral"}) {
+    for (const char *p : {"anthropic", "openai", "gemini", "mistral", "xai", "deepseek"}) {
         const QString prov = QString::fromLatin1(p);
         const bool keySet = m_settings.hasApiKey(prov);
         h.insert(QStringLiteral("api:") + prov, QJsonObject{{QStringLiteral("ok"), keySet},
@@ -652,7 +662,7 @@ void ControlServer::runProfileTest(const QString &provider, const QString &model
         opts.model = modelForProfile(profile);
         opts.apiKey = m_settings.apiKey(opts.provider);
         opts.apiKeyPool = m_settings.apiKeyPool(opts.provider);
-        if (opts.apiKey.isEmpty()) {
+        if (opts.apiKey.isEmpty() && opts.provider != QStringLiteral("ollama")) {
             publish(false, QStringLiteral("Add an API key on the inference host first."), false);
             return;
         }
@@ -799,6 +809,7 @@ Response ControlServer::dispatchIntel(const Request &req)
         result.insert(QStringLiteral("by_bot"), read(QStringLiteral("usage.by_agent")).value(QStringLiteral("rows")));
         result.insert(QStringLiteral("admission"), read(QStringLiteral("admission.queue")));
         result.insert(QStringLiteral("host"), m_config.isServer() ? QStringLiteral("cindro-core") : QStringLiteral("This computer"));
+        result.insert(QStringLiteral("reviewer"), reviewerModels(refresh));
         QJsonArray bots;
         for (const BotRow &bot : m_team.bots(false, false)) {
             QJsonObject row = bot.toJson();

@@ -59,7 +59,10 @@ public:
     QHash<QString, QHash<QString, QString>> grants() const { return m_grants; }
     QSet<QString> grantedGroups() const { return m_grantedGroups; }
     QSet<QString> revoked() const { return m_revoked; }
-    bool setAgentGrant(const QString &agent, const QString &group, const QString &mode);
+    // Missing provenance is legacy/unknown, never evidence of a deliberate Ask.
+    QString agentGrantOrigin(const QString &agent, const QString &group) const;
+    bool setAgentGrant(const QString &agent, const QString &group, const QString &mode,
+                       const QString &origin = QStringLiteral("user"));
     bool revokeAgentGroup(const QString &agent, const QString &group);
 
     QJsonObject toJson() const;
@@ -78,6 +81,7 @@ private:
     QVector<PolicyRule> m_rules;
     QVector<StandingGrant> m_standing;
     QHash<QString, QHash<QString, QString>> m_grants;
+    QJsonObject m_grantOrigins;
     QSet<QString> m_grantedGroups;
     QSet<QString> m_revoked;
     QString m_lastError;

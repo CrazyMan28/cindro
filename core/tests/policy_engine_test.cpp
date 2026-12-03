@@ -595,6 +595,23 @@ int main(int argc, char **argv)
         check(PolicyEngine::decide(a, c).decision == "allow", "Run Everything skips discretionary default batch approvals");
         a.batchKey.clear();
         check(PolicyEngine::decide(a, c).decision == "allow", "Run Everything preserves provider-local consent enforcement");
+        c.legacyDefault = "ask";
+        c.lendReal = "ask"; // existing resource lending, separate from per-action local consent
+        for (const auto &boundary : QList<QPair<QString, QString>>{{"device.execute", "R-ask-device"},
+                 {"desktop.real", "R-ask-realdesk"}, {"browser_click", "R-ask-realchrome"}}) {
+            a.tool = boundary.first;
+            a.localConsentEnforced = false;
+            check(PolicyEngine::decide(a, c).ruleIds == QStringList{boundary.second},
+                  "Run Everything cannot replace a platform-local consent boundary with resource access");
+            a.localConsentEnforced = true;
+            check(PolicyEngine::decide(a, c).decision == "allow",
+                  "attested resource access with executor-enforced consent follows Run Everything despite legacy default Ask");
+        }
+        c.mode = "Ask";
+        check(PolicyEngine::decide(a, c).decision == "ask", "global Ask is not relaxed by executor-attested device access");
+        c.mode = "Read-only";
+        check(PolicyEngine::decide(a, c).decision == "deny", "Read-only is not relaxed by executor-attested device access");
+        c.legacyDefault = "allow";
         c.mode = "Auto";
         a.tool = "mail.send";
         reviewerCalls = 0;
@@ -615,8 +632,15 @@ int main(int argc, char **argv)
         check(PolicyEngine::decide(a, c).ruleIds == QStringList{"files-deny"}, "explicit legacy deny precedes a conflicting allow");
         c.legacyRules.clear();
         c.legacyDefault = "ask";
-        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"LEGACY-DEFAULT-ASK"}, "existing default ask is not silently discarded");
+        check(PolicyEngine::decide(a, c).decision == "allow", "Run Everything replaces the legacy discretionary default Ask within attested resource access");
+        a.classifierMayAllow = false;
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"LEGACY-DEFAULT-ASK"}, "an unattested action cannot bypass a legacy Ask default");
+        a.classifierMayAllow = true;
+        c.mode = "Auto";
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"LEGACY-DEFAULT-ASK"}, "other modes preserve the compatibility Ask default");
+        c.mode = "Run Everything";
         c.legacyRules << PolicyRule::fromV1("ask-files", "file.*", "*", "ask");
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"ask-files"}, "an explicit legacy Ask rule still precedes Run Everything");
         c.legacyRules << PolicyRule::fromV1("read-allow", "file.read", "*", "allow");
         check(PolicyEngine::decide(a, c).decision == "allow", "most-specific legacy authorization avoids a broader ask");
         c.legacyRules << PolicyRule::fromV1("bank-deny", "*", "*bank*", "deny");
@@ -627,12 +651,19 @@ int main(int argc, char **argv)
         QTemporaryDir td;
         const QString path = td.filePath("policy_v2.json");
         PolicyStore s(path);
+        check(s.agentGrantOrigin("forge", "device.windows") == "legacy", "unknown grant provenance is never labelled a deliberate choice");
+        check(s.setAgentGrant("forge", "device.windows", "a"), "explicit Ask device permission persists");
+        check(s.setAgentGrant("scout", "device.windows", "y", "sharing_default"), "new sharing permission inherits global approval behavior");
         check(s.setMode("Auto-review") && s.mode() == "Auto", "Auto-review persists the compatible Auto mode");
         check(s.setBotMode("forge", "Ask") && s.setBotMode("scout", "Run Everything"), "per-bot mode overrides persist");
         check(s.setMode("Read-only") && s.botMode("forge") == "Ask", "global changes preserve explicit bot overrides");
         PolicyStore reloaded(path);
         check(reloaded.load() && reloaded.mode() == "Read-only" && reloaded.botMode("scout") == "Run Everything",
               "global mode and bot overrides survive restart");
+        check(reloaded.agentGrantOrigin("forge", "device.windows") == "user" &&
+              reloaded.agentGrantOrigin("scout", "device.windows") == "sharing_default" &&
+              reloaded.grants().value("forge").value("device.windows") == "a",
+              "permission provenance survives restart without relaxing an explicit Ask");
         check(reloaded.setBotMode("forge", "inherit") && reloaded.botMode("forge").isEmpty(), "removing an override restores inheritance");
         check(!reloaded.setBotMode("forge", "Off") && !reloaded.setBotMode({}, "Auto"), "invalid mode updates are refused");
         PolicyStore unwritable(td.path()); // a directory cannot be atomically replaced by a policy file

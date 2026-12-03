@@ -27,7 +27,8 @@ const QStringList &ProfileStore::providers()
 {
     static const QStringList p = {QStringLiteral("codex"), QStringLiteral("chatgpt"), QStringLiteral("claude"),
                                   QStringLiteral("server_claude"), QStringLiteral("api:anthropic"),
-                                  QStringLiteral("api:openai"), QStringLiteral("api:gemini"), QStringLiteral("api:mistral")};
+                                  QStringLiteral("api:openai"), QStringLiteral("api:gemini"), QStringLiteral("api:mistral"),
+                                  QStringLiteral("api:ollama"), QStringLiteral("api:xai"), QStringLiteral("api:deepseek")};
     return p;
 }
 

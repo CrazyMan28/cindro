@@ -237,9 +237,10 @@ internal fun ModelPicker(
     value: String,
     options: List<Pair<String, String>>,
     placeholder: String,
+    enabled: Boolean = true,
     onPick: (String) -> Unit,
 ) {
-    ChoiceField(label, options, value, searchable = label == "Model" || options.size > 8, placeholder = placeholder, onSelect = onPick)
+    ChoiceField(label, options, value, enabled = enabled, searchable = label == "Model" || options.size > 8, placeholder = placeholder, onSelect = onPick)
 }
 
 @Composable
