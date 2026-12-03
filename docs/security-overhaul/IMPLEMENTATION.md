@@ -41,7 +41,7 @@ Status: **implementation and available local/packaged verification complete; PR/
 - [x] Run independent product/acceptance review of full diff; fix findings and follow up.
 - [x] Run independent UI/UX review of rendered evidence and interactions; fix findings and repeat visual verification.
 - [x] Update user/admin architecture, migration and post-install instructions with exact evidence and limits.
-- [ ] Commit meaningful milestones, push, open comprehensive PR targeting main, attach PR.
+- [x] Commit meaningful milestones, push, open comprehensive PR targeting main, attach PR: [#776](https://github.com/CrazyMan28/cindro/pull/776).
 - [ ] Investigate relevant CI and automated review findings, fix and verify or record genuine external blockers.
 
 ## Evidence rules

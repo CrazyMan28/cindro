@@ -85,8 +85,9 @@ relevant CI and automated review checks.
   `5a9adcdf5f3a68378dc651cf0fece1fa605027e45cde6636423ec948555f9124`.
   [Artifact metadata and compact logs](evidence/packaging/final8160-artifact.json)
   preserve its exact source identity and test scope.
-- Open/attach the PR targeting main; inspect and fix relevant CI and automated
-  findings. Windows native installation, accelerated Android application
+- [PR #776](https://github.com/CrazyMan28/cindro/pull/776) is open targeting main
+  and attached to the task. Inspect and fix relevant CI and automated findings.
+  Windows native installation, accelerated Android application
   acceptance and Xcode execution belong to those platform jobs.
 - Physical device-local consent, Secure Enclave/Keystore behavior and live vendor
   inference were not tested on personal hardware or accounts. Debug same-key
