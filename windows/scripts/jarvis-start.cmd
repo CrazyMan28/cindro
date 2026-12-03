@@ -34,6 +34,7 @@ if not defined CINDRO_THIN if exist "%APPDATA%\Cindro\client-mode.ini" (
   findstr /i /c:"mode=client" "%APPDATA%\Cindro\client-mode.ini" >nul 2>&1 && set "CINDRO_THIN=1"
 )
 if defined CINDRO_THIN (
+  if exist "%LOCALAPPDATA%\Cindro\device-provider\provider.json" if exist "engine\jarvis-engine.exe" start "" /b "engine\jarvis-engine.exe" --device-provider
   start "" "cindro-sidebar.exe"
   exit /b 0
 )

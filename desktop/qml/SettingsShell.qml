@@ -872,7 +872,8 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             property var lend: set.demo ? { files: true, desktop: true, claude: true, real: "ask" } : ({})
             property string msg: ""
-            Component.onCompleted: if (bridge.remoteConfigured) bridge.loadThisLend()
+            readonly property bool windowsLending: Qt.platform.os === "windows" && bridge.remoteConfigured && !set.demo
+            Component.onCompleted: if (bridge.remoteConfigured && !tc.windowsLending) bridge.loadThisLend()
             Connections {
                 target: bridge
                 function onThisLendLoaded(l) { tc.lend = l }
@@ -893,8 +894,10 @@ Item {
                        text: bridge.remoteConfigured || set.demo
                              ? "Bots run on your server. While this computer is on, the server can borrow these, only as you allow. When it’s off, bots keep working."
                              : "This computer is the server: bots run here. Pair it with another server (Appearance › Connect this computer to a server) to make it a client that lends tools." }
+                Loader { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.maximumWidth: tcCol.width
+                    active: tc.windowsLending; sourceComponent: Component { WindowsSharing {} } }
                 Rectangle {
-                    visible: bridge.remoteConfigured || set.demo
+                    visible: (bridge.remoteConfigured || set.demo) && !tc.windowsLending
                     Layout.fillWidth: true; implicitHeight: lc.implicitHeight + 12; radius: 16; color: Tokens.s1; border.width: 1; border.color: Tokens.line
                     ColumnLayout {
                         id: lc
@@ -905,6 +908,7 @@ Item {
                                     ["desktop", "Apps on this computer", "In an isolated desktop, not your screen"],
                                     ["claude", "Claude Code", "Runs here only, never on the server"],
                                     ["real", "Your real screen", "Only if you ask in words, then you approve"]]
+                                   .filter(option => !tc.windowsLending || !["desktop", "real"].includes(option[0]))
                             delegate: RowLayout {
                                 required property var modelData
                                 readonly property bool isReal: modelData[0] === "real"

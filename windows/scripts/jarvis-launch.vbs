@@ -23,7 +23,7 @@ End If
 ' E22.01: THIN CLIENT. Bots run on cindro-core; this PC is a client that lends
 ' tools while it's on. When it's paired with a server (remote_server.json, written
 ' by the app's connect setup) or the installer chose "connect to my Cindro server"
-' (client-mode.ini mode=client), start ONLY the app: no local engine, outpost,
+' (client-mode.ini mode=client), start the app and an enrolled provider: no local MCP listener, outpost,
 ' phone server or daemon. cindro-sidebar connects to the remote core itself.
 Dim thinRemote, thinIni, thinF, thinS, thin
 thinRemote = sh.ExpandEnvironmentStrings("%USERPROFILE%\.config\jarvis\remote_server.json")
@@ -38,6 +38,10 @@ If Not thin And fso.FileExists(thinIni) Then
     If InStr(1, thinS, "mode=client", 1) > 0 Then thin = True
 End If
 If thin Then
+    p = dir & "\engine\jarvis-engine.exe"
+    If fso.FileExists(p) And fso.FileExists(sh.ExpandEnvironmentStrings("%LOCALAPPDATA%\Cindro\device-provider\provider.json")) Then
+        sh.Run """" & p & """ --device-provider", 0, False
+    End If
     If fso.FileExists(sidebar) Then sh.Run """" & sidebar & """", 1, False
     WScript.Quit 0
 End If

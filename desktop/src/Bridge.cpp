@@ -47,6 +47,7 @@
 #include <QTextDocument>
 #include <QTextFragment>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QClipboard>
 #include <QDataStream>
@@ -695,6 +696,125 @@ void Bridge::pairWithServer(const QString &url, const QString &code)
     connectToDaemon();
 }
 
+#ifdef Q_OS_WIN
+namespace {
+void runWindowsSharingEngine(QObject *owner, const QJsonObject &request,
+                             std::function<void(QJsonObject, QString)> done)
+{
+    const auto program = QCoreApplication::applicationDirPath() + QStringLiteral("/engine/jarvis-engine.exe");
+    if (!QFileInfo::exists(program)) {
+        done({}, QObject::tr("The Windows sharing engine is missing. Repair the Cindro installation."));
+        return;
+    }
+    auto *process = new QProcess(owner);
+    auto *timeout = new QTimer(process);
+    timeout->setSingleShot(true);
+    QObject::connect(timeout, &QTimer::timeout, process, &QProcess::kill);
+    QObject::connect(process, &QProcess::started, process, [process, request] {
+        process->write(QJsonDocument(request).toJson(QJsonDocument::Compact));
+        process->closeWriteChannel();
+    });
+    QObject::connect(process, &QProcess::errorOccurred, owner, [process, done](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            done({}, QObject::tr("Could not start Windows sharing. Repair the Cindro installation."));
+            process->deleteLater();
+        }
+    });
+    QObject::connect(process, &QProcess::finished, owner, [process, timeout, done](int code, QProcess::ExitStatus status) {
+        const bool expired = !timeout->isActive();
+        timeout->stop();
+        const auto reply = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
+        const auto error = status != QProcess::NormalExit || code != 0 || reply.isEmpty()
+            ? (expired ? QObject::tr("Windows sharing timed out. Check your connection and retry.")
+                       : QObject::tr("Windows sharing could not finish. Retry from This computer."))
+            : reply.value(QStringLiteral("error")).toString();
+        done(reply, error);
+        process->deleteLater();
+    });
+    process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) { args->flags |= CREATE_NO_WINDOW; });
+    timeout->start(45000);
+    process->start(program, {QStringLiteral("--device-provider"), QStringLiteral("--desktop-setup")});
+}
+}
+#endif
+
+void Bridge::windowsProviderSetup(const QVariantMap &settings)
+{
+#ifdef Q_OS_WIN
+    if (m_windowsProviderBusy)
+        return;
+    const auto key = QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    const auto clientId = m_remote.deviceId();
+    if (!m_remote.configured() || key.size() != 32) {
+        emit windowsProviderSetupResult({}, tr("Pair this Windows app with Core before sharing."));
+        return;
+    }
+    m_windowsProviderBusy = true;
+    const auto finish = [this](const QVariantMap &status, const QString &error) {
+        m_windowsProviderBusy = false;
+        emit windowsProviderSetupResult(status, error);
+    };
+    QJsonObject input{{QStringLiteral("core_url"), m_remote.url()}, {QStringLiteral("client_id"), clientId},
+        {QStringLiteral("fingerprint"), QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex())}};
+    if (settings.value(QStringLiteral("reset")).toBool())
+        input.insert(QStringLiteral("reset"), true);
+    else if (!settings.isEmpty())
+        input.insert(QStringLiteral("settings"), QJsonObject::fromVariantMap(settings));
+    runWindowsSharingEngine(this, input, [this, input, clientId, finish](QJsonObject local, QString error) {
+        if (!error.isEmpty()) { finish({}, error); return; }
+        if (clientId != m_remote.deviceId() || input.value(QStringLiteral("core_url")).toString() != m_remote.url() ||
+            input.value(QStringLiteral("fingerprint")).toString() != QString::fromLatin1(QCryptographicHash::hash(
+                QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1()), QCryptographicHash::Sha256).toHex())) {
+            finish({}, tr("Core pairing changed. Reopen This computer.")); return;
+        }
+        const auto registration = local.take(QStringLiteral("registration")).toObject();
+        const auto method = local.value(QStringLiteral("reset_requested")).toBool() ? QStringLiteral("mcp.provider.self.reset")
+            : registration.isEmpty() ? QStringLiteral("mcp.provider.self.status")
+            : QStringLiteral("mcp.provider.self.configure");
+        const int rpc = callWith(method, registration.toVariantMap(),
+            [this, input, local, registration, clientId, finish](bool ok, const QVariantMap &result, const QString &why) {
+                if (!ok) { finish(local.toVariantMap(), why + tr(" Retry in Settings → This computer; update Core if it does not support sharing.")); return; }
+                if (clientId != m_remote.deviceId() || input.value(QStringLiteral("core_url")).toString() != m_remote.url() ||
+            input.value(QStringLiteral("fingerprint")).toString() != QString::fromLatin1(QCryptographicHash::hash(
+                QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1()), QCryptographicHash::Sha256).toHex())) {
+            finish({}, tr("Core pairing changed. Reopen This computer.")); return;
+        }
+                auto complete = [local, result, finish](QJsonObject committed, const QString &error) {
+                    auto status = committed.isEmpty() ? local.toVariantMap() : committed.toVariantMap();
+                    status.insert(QStringLiteral("core"), result);
+                    finish(status, error);
+                };
+                if (local.value(QStringLiteral("reset_requested")).toBool() || !registration.isEmpty()) {
+                    auto ack = input;
+                    ack.remove(QStringLiteral("settings"));
+                    ack.remove(QStringLiteral("reset"));
+                    if (local.value(QStringLiteral("reset_requested")).toBool())
+                        ack.insert(QStringLiteral("forget"), true);
+                    else {
+                        ack.insert(QStringLiteral("ack_revision"), local.value(QStringLiteral("revision")));
+                        for (const auto &entry : result.value(QStringLiteral("devices")).toList()) {
+                            const auto device = entry.toMap();
+                            if (device.value(QStringLiteral("device_id")).toString() == local.value(QStringLiteral("device_id")).toString())
+                                ack.insert(QStringLiteral("minimum_revision"), QJsonValue::fromVariant(device.value(QStringLiteral("setup_revision"))));
+                        }
+                    }
+                    runWindowsSharingEngine(this, ack, complete);
+                } else {
+                    complete({}, {});
+                }
+            });
+        if (rpc >= 0)
+            QTimer::singleShot(20000, this, [this, rpc] {
+                if (auto reply = m_callbacks.take(rpc))
+                    reply(false, {}, tr("Core did not respond. Your local sharing choices are saved."));
+            });
+    });
+#else
+    Q_UNUSED(settings)
+    emit windowsProviderSetupResult({}, tr("Windows sharing runs on the Windows computer."));
+#endif
+}
+
 void Bridge::forgetServer()
 {
     m_remote.forget();
@@ -762,6 +882,25 @@ bool Bridge::handleRemoteHandshake(const QJsonObject &obj)
         }
         m_remoteAuthed = true;
         onSessionReady();
+#ifdef Q_OS_WIN
+        // Reconcile interrupted setup and the installed catalog on reconnect.
+        windowsProviderSetup({});
+        if (!m_windowsProviderWatchdog) {
+            m_windowsProviderWatchdog = new QTimer(this);
+            m_windowsProviderWatchdog->setInterval(30000);
+            connect(m_windowsProviderWatchdog, &QTimer::timeout, this, [this] {
+                if (!m_remoteMode || !m_remoteAuthed || m_windowsProviderBusy || !m_remote.configured()) return;
+                const auto key = QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1());
+                runWindowsSharingEngine(this, {{QStringLiteral("core_url"), m_remote.url()},
+                    {QStringLiteral("client_id"), m_remote.deviceId()}, {QStringLiteral("supervise"), true},
+                    {QStringLiteral("fingerprint"), QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex())}},
+                    [this](QJsonObject status, QString error) {
+                        if (error.isEmpty() && status.value(QStringLiteral("pending")).toBool()) windowsProviderSetup({});
+                    });
+            });
+            m_windowsProviderWatchdog->start();
+        }
+#endif
         return true;
     }
     // Only a handshake-level refusal (no request id) ends the attempt; a stray
@@ -843,6 +982,7 @@ void Bridge::onSessionReady()
         createSession(QString(), QString(), QString());
     if (m_remoteMode) {
         m_liveTicks = 0;
+        request(QStringLiteral("devices.overview"), {}, QStringLiteral("__desktop_role__"));
         m_pingSentMs = QDateTime::currentMSecsSinceEpoch();
         request(QStringLiteral("ping"), {}, QStringLiteral("__latency__"));
         probeLaptopClaude();
@@ -963,6 +1103,7 @@ void Bridge::onDisconnected()
     m_actionInspections.clear();
     setCoworkerBrowserEndpoint(0, {});
     m_remoteAuthed = false;
+    m_remoteRole.clear();
     m_mirrorRelayWatch.clear();
     m_mirrorRelaySession.clear();
     m_mirrorRelayPending = 0;
@@ -2477,6 +2618,8 @@ void Bridge::policyCall(const QString &method, const QVariantMap &params)
         QStringLiteral("constitution.set"), QStringLiteral("constitution.remove"), QStringLiteral("constitution.rollback"),
         // E24.07 MCP Studio
         QStringLiteral("mcp.studio.matrix"), QStringLiteral("mcp.studio.native"),
+        QStringLiteral("mcp.studio.devices"), QStringLiteral("mcp.provider.approve"), QStringLiteral("mcp.provider.rotate_start"),
+        QStringLiteral("mcp.provider.pair_start"), QStringLiteral("mcp.provider.self.status"),
         QStringLiteral("mcp.pins.approve"), QStringLiteral("mcp.pins.list")};
     if (!allowed.contains(method)) {
         emit policyResult(method, {}, QStringLiteral("not a policy method"));
@@ -4104,8 +4247,36 @@ void Bridge::refreshRemoteMirror()
     if (session.isEmpty() || !m_mirrorRelayWatch.isEmpty() || m_mirrorRelayPending || now < m_mirrorRetryAfter)
         return;
     m_mirrorRelayPending = request(QStringLiteral("desktop.watch"), {{QStringLiteral("session_id"), session},
+                                                                      {QStringLiteral("width"), m_mirrorWidth},
                                                                       {QStringLiteral("mode"), QStringLiteral("live")}},
                                    QStringLiteral("__deskmirror__"));
+}
+
+void Bridge::watchMirror(QObject *viewer, bool on, int width)
+{
+    if (!viewer) return;
+    auto it = m_mirrorViewers.find(viewer);
+    if (!on) {
+        if (it == m_mirrorViewers.end()) return;
+        disconnect(it->destroyed);
+        m_mirrorViewers.erase(it);
+    } else if (it == m_mirrorViewers.end()) {
+        m_mirrorViewers.insert(viewer, {qBound(320, width, 1920),
+            connect(viewer, &QObject::destroyed, this, [this, viewer] { watchMirror(viewer, false); })});
+    } else {
+        it->width = qBound(320, width, 1920);
+    }
+    int wanted = 320;
+    for (const auto &entry : std::as_const(m_mirrorViewers)) wanted = qMax(wanted, entry.width);
+    if (wanted != m_mirrorWidth) {
+        m_mirrorWidth = wanted;
+        stopDesktopRelay(m_mirrorRelayWatch);
+        m_mirrorRelayWatch.clear();
+        m_mirrorRelayPending = 0; // Late replies release their own watch.
+        m_mirrorRetryAfter = 0;
+    }
+    if (m_mirrorViewers.isEmpty()) mirrorStop();
+    else { mirrorStart(); refreshRemoteMirror(); }
 }
 
 void Bridge::mirrorStart()
@@ -4119,6 +4290,7 @@ void Bridge::mirrorStart()
 
 void Bridge::mirrorStop()
 {
+    if (!m_mirrorViewers.isEmpty()) return;
     if (!m_mirroring && !m_frameTimer->isActive())
         return;
     m_frameTimer->stop();
@@ -4151,8 +4323,11 @@ void Bridge::watchBotDesktop(const QString &botId, bool on, bool wake)
             return;
         if (wake)
             --it->wakeRefs;
-        if (--it->refs > 0)
+        if (--it->refs > 0) {
+            it->idleTicks = 0;
+            botDeskTick(botId);
             return;
+        }
         if (!m_remoteMode)
             removeWidgetViewer(scope);
         if (it->timer) it->timer->deleteLater();
@@ -4170,6 +4345,7 @@ void Bridge::watchBotDesktop(const QString &botId, bool on, bool wake)
             ++it->wakeRefs;
             it->idleTicks = 0;
         }
+        botDeskTick(botId);
         return;
     }
     if (!m_remoteMode)
@@ -4202,14 +4378,21 @@ bool Bridge::botDesktopUp(const QString &botId) const
     return it != m_botDesks.constEnd() && it->up;
 }
 
+int Bridge::botDesktopSeq(const QString &botId) const
+{
+    const auto it = m_botDesks.constFind(botId);
+    return it != m_botDesks.cend() && it->up ? it->seq : 0;
+}
+
 void Bridge::setBotDesktopQuality(const QString &botId, int width, int fps)
 {
     auto desk = m_botDesks.find(botId);
     if (desk == m_botDesks.end()) return;
-    desk->liveWidth = qBound(320, width, 960);
-    desk->liveFps = qBound(1, fps, 4);
-    stopDesktopRelay(desk->relayWatch);
-    desk->relayWatch.clear();
+    width = qBound(320, width, 1920);
+    fps = qBound(1, fps, 4);
+    if (desk->liveWidth == width && desk->liveFps == fps) return;
+    desk->liveWidth = width;
+    desk->liveFps = fps;
     desk->idleTicks = 0;
     botDeskTick(botId);
 }
@@ -4226,14 +4409,18 @@ void Bridge::botDeskTick(const QString &botId)
         emit botDesktopChanged(botId, false);
     }
     const bool live = it->wakeRefs > 0;
-    if (!it->relayWatch.isEmpty() && it->relayLive == live && !stale) return;
+    const int width = live ? it->liveWidth : 320, fps = live ? it->liveFps : 1;
+    if (!it->relayWatch.isEmpty() && it->relayLive == live &&
+        it->requestedWidth == width && it->requestedFps == fps && !stale) return;
     stopDesktopRelay(it->relayWatch);
     it->relayWatch.clear();
     if (it->idleTicks++ % 12 != 0) return;
+    it->requestedWidth = width;
+    it->requestedFps = fps;
     it->relayPending = request(QStringLiteral("desktop.watch"),
         {{QStringLiteral("bot_id"), botId},
          {QStringLiteral("mode"), live ? QStringLiteral("live") : QStringLiteral("thumb")},
-         {QStringLiteral("width"), live ? it->liveWidth : 320}, {QStringLiteral("fps"), live ? it->liveFps : 1}},
+         {QStringLiteral("width"), width}, {QStringLiteral("fps"), fps}},
         QStringLiteral("__deskbot__:") + botId);
 }
 
@@ -4260,7 +4447,8 @@ void Bridge::handleDesktopFrame(const QByteArray &payload)
                 desk->up = true;
                 emit botDesktopChanged(desk.key(), true);
             }
-            emit botFrameReady(desk.key(), ++desk->seq);
+            desk->seq = ++m_botFrameSeq;
+            emit botFrameReady(desk.key(), desk->seq);
         }
         return;
     }
@@ -5542,8 +5730,29 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit outboxChanged();
     }
     if (auto cb = m_callbacks.take(id)) {
-        cb(ok, result, ok ? QString() : (error.value(QStringLiteral("code")).toString() + QStringLiteral(": ")
-                                         + error.value(QStringLiteral("message")).toString()));
+        QString message = error.value(QStringLiteral("code")).toString() + QStringLiteral(": ")
+                          + error.value(QStringLiteral("message")).toString();
+        if (!ok && method.startsWith(QStringLiteral("workspace.")) && m_remoteMode &&
+            error.value(QStringLiteral("code")) == QStringLiteral("unknown_method")) {
+            message += m_remoteRole == QStringLiteral("phone")
+                ? QStringLiteral(". This desktop was paired with a phone code. On Core run cindro-pair --desktop, then pair again in Settings > Server.")
+                : QStringLiteral(". Check the Core version and this device's role in Settings > Devices. Workspace sync requires a desktop client pairing.");
+        }
+        cb(ok, result, ok ? QString() : message);
+        return;
+    }
+    if (ctx == QStringLiteral("__desktop_role__")) {
+        if (ok) {
+            for (const QVariant &value : result.value(QStringLiteral("devices")).toList()) {
+                const auto device = value.toMap();
+                if (device.value(QStringLiteral("id")).toString() == m_remote.deviceId()) {
+                    m_remoteRole = device.value(QStringLiteral("role")).toString();
+                    if (m_remoteRole == QStringLiteral("phone"))
+                        emit connectionErrorOccurred(QStringLiteral("This desktop is paired as a phone. On Core run cindro-pair --desktop and use that code in Settings > Server to enable desktop streaming and folder sync."), false);
+                    break;
+                }
+            }
+        }
         return;
     }
     if (method == QStringLiteral("desktop.watch")) {
@@ -5557,9 +5766,14 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                 desk->relayPending = 0;
                 if (ok) {
                     const bool live = result.value(QStringLiteral("mode")).toString() == QStringLiteral("live");
-                    const bool qualityMatches = !live ||
-                        (result.value(QStringLiteral("width")).toInt() == desk->liveWidth &&
-                         result.value(QStringLiteral("fps")).toInt() == desk->liveFps);
+                    // Compare the request with current demand. The server may
+                    // negotiate a smaller rendition (e.g. an older Core's cap).
+                    const bool qualityMatches = desk->requestedWidth == (live ? desk->liveWidth : 320) &&
+                        desk->requestedFps == (live ? desk->liveFps : 1) && !watch.isEmpty() &&
+                        result.value(QStringLiteral("width")).toInt() > 0 &&
+                        result.value(QStringLiteral("width")).toInt() <= desk->requestedWidth &&
+                        result.value(QStringLiteral("fps")).toInt() > 0 &&
+                        result.value(QStringLiteral("fps")).toInt() <= desk->requestedFps;
                     if ((desk->wakeRefs > 0) == live && qualityMatches) {
                         stopDesktopRelay(desk->relayWatch);
                         desk->relayWatch = watch;
@@ -5733,10 +5947,15 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
             || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
             || method == QStringLiteral("intent.active")
-            || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))) {
-            emit policyResult(method, {}, code == QStringLiteral("unknown_method")
-                                              ? QStringLiteral("This server has no policy engine yet.")
-                                              : msg);
+            || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))
+            || method.startsWith(QStringLiteral("mcp.provider."))) {
+            QString message = msg;
+            if (code == QStringLiteral("unknown_method")) {
+                message = method.startsWith(QStringLiteral("mcp."))
+                    ? tr("This Core connection does not offer this Tool Studio view.")
+                    : tr("This Core connection does not offer this security setting.");
+            }
+            emit policyResult(method, {}, message);
             return;
         }
         // E06.10: a refused task action (bad_state, an older daemon) shows on the
@@ -6544,7 +6763,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     } else if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
                || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
                || method == QStringLiteral("intent.active")
-               || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))) {
+               || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))
+            || method.startsWith(QStringLiteral("mcp.provider."))) {
         emit policyResult(method, result, QString());
     } else if (method == QStringLiteral("devices.overview")) {
         emit devicesOverviewLoaded(result);
@@ -6717,6 +6937,8 @@ static FolderSync *ensureFolderSync(Bridge *b, FolderSync *&fs, QVariantMap &sta
     if (fs)
         return fs;
     fs = new FolderSync(b);
+    if (!qEnvironmentVariableIsEmpty("JARVIS_DATA_DIR"))
+        fs->setStateDir(jarvis::dataDir() + QStringLiteral("/sync"));
     fs->setRpc([call](const QString &m, const QVariantMap &p, FolderSync::Reply r) { call(m, p, std::move(r)); });
     QObject::connect(fs, &FolderSync::status, b, [b, &status](const QString &bot, const QString &text, bool ok) {
         status.insert(bot, QVariantMap{{QStringLiteral("text"), text}, {QStringLiteral("ok"), ok},

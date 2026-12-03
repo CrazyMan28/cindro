@@ -67,7 +67,7 @@ QJsonObject ActionRow::publicJson() const
         {QStringLiteral("approval_required"), !approvalId.isEmpty()},
         {QStringLiteral("can_cancel"), status == QStringLiteral("awaiting_approval") ||
                                       status == QStringLiteral("authorized") || status == QStringLiteral("queued") ||
-                                      ((recipe || computer) && status == QStringLiteral("executing"))},
+                                      ((recipe || computer || tool.startsWith(QStringLiteral("remote__"))) && status == QStringLiteral("executing"))},
         {QStringLiteral("error"), error}
     };
     for (const auto &key : {QStringLiteral("label"), QStringLiteral("reason"), QStringLiteral("risk"),
@@ -246,6 +246,11 @@ QVector<ActionRow> ActionStore::list(const QString &session, int limit)
     return query(QStringLiteral("WHERE session_id=? AND tool<>'core.event' ORDER BY created_at DESC,rowid DESC LIMIT ?"), {session, limit});
 }
 
+QVector<ActionRow> ActionStore::activeForSession(const QString &session)
+{
+    return query(QStringLiteral("WHERE session_id=? AND status IN ") + QLatin1String(active), {session});
+}
+
 QJsonObject ActionStore::counts(const QString &session)
 {
     if (!isOpen())
@@ -331,15 +336,18 @@ bool ActionStore::queue(const ActionRow &a, qint64 now)
                                      " WHERE id=? AND status='authorized'"), {now, a.id}) && q.numRowsAffected() == 1;
 }
 
-bool ActionStore::claim(const ActionRow &a, qint64 now)
+bool ActionStore::claim(const ActionRow &a, qint64 now, const QJsonObject &dispatchBinding)
 {
     auto &db = m_approvals.m_db;
     if (!db.transaction())
         return false;
     QSqlQuery q(db);
-    const bool claimed = execute(q, QStringLiteral("UPDATE actions SET status='executing',attempts=attempts+1,updated_at=MAX(updated_at+1,?),execution_owner=?"
+    auto details = a.details;
+    if (!dispatchBinding.isEmpty())
+        details.insert(QStringLiteral("remote_dispatch"), dispatchBinding);
+    const bool claimed = execute(q, QStringLiteral("UPDATE actions SET status='executing',attempts=attempts+1,updated_at=MAX(updated_at+1,?),execution_owner=?,details=?"
                                                    " WHERE id=? AND status='queued' AND attempts=0 AND expires_at>=?"),
-                                 {now, m_executionOwner, a.id, now}) && q.numRowsAffected() == 1;
+                                 {now, m_executionOwner, json(details), a.id, now}) && q.numRowsAffected() == 1;
     bool authorized = a.approvalId.isEmpty();
     if (claimed && !authorized) {
         const auto approval = m_approvals.get(a.approvalId);

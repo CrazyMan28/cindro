@@ -19,7 +19,7 @@ bridge. It runs in two profiles — **coder** and **co-worker** — over a
 | `jarvisd`       | `daemon/`      | C++ exe (`QCoreApplication`) | Control WebSocket server (Contract A), device WebSocket server (Contract C), scheduler, push. Spawns/streams brains. |
 | `cindro-sidebar`| `desktop/`     | C++ exe (`QGuiApplication` + QtQuick/QML + LayerShellQt) | The anchored sidebar UI: chat view, input box, model picker; control-WS client. |
 | computer-use    | `computer-use/`| Python FastMCP engine        | Screen/keyboard/mouse computer-use tools, served over HTTP MCP. |
-| extension       | `extension/`   | Chrome MV3                   | Browser bridge for the computer-use engine. |
+| extension       | `extension/`, `computer-use/extension/` | Chrome MV3 | Standalone side-panel extension and managed browser bridge. |
 | android         | `android/`     | Kotlin/Compose (`com.cindro.app`) | Phone client: pairing, sessions, chat + photo, queue, FCM push. |
 | plugins         | `plugins/`     | Plugin SDK + signed catalog  | Extensibility surface (later waves). |
 | kde-applet      | `kde-applet/`  | Plasma applet/tray           | Toggles the sidebar on KDE. |
@@ -34,6 +34,10 @@ runs `ctest` for the whole superbuild.
 
 These are fixed across all components so parallel agents build matching pieces.
 Do not invent alternative protocols, ports, or paths.
+
+### Core MCP gateway and device providers
+
+Each bot conversation uses its authenticated Core MCP gateway. Core retains the session's explicit target, filters the catalog by the device's approval and current bot grants, and invalidates live catalogs when available tools change. Core's personal desktop uses the same session gateway. An enrolled provider connects outbound to Contract C on `/device/ws` and proves its device identity. Core sends exact operations through the existing Action and Continuation Manager, while the provider applies local lending and platform constraints. The shared adapter contract supports Windows desktop and Chrome now and can be implemented independently of the engine on other platforms. [Provider contract and operations](DEVICE_PROVIDERS.md)
 
 ### Contract A — Control protocol (sidebar <-> jarvisd)
 
@@ -339,6 +343,31 @@ Paired clients view the daemon relay and never receive engine credentials or
 private engine addresses. User control of a bot's computer is distinct from
 permission for a bot to control the user's physical screen.
 
+The computer-use gateway uses shared operation names with platform backends.
+Core owns the request's bot, task and desktop
+identity and checks authorization on each execution. Browser operations also
+bind the authorized browser, tab and origin. Input adapters run through the
+selected compositor's virtual seat. Clipboard, OCR, accessibility and office
+adapters have separate dependency requirements and use only the authorized
+desktop's application state.
+
+A lend setting allows a connected device to offer a supported operation.
+Outpost and Core check current enrollment and permissions before using a
+device capability. Explicitly selecting the laptop changes the execution
+target only when an applicable device operation is available. A session that
+uses its own Linux desktop stays bound to that desktop. The
+[cross-platform capability matrix](COMPUTER_USE_CAPABILITY_MATRIX.md) lists
+implemented backends, permission requirements, equivalent operations and
+pending platform integration.
+
 The [E23 acceptance report](E23_ACCEPTANCE.md) records actual Sway, extension,
 MCP, persistence, worker and resource evidence separately from remaining
 authenticated-provider, installed-resource and physical-device acceptance.
+
+### Paired device capability providers
+
+Core's session MCP gateway can discover a separately enrolled provider on the existing
+DeviceServer socket. The provider protocol binds encrypted reverse RPC to the paired
+identity and current connection generation. The tool pin, explicit bot and lending grants,
+policy review, and durable Action Manager gate execution. See [Paired device capability
+providers](DEVICE_PROVIDERS.md) for the wire contract, adapter interface and Windows scope.

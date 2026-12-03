@@ -22,9 +22,9 @@ DesktopRelay::DesktopRelay(QObject *parent)
 
 DesktopRelay::Policy DesktopRelay::limit(bool live, int width, int fps)
 {
-    const int maxWidth = live ? 960 : 320;
+    const int maxWidth = live ? 1920 : 320;
     const int maxFps = live ? 4 : 1;
-    return {width > 0 ? qBound(96, width, maxWidth) : maxWidth,
+    return {width > 0 ? qBound(96, width, maxWidth) : (live ? 960 : 320),
             fps > 0 ? qBound(1, fps, maxFps) : maxFps, live};
 }
 
@@ -127,8 +127,8 @@ void DesktopRelay::capture(const AgentDesktopInfo &source, const QList<Viewer> &
 {
     const QString owner = source.ownerKey;
     m_inFlight.insert(owner);
-    const QUrl url(QStringLiteral("http://127.0.0.1:%1/video/frame?which=agent&width=%2&quality=65&cursor=1")
-                           .arg(source.port).arg(width));
+    const QUrl url(QStringLiteral("http://127.0.0.1:%1/video/frame?which=agent&width=%2&quality=%3&cursor=1")
+                           .arg(source.port).arg(width).arg(width > 320 ? 85 : 60));
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setTransferTimeout(2000);
@@ -165,13 +165,19 @@ void DesktopRelay::capture(const AgentDesktopInfo &source, const QList<Viewer> &
                 input.open(QIODevice::ReadOnly);
                 QImageReader reader(&input, "jpeg");
                 const QSize size = reader.size();
-                if (!size.isValid() || size.width() > 2048 || size.height() > 2048)
+                if (!size.isValid() || size.width() > 8192 || size.height() > 8192 ||
+                    qint64(size.width()) * size.height() > 32 * 1024 * 1024)
                     continue;
-                reader.setScaledSize(size.scaled(requested, size.height(), Qt::KeepAspectRatio));
-                const QImage reduced = reader.read();
-                QBuffer output(&renditions[requested]);
-                output.open(QIODevice::WriteOnly);
-                reduced.save(&output, "JPEG", 60);
+                // Never enlarge a native frame that is narrower than requested.
+                if (size.width() <= requested) {
+                    renditions.insert(requested, image);
+                } else {
+                    reader.setScaledSize(QSize(requested, qMax(1, qRound(double(size.height()) * requested / size.width()))));
+                    const QImage reduced = reader.read();
+                    QBuffer output(&renditions[requested]);
+                    output.open(QIODevice::WriteOnly);
+                    reduced.save(&output, "JPEG", requested > 320 ? 85 : 60);
+                }
             }
             const QByteArray jpeg = renditions.value(requested);
             const QByteArray wire = it->legacySession.isEmpty() ? DesktopFrame{viewer.id, owner, jpeg}.encode()

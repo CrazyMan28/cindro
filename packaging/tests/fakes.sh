@@ -20,6 +20,9 @@ cindro_make_fakes() {
     chmod +x "$bin/$1"
   }
 
+  # The installer fixture represents the R710, not the CI runner's two CPUs.
+  # Otherwise the host preflight exits before the consent tests reach their prompt.
+  _fake nproc 'echo 24'
   _fake rpm 'echo "rpm $*" >> "$ST/calls.log"; [ -e "$ST/dnf-installed" ]'
   _fake dnf 'case "$*" in
   *config-manager*) echo "CHANGE dnf $*" >> "$ST/calls.log" ;;

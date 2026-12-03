@@ -33,6 +33,7 @@ const AskRule kAskRules[] = {
     {"calendar\\.(event\\.)?(create|update|delete|move)", "R-ask-calendar", "Calendar changes ask you first"},
     {"workspace\\.request_root", "R-ask-root", "A new shared folder asks you first"},
     {"^permissions\\.request$", "R-ask-standing", "Creating a standing authorization needs your signed approval"},
+    {"^device\\.execute$", "R-ask-device", "Running a tool on a paired device needs signed approval"},
     {"desktop\\.real", "R-ask-realdesk", "Using your real screen asks you first"},
     // E20.02: the browser_* tools drive YOUR real Chrome through the extension
     // (the laptop's lent tool) — every one but the connection check asks you,
@@ -347,10 +348,26 @@ bool PolicyEngine::isMutation(const QString &tool)
         QStringLiteral("bg.logs"), QStringLiteral("bg.list"), QStringLiteral("bg.wait"),
         QStringLiteral("lsp.diagnostics"), QStringLiteral("lsp.server_status"),
         // A scoped bot-to-user update is not an action on the user's behalf.
-        QStringLiteral("communication.message")};
+        QStringLiteral("communication.message"),
+        QStringLiteral("browser.windows"), QStringLiteral("browser.history"), QStringLiteral("browser.wait"),
+        QStringLiteral("browser.accessibility_snapshot"), QStringLiteral("browser.dialog_status"),
+        QStringLiteral("clipboard.formats"), QStringLiteral("clipboard.get_table"), QStringLiteral("mouse.position"),
+        QStringLiteral("window.screenshot"), QStringLiteral("wait.for_screen_change"), QStringLiteral("wait.for_screen_idle"),
+        QStringLiteral("screen.ocr"), QStringLiteral("screen.find_text"),
+        QStringLiteral("ui.tree"), QStringLiteral("ui.find"), QStringLiteral("ui.focused"), QStringLiteral("ui.element_at"),
+        QStringLiteral("office.status"), QStringLiteral("excel.read_range"), QStringLiteral("word.read"),
+        QStringLiteral("ppt.list_slides"), QStringLiteral("sheet.read_selection"), QStringLiteral("sheet.read_range"),
+        QStringLiteral("sheet.active_cell")};
     if (desktopReads.contains(tool))
         return false;
-    if (tool == QStringLiteral("type.text") || tool == QStringLiteral("phone.notify_user") ||
+    static const QSet<QString> desktopMutations{QStringLiteral("key.down"), QStringLiteral("key.up"),
+        QStringLiteral("mouse.down"), QStringLiteral("mouse.up"), QStringLiteral("mouse.hover"),
+        QStringLiteral("input.release_all"), QStringLiteral("type.text_paced"), QStringLiteral("browser.window_new"), QStringLiteral("browser.reload"),
+        QStringLiteral("browser.dialog_respond"), QStringLiteral("click.text"), QStringLiteral("ui.toggle"),
+        QStringLiteral("ui.expand"), QStringLiteral("office.open"), QStringLiteral("word.insert"),
+        QStringLiteral("word.save_as"), QStringLiteral("ppt.export"), QStringLiteral("word.find_replace"),
+        QStringLiteral("sheet.goto"), QStringLiteral("sheet.paste_table"), QStringLiteral("sheet.shortcut")};
+    if (desktopMutations.contains(tool) || tool == QStringLiteral("type.text") || tool == QStringLiteral("phone.notify_user") ||
         tool == QStringLiteral("phone.call_user") || tool == QStringLiteral("phone.twilio_call_and_wait") ||
         tool == QStringLiteral("phone.device_sms") || tool == QStringLiteral("phone.twilio_sms"))
         return true;
@@ -372,7 +389,7 @@ bool PolicyEngine::isMutation(const QString &tool)
 
 bool PolicyEngine::isRoutine(const QString &t)
 {
-    if (t == QStringLiteral("session.info") || t == QStringLiteral("desktop.screenshot") ||
+    if (t == QStringLiteral("device.status.read") || t == QStringLiteral("session.info") || t == QStringLiteral("desktop.screenshot") ||
         t == QStringLiteral("browser.tabs") || t == QStringLiteral("browser.snapshot") ||
         t == QStringLiteral("browser.screenshot") || t == QStringLiteral("browser.console") ||
         t == QStringLiteral("browser.downloads") || t == QStringLiteral("browser.visual_inspect") ||
@@ -383,7 +400,11 @@ bool PolicyEngine::isRoutine(const QString &t)
                "^github\\.actions\\.rerun|^github\\.review\\.request|^worktree\\.edit|^skill\\.draft|"
                "^browser\\.(open|read)|^claude_session_(start|send)|^memory\\.(add|search)|"
                "^file\\.write$|^vault\\.autofill$|^memory\\.(timeline|expand)$|^context\\.budget$|^agent\\.(status|result)$|"
-               "^inbox\\.thread$|^workspace\\.sync_status$|^calendar\\.event\\.suggest$|^widget\\.render$|^fleet\\.route$",
+               "^inbox\\.thread$|^workspace\\.sync_status$|^calendar\\.event\\.suggest$|^widget\\.render$|^fleet\\.route$|"
+               "^browser\\.(windows|history|wait|accessibility_snapshot|dialog_status)$|"
+               "^clipboard\\.(formats|get_table)$|^mouse\\.position$|^window\\.screenshot$|^wait\\.for_screen_(change|idle)$|"
+               "^screen\\.(ocr|find_text)$|^ui\\.(tree|find|focused|element_at)$|^excel\\.read_range$|"
+               "^ppt\\.list_slides$|^sheet\\.(read_selection|read_range|active_cell)$",
                t);
 }
 

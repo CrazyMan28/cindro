@@ -50,6 +50,7 @@ public:
     std::optional<ActionRow> recent(const QString &session, const QString &task,
                                     const QString &hash, qint64 since);
     QVector<ActionRow> list(const QString &session, int limit);
+    QVector<ActionRow> activeForSession(const QString &session);
     QJsonObject counts(const QString &session);
     QVector<ActionRow> runnable(int limit);
     int outstanding(const QString &session);
@@ -58,7 +59,7 @@ public:
     bool hasWaiting(const QString &session, const QString &task = {});
     bool hasContinuationWork(const QString &session);
     bool queue(const ActionRow &action, qint64 now);
-    bool claim(const ActionRow &action, qint64 now);
+    bool claim(const ActionRow &action, qint64 now, const QJsonObject &dispatchBinding = {});
     bool recordProgress(const QString &id, const QJsonObject &result, qint64 now);
     bool finish(const ActionRow &action, const QString &status, const QJsonObject &result,
                 const QString &error, qint64 now);

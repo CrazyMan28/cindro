@@ -508,7 +508,8 @@ _PLAN_SAFE_TOOLS = frozenset({
     # Read-only browser introspection — NOT navigate/click/type/select/scroll/
     # eval/cdp/tab_new/tab_close/tab_activate
     "browser_status", "browser_tabs", "browser_snapshot", "browser_screenshot",
-    "browser_console", "browser_visual_inspect",
+    "browser_console", "browser_visual_inspect", "browser_windows", "browser_history",
+    "browser_accessibility_snapshot", "browser_wait", "browser_dialog_status",
     # Subagent research fan-out — planning is explicitly allowed to delegate,
     # but ONLY via paths that reliably propagate the restriction to the child
     # (agent_start/agent_committee/agent_moa all route through
@@ -780,7 +781,7 @@ def install(mcp) -> None:
                 headers = request.headers
             except Exception as exc:
                 raise PermissionError("Core desktop authorization requires an HTTP request") from exc
-            with desktop_authorization.request_grant(headers):
+            with desktop_authorization.request_grant(headers, http_body=await request.body()):
                 authorize_tool_call(name, arguments)
                 from . import tools_browser
                 await tools_browser.validate_execution_context(name, arguments)

@@ -7,6 +7,7 @@
 
 // Graphical/VM control (page.inspect, input.sequence, ...): see visual.js.
 importScripts("visual.js");
+importScripts("page_tools.js");
 
 let ws = null;
 let reconnectDelay = 1000;
@@ -23,12 +24,78 @@ setBadge(false);
 const attached = new Set();          // tabIds with debugger attached
 const consoleBuffers = new Map();    // tabId -> [{ts, level, text}]
 const CONSOLE_RING = 500;
-let userControl = false;
+const pairedChrome = chrome.runtime.getManifest().name === "Cindro Paired Chrome";
+let userControl = pairedChrome;
+const navigationRules = new Map();
+const navigationEpochs = new Map();
+let nextNavigationRule = 1;
+const documentRequests = ["main_frame", "sub_frame"];
+// A restarted worker must pause before accepting a new lending session.
+const navigationReady = pairedChrome
+  ? chrome.declarativeNetRequest.getSessionRules().then(rules =>
+      rules.length ? chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: rules.map(rule => rule.id) }) : undefined)
+  : Promise.resolve();
+
+async function guardTabOrigin(tabId, origin) {
+  if (!pairedChrome) return;
+  if (!origin || webOrigin(origin) !== origin) throw new Error("A browser document requires an authorized origin");
+  await navigationReady;
+  const previous = navigationRules.get(tabId);
+  if (previous?.origin === origin) return;
+  if (!previous && navigationRules.size >= 128) throw new Error("The paired browser has reached its scoped tab limit");
+  const ids = previous?.ids || [nextNavigationRule++, nextNavigationRule++];
+  const condition = { tabIds: [tabId], resourceTypes: documentRequests };
+  const escaped = [...origin].map(char => "^$.*+?()[]{}|\\".includes(char) ? "\\" + char : char).join("");
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: previous?.ids || [],
+    addRules: [
+      { id: ids[0], priority: 1, action: { type: "block" }, condition },
+      { id: ids[1], priority: 2, action: { type: "allow" },
+        condition: { ...condition, regexFilter: "^" + escaped + "(/|$)", isUrlFilterCaseSensitive: true } },
+    ],
+  });
+  navigationRules.set(tabId, { origin, ids });
+}
+
+async function addPairedTabUrl(tabId, url) {
+  if (!pairedChrome || !url || url === "about:blank") return;
+  await guardTabOrigin(tabId, webOrigin(url));
+  await chrome.tabs.update(tabId, { url });
+}
+
+function checkPairedNavigation(tab, url) {
+  if (pairedChrome && webOrigin(tab.url) !== webOrigin(url))
+    throw new Error("Chrome did not commit the authorized origin");
+  return tabInfo(tab);
+}
+
+async function clearPairedNavigation() {
+  if (!pairedChrome) return;
+  await navigationReady;
+  const rules = await chrome.declarativeNetRequest.getSessionRules();
+  if (rules.length)
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: rules.map(rule => rule.id) });
+  navigationRules.clear();
+}
+
+async function checkSensitiveSurface(tab, params) {
+  const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
+  if (!frames?.length) throw new Error("Chrome could not verify the visible browser document");
+  for (const frame of frames) {
+    if (frame.documentLifecycle !== "active") continue;
+    if (webOrigin(frame.url) !== params.expectedOrigin || !frame.documentId)
+      throw new Error("The observation contains a frame outside the authorized origin");
+    const result = await chrome.tabs.sendMessage(tab.id, { type: "sensitiveSurface" }, { documentId: frame.documentId });
+    if (result?.sensitive !== false)
+      throw new Error("Browser observations pause while a credential field is visible");
+  }
+}
+const protectedObservations = new Set(["page.screenshot", "page.inspect", "page.accessibility", "cdp.send"]);
 const connectionWork = new WeakMap();
 const commandConnections = new Set();
 
 function connectionState(sock) {
-  if (!connectionWork.has(sock)) connectionWork.set(sock, { active: new Map(), inputs: new Map() });
+  if (!connectionWork.has(sock)) connectionWork.set(sock, { active: new Map(), inputs: new Map(), downloads: new Set() });
   commandConnections.add(sock);
   return connectionWork.get(sock);
 }
@@ -36,7 +103,7 @@ function connectionState(sock) {
 function targetRequest(tool, args, point = null) {
   const elementTools = new Set(["browser_click", "browser_type", "browser_select", "browser_scroll", "browser_upload",
     "page.click", "page.type", "page.select", "page.scroll", "page.upload"]);
-  const visualTools = /^(browser_(?:click_xy|move_xy|drag_xy|scroll_xy|mouse_|key_press|type_trusted)|input\.sequence|mouse_click|mouse_drag|key_press|type_text)/;
+  const visualTools = /^(browser_(?:click_xy|move_xy|drag_xy|scroll_xy|mouse_|key_press|type_trusted)|input\.sequence|mouse_(?:click|drag|down|up|move|hover)|scroll_smooth|key_(?:press|down|up)|type_text|click_text)/;
   if (elementTools.has(tool)) return { ref: args.ref, selector: args.selector };
   if (point || visualTools.test(tool)) return { point: point || args.pointer || null };
   return { selection: "document" };
@@ -53,7 +120,9 @@ async function targetDescription(tab, tool, args, point = null, nativeWindow = n
     }
   }
   let target;
-  if (/^(?:https?):/.test(tab.url || "")) {
+  if (/^(?:browser_dialog_|dialogs\.)/.test(tool)) {
+    target = await dialogTarget(tab, tool, args);
+  } else if (/^(?:https?):/.test(tab.url || "")) {
     target = await contentCall(tab, { type: "context", ...targetRequest(tool, args, point), native_window: nativeWindow });
     if (endPoint) target.destination = await contentCall(tab, { type: "context", point: endPoint, native_window: nativeWindow });
   } else {
@@ -79,6 +148,7 @@ function recordSocketInput(connection, tabId, event) {
     if (p.type === "mousePressed") held.buttons.set(p.button, p);
     if (p.type === "mouseReleased") held.buttons.delete(p.button);
   }
+  if (!held.keys.size && !held.buttons.size) connection.inputs.delete(tabId);
 }
 
 async function releaseSocketInputs(connection) {
@@ -90,7 +160,7 @@ async function releaseSocketInputs(connection) {
     for (const button of held.buttons.keys())
       await chrome.debugger.sendCommand({ tabId }, "Input.dispatchMouseEvent",
         { type: "mouseReleased", button, x: held.x, y: held.y, clickCount: 1 });
-    held.keys.clear(); held.buttons.clear();
+    connection.inputs.delete(tabId);
   }
 }
 
@@ -99,6 +169,7 @@ async function cancelSocketCommands(sock, commandId = null) {
   const commands = [...connection.active.values()].filter(command => commandId == null || command.id === commandId);
   for (const command of commands) {
     command.canceled = true;
+    command.aborter.abort();
     for (const reject of command.sleepers) reject(new Error("Computer operation canceled before the next input event"));
     command.sleepers.clear();
     if (command.tabId != null && ["page.eval", "page.upload", "cdp.send"].includes(command.method))
@@ -113,6 +184,18 @@ async function cancelSocketCommands(sock, commandId = null) {
   if (!settled) return { quiescent: false, canceled: commands.length };
   try { await releaseSocketInputs(connection); }
   catch (_) { return { quiescent: false, canceled: commands.length }; }
+  if (commandId == null) {
+    for (const id of connection.downloads) {
+      const [download] = await chrome.downloads.search({ id });
+      if (download?.state === "in_progress") {
+        await chrome.downloads.cancel(id).catch(() => {});
+        const [current] = await chrome.downloads.search({ id });
+        if (current?.state === "in_progress")
+          return { quiescent: false, canceled: commands.length };
+      }
+    }
+    connection.downloads.clear();
+  }
   if (sock.readyState === 3) commandConnections.delete(sock);
   return { quiescent: true, canceled: commands.length };
 }
@@ -149,7 +232,7 @@ async function ensureConnected() {
         event: "hello",
         params: {
           extVersion: chrome.runtime.getManifest().version, userAgent: navigator.userAgent,
-          visual: CINDRO_VISUAL_VERSION,
+          visual: CINDRO_VISUAL_VERSION, pageTools: 1,
         },
       }));
     };
@@ -175,7 +258,7 @@ function scheduleReconnect(delayOverride) {
   setTimeout(ensureConnected, delay);
 }
 
-if (chrome.runtime.getManifest().name === "Cindro Desktop Browser") {
+if (["Cindro Desktop Browser", "Cindro Paired Chrome"].includes(chrome.runtime.getManifest().name)) {
   importScripts("managed.js");
 } else {
   chrome.alarms.create("cu-reconnect", { periodInMinutes: 0.5 });
@@ -229,7 +312,8 @@ async function onCommand(sock, raw) {
   }
   const connection = connectionState(sock);
   let finish;
-  const state = { id: msg.id, method: msg.method, canceled: false, sleepers: new Set(),
+  const state = { id: msg.id, method: msg.method, canceled: false, sleepers: new Set(), aborter: new AbortController(),
+    downloads: connection.downloads,
     done: new Promise(resolve => { finish = resolve; }),
     record: (tabId, event) => recordSocketInput(connection, tabId, event),
     release: () => releaseSocketInputs(connection) };
@@ -245,22 +329,48 @@ async function onCommand(sock, raw) {
     const handler = HANDLERS[msg.method];
     if (!handler) throw new Error(`unknown method ${msg.method}`);
     const params = { ...(msg.params || {}), __command: state };
-    if (userControl && params.expectedTabId != null)
+    if (userControl && (params.expectedTabId != null || (pairedChrome && msg.method !== "ping")))
       throw new Error("user_control: Human input is active; bot browser commands are paused");
     if (params.expectedTabId != null || params.tabId != null ||
         msg.method.startsWith("page.") || msg.method.startsWith("input.") || msg.method.startsWith("console."))
       state.tabId = (await targetTab(params)).id;
+    const guardDocument = pairedChrome && params.expectedDocumentId &&
+      !["tabs.document", "page.context", "tabs.close"].includes(msg.method);
+    const changesDocument = ["nav.goto", "tabs.close", "nav.reload"].includes(msg.method);
+    const checkObservation = pairedChrome && protectedObservations.has(msg.method);
+    const epoch = navigationEpochs.get(state.tabId);
+    if (guardDocument && !changesDocument) {
+      await guardTabOrigin(state.tabId, params.expectedOrigin);
+      await targetTab(params);
+    }
+    if (checkObservation) await checkSensitiveSurface(await targetTab(params), params);
     state.validate = async () => {
-      if (!params.expectedTargetFingerprint) return;
+      const pairedInput = pairedChrome && msg.method === "input.sequence";
+      if (!params.expectedTargetFingerprint && !pairedInput) return;
       const tab = await targetTab(params);
       const description = await targetDescription(tab, msg.method, params, params.pointer || null);
-      if (description.target_fingerprint !== params.expectedTargetFingerprint)
+      if (params.expectedTargetFingerprint && description.target_fingerprint !== params.expectedTargetFingerprint)
         throw new Error("The target control changed after Core authorized it; request a fresh action decision");
+      if (pairedChrome) {
+        for (const target of [description.target, description.target.destination].filter(Boolean)) {
+          const destination = target.href || (target.submit_control ? target.form_action : "");
+          if (target.sensitive || target.tag === "iframe" || target.download ||
+              (destination && webOrigin(destination) !== params.expectedOrigin))
+            throw new Error("This control uses a protected field, frame, download or foreign origin");
+        }
+      }
+      state.target = description.target;
     };
     await state.validate();
     if (state.canceled) throw new Error("Computer operation canceled");
     const result = await handler(params);
     if (state.canceled) throw new Error("Computer operation canceled; earlier events may already have been applied");
+    if (params.expectedDocumentId && !changesDocument) {
+      const tab = await targetTab(params);
+      if (checkObservation) await checkSensitiveSurface(tab, params);
+      if (pairedChrome && navigationEpochs.get(state.tabId) !== epoch)
+        throw new Error("A Chrome document changed during this operation; inspect the tab again");
+    }
     respond({ id: msg.id, result: result === undefined ? null : result });
   } catch (e) {
     respond({ id: msg.id, error: { message: String(e && e.message || e) } });
@@ -282,11 +392,22 @@ async function targetTab(params) {
     [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   }
   if (!tab) throw new Error("no active tab");
+  if (pairedChrome && tab.incognito) throw new Error("Incognito tabs are excluded from lending");
   if (params?.expectedTabId != null) {
-    let origin = "";
-    try { const parsed = new URL(tab.url); if (["http:", "https:"].includes(parsed.protocol)) origin = parsed.origin; } catch (_) {}
-    if (tab.id !== params.expectedTabId || origin !== params.expectedOrigin)
+    if (tab.id !== params.expectedTabId || webOrigin(tab.url) !== params.expectedOrigin)
       throw new Error("Browser context changed after Core authorized the action; request a fresh policy decision");
+  }
+  if (params?.expectedDocumentId) {
+    const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+    if (tab.windowId !== params.expectedWindowId || !frame || frame.documentId !== params.expectedDocumentId ||
+        frame.documentLifecycle !== "active" || frame.url !== tab.url)
+      throw new Error("The Chrome window or document changed after authorization");
+    tab.cindroDocumentId = frame.documentId;
+  }
+  if (params?.expectedSingleOrigin) {
+    const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
+    if (!frames || frames.some(frame => frame.documentLifecycle === "active" && webOrigin(frame.url) !== params.expectedOrigin))
+      throw new Error("This capture contains a document outside the authorized origin");
   }
   return tab;
 }
@@ -301,40 +422,27 @@ function checkScriptable(tab) {
 async function contentCall(tab, payload) {
   checkScriptable(tab);
   let result;
+  const documentId = tab.cindroDocumentId;
+  const destination = documentId ? { documentId } : undefined;
   try {
-    result = await chrome.tabs.sendMessage(tab.id, payload);
+    result = documentId ? await chrome.tabs.sendMessage(tab.id, payload, destination) :
+      await chrome.tabs.sendMessage(tab.id, payload);
   } catch (e) {
+    if (!String(e?.message || e).includes("Receiving end does not exist")) throw e;
     // Content script not there (tab opened before install / discarded) — inject and retry.
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
-    result = await chrome.tabs.sendMessage(tab.id, payload);
+    const target = documentId ? { tabId: tab.id, documentIds: [documentId] } : { tabId: tab.id };
+    await chrome.scripting.executeScript({ target, files: ["content.js"] });
+    result = documentId ? await chrome.tabs.sendMessage(tab.id, payload, destination) :
+      await chrome.tabs.sendMessage(tab.id, payload);
   }
   if (!result || typeof result !== "object") throw new Error("The page returned no action result");
   if (result.error) throw new Error(String(result.error));
   return result;
 }
 
-function waitForLoad(tabId, timeoutMs = 25000) {
-  return new Promise((resolve, reject) => {
-    let done = false;
-    const finish = (error) => { if (!done) { done = true; cleanup(); error ? reject(error) : resolve(); } };
-    const listener = (id, info, tab) => {
-      if (id !== tabId || info.status !== "complete") return;
-      finish(tab?.url?.startsWith("chrome-error://") ? new Error("The browser failed to load the page") : null);
-    };
-    const removed = (id) => { if (id === tabId) finish(new Error("The tab closed while loading")); };
-    const cleanup = () => {
-      chrome.tabs.onUpdated.removeListener(listener);
-      chrome.tabs.onRemoved.removeListener(removed);
-      clearTimeout(timer);
-    };
-    chrome.tabs.onUpdated.addListener(listener);
-    chrome.tabs.onRemoved.addListener(removed);
-    const timer = setTimeout(() => finish(new Error("The page did not finish loading before the timeout")), timeoutMs);
-    // Already complete?
-    chrome.tabs.get(tabId).then((t) => {
-      if (t.status === "complete") finish(t.url?.startsWith("chrome-error://") ? new Error("The browser failed to load the page") : null);
-    }).catch(finish);
-  });
+async function elementCall(tab, p, payload) {
+  const target = p.__command?.target;
+  return await contentCall(tab, { ...payload, expectedTarget: target });
 }
 
 function tabInfo(t) {
@@ -371,6 +479,13 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (userControl) return; // manual authentication must not become model logs
   const tabId = source.tabId;
   if (tabId == null) return;
+  pageToolEvent(tabId, method, params);
+  if (pairedChrome && ["Runtime.consoleAPICalled", "Log.entryAdded"].includes(method)) {
+    const level = method === "Log.entryAdded" ? params.entry?.level : params.type;
+    if (["log", "debug", "info", "warning", "warn", "error", "verbose"].includes(level))
+      pushConsole(tabId, { level });
+    return;
+  }
   if (method === "Runtime.consoleAPICalled") {
     const text = (params.args || []).map((a) => {
       if (a.value !== undefined) return String(a.value);
@@ -385,8 +500,20 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 });
 
 chrome.debugger.onDetach.addListener((source) => {
-  if (source.tabId != null) attached.delete(source.tabId);
+  if (source.tabId != null) {
+    attached.delete(source.tabId);
+    resetPageTools(source.tabId);
+  }
 });
+
+if (pairedChrome) {
+  const documentChanged = details => {
+    navigationEpochs.set(details.tabId, (navigationEpochs.get(details.tabId) || 0) + 1);
+    consoleBuffers.delete(details.tabId);
+  };
+  chrome.webNavigation.onBeforeNavigate.addListener(documentChanged);
+  chrome.webNavigation.onCommitted.addListener(documentChanged);
+}
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (attached.has(tabId)) {
@@ -394,6 +521,14 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     attached.delete(tabId);
   }
   consoleBuffers.delete(tabId);
+  navigationEpochs.delete(tabId);
+  const rule = navigationRules.get(tabId);
+  if (rule) {
+    chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: rule.ids })
+      .then(() => navigationRules.delete(tabId)).catch(() => {});
+  }
+  for (const sock of commandConnections) connectionWork.get(sock)?.inputs.delete(tabId);
+  resetPageTools(tabId);
 });
 
 async function cdp(tabId, method, params) {
@@ -408,10 +543,17 @@ const HANDLERS = {
     if (typeof p.held !== "boolean") throw new Error("Invalid desktop control state");
     userControl = p.held;
     consoleBuffers.clear();
+    if (userControl) openDialogs.clear();
     if (userControl) {
       const stopped = await Promise.all([...commandConnections].map(sock => cancelSocketCommands(sock)));
       if (stopped.some(result => !result.quiescent))
         throw new Error("Browser input could not be confirmed stopped; keep the desktop paused");
+      if (pairedChrome) {
+        await Promise.all([...attached].map(tabId => chrome.debugger.detach({ tabId }).catch(() => {})));
+        attached.clear();
+        consoleBuffers.clear();
+        await clearPairedNavigation();
+      }
     }
     return { user_control: userControl, quiescent: true };
   },
@@ -422,22 +564,35 @@ const HANDLERS = {
 
   async "tabs.list"() {
     const tabs = await chrome.tabs.query({});
-    return tabs.map(tabInfo);
+    return tabs.filter(tab => !pairedChrome || !tab.incognito).map(tabInfo);
+  },
+
+  async "tabs.document"(p) {
+    const tab = await targetTab(p);
+    const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+    if (!frame || !frame.documentId || frame.url !== tab.url || frame.documentLifecycle !== "active")
+      throw new Error("Chrome does not have a stable active document for this tab");
+    return { ...tabInfo(tab), documentId: frame.documentId };
   },
 
   async "tabs.create"(p) {
-    const tab = await chrome.tabs.create({ url: p.url || "about:blank", active: p.active !== false });
+    const windowId = p.expectedTabId != null || pairedChrome ? (await targetTab(p)).windowId : undefined;
+    const tab = await chrome.tabs.create({ url: pairedChrome ? "about:blank" : p.url || "about:blank", active: p.active !== false,
+      ...(windowId == null ? {} : { windowId }) });
+    await addPairedTabUrl(tab.id, p.url);
     await waitForLoad(tab.id);
-    return tabInfo(await chrome.tabs.get(tab.id));
+    return checkPairedNavigation(await chrome.tabs.get(tab.id), p.url);
   },
 
   async "tabs.activate"(p) {
+    if (pairedChrome) await targetTab(p);
     const tab = await chrome.tabs.update(p.tabId, { active: true });
     await chrome.windows.update(tab.windowId, { focused: true });
     return tabInfo(tab);
   },
 
   async "tabs.close"(p) {
+    if (pairedChrome) await targetTab(p);
     await chrome.tabs.remove(p.tabId);
     return { closed: p.tabId };
   },
@@ -462,35 +617,39 @@ const HANDLERS = {
 
   async "nav.reload"(p) {
     const tab = await targetTab(p);
-    await chrome.tabs.reload(tab.id);
+    await guardTabOrigin(tab.id, p.expectedOrigin);
+    await targetTab(p);
+    await chrome.tabs.reload(tab.id, { bypassCache: p.bypassCache === true });
     await waitForLoad(tab.id);
-    return tabInfo(await chrome.tabs.get(tab.id));
+    return checkPairedNavigation(await chrome.tabs.get(tab.id), tab.url);
   },
 
   async "nav.goto"(p) {
     const tab = await targetTab(p);
-    if (p.url === "back" || p.url === "forward") {
-      let history;
+    const historyNavigation = p.url === "back" || p.url === "forward";
+    const url = historyNavigation ? tab.url : /^[a-z][a-z0-9+.-]*:/i.test(p.url) ? p.url : `https://${p.url}`;
+    await guardTabOrigin(tab.id, webOrigin(url));
+    await targetTab(p);
+    if (historyNavigation) {
+      let entry;
       try {
-        history = await cdp(tab.id, "Page.getNavigationHistory");
-      } catch (_) {
-        // DevTools and internal pages may prevent debugger attachment.
+        entry = await historyEntry(tab, p.url, p.expectedTabId != null);
+      } catch (error) {
+        if (p.expectedTabId != null) throw error;
+        // DevTools and internal pages may prevent debugger attachment in standalone use.
         if (p.url === "back") await chrome.tabs.goBack(tab.id);
         else await chrome.tabs.goForward(tab.id);
       }
-      if (history) {
-        const index = history.currentIndex + (p.url === "back" ? -1 : 1);
-        const entry = history.entries[index];
-        if (!entry) return tabInfo(tab);
+      if (entry) {
+        await confirmPageTarget(p, tab.id);
         await cdp(tab.id, "Page.navigateToHistoryEntry", { entryId: entry.id });
       }
     } else {
-      const url = /^[a-z][a-z0-9+.-]*:/i.test(p.url) ? p.url : `https://${p.url}`;
       const navigation = await cdp(tab.id, "Page.navigate", { url });
       if (navigation.errorText) throw new Error(`Navigation failed: ${navigation.errorText}`);
     }
     await waitForLoad(tab.id);
-    return tabInfo(await chrome.tabs.get(tab.id));
+    return checkPairedNavigation(await chrome.tabs.get(tab.id), url);
   },
 
   async "page.snapshot"(p) {
@@ -501,14 +660,23 @@ const HANDLERS = {
   async "page.click"(p) {
     const tab = await targetTab(p);
     if (p.trusted) {
-      const pt = await contentCall(tab, { type: "clickPoint", ref: p.ref, selector: p.selector });
-      if (pt && pt.error) throw new Error(pt.error);
+      await ensureAttached(tab.id);
+      const pt = await elementCall(tab, p, { type: "clickPoint", ref: p.ref, selector: p.selector });
+      await confirmPageTarget(p, tab.id);
+      await elementCall(tab, p, { type: "verifyPoint", ref: p.ref, selector: p.selector, x: pt.x, y: pt.y });
       const base = { x: pt.x, y: pt.y, button: "left", clickCount: 1 };
-      await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mousePressed", ...base });
-      await cdp(tab.id, "Input.dispatchMouseEvent", { type: "mouseReleased", ...base });
+      const pressed = { type: "mousePressed", ...base };
+      const released = { type: "mouseReleased", ...base };
+      try {
+        await chrome.debugger.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", pressed);
+        p.__command?.record(tab.id, { method: "Input.dispatchMouseEvent", params: pressed });
+      } finally {
+        await chrome.debugger.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", released);
+        p.__command?.record(tab.id, { method: "Input.dispatchMouseEvent", params: released });
+      }
       return { clicked: true, trusted: true, point: pt, note: "debugger attached (Chrome shows an automation banner)" };
     }
-    const result = await contentCall(tab, { type: "click", ref: p.ref, selector: p.selector });
+    const result = await elementCall(tab, p, { type: "click", ref: p.ref, selector: p.selector });
     if (p.native) {
       if (result?.error) throw new Error(result.error);
       return { id: tab.id };
@@ -518,7 +686,7 @@ const HANDLERS = {
 
   async "page.type"(p) {
     const tab = await targetTab(p);
-    return await contentCall(tab, {
+    return await elementCall(tab, p, {
       type: "type", ref: p.ref, selector: p.selector,
       text: p.text, clear: p.clear !== false, submit: !!p.submit,
     });
@@ -526,28 +694,30 @@ const HANDLERS = {
 
   async "page.select"(p) {
     const tab = await targetTab(p);
-    return await contentCall(tab, { type: "select", ref: p.ref, selector: p.selector, value: p.value });
+    return await elementCall(tab, p, { type: "select", ref: p.ref, selector: p.selector, value: p.value });
   },
 
   async "page.scroll"(p) {
     const tab = await targetTab(p);
-    return await contentCall(tab, { type: "scroll", direction: p.direction, amount: p.amount, ref: p.ref });
+    return await elementCall(tab, p, { type: "scroll", direction: p.direction, amount: p.amount, ref: p.ref });
   },
 
   async "page.screenshot"(p) {
     const tab = await targetTab(p);
-    if (!p.fullPage && tab.active) {
-      const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-      return { dataUrl, tabId: tab.id, method: "captureVisibleTab" };
-    }
     const res = await cdp(tab.id, "Page.captureScreenshot",
       p.fullPage ? { format: "png", captureBeyondViewport: true } : { format: "png" });
+    await confirmPageTarget(p, tab.id);
     return { dataUrl: `data:image/png;base64,${res.data}`, tabId: tab.id, method: "cdp" };
   },
 
   async "page.eval"(p) {
     const tab = await targetTab(p);
     checkScriptable(tab);
+    if (pairedChrome) {
+      if (!tab.cindroDocumentId)
+        throw new Error("Bind the document before evaluating an approved read-only expression");
+      return await contentCall(tab, { type: "readExpression", expression: p.js });
+    }
     // One evaluation only: a failed script may already have changed the page.
     // CDP also awaits promises and reports JavaScript exceptions truthfully.
     const out = await cdp(tab.id, "Runtime.evaluate", { expression: p.js, returnByValue: true, awaitPromise: true });
@@ -568,8 +738,7 @@ const HANDLERS = {
   async "cdp.send"(p) {
     const tab = await targetTab(p);
     if (chrome.runtime.getManifest().name === "Cindro Desktop Browser" && !new Set([
-      "Page.captureScreenshot", "Page.getLayoutMetrics", "Page.getNavigationHistory",
-      "Page.navigateToHistoryEntry", "Page.navigate", "Page.reload", "Page.getFrameTree",
+      "Page.captureScreenshot", "Page.getLayoutMetrics", "Page.reload", "Page.getFrameTree",
       "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.getProperties", "Runtime.releaseObject",
       "Runtime.enable", "DOM.getDocument", "DOM.querySelector", "DOM.querySelectorAll",
       "DOM.describeNode", "DOM.getBoxModel", "DOM.getOuterHTML", "DOM.resolveNode",
@@ -583,16 +752,27 @@ const HANDLERS = {
     const url = new URL(p.url);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
       throw new Error("Downloads require an HTTP or HTTPS URL");
-    const id = await chrome.downloads.download({ url: url.href, ...(p.filename ? { filename: p.filename } : {}),
+    const source = pairedChrome ? await pairedDownload(url, p) : url.href;
+    if (p.__command.canceled) throw new Error("Download was canceled before Chrome saved it");
+    const id = await chrome.downloads.download({ url: source, ...(p.filename ? { filename: p.filename } : {}),
       saveAs: false, conflictAction: "uniquify" });
+    if (pairedChrome) {
+      p.__command.downloads.add(id);
+      if (p.__command.canceled) {
+        await chrome.downloads.cancel(id).catch(() => {});
+        throw new Error("Download was interrupted and may have saved a file");
+      }
+    }
     const [item] = await chrome.downloads.search({ id });
     if (!item) throw new Error("The browser did not record the requested download");
-    return downloadInfo(item);
+    return downloadInfo(item, pairedChrome);
   },
 
   async "downloads.list"(p) {
+    if (pairedChrome && !p.__command.downloads.has(p.id))
+      throw new Error("This download was not started by the current Chrome lease");
     const items = await chrome.downloads.search(p.id == null ? { limit: 100, orderBy: ["-startTime"] } : { id: p.id });
-    return items.map(downloadInfo);
+    return items.map(item => downloadInfo(item, pairedChrome));
   },
 
   async "page.upload"(p) {
@@ -600,6 +780,11 @@ const HANDLERS = {
     checkScriptable(tab);
     if (typeof p.selector !== "string" || !p.selector || !Array.isArray(p.files) || !p.files.length)
       throw new Error("Choose desktop files and an input[type=file] selector");
+    if (pairedChrome) {
+      if (!tab.cindroDocumentId || !p.__command.target || p.__command.canceled)
+        throw new Error("The file control must be bound before upload");
+      return await elementCall(tab, p, { type: "upload", selector: p.selector, files: p.files, origin: p.expectedOrigin });
+    }
     const [selection] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: (selector, files) => {
@@ -626,10 +811,47 @@ const HANDLERS = {
   },
 };
 
-function downloadInfo(item) {
+async function pairedDownload(url, p) {
+  if (!p.expectedDocumentId || webOrigin(url.href) !== p.expectedOrigin ||
+      !/^Cindro\/[a-zA-Z0-9][a-zA-Z0-9_. -]{0,95}$/.test(p.filename || ""))
+    throw new Error("Choose a same-origin URL and a file name in the Cindro downloads folder");
+  if (p.__command.downloads.size >= 64) throw new Error("The Chrome lease download limit was reached");
+  const signal = p.__command.aborter.signal;
+  const response = await fetch(url.href, { credentials: "omit", redirect: "error", cache: "no-store",
+    referrerPolicy: "no-referrer", signal });
+  if (!response.ok || !response.body || webOrigin(response.url) !== p.expectedOrigin)
+    throw new Error("The authorized download did not return a file");
+  const reader = response.body.getReader();
+  const bytes = new Uint8Array(4 * 1024 * 1024);
+  let offset = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (offset + value.byteLength > bytes.byteLength) throw new Error("The download exceeds 4 MiB");
+      bytes.set(value, offset);
+      offset += value.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  await targetTab(p);
+  let binary = "";
+  for (let start = 0; start < offset; start += 16384)
+    binary += String.fromCharCode(...bytes.subarray(start, Math.min(start + 16384, offset)));
+  return `data:application/octet-stream;base64,${btoa(binary)}`;
+}
+
+function downloadInfo(item, restricted = false) {
+  if (restricted) {
+    const localName = /(?:^|[\\/])Cindro[\\/]([^\\/]+)$/.exec(item.filename || "")?.[1];
+    return { id: item.id, state: item.state, ...(localName ? { filename: localName } : {}), bytes_received: item.bytesReceived, total_bytes: item.totalBytes,
+      exists: item.exists, danger: item.danger };
+  }
   return { id: item.id, url: item.finalUrl || item.url, filename: item.filename, state: item.state,
     bytes_received: item.bytesReceived, total_bytes: item.totalBytes, error: item.error || null,
     exists: item.exists, danger: item.danger };
 }
 
 Object.assign(HANDLERS, VISUAL_HANDLERS);
+Object.assign(HANDLERS, PAGE_TOOL_HANDLERS);

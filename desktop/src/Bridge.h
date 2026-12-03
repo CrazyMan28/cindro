@@ -158,6 +158,7 @@ public:
     bool everConnected() const;
     Q_INVOKABLE void discoverServers();
     Q_INVOKABLE void setThisLend(const QVariantMap &patch);
+    Q_INVOKABLE void windowsProviderSetup(const QVariantMap &settings);
     Q_INVOKABLE void loadThisLend();   // -> thisLendLoaded(lend) (E22.02 Settings › This computer)
     Q_INVOKABLE QVariantMap lendDefaults() const;
     bool historyHasMore() const { return m_historyHasMore; }
@@ -830,6 +831,8 @@ public:
     // Ref-counted: every watcher calls watchBotDesktop(id, true) / (id, false).
     Q_INVOKABLE void watchBotDesktop(const QString &botId, bool on, bool wake = false);
     Q_INVOKABLE bool botDesktopUp(const QString &botId) const;
+    Q_INVOKABLE int botDesktopSeq(const QString &botId) const;
+    Q_INVOKABLE void watchMirror(QObject *viewer, bool on, int width = 960);
     Q_INVOKABLE void setBotDesktopQuality(const QString &botId, int width, int fps);
 
     // ---- Generative widgets (CANVAS page) ----------------------------------
@@ -890,6 +893,7 @@ public:
     }
 
 signals:
+    void windowsProviderSetupResult(const QVariantMap &status, const QString &error);
     void policyResult(const QString &method, const QVariantMap &result, const QString &error);
     void teamResult(const QString &method, const QVariantMap &result, const QString &error);
     void desktopBudgetResult(const QString &method, const QVariantMap &result, const QString &error);
@@ -1396,6 +1400,8 @@ private:
     QHash<int, QString> m_pending;
     // E21.09: request -> callback (FolderSync's workspace.* calls)
     QHash<int, FolderSync::Reply> m_callbacks;
+    bool m_windowsProviderBusy = false;
+    QTimer *m_windowsProviderWatchdog = nullptr;
     int callWith(const QString &method, const QVariantMap &params, FolderSync::Reply reply);
     FolderSync *m_folderSync = nullptr;
     QVariantMap m_syncStatus;
@@ -1433,12 +1439,18 @@ private:
         int relayPending = 0;
         bool relayLive = false;
         int liveWidth = 960, liveFps = 4;
+        int requestedWidth = 0, requestedFps = 0;
         QTimer *timer = nullptr;
         QPointer<QNetworkReply> reply;
         int seq = 0, refs = 0, wakeRefs = 0, idleTicks = 0;
         bool up = false;
     };
     QHash<QString, BotDesk> m_botDesks;
+    int m_botFrameSeq = 0; // Never reuse an image URL after a slot is destroyed.
+    struct MirrorViewer { int width; QMetaObject::Connection destroyed; };
+    QHash<QObject *, MirrorViewer> m_mirrorViewers;
+    int m_mirrorWidth = 960;
+    QString m_remoteRole;
     QVariantMap m_uiManifest;
     QSet<QString> m_uiVerbs;   // verbs the manifest declares (uiVerb allowlist)
     void botDeskTick(const QString &botId);

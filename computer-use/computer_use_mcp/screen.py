@@ -113,6 +113,9 @@ def take_screenshot(
     max_width: int | None = None,
     include_cursor: bool = False,
     which: str = "active",
+    *,
+    update_image_coordinates: bool = True,
+    capture_timeout: float = 20,
 ) -> tuple[bytes, dict]:
     """Capture and downscale; returns (png_bytes, metadata dict)."""
     from PIL import Image as PILImage
@@ -139,11 +142,12 @@ def take_screenshot(
     else:
         rect = Rect(bbox["x"], bbox["y"], bbox["w"], bbox["h"])
 
+    reencode = False
     if _grim_available(info):
-        png = _grim_capture(info, rect, include_cursor)
+        png = _grim_capture(info, rect, include_cursor, timeout=capture_timeout)
         img = PILImage.open(io.BytesIO(png))
     else:
-        png = _spectacle_capture(info, include_cursor)
+        png = _spectacle_capture(info, include_cursor, timeout=capture_timeout)
         img = PILImage.open(io.BytesIO(png))
         # spectacle covers the full desktop; crop unless the full bbox was asked
         if (rect.x, rect.y, rect.w, rect.h) != (bbox["x"], bbox["y"], bbox["w"], bbox["h"]):
@@ -151,30 +155,20 @@ def take_screenshot(
                 rect.x - bbox["x"], rect.y - bbox["y"],
                 rect.x - bbox["x"] + rect.w, rect.y - bbox["y"] + rect.h,
             ))
+            reencode = True
 
     native_w, native_h = img.size
     if max_width and native_w > max_width:
         img.thumbnail((max_width, 10_000_000), PILImage.LANCZOS)
+        reencode = True
     scaled_w, scaled_h = img.size
 
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    png = buf.getvalue()
+    if reencode:
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        png = buf.getvalue()
 
     scale = scaled_w / rect.w if rect.w else 1.0
-    shot = {
-        "origin": (rect.x, rect.y),
-        "scale": scale,
-        "session_kind": info.kind,
-        "output": output,
-        "image_w": scaled_w,
-        "image_h": scaled_h,
-        "taken_at": time.time(),
-    }
-    global LAST_SHOT
-    with _LOCK:
-        LAST_SHOT = shot
-
     meta = {
         "coord_space": "image",
         "note": "Coordinates measured on THIS image are accepted directly by "
@@ -187,7 +181,22 @@ def take_screenshot(
         "include_cursor": include_cursor,
         "outputs": [o.as_dict() for o in info.outputs],
     }
+    if update_image_coordinates:
+        record_image_coordinates(meta)
     return png, meta
+
+
+def record_image_coordinates(metadata: dict) -> None:
+    """Make a successful capture the source for subsequent image-space input."""
+    rect, size = metadata["captured_rect"], metadata["image_size"]
+    global LAST_SHOT
+    with _LOCK:
+        LAST_SHOT = {
+            "origin": (rect["x"], rect["y"]), "scale": size["w"] / rect["w"] if rect["w"] else 1.0,
+            "scale_y": size["h"] / rect["h"] if rect["h"] else 1.0,
+            "session_kind": metadata["session"], "output": metadata["output"],
+            "image_w": size["w"], "image_h": size["h"], "taken_at": time.time(),
+        }
 
 
 def _capture_png(info: session.SessionInfo, rect: Rect | None,
@@ -197,6 +206,23 @@ def _capture_png(info: session.SessionInfo, rect: Rect | None,
     if _grim_available(info):
         return _grim_capture(info, rect, cursor, timeout=timeout)
     return _spectacle_capture(info, cursor, timeout=timeout)
+
+
+def _encode_video_jpeg(img, quality: int) -> bytes:
+    # DesktopFrame::MaxImage is a protocol limit, including on older Core builds.
+    # Dense photos can exceed it at full-size 4:4:4. Keep normal desktop text at
+    # the requested resolution; shrink only oversized frames, preserving aspect.
+    from PIL import Image as PILImage
+
+    limit = 2 * 1024 * 1024
+    while True:
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=int(quality), subsampling=0 if quality >= 80 else 2)
+        data = buf.getvalue()
+        if len(data) <= limit:
+            return data
+        scale = min(0.9, (limit / len(data)) ** 0.5 * 0.9)
+        img = img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))), PILImage.LANCZOS)
 
 
 def grab_jpeg_frame(which: str = "agent", *, width: int | None = None,
@@ -223,9 +249,7 @@ def grab_jpeg_frame(which: str = "agent", *, width: int | None = None,
     img = PILImage.open(io.BytesIO(png)).convert("RGB")
     if width and img.width > width:
         img.thumbnail((width, 10_000_000), PILImage.LANCZOS)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=int(quality))
-    return buf.getvalue()
+    return _encode_video_jpeg(img, quality)
 
 
 def video_source(which: str = "agent", *, fps: float = 6.0,
@@ -303,16 +327,23 @@ def map_to_desktop(x: float, y: float, coord_space: str = "image",
                 "session (the same 'which') and use coordinates from that image."
             )
         gx = shot["origin"][0] + float(x) / shot["scale"]
-        gy = shot["origin"][1] + float(y) / shot["scale"]
+        gy = shot["origin"][1] + float(y) / shot.get("scale_y", shot["scale"])
     else:
         raise RuntimeError(
             f"Unknown coord_space {coord_space!r}: use 'image', 'desktop', or 'output:NAME'."
         )
 
-    if target.outputs and not any(o.contains(gx, gy) for o in target.outputs):
+    output = next((item for item in target.outputs if item.contains(gx, gy)), None)
+    if target.outputs and output is None:
         rects = "; ".join(f"{o.name}: {o.x},{o.y} {o.w}x{o.h}" for o in target.outputs)
         raise RuntimeError(
             f"Point ({gx:.0f},{gy:.0f}) lands outside every monitor (dead zone in the "
             f"layout). Monitors: {rects}"
         )
-    return round(gx), round(gy)
+    px, py = round(gx), round(gy)
+    if output:
+        # A fractional image coordinate just inside the right or bottom edge
+        # can round past it. Keep the emitted pixel on the validated output.
+        px = min(px, output.x + output.w - 1)
+        py = min(py, output.y + output.h - 1)
+    return px, py

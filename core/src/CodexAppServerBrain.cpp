@@ -223,8 +223,11 @@ qint64 CodexAppServerBrain::request(const QString &method, const QJsonObject &pa
 {
     const qint64 id = m_nextId++;
     m_pending.insert(id, method);
-    const QJsonObject o{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id},
+    QJsonObject o{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id},
                         {QStringLiteral("method"), method}, {QStringLiteral("params"), params}};
+    // This app-server method takes no params (an object is a protocol error).
+    if (method == QStringLiteral("config/mcpServer/reload"))
+        o.remove(QStringLiteral("params"));
     if (m_proc)
         m_proc->write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
     return id;
@@ -273,13 +276,28 @@ void CodexAppServerBrain::send(const QString &text, const QStringList &images)
         m_turnTimeout.start(m_opts.turnTimeoutMs);
     ensureStarted();
     if (m_initialized && !m_threadId.isEmpty() && m_proc)
-        startTurn();
+        prepareTurn();
     else if (m_initialized && m_threadId.isEmpty() && !m_threadRequested && m_proc) {
         // a previous thread/start failed: try again with the full settings
         m_threadRequested = true;
         request(QStringLiteral("thread/start"), threadParams());
     }
     // else: started from the initialize / thread responses below
+}
+
+void CodexAppServerBrain::invalidateGatewayTools()
+{
+    m_gatewayToolsDirty = true;
+}
+
+void CodexAppServerBrain::prepareTurn()
+{
+    if (m_gatewayToolsDirty) {
+        m_gatewayToolsDirty = false;
+        request(QStringLiteral("config/mcpServer/reload"), {});
+        return;
+    }
+    startTurn();
 }
 
 void CodexAppServerBrain::startTurn()
@@ -361,6 +379,18 @@ void CodexAppServerBrain::handle(const QJsonObject &msg)
     if (msg.contains(QStringLiteral("id")) && !msg.contains(QStringLiteral("method"))) {
         const qint64 id = msg.value(QStringLiteral("id")).toInteger();
         const QString method = m_pending.take(id);
+        if (method == QStringLiteral("config/mcpServer/reload")) {
+            if (msg.contains(QStringLiteral("error"))) {
+                // Older CLIs can still execute the stable remote entry points.
+                // Retry refresh next turn without dropping this user's message.
+                m_gatewayToolsDirty = true;
+                qWarning("codex app-server could not refresh MCP tools: %s", qPrintable(
+                    msg.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString()));
+            }
+            if (m_busy && !m_queuedText.isEmpty())
+                startTurn();
+            return;
+        }
         if (method.startsWith(QStringLiteral("account/")) || method == QStringLiteral("model/list")) {
             emit accountResult(method, msg.value(QStringLiteral("result")).toObject(),
                                msg.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString());
@@ -417,7 +447,7 @@ void CodexAppServerBrain::handle(const QJsonObject &msg)
             if (!tid.isEmpty())
                 emit providerThreadOpened(method == QStringLiteral("thread/resume"));
             if (m_busy && !m_queuedText.isEmpty())
-                startTurn();
+                prepareTurn();
         } else if (method == QStringLiteral("turn/start")) {
             m_turnId = r.value(QStringLiteral("turn")).toObject().value(QStringLiteral("id")).toString();
         }

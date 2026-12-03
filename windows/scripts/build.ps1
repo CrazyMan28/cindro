@@ -483,6 +483,7 @@ $cfgArgs = @(
   '-S', $win, '-B', $build,
   '-G', 'Ninja',
   "-DCMAKE_BUILD_TYPE=$Config",
+  "-DJARVIS_VERSION=$Version",
   "-DCMAKE_TOOLCHAIN_FILE=$toolchain"
 )
 if ($qtPrefix) { $cfgArgs += "-DCMAKE_PREFIX_PATH=$qtPrefix" }
@@ -671,6 +672,7 @@ Copy-Item (Join-Path $win "scripts\cindro-tui.cmd") $payload
 # The Chrome/Edge extension (unpacked) — staged so the in-app guide can point
 # Chrome at {app}\extension (chrome://extensions -> Developer mode -> Load unpacked).
 Copy-Item -Recurse (Join-Path $repo "extension") (Join-Path $payload "extension")
+Copy-Item -Recurse (Join-Path $repo "computer-use\extension") (Join-Path $payload "paired-chrome")
 # Qt runtime + the MSVC C/C++ runtime DLLs next to the exes (app-local deploy:
 # --compiler-runtime ships vcruntime/msvcp so a BARE machine with no Visual C++
 # Redistributable still runs Cindro). Target both exes so jarvisd's deps land too.

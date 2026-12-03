@@ -253,6 +253,16 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            visible: text.length > 0
+                            text: [accessRow.modelData.execution_target, ...(accessRow.modelData.platforms || [])]
+                                .filter(item => item).join(" · ")
+                            textFormat: Text.PlainText
+                            color: Tokens.mut
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                        }
+                        Text {
+                            Layout.fillWidth: true
                             text: accessRow.access.reason && accessRow.status !== "available"
                                 ? accessRow.access.reason : accessRow.modelData.description
                             textFormat: Text.PlainText
@@ -260,6 +270,308 @@ Item {
                             color: Tokens.mut
                             font.family: Theme.fontSans
                             font.pixelSize: 12
+                        }
+                    }
+                }
+            }
+        }
+
+        Card {
+            id: deviceStudio
+            Layout.fillWidth: true
+            title: qsTr("Device providers")
+            property bool expanded: false
+            property var devices: []
+            property var bots: []
+            property bool canApprove: false
+            property bool canPair: false
+            property bool loading: false
+            property string error: ""
+            property var rotation: ({})
+            property var enrollment: ({})
+
+            Timer {
+                id: rotateExpiry
+                onTriggered: deviceStudio.rotation = ({})
+            }
+
+            Timer {
+                id: enrollmentExpiry
+                onTriggered: deviceStudio.enrollment = ({})
+            }
+
+            function refresh() {
+                loading = true
+                bridge.policyCall("mcp.studio.devices", {})
+            }
+
+            Connections {
+                target: bridge
+                function onDevicesChanged() {
+                    if (deviceStudio.expanded && bridge.connected) deviceStudio.refresh()
+                }
+                function onConnectedChanged() {
+                    if (deviceStudio.expanded && bridge.connected) deviceStudio.refresh()
+                }
+                function onPolicyChanged() {
+                    if (deviceStudio.expanded && bridge.connected) deviceStudio.refresh()
+                }
+                function onActionHistoryChanged() {
+                    if (deviceStudio.expanded && bridge.connected) deviceStudio.refresh()
+                }
+                function onPolicyResult(method, result, error) {
+                    if (method === "mcp.studio.devices") {
+                        deviceStudio.loading = false
+                        deviceStudio.devices = (result.devices || []).filter(device => device.protocol_version > 0)
+                        deviceStudio.bots = result.bots || []
+                        deviceStudio.canApprove = result.can_approve === true
+                        deviceStudio.canPair = result.can_pair === true
+                        deviceStudio.error = error
+                    } else if (method === "mcp.provider.approve") {
+                        if (error) deviceStudio.error = error
+                        else deviceStudio.refresh()
+                    } else if (method === "mcp.provider.pair_start") {
+                        deviceStudio.error = error
+                        if (!error) {
+                            deviceStudio.enrollment = result
+                            enrollmentExpiry.interval = Math.max(1, result.expires_at - Date.now())
+                            enrollmentExpiry.restart()
+                        }
+                    } else if (method === "mcp.provider.rotate_start") {
+                        if (error) deviceStudio.error = error
+                        else {
+                            deviceStudio.rotation = result
+                            rotateExpiry.interval = Math.max(1, result.expires_at - Date.now())
+                            rotateExpiry.restart()
+                        }
+                    }
+                }
+            }
+
+            Btn {
+                text: deviceStudio.expanded ? qsTr("Hide providers") : qsTr("Browse providers")
+                enabledBtn: bridge.connected
+                onClicked: {
+                    deviceStudio.expanded = !deviceStudio.expanded
+                    if (deviceStudio.expanded) deviceStudio.refresh()
+                    else {
+                        deviceStudio.rotation = ({})
+                        deviceStudio.enrollment = ({})
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: deviceStudio.expanded && (deviceStudio.loading || deviceStudio.error.length > 0 || deviceStudio.devices.length === 0)
+                text: deviceStudio.loading ? qsTr("Checking Core for enrolled providers…")
+                      : deviceStudio.error || (Qt.platform.os === "windows" && bridge.remoteConfigured
+                          ? qsTr("Core has no enrolled tool providers. Open Settings → This computer, choose capabilities and authorize your bots. Your existing pairing is enough.")
+                          : qsTr("Core has no enrolled tool providers."))
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: Tokens.mut
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: deviceStudio.expanded && deviceStudio.canPair
+                Btn {
+                    text: qsTr("Generate managed-provider code")
+                    onClicked: bridge.policyCall("mcp.provider.pair_start", {})
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!deviceStudio.enrollment.code
+                    text: qsTr("Managed-provider enrollment code: %1. Paired Windows apps use Settings → This computer without another code.").arg(deviceStudio.enrollment.code || "")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    color: Tokens.fg
+                }
+            }
+            ScrollView {
+                id: deviceScroll
+                visible: deviceStudio.expanded && deviceStudio.devices.length > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(265, deviceRows.implicitHeight + 8)
+                contentWidth: availableWidth
+                clip: true
+                ColumnLayout {
+                    id: deviceRows
+                    width: deviceScroll.availableWidth
+                    Repeater {
+                        model: deviceStudio.devices
+                        delegate: ColumnLayout {
+                            id: deviceRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            property bool details: false
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: qsTr("%1 · %2 · %3 · %4 ready").arg(deviceRow.modelData.name)
+                                          .arg(deviceRow.modelData.platform).arg(deviceRow.modelData.state)
+                                          .arg(deviceRow.modelData.ready_tools)
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WordWrap
+                                    color: Tokens.fg
+                                    font.family: Theme.fontSans
+                                }
+                                Btn {
+                                    text: deviceRow.details ? qsTr("Hide inventory") : qsTr("View inventory")
+                                    onClicked: deviceRow.details = !deviceRow.details
+                                }
+                            }
+                            Text {
+                                visible: deviceRow.details
+                                Layout.fillWidth: true
+                                text: qsTr("%1 %2 · Last seen %3").arg(deviceRow.modelData.kind)
+                                      .arg(deviceRow.modelData.provider_version || "")
+                                      .arg(deviceRow.modelData.last_seen > 0
+                                          ? new Date(deviceRow.modelData.last_seen).toLocaleString() : qsTr("never"))
+                                textFormat: Text.PlainText
+                                color: Tokens.mut
+                                wrapMode: Text.WordWrap
+                            }
+                            Text {
+                                visible: deviceRow.details
+                                Layout.fillWidth: true
+                                text: qsTr("%1 running operations").arg((deviceRow.modelData.running_operations || []).length)
+                                textFormat: Text.PlainText
+                                color: Tokens.mut
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: deviceRow.details && (deviceRow.modelData.environments || []).some(environment =>
+                                    (environment.tools || []).some(tool => (tool.permissions || []).includes("workspace.files")))
+                                Text {
+                                    text: qsTr("Lent workspace folders")
+                                    font.weight: Font.DemiBold
+                                    color: Tokens.fg
+                                }
+                                CindroTextArea {
+                                    id: deviceWorkspaceFolders
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 64
+                                    text: ((deviceRow.modelData.lend || {}).approved_dirs || []).join("\n")
+                                    placeholderText: qsTr("Absolute device paths, one per line")
+                                    Accessible.name: qsTr("Approved folders on the device")
+                                    selectByMouse: true
+                                }
+                                RowLayout {
+                                    Btn {
+                                        text: qsTr("Lend these folders")
+                                        enabledBtn: deviceWorkspaceFolders.text.trim().length > 0
+                                        onClicked: bridge.lendSet(deviceRow.modelData.device_id, {files: true,
+                                            approved_dirs: deviceWorkspaceFolders.text.split(/\r?\n/).map(path => path.trim()).filter(Boolean)})
+                                    }
+                                    Btn {
+                                        text: qsTr("Stop lending folders")
+                                        visible: (deviceRow.modelData.lend || {}).files === true
+                                        onClicked: bridge.lendSet(deviceRow.modelData.device_id, {files: false})
+                                    }
+                                }
+                            }
+                            RowLayout {
+                                visible: deviceRow.details
+                                Btn {
+                                    text: qsTr("Approve catalog")
+                                    visible: deviceStudio.canApprove && !deviceRow.modelData.pinned
+                                    enabledBtn: deviceRow.modelData.online && !!deviceRow.modelData.manifest_hash
+                                    onClicked: bridge.policyCall("mcp.provider.approve", {device_id: deviceRow.modelData.device_id,
+                                                              manifest_hash: deviceRow.modelData.manifest_hash})
+                                }
+                                Btn {
+                                    text: deviceRow.modelData.lend && deviceRow.modelData.lend.paused ? qsTr("Resume lending") : qsTr("Pause lending")
+                                    onClicked: bridge.lendSet(deviceRow.modelData.device_id,
+                                                {paused: !deviceRow.modelData.lend.paused})
+                                }
+                                Btn {
+                                    text: qsTr("Rotate key")
+                                    visible: deviceStudio.canApprove
+                                    onClicked: bridge.policyCall("mcp.provider.rotate_start", {device_id: deviceRow.modelData.device_id})
+                                }
+                                Btn {
+                                    text: deviceRow.modelData.stopped ? qsTr("Turn device back on") : qsTr("Stop device now")
+                                    onClicked: bridge.killSwitch("device", deviceRow.modelData.device_id, !deviceRow.modelData.stopped)
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: deviceRow.details && deviceStudio.rotation.device_id === deviceRow.modelData.device_id
+                                text: qsTr("Rotation code %1. Enter it with --device-provider --rotate on the device.")
+                                      .arg(deviceStudio.rotation.code || "")
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WordWrap
+                                color: Tokens.fg
+                            }
+                            Repeater {
+                                model: deviceRow.details ? deviceStudio.bots : []
+                                delegate: RowLayout {
+                                    id: permissionRow
+                                    required property var modelData
+                                    Text {
+                                        text: permissionRow.modelData.name
+                                        textFormat: Text.PlainText
+                                        color: Tokens.fg
+                                    }
+                                    Btn {
+                                        readonly property bool granted: ["a", "y"].includes((deviceRow.modelData.grants || {})[permissionRow.modelData.id])
+                                        text: granted ? qsTr("Revoke access") : qsTr("Grant access with approval")
+                                        onClicked: bridge.policyCall("grants.set_agent", {agent: permissionRow.modelData.id,
+                                                                    group: deviceRow.modelData.grant_group, mode: granted ? "n" : "a"})
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: deviceRow.details ? (deviceRow.modelData.environments || []) : []
+                                delegate: ColumnLayout {
+                                    id: deviceEnvironment
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    RowLayout {
+                                        Text {
+                                            text: deviceEnvironment.modelData.id + " · " + deviceEnvironment.modelData.type
+                                            textFormat: Text.PlainText
+                                            color: Tokens.fg
+                                            font.weight: Font.DemiBold
+                                        }
+                                        Btn {
+                                            readonly property var environments: deviceRow.modelData.lend.provider_environments || ({})
+                                            readonly property bool realDesktop: deviceEnvironment.modelData.type === "real"
+                                            readonly property bool isolatedDesktop: deviceEnvironment.modelData.type === "isolated"
+                                            readonly property bool lent: realDesktop
+                                                ? deviceRow.modelData.lend.real === "ask" && environments[deviceEnvironment.modelData.id] === "ask"
+                                                : (!isolatedDesktop || deviceRow.modelData.lend.desktop) &&
+                                                  ["ask", "on"].includes(environments[deviceEnvironment.modelData.id])
+                                            text: lent ? qsTr("Stop lending") : qsTr("Lend with approval")
+                                            onClicked: {
+                                                const next = Object.assign({}, environments)
+                                                next[deviceEnvironment.modelData.id] = lent ? "off" : "ask"
+                                                const patch = {provider_environments: next}
+                                                if (realDesktop && !lent)
+                                                    patch.real = "ask"
+                                                if (isolatedDesktop && !lent)
+                                                    patch.desktop = true
+                                                bridge.lendSet(deviceRow.modelData.device_id, patch)
+                                            }
+                                        }
+                                    }
+                                    Repeater {
+                                        model: deviceEnvironment.modelData.tools || []
+                                        delegate: Text {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            text: modelData.name + " · " + modelData.state + " · " + modelData.description
+                                                + ((modelData.dependencies || []).length ? "\n" + qsTr("Dependencies %1").arg(modelData.dependencies.join(", ")) : "")
+                                                + ((modelData.permissions || []).length ? "\n" + qsTr("Permissions %1").arg(modelData.permissions.join(", ")) : "")
+                                            textFormat: Text.PlainText
+                                            color: Tokens.mut
+                                            wrapMode: Text.WordWrap
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -293,7 +605,15 @@ Item {
                     onClicked: { studio.open = !studio.open; if (studio.open) bridge.policyCall("mcp.studio.matrix", {}) }
                 }
             }
-            Text { visible: studio.err.length > 0; text: studio.err; color: Theme.amber; font.pixelSize: 11 }
+            Text {
+                Layout.fillWidth: true
+                visible: studio.open && studio.err.length > 0
+                text: studio.err
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: Theme.amber
+                font.pixelSize: 11
+            }
             Repeater {
                 model: studio.open ? (studio.matrix.servers || []) : []
                 delegate: Rectangle {

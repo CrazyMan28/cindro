@@ -73,10 +73,38 @@ int main(int argc, char **argv)
            "laptop app -> isolated laptop desktop");
     expect(TaskRouter::route(words("Open Figma on my laptop app"), down, lend), "queue_until_online",
            false, "laptop app, offline -> queued");
+    expect(TaskRouter::route(words("Click Next on my Fedora laptop"), windows, lend), "queue_until_online",
+           false, "an explicit Fedora GUI task waits for the Fedora boot");
+    expect(TaskRouter::route(words("Click Next on my Fedora laptop"), up, lend), "laptop_desktop",
+           true, "an explicit Fedora GUI task selects the isolated desktop");
+    expect(TaskRouter::route(words("Open Excel on my Windows laptop"), windows, lend), "laptop_desktop",
+           true, "a named Office app selects the isolated Windows desktop");
+    expect(TaskRouter::route(words("LibreOffice Writer on my Fedora laptop"), up, lend), "laptop_desktop",
+           true, "a named LibreOffice app selects the isolated Fedora desktop");
+    expect(TaskRouter::route(words("Open Chromium on the laptop"), up, lend), "laptop_desktop",
+           true, "a named browser selects the isolated laptop desktop");
+    expect(TaskRouter::route(words("Copy the LibreOffice Writer document from my Fedora laptop"), up, lend),
+           "laptop", true, "a document transfer still uses the file route");
+    expect(TaskRouter::route(words("Open excel.xlsx on my Windows laptop"), windows, lend),
+           "laptop", true, "an app name in a filename still uses the file route");
+    {
+        const auto command = words("Run the LibreOffice Writer conversion headless on my Fedora laptop");
+        expect(TaskRouter::route(command, up, lend), "none", false, "a shell command needs the shell lend");
+        LendSettings withShell = lend;
+        withShell.exec = true;
+        const auto shell = TaskRouter::route(command, up, withShell);
+        expect(shell, "laptop", true, "a headless conversion uses the laptop shell route");
+        if (shell.needs != QStringLiteral("laptop-exec"))
+            ++g_failures;
+    }
 
     // real screen: words only
     expect(TaskRouter::route(words("Use my real screen to click the dialog"), up, lend), "real_screen",
            true, "explicit words -> real screen (asks first)");
+    expect(TaskRouter::route(words("Use my Windows laptop's actual screen"), windows, lend), "real_screen",
+           true, "an explicitly named laptop screen selects real-screen placement");
+    expect(TaskRouter::route(words("Use my real screen to open Claude Code"), up, lend), "real_screen",
+           true, "an explicit real-screen request takes precedence over an application name");
     {
         LendSettings never = lend;
         never.real = QStringLiteral("never");

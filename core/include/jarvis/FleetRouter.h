@@ -18,6 +18,7 @@ struct FleetRoute {
 };
 
 bool isFleetGroup(const QString &group);
+QString fleetMachineGrant(const QJsonObject &machine, const FleetRoute &route);
 QJsonObject selectFleetMachine(const QJsonArray &machines, const FleetRoute &route);
 
 } // namespace jarvis

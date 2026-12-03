@@ -17,11 +17,13 @@ thread. The pure helpers (phrase matching, box mapping) are tested on Linux.
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 
 import backend_windows as _bw
 
@@ -83,6 +85,26 @@ _SCRIPT_PATH: str | None = None
 def _require_windows() -> None:
     if sys.platform != "win32":
         raise RuntimeError("Windows OCR requires Windows (sys.platform=='win32').")
+
+
+@lru_cache(maxsize=1)
+def _languages_for_interval(_interval: int) -> tuple[str, ...]:
+    if sys.platform != "win32":
+        return ()
+    path = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
+                        "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    command = ("[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]"
+               "::AvailableRecognizerLanguages | ForEach-Object { $_.LanguageTag }")
+    try:
+        result = subprocess.run([path, "-NoProfile", "-NonInteractive", "-Command", command],
+                                capture_output=True, text=True, timeout=5, creationflags=_CREATE_NO_WINDOW)
+        return tuple(line for line in result.stdout.splitlines() if re.fullmatch(r"[A-Za-z0-9-]{2,40}", line)) if result.returncode == 0 else ()
+    except (OSError, subprocess.SubprocessError):
+        return ()
+
+
+def recognizer_languages() -> tuple[str, ...]:
+    return _languages_for_interval(int(time.monotonic() // 120))
 
 
 def _script() -> str:

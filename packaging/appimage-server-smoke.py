@@ -108,8 +108,9 @@ def check_packaged_engine(app):
     assert sandbox.is_file() and os.access(sandbox, os.X_OK), "Missing executable personal-desktop sandbox helper"
     engine = app / "usr/bin/engine/jarvis-engine/jarvis-engine"
     assets = engine.parent / "_internal/extension"
-    for asset in ("manifest.json", "managed.js", "sw.js", "content.js", "visual.js"):
+    for asset in ("manifest.json", "managed.js", "sw.js", "content.js", "visual.js", "page_tools.js"):
         assert (assets / asset).is_file(), f"Missing packaged browser asset: {asset}"
+    assert (engine.parent / "_internal/computer_use_mcp/office_uno_worker.py").is_file(), "Missing system PyUNO worker source"
     with tempfile.TemporaryDirectory(prefix="cindro-packaged-engine-") as temporary:
         root = Path(temporary)
         port = free_port()
@@ -155,7 +156,7 @@ def check_packaged_engine(app):
     print("PASS packaged agent engine uses its private endpoint and ships the Chromium bridge", flush=True)
 
 
-async def server_checks(app, host_libs, codex):
+async def server_checks(app, host_libs, codex, expected_version):
     daemon = Daemon(str(app / "usr/bin/jarvisd"), "appimage-server-", fake_codex=CODEX,
                     extra_env={"JARVIS_ROLE": "server", "LD_LIBRARY_PATH": f"{app}/usr/lib:{host_libs}",
                                "QT_FORCE_STDERR_LOGGING": "1",
@@ -181,6 +182,9 @@ async def server_checks(app, host_libs, codex):
             async with AsyncExitStack() as sockets:
                 ctl = await control(daemon)
                 sockets.push_async_callback(ctl.close)
+                status = await ctl.call("status.get")
+                assert status.get("version") == expected_version, status
+                print("PASS packaged Core reports the AppImage release version", flush=True)
                 schedules = await ctl.call("schedule.list")
                 assert {row["kind"] for row in schedules["schedules"]} == {"briefing", "recap", "prep"}, schedules
                 print("PASS bundled SQLite is available and briefing schedules are seeded at startup", flush=True)
@@ -253,7 +257,8 @@ def main(image, codex):
         host_libs = work / "host-libs"
         host_libs.mkdir()
         check_packaged_engine(app)
-        asyncio.run(server_checks(app, host_libs, codex))
+        expected_version = image.name.removeprefix("Cindro-").removesuffix("-x86_64.AppImage")
+        asyncio.run(server_checks(app, host_libs, codex, expected_version))
 
 
 if __name__ == "__main__":

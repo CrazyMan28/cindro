@@ -27,9 +27,9 @@ Rectangle {
     readonly property bool poll: visible && active && bridge.connected
     readonly property bool animate: peek.visible && !Theme.reducedMotion && Theme.motionIntensity > 0
 
-    onPollChanged: poll ? bridge.mirrorStart() : bridge.mirrorStop()
-    Component.onCompleted: if (poll) bridge.mirrorStart()
-    Component.onDestruction: bridge.mirrorStop()
+    onPollChanged: bridge.watchMirror(peek, poll, 320)
+    Component.onCompleted: bridge.watchMirror(peek, poll, 320)
+    Component.onDestruction: bridge.watchMirror(peek, false)
 
     // ---- Texture: diagonal scanlines (painted once) ------------------------
     Canvas {

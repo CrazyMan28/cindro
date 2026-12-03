@@ -134,7 +134,7 @@ def _agent_cursor_set(info: session.SessionInfo, gx: int, gy: int) -> None:
 
 def _agent_cursor_button(info: session.SessionInfo, button: str, press: bool) -> None:
     from computer_use_mcp import vpointer
-    vpointer.button(info, button, press)
+    vpointer.button(info, button, press, cleanup=not press)
 
 
 def _is_agent(which: str) -> bool:
@@ -144,7 +144,9 @@ def _is_agent(which: str) -> bool:
     # host uinput seat (which would move the user's real pointer / be wrong).
     if which == "agent":
         return True
-    if which == "active" and session.compositor_hint() == "agent":
+    if os.environ.get(session.AGENT_WAYLAND_ENV) or os.environ.get(session.AGENT_SWAYSOCK_ENV):
+        if which not in {"active", "agent"}:
+            raise PermissionError("The engine is bound to its private Wayland desktop")
         return True
     return False
 
@@ -155,6 +157,8 @@ def move(x: float, y: float, coord_space: str = "image",
     assert_bot_access()
     gx, gy = screen.map_to_desktop(x, y, coord_space, which)
     if _is_agent(which):
+        from computer_use_mcp import vpointer
+        vpointer.verify_position((gx, gy))
         info = session.get_session("agent")
         _agent_cursor_set(info, gx, gy)
         agent_bus.publish(gx, gy, kind="move")
@@ -184,11 +188,21 @@ def click(x: float | None = None, y: float | None = None, button: str = "left",
         pos = move(x, y, coord_space, which)
         time.sleep(0.06)
     if _is_agent(which):
+        from computer_use_mcp import held_input, vpointer
         info = session.get_session("agent")
+        if pos is None:
+            current = vpointer.position(info)
+            if vpointer.verify_position(current):
+                _agent_cursor_set(info, *current)
+                time.sleep(0.06)
+        if held_input.button_held(button):
+            raise ValueError("Release the held mouse button before clicking it")
         for i in range(2 if double else 1):
-            _agent_cursor_button(info, button, True)
-            time.sleep(0.04)
-            _agent_cursor_button(info, button, False)
+            try:
+                _agent_cursor_button(info, button, True)
+                time.sleep(0.04)
+            finally:
+                _agent_cursor_button(info, button, False)
             if double and i == 0:
                 time.sleep(0.12)
         if pos is not None:
@@ -236,12 +250,17 @@ def drag(x1: float, y1: float, x2: float, y2: float, button: str = "left",
     g1 = screen.map_to_desktop(x1, y1, coord_space, which)
     g2 = screen.map_to_desktop(x2, y2, coord_space, which)
     if _is_agent(which):
+        from computer_use_mcp import held_input, vpointer
         info = session.get_session("agent")
+        vpointer.verify_position(g1)
+        vpointer.verify_position(g2, "native_end_point")
+        if held_input.button_held(button):
+            raise ValueError("Release the held mouse button before starting a new drag")
         _agent_cursor_set(info, *g1)
         agent_bus.publish(g1[0], g1[1], button=button, kind="down")
         time.sleep(0.1)
-        _agent_cursor_button(info, button, True)
         try:
+            _agent_cursor_button(info, button, True)
             for i in range(1, steps + 1):
                 t = i / steps
                 px = round(g1[0] + (g2[0] - g1[0]) * t)
@@ -376,10 +395,7 @@ def _agent_keyboard_target() -> session.SessionInfo | None:
     the agent SessionInfo in that case, else None (host ydotool path)."""
     if session.compositor_hint() != "agent":
         return None
-    try:
-        return session.get_session("agent")
-    except RuntimeError:
-        return None
+    return session.get_session("agent")
 
 
 def key_press(combo: str, repeat: int = 1) -> dict:
@@ -387,8 +403,9 @@ def key_press(combo: str, repeat: int = 1) -> dict:
     assert_bot_access()
     agent = _agent_keyboard_target()
     if agent is not None:
-        from computer_use_mcp import vkbd
-        vkbd.key_press(agent, combo, repeat)
+        from computer_use_mcp import held_input, vkbd
+        with held_input.keyboard(agent) as keyboard:
+            vkbd.press(keyboard, vkbd.resolve_combo(combo), repeat)
         return {"pressed": combo, "repeat": max(1, int(repeat)), "which": "agent"}
     args = _resolve_combo(combo)
     repeat = max(1, int(repeat))
@@ -414,18 +431,21 @@ def type_text(text: str, method: str = "auto") -> dict:
     if agent is not None:
         # Inject short text through the compositor's private virtual keyboard.
         # Long/Unicode text uses that desktop's clipboard and focused app.
-        from computer_use_mcp import vkbd
+        from computer_use_mcp import held_input, vkbd
         if method != "paste" and (method == "type" or len(text) <= 200) and all(ch in vkbd._CHAR_KEYS for ch in text):
-            typed = vkbd.type_text(agent, text)
+            with held_input.keyboard(agent) as keyboard:
+                if keyboard.pressed:
+                    raise ValueError("Release held keys before typing text")
+                typed = keyboard.type_text(text)
             return {"typed_chars": typed, "method": "vkbd", "which": "agent"}
         # Wayland data-control transfers Unicode exactly, unlike a US physical
         # keymap. Only this desktop's clipboard and focused application see it.
-        from computer_use_mcp import windows
-        focused = next((window for window in windows.list_windows("agent") if window.get("active")), {})
-        app = str(focused.get("app", "")).lower()
-        terminal = any(name in app for name in ("foot", "konsole", "terminal", "alacritty", "kitty", "wezterm", "xterm", "tilix"))
-        clipboard.copy(text, "agent")
-        vkbd.key_press(agent, "ctrl+shift+v" if terminal else "ctrl+v")
+        shortcut = vkbd.resolve_combo(_clipboard_paste_combo())
+        with held_input.keyboard(agent) as keyboard:
+            if keyboard.pressed:
+                raise ValueError("Release held keys before typing text")
+            clipboard.copy(text, "agent")
+            keyboard.combo(shortcut)
         return {"typed_chars": len(text), "method": "clipboard", "which": "agent"}
     # Forked KWin: type on the agent's OWN jarvis seat so the text lands where the
     # agent clicked, never the user's focus (no mixing). ASCII only here; non-ASCII
@@ -445,11 +465,23 @@ def type_text(text: str, method: str = "auto") -> dict:
     return {"typed_chars": len(text), "method": method}
 
 
+def _clipboard_paste_combo() -> str:
+    from computer_use_mcp import windows
+
+    focused = next((window for window in windows.list_windows("agent") if window.get("active")), {})
+    app = str(focused.get("app", "")).lower()
+    terminal = any(name in app for name in ("foot", "konsole", "terminal", "alacritty", "kitty", "wezterm", "xterm", "tilix"))
+    return "ctrl+shift+v" if terminal else "ctrl+v"
+
+
 def _serialized_input(function):
     @functools.wraps(function)
     def synchronized(*args, **kwargs):
-        from computer_use_mcp.desktop_control import input_guard
+        from computer_use_mcp import held_input
+        from computer_use_mcp.desktop_control import human_input, input_guard
         with input_guard():
+            if _is_agent("active") and not human_input():
+                held_input.prepare()
             return function(*args, **kwargs)
     return synchronized
 

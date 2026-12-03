@@ -37,6 +37,9 @@ struct DeviceRow {
     QString machineId;
     QJsonObject caps;      // last advertised capabilities
     qint64 lastHeartbeat = 0;
+    QJsonObject providerReport; // last authenticated capability inventory
+    qint64 providerSeen = 0;
+    qint64 credentialRevision = 0;
 
     // {id,name,paired_at,last_seen,kind,platform,role,machine_id,caps,...}
     // — pubkey is NOT echoed to control clients.
@@ -70,11 +73,14 @@ public:
     // --- device CRUD -------------------------------------------------------
     QVector<DeviceRow> list() const { return m_devices; }
     std::optional<DeviceRow> get(const QString &id) const;
+    bool keyInUse(const QByteArray &pubkey) const;
     // Pair (or re-pair) a device by its raw ed25519 public key. Returns the row
     // (id derived from the pubkey fingerprint). Persists devices.json (0600).
     DeviceRow pair(const QByteArray &pubkey, const QString &name);
     // Remove a paired device by id. Returns true if a row was removed.
     bool revoke(const QString &id);
+    bool pairProvider(const QByteArray &pubkey, const QString &name, const QString &kind, const QString &platform);
+    bool rotateProviderKey(const QString &id, qint64 revision, const QByteArray &pubkey);
     // Stamp last_seen=now for a device id (persists). No-op if unknown.
     void touch(const QString &id);
     // E04.01/E04.02: record what the device says it is / can do. Only valid
@@ -82,6 +88,8 @@ public:
     bool describe(const QString &id, const QString &kind, const QString &platform,
                   const QString &role, const QString &machineId);
     bool setCaps(const QString &id, const QJsonObject &caps, qint64 heartbeatMs);
+    bool setProviderPhysicalId(const QString &id, const QString &physicalId);
+    bool setProviderReport(const QString &id, const QJsonObject &report, qint64 seen);
     static constexpr int kSchemaVersion = 2;
 
     // --- crypto -----------------------------------------------------------

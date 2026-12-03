@@ -34,7 +34,7 @@ void PairingManager::prune()
     }
 }
 
-PairingCode PairingManager::start(const QString &host, const QString &fp, qint64 ttlMs)
+PairingCode PairingManager::start(const QString &host, const QString &fp, qint64 ttlMs, const QJsonObject &context)
 {
     prune();
 
@@ -45,12 +45,22 @@ PairingCode PairingManager::start(const QString &host, const QString &fp, qint64
     } while (isValid(pc.code));
 
     pc.expiresAt = QDateTime::currentMSecsSinceEpoch() + ttlMs;
+    pc.context = context;
     pc.payload = QStringLiteral("jarvis://pair?host=%1&code=%2&fp=%3")
                      .arg(host, pc.code, fp);
     pc.qrSvg = renderQrSvg(pc.payload);
 
     m_codes.push_back(pc);
     return pc;
+}
+
+QJsonObject PairingManager::context(const QString &code)
+{
+    prune();
+    for (const auto &entry : m_codes)
+        if (entry.code == code)
+            return entry.context;
+    return {};
 }
 
 bool PairingManager::isValid(const QString &code)
@@ -64,7 +74,7 @@ bool PairingManager::isValid(const QString &code)
     return false;
 }
 
-bool PairingManager::consume(const QString &code)
+bool PairingManager::consume(const QString &code, bool acceptedChannel)
 {
     prune();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -75,7 +85,7 @@ bool PairingManager::consume(const QString &code)
         return false;
 
     for (int i = 0; i < m_codes.size(); ++i) {
-        if (m_codes[i].code == code && m_codes[i].expiresAt > now) {
+        if (acceptedChannel && m_codes[i].code == code && m_codes[i].expiresAt > now) {
             m_codes.remove(i);
             m_failCount = 0; // a legitimate success resets the throttle
             return true;

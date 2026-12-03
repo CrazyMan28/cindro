@@ -591,7 +591,8 @@ def test_personal_browser_binds_sensitive_controls_without_exposing_values(lab):
         lab.eval("""document.body.insertAdjacentHTML('beforeend',
           '<form method=post action="https://fixture.test/send?token=hidden" onsubmit="event.preventDefault()">'
           + '<input type=password value=NEVER_RETURN_THIS><button id=send>Send message</button></form>');
-          window.sent=0; document.querySelector('#send').onclick=()=>window.sent++;""", tab)
+          window.sent=0; document.querySelector('#send').onclick=()=>window.sent++;
+          document.querySelector('#send').scrollIntoView({block:'center'});""", tab)
         request = {"tabId": tab, "tool": "browser_click", "arguments": {"selector": "#send"}}
         context = lab.run(lab.bridge.send_command("page.context", request))
         target = context["target"]
@@ -599,16 +600,25 @@ def test_personal_browser_binds_sensitive_controls_without_exposing_values(lab):
         assert target["form_method"] == "POST" and target["submit_control"] is True
         assert "NEVER_RETURN_THIS" not in json.dumps(context)
         assert target["form_action"] == "https://fixture.test/send"
-        geometry = lab.eval("""(()=>{const r=document.querySelector('#send').getBoundingClientRect();
-          return {x:r.x+r.width/2,y:r.y+r.height/2,w:innerWidth,h:innerHeight,dpr:devicePixelRatio}})()""", tab)
-        scale = geometry["dpr"]
-        native_context = lab.run(lab.bridge.send_command("page.context", {
-            "tabId": tab, "tool": "mouse_click", "arguments": {},
-            "point": {"x": geometry["x"] * scale, "y": 146 + geometry["y"] * scale, "desktop": True},
-            "native_window": {"client_rect": {"x": 0, "y": 0, "w": geometry["w"] * scale,
-                                              "h": geometry["h"] * scale + 146}, "output_scale": 1},
-        }))
-        assert native_context["target"]["target_id"] == target["target_id"]
+        # Attaching Chrome's debugger can resize the viewport. A synthetic
+        # compositor rectangle is valid only while those dimensions stay put.
+        for _ in range(3):
+            geometry = lab.eval("""(()=>{const r=document.querySelector('#send').getBoundingClientRect();
+              return {x:r.x+r.width/2,y:r.y+r.height/2,w:innerWidth,h:innerHeight,dpr:devicePixelRatio}})()""", tab)
+            scale = geometry["dpr"]
+            assert 0 < geometry["x"] < geometry["w"] and 0 < geometry["y"] < geometry["h"], geometry
+            native_context = lab.run(lab.bridge.send_command("page.context", {
+                "tabId": tab, "tool": "mouse_click", "arguments": {},
+                "point": {"x": geometry["x"] * scale, "y": 146 + geometry["y"] * scale, "desktop": True},
+                "native_window": {"client_rect": {"x": 0, "y": 0, "w": geometry["w"] * scale,
+                                                  "h": geometry["h"] * scale + 146}, "output_scale": 1},
+            }))
+            viewport = lab.eval("({w:innerWidth,h:innerHeight,dpr:devicePixelRatio})", tab)
+            if viewport == {key: geometry[key] for key in ("w", "h", "dpr")}:
+                break
+        else:
+            pytest.fail(f"Fixture viewport kept resizing: {geometry}, {viewport}")
+        assert native_context["target"]["target_id"] == target["target_id"], (geometry, native_context)
         assert native_context["target"]["label"] == "Send message"
         assert native_context["target"]["submit_control"] is True
         origin = lab.origin_a
@@ -618,6 +628,108 @@ def test_personal_browser_binds_sensitive_controls_without_exposing_values(lab):
         with pytest.raises(RuntimeError, match="target control changed"):
             lab.run(lab.bridge.send_command("page.click", bound))
         assert lab.eval("window.sent", tab) == 0
+    finally:
+        lab.call("browser_tab_close", tab_id=tab)
+
+
+def test_browser_window_listing_and_creation_use_actual_window_ids(lab):
+    assert lab.call("browser_status")["hello"]["pageTools"] == 1
+    existing = {window["id"] for window in lab.call("browser_windows")}
+    window = lab.call("browser_window_new", url=f"{lab.origin_a}/form.html")
+    assert window["id"] not in existing
+    tab = window["tab_id"]
+    try:
+        observed = next(item for item in lab.call("browser_windows") if item["id"] == window["id"])
+        assert observed["tab_ids"] == [tab]
+        assert next(item for item in lab.call("browser_tabs") if item["id"] == tab)["windowId"] == window["id"]
+        assert observed["bounds"]["width"] > 0
+    finally:
+        lab.call("browser_tab_close", tab_id=tab)
+    assert window["id"] not in {item["id"] for item in lab.call("browser_windows")}
+
+
+def test_browser_wait_accessibility_history_and_reload(lab):
+    tab = lab.open("form.html", lab.origin_b)
+    try:
+        lab.call("browser_navigate", url=f"{lab.origin_a}/form.html", tab_id=tab)
+        lab.eval("""document.querySelector('#go').setAttribute('aria-label', 'Run verification');
+          document.body.insertAdjacentHTML('beforeend', '<input id=secret type=password value=NOT_IN_AX>');
+          setTimeout(() => document.body.insertAdjacentHTML('beforeend','<button id=ready>Ready now</button>'), 250);""", tab)
+        ready = lab.call("browser_wait", state="visible", selector="#ready", timeout_ms=3000, tab_id=tab)
+        assert ready["matched"] and not ready["timed_out"]
+        timeout = lab.call("browser_wait", state="hidden", selector="#ready", timeout_ms=50, tab_id=tab)
+        assert timeout["timed_out"] and not timeout["matched"]
+        assert lab.call("browser_wait", tab_id=tab)["ready_state"] == "complete"
+        snapshot = lab.call("browser_accessibility_snapshot", tab_id=tab)
+        assert any(node["role"] == "button" and node["name"] == "Run verification" for node in snapshot["nodes"])
+        assert "NOT_IN_AX" not in json.dumps(snapshot)
+        failed = lab.call("browser_eval", js="window.applied = (window.applied || 0) + 1; throw Error('one-shot');", tab_id=tab)
+        assert "one-shot" in failed["error"] and lab.eval("window.applied", tab) == 1
+        assert lab.call("browser_history", tab_id=tab)["can_back"]
+        params = {"tabId": tab, "expectedTabId": tab, "expectedOrigin": lab.origin_a, "limit": 30}
+        history = lab.run(lab.bridge.send_command("nav.history", params))
+        assert history["entries"][0]["url"] == f"{lab.origin_a}/form.html"
+        assert not history["can_back"] and lab.origin_b not in json.dumps(history)
+        with pytest.raises(RuntimeError, match="different origin"):
+            lab.run(lab.bridge.send_command("nav.goto", {**params, "url": "back"}))
+        assert lab.call("browser_reload", bypass_cache=True, tab_id=tab)["status"] == "complete"
+        assert lab.call("browser_wait", state="hidden", selector="#ready", timeout_ms=1000, tab_id=tab)["matched"]
+        lab.call("browser_navigate", url=f"{lab.origin_a}/form.html?step=2", tab_id=tab)
+        back = lab.run(lab.bridge.send_command("nav.goto", {**params, "url": "back"}))
+        assert back["url"] == f"{lab.origin_a}/form.html"
+    finally:
+        lab.call("browser_tab_close", tab_id=tab)
+
+
+def test_browser_dialog_respond_checks_observed_dialog_id(lab):
+    tab = lab.open("form.html")
+    try:
+        assert lab.call("browser_dialog_status", tab_id=tab)["dialog"] is None
+        lab.eval("setTimeout(() => { window.answer = prompt('Choose response'); }, 200)", tab)
+        until = time.monotonic() + 5
+        dialog = None
+        while dialog is None and time.monotonic() < until:
+            dialog = lab.call("browser_dialog_status", tab_id=tab)["dialog"]
+            if dialog is None:
+                time.sleep(0.05)
+        assert dialog and dialog["type"] == "prompt" and dialog["message"] == "Choose response"
+        stale = lab.call("browser_dialog_respond", tab_id=tab, accept=False,
+                         dialog_id="deadbeef-0000-0000-0000-000000000000")
+        assert "closed or changed" in stale["error"]
+        if lab.ext_dir.parent.name == "computer-use":
+            context = lab.run(lab.bridge.send_command("page.context", {"tabId": tab, "tool": "browser_dialog_respond",
+                                                                     "arguments": {"dialog_id": dialog["id"]}}))
+            assert context["target"]["target_id"] == dialog["id"]
+            response = lab.run(lab.bridge.send_command("dialogs.respond", {"tabId": tab, "dialogId": dialog["id"],
+                "accept": True, "promptText": "Accepted value", "expectedTabId": tab, "expectedOrigin": lab.origin_a,
+                "expectedTargetFingerprint": context["target_fingerprint"]}))
+        else:
+            response = lab.call("browser_dialog_respond", tab_id=tab, accept=True,
+                                dialog_id=dialog["id"], prompt_text="Accepted value")
+        assert response["accepted"] and response["dialog_id"] == dialog["id"]
+        assert lab.eval("window.answer", tab) == "Accepted value"
+        assert lab.call("browser_dialog_status", tab_id=tab)["dialog"] is None
+    finally:
+        lab.call("browser_tab_close", tab_id=tab)
+
+
+def test_browser_tool_discovery_and_results_over_mcp(lab):
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    tab = lab.open("form.html")
+    try:
+        async def inspect():
+            async with create_connected_server_and_client_session(lab.mcp) as client:
+                catalog = await client.list_tools()
+                schemas = {tool.name: tool.inputSchema for tool in catalog.tools}
+                assert {"browser_windows", "browser_window_new", "browser_reload", "browser_history", "browser_wait",
+                        "browser_accessibility_snapshot", "browser_dialog_status", "browser_dialog_respond"} <= schemas.keys()
+                assert set(schemas["browser_dialog_respond"]["required"]) == {"accept", "dialog_id"}
+                result = await client.call_tool("browser_wait", {"tab_id": tab, "state": "visible", "selector": "#name"})
+                assert not result.isError
+                return json.loads(result.content[0].text)
+
+        assert lab.run(inspect()) == {"tabId": tab, "matched": True, "ready_state": "complete", "timed_out": False}
     finally:
         lab.call("browser_tab_close", tab_id=tab)
 

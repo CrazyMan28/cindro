@@ -75,6 +75,7 @@
 #include "jarvis/CommandStore.h"
 
 #include <QFileInfo>
+#include <QCache>
 #include <QHash>
 #include <QJsonArray>
 #include <QObject>
@@ -161,6 +162,15 @@ public:
     {
         return !m_kills.corrupt() && !m_kills.isKilled(QStringLiteral("device"), deviceId);
     }
+    bool providerPairCode(const QString &code) {
+        return m_pairing.context(code).value(QStringLiteral("role")) == QStringLiteral("provider");
+    }
+    bool consumeProviderPairCode(const QString &code);
+    bool rotateDeviceProvider(const QString &id, const QString &code, const QByteArray &key);
+    QString connectDeviceProvider(const QString &deviceId, std::function<bool(const QJsonObject &)> send,
+                                  std::function<void()> close);
+    void disconnectDeviceProvider(const QString &deviceId, const QString &generation);
+    bool deviceProviderFrame(const QString &deviceId, const QString &generation, const QJsonObject &frame);
     PairingManager &pairing() { return m_pairing; }
     FcmSender *fcm() { return m_fcm.get(); }
     Response phoneEventSubscriptionResponse(const Request &req, bool on) const;
@@ -805,6 +815,7 @@ private:
     // outpost-mcp REST surface (:8798) over loopback.
     Response handleOutpostList(const Request &req);
     Response handleFleetRoute(const Request &req, const QString &sessionId);
+    QJsonArray remoteFleetInventory(const SessionRow &row);
     Response handleOutpostPairStart(const Request &req);
     Response handleOutpostPairStatus(const Request &req);
     Response handleOutpostExec(const Request &req, bool remote);
@@ -817,7 +828,8 @@ private:
     // the remote timeout) so the client doesn't abort work still running remotely.
     QJsonObject outpostHttp(const QString &httpMethod, const QString &path,
                             const QJsonObject &body, bool *reachable,
-                            int localTimeoutMs = 60000);
+                            int localTimeoutMs = 60000,
+                            const std::function<bool()> &authorized = {});
     // Proxmox workload manager: installs the always-on jarvisd-proxmox-agent +
     // proxmox-mcp onto a paired machine, and the status/report/restart_vm/
     // set_blocklist ops against it — every one of them is an outpost.exec
@@ -1226,6 +1238,12 @@ private:
     void onGatewayConnection();
     void notifyGatewayToolsChanged(const QString &sessionId = {});
     QHash<QString, QList<QPointer<QTcpSocket>>> m_gatewaySubscribers;
+    struct GatewayHttpSession {
+        QString token;
+        qint64 lastSeen = 0;
+        QList<QPointer<QTcpSocket>> streams;
+    };
+    QHash<QString, GatewayHttpSession> m_gatewayHttpSessions;
     QJsonObject gatewayHandle(const QString &sessionId, const QJsonObject &rpc,
                               const std::function<void(const QJsonObject &)> &reply,
                               const ApprovalRow *continuation = nullptr);
@@ -1240,11 +1258,16 @@ private:
     void gatewayDesktopRpc(const QString &sid, const QString &tool, const QJsonObject &args,
                            const QString &actionId, const std::function<void(const Response &)> &complete, const QJsonObject &browserContext = {});
     QJsonArray desktopToolMatrix();
+    QStringList missingDesktopToolDependencies(const QJsonObject &tool) const;
+    void checkDesktopToolDependencies();
+    void releaseDesktopTaskInput(const QString &sid, const QJsonObject &owner = {});
     Response callGatewayPhoneTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution = nullptr);
     Response callGatewayWorkerTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution = nullptr);
     QHash<QString, std::function<void()>> m_desktopCallCancels;
     QHash<QString, QString> m_desktopCallSessions;
     QHash<QString, QJsonObject> m_desktopTaskOrigins;
+    QHash<QString, QJsonObject> m_desktopInputScopes;
+    QStringList m_missingDesktopToolDependencies;
     bool gatewayTeamAllowed(const SessionRow &row);
     bool isManagedNativeWorker(const SessionRow &row) const;
     QString nativeCompanionId(const SessionRow &row);
@@ -1253,6 +1276,43 @@ private:
     std::optional<WorkspaceRoot> nativeWorkerWorkspace(const SessionRow &row, WorkspaceAccess access);
     Response dispatchBrainTeam(const QString &sessionId, const QString &tool, const QJsonObject &args);
     QJsonArray gatewayTools(const QString &sessionId);
+    struct LiveDeviceProvider {
+        QString generation;
+        QJsonObject report;
+        qint64 lastSeen = 0;
+        std::function<bool(const QJsonObject &)> send;
+        std::function<void()> close;
+        qint64 lastReport = 0;
+        bool receiptsReceived = false;
+    };
+    struct RemoteDeviceCall {
+        QString deviceId, generation, digest;
+        std::function<void(const Response &)> complete;
+        qint64 lastProgress = 0;
+    };
+    QHash<QString, LiveDeviceProvider> m_deviceProviders;
+    QHash<QString, RemoteDeviceCall> m_remoteCalls; // keyed by durable Action ID
+    QHash<QString, QByteArray> m_remoteActionImages; // transient, verified PNGs only
+    QByteArray takeRemoteActionImage(const QString &sessionId, const QString &actionId);
+    void revokeRemoteLeases(const QString &deviceId = {}, const QString &sessionId = {});
+    QJsonArray remoteDeviceTools(const SessionRow &row);
+    QJsonArray selectedRemoteDeviceTools(const SessionRow &row);
+    void releaseRemoteTarget(const SessionRow &row);
+    Decision decideRemoteDeviceOperation(const CanonicalAction &transport, const QString &sessionId,
+                                         bool dryRun, bool *judgePending = nullptr);
+    static QString desktopPolicyName(QString tool);
+    QJsonArray remoteDeviceInventory(const SessionRow *row = nullptr);
+    Response approveDeviceProvider(const Request &req);
+    Response configureOwnDeviceProvider(const Request &req);
+    bool providerOwnerAvailable(const QString &deviceId) const;
+    QString remoteDeviceGrant(const SessionRow &row, const QString &deviceId);
+    QJsonObject remoteDeviceEnvironment(const QJsonObject &report, const QString &environment) const;
+    Response callRemoteDevice(const SessionRow &row, const QString &tool, QJsonObject args,
+                              const ActionRow *execution = nullptr);
+    bool remoteDeviceResultAllowed(const ActionRow &action);
+    void revokeRemoteCalls(const QString &deviceId = {}, const QString &sessionId = {});
+    void remoteDeviceChanged(const QString &deviceId);
+    bool sendRemoteCancel(const QString &actionId);
     QJsonArray nativeToolsForSession(const SessionRow &row);
     QJsonArray nativeToolMatrix();
     static QJsonObject redactNativeToolResult(const QJsonObject &result);
@@ -1294,7 +1354,7 @@ private:
     void publishAction(const ActionRow &action);
     void finishAction(const QString &id, const Response &result, int persistRetry = 0);
     QJsonObject actionForWorker(const ActionRow &action);
-    bool claimNativeAction(const ActionRow &action);
+    bool claimNativeAction(const ActionRow &action, const QJsonObject &dispatchBinding = {});
     void cancelActionTask(const QString &sessionId);
     bool sendStructuredTurn(const QString &sessionId, const QJsonArray &events, QString *error = nullptr);
     bool enqueueStructuredEvent(const QString &sessionId, const QString &eventId, const QJsonObject &event);
@@ -1325,7 +1385,7 @@ private:
     QJsonValue coreWidgetMetric(const QString &metric);
     QJsonObject coreResourceSummary();
     void loadToolPins();
-    void saveToolPins();
+    bool saveToolPins();
     Response dispatchGateway(const Request &req);
     // E12: the model-blind vault + browser profiles.
     VaultStore m_vault;
@@ -1385,6 +1445,7 @@ public:
     LendPolicyStore &lend() { return m_lend; }
     RouteDevices routeDevices() const;
     LendSettings routeLend() const;
+    RouteResult routeTask(const RouteSpec &spec) const;
     // Re-route waiting tasks (a device came online / lend changed).
     void rerouteWaitingTasks();
 public:
@@ -1409,6 +1470,11 @@ private:
     QSet<QString> m_activeNativeWorkers;
     QHash<QString, DeviceLive> m_deviceLive;
     QJsonArray m_outpostMachinesCache; // last /api/machines answer (E04.01 overview)
+    struct OutpostCapture {
+        qint64 expiresAt = 0;
+        QJsonObject image;
+    };
+    QCache<QString, OutpostCapture> m_outpostCaptures{64 * 1024 * 1024};
     QJsonArray lentTools(const QString &deviceId, const DeviceLive &live) const;
     void announceDevicesChanged(const QString &deviceId, const QString &state);
     static constexpr qint64 kTaskLeaseMs = 3 * 60 * 1000;

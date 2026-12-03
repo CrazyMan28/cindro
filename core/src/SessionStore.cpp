@@ -272,6 +272,13 @@ bool SessionStore::migrate()
             && M::exec(db, QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_teammate_message"
                                           " ON events(session_id,inbox_message_id) WHERE inbox_message_id IS NOT NULL"), err);
     });
+    mig.addStep(6, QStringLiteral("selected device provider environment"), [](QSqlDatabase &db, QString *err) {
+        using M = SchemaMigrator;
+        return M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("provider_device_id"),
+                   QStringLiteral("TEXT NOT NULL DEFAULT ''"), err) &&
+            M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("provider_environment"),
+                   QStringLiteral("TEXT NOT NULL DEFAULT ''"), err);
+    });
     const SchemaMigrator::Result mr = mig.run();
     if (!mr.ok) {
         m_lastError = mr.error;
@@ -410,7 +417,7 @@ bool SessionStore::adoptStandingSession(const QString &botId, const QString &ses
 namespace {
 constexpr const char *kSessionCols =
     "id,title,profile,brain,model,thread_id,state,parent_session_id,agent,"
-    "goals,continuation_count,target_ref,created,updated,standing_bot_id";
+    "goals,continuation_count,target_ref,created,updated,standing_bot_id,provider_device_id,provider_environment";
 
 SessionRow sessionRowFromQuery(const QSqlQuery &q)
 {
@@ -430,6 +437,8 @@ SessionRow sessionRowFromQuery(const QSqlQuery &q)
     row.created = q.value(12).toLongLong();
     row.updated = q.value(13).toLongLong();
     row.standingBotId = q.value(14).toString();
+    row.providerDeviceId = q.value(15).toString();
+    row.providerEnvironment = q.value(16).toString();
     return row;
 }
 } // namespace
@@ -545,6 +554,20 @@ bool SessionStore::setContinuationCount(const QString &id, int count)
         return false;
     }
     return true;
+}
+
+bool SessionStore::setRemoteTarget(const QString &id, const QString &deviceId, const QString &environment)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE sessions SET provider_device_id=?, provider_environment=? WHERE id=?"));
+    q.addBindValue(deviceId.isEmpty() ? QStringLiteral("") : deviceId);
+    q.addBindValue(environment.isEmpty() ? QStringLiteral("") : environment);
+    q.addBindValue(id);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return q.numRowsAffected() == 1;
 }
 
 bool SessionStore::deleteSession(const QString &id)

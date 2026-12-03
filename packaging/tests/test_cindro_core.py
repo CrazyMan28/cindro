@@ -539,6 +539,86 @@ def test_cindro_pair_reports_outpost_down_but_still_pairs_the_phone(tmp_path):
     assert "outpost_unreachable" in res["laptop"]["error"]
 
 
+def test_cindro_pair_mints_provider_code_without_legacy_enrollment(tmp_path):
+    fingerprint = "a" * 64
+
+    def handler(method, params):
+        assert method == "devices.pair_start" and params == {"role": "provider"}
+        return True, {"code": "042913", "payload": "jarvis://pair?host=core:8796", "provider_fingerprint": fingerprint}
+
+    port, _ = _ws_server(handler)
+    cfg = tmp_path / "cfg"
+    (cfg / "admin").mkdir(parents=True)
+    (cfg / "admin" / "admin_token").write_text("test-admin\n")
+    (cfg / "config.toml").write_text(f"control_port = {port}\n")
+    out = subprocess.run([sys.executable, str(CORE / "cindro-pair.py"), "--config-dir", str(cfg), "--provider"],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert "042913" in out.stdout and "ws://core:8796/device/ws" in out.stdout and fingerprint in out.stdout
+
+
+def test_cindro_pair_lends_only_requested_provider_environments():
+    pair = load("cindro_pair_provider", CORE / "cindro-pair.py")
+    manifest = "a" * 64
+    inventory = {"devices": [{"device_id": "provider", "protocol_version": 1, "online": True,
+        "manifest_hash": manifest, "environments": [{"id": "windows_real", "type": "real"}],
+        "grant_group": "device.provider", "lend": {"provider_environments": {"windows_inventory": "ask"}}}],
+        "bots": [{"id": "scout"}]}
+    calls = []
+
+    class Admin:
+        def call(self, method, args=None):
+            calls.append((method, args))
+            return inventory if method == "mcp.studio.devices" else {}
+
+    pair.lend_provider(Admin(), "provider", manifest, "scout", ["windows_real"])
+    assert calls == [
+        ("mcp.studio.devices", None),
+        ("mcp.provider.approve", {"device_id": "provider", "manifest_hash": manifest}),
+        ("devices.lend.set", {"device_id": "provider", "patch": {
+            "provider_environments": {"windows_inventory": "ask", "windows_real": "ask"}, "real": "ask"}}),
+        ("grants.set_agent", {"agent": "scout", "group": "device.provider", "mode": "a"}),
+    ]
+
+
+@pytest.mark.parametrize("role", ["client", "phone", None])
+def test_cindro_pair_desktop_uses_explicit_admin_role(tmp_path, role):
+    calls = []
+
+    def handler(method, params):
+        calls.append((method, params))
+        result = {"code": "812345", "payload": "desktop fixture", "expires_at": 4102444800000}
+        if role is not None:
+            result["role"] = role
+        return True, result
+
+    port, seen = _ws_server(handler)
+    cfg = tmp_path / "config"
+    (cfg / "admin").mkdir(parents=True)
+    (cfg / "admin/admin_token").write_text("desktop-admin-fixture")
+    (cfg / "control_token").write_text("engine-must-not-be-used")
+    (cfg / "config.toml").write_text(f"control_port = {port}\n")
+    out = subprocess.run([sys.executable, str(CORE / "cindro-pair.py"), "--config-dir", str(cfg),
+                          "--desktop", "--json"], capture_output=True, text=True, timeout=30)
+    assert calls == [("devices.pair_start", {"role": "client"})]
+    assert seen["path"] == "/control/ws?token=desktop-admin-fixture"
+    if role == "client":
+        assert out.returncode == 0, out.stderr
+        assert json.loads(out.stdout)["desktop"]["role"] == "client"
+    else:
+        assert out.returncode == 1
+        assert "Update Core" in out.stderr
+        assert "812345" not in out.stdout
+
+
+@pytest.mark.parametrize("mode", [["--provider"], ["--provider-status"], ["--lend-provider", "device"]])
+def test_cindro_pair_desktop_cannot_mix_provider_modes(mode):
+    out = subprocess.run([sys.executable, str(CORE / "cindro-pair.py"), "--desktop", *mode],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 2
+    assert "not allowed with argument --desktop" in out.stderr
+
+
 # =========================================================================== migration (E03.12)
 
 def _laptop(tmp_path):

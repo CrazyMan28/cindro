@@ -47,11 +47,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.cindro.app.protocol.CliMcp
+import com.cindro.app.protocol.DeviceProvider
 import com.cindro.app.protocol.McpServer
 import com.cindro.app.ui.theme.ChoiceField
 import com.cindro.app.ui.theme.GlowCard
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.util.Biometric
+import java.text.DateFormat
+import java.util.Date
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,6 +64,8 @@ fun McpScreen(viewModel: McpViewModel, activity: FragmentActivity, onBack: () ->
     val scope = rememberCoroutineScope()
     var showAdd by remember { mutableStateOf(false) }
     var showCapabilities by remember { mutableStateOf(false) }
+    var showProviders by remember { mutableStateOf(false) }
+    var expandedProvider by remember { mutableStateOf<String?>(null) }
     var companion by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     val companions = state.nativeTools.firstOrNull()?.access.orEmpty()
@@ -80,6 +85,7 @@ fun McpScreen(viewModel: McpViewModel, activity: FragmentActivity, onBack: () ->
                     IconButton(onClick = {
                         viewModel.refresh()
                         if (showCapabilities) viewModel.refreshNativeTools()
+                        if (showProviders) viewModel.refreshProviders()
                     }) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
                     }
@@ -136,7 +142,8 @@ fun McpScreen(viewModel: McpViewModel, activity: FragmentActivity, onBack: () ->
                 }
                 if (showCapabilities) {
                     val results = state.nativeTools.filter {
-                        "${it.label} ${it.category} ${it.description}".contains(query.trim(), ignoreCase = true)
+                        "${it.label} ${it.category} ${it.executionTarget} ${it.platforms.joinToString()} ${it.description}"
+                            .contains(query.trim(), ignoreCase = true)
                     }
                     items(results, key = { "companion-tool-${it.id}" }) { tool ->
                         val access = tool.access.firstOrNull { it.botId == selectedBot?.botId }
@@ -153,8 +160,57 @@ fun McpScreen(viewModel: McpViewModel, activity: FragmentActivity, onBack: () ->
                                 Text(tool.label, style = MaterialTheme.typography.titleSmall)
                                 Text("${tool.category} · $stateLabel", style = MaterialTheme.typography.labelMedium,
                                     color = if (access?.status == "blocked") JarvisPalette.Error else JarvisPalette.TextSecondary)
+                                val location = (listOf(tool.executionTarget) + tool.platforms).filter { it.isNotEmpty() }
+                                if (location.isNotEmpty()) {
+                                    Text(location.joinToString(" · "), style = MaterialTheme.typography.labelMedium,
+                                        color = JarvisPalette.TextSecondary)
+                                }
                                 Text(if (access == null || access.status == "available") tool.description else access.reason,
                                     style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                            }
+                        }
+                    }
+                }
+                item(key = "device-providers") {
+                    GlowCard {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Device providers", style = MaterialTheme.typography.titleMedium)
+                            TextButton(onClick = {
+                                showProviders = !showProviders
+                                viewModel.setProvidersVisible(showProviders)
+                            }) { Text(if (showProviders) "Hide providers" else "Browse providers") }
+                            if (showProviders) {
+                                val error = state.providersError
+                                when {
+                                    state.providersLoading && state.providers.isEmpty() -> Text("Checking devices…")
+                                    error != null -> Text(error, color = JarvisPalette.Error)
+                                    state.providers.isEmpty() -> Text("No capability providers are enrolled.")
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
+                }
+                if (showProviders) {
+                    for (provider in state.providers) {
+                        val expanded = expandedProvider == provider.id
+                        item(key = "device-provider-${provider.id}") {
+                            DeviceProviderRow(provider, expanded) { expandedProvider = if (expanded) null else provider.id }
+                        }
+                        if (!expanded) continue
+                        for (environment in provider.environments) {
+                            item(key = "device-environment-${provider.id}-${environment.id}") {
+                                Text("${environment.id} · ${environment.type}", style = MaterialTheme.typography.titleSmall)
+                            }
+                            items(environment.tools, key = { "device-tool-${provider.id}-${environment.id}-${it.name}" }) { tool ->
+                                GlowCard {
+                                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("${tool.name} · ${providerState(tool.state)}", style = MaterialTheme.typography.titleSmall)
+                                        if (tool.description.isNotBlank()) Text(tool.description)
+                                        if (tool.dependencies.isNotEmpty()) Text("Dependencies ${tool.dependencies.joinToString()}")
+                                        if (tool.permissions.isNotEmpty()) Text("Permissions ${tool.permissions.joinToString()}")
+                                    }
+                                }
                             }
                         }
                     }
@@ -233,6 +289,45 @@ fun McpScreen(viewModel: McpViewModel, activity: FragmentActivity, onBack: () ->
             },
         )
     }
+}
+
+@Composable
+private fun DeviceProviderRow(provider: DeviceProvider, expanded: Boolean, onToggle: () -> Unit) {
+    GlowCard {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(provider.name.ifBlank { provider.id }, style = MaterialTheme.typography.titleSmall)
+            Text(listOf(provider.platform, providerState(provider.state), "${provider.readyTools} ready")
+                .filter { it.isNotBlank() }.joinToString(" · "), color = JarvisPalette.TextSecondary)
+            TextButton(onClick = onToggle) { Text(if (expanded) "Hide inventory" else "View inventory") }
+            if (expanded) {
+                val lastSeen = if (provider.lastSeen > 0) DateFormat.getDateTimeInstance().format(Date(provider.lastSeen)) else "never"
+                Text("Last seen $lastSeen")
+                Text(listOf(provider.kind, provider.version, "${provider.runningOperations} running")
+                    .filter { it.isNotBlank() }.joinToString(" · "))
+                Text(if (provider.catalogApproved) "Catalog approved" else "Catalog review required in Core")
+                for (access in provider.access) {
+                    val grant = when (access.grant) {
+                        "y" -> "Granted · operation approvals apply"
+                        "a" -> "Approval required"
+                        else -> "No access"
+                    }
+                    Text("${access.name} · $grant", color = JarvisPalette.TextSecondary)
+                }
+            }
+        }
+    }
+}
+
+private fun providerState(state: String) = when (state) {
+    "ready" -> "Ready"
+    "online" -> "Online"
+    "offline" -> "Offline"
+    "connecting" -> "Connecting"
+    "sleeping" -> "Sleeping"
+    "degraded" -> "Degraded"
+    "denied" -> "Permission required"
+    "quarantined" -> "Catalog review required"
+    else -> "Unavailable"
 }
 
 @Composable

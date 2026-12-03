@@ -9,7 +9,11 @@ Layout mirrors jarvis-mcp/server.py:
 
 import asyncio
 import json
+import logging
+import math
+import re
 from contextlib import asynccontextmanager
+from copy import deepcopy
 
 import uvicorn
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -36,7 +40,7 @@ OUTPOST_TOOLS = tools_outpost.register(mcp, registry, pairing, hub)
 mcp_app = mcp.streamable_http_app()
 
 # Open (no bearer): /health, one-shot bootstrap fetch/redeem, agent download.
-# The WS handshake bypasses http middleware and does its own ?token gate.
+# The WS handshake bypasses HTTP middleware and does its own machine-token gate.
 _OPEN_PREFIXES = ("/pair/", "/agent/download/")
 
 
@@ -207,7 +211,7 @@ async def pair_complete(bootstrap_id: str, request: Request):
         await hub.drop(previous["id"])
     else:
         if previous:
-            _revoke_machine(previous["id"])
+            await hub.revoke(previous["id"])
         created = registry.add(name=name, os_name=body.get("os", ""))
     row = created["row"]
     pairing.mark_paired(bootstrap_id, row["id"])
@@ -219,22 +223,22 @@ async def pair_complete(bootstrap_id: str, request: Request):
 
 @app.get("/api/machines")
 async def api_machines():
-    return {"machines": registry.list()}
-
+    return {"machines": hub.live_rows(registry.list())}
 
 
 @app.get("/api/fleet")
 async def api_fleet(request: Request):
-    machines = registry.fleet(include_production=auth.operator_ok(request))
-    for machine in machines:
-        if not hub.online(machine["id"]):
-            machine["status"] = "offline"
-            machine["headroom"] = None
-    return {"machines": machines}
+    operator = auth.operator_ok(request)
+    rows = registry.fleet(include_production=operator)
+    if operator:
+        for row in rows:
+            row["last_known_caps"] = row.get("caps", [])
+    return {"machines": hub.live_rows(rows)}
 
 
 @app.put("/api/fleet/{machine_id}")
 async def api_fleet_enroll(machine_id: str, request: Request):
+    previous = registry.get(machine_id)
     try:
         body = await request.json()
         if not isinstance(body, dict):
@@ -248,6 +252,10 @@ async def api_fleet_enroll(machine_id: str, request: Request):
         return JSONResponse({"error": "invalid_enrollment", "message": str(exc)}, status_code=400)
     except OSError:
         return JSONResponse({"error": "enrollment_write_failed"}, status_code=500)
+    authority_fields = ("enrolled", "domain", "groups", "approved_dirs")
+    if (previous is not None and hub.online(row["id"])
+            and any(previous.get(field) != row.get(field) for field in authority_fields)):
+        await hub.drop(row["id"])
     return {"machine": row}
 
 
@@ -255,23 +263,13 @@ async def api_fleet_enroll(machine_id: str, request: Request):
 async def api_fleet_unenroll(machine_id: str):
     if not registry.unenroll(machine_id):
         return JSONResponse({"error": "unknown_machine"}, status_code=404)
+    if hub.online(machine_id):
+        await hub.drop(machine_id)
     return {"unenrolled": True}
-
-def _revoke_machine(machine: str) -> bool:
-    """Shared by both revoke routes: look the machine up (by id OR name),
-    drop its live socket via the hub, then delete it from the registry. A
-    revoke-by-id that skips hub.unregister would leave a stale AgentConnection
-    registered after the row is gone."""
-    m = registry.get(machine)
-    if not m:
-        return False
-    hub.unregister(m["id"])
-    return registry.revoke(m["id"])
-
 
 @app.post("/api/machines/{machine_id}/revoke")
 async def api_revoke_id(machine_id: str):
-    ok = _revoke_machine(machine_id)
+    ok = await hub.revoke(machine_id)
     return {"ok": ok, "revoked": ok}
 
 
@@ -282,7 +280,28 @@ def _fleet_target_changed(body):
     row = registry.get(body.get("machine", ""))
     return (not isinstance(scope, dict) or row is None or not row.get("enrolled") or
             body.get("machine") != row["id"] or scope.get("domain") != row.get("domain") or
-            scope.get("groups") != row.get("groups"))
+            scope.get("groups") != row.get("groups") or
+            not scope.get("connection_generation") or
+            scope["connection_generation"] != hub.generation(row["id"]))
+
+
+async def _until_client_disconnect(request, operation):
+    async def disconnected():
+        while True:
+            if (await request.receive())["type"] == "http.disconnect":
+                return
+
+    call = asyncio.create_task(operation)
+    client = asyncio.create_task(disconnected())
+    try:
+        done, _ = await asyncio.wait({call, client}, return_when=asyncio.FIRST_COMPLETED)
+        if call in done:
+            return call.result()
+        return JSONResponse({"error": "client_disconnected"}, status_code=499)
+    finally:
+        call.cancel()
+        client.cancel()
+        await asyncio.gather(call, client, return_exceptions=True)
 
 
 @app.post("/api/exec")
@@ -291,16 +310,25 @@ async def api_exec(request: Request):
         body = await request.json()
     except Exception:
         body = {}
-    if not body.get("machine"):
+    if not isinstance(body, dict) or not isinstance(body.get("machine"), str) or not body["machine"]:
         return JSONResponse({"error": "bad_request", "message": "missing 'machine'"},
                              status_code=400)
-    if not body.get("cmd"):
+    if not isinstance(body.get("cmd"), str) or not body["cmd"]:
         return JSONResponse({"error": "bad_request", "message": "missing 'cmd'"},
                              status_code=400)
     if _fleet_target_changed(body):
         return JSONResponse({"error": "fleet_target_changed"}, status_code=409)
-    return await hub.exec(body["machine"], body["cmd"],
-                          float(body.get("timeout", 30.0)), body.get("shell", "auto"))
+    try:
+        timeout = float(body.get("timeout", 30.0))
+    except (TypeError, ValueError, OverflowError):
+        timeout = 0
+    if not math.isfinite(timeout) or not 0 < timeout <= 3600:
+        return JSONResponse({"error": "bad_request", "message": "timeout must be above 0 and at most 3600"},
+                            status_code=400)
+    scope = body.get("fleet_scope") or {}
+    return await _until_client_disconnect(request, hub.exec(
+        body["machine"], body["cmd"], timeout, body.get("shell", "auto"),
+        expected_generation=scope.get("connection_generation", "")))
 
 
 @app.post("/api/screenshot")
@@ -309,12 +337,14 @@ async def api_screenshot(request: Request):
         body = await request.json()
     except Exception:
         body = {}
-    if not body.get("machine"):
+    if not isinstance(body, dict) or not isinstance(body.get("machine"), str) or not body["machine"]:
         return JSONResponse({"error": "bad_request", "message": "missing 'machine'"},
                              status_code=400)
     if _fleet_target_changed(body):
         return JSONResponse({"error": "fleet_target_changed"}, status_code=409)
-    return await hub.screenshot(body["machine"])
+    scope = body.get("fleet_scope") or {}
+    return await _until_client_disconnect(request, hub.screenshot(
+        body["machine"], expected_generation=scope.get("connection_generation", "")))
 
 
 @app.post("/api/revoke")
@@ -326,7 +356,7 @@ async def api_revoke(request: Request):
     if not body.get("machine"):
         return JSONResponse({"error": "bad_request", "message": "missing 'machine'"},
                              status_code=400)
-    ok = _revoke_machine(body["machine"])
+    ok = await hub.revoke(body["machine"])
     return {"ok": ok, "revoked": ok}
 
 
@@ -334,31 +364,61 @@ async def api_revoke(request: Request):
 
 @app.websocket("/agent/ws")
 async def agent_ws(ws: WebSocket):
-    m = registry.by_token(ws.query_params.get("token", ""))
+    header = ws.headers.get("authorization", "")
+    token = header.removeprefix("Bearer ") if header.startswith("Bearer ") else ws.query_params.get("token", "")
+    m = registry.by_token(token)
     if not m:
         await ws.close(code=4401)
         return
     await ws.accept()
     conn = AgentConnection(m["id"], ws)
-    hub.register(conn)
     try:
+        # There is no live capability until this exact pairing completes hello.
+        async with asyncio.timeout(10):
+            hello = json.loads(await ws.receive_text())
+        current_pairing = registry.by_token(token)
+        if (not current_pairing or current_pairing["id"] != m["id"]
+                or not isinstance(hello, dict) or hello.get("type") != "hello"
+                or hello.get("machine_id") != m["id"] or hello.get("os") != m["os"]):
+            await ws.close(code=4403)
+            return
+        announced = hello.get("caps")
+        announced = announced if isinstance(announced, list) else []
+        lend = hello.get("lend")
+        lend = lend if isinstance(lend, dict) else {}
+        caps = []
+        if "exec" in announced and lend.get("exec") is True:
+            caps.append("exec")
+        if ("screenshot" in announced and lend.get("screenshot") is True
+                and lend.get("screenshot_opt_in") is True):
+            caps.append("screenshot")
+        registry.set_meta(m["id"], caps=caps, version=hello.get("version"), lend={
+            "exec": "exec" in caps,
+            "screenshot": "screenshot" in caps,
+        })
+        registry.heartbeat(m["id"], headroom=hello.get("headroom"))
+        previous = hub.register(conn)
+        if previous is not None:
+            await hub.close_socket(previous, code=4409)
         while True:
             msg = json.loads(await ws.receive_text())
+            if not hub.current(conn):
+                return
+            if not isinstance(msg, dict):
+                await ws.close(code=4400)
+                return
             kind = msg.get("type")
             if kind in ("exec_result", "screenshot_result"):
-                conn.resolve(msg.get("req_id", ""), msg)
-            elif kind == "hello":
-                # E04.02: the agent advertises what it can do and what it lends.
-                registry.set_meta(m["id"], caps=msg.get("caps"), version=msg.get("version"),
-                                  lend=msg.get("lend"), os_name=msg.get("os"))
-                registry.heartbeat(m["id"], headroom=msg.get("headroom"))
+                req_id = msg.get("req_id")
+                if isinstance(req_id, str):
+                    conn.resolve(req_id, msg)
             elif kind == "ping":
-                if not hub.online(m["id"]):
-                    hub.register(conn)  # e.g. swept while the socket survived a sleep
                 registry.heartbeat(m["id"], pinged=True, headroom=msg.get("headroom"))
                 await ws.send_text(json.dumps({"type": "pong", "ts": msg.get("ts")}))
     except WebSocketDisconnect:
         pass
+    except (TimeoutError, ValueError):
+        await hub.close_socket(conn, code=4400)
     except Exception as exc:
         print(f"outpost-mcp: agent ws error for machine {m['id']}: {exc}")
     finally:
@@ -369,6 +429,15 @@ async def agent_ws(ws: WebSocket):
 app.mount("/", mcp_app)
 
 
+class _RelayCredentialFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        if "/agent/ws?" in message:
+            record.msg = re.sub(r"/agent/ws\?[^\s\x22\x27]*", "/agent/ws", message)
+            record.args = ()
+        return True
+
+
 def main() -> None:
     h, p = config.host(), config.port()
     config.get_bearer_token()  # generate + print the token path on first start
@@ -376,7 +445,11 @@ def main() -> None:
         raise SystemExit("Outpost operator credential must be private and non-empty")
     print(f"outpost-mcp v{__version__} starting on {h}:{p}/mcp "
           f"(advertise {config.advertise_base_url()})")
-    uvicorn.run(app, host=h, port=p, log_level="info")
+    log_config = deepcopy(uvicorn.config.LOGGING_CONFIG)
+    log_config.setdefault("filters", {})["relay_credentials"] = {"()": _RelayCredentialFilter}
+    for handler in log_config["handlers"].values():
+        handler.setdefault("filters", []).append("relay_credentials")
+    uvicorn.run(app, host=h, port=p, log_level="info", log_config=log_config)
 
 
 if __name__ == "__main__":

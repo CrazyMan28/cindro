@@ -1,0 +1,294 @@
+tool	registration	Windows provider availability	reason or scope
+agent_committee	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+agent_create	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+agent_get	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+agent_list	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+agent_moa	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+agent_remove	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+agent_result	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+agent_send	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+agent_start	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+agent_status	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+agent_stop	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+agent_wait	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+app_launch	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+app_list	tools_desktop	windows_inventory, windows_real	Signed approval and the environment's local lending and lease checks apply.
+ask_on_call_and_wait	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+ask_user	tools_desktop	unavailable	Core owns participant-facing approval and prompting.
+bg_list	tools_bg	unavailable	Background execution needs scoped process ownership, reconciliation, and cancellation.
+bg_logs	tools_bg	unavailable	Background execution needs scoped process ownership, reconciliation, and cancellation.
+bg_start	tools_bg	unavailable	Runs a shell command; requires distinct execution access, scope and cancellation.
+bg_status	tools_bg	unavailable	Background execution needs scoped process ownership, reconciliation, and cancellation.
+bg_stop	tools_bg	unavailable	Background execution needs scoped process ownership, reconciliation, and cancellation.
+bg_wait	tools_bg	unavailable	Background execution needs scoped process ownership, reconciliation, and cancellation.
+briefing_now	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+browser_accessibility_snapshot	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_bind_tab	Windows provider	windows_chrome	Signed provider lease or document-scope operation.
+browser_cdp	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.Read-only Page.getLayoutMetrics and Page.getFrameTree.
+browser_click	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_click_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_console	tools_browser	windows_chrome	Event levels only for a signed, active Chrome document scope.
+browser_dialog_respond	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_dialog_status	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_download	Windows provider	windows_chrome	Credential-free same-origin downloads without redirects. Limited to supported text, image and PDF extensions and 4 MiB.
+browser_downloads	Windows provider	windows_chrome	Tracks only receipts started by the current lending lease.
+browser_drag_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_eval	tools_browser	windows_chrome	Approved read-only document expressions. Arbitrary evaluation is excluded from a personal profile.
+browser_history	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_input_release	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_key_press	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_lend_begin	Windows provider	windows_chrome	Signed provider lease or document-scope operation.
+browser_lend_end	Windows provider	windows_chrome	Signed provider lease or document-scope operation.
+browser_mouse_down	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_mouse_down_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_mouse_move_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_mouse_up	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_mouse_up_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_move_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_navigate	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_profile_use	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+browser_reload	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_screenshot	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_scroll	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_scroll_xy	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_select	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_snapshot	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_status	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_tab_activate	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_tab_close	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_tab_new	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_tabs	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_type	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_type_trusted	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_upload	Windows provider	windows_chrome	Signed exact bytes from mutually granted folders and a bound file control.
+browser_upload_file	Windows provider	windows_chrome	Returns the size and digest required to authorize an upload.
+browser_visual_inspect	tools_browser_visual	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_wait	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_window_new	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+browser_windows	tools_browser	windows_chrome	Selected profile, signed approval, active lease and locally approved origin. Document operations also require a live document scope.
+calendar_suggest	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+call_extension	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+call_user	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+call_user_and_wait	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+cancel_schedule	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+canvas_clear	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+canvas_del	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+canvas_edit	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+canvas_list	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+checkin_create	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+checkin_list	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+checkin_update	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+click_text	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+clipboard_formats	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+clipboard_get	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+clipboard_get_table	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+clipboard_set	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+clipboard_set_table	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+connector_action	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+connector_query	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+context_budget	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+create_skill	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+create_slash_command	tools_commands	unavailable	Core commands; use the existing Core contract.
+desktop_calibrate	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+desktop_reset	tools_windows	unavailable	The reset closes applications in bulk and cannot safely be applied to the user’s actual desktop.
+desktop_screenshot	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+device_sms	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+edit_memory	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+edit_skill	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+end_call	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+enter_plan_mode	tools_plan	unavailable	Core planning state; use existing plan policy.
+excel_read_range	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+excel_run	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+excel_write_range	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+exit_plan_mode	tools_plan	unavailable	Core planning state; use existing plan policy.
+forget	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+get_call_summary	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+get_call_transcript	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+get_skill	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+get_thread_messages	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+get_voice_profile	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+history_expand	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+home_clear	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+home_list	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+home_move	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+home_pin	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+home_unpin	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+hooks_add	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+hooks_list	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+hooks_remove	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+hooks_test	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+inbox_ack	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+inbox_read	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+inbox_send	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+input_release_all	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+key_down	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+key_press	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+key_up	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+life_update	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+list_active_calls	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+list_agents	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+list_archived_skills	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+list_extensions	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+list_inbox	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+list_memories	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+list_schedules	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+list_skills	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+list_slash_commands	tools_commands	unavailable	Core commands; use the existing Core contract.
+lsp_diagnostics	tools_lsp	unavailable	Workspace language-server operations; scope to enrolled project and its process, independent of desktop input.
+lsp_server_status	tools_lsp	unavailable	Workspace language-server operations; scope to enrolled project and its process, independent of desktop input.
+memory_capture	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+memory_correct	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+memory_expand	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+memory_timeline	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+mode_set	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+monitor	tools_bg	unavailable	Runs a repeatedly scheduled shell command; use Core durable policy and lifecycle.
+mouse_click	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+mouse_click_ex	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+mouse_down	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+mouse_drag	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+mouse_drag_smooth	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+mouse_hover	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+mouse_move	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+mouse_position	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+mouse_up	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+notify_user	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+notify_user_and_wait	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+office_open	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+office_status	tools_windows	windows_inventory, windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+phone_tool	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+pin_skill	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+post_group_message	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+ppt_add_slide	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+ppt_export	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+ppt_list_slides	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+ppt_set_text	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+present_plan	tools_plan	unavailable	Core planning state; use existing plan policy.
+priority_hold	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proactive_settings	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_agent_checkin	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_answer_question	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_ask_agent	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_check_status	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_get_report	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_give_direction	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_list_questions	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_pinged_add	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_pinged_list	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_pinged_remove	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_scout	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_scout_status	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+proxmox_vm_profile	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+queue_add	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+queue_cancel	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+queue_list	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+real_desktop_begin	Windows provider	windows_real	Signed operation requiring on-device consent for an interactive desktop lease.
+real_desktop_bind_window	Windows provider	windows_real	Bind the current foreground app and focus for a later signed operation.
+real_desktop_end	Windows provider	windows_real	Signed provider lease or document-scope operation.
+recall	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+red_alert	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+remember	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+remove_skill	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+remove_slash_command	tools_commands	unavailable	Core commands; use the existing Core contract.
+render_widget	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+request_approval_by_phone	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+schedule_task	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+screen_find_text	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+screen_ocr	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+scroll	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+scroll_smooth	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+search_memory	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+send_call_message	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+send_file	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+session_context	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+session_info	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+session_search	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+set_goal	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+set_voice_profile	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+sheet_active_cell	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+sheet_goto	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+sheet_paste_table	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+sheet_read_range	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+sheet_read_selection	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+sheet_set_cell	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+sheet_shortcut	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+skill_load	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+start_group_chat	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+store_memory	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+task_checkpoint	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+team_hire	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+team_list	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+team_propose_model	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+todo_add	tools_todo	unavailable	Core conversation task state; use the existing Core contract.
+todo_clear	tools_todo	unavailable	Core conversation task state; use the existing Core contract.
+todo_del	tools_todo	unavailable	Core conversation task state; use the existing Core contract.
+todo_done	tools_todo	unavailable	Core conversation task state; use the existing Core contract.
+todo_edit	tools_todo	unavailable	Core conversation task state; use the existing Core contract.
+todo_read	tools_todo	unavailable	Core conversation task state; use the existing Core contract.
+todo_write	tools_todo	unavailable	Core conversation task state; use the existing Core contract.
+tui_add_page	tools_tui_ops	unavailable	TUI UI state; explicitly frozen in redesign.
+tui_edit_page	tools_tui_ops	unavailable	TUI UI state; explicitly frozen in redesign.
+tui_list_pages	tools_tui_ops	unavailable	TUI UI state; explicitly frozen in redesign.
+tui_remove_page	tools_tui_ops	unavailable	TUI UI state; explicitly frozen in redesign.
+tui_reorder_pages	tools_tui_ops	unavailable	TUI UI state; explicitly frozen in redesign.
+twilio_allowlist_add	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+twilio_allowlist_list	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+twilio_call_and_wait	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+twilio_register_inbound_agent	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+twilio_screening_disable	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+twilio_screening_enable	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+twilio_set_user_number	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+twilio_sms	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+type_text	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+type_text_paced	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+ui_click	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+ui_element_at	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+ui_expand	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+ui_find	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+ui_focused	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+ui_select	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+ui_set_value	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+ui_toggle	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+ui_tree	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+unarchive_skill	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+vault_list	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+vault_login	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
+video_analyze	tools_video	unavailable	Video processing needs separate path, network and resource authorization; not part of desktop input.
+video_configure	tools_video	unavailable	Video processing needs separate path, network and resource authorization; not part of desktop input.
+video_detail	tools_video	unavailable	Video processing needs separate path, network and resource authorization; not part of desktop input.
+video_info	tools_video	unavailable	Video processing needs separate path, network and resource authorization; not part of desktop input.
+video_setup	tools_video	unavailable	Video processing needs separate path, network and resource authorization; not part of desktop input.
+video_watch	tools_video	unavailable	Video processing needs separate path, network and resource authorization; not part of desktop input.
+wait_for_message_reply	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
+wait_for_screen_change	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+wait_for_screen_idle	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+wake_me_in	tools_bg	unavailable	Core owns continuation scheduling.
+watch	tools_bg	unavailable	Runs a repeatedly scheduled shell command; use Core durable policy and lifecycle.
+widget_del	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+widget_edit	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+widget_get	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+widget_list	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+widget_live	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+widget_live_list	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+widget_live_stop	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+widget_render	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+widget_save	tools_widgets	unavailable	Core conversation UI state; use the existing Core contract.
+window_activate	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+window_close	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+window_list	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+window_screenshot	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+window_set	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+word_find_replace	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+word_insert	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+word_read	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+word_save_as	tools_windows	windows_real	Installed Office dependency and signed exact document operation within folders approved by both Core and Windows.
+workflow_create	tools_workflows	unavailable	Core workflow state; use existing durable tasks.
+workflow_delete	tools_workflows	unavailable	Core workflow state; use existing durable tasks.
+workflow_list	tools_workflows	unavailable	Core workflow state; use existing durable tasks.
+workflow_update	tools_workflows	unavailable	Core workflow state; use existing durable tasks.
+workspace_create	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+workspace_file_metadata	Windows provider	windows_workspace	Returns metadata for an exact, regular file in a shared folder.
+workspace_file_read	Windows provider	windows_workspace	Reads eligible UTF-8 text and bounded images through the workspace broker.
+workspace_folders	Windows provider	windows_workspace	Lists folders shared by the local and Core approvals.
+workspace_list	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.
+workspace_rename	tools_desktop	unavailable	Backend explicitly returns unsupported on Windows.
+workspace_switch	tools_desktop	windows_real	Signed approval and the environment's local lending and lease checks apply.

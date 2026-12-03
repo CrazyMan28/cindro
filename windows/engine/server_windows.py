@@ -322,6 +322,10 @@ if sys.platform == "win32":
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "--device-provider":
+        from device_provider_windows import main as run_provider
+        run_provider(sys.argv[2:])
+        return
     # Windows supervisor mode: _win_ensure_supervisor() (above) relaunches THIS
     # exe with "--supervise"; run the live-widget supervisor loop, not the server.
     if "--supervise" in sys.argv[1:]:

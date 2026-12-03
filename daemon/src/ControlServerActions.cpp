@@ -74,9 +74,14 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
     const QString task = m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
     const bool publication = canonical.tool == QStringLiteral("github.pr.create");
     const bool durableDispatch = canonical.tool == QStringLiteral("agent.start") && !task.isEmpty();
-    if (const auto existing = m_actions.recent(row.id, task, requestHash, publication || durableDispatch ? 0 : now - 15 * 60 * 1000);
-        existing && (publication || durableDispatch || existing->policyRev == decision.policyRev || !existing->terminal()))
+    const bool remoteExecution = canonical.tool == QStringLiteral("device.execute");
+    const QString remoteBinding = remoteExecution ? ActionCanon::hash(QJsonArray{tool, args, continuation}) : QString();
+    if (const auto existing = m_actions.recent(row.id, task, requestHash, publication || durableDispatch || remoteExecution ? 0 : now - 15 * 60 * 1000);
+        existing && (publication || durableDispatch || remoteExecution || existing->policyRev == decision.policyRev || !existing->terminal())) {
+        if (remoteExecution && existing->details.value(QStringLiteral("remote_request_binding")) != remoteBinding)
+            return fail("operation_key_conflict", QStringLiteral("This operation key already belongs to different arguments or continuation."));
         return Response::success(0, actionForWorker(*existing));
+    }
 
     if (m_actions.outstanding(row.id) >= 12 || m_actions.outstanding({}) >= 128)
         return fail("too_many_pending", QStringLiteral("The action queue is full. Check your existing actions."));
@@ -120,6 +125,8 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
             ? m_actionIntent.value(row.id, m_intents.value(row.id)).toJson() : QJsonObject()},
         {QStringLiteral("private_policy_action"), privateResult ? canonical.toJson() : QJsonObject()},
         {QStringLiteral("objective"), m_actionObjectives.value(row.id)}};
+    if (remoteExecution)
+        a.details.insert(QStringLiteral("remote_request_binding"), remoteBinding);
     if (const auto parent = nativeWorkerParent(row)) {
         const auto displayName = [](QString name) {
             name.remove(QLatin1Char('<'));
@@ -258,6 +265,12 @@ Response ControlServer::dispatchActions(const Request &req, const QString &nativ
         return Response::success(req.id, {{QStringLiteral("action"), updated->publicJson()}});
     }
 
+    if (a->status == QStringLiteral("executing") && a->tool.startsWith(QStringLiteral("remote__"))) {
+        if (!sendRemoteCancel(id))
+            return fail("termination_unconfirmed", QStringLiteral("The device has not confirmed cancellation."));
+        return Response::success(req.id, {{QStringLiteral("action"), a->publicJson()},
+                                          {QStringLiteral("cancellation_requested"), true}});
+    }
     if (a->status == QStringLiteral("awaiting_approval")) {
         const auto result = m_approvalStore.resolve(a->approvalId, QStringLiteral("cancelled"),
                                                   currentActor(), QStringLiteral("Canceled by request."));
@@ -328,6 +341,13 @@ QJsonObject ControlServer::actionForWorker(const ActionRow &a)
     const auto canonicalObject = a.details.value(QStringLiteral("private_policy_action")).toObject();
     bool accessible = false;
     QString dataDomain;
+    if (a.tool.startsWith(QStringLiteral("remote__"))) {
+        if (!remoteDeviceResultAllowed(a)) {
+            result.remove(QStringLiteral("result"));
+            result.insert(QStringLiteral("result_available"), false);
+        }
+        return result;
+    }
     if (target.startsWith(QStringLiteral("workspace:"))) {
 #ifdef Q_OS_UNIX
         const QString rootId = target.mid(10);
@@ -423,9 +443,9 @@ QJsonObject ControlServer::actionForWorker(const ActionRow &a)
     return result;
 }
 
-bool ControlServer::claimNativeAction(const ActionRow &a)
+bool ControlServer::claimNativeAction(const ActionRow &a, const QJsonObject &dispatchBinding)
 {
-    if (m_emergency.isEngaged() || !m_actions.claim(a, QDateTime::currentMSecsSinceEpoch()))
+    if (m_emergency.isEngaged() || !m_actions.claim(a, QDateTime::currentMSecsSinceEpoch(), dispatchBinding))
         return false;
     if (const auto action = m_actions.get(a.id))
         publishAction(*action);
@@ -452,6 +472,8 @@ void ControlServer::finishAction(const QString &id, const Response &response, in
         status = QStringLiteral("failed");
     if (response.errorCode == QStringLiteral("uncertain"))
         status = QStringLiteral("uncertain");
+    if (response.errorCode == QStringLiteral("remote_canceled"))
+        status = QStringLiteral("canceled");
     QString error = Redactor::redact(response.errorMessage).left(800);
     if (error.isEmpty() && unsuccessfulDesktopJob)
         error = response.result.value(QStringLiteral("state")) == QStringLiteral("stopped")
@@ -669,6 +691,14 @@ void ControlServer::pumpActions()
         m_runningActions.insert(a.id);
         loadSessionProfile(*row);
         const auto complete = [this, id = a.id](const Response &r) { finishAction(id, r); };
+        if (a.tool.startsWith(QStringLiteral("remote__"))) {
+            const auto result = callRemoteDevice(*row, a.tool.mid(8), a.arguments, &a);
+            if (!result.deferred)
+                finishAction(a.id, result);
+            else if (!m_remoteCalls.contains(a.id))
+                m_runningActions.remove(a.id); // waiting for a device does not occupy an execution slot
+            continue;
+        }
         const auto result = a.tool.startsWith(QStringLiteral("computer_use__"))
             ? callGatewayDesktop(*row, a.tool.mid(14), a.arguments, complete, &a)
             : callNativeTool(*row, a.tool, a.arguments, complete, &a);

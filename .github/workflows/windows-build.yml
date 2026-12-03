@@ -117,11 +117,12 @@ jobs:
 
       # libsodium + libqrencode via the image's vcpkg (C:\vcpkg), with vcpkg's
       # binary cache persisted so they compile only once.
-      - name: Cache vcpkg binaries
-        uses: actions/cache@v4
+      - name: Restore vcpkg binaries
+        id: vcpkg-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: C:\vcpkg-bincache
-          key: vcpkg-bin-${{ runner.os }}-sodium-qrencode-v1
+          key: vcpkg-bin-${{ runner.os }}-sodium-qrencode-openssl-v2
 
       - name: Install vcpkg deps
         shell: pwsh
@@ -132,6 +133,15 @@ jobs:
           & "$vcpkg\vcpkg.exe" install libsodium libqrencode openssl --triplet x64-windows
           if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
           "VCPKG_ROOT=$vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      # Save as soon as provisioning succeeds, so a later product test failure
+      # does not discard the expensive dependency build on the next iteration.
+      - name: Save provisioned vcpkg binaries
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: C:\vcpkg-bincache
+          key: vcpkg-bin-${{ runner.os }}-sodium-qrencode-openssl-v2
 
       # Inno Setup 6 (iscc) packages the installer. Installed via choco when the
       # image doesn't already have it.
@@ -171,6 +181,85 @@ jobs:
           CINDRO_SIGN_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.WINDOWS_SIGN_PASSWORD || '' }}
         run: .\windows\scripts\build.ps1 -Version ${{ steps.ver.outputs.version }} -VcpkgRoot $env:VCPKG_ROOT -FastCompress:$${{ github.event_name == 'pull_request' }}
 
+      - name: Verify the packaged Windows capability provider
+        shell: pwsh
+        run: |
+          & .\windows\dist\payload\engine\jarvis-engine.exe --device-provider --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install the actual Windows installer for device sharing acceptance
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem windows/dist/Cindro-Setup-*.exe | Select-Object -First 1
+          if (-not $installer) { throw "The packaged installer was not produced" }
+          $target = Join-Path $env:RUNNER_TEMP 'cindro-sharing-install'
+          $result = Start-Process -FilePath $installer.FullName -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', ('/DIR="' + $target + '"'), '/TASKS=clientmode') -WindowStyle Hidden -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Windows installation failed: $($result.ExitCode)" }
+          "CINDRO_TEST_INSTALL=$target" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CINDRO_TEST_INSTALLER=$($installer.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install the published v0.12.167 application for the paired upgrade regression
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $previous = Join-Path $env:RUNNER_TEMP 'cindro-0.12.167'
+          gh release download v0.12.167 --repo CrazyMan28/cindro --pattern Cindro-Setup-0.12.167.exe --dir $previous
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the published regression installer" }
+          $installer = Join-Path $previous 'Cindro-Setup-0.12.167.exe'
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9f8eded04ffc71b573f7f3cf8a5849abab10c238b8d88e45b9366ea585544b94') {
+            throw "The v0.12.167 release asset changed; review the regression input before using it"
+          }
+          $target = Join-Path $env:RUNNER_TEMP 'cindro-previous-install'
+          $result = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', ('/DIR="' + $target + '"'), '/TASKS=clientmode') -WindowStyle Hidden -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Previous Windows installation failed: $($result.ExitCode)" }
+          "CINDRO_TEST_PREVIOUS_INSTALL=$target" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Reopen expanded desktop streams through production QML and relay
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\windows\dist\payload;$env:PATH"
+          & .\windows\build-win\desktop_runtime_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Windows sharing layout and validation through production QML
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          PYTHONPATH: ""
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          python -m pip install pytest "PySide6==6.10.2"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest desktop/tests/test_windows_sharing.py -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Synchronize workspace folders with the packaged Windows app
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          PYTHONPATH: ""
+        run: |
+          python -m pip install websockets pynacl cryptography
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/workspace_runtime_smoke.py --jarvisd windows/dist/payload/jarvisd.exe --sidebar windows/dist/payload/cindro-sidebar.exe --expected-version "${{ steps.ver.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Route signed MCP calls to the packaged Windows provider
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          python -m pip install "websockets>=15" pynacl "cryptography>=44" pywin32 uiautomation pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/device_provider_smoke.py --jarvisd windows/dist/payload/jarvisd.exe --windows-engine "$env:CINDRO_TEST_INSTALL/engine/jarvis-engine.exe" --windows-real-desktop --windows-ui "$env:CINDRO_TEST_INSTALL/cindro-sidebar.exe" --windows-previous-ui "$env:CINDRO_TEST_PREVIOUS_INSTALL/cindro-sidebar.exe" --windows-installer "$env:CINDRO_TEST_INSTALLER" --ui-capture windows/dist/verify/device-lending.png
+
       - name: Render the onboarding cards in the Windows app
         if: github.event_name == 'pull_request'
         shell: pwsh
@@ -188,13 +277,15 @@ jobs:
           python windows/testlab/native_window_smoke.py --sidebar windows/dist/payload/cindro-sidebar.exe --jarvisd windows/dist/payload/jarvisd.exe --capture windows/dist/verify/native-window.png
 
       - name: Upload native Windows screenshot
-        if: github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request'
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: cindro-native-window
           path: |
             windows/dist/verify/native-window.png
+            windows/dist/verify/device-lending.png
+            windows/dist/verify/device-lending.log
             windows/dist/verify/action-awaiting-approval.png
             windows/dist/verify/action-completed.png
           retention-days: 7
