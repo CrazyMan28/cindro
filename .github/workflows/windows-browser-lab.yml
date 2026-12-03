@@ -52,6 +52,13 @@ jobs:
           # on Windows — exactly how the Windows engine installs this package.
           python -m pip install -e computer-use --no-deps
 
+      - name: Verify native frame resolution, chroma and transport budget
+        if: matrix.mode == 'headless'
+        shell: pwsh
+        env:
+          PYTHONPATH: ''
+        run: python -m pytest -q windows/engine/tests/test_backend_windows.py
+
       - name: Install Chrome for Testing
         shell: pwsh
         run: |
