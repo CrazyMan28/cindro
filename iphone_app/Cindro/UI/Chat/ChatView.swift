@@ -30,6 +30,8 @@ struct ChatView: View {
                 .onChange(of: vm.items) { _ in scrollToEnd(proxy) }   // in-place updates (tool result, streamed text)
             }
             Divider()
+            Toggle("Start a new task", isOn: $vm.replaceTaskScope).font(.caption).padding(.horizontal).disabled(vm.busy)
+            if vm.replaceTaskScope { Text("Restate the full task in your next message. This replaces the task scope without granting resource access.").font(.caption).foregroundStyle(.secondary).padding(.horizontal) }
             Composer(draft: $vm.draft, pendingImages: $vm.pendingImages, busy: vm.busy) {
                 Task { await vm.sendCurrent() }
             }
@@ -46,9 +48,10 @@ struct ChatView: View {
 
     private func approve(_ approvalId: String, decision: String) {
         Task {
-            guard await Biometric.authenticate(reason: "Approve this action") else { return }
-            try? await app.repository.respondApproval(sessionId: sessionId, approvalId: approvalId, decision: decision)
-            vm.markApprovalResolved(approvalId)
+            do {
+                try await app.repository.respondApproval(sessionId: sessionId, approvalId: approvalId, decision: decision)
+                vm.markApprovalResolved(approvalId)
+            } catch { vm.errorText = error.localizedDescription }
         }
     }
 }

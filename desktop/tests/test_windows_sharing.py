@@ -51,6 +51,10 @@ class Bridge(QObject):
     def lendDefaults(self):
         return {}
 
+    @Slot(str, result=str)
+    def detailFor(self, _):
+        return "simple"
+
     @Slot()
     def discoverServers(self):
         pass
@@ -82,6 +86,7 @@ def view(app, tmp_path):
             )
             entries.append(f"{singleton}{path.stem} 1.0 {path.name}")
     (module / "qmldir").write_text("\n".join(entries))
+    shutil.copytree(source.parent / "fonts", tmp_path / "fonts")
     harness = tmp_path / "Harness.qml"
     harness.write_text("""import QtQuick
 import CindroSidebar
@@ -102,6 +107,11 @@ ConnectSetup { }
     if os.name != "nt":
         # The Windows panel itself is shared QML; use it directly on Linux.
         window.close()
+        # A fresh URL is necessary: QQmlEngine caches the already-loaded
+        # ConnectSetup component even if its source file is overwritten.
+        sharing_directory = tmp_path / "sharing"
+        sharing_directory.mkdir()
+        harness = sharing_directory / "Harness.qml"
         harness.write_text("""import QtQuick
 import QtQuick.Controls.Basic
 import CindroSidebar
@@ -134,6 +144,7 @@ Item { ScrollView { id: scroll; anchors.fill: parent; contentWidth: availableWid
     QTest.qWait(50)
     yield window, sharing, bridge
     window.close()
+    window.setSource(QUrl())
     window.deleteLater()
     app.processEvents()
 

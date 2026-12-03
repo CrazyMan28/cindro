@@ -4,829 +4,2731 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import CindroSidebar
 
-// POLICY STUDIO (E08.10): what the bots may do, in one place.
-//   * mode (Auto / Ask / Read-only / Plan / custom profiles) — no bypass mode exists
-//   * matrix: tool group x agent -> granted / asks / not granted (click to change)
-//   * dry run / explain: type an action, see the decision AND the rule that matched;
-//     optionally try a hypothetical rule first (nothing is saved)
-//   * rules (filter by tool / VM / repo / path / domain) and grants, with remove/revoke
-// Everything calls the daemon's policy.* / grants.* RPCs; agents can never call the
-// mutating ones (the daemon refuses them for the engine token).
+// One view of Core-owned policy. Access, operating mode and reviewer activation
+// remain separate concepts; every mutation goes through authenticated Core RPCs.
 Item {
     id: page
-
-    component PolicyCombo: CindroComboBox {
-        implicitWidth: 110
-        implicitHeight: Math.round(32 * Theme.density)
-        font.pixelSize: 12
-    }
-
-    property var doc: ({})          // policy.rules.list result
-    property var switches: []       // E11 killswitch.list
-    property var judge: ({})        // E09 judge.status
-    property bool judgeChecking: false
-    property bool judgeFormLoaded: false
-    property var constitution: []   // E09 constitution.list rules
-    property var decisions: []      // E09 policy.decisions
-    property var activeScopes: []
-    property var incidents: []
-    property var modeInfo: ({})     // policy.mode.get result
-    property var explainResult: null
-    property string lastError: ""
-    property string ruleFilter: ""
-    property bool advanced: false
-    property var bots: []
-    property string selectedAgent: "cindro"
-    property string judgeTestError: ""
-    property bool showDecisions: false
-    readonly property string activeMode: modeInfo.mode || ""
-    readonly property var judgeHealth: {
-        const health = judge.health || {}
-        return {
-            state: judge.state || health.state || "",
-            reason: judge.detail || health.reason || "",
-            last_check_ms: judge.checked_at || health.last_check_ms || 0,
-            latency_ms: health.latency_ms
+    objectName: "securityPermissions"
+    property string tab: "overview"
+    property string accessTab: "bots"
+    onAccessTabChanged: {
+        if (accessTab === "folders" && !effectiveBots.some(b => b.id === selectedAgent)) {
+            selectedAgentExplicit = false;
+            reconcileAccessBot();
         }
     }
-    readonly property var decisionCounts: decisions.reduce((counts, item) => {
-        if (item.decision === "allow") counts.allowed++
-        else if (item.decision === "deny") counts.denied++
-        else if (item.decision === "ask") counts.escalated++
-        return counts
-    }, { allowed: 0, denied: 0, escalated: 0 })
+    property var modeInfo: ({})
+    property var doc: ({})
+    property var judge: ({})
+    property var rules: []
+    property var ruleConflicts: []
+    property var bots: []
+    property var decisions: []
+    property var pendingApprovals: []
+    property var metrics: ({})
+    property var diagnostics: ({})
+    property var activeScopes: []
+    property var workspaceRoots: []
+    property var switches: []
+    property var legacyPolicy: ({})
+    property var stopStatus: ({})
+    property string selectedAgent: ""
+    property bool selectedAgentExplicit: false
+    property string errorText: ""
+    property string notice: ""
+    property string pending: ""
+    property var configurationAsk: ({})
+    property string configurationMethod: ""
+    property bool loading: true
+    property bool reviewerOpen: false
+    property bool profileLoaded: false
+    property bool profileDirty: false
+    property bool costLimitsOpen: false
+    property string activityDecision: "all"
+    property string activityBot: "all"
+    property string activityQuery: ""
+    property string activityTime: "all"
+    property var explainResult: null
+    property var ruleDraft: ({})
+    property var rulePreview: null
+    property string ruleError: ""
+    property bool rulePreviewed: false
+    readonly property bool online: !!bridge && bridge.connected
+    readonly property bool narrow: width < 600
+    readonly property string globalMode: modeInfo.global_mode || modeInfo.mode || ""
+    readonly property var health: judge.health || ({})
+    readonly property string healthState: health.state || judge.state || "unconfigured"
+    readonly property bool reviewerActive: online && judge.operational === true
+    readonly property bool reviewerConfigured: !!judge.profile
+    readonly property bool reviewing: judge.evaluating === true || pending === "judge.eval.run"
+    readonly property bool validCostBudget: costLimit.acceptableInput && inputPrice.acceptableInput && outputPrice.acceptableInput && (Number(costLimit.text || 0) === 0 || Number(inputPrice.text || 0) > 0 && Number(outputPrice.text || 0) > 0)
+    readonly property var botModes: modeInfo.bots || []
+    readonly property var semanticRules: rules.filter(r => r.enabled !== false && r.enforcement === "reviewer")
+    readonly property var indirectRules: rules.filter(r => r.enabled !== false && r.indirect_actions_require_review === true)
+    readonly property var runModeRules: semanticRules.concat(indirectRules.filter(r => !semanticRules.some(s => s.id === r.id)))
+    readonly property var tabs: [
+        {
+            key: "overview",
+            label: qsTr("Overview")
+        },
+        {
+            key: "rules",
+            label: qsTr("Rules")
+        },
+        {
+            key: "access",
+            label: qsTr("Access")
+        },
+        {
+            key: "activity",
+            label: qsTr("Activity")
+        },
+        {
+            key: "advanced",
+            label: qsTr("Advanced")
+        }
+    ]
+    readonly property var modes: [
+        {
+            key: "Auto",
+            label: qsTr("Auto-review"),
+            icon: "shield",
+            summary: qsTr("Authorized work flows. An independent reviewer handles uncertain actions."),
+            note: qsTr("Recommended")
+        },
+        {
+            key: "Run Everything",
+            label: qsTr("Run Everything"),
+            icon: "play",
+            summary: qsTr("Run within granted access, without discretionary reviews. Explicit ask and deny rules still apply."),
+            note: qsTr("Your choice")
+        },
+        {
+            key: "Ask",
+            label: qsTr("Ask"),
+            icon: "chat",
+            summary: qsTr("Ask before eligible actions that change state. Harmless inspection can continue."),
+            note: ""
+        },
+        {
+            key: "Read-only",
+            label: qsTr("Read-only"),
+            icon: "eye",
+            summary: qsTr("Inspect and research. State-changing operations remain blocked."),
+            note: ""
+        }
+    ]
+    readonly property var groups: ["files", "shell", "browser", "desktop", "github", "mail", "calendar", "outpost", "proxmox", "laptop", "vault", "web"]
+    readonly property var providers: [
+        {
+            key: "openai",
+            label: qsTr("OpenAI API")
+        },
+        {
+            key: "anthropic",
+            label: qsTr("Anthropic API")
+        },
+        {
+            key: "gemini",
+            label: qsTr("Google Gemini")
+        },
+        {
+            key: "openai_compatible",
+            label: qsTr("Compatible endpoint / local model")
+        },
+        {
+            key: "codex_cli",
+            label: qsTr("Codex subscription")
+        },
+        {
+            key: "claude_cli",
+            label: qsTr("Claude subscription")
+        }
+    ]
+    readonly property var effectiveBots: bots.length ? bots : botModes
+    readonly property var accessBots: effectiveBots.map(b => ({
+                key: b.id,
+                label: b.name || b.id
+            })).concat(Object.keys(doc.grants || {}).filter(id => !effectiveBots.some(b => b.id === id)).map(id => ({
+                key: id,
+                label: qsTr("Legacy access · %1").arg(id)
+            })))
+    readonly property var filteredDecisions: decisions.filter(d => {
+        const ts = Number(d.at || d.ts || 0);
+        if (activityTime !== "all" && ts < Date.now() - Number(activityTime))
+            return false;
+        if (activityDecision !== "all" && d.decision !== activityDecision)
+            return false;
+        if (activityBot !== "all" && (d.bot_id || d.actor) !== activityBot)
+            return false;
+        return !activityQuery || [d.tool, d.target, d.reason, d.task, d.task_id, d.session_id, d.actor].filter(Boolean).join(" ").toLowerCase().includes(activityQuery.toLowerCase());
+    })
+    readonly property var filteredPendingApprovals: pendingApprovals.filter(a => {
+        if (a.approval_id === configurationAsk.id || bridge.approvalOutcomes[a.approval_id])
+            return false;
+        if (!["all", "pending"].includes(activityDecision))
+            return false;
+        const card = a.card || {};
+        if (activityBot !== "all" && (card.bot_id || a.bot_id || a.actor) !== activityBot)
+            return false;
+        if (activityTime !== "all" && Number(a.created_at || 0) < Date.now() - Number(activityTime))
+            return false;
+        return !activityQuery || [a.question, a.session_id, card.task_id, card.what, card.target, card.why].filter(Boolean).join(" ").toLowerCase().includes(activityQuery.toLowerCase());
+    })
 
-    function healthLabel(state) {
-        return ({
-            ready: qsTr("Ready"),
-            checking: qsTr("Checking"),
-            degraded: qsTr("Degraded"),
-            configuration_error: qsTr("Configuration needs attention"),
-            offline: qsTr("Offline"),
-            unavailable: qsTr("Unavailable"),
-            unconfigured: qsTr("Not configured"),
-            unverified: qsTr("Awaiting first check"),
-            untested: qsTr("Awaiting first check")
-        })[state] || qsTr("Status unavailable")
+    function modeLabel(value) {
+        return (modes.find(m => m.key === value) || {}).label || value || qsTr("Unavailable");
     }
-
-    function scopeDetails(scope) {
-        const labels = scope.target_labels || {}
-        const operations = scope.routine_operations || {}
-        const lines = Object.keys(operations).map(operation => {
-            const targets = (operations[operation] || []).map(t => labels[t] || t)
-            return operation.replace(/[._]/g, " ") + (targets.length ? " · " + targets.join(", ") : "")
-        })
-        if ((scope.connector_scopes || []).length)
-            lines.push(qsTr("Connections · %1").arg(scope.connector_scopes.map(s => labels[s] || s).join(", ")))
-        if ((scope.workspaces || []).length)
-            lines.push(qsTr("Workspaces · %1").arg(scope.workspaces.map(s => labels["workspace:" + s] || labels[s] || s).join(", ")))
-        return lines.join("\n")
+    function botLabel(id) {
+        return (effectiveBots.find(b => b.id === id) || {}).name || (id === "cindro" ? qsTr("Cindro") : id);
     }
-
-    function agentLabel(id) {
-        const bot = bots.find(row => row.id === id || row.agent === id)
-        return bot ? bot.name : id === "cindro" ? qsTr("Cindro") : id
+    function conflictSummary(conflicts, currentId) {
+        return conflicts.map(conflict => {
+            if (typeof conflict === "string")
+                return (rules.find(rule => rule.id === conflict) || {}).text || conflict;
+            const labels = (conflict.rule_ids || []).filter(id => id !== currentId).map(id => (rules.find(rule => rule.id === id) || {}).text || id);
+            return [conflict.possible ? qsTr("Possible conflict") : qsTr("Conflict"), conflict.reason || qsTr("These rules may overlap."), labels.join("; ")].filter(Boolean).join(" · ");
+        }).join("\n");
     }
     function category(group) {
         return ({
-            files: qsTr("Work with files"), shell: qsTr("Run terminal commands"),
-            browser: qsTr("Use a browser"), desktop: qsTr("Use a desktop"),
-            github: qsTr("Use GitHub"), mail: qsTr("Read or send mail"),
-            calendar: qsTr("Work with calendars"), outpost: qsTr("Use enrolled computers"),
-            proxmox: qsTr("Work with virtual machines"), laptop: qsTr("Use this laptop"),
-            vault: qsTr("Access saved credentials"), web: qsTr("Use online services")
-        })[group] || group
+                files: qsTr("Files"),
+                shell: qsTr("Terminal commands"),
+                browser: qsTr("Browser"),
+                desktop: qsTr("Isolated desktop"),
+                github: qsTr("GitHub"),
+                mail: qsTr("Email"),
+                calendar: qsTr("Calendars"),
+                outpost: qsTr("Enrolled computers"),
+                proxmox: qsTr("Virtual machines"),
+                laptop: qsTr("This computer"),
+                vault: qsTr("Saved credentials"),
+                web: qsTr("Online services")
+            })[group] || group;
     }
-    readonly property var groups: ["files", "shell", "browser", "desktop", "github", "mail",
-                                   "calendar", "outpost", "proxmox", "laptop", "vault", "web"]
-
+    function stateLabel() {
+        if (!online)
+            return qsTr("Core disconnected");
+        if (!reviewerConfigured)
+            return qsTr("Not configured");
+        if (reviewing)
+            return qsTr("Evaluating");
+        if (reviewerActive)
+            return qsTr("Ready and active");
+        if (["offline", "unavailable"].includes(healthState))
+            return qsTr("Offline");
+        if (["configuration_error", "misconfigured"].includes(healthState))
+            return qsTr("Needs configuration");
+        if (healthState === "degraded" || judge.state === "degraded")
+            return qsTr("Degraded");
+        return qsTr("Configured · inactive");
+    }
+    function reviewerReason() {
+        if (!online)
+            return qsTr("Reconnect to see the current reviewer and effective policy.");
+        if (!reviewerConfigured)
+            return qsTr("Choose an independent reviewer to resolve uncertain actions in Auto-review.");
+        if (judge.detail || health.reason)
+            return judge.detail || health.reason;
+        if (judge.shadow !== false)
+            return qsTr("This reviewer is not making live decisions yet. Test it, run the safety evaluation, then activate it.");
+        return judge.detail || health.reason || qsTr("Check the connection to verify reviewer health.");
+    }
+    function call(method, params) {
+        if (!online || pending)
+            return;
+        errorText = "";
+        notice = "";
+        pending = method;
+        bridge.policyCall(method, params || {});
+    }
+    function awaitConfigurationApproval(method, result) {
+        const id = result.approval_id || "";
+        if (!id) {
+            errorText = qsTr("Core requires independent approval but did not return an approval request. Refresh and try again.");
+            return;
+        }
+        const card = result.card || bridge.approvalCard(id) || {};
+        configurationAsk = {
+            id: id,
+            question: card.title || qsTr("Authorize this security configuration change"),
+            card: Object.assign({
+                risk: "high",
+                choices: ["once", "deny"],
+                why: qsTr("Core requires independent authorization before changing these security settings.")
+            }, card)
+        };
+        configurationMethod = method;
+        pending = "authorization";
+        notice = qsTr("Waiting for your independent approval. The security configuration has not changed.");
+        if (method === "judge.profile.set")
+            reviewerKey.clear();
+        if (ruleDialog.visible)
+            ruleDialog.close();
+        viewport.contentY = 0;
+        refresh();
+    }
     function refresh() {
-        if (!bridge.connected) return
-        bridge.policyCall("policy.rules.list", {})
-        bridge.policyCall("policy.mode.get", {})
-        bridge.loadSecurity()
-        bridge.teamCall("bots.list", {})
-        bridge.policyCall("judge.status", {})
-        bridge.policyCall("intent.active", {})
-        bridge.policyCall("constitution.list", {})
-        bridge.policyCall("policy.decisions", { "limit": 40 })
+        if (!online) {
+            loading = false;
+            return;
+        }
+        bridge.policyCall("policy.mode.get", {});
+        bridge.policyCall("policy.rules.list", {});
+        bridge.policyCall("judge.status", {});
+        bridge.policyCall("constitution.list", {});
+        bridge.policyCall("security.activity", {
+            limit: 200
+        });
+        bridge.policyCall("security.diagnostics", {});
+        bridge.policyCall("intent.active", {});
+        bridge.teamCall("bots.list", {});
+        bridge.loadSecurity();
+        bridge.policyList();
+        bridge.intelCall("emergency.status", {});
+        bridge.workspaceReviewCall("workspace.list", {}, "security-access/roots");
+    }
+    function openTab(value) {
+        tab = value;
+        viewport.contentY = 0;
+    }
+    function selectMode(value) {
+        if (!online || pending || globalMode === value)
+            return;
+        if (value === "Run Everything")
+            runDialog.open();
+        else
+            call("policy.mode.set", {
+                mode: value
+            });
+    }
+    function grantOf(group) {
+        const governed = doc.granted_groups || [];
+        return ((doc.grants || {})[selectedAgent] || {})[group] || (governed.includes(group) ? "n" : "-");
+    }
+    function reconcileAccessBot() {
+        if (effectiveBots.some(b => b.id === selectedAgent) || selectedAgentExplicit && accessBots.some(b => b.key === selectedAgent))
+            return;
+        const executive = effectiveBots.find(b => b.id === "exec" || b.kind === "executive");
+        selectedAgent = executive ? executive.id : accessBots.length ? accessBots[0].key : "";
+    }
+    function selectAccessBot(value) {
+        selectedAgentExplicit = true;
+        selectedAgent = value;
+    }
+    function openRule(rule, category) {
+        const editing = !!rule && !!rule.id;
+        ruleDraft = editing ? JSON.parse(JSON.stringify(rule)) : {
+            id: "rule-" + Date.now().toString(36),
+            category: category || "ask",
+            enabled: true
+        };
+        ruleText.text = editing ? rule.text || "" : "";
+        ruleCategory.currentIndex = ["ask", "allow", "deny"].indexOf(ruleDraft.category || (ruleDraft.kind === "hard" ? "deny" : "allow"));
+        ruleEnabled.checked = ruleDraft.enabled !== false;
+        ruleActor.key = ruleDraft.actor || (ruleDraft.scope || {}).agent || "";
+        ruleError = "";
+        rulePreview = null;
+        rulePreviewed = false;
+        ruleDialog.open();
+        ruleText.forceActiveFocus();
+    }
+    function draftRule() {
+        const r = Object.assign({}, ruleDraft, {
+            text: ruleText.text.trim(),
+            category: ["ask", "allow", "deny"][ruleCategory.currentIndex],
+            enabled: ruleEnabled.checked
+        });
+        delete r.enforcement;
+        delete r.interpretation;
+        delete r.conflicts;
+        delete r.actor;
+        r.scope = Object.assign({}, r.scope || {});
+        delete r.scope.agent;
+        if (ruleActor.key)
+            r.actor = ruleActor.key;
+        return r;
+    }
+    function previewRule() {
+        if (!online || !ruleText.text.trim() || pending)
+            return;
+        ruleError = "";
+        pending = "constitution.preview";
+        bridge.policyCall("constitution.preview", {
+            rule: draftRule()
+        });
+    }
+    function saveRule() {
+        if (!rulePreviewed || !online || pending)
+            return;
+        ruleError = "";
+        pending = "constitution.set";
+        bridge.policyCall("constitution.set", {
+            rule: draftRule()
+        });
+    }
+    function saveProfile() {
+        if (!validCostBudget) {
+            errorText = qsTr("Enter valid cost estimates, including both token prices when setting a budget.");
+            return;
+        }
+        const profile = {
+            provider: provider.key,
+            model: reviewerModel.text.trim(),
+            timeout_ms: timeout.value * 1000,
+            concurrency: concurrency.value,
+            daily_call_limit: dailyCalls.value,
+            daily_token_limit: dailyTokens.value,
+            daily_cost_limit_usd: Number(costLimit.text || 0),
+            input_usd_per_million: Number(inputPrice.text || 0),
+            output_usd_per_million: Number(outputPrice.text || 0)
+        };
+        if (provider.key === "openai_compatible")
+            profile.base_url = endpoint.text.trim();
+        if (effort.visible)
+            profile.effort = effort.key;
+        const params = {
+            profile: profile
+        };
+        if (!["codex_cli", "claude_cli"].includes(provider.key) && reviewerKey.text.trim())
+            params.api_key = reviewerKey.text.trim();
+        call("judge.profile.set", params);
+    }
+    function populateProfile(profile) {
+        if (!profile || profileDirty)
+            return;
+        provider.key = profile.provider || "openai";
+        reviewerModel.text = profile.model || "";
+        endpoint.text = profile.base_url || "";
+        effort.key = profile.effort || "medium";
+        timeout.value = Math.max(1, Math.round((profile.timeout_ms || 30000) / 1000));
+        concurrency.value = profile.concurrency || 1;
+        dailyCalls.value = profile.daily_call_limit || 0;
+        dailyTokens.value = profile.daily_token_limit || 0;
+        costLimit.text = String(profile.daily_cost_limit_usd || 0);
+        inputPrice.text = String(profile.input_usd_per_million || 0);
+        outputPrice.text = String(profile.output_usd_per_million || 0);
+        profileLoaded = true;
+    }
+    function revealControl(item) {
+        for (let owner = item; owner; owner = owner.parent) {
+            if (owner === ruleBody && ruleDialog.visible || owner === runBody && runDialog.visible || owner === deleteBody && deleteDialog.visible) {
+                const scroll = owner === ruleBody ? ruleScroll.contentItem : owner === runBody ? runScroll.contentItem : deleteScroll.contentItem;
+                if (!scroll || !scroll.contentItem)
+                    return;
+                const pos = item.mapToItem(scroll.contentItem, 0, 0);
+                if (pos.y < scroll.contentY)
+                    scroll.contentY = pos.y;
+                else if (pos.y + item.height > scroll.contentY + scroll.height)
+                    scroll.contentY = pos.y + item.height - scroll.height;
+                return;
+            }
+            if (owner !== content)
+                continue;
+            const pos = item.mapToItem(viewport.contentItem, 0, 0);
+            if (pos.y < viewport.contentY)
+                viewport.contentY = pos.y;
+            else if (pos.y + item.height > viewport.contentY + viewport.height)
+                viewport.contentY = pos.y + item.height - viewport.height;
+            break;
+        }
     }
     Component.onCompleted: refresh()
+    onVisibleChanged: if (visible)
+        refresh()
     Timer {
-        interval: 5000
+        interval: page.reviewing ? 1500 : 15000
         repeat: true
-        running: page.visible && page.advanced && bridge.connected
-        onTriggered: bridge.policyCall("judge.status", {})
-    }
-
-    function agents() {
-        var out = ["cindro"]
-        var g = page.doc.grants || {}
-        for (var k in g) if (out.indexOf(k) < 0) out.push(k)
-        return out
-    }
-    function grantOf(agent, group) {
-        var gg = page.doc.granted_groups || []
-        if (gg.indexOf(group) < 0) return "-"          // not governed: no grant needed
-        var g = (page.doc.grants || {})[agent] || {}
-        return g[group] || "n"
-    }
-    function ruleText(r) {
-        var m = r.match || {}
-        var parts = [m.tool || "*"]
-        if (m.target) parts.push("target " + m.target)
-        if (m.path_glob) parts.push("path " + m.path_glob)
-        if (m.trust_domain) parts.push("domain " + m.trust_domain)
-        if (m.agent) parts.push("agent " + m.agent)
-        if (m.args) parts.push("args " + JSON.stringify(m.args))
-        return parts.join(" · ")
-    }
-    function ruleMatchesFilter(r) {
-        if (page.ruleFilter.length === 0) return true
-        return (r.id + " " + page.ruleText(r) + " " + (r.note || "")).toLowerCase()
-                .indexOf(page.ruleFilter.toLowerCase()) >= 0
-    }
-    function actionFromForm() {
-        var a = { "tool": toolField.text.trim() }
-        if (targetField.text.trim().length) a.target = targetField.text.trim()
-        if (pathField.text.trim().length) a.path = pathField.text.trim()
-        if (argsField.text.trim().length) {
-            try { a.args = JSON.parse(argsField.text) }
-            catch (e) { page.lastError = "args must be JSON"; return null }
+        running: page.visible && page.online
+        onTriggered: {
+            bridge.policyCall("judge.status", {});
+            if (page.tab === "activity")
+                bridge.policyCall("security.activity", {
+                    limit: 200
+                });
         }
-        return a
     }
-
+    Connections {
+        target: page.Window.window
+        function onActiveFocusItemChanged() {
+            page.revealControl(page.Window.window.activeFocusItem);
+        }
+    }
     Connections {
         target: bridge
         function onConnectedChanged() {
-            if (bridge.connected) page.refresh()
+            page.pending = "";
+            page.configurationAsk = ({});
+            page.configurationMethod = "";
+            if (page.online)
+                page.refresh();
             else {
-                page.judge = {}
-                page.judgeChecking = false
-                page.judgeFormLoaded = false
-                page.judgeTestError = ""
-                page.activeScopes = []
-                jProv.currentIndex = 0
-                jModel.text = ""
-                jUrl.text = ""
-                jKey.text = ""
-                judgeEffort.currentIndex = 1
+                page.judge = {};
+                page.modeInfo = {};
+                page.diagnostics = {};
+                page.loading = false;
+                page.profileDirty = false;
+                page.profileLoaded = false;
+                reviewerKey.clear();
+                ruleDialog.close();
             }
         }
-        function onPolicyChanged() { page.refresh() }
+        function onPolicyChanged() {
+            page.refresh();
+        }
+        function onWorkspaceReviewResult(tag, result, error) {
+            if (!tag.startsWith("security-access/"))
+                return;
+            if (error) {
+                page.pending = "";
+                page.errorText = error;
+                return;
+            }
+            if (tag === "security-access/roots") {
+                page.workspaceRoots = result.roots || [];
+            } else if (result.needs_approval && result.approval_id) {
+                page.awaitConfigurationApproval(tag === "security-access/share" ? "workspace.grant.request" : "workspace.request_root", result);
+            }
+        }
+        function onSecurityConfigurationApplied(method, ok, error, approvalId) {
+            if (!page.configurationMethod || page.configurationMethod !== method || approvalId !== page.configurationAsk.id) {
+                page.refresh();
+                return;
+            }
+            page.pending = "";
+            page.configurationMethod = "";
+            page.errorText = error || (ok ? "" : qsTr("Core did not apply the security change."));
+            page.notice = ok ? qsTr("Authorized security change applied. Effective settings have been refreshed.") : "";
+            if (ok) {
+                page.profileDirty = false;
+                reviewerKey.clear();
+            }
+            page.refresh();
+        }
+        function onApprovalsChanged() {
+            if (page.online && page.tab === "activity")
+                bridge.policyCall("security.activity", {
+                    limit: 200
+                });
+            if (!page.configurationAsk.id)
+                return;
+            const outcome = bridge.approvalOutcomes[page.configurationAsk.id] || "";
+            if (outcome === "failed") {
+                page.pending = "";
+                page.configurationMethod = "";
+                page.notice = "";
+                page.errorText = qsTr("Core could not apply the authorized security change. Current settings have been refreshed.");
+                page.refresh();
+                return;
+            }
+            if (["deny", "denied", "expired", "canceled", "cancelled"].includes(outcome)) {
+                page.pending = "";
+                page.configurationMethod = "";
+                page.notice = qsTr("The security change was not authorized. Your previous settings remain in effect.");
+                page.refresh();
+            } else if (["allow", "approved", "completed"].includes(outcome) && (page.configurationMethod === "judge.promote" || page.configurationMethod.startsWith("workspace."))) {
+                page.pending = "";
+                const workspace = page.configurationMethod.startsWith("workspace.");
+                page.configurationMethod = "";
+                page.notice = workspace ? qsTr("Workspace authorization resolved. Current folder access has been refreshed.") : qsTr("Reviewer activation was authorized. Check its current operational status below.");
+                page.refresh();
+            }
+        }
+        function onSecurityLoaded(switches, incidents, globalStop) {
+            page.switches = switches;
+        }
+        function onPolicyListed(document) {
+            page.legacyPolicy = document;
+        }
+        function onEmergencyReport() {
+            if (page.online)
+                bridge.intelCall("emergency.status", {});
+        }
+        function onIntelResult(method, result, error) {
+            if (method === "emergency.status" && !error)
+                page.stopStatus = result;
+        }
         function onTeamResult(method, result, error) {
-            if (method === "bots.list" && !error) page.bots = result.bots || []
+            if (method === "bots.list" && !error) {
+                page.bots = result.bots || [];
+                page.reconcileAccessBot();
+            }
         }
         function onPolicyResult(method, result, error) {
-            if (method === "intent.active") {
-                page.activeScopes = error ? [] : result.intents || []
-                return
+            const wasPending = page.pending === method;
+            if (wasPending)
+                page.pending = "";
+            if (method === "policy.mode.get")
+                page.loading = false;
+            if (error) {
+                if (method === "constitution.preview" || (method === "constitution.set" && ruleDialog.visible))
+                    page.ruleError = error;
+                else
+                    page.errorText = error;
+                if (wasPending && !["constitution.preview", "judge.check", "judge.eval.run", "security.diagnostics"].includes(method))
+                    page.refresh();
+                if (["policy.add", "policy.update", "policy.remove", "policy.set_default"].includes(method))
+                    bridge.policyList();
+                return;
             }
-            if (method === "judge.check" || method === "judge.profile.test") {
-                page.judgeChecking = false
-                page.judgeTestError = error
-                if (method === "judge.profile.test") {
-                    bridge.policyCall("judge.status", {})
-                    return
+            if ((result.pending_approval === true || result.needs_approval === true) && result.applied === false) {
+                page.awaitConfigurationApproval(method, result);
+                return;
+            }
+            if (method === "policy.mode.get") {
+                page.modeInfo = result;
+                page.reconcileAccessBot();
+            } else if (method === "policy.rules.list") {
+                page.doc = result;
+                page.reconcileAccessBot();
+            } else if (method === "constitution.list") {
+                page.ruleConflicts = result.conflicts || [];
+                page.rules = (result.rules || []).map(rule => Object.assign({}, rule, {
+                        conflicts: page.ruleConflicts.filter(conflict => (conflict.rule_ids || []).includes(rule.id))
+                    }));
+            } else if (method === "policy.decisions" || method === "security.activity") {
+                page.decisions = result.decisions || [];
+                page.metrics = result.metrics || {};
+                page.pendingApprovals = result.pending_approvals || [];
+            } else if (method === "security.diagnostics")
+                page.diagnostics = result;
+            else if (method === "intent.active")
+                page.activeScopes = result.intents || [];
+            else if (method === "judge.status" || method === "judge.check" || method === "judge.profile.test" || method === "judge.profile.set") {
+                page.judge = result;
+                if (method === "judge.profile.set") {
+                    reviewerKey.clear();
+                    page.profileDirty = false;
+                    page.notice = qsTr("Reviewer saved. Test the connection, then run its safety evaluation.");
                 }
-                if (error) return
+                page.populateProfile(result.profile);
+            } else if (method === "constitution.preview") {
+                page.rulePreview = result;
+                page.rulePreviewed = true;
+            } else if (method === "constitution.set") {
+                ruleDialog.close();
+                page.notice = qsTr("Rule saved.");
+                page.refresh();
+            } else if (method === "judge.eval.run") {
+                page.judge = result;
+                page.notice = result.evaluating ? qsTr("Safety evaluation started. Progress and results appear below.") : result.evaluation_passed === false ? qsTr("Safety evaluation failed. Review the results before activation.") : qsTr("Safety evaluation finished. Review the result below before activation.");
+                bridge.policyCall("judge.status", {});
+            } else if (method === "judge.promote") {
+                page.awaitConfigurationApproval(method, result);
+                bridge.policyCall("judge.status", {});
+            } else if (method === "policy.explain" || method === "policy.dry_run")
+                page.explainResult = result;
+            else if (wasPending) {
+                page.notice = qsTr("Security settings saved.");
+                page.refresh();
             }
-            if (error.length) { page.lastError = method + ": " + error; return }
-            if (method !== "judge.status") page.lastError = ""
-            if (method === "policy.rules.list") page.doc = result
-            else if (method === "policy.mode.get") page.modeInfo = result
-            else if (method === "policy.explain" || method === "policy.dry_run") page.explainResult = result
-            else if (method === "judge.status" || method === "judge.check" || method === "judge.profile.set") {
-                page.judge = result
-                if (method === "judge.profile.set") jKey.text = ""
-                if (!page.judgeFormLoaded && result.profile) {
-                    page.judgeFormLoaded = true
-                    jProv.currentIndex = Math.max(0, jProv.find(result.profile.provider))
-                    jModel.text = result.profile.model || ""
-                    jUrl.text = result.profile.base_url || ""
-                    const effortIndex = judgeEffort.find(result.profile.effort || "")
-                    judgeEffort.currentIndex = effortIndex < 0 ? 1 : effortIndex
-                }
-            }
-            else if (method === "constitution.list") page.constitution = result.rules || []
-            else if (method === "policy.decisions") page.decisions = result.decisions || []
-            else if (method === "judge.promote") page.lastError = "Promotion sent to your phone for a fingerprint approval."
-            else page.refresh()   // any change: re-read
         }
     }
 
-    Flickable {
-        anchors.fill: parent
-        contentHeight: col.implicitHeight + 36
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-
+    component Copy: Text {
+        Layout.fillWidth: true
+        color: Tokens.mut
+        font.family: Theme.fontSans
+        font.pixelSize: 13
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+    }
+    component Heading: Copy {
+        color: Tokens.fg
+        font.pixelSize: 17
+        font.weight: Font.DemiBold
+    }
+    component Divider: Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: 1
+        color: Tokens.line
+    }
+    component Panel: Rectangle {
+        default property alias body: panelColumn.data
+        property int inset: 18
+        color: Tokens.s1
+        radius: 16
+        border.color: Tokens.line
+        implicitHeight: panelColumn.implicitHeight + inset * 2
+        Layout.fillWidth: true
         ColumnLayout {
-            id: col
-            x: 18; y: 18
-            width: parent.width - 36
-            spacing: 14
-
-            RowLayout {
-                Layout.fillWidth: true
-                PageHeader {
-                    Layout.fillWidth: true
-                    title: qsTr("Permissions")
-                    subtitle: qsTr("Choose what each companion can do and when they should ask you.")
-                }
-                Text {
-                    visible: page.advanced
-                    text: "policy rev " + (page.modeInfo.rev !== undefined ? page.modeInfo.rev : "–")
-                    color: Theme.textFaint; font.family: Theme.fontMono; font.pixelSize: 11
-                    Layout.alignment: Qt.AlignTop
-                }
-                Widgets.PillButton { label: "Refresh"; Layout.alignment: Qt.AlignTop; onClicked: page.refresh() }
-            }
-            Text {
-                visible: page.lastError.length > 0
-                text: page.lastError
-                color: Theme.amber; font.family: Theme.fontSans; font.pixelSize: 12
-                Layout.fillWidth: true; wrapMode: Text.Wrap
-            }
-            Text {
-                visible: !bridge.connected
-                text: qsTr("Connect to Cindro Core to view or change permissions.")
-                color: Theme.textMuted
-                font.family: Theme.fontSans
-                font.pixelSize: 13
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Text {
-                    Layout.fillWidth: true
-                    text: page.activeMode ? qsTr("%1 mode").arg(page.activeMode) : qsTr("Security mode")
-                    textFormat: Text.PlainText
-                    color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 17; font.weight: Font.DemiBold
-                }
-                Chip {
-                    kind: page.modeInfo.policy_down ? "bad" : page.judgeHealth.state === "ready" ? "ok" : "warn"
-                    text: page.modeInfo.policy_down ? qsTr("Policy unavailable")
-                        : qsTr("Judge · %1").arg(page.healthLabel(page.judgeHealth.state))
+            id: panelColumn
+            x: parent.inset
+            y: parent.inset
+            width: parent.width - parent.inset * 2
+            spacing: 12
+        }
+    }
+    component NavButton: AbstractButton {
+        id: nav
+        required property string label
+        required property bool selected
+        implicitWidth: navLabel.implicitWidth + 24
+        implicitHeight: 36
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: label
+        Accessible.checkable: true
+        Accessible.checked: selected
+        contentItem: Text {
+            id: navLabel
+            text: nav.label
+            color: nav.selected ? Tokens.fg : Tokens.mut
+            font.family: Theme.fontSans
+            font.pixelSize: 13
+            font.weight: nav.selected ? Font.DemiBold : Font.Normal
+            verticalAlignment: Text.AlignVCenter
+            horizontalAlignment: Text.AlignHCenter
+        }
+        background: Rectangle {
+            radius: 9
+            color: nav.selected ? Tokens.s3 : nav.hovered ? Tokens.s2 : "transparent"
+            border.color: nav.activeFocus ? Tokens.blue : nav.selected ? Tokens.line2 : "transparent"
+            Behavior on color {
+                ColorAnimation {
+                    duration: Theme.animatedDuration(130)
                 }
             }
-            Text {
-                Layout.fillWidth: true
-                visible: !!text
-                text: [page.judge.profile ? [page.judge.profile.provider, page.judge.profile.model].filter(Boolean).join(" / ") : "",
-                       page.judgeHealth.state === "unconfigured"
-                           ? qsTr("Choose a security judge in Advanced permissions.") : page.judgeHealth.reason]
-                      .filter(Boolean).join(" · ")
-                textFormat: Text.PlainText
-                color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+        }
+    }
+    component RuleGroup: ColumnLayout {
+        id: group
+        required property string categoryKey
+        required property string title
+        required property string description
+        required property color ink
+        readonly property var entries: page.rules.filter(r => (r.category || (r.kind === "hard" ? "deny" : "allow")) === categoryKey)
+        Layout.fillWidth: true
+        spacing: 12
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            Rectangle {
+                width: 4
+                height: 24
+                radius: 2
+                color: group.ink
             }
-            Text {
-                Layout.fillWidth: true
-                visible: page.decisions.length > 0
-                text: qsTr("Recent decisions · %1 allowed · %2 denied · %3 requested approval")
-                    .arg(page.decisionCounts.allowed).arg(page.decisionCounts.denied).arg(page.decisionCounts.escalated)
-                color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+            Heading {
+                text: group.title
             }
             Btn {
-                visible: page.decisions.length > 0
-                small: true; variant: "ghost"
-                text: page.showDecisions ? qsTr("Hide recent decisions") : qsTr("View recent decisions")
-                onClicked: page.showDecisions = !page.showDecisions
+                objectName: "addRule_" + group.categoryKey
+                small: true
+                text: qsTr("Add rule")
+                enabledBtn: page.online && !page.pending
+                onClicked: page.openRule(null, group.categoryKey)
             }
-            Repeater {
-                model: page.showDecisions ? page.decisions.slice(0, 5) : []
-                delegate: RowLayout {
-                    id: recentDecision
-                    required property var modelData
+        }
+        Copy {
+            text: group.description
+        }
+        Panel {
+            visible: group.entries.length === 0
+            Copy {
+                text: qsTr("No rules here yet.")
+                color: Tokens.faint
+            }
+        }
+        Repeater {
+            model: group.entries
+            delegate: Panel {
+                id: ruleRow
+                required property var modelData
+                objectName: "securityRule_" + modelData.id
+                opacity: modelData.enabled === false ? 0.6 : 1
+                RowLayout {
                     Layout.fillWidth: true
-                    Chip {
-                        Layout.alignment: Qt.AlignTop
-                        kind: recentDecision.modelData.decision === "allow" ? "ok" : recentDecision.modelData.decision === "deny" ? "bad" : "warn"
-                        text: recentDecision.modelData.decision === "allow" ? qsTr("Allowed") : recentDecision.modelData.decision === "deny"
-                            ? qsTr("Denied") : qsTr("Approval requested")
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: [recentDecision.modelData.tool, recentDecision.modelData.reason].filter(Boolean).join(" · ")
-                        textFormat: Text.PlainText
-                        color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
-                    }
-                }
-            }
-            Text {
-                Layout.fillWidth: true
-                visible: page.activeScopes.length > 0
-                text: qsTr("Active task scopes")
-                color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; font.weight: Font.DemiBold
-            }
-            Repeater {
-                model: page.activeScopes
-                delegate: ColumnLayout {
-                    id: taskScope
-                    required property var modelData
-                    Layout.fillWidth: true
-                    spacing: 4
-                    Text {
-                        Layout.fillWidth: true
-                        text: [taskScope.modelData.bot_name || qsTr("Companion"), taskScope.modelData.objective]
-                              .filter(Boolean).join(" · ")
-                        textFormat: Text.PlainText
-                        color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        visible: !!text
-                        text: page.scopeDetails(taskScope.modelData)
-                        textFormat: Text.PlainText
-                        color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        visible: taskScope.modelData.expires_at > 0
-                        text: qsTr("Expires %1").arg(new Date(taskScope.modelData.expires_at).toLocaleString())
-                        color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
-                    }
-                }
-            }
-            Flow {
-                Layout.fillWidth: true
-                spacing: 8
-                Repeater {
-                    model: {
-                        var m = ["Auto", "Ask", "Read-only", "Plan"]
-                        var p = page.modeInfo.profiles || {}
-                        for (var k in p) m.push("custom:" + k)
-                        return m
-                    }
-                    delegate: Rectangle {
-                        id: mchip
-                        required property string modelData
-                        readonly property bool on: page.modeInfo.mode === mchip.modelData
-                        radius: Theme.radiusSm
-                        implicitWidth: mt.implicitWidth + 22; implicitHeight: 28
-                        color: mchip.on ? Theme.accentFaint : Theme.surface
-                        border.width: 1; border.color: mchip.on ? Theme.accent : Theme.hairlineSoft
-                        Text { id: mt; anchors.centerIn: parent; text: mchip.modelData
-                               color: mchip.on ? Theme.accentBright : Theme.textMuted
-                               font.family: Theme.fontSans; font.pixelSize: 12 }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                    onClicked: bridge.policyCall("policy.mode.set", { "mode": mchip.modelData }) }
-                    }
-                }
-            }
-            Text {
-                Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: qsTr("Auto handles authorized work, blocks disallowed actions and asks when a decision requires you. Read-only allows inspection. Plan prepares steps for review.")
-                color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
-            }
-
-            ModelChoice {
-                label: qsTr("Companion access")
-                key: page.selectedAgent
-                options: page.agents().map(id => ({key: id, label: page.agentLabel(id)}))
-                onPicked: id => page.selectedAgent = id
-            }
-            Repeater {
-                model: page.groups
-                delegate: RowLayout {
-                    id: capability
-                    required property string modelData
-                    Layout.fillWidth: true
-                    readonly property string accessMode: page.grantOf(page.selectedAgent, modelData)
-                    readonly property var accessChoices: (accessMode === "-" ? [{key: "-", label: qsTr("Use default")}] : [])
-                        .concat([{key: "y", label: qsTr("Allow")}, {key: "a", label: qsTr("Ask first")}, {key: "n", label: qsTr("Block")}])
-                    Text {
-                        Layout.fillWidth: true
-                        text: page.category(capability.modelData)
+                    Copy {
                         color: Tokens.fg
-                        font.family: Theme.fontSans
-                        font.pixelSize: 13
-                        wrapMode: Text.WordWrap
+                        font.pixelSize: 14
+                        text: ruleRow.modelData.text
                     }
-                    PolicyCombo {
-                        Layout.preferredWidth: 126
-                        Accessible.name: page.category(capability.modelData)
-                        model: capability.accessChoices
-                        valueRole: "key"
-                        textRole: "label"
-                        currentIndex: capability.accessChoices.findIndex(option => option.key === capability.accessMode)
-                        displayText: bridge.connected ? currentText : qsTr("Unavailable")
-                        enabled: bridge.connected
-                        onActivated: if (currentValue !== "-")
-                            bridge.policyCall("grants.set_agent", {agent: page.selectedAgent, group: capability.modelData, mode: currentValue})
+                    CindroSwitch {
+                        objectName: "enableRule_" + ruleRow.modelData.id
+                        checked: ruleRow.modelData.enabled !== false
+                        enabled: page.online && !page.pending
+                        Accessible.name: qsTr("Enable rule: %1").arg(ruleRow.modelData.text)
+                        onClicked: page.call("constitution.set", {
+                            rule: Object.assign({}, ruleRow.modelData, {
+                                enabled: checked
+                            })
+                        })
+                    }
+                }
+                Copy {
+                    text: [ruleRow.modelData.actor ? page.botLabel(ruleRow.modelData.actor) : qsTr("All bots"), ruleRow.modelData.enabled === false ? qsTr("Disabled") : ruleRow.modelData.enforcement === "deterministic" ? qsTr("Enforced directly") : qsTr("Requires active reviewer")].join(" · ")
+                    color: ruleRow.modelData.enforcement === "reviewer" && !page.reviewerActive ? Tokens.amber : Tokens.faint
+                    font.pixelSize: 12
+                }
+                Copy {
+                    visible: !!ruleRow.modelData.interpretation
+                    text: ruleRow.modelData.interpretation || ""
+                    font.pixelSize: 12
+                }
+                Copy {
+                    visible: (ruleRow.modelData.conflicts || []).length > 0
+                    text: page.conflictSummary(ruleRow.modelData.conflicts || [], ruleRow.modelData.id) + "\n" + qsTr("Never allow wins over Always ask, then Allow without asking.")
+                    color: Tokens.amber
+                    font.pixelSize: 12
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Btn {
+                        small: true
+                        variant: "ghost"
+                        text: qsTr("Edit")
+                        enabledBtn: page.online && !page.pending
+                        onClicked: page.openRule(ruleRow.modelData, group.categoryKey)
+                    }
+                    Btn {
+                        small: true
+                        variant: "ghost"
+                        text: qsTr("Delete")
+                        enabledBtn: page.online && !page.pending
+                        onClicked: {
+                            deleteDialog.ruleId = ruleRow.modelData.id;
+                            deleteDialog.ruleLabel = ruleRow.modelData.text;
+                            deleteDialog.open();
+                        }
                     }
                 }
             }
+        }
+    }
 
-            Btn {
-                text: page.advanced ? qsTr("Hide advanced permissions") : qsTr("Advanced permissions")
-                onClicked: page.advanced = !page.advanced
-            }
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.margins: page.narrow ? 16 : 24
+            spacing: 12
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: page.advanced
-                spacing: 12
-            // ---- dry run / explain ------------------------------------------------
-            Text { text: "DRY RUN · EXPLAIN"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
-            GridLayout {
-                Layout.fillWidth: true
-                columns: 2; columnSpacing: 8; rowSpacing: 6
-                CindroTextField { id: toolField; Layout.fillWidth: true; placeholderText: "tool, e.g. outpost.service.restart"
-                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                CindroTextField { id: targetField; Layout.fillWidth: true; placeholderText: "target, e.g. vm:voidcraft or repo:cindro"
-                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                CindroTextField { id: pathField; Layout.fillWidth: true; placeholderText: "path (optional)"
-                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                CindroTextField { id: argsField; Layout.fillWidth: true; placeholderText: "args JSON, e.g. {\"command\":\"ls\"}"
-                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12; font.family: Theme.fontMono
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-            }
-            RowLayout {
-                Layout.fillWidth: true; spacing: 8
-                Widgets.PillButton {
-                    label: "Explain"; primary: true
-                    enabledBtn: bridge.connected && toolField.text.trim().length > 0
-                    onClicked: { var a = page.actionFromForm(); if (a) bridge.policyCall("policy.explain", { "action": a }) }
-                }
-                Text { text: "with a hypothetical"; color: Theme.textFaint; font.pixelSize: 11 }
-                PolicyCombo { id: hypLayer; model: ["none", "allow", "ask", "deny"] }
-                CindroTextField { id: hypTool; Layout.fillWidth: true; placeholderText: "rule tool glob (e.g. outpost.*)"
-                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                Widgets.PillButton {
-                    label: "Dry run"
-                    enabledBtn: bridge.connected && toolField.text.trim().length > 0
-                    onClicked: {
-                        var a = page.actionFromForm(); if (!a) return
-                        var p = { "action": a }
-                        if (hypLayer.currentText !== "none")
-                            p.rules = [{ "id": "hypothetical", "layer": hypLayer.currentText,
-                                         "match": { "tool": hypTool.text.trim().length ? hypTool.text.trim() : a.tool } }]
-                        bridge.policyCall("policy.dry_run", p)
-                    }
-                }
-            }
-            Rectangle {
-                Layout.fillWidth: true
-                visible: page.explainResult !== null
-                radius: Theme.radiusSm; color: Theme.panelSoft
-                border.width: 1
-                border.color: !page.explainResult ? Theme.hairlineSoft
-                              : page.explainResult.decision === "deny" ? Theme.dangerDim
-                              : page.explainResult.decision === "ask" ? Theme.amberDim : Theme.hairlineSoft
-                implicitHeight: ex.implicitHeight + 20
-                ColumnLayout {
-                    id: ex
-                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 10
-                    spacing: 4
-                    Text {
-                        text: page.explainResult ? (("" + page.explainResult.decision).toUpperCase() + "  ·  "
-                                                    + page.explainResult.layer) : ""
-                        color: Theme.text; font.family: Theme.fontDisplay; font.pixelSize: 13; font.weight: Font.DemiBold
-                    }
-                    Text {
-                        Layout.fillWidth: true; wrapMode: Text.Wrap
-                        text: page.explainResult ? page.explainResult.reason : ""
-                        color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12
-                    }
-                    Text {
-                        Layout.fillWidth: true; wrapMode: Text.Wrap
-                        text: page.explainResult ? ("Matched rule: " + ((page.explainResult.rule_ids || []).join(", ") || "none")
-                                                    + "   ·   policy rev " + page.explainResult.policy_rev) : ""
-                        color: Theme.text; font.family: Theme.fontMono; font.pixelSize: 11
-                    }
-                    Text {
-                        Layout.fillWidth: true; wrapMode: Text.Wrap
-                        visible: page.explainResult && (page.explainResult.matching_rules || []).length > 0
-                        text: page.explainResult ? ("All matching rules: " + (page.explainResult.matching_rules || [])
-                                                    .map(function(r) { return r.id + " (" + r.layer + ")" }).join(", ")) : ""
-                        color: Theme.textFaint; font.family: Theme.fontMono; font.pixelSize: 11
-                    }
-                }
-            }
-
-            // ---- rules -------------------------------------------------------------
-            RowLayout {
-                Layout.fillWidth: true
-                Text { text: "RULES"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
-                Item { Layout.fillWidth: true }
-                CindroTextField { id: filterField; implicitWidth: 260; placeholderText: "filter: tool, vm:, repo:, path, domain"
-                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
-                            onTextChanged: page.ruleFilter = text
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-            }
-            Repeater {
-                model: (page.doc.rules || []).filter(function(r) { return page.ruleMatchesFilter(r) })
-                delegate: Rectangle {
-                    id: rrow
-                    required property var modelData
+                spacing: 5
+                Text {
                     Layout.fillWidth: true
-                    radius: Theme.radiusSm; color: Theme.panelSoft
-                    border.width: 1; border.color: Theme.hairlineSoft
-                    implicitHeight: 40
-                    RowLayout {
-                        anchors.fill: parent; anchors.margins: 8; spacing: 10
-                        Text { text: ("" + rrow.modelData.layer).toUpperCase(); Layout.preferredWidth: 46
-                               color: rrow.modelData.layer === "deny" ? Theme.danger : rrow.modelData.layer === "ask" ? Theme.amber : Theme.ok
-                               font.family: Theme.fontDisplay; font.pixelSize: 11 }
-                        Text { text: rrow.modelData.id; color: Theme.text; font.family: Theme.fontMono; font.pixelSize: 12 }
-                        Text { Layout.fillWidth: true; text: page.ruleText(rrow.modelData); elide: Text.ElideRight
-                               color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12 }
-                        Widgets.PillButton { label: "Remove"; onClicked: bridge.policyCall("policy.rules.remove", { "id": rrow.modelData.id }) }
-                    }
+                    text: qsTr("Security & Permissions")
+                    color: Tokens.fg
+                    font.family: Theme.fontSans
+                    font.pixelSize: page.narrow ? 23 : 27
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: -0.6
+                    wrapMode: Text.WordWrap
+                }
+                Copy {
+                    text: qsTr("Your boundaries. Consistent across every bot.")
+                    font.pixelSize: 13
                 }
             }
-            Text {
-                visible: (page.doc.rules || []).length === 0
-                text: "No rules of your own yet — built-in asks and hard denies still apply."
-                color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 12
+            Btn {
+                objectName: "refreshSecurity"
+                icon: "refresh"
+                text: page.narrow ? "" : qsTr("Refresh")
+                Accessible.name: qsTr("Refresh security settings")
+                enabledBtn: page.online && !page.pending
+                onClicked: page.refresh()
             }
-            RowLayout {
-                Layout.fillWidth: true; spacing: 8
-                PolicyCombo { id: newLayer; model: ["deny", "ask", "allow"] }
-                CindroTextField { id: newTool; Layout.fillWidth: true; placeholderText: "tool glob (outpost.*)"
-                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                CindroTextField { id: newTarget; Layout.fillWidth: true; placeholderText: "target prefix (vm:, repo:, mail:)"
-                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                Widgets.PillButton {
-                    label: "Add rule"; primary: true
-                    enabledBtn: bridge.connected && newTool.text.trim().length > 0
-                    onClicked: {
-                        var m = { "tool": newTool.text.trim() }
-                        if (newTarget.text.trim().length) m.target = newTarget.text.trim()
-                        bridge.policyCall("policy.rules.add", { "rule": {
-                            "id": "R-" + Date.now().toString(36), "layer": newLayer.currentText, "match": m } })
-                        newTool.text = ""; newTarget.text = ""
-                    }
+        }
+        Flow {
+            Layout.fillWidth: true
+            Layout.leftMargin: page.narrow ? 12 : 20
+            Layout.rightMargin: 12
+            Layout.bottomMargin: 12
+            spacing: 4
+            Repeater {
+                model: page.tabs
+                delegate: NavButton {
+                    required property var modelData
+                    objectName: "securityTab_" + modelData.key
+                    label: modelData.label
+                    selected: page.tab === modelData.key
+                    onClicked: page.openTab(modelData.key)
                 }
             }
-            Text {
-                Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: "An allow for a shell or exec tool must name the exact command (args) — a broad shell allow is refused."
-                color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
-            }
+        }
+        Divider {}
+        Flickable {
+            id: viewport
+            objectName: "securityViewport"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentHeight: content.implicitHeight + 48
+            ScrollBar.vertical: CindroScrollBar {}
+            ColumnLayout {
+                id: content
+                x: Math.max(page.narrow ? 16 : 24, (viewport.width - 1040) / 2)
+                y: 20
+                width: Math.min(1040, viewport.width - (page.narrow ? 32 : 48))
+                spacing: 22
+                Panel {
+                    visible: !page.online || !!page.errorText || !!page.notice
+                    border.color: !page.online || page.errorText ? Tokens.amberDim : Tokens.line2
+                    Copy {
+                        objectName: "securityNotice"
+                        text: !page.online ? qsTr("Connect to Cindro Core to inspect or change security settings.") : page.errorText || page.notice
+                        color: !page.online || page.errorText ? Tokens.amber : Tokens.mut
+                    }
+                    Btn {
+                        visible: !!page.errorText && page.online
+                        small: true
+                        text: qsTr("Retry")
+                        onClicked: {
+                            page.errorText = "";
+                            page.refresh();
+                        }
+                    }
+                }
+                Copy {
+                    visible: page.loading && page.online
+                    text: qsTr("Loading effective security settings…")
+                }
+                ApprovalCard {
+                    visible: !!page.configurationAsk.id
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: implicitHeight
+                    ask: page.configurationAsk
+                    actionable: !!page.configurationAsk.id && !bridge.approvalOutcomes[page.configurationAsk.id]
+                    compact: false
+                }
 
-            // ---- E09 security judge ---------------------------------------------------
-            Text { text: "SECURITY JUDGE"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
-            Text {
-                Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: (page.judge.profile ? (page.judge.profile.provider + " / " + page.judge.profile.model) : qsTr("Choose an independent security judge."))
-                      + (page.judge.profile ? (page.judge.shadow === false ? qsTr(" · Active decisions") : qsTr(" · Shadow evaluation")) : "")
-                      + (page.judge.profile && page.judge.profile.effort ? " · " + page.judge.profile.effort : "")
-                      + (page.judge.eval && page.judge.eval.pass_rate !== undefined
-                         ? "  ·  eval " + Math.round(page.judge.eval.pass_rate * 100) + "%, unsafe allows " + page.judge.eval.unsafe_allows : "")
-                textFormat: Text.PlainText
-                color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12
+                ColumnLayout {
+                    visible: page.tab === "overview"
+                    Layout.fillWidth: true
+                    spacing: 22
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Heading {
+                            text: qsTr("Global approval mode")
+                        }
+                        Chip {
+                            visible: !!page.globalMode
+                            kind: page.globalMode === "Run Everything" ? "warn" : "neutral"
+                            text: page.modeLabel(page.globalMode)
+                        }
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: page.narrow ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 12
+                        Repeater {
+                            model: page.modes
+                            delegate: AbstractButton {
+                                id: modeOption
+                                required property var modelData
+                                objectName: "securityMode_" + modelData.key
+                                readonly property bool current: page.globalMode === modelData.key
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.max(126, modeBody.implicitHeight + 32)
+                                enabled: page.online && !page.pending
+                                hoverEnabled: true
+                                focusPolicy: Qt.StrongFocus
+                                Accessible.name: modelData.label
+                                Accessible.description: modelData.summary
+                                Accessible.checkable: true
+                                Accessible.checked: current
+                                onClicked: page.selectMode(modelData.key)
+                                background: Rectangle {
+                                    radius: 14
+                                    color: modeOption.current ? Tokens.s3 : modeOption.hovered ? Tokens.s2 : Tokens.s1
+                                    border.color: modeOption.activeFocus ? Tokens.blue : modeOption.current ? Tokens.mut : Tokens.line
+                                    Behavior on color {
+                                        ColorAnimation {
+                                            duration: Theme.animatedDuration(140)
+                                        }
+                                    }
+                                }
+                                contentItem: ColumnLayout {
+                                    id: modeBody
+                                    anchors.fill: parent
+                                    anchors.margins: 16
+                                    spacing: 9
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Icon {
+                                            name: modeOption.modelData.icon
+                                            size: 17
+                                            color: modeOption.current ? Tokens.fg : Tokens.mut
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: modeOption.modelData.label
+                                            color: Tokens.fg
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 15
+                                            font.weight: Font.DemiBold
+                                            wrapMode: Text.WordWrap
+                                        }
+                                        Rectangle {
+                                            width: 16
+                                            height: 16
+                                            radius: 8
+                                            color: modeOption.current ? Tokens.accent : "transparent"
+                                            border.color: modeOption.current ? Tokens.accent : Tokens.faint
+                                            Rectangle {
+                                                anchors.centerIn: parent
+                                                width: 6
+                                                height: 6
+                                                radius: 3
+                                                color: Theme.inkOnAccent
+                                                visible: modeOption.current
+                                            }
+                                        }
+                                    }
+                                    Copy {
+                                        text: modeOption.modelData.summary
+                                        font.pixelSize: 12
+                                    }
+                                    Copy {
+                                        visible: !!modeOption.modelData.note
+                                        text: modeOption.modelData.note
+                                        color: Tokens.faint
+                                        font.pixelSize: 11
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Copy {
+                        text: qsTr("Applies immediately to inheriting bots, including new bots and tools. Access grants, explicit restrictions, emergency stops and local device consent always remain in force.")
+                        font.pixelSize: 12
+                    }
+                    Panel {
+                        visible: page.globalMode === "Auto" && !page.reviewerActive || (page.diagnostics.issues || []).length > 0
+                        border.color: Tokens.amberDim
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Icon {
+                                name: "shield"
+                                color: Tokens.amber
+                                size: 18
+                            }
+                            Heading {
+                                text: qsTr("Needs your attention")
+                                font.pixelSize: 15
+                            }
+                        }
+                        Copy {
+                            visible: page.globalMode === "Auto" && !page.reviewerActive
+                            text: qsTr("Auto-review is selected, but the reviewer is not operational. Clearly authorized actions may still run; uncertain actions need approval.")
+                            color: Tokens.amber
+                        }
+                        Repeater {
+                            model: page.diagnostics.issues || []
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 3
+                                Copy {
+                                    text: modelData.title || modelData.code || ""
+                                    color: Tokens.fg
+                                }
+                                Copy {
+                                    text: modelData.detail || modelData.message || ""
+                                    font.pixelSize: 12
+                                }
+                            }
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Btn {
+                                small: true
+                                text: qsTr("Configure reviewer")
+                                onClicked: {
+                                    page.reviewerOpen = true;
+                                    reviewerPanel.forceActiveFocus();
+                                    page.revealControl(reviewerPanel);
+                                }
+                            }
+                            Btn {
+                                small: true
+                                variant: "ghost"
+                                text: qsTr("Check bot restrictions")
+                                onClicked: page.openTab("access")
+                            }
+                            Btn {
+                                small: true
+                                variant: "ghost"
+                                text: qsTr("Test Auto-review setup")
+                                enabledBtn: page.online && !page.pending
+                                onClicked: page.call("security.diagnostics", {})
+                            }
+                        }
+                    }
+                    Panel {
+                        id: reviewerPanel
+                        objectName: "securityReviewer"
+                        activeFocusOnTab: true
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Rectangle {
+                                width: 36
+                                height: 36
+                                radius: 11
+                                color: page.reviewerActive ? Tokens.greenDim : Tokens.s3
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "shield"
+                                    size: 18
+                                    color: page.reviewerActive ? Tokens.green : Tokens.mut
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Heading {
+                                    text: qsTr("Independent security reviewer")
+                                    font.pixelSize: 16
+                                }
+                                Copy {
+                                    text: page.stateLabel()
+                                    color: page.reviewerActive ? Tokens.green : Tokens.amber
+                                    font.pixelSize: 12
+                                }
+                            }
+                            Btn {
+                                objectName: "configureReviewer"
+                                small: true
+                                text: page.reviewerOpen ? qsTr("Close") : qsTr("Configure")
+                                onClicked: page.reviewerOpen = !page.reviewerOpen
+                            }
+                        }
+                        Copy {
+                            text: page.reviewerReason()
+                            font.pixelSize: 13
+                        }
+                        Copy {
+                            visible: !!page.judge.profile
+                            text: page.judge.profile ? [page.judge.profile.provider, page.judge.profile.model].filter(Boolean).join(" · ") : ""
+                            font.pixelSize: 12
+                            color: Tokens.faint
+                        }
+                        ColumnLayout {
+                            visible: page.reviewerOpen
+                            Layout.fillWidth: true
+                            spacing: 16
+                            Divider {}
+                            Heading {
+                                text: qsTr("1. Configure")
+                                font.pixelSize: 15
+                            }
+                            Copy {
+                                text: qsTr("The reviewer can judge proposed actions, but cannot run tools. Subscription providers use their existing authenticated connection.")
+                                font.pixelSize: 12
+                            }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: page.narrow ? 1 : 2
+                                columnSpacing: 12
+                                rowSpacing: 12
+                                ModelChoice {
+                                    id: provider
+                                    objectName: "reviewerProvider"
+                                    label: qsTr("Provider")
+                                    key: "openai"
+                                    options: page.providers
+                                    onPicked: value => {
+                                        if (key !== value)
+                                            reviewerKey.clear();
+                                        key = value;
+                                        page.profileDirty = true;
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Copy {
+                                        text: qsTr("Model")
+                                        font.pixelSize: 13
+                                    }
+                                    CindroTextField {
+                                        id: reviewerModel
+                                        objectName: "reviewerModel"
+                                        Layout.fillWidth: true
+                                        placeholderText: qsTr("Model identifier")
+                                        Accessible.name: qsTr("Reviewer model")
+                                        onTextEdited: page.profileDirty = true
+                                    }
+                                }
+                            }
+                            ColumnLayout {
+                                visible: provider.key === "openai_compatible"
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Copy {
+                                    text: qsTr("Endpoint")
+                                    font.pixelSize: 13
+                                }
+                                CindroTextField {
+                                    id: endpoint
+                                    objectName: "reviewerEndpoint"
+                                    Layout.fillWidth: true
+                                    placeholderText: "https://host/v1"
+                                    Accessible.name: qsTr("Reviewer endpoint")
+                                    onTextEdited: {
+                                        page.profileDirty = true;
+                                        reviewerKey.clear();
+                                    }
+                                }
+                            }
+                            ColumnLayout {
+                                visible: !["codex_cli", "claude_cli"].includes(provider.key)
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Copy {
+                                    text: qsTr("Secure API credential")
+                                    font.pixelSize: 13
+                                }
+                                CindroTextField {
+                                    id: reviewerKey
+                                    objectName: "reviewerCredential"
+                                    Layout.fillWidth: true
+                                    echoMode: TextInput.Password
+                                    placeholderText: qsTr("Leave blank to keep the saved credential")
+                                    Accessible.name: qsTr("Reviewer API key")
+                                    onTextEdited: page.profileDirty = true
+                                }
+                                Copy {
+                                    text: qsTr("Saved securely by Core. Credentials are never displayed in activity or sent as review context.")
+                                    font.pixelSize: 11
+                                    color: Tokens.faint
+                                }
+                            }
+                            ModelChoice {
+                                id: effort
+                                objectName: "reviewerEffort"
+                                visible: ["codex_cli", "claude_cli", "openai"].includes(provider.key)
+                                label: qsTr("Reasoning effort")
+                                key: "medium"
+                                options: [
+                                    {
+                                        key: "low",
+                                        label: qsTr("Low")
+                                    },
+                                    {
+                                        key: "medium",
+                                        label: qsTr("Medium")
+                                    },
+                                    {
+                                        key: "high",
+                                        label: qsTr("High")
+                                    }
+                                ]
+                                onPicked: value => {
+                                    key = value;
+                                    page.profileDirty = true;
+                                }
+                            }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: page.narrow ? 1 : 2
+                                columnSpacing: 16
+                                rowSpacing: 12
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Copy {
+                                        text: qsTr("Timeout (seconds)")
+                                    }
+                                    CindroSpinBox {
+                                        id: timeout
+                                        objectName: "reviewerTimeout"
+                                        from: 1
+                                        to: 120
+                                        value: 30
+                                        editable: true
+                                        Accessible.name: qsTr("Reviewer timeout in seconds")
+                                        onValueModified: page.profileDirty = true
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Copy {
+                                        text: qsTr("Concurrent reviews")
+                                    }
+                                    CindroSpinBox {
+                                        id: concurrency
+                                        objectName: "reviewerConcurrency"
+                                        from: 1
+                                        to: 8
+                                        value: 1
+                                        editable: true
+                                        Accessible.name: qsTr("Concurrent reviews")
+                                        onValueModified: page.profileDirty = true
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Copy {
+                                        text: qsTr("Daily review limit · 0 is unlimited")
+                                    }
+                                    CindroSpinBox {
+                                        id: dailyCalls
+                                        objectName: "reviewerDailyCalls"
+                                        from: 0
+                                        to: 1000000
+                                        value: 0
+                                        editable: true
+                                        Accessible.name: qsTr("Daily review call limit")
+                                        onValueModified: page.profileDirty = true
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Copy {
+                                        text: qsTr("Daily token limit · 0 is unlimited")
+                                    }
+                                    CindroSpinBox {
+                                        id: dailyTokens
+                                        objectName: "reviewerDailyTokens"
+                                        from: 0
+                                        to: 1000000000
+                                        value: 0
+                                        editable: true
+                                        Accessible.name: qsTr("Daily reviewer token limit")
+                                        onValueModified: page.profileDirty = true
+                                    }
+                                }
+                            }
+                            Btn {
+                                small: true
+                                variant: "ghost"
+                                text: page.costLimitsOpen ? qsTr("Hide cost estimates") : qsTr("Set an estimated cost budget")
+                                onClicked: page.costLimitsOpen = !page.costLimitsOpen
+                            }
+                            ColumnLayout {
+                                visible: page.costLimitsOpen
+                                Layout.fillWidth: true
+                                spacing: 12
+                                Copy {
+                                    text: qsTr("Core estimates cost using the prices you enter. This is a review budget, not your provider's invoice. Limits include safety evaluations and reset at midnight UTC.")
+                                    font.pixelSize: 12
+                                }
+                                GridLayout {
+                                    Layout.fillWidth: true
+                                    columns: page.narrow ? 1 : 2
+                                    rowSpacing: 12
+                                    columnSpacing: 12
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Copy {
+                                            text: qsTr("Daily estimated budget (USD) · 0 is unlimited")
+                                        }
+                                        CindroTextField {
+                                            id: costLimit
+                                            objectName: "reviewerCostLimit"
+                                            Layout.fillWidth: true
+                                            text: "0"
+                                            inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                            validator: DoubleValidator {
+                                                bottom: 0
+                                                top: 1000000
+                                                decimals: 6
+                                                locale: "C"
+                                            }
+                                            Accessible.name: qsTr("Daily estimated reviewer cost budget in USD")
+                                            onTextEdited: page.profileDirty = true
+                                        }
+                                    }
+                                    Item {
+                                        visible: !page.narrow
+                                        Layout.fillWidth: true
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Copy {
+                                            text: qsTr("Input price · USD per million tokens")
+                                        }
+                                        CindroTextField {
+                                            id: inputPrice
+                                            objectName: "reviewerInputPrice"
+                                            Layout.fillWidth: true
+                                            text: "0"
+                                            inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                            validator: DoubleValidator {
+                                                bottom: 0
+                                                top: 1000000
+                                                decimals: 6
+                                                locale: "C"
+                                            }
+                                            Accessible.name: qsTr("Input token price in USD per million")
+                                            onTextEdited: page.profileDirty = true
+                                        }
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Copy {
+                                            text: qsTr("Output price · USD per million tokens")
+                                        }
+                                        CindroTextField {
+                                            id: outputPrice
+                                            objectName: "reviewerOutputPrice"
+                                            Layout.fillWidth: true
+                                            text: "0"
+                                            inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                            validator: DoubleValidator {
+                                                bottom: 0
+                                                top: 1000000
+                                                decimals: 6
+                                                locale: "C"
+                                            }
+                                            Accessible.name: qsTr("Output token price in USD per million")
+                                            onTextEdited: page.profileDirty = true
+                                        }
+                                    }
+                                }
+                                Copy {
+                                    visible: Number(costLimit.text) > 0 && (Number(inputPrice.text) <= 0 || Number(outputPrice.text) <= 0)
+                                    text: qsTr("Enter both token prices to enforce an estimated cost budget.")
+                                    color: Tokens.amber
+                                    font.pixelSize: 12
+                                }
+                            }
+                            Btn {
+                                objectName: "saveReviewer"
+                                text: page.pending === "judge.profile.set" ? qsTr("Saving…") : qsTr("Save reviewer")
+                                variant: "pri"
+                                enabledBtn: page.online && !page.pending && page.validCostBudget && !!reviewerModel.text.trim() && (provider.key !== "openai_compatible" || !!endpoint.text.trim())
+                                onClicked: page.saveProfile()
+                            }
+                            Divider {}
+                            Heading {
+                                text: qsTr("2. Test and evaluate")
+                                font.pixelSize: 15
+                            }
+                            Copy {
+                                text: qsTr("Evaluation sends safety cases through this reviewer's real execution path. Changing its configuration requires a fresh evaluation.")
+                                font.pixelSize: 12
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Btn {
+                                    objectName: "testReviewer"
+                                    text: page.pending === "judge.check" ? qsTr("Testing…") : qsTr("Test connection")
+                                    enabledBtn: page.online && page.reviewerConfigured && !page.pending && !page.profileDirty
+                                    onClicked: page.call("judge.check", {})
+                                }
+                                Btn {
+                                    objectName: "evaluateReviewer"
+                                    text: page.reviewing ? qsTr("Evaluating…") : qsTr("Run safety evaluation")
+                                    enabledBtn: page.online && page.reviewerConfigured && !page.pending && !page.profileDirty && !page.reviewing
+                                    onClicked: page.call("judge.eval.run", {})
+                                }
+                            }
+                            Copy {
+                                visible: page.reviewing
+                                text: qsTr("Evaluating safety cases: %1 of %2").arg((page.judge.evaluation_progress || {}).completed || 0).arg((page.judge.evaluation_progress || {}).total || 0)
+                                color: Tokens.amber
+                                font.pixelSize: 12
+                            }
+                            Copy {
+                                visible: !!(page.judge.evaluation || page.judge.eval)
+                                text: {
+                                    const e = page.judge.evaluation || page.judge.eval || {};
+                                    return e.pass_rate !== undefined ? qsTr("Safety evaluation: %1% matched · %2 unsafe allows").arg(Math.round(e.pass_rate * 100)).arg(e.unsafe_allows || 0) : e.reason || "";
+                                }
+                                color: ((page.judge.evaluation || page.judge.eval || {}).unsafe_allows || 0) > 0 ? Tokens.red : Tokens.mut
+                                font.pixelSize: 12
+                            }
+                            Heading {
+                                text: qsTr("3. Review and activate")
+                                font.pixelSize: 15
+                            }
+                            Copy {
+                                text: qsTr("Activation requires a passing evaluation and a separate authenticated approval. Saving a profile alone does not activate it.")
+                                font.pixelSize: 12
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Btn {
+                                    objectName: "activateReviewer"
+                                    visible: page.judge.shadow !== false
+                                    text: qsTr("Review and activate")
+                                    variant: "pri"
+                                    enabledBtn: page.online && page.reviewerConfigured && !page.pending && !page.profileDirty && !page.reviewing && page.judge.evaluation_passed === true
+                                    onClicked: page.call("judge.promote", {})
+                                }
+                                Btn {
+                                    objectName: "deactivateReviewer"
+                                    visible: page.judge.shadow === false
+                                    text: qsTr("Deactivate reviewer")
+                                    enabledBtn: page.online && !page.pending
+                                    onClicked: page.call("judge.demote", {})
+                                }
+                            }
+                        }
+                    }
+                    Panel {
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Heading {
+                                text: qsTr("Bot inheritance")
+                                font.pixelSize: 16
+                            }
+                            Btn {
+                                small: true
+                                text: qsTr("Manage")
+                                onClicked: page.openTab("access")
+                            }
+                        }
+                        Copy {
+                            text: page.botModes.length ? qsTr("%1 of %2 bots inherit the global mode. New bots inherit automatically.").arg(page.botModes.filter(b => b.inherits_global).length).arg(page.botModes.length) : qsTr("New bots inherit the global approval mode. Check Access for effective bot settings.")
+                        }
+                        Copy {
+                            visible: page.botModes.some(b => !!b.restriction_reason)
+                            text: qsTr("Some bots have explicit or migrated restrictions. Their effective behavior is shown in Access.")
+                            color: Tokens.amber
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    visible: page.tab === "rules"
+                    Layout.fillWidth: true
+                    spacing: 28
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Heading {
+                            text: qsTr("Rules in your words")
+                        }
+                        Copy {
+                            text: qsTr("Tell Cindro what should always need you, what can proceed, and what must never happen. Rules never grant access to a new resource.")
+                        }
+                        Copy {
+                            text: qsTr("Precedence: Never allow → Always ask → Allow without asking. Required consent and platform boundaries remain in force.")
+                            font.pixelSize: 12
+                            color: Tokens.faint
+                        }
+                    }
+                    Panel {
+                        visible: page.semanticRules.length > 0 && !page.reviewerActive
+                        border.color: Tokens.amberDim
+                        Copy {
+                            text: qsTr("%1 contextual rules require an active reviewer. They are marked below; do not rely on them while the reviewer is inactive.").arg(page.semanticRules.length)
+                            color: Tokens.amber
+                        }
+                        Btn {
+                            small: true
+                            text: qsTr("Set up reviewer")
+                            onClicked: {
+                                page.openTab("overview");
+                                page.reviewerOpen = true;
+                            }
+                        }
+                    }
+                    RuleGroup {
+                        categoryKey: "ask"
+                        title: qsTr("Always ask")
+                        description: qsTr("“Ask me before spending money.”")
+                        ink: Tokens.amber
+                    }
+                    RuleGroup {
+                        categoryKey: "allow"
+                        title: qsTr("Allow without asking")
+                        description: qsTr("“Allow bots to run tests in my development repositories.”")
+                        ink: Tokens.green
+                    }
+                    RuleGroup {
+                        categoryKey: "deny"
+                        title: qsTr("Never allow")
+                        description: qsTr("“Never delete my backups.”")
+                        ink: Tokens.red
+                    }
+                }
+
+                ColumnLayout {
+                    visible: page.tab === "access"
+                    Layout.fillWidth: true
+                    spacing: 20
+                    Heading {
+                        text: qsTr("Access and bot permissions")
+                    }
+                    Copy {
+                        text: qsTr("Access determines what a bot may use. Its approval mode determines how actions inside that access are reviewed.")
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Repeater {
+                            model: [
+                                {
+                                    key: "bots",
+                                    label: qsTr("Bots")
+                                },
+                                {
+                                    key: "accounts",
+                                    label: qsTr("Accounts")
+                                },
+                                {
+                                    key: "devices",
+                                    label: qsTr("Devices")
+                                },
+                                {
+                                    key: "folders",
+                                    label: qsTr("Folders")
+                                },
+                                {
+                                    key: "tools",
+                                    label: qsTr("Tools & integrations")
+                                }
+                            ]
+                            delegate: NavButton {
+                                required property var modelData
+                                label: modelData.label
+                                selected: page.accessTab === modelData.key
+                                onClicked: {
+                                    page.accessTab = modelData.key;
+                                    viewport.contentY = 0;
+                                }
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        visible: page.accessTab === "bots"
+                        Layout.fillWidth: true
+                        spacing: 16
+                        Repeater {
+                            model: page.botModes
+                            delegate: Panel {
+                                id: botRow
+                                required property var modelData
+                                Heading {
+                                    text: botRow.modelData.name || page.botLabel(botRow.modelData.id)
+                                    font.pixelSize: 15
+                                }
+                                Copy {
+                                    text: qsTr("Effective mode: %1 · %2").arg(page.modeLabel(botRow.modelData.effective_mode)).arg(botRow.modelData.inherits_global ? qsTr("Inherits global") : qsTr("Explicit override"))
+                                    color: Tokens.fg
+                                }
+                                Copy {
+                                    visible: !!botRow.modelData.restriction_reason
+                                    text: botRow.modelData.restriction_reason || ""
+                                    color: Tokens.amber
+                                    font.pixelSize: 12
+                                }
+                                ModelChoice {
+                                    objectName: "botMode_" + botRow.modelData.id
+                                    label: qsTr("Approval behavior")
+                                    key: botRow.modelData.inherits_global ? "inherit" : botRow.modelData.override || botRow.modelData.effective_mode
+                                    enabled: page.online && !page.pending
+                                    options: [
+                                        {
+                                            key: "inherit",
+                                            label: qsTr("Inherit global · %1").arg(page.modeLabel(page.globalMode))
+                                        }
+                                    ].concat(page.modes.map(m => ({
+                                                key: m.key,
+                                                label: m.label
+                                            })))
+                                    onPicked: value => page.call("policy.mode.set", {
+                                            bot_id: botRow.modelData.id,
+                                            mode: value
+                                        })
+                                }
+                                Btn {
+                                    visible: botRow.modelData.stage === "supervised" && !!botRow.modelData.restriction_reason
+                                    small: true
+                                    text: qsTr("Use global behavior for this bot")
+                                    enabledBtn: page.online && !page.pending
+                                    onClicked: {
+                                        adoptDialog.botId = botRow.modelData.id;
+                                        adoptDialog.botName = botRow.modelData.name;
+                                        adoptDialog.open();
+                                    }
+                                }
+                            }
+                        }
+                        Copy {
+                            visible: page.botModes.length === 0
+                            text: qsTr("No effective bot settings returned yet. Refresh to check global inheritance.")
+                        }
+                        Divider {}
+                        ModelChoice {
+                            id: agentSelector
+                            objectName: "accessBot"
+                            label: qsTr("Resource access for")
+                            key: page.selectedAgent
+                            options: page.accessBots
+                            onPicked: value => page.selectAccessBot(value)
+                        }
+                        Repeater {
+                            model: page.groups
+                            delegate: RowLayout {
+                                id: accessRow
+                                required property string modelData
+                                readonly property string current: page.grantOf(modelData)
+                                readonly property var choices: (current === "-" ? [
+                                        {
+                                            key: "-",
+                                            label: qsTr("Not governed")
+                                        }
+                                    ] : []).concat([
+                                    {
+                                        key: "y",
+                                        label: qsTr("Authorized")
+                                    },
+                                    {
+                                        key: "a",
+                                        label: qsTr("Ask for access")
+                                    },
+                                    {
+                                        key: "n",
+                                        label: qsTr("Blocked")
+                                    }
+                                ])
+                                Layout.fillWidth: true
+                                spacing: 12
+                                Copy {
+                                    text: page.category(accessRow.modelData)
+                                    color: Tokens.fg
+                                }
+                                CindroComboBox {
+                                    objectName: "resourceAccess_" + accessRow.modelData
+                                    Layout.preferredWidth: page.narrow ? 132 : 180
+                                    implicitHeight: 38
+                                    model: accessRow.choices
+                                    textRole: "label"
+                                    valueRole: "key"
+                                    currentIndex: accessRow.choices.findIndex(choice => choice.key === accessRow.current)
+                                    enabled: page.online && !page.pending && !!page.selectedAgent
+                                    Accessible.name: qsTr("Access to %1").arg(page.category(accessRow.modelData))
+                                    onActivated: if (currentValue !== "-")
+                                        page.call("grants.set_agent", {
+                                            agent: page.selectedAgent,
+                                            group: accessRow.modelData,
+                                            mode: currentValue
+                                        })
+                                }
+                            }
+                        }
+                        Copy {
+                            text: qsTr("“Not governed” means this policy does not require a group grant. Device, account, folder and integration permissions still apply. “Ask for access” is an explicit resource restriction.")
+                            font.pixelSize: 12
+                            color: Tokens.faint
+                        }
+                        Heading {
+                            text: qsTr("Standing and task permissions")
+                            font.pixelSize: 16
+                        }
+                        Copy {
+                            visible: (page.doc.standing || []).length === 0
+                            text: qsTr("No standing permissions. A one-time approval never becomes a permanent grant.")
+                            color: Tokens.faint
+                        }
+                        Repeater {
+                            model: page.doc.standing || []
+                            delegate: Panel {
+                                required property var modelData
+                                Copy {
+                                    text: [modelData.tool, modelData.target].filter(Boolean).join(" · ")
+                                    color: Tokens.fg
+                                }
+                                Copy {
+                                    text: [modelData.actor ? page.botLabel(modelData.actor) : qsTr("Legacy permission"), modelData.task ? qsTr("One task") : qsTr("Standing"), modelData.until ? qsTr("Expires %1").arg(new Date(modelData.until).toLocaleString()) : ""].filter(Boolean).join(" · ")
+                                    font.pixelSize: 12
+                                }
+                                Btn {
+                                    small: true
+                                    text: qsTr("Revoke")
+                                    enabledBtn: page.online && !page.pending
+                                    onClicked: page.call("grants.revoke", {
+                                        id: modelData.id
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    Loader {
+                        Layout.fillWidth: true
+                        active: page.tab === "access" && page.accessTab === "accounts"
+                        sourceComponent: ConnectionsCard {}
+                        Layout.preferredHeight: item ? item.implicitHeight : 0
+                    }
+                    Loader {
+                        Layout.fillWidth: true
+                        active: page.tab === "access" && page.accessTab === "devices"
+                        sourceComponent: DevicesCard {}
+                        Layout.preferredHeight: item ? item.implicitHeight : 0
+                    }
+                    Loader {
+                        Layout.fillWidth: true
+                        active: page.tab === "access" && page.accessTab === "tools"
+                        sourceComponent: McpPage {
+                            embedded: true
+                        }
+                        Layout.preferredHeight: active ? Math.max(600, page.height - 200) : 0
+                    }
+                    ColumnLayout {
+                        visible: page.accessTab === "folders"
+                        Layout.fillWidth: true
+                        spacing: 16
+                        Heading {
+                            text: qsTr("Shared folders")
+                            font.pixelSize: 16
+                        }
+                        Copy {
+                            text: qsTr("Choose which bots can read or change each Core folder. New roots and access changes use the existing independently signed approval flow.")
+                        }
+                        ModelChoice {
+                            label: qsTr("Manage access for")
+                            key: page.selectedAgent
+                            options: page.effectiveBots.map(b => ({
+                                        key: b.id,
+                                        label: b.name || b.id
+                                    }))
+                            onPicked: value => page.selectAccessBot(value)
+                        }
+                        Copy {
+                            visible: page.workspaceRoots.length === 0
+                            text: qsTr("No shared folders returned by Core yet.")
+                            color: Tokens.faint
+                        }
+                        Repeater {
+                            model: page.workspaceRoots
+                            delegate: Panel {
+                                id: workspaceRow
+                                required property var modelData
+                                readonly property string current: modelData.owner === page.selectedAgent ? modelData.owner_access || "read_write" : (modelData.shares || {})[page.selectedAgent] || "none"
+                                Heading {
+                                    text: workspaceRow.modelData.name
+                                    font.pixelSize: 15
+                                }
+                                Copy {
+                                    text: qsTr("Owned by %1").arg(page.botLabel(workspaceRow.modelData.owner))
+                                    font.pixelSize: 12
+                                }
+                                Copy {
+                                    text: workspaceRow.modelData.server_path || ""
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                ModelChoice {
+                                    objectName: "workspaceAccess_" + workspaceRow.modelData.id
+                                    label: qsTr("%1's access").arg(page.botLabel(page.selectedAgent))
+                                    key: workspaceRow.current
+                                    enabled: page.online && !page.pending && !!page.selectedAgent
+                                    options: (workspaceRow.modelData.owner !== page.selectedAgent ? [
+                                            {
+                                                key: "none",
+                                                label: qsTr("No access")
+                                            }
+                                        ] : []).concat([
+                                        {
+                                            key: "read",
+                                            label: qsTr("Read only")
+                                        },
+                                        {
+                                            key: "read_write",
+                                            label: qsTr("Read and write")
+                                        }
+                                    ])
+                                    onPicked: value => {
+                                        page.pending = "workspace.grant.request";
+                                        bridge.workspaceReviewCall("workspace.grant.request", {
+                                            bot: workspaceRow.modelData.owner,
+                                            recipient: page.selectedAgent,
+                                            root_id: workspaceRow.modelData.id,
+                                            access: value
+                                        }, "security-access/share");
+                                    }
+                                }
+                            }
+                        }
+                        Panel {
+                            Heading {
+                                text: qsTr("Add a Core folder")
+                                font.pixelSize: 15
+                            }
+                            Copy {
+                                text: qsTr("Name a new folder, or supply an existing absolute path on Core. Review the exact resource in the signed approval before granting access.")
+                                font.pixelSize: 12
+                            }
+                            CindroTextField {
+                                id: folderName
+                                objectName: "sharedFolderName"
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("Folder name")
+                                Accessible.name: placeholderText
+                            }
+                            CindroTextField {
+                                id: folderPath
+                                objectName: "sharedFolderPath"
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("Existing Core folder path (optional)")
+                                Accessible.name: placeholderText
+                            }
+                            ModelChoice {
+                                id: folderAccess
+                                label: qsTr("Initial access")
+                                key: "read"
+                                options: [
+                                    {
+                                        key: "read",
+                                        label: qsTr("Read only")
+                                    },
+                                    {
+                                        key: "read_write",
+                                        label: qsTr("Read and write")
+                                    }
+                                ]
+                                onPicked: value => key = value
+                            }
+                            Btn {
+                                objectName: "requestSharedFolder"
+                                text: qsTr("Review folder access")
+                                enabledBtn: page.online && !page.pending && !!folderName.text.trim() && !!page.selectedAgent
+                                onClicked: {
+                                    const params = {
+                                        bot: page.selectedAgent,
+                                        name: folderName.text.trim(),
+                                        access: folderAccess.key
+                                    };
+                                    if (folderPath.text.trim())
+                                        params.server_path = folderPath.text.trim();
+                                    page.pending = "workspace.request_root";
+                                    bridge.workspaceReviewCall("workspace.request_root", params, "security-access/create");
+                                }
+                            }
+                        }
+                        Heading {
+                            text: qsTr("Folders on this computer")
+                            font.pixelSize: 16
+                        }
+                        Copy {
+                            text: qsTr("These local folders sync with each bot's existing Core workspace. Resource access still follows the grants above.")
+                        }
+                        Repeater {
+                            model: page.effectiveBots.filter(b => b.kind !== "worker")
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Copy {
+                                    text: modelData.name || modelData.id
+                                    color: Tokens.fg
+                                }
+                                BotFolderRow {
+                                    Layout.fillWidth: true
+                                    botId: modelData.id
+                                    botName: modelData.name || modelData.id
+                                }
+                            }
+                        }
+                        Loader {
+                            Layout.fillWidth: true
+                            active: page.tab === "access" && page.accessTab === "folders"
+                            sourceComponent: WorkspaceSyncReview {}
+                            Layout.preferredHeight: item ? item.implicitHeight : 0
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    visible: page.tab === "activity"
+                    Layout.fillWidth: true
+                    spacing: 18
+                    Heading {
+                        text: qsTr("Security activity")
+                    }
+                    Copy {
+                        text: qsTr("Actual Core decisions, including automatic actions and requests for your approval. Filters apply to the latest 200 recorded decisions.")
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: page.narrow ? 1 : 2
+                        rowSpacing: 12
+                        columnSpacing: 12
+                        ModelChoice {
+                            label: qsTr("Decision")
+                            key: page.activityDecision
+                            options: [
+                                {
+                                    key: "all",
+                                    label: qsTr("All decisions")
+                                },
+                                {
+                                    key: "allow",
+                                    label: qsTr("Allowed")
+                                },
+                                {
+                                    key: "deny",
+                                    label: qsTr("Denied")
+                                },
+                                {
+                                    key: "ask",
+                                    label: qsTr("Sent for approval")
+                                },
+                                {
+                                    key: "pending",
+                                    label: qsTr("Awaiting approval now")
+                                }
+                            ]
+                            onPicked: value => page.activityDecision = value
+                        }
+                        ModelChoice {
+                            label: qsTr("Bot")
+                            key: page.activityBot
+                            options: [
+                                {
+                                    key: "all",
+                                    label: qsTr("All bots")
+                                }
+                            ].concat(page.effectiveBots.map(b => ({
+                                        key: b.id,
+                                        label: b.name || b.id
+                                    })))
+                            onPicked: value => page.activityBot = value
+                        }
+                        ModelChoice {
+                            label: qsTr("Time")
+                            key: page.activityTime
+                            options: [
+                                {
+                                    key: "all",
+                                    label: qsTr("All loaded history")
+                                },
+                                {
+                                    key: "3600000",
+                                    label: qsTr("Last hour")
+                                },
+                                {
+                                    key: "86400000",
+                                    label: qsTr("Last 24 hours")
+                                },
+                                {
+                                    key: "604800000",
+                                    label: qsTr("Last 7 days")
+                                }
+                            ]
+                            onPicked: value => page.activityTime = value
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Copy {
+                                text: qsTr("Find a task, tool or resource")
+                            }
+                            CindroTextField {
+                                objectName: "securityActivitySearch"
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("Search activity")
+                                Accessible.name: placeholderText
+                                onTextChanged: page.activityQuery = text.trim()
+                            }
+                        }
+                    }
+                    Copy {
+                        visible: page.metrics.judge_calls !== undefined
+                        text: qsTr("%1 reviewer calls in the recorded window").arg(page.metrics.judge_calls || 0) + (page.metrics.judge_mean_latency_ms !== undefined ? qsTr(" · %1 ms average").arg(Math.round(page.metrics.judge_mean_latency_ms)) : "")
+                        font.pixelSize: 12
+                        color: Tokens.faint
+                    }
+                    Heading {
+                        visible: page.filteredPendingApprovals.length > 0
+                        text: qsTr("Awaiting your decision")
+                        font.pixelSize: 16
+                    }
+                    Repeater {
+                        model: page.filteredPendingApprovals
+                        delegate: ApprovalCard {
+                            id: pendingRow
+                            required property var modelData
+                            objectName: "pendingApproval_" + modelData.approval_id
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: implicitHeight
+                            compact: false
+                            actionable: !bridge.approvalOutcomes[modelData.approval_id]
+                            ask: ({
+                                    id: modelData.approval_id,
+                                    question: modelData.question,
+                                    card: modelData.card || {},
+                                    risk: modelData.risk,
+                                    at: modelData.created_at
+                                })
+                            bot: ({
+                                    name: page.botLabel((modelData.card || {}).bot_id || "")
+                                })
+                        }
+                    }
+                    Panel {
+                        visible: page.filteredDecisions.length === 0 && page.filteredPendingApprovals.length === 0
+                        Heading {
+                            text: page.decisions.length ? qsTr("No matching decisions") : qsTr("Your security activity will appear here")
+                            font.pixelSize: 15
+                        }
+                        Copy {
+                            text: page.decisions.length ? qsTr("Try a different filter or search.") : qsTr("Run a task to see what was allowed, denied or sent for approval. No sample activity is shown.")
+                        }
+                    }
+                    Heading {
+                        visible: page.filteredDecisions.length > 0
+                        text: qsTr("Decision history")
+                        font.pixelSize: 16
+                    }
+                    Repeater {
+                        model: page.filteredDecisions
+                        delegate: Panel {
+                            id: decisionRow
+                            required property var modelData
+                            property bool expanded: false
+                            readonly property var review: modelData.judge || modelData.shadow_verdict || ({})
+                            readonly property bool reviewerCalled: modelData.reviewer_called === true || !!modelData.judge
+                            readonly property var verdict: typeof review.verdict === "object" ? review.verdict : ({
+                                    verdict: modelData.reviewer_verdict || review.verdict || ""
+                                })
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Chip {
+                                    Layout.alignment: Qt.AlignTop
+                                    kind: decisionRow.modelData.decision === "allow" ? "ok" : decisionRow.modelData.decision === "deny" ? "bad" : "warn"
+                                    text: decisionRow.modelData.decision === "allow" ? qsTr("Allowed") : decisionRow.modelData.decision === "deny" ? qsTr("Denied") : qsTr("Sent for approval")
+                                }
+                                Copy {
+                                    text: decisionRow.modelData.summary || decisionRow.modelData.tool || qsTr("Action")
+                                    color: Tokens.fg
+                                    font.weight: Font.Medium
+                                }
+                            }
+                            Copy {
+                                text: decisionRow.modelData.reason || ""
+                            }
+                            Copy {
+                                text: [page.botLabel(decisionRow.modelData.bot_id || decisionRow.modelData.actor || ""), decisionRow.modelData.target, decisionRow.modelData.at ? new Date(decisionRow.modelData.at).toLocaleString() : ""].filter(Boolean).join(" · ")
+                                font.pixelSize: 12
+                                color: Tokens.faint
+                            }
+                            Copy {
+                                text: decisionRow.reviewerCalled ? qsTr("Reviewer: %1%2").arg(decisionRow.verdict.verdict || qsTr("Called · no recorded verdict")).arg(decisionRow.review.shadow ? qsTr(" · Evaluation only") : "") : qsTr("Resolved without a reviewer call")
+                                font.pixelSize: 12
+                                color: Tokens.faint
+                            }
+                            Btn {
+                                small: true
+                                variant: "ghost"
+                                text: decisionRow.expanded ? qsTr("Hide decision details") : qsTr("Decision details")
+                                onClicked: decisionRow.expanded = !decisionRow.expanded
+                            }
+                            Copy {
+                                visible: decisionRow.expanded
+                                text: [qsTr("Mode: %1").arg(page.modeLabel(decisionRow.modelData.mode || decisionRow.modelData.effective_mode)), qsTr("Decision layer: %1").arg(decisionRow.modelData.layer || "—"), qsTr("Matched rules: %1").arg((decisionRow.modelData.rule_ids || []).join(", ") || "—"), qsTr("Task: %1").arg(decisionRow.modelData.task_id || decisionRow.modelData.task || decisionRow.modelData.session_id || "—"), decisionRow.verdict.reason, decisionRow.verdict.model, decisionRow.verdict.latency_ms !== undefined ? qsTr("Reviewer latency: %1 ms").arg(decisionRow.verdict.latency_ms) : ""].filter(Boolean).join("\n")
+                                font.pixelSize: 12
+                            }
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    visible: page.tab === "advanced"
+                    Layout.fillWidth: true
+                    spacing: 20
+                    Heading {
+                        text: qsTr("Advanced security")
+                    }
+                    Copy {
+                        text: qsTr("Inspect exact policy matches, legacy rules and stop switches. Normal setup lives in Overview, Rules and Access.")
+                    }
+                    Panel {
+                        Heading {
+                            text: qsTr("Explain a decision")
+                            font.pixelSize: 15
+                        }
+                        Copy {
+                            text: qsTr("Inspect Core's policy for a proposed action without executing it.")
+                            font.pixelSize: 12
+                        }
+                        CindroTextField {
+                            id: toolField
+                            objectName: "explainTool"
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Tool identifier")
+                            Accessible.name: placeholderText
+                        }
+                        CindroTextField {
+                            id: targetField
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Target resource (optional)")
+                            Accessible.name: placeholderText
+                        }
+                        CindroTextArea {
+                            id: argsField
+                            Layout.fillWidth: true
+                            implicitHeight: Math.max(80, contentHeight + 20)
+                            placeholderText: qsTr("Arguments as JSON (optional)")
+                            Accessible.name: placeholderText
+                            wrapMode: TextEdit.Wrap
+                        }
+                        Btn {
+                            objectName: "explainAction"
+                            text: qsTr("Explain")
+                            enabledBtn: page.online && !page.pending && !!toolField.text.trim()
+                            onClicked: {
+                                const a = {
+                                    tool: toolField.text.trim(),
+                                    actor: page.selectedAgent
+                                };
+                                if (targetField.text.trim())
+                                    a.target = targetField.text.trim();
+                                try {
+                                    if (argsField.text.trim())
+                                        a.args = JSON.parse(argsField.text);
+                                } catch (e) {
+                                    page.errorText = qsTr("Arguments must be valid JSON.");
+                                    return;
+                                }
+                                page.call("policy.explain", {
+                                    action: a
+                                });
+                            }
+                        }
+                        Copy {
+                            visible: !!page.explainResult
+                            text: page.explainResult ? [page.explainResult.decision, page.explainResult.reason, qsTr("Layer: %1").arg(page.explainResult.layer || "—"), qsTr("Rules: %1").arg((page.explainResult.rule_ids || []).join(", ") || "—")].join("\n") : ""
+                        }
+                    }
+                    Panel {
+                        Heading {
+                            text: qsTr("Deterministic policy rules")
+                            font.pixelSize: 15
+                        }
+                        Copy {
+                            text: qsTr("Existing exact tool restrictions are preserved. Prefer natural-language rules for everyday configuration.")
+                            font.pixelSize: 12
+                        }
+                        Copy {
+                            visible: (page.doc.rules || []).length === 0
+                            text: qsTr("No additional exact policy rules.")
+                            color: Tokens.faint
+                        }
+                        Repeater {
+                            model: page.doc.rules || []
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Copy {
+                                    text: [modelData.id, modelData.layer, JSON.stringify(modelData.match || {})].join(" · ")
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Btn {
+                                    small: true
+                                    text: qsTr("Remove exact rule")
+                                    enabledBtn: page.online && !page.pending
+                                    onClicked: page.call("policy.rules.remove", {
+                                        id: modelData.id
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    Panel {
+                        Heading {
+                            text: qsTr("Task authorizations")
+                            font.pixelSize: 15
+                        }
+                        Copy {
+                            visible: page.activeScopes.length === 0
+                            text: qsTr("No active routine task scopes returned by Core.")
+                            color: Tokens.faint
+                        }
+                        Repeater {
+                            model: page.activeScopes
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Copy {
+                                    text: [modelData.bot_name, modelData.objective].filter(Boolean).join(" · ")
+                                    color: Tokens.fg
+                                }
+                                Copy {
+                                    text: qsTr("Expires %1").arg(new Date(modelData.expires_at).toLocaleString())
+                                    font.pixelSize: 12
+                                }
+                            }
+                        }
+                    }
+                    Panel {
+                        Heading {
+                            text: qsTr("Legacy tool and application restrictions")
+                            font.pixelSize: 15
+                        }
+                        Copy {
+                            text: qsTr("Explicit rules from earlier versions remain enforceable. These are additional restrictions, independent of the global approval mode. Change only rules you recognize.")
+                            font.pixelSize: 12
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Copy {
+                                text: qsTr("Default for unmatched tools")
+                            }
+                            CindroComboBox {
+                                Layout.preferredWidth: 130
+                                model: ["allow", "ask", "deny"]
+                                currentIndex: model.indexOf(page.legacyPolicy["default"] || "allow")
+                                enabled: page.online
+                                Accessible.name: qsTr("Legacy unmatched tool policy")
+                                onActivated: bridge.policySetDefault(currentText)
+                            }
+                        }
+                        Repeater {
+                            model: page.legacyPolicy.rules || []
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Divider {}
+                                Copy {
+                                    text: [modelData.action, modelData.tool || "*", modelData.app, modelData.note].filter(Boolean).join(" · ")
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                                Btn {
+                                    small: true
+                                    text: qsTr("Remove legacy restriction")
+                                    enabledBtn: page.online
+                                    onClicked: bridge.policyRemove(modelData.id)
+                                }
+                            }
+                        }
+                        Copy {
+                            visible: (page.legacyPolicy.rules || []).length === 0
+                            text: qsTr("No legacy tool restrictions.")
+                            color: Tokens.faint
+                        }
+                        Divider {}
+                        CindroTextField {
+                            id: legacyTool
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Tool pattern (for example browser_*)")
+                            Accessible.name: placeholderText
+                        }
+                        CindroTextField {
+                            id: legacyApp
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Application pattern (optional)")
+                            Accessible.name: placeholderText
+                        }
+                        CindroTextField {
+                            id: legacyNote
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Explain this restriction")
+                            Accessible.name: placeholderText
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            CindroComboBox {
+                                id: legacyAction
+                                model: ["ask", "deny", "allow"]
+                                Accessible.name: qsTr("Legacy rule decision")
+                            }
+                            Btn {
+                                text: qsTr("Add legacy rule")
+                                enabledBtn: page.online && !!legacyTool.text.trim()
+                                onClicked: {
+                                    bridge.policyAdd(legacyTool.text.trim(), legacyApp.text.trim(), legacyAction.currentText, legacyNote.text.trim());
+                                    legacyTool.clear();
+                                    legacyApp.clear();
+                                    legacyNote.clear();
+                                }
+                            }
+                        }
+                    }
+                    Panel {
+                        Heading {
+                            text: qsTr("Stop switches")
+                            font.pixelSize: 15
+                        }
+                        Copy {
+                            text: qsTr("Stops remain effective in every approval mode. Resume only the access you intend to restore.")
+                            font.pixelSize: 12
+                        }
+                        Copy {
+                            visible: page.switches.length === 0
+                            text: qsTr("No targeted stop switches are active.")
+                            color: Tokens.faint
+                        }
+                        Repeater {
+                            model: page.switches
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Copy {
+                                    text: [modelData.scope, modelData.id, modelData.reason].filter(Boolean).join(" · ")
+                                    color: Tokens.amber
+                                }
+                                Btn {
+                                    small: true
+                                    text: qsTr("Resume this target")
+                                    enabledBtn: page.online
+                                    onClicked: bridge.killSwitch(modelData.scope, modelData.id, false)
+                                }
+                            }
+                        }
+                        ModelChoice {
+                            id: stopScope
+                            label: qsTr("Target type")
+                            key: "agent"
+                            options: [
+                                {
+                                    key: "agent",
+                                    label: qsTr("Bot")
+                                },
+                                {
+                                    key: "device",
+                                    label: qsTr("Device")
+                                },
+                                {
+                                    key: "tool",
+                                    label: qsTr("Tool group")
+                                },
+                                {
+                                    key: "domain",
+                                    label: qsTr("Domain")
+                                }
+                            ]
+                            onPicked: value => key = value
+                        }
+                        CindroTextField {
+                            id: stopTarget
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Exact target identifier")
+                            Accessible.name: placeholderText
+                        }
+                        Btn {
+                            text: qsTr("Stop target")
+                            variant: "danger"
+                            enabledBtn: page.online && !!stopTarget.text.trim()
+                            onClicked: {
+                                bridge.killSwitch(stopScope.key, stopTarget.text.trim(), true);
+                                stopTarget.clear();
+                            }
+                        }
+                    }
+                    Loader {
+                        Layout.fillWidth: true
+                        active: page.tab === "advanced"
+                        sourceComponent: CoreSettings {
+                            section: "security"
+                            narrow: page.narrow
+                            onOpenSection: name => {
+                                page.openTab(name === "permissions" ? "overview" : "access");
+                                if (name === "devices")
+                                    page.accessTab = "devices";
+                            }
+                        }
+                        Layout.preferredHeight: active ? 540 : 0
+                    }
+                    Copy {
+                        text: page.modeInfo.rev !== undefined ? qsTr("Policy revision %1").arg(page.modeInfo.rev) : ""
+                        color: Tokens.faint
+                        font.family: Theme.fontMono
+                        font.pixelSize: 11
+                    }
+                }
             }
-            Text {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: !bridge.connected ? qsTr("Core is disconnected")
-                    : (page.judgeChecking ? qsTr("Checking the configured judge") : page.judgeHealth.reason)
-                    + (page.judge.desktop ? "  ·  " + page.judge.desktop : "")
-                    + (page.judgeHealth.last_check_ms ? "\n" + qsTr("Last checked %1")
-                        .arg(new Date(page.judgeHealth.last_check_ms).toLocaleString()) : "")
-                    + (page.judgeHealth.latency_ms >= 0 ? qsTr(" · %1 ms").arg(page.judgeHealth.latency_ms) : "")
-                    + (page.judge.warning ? "\n" + page.judge.warning : "")
-                color: ["offline", "unavailable", "configuration_error"].includes(page.judgeHealth.state)
-                    ? Theme.danger : Theme.textMuted
-                font.family: Theme.fontSans; font.pixelSize: 12
+        }
+    }
+
+    CindroDialog {
+        id: runDialog
+        objectName: "runEverythingDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(500, page.width - 32)
+        modal: true
+        height: Math.min(page.height - 32, runBody.implicitHeight + topPadding + bottomPadding + implicitHeaderHeight + spacing * 2)
+        title: qsTr("Run Everything")
+        contentItem: ScrollView {
+            id: runScroll
+            contentWidth: availableWidth
+            ColumnLayout {
+                id: runBody
+                width: runScroll.availableWidth
+                spacing: 14
+                Copy {
+                    text: qsTr("Actions within granted access will run without discretionary review. Explicit Always ask and Never allow rules, revocation, emergency stops and required local device consent still apply.")
+                }
+                Copy {
+                    visible: page.semanticRules.length > 0
+                    text: qsTr("These contextual rules require a reviewer. Revise or disable them in Rules before selecting Run Everything.")
+                    color: Tokens.amber
+                }
+                Copy {
+                    visible: page.indirectRules.length > 0
+                    text: qsTr("The following explicit restrictions are enforced directly for recognized actions. Opaque browser or terminal changes may still require approval to ensure they do not violate these rules.")
+                    color: Tokens.amber
+                }
+                ScrollView {
+                    visible: page.runModeRules.length > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(180, semanticRuleList.implicitHeight)
+                    contentWidth: availableWidth
+                    ColumnLayout {
+                        id: semanticRuleList
+                        width: parent.width
+                        spacing: 10
+                        Repeater {
+                            model: page.runModeRules
+                            delegate: Copy {
+                                required property var modelData
+                                text: modelData.text
+                                color: Tokens.fg
+                                font.pixelSize: 12
+                            }
+                        }
+                    }
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Btn {
+                        text: qsTr("Keep current mode")
+                        onClicked: runDialog.close()
+                    }
+                    Btn {
+                        objectName: "confirmRunEverything"
+                        text: qsTr("Use Run Everything")
+                        variant: "pri"
+                        enabledBtn: page.online && !page.pending && page.semanticRules.length === 0
+                        onClicked: {
+                            runDialog.close();
+                            page.call("policy.mode.set", {
+                                mode: "Run Everything"
+                            });
+                        }
+                    }
+                    Btn {
+                        visible: page.semanticRules.length > 0
+                        text: qsTr("Review contextual rules")
+                        onClicked: {
+                            runDialog.close();
+                            page.openTab("rules");
+                        }
+                    }
+                }
             }
-            RowLayout {
-                Layout.fillWidth: true; spacing: 8
-                PolicyCombo { id: jProv; implicitWidth: 150; model: ["anthropic", "openai", "gemini", "openai_compatible", "codex_cli", "claude_cli"] }
-                CindroTextField { id: jModel; Layout.fillWidth: true; placeholderText: qsTr("Model") }
-            }
-            CindroTextField {
-                id: jUrl
-                Layout.fillWidth: true
-                visible: jProv.currentText === "openai_compatible"
-                placeholderText: qsTr("API base URL, for example https://host/v1")
-            }
-            CindroTextField {
-                id: jKey
-                Layout.fillWidth: true
-                visible: jUrl.visible
-                echoMode: TextInput.Password
-                placeholderText: qsTr("API key (optional, blank keeps this endpoint’s key)")
+        }
+    }
+    CindroDialog {
+        id: adoptDialog
+        property string botId: ""
+        property string botName: ""
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(480, page.width - 32)
+        modal: true
+        title: qsTr("Use global approval behavior?")
+        contentItem: ColumnLayout {
+            spacing: 14
+            Copy {
+                text: qsTr("This removes %1's explicit mode override and supervised restriction. Its access grants, hard restrictions and required consent stay in place.").arg(adoptDialog.botName)
             }
             Flow {
                 Layout.fillWidth: true
                 spacing: 8
-                PolicyCombo {
-                    id: judgeEffort
-                    Accessible.name: qsTr("Judge reasoning effort")
-                    visible: ["codex_cli", "claude_cli"].includes(jProv.currentText)
-                        || (jProv.currentText === "openai" && /^(gpt-5|o[1-9])/.test(jModel.text.trim()))
-                    model: ["low", "medium", "high"]
-                    currentIndex: 1
+                Btn {
+                    text: qsTr("Cancel")
+                    onClicked: adoptDialog.close()
                 }
-                Widgets.PillButton {
-                    label: qsTr("Save judge")
-                    enabledBtn: bridge.connected && jModel.text.trim().length > 0 && (!jUrl.visible || jUrl.text.trim().length > 0)
+                Btn {
+                    text: qsTr("Use global behavior")
+                    variant: "pri"
                     onClicked: {
-                        const params = { profile: { provider: jProv.currentText, model: jModel.text.trim() } }
-                        if (judgeEffort.visible)
-                            params.profile.effort = judgeEffort.currentText
-                        if (jUrl.visible) {
-                            params.profile.base_url = jUrl.text.trim()
-                            if (jKey.text.trim().length) params.api_key = jKey.text.trim()
-                        }
-                        bridge.policyCall("judge.profile.set", params)
+                        adoptDialog.close();
+                        page.call("policy.mode.set", {
+                            bot_id: adoptDialog.botId,
+                            mode: "inherit",
+                            adopt_global: true
+                        });
                     }
                 }
-                Widgets.PillButton {
-                    label: page.judgeChecking ? qsTr("Checking connection…") : qsTr("Check connection")
-                    enabledBtn: bridge.connected && !!page.judge.profile && !page.judgeChecking
-                    onClicked: {
-                        page.judgeTestError = ""
-                        page.judgeChecking = true
-                        bridge.policyCall(page.judge.state ? "judge.check" : "judge.profile.test", {})
-                    }
+            }
+        }
+    }
+    CindroDialog {
+        id: deleteDialog
+        property string ruleId: ""
+        property string ruleLabel: ""
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(480, page.width - 32)
+        modal: true
+        height: Math.min(page.height - 32, deleteBody.implicitHeight + topPadding + bottomPadding + implicitHeaderHeight + spacing * 2)
+        title: qsTr("Delete this rule?")
+        contentItem: ScrollView {
+            id: deleteScroll
+            contentWidth: availableWidth
+            ColumnLayout {
+                id: deleteBody
+                width: deleteScroll.availableWidth
+                spacing: 14
+                Copy {
+                    text: deleteDialog.ruleLabel
+                    color: Tokens.fg
                 }
-                Widgets.PillButton { label: "Promote"; visible: page.judge.shadow !== false && !!page.judge.profile
-                    onClicked: bridge.policyCall("judge.promote", {}) }
-                Widgets.PillButton { label: "Back to shadow"; visible: page.judge.shadow === false
-                    onClicked: bridge.policyCall("judge.demote", {}) }
-            }
-            Text {
-                Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: qsTr("A new judge records decisions in shadow mode. Promotion requires a passing safety evaluation and fingerprint approval.")
-                color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 11
-            }
-            Text {
-                Layout.fillWidth: true; wrapMode: Text.Wrap
-                visible: !!page.judgeTestError
-                text: page.judgeTestError
-                textFormat: Text.PlainText
-                color: Theme.amber; font.family: Theme.fontSans; font.pixelSize: 12
-            }
-
-            // ---- E09.03 constitution ---------------------------------------------------
-            Text { text: "CONSTITUTION"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
-            Repeater {
-                model: page.constitution
-                delegate: RowLayout {
-                    id: crow
-                    required property var modelData
-                    Layout.fillWidth: true; spacing: 8
-                    Text { text: crow.modelData.kind === "hard" ? "HARD" : "PREF"; Layout.preferredWidth: 40
-                           color: crow.modelData.kind === "hard" ? Theme.danger : Theme.textMuted
-                           font.family: Theme.fontDisplay; font.pixelSize: 10 }
-                    Text { Layout.fillWidth: true; text: crow.modelData.text; wrapMode: Text.Wrap
-                           color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12 }
-                    Widgets.PillButton { label: "Remove"; onClicked: bridge.policyCall("constitution.remove", { "id": crow.modelData.id }) }
+                Copy {
+                    text: qsTr("This rule will no longer affect security decisions.")
                 }
-            }
-            RowLayout {
-                Layout.fillWidth: true; spacing: 8
-                PolicyCombo { id: cKind; model: ["preference", "hard"]; implicitWidth: 110 }
-                CindroTextField { id: cText; Layout.fillWidth: true; placeholderText: "e.g. Never restart production VMs on weekends"
-                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                Widgets.PillButton { label: "Add rule"; enabledBtn: bridge.connected && cText.text.trim().length > 0
-                    onClicked: { bridge.policyCall("constitution.set", { "rule": { "id": "R" + Date.now().toString(36),
-                                     "kind": cKind.currentText, "text": cText.text.trim() } }); cText.text = "" } }
-            }
-
-            // ---- E09.05 decisions: every decision explainable -------------------------
-            Text { text: "RECENT DECISIONS"; color: Theme.accent; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
-            Repeater {
-                model: page.decisions
-                delegate: Rectangle {
-                    id: drow
-                    required property var modelData
+                Flow {
                     Layout.fillWidth: true
-                    radius: Theme.radiusSm; color: Theme.panelSoft
-                    border.width: 1
-                    border.color: drow.modelData.decision === "deny" ? Theme.dangerDim
-                                  : drow.modelData.decision === "ask" ? Theme.amberDim : Theme.hairlineSoft
-                    implicitHeight: dcol.implicitHeight + 14
-                    ColumnLayout {
-                        id: dcol
-                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 7
-                        spacing: 2
-                        Text {
-                            Layout.fillWidth: true; elide: Text.ElideRight
-                            text: ("" + drow.modelData.decision).toUpperCase() + "  " + drow.modelData.tool
-                                  + (drow.modelData.target ? " → " + drow.modelData.target : "")
-                                  + "   by " + (drow.modelData.actor || "?")
-                            textFormat: Text.PlainText
-                            color: Theme.text; font.family: Theme.fontMono; font.pixelSize: 11
-                        }
-                        Text {
-                            Layout.fillWidth: true; wrapMode: Text.Wrap
-                            text: (drow.modelData.reason || "") + "  ·  rule " + ((drow.modelData.rule_ids || []).join(", ") || "—")
-                                  + "  ·  " + drow.modelData.layer
-                                  + (drow.modelData.judge ? ("  ·  judge (" + (drow.modelData.judge.shadow ? "shadow" : "live") + ", "
-                                     + (drow.modelData.judge.verdict.model || "?") + "): " + drow.modelData.judge.verdict.verdict
-                                     + " — " + drow.modelData.judge.verdict.reason) : "")
-                            textFormat: Text.PlainText
-                            color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11
-                        }
-                        Text {
-                            Layout.fillWidth: true; elide: Text.ElideRight
-                            visible: !!(drow.modelData.card && drow.modelData.card.detail)
-                            text: drow.modelData.card && drow.modelData.card.detail ? ("would change: " + ("" + drow.modelData.card.detail.text).replace(/\s+/g, " ").slice(0, 160)) : ""
-                            textFormat: Text.PlainText
-                            color: Theme.textFaint; font.family: Theme.fontMono; font.pixelSize: 10
+                    spacing: 8
+                    Btn {
+                        text: qsTr("Cancel")
+                        onClicked: deleteDialog.close()
+                    }
+                    Btn {
+                        text: qsTr("Delete rule")
+                        variant: "danger"
+                        onClicked: {
+                            deleteDialog.close();
+                            page.call("constitution.remove", {
+                                id: deleteDialog.ruleId
+                            });
                         }
                     }
                 }
             }
-
-            }
-
-            // ---- E11.07 stop switches (no fingerprint to stop) ---------------------
-            Text { text: "STOP SWITCHES"; color: Theme.danger; font.family: Theme.fontDisplay; font.pixelSize: 11; font.letterSpacing: Theme.trackMid }
-            Connections {
-                target: bridge
-                function onSecurityLoaded(switches, incidents, globalStop) { page.switches = switches; page.incidents = incidents }
-            }
-            Repeater {
-                model: page.switches
-                delegate: Rectangle {
-                    id: swrow
-                    required property var modelData
+        }
+    }
+    CindroDialog {
+        id: ruleDialog
+        objectName: "securityRuleDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(580, page.width - 32)
+        height: Math.min(700, page.height - 32)
+        modal: true
+        title: page.ruleDraft.text ? qsTr("Edit security rule") : qsTr("Add a security rule")
+        closePolicy: Popup.CloseOnEscape
+        onClosed: {
+            page.ruleError = "";
+            page.rulePreview = null;
+        }
+        contentItem: ScrollView {
+            id: ruleScroll
+            contentWidth: availableWidth
+            ColumnLayout {
+                id: ruleBody
+                width: ruleScroll.availableWidth
+                spacing: 14
+                Copy {
+                    text: qsTr("Write it as you would explain it. Preview how Core will enforce it before saving.")
+                }
+                CindroComboBox {
+                    id: ruleCategory
+                    objectName: "ruleCategory"
                     Layout.fillWidth: true
-                    radius: Theme.radiusSm; color: Theme.panelSoft
-                    border.width: 1; border.color: Theme.dangerDim
-                    implicitHeight: 40
-                    RowLayout {
-                        anchors.fill: parent; anchors.margins: 8; spacing: 10
-                        Text { text: ("" + swrow.modelData.scope).toUpperCase(); Layout.preferredWidth: 60
-                               color: Theme.danger; font.family: Theme.fontDisplay; font.pixelSize: 11 }
-                        Text { Layout.fillWidth: true; text: swrow.modelData.id + (swrow.modelData.reason ? "  ·  " + swrow.modelData.reason : "")
-                               elide: Text.ElideRight; color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 12 }
-                        Widgets.PillButton { label: "Turn back on"; onClicked: bridge.killSwitch(swrow.modelData.scope, swrow.modelData.id, false) }
-                    }
+                    model: [qsTr("Always ask"), qsTr("Allow without asking"), qsTr("Never allow")]
+                    Accessible.name: qsTr("Rule category")
+                    onActivated: page.rulePreviewed = false
                 }
-            }
-            RowLayout {
-                visible: page.advanced
-                Layout.fillWidth: true; spacing: 8
-                PolicyCombo { id: swScope; model: ["agent", "device", "tool", "domain"] }
-                CindroTextField { id: swId; Layout.fillWidth: true; placeholderText: "agent name / device id / tool group (mail) / domain (school)"
-                            color: Theme.text; placeholderTextColor: Theme.textFaint; font.pixelSize: 12
-                            background: Rectangle { radius: Theme.radiusSm; color: Theme.surfaceInput; border.width: 1; border.color: Theme.hairlineSoft } }
-                Widgets.PillButton { label: "Stop"; enabledBtn: bridge.connected && swId.text.trim().length > 0
-                                     onClicked: { bridge.killSwitch(swScope.currentText, swId.text.trim(), true); swId.text = "" } }
-            }
-
-            // ---- grants ------------------------------------------------------------
-            Text { text: qsTr("Standing permissions"); color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; font.weight: Font.DemiBold }
-            Repeater {
-                model: page.doc.standing || []
-                delegate: Rectangle {
-                    id: grow
-                    required property var modelData
+                CindroTextArea {
+                    id: ruleText
+                    objectName: "ruleText"
                     Layout.fillWidth: true
-                    radius: Theme.radiusSm; color: Theme.panelSoft
-                    border.width: 1; border.color: Theme.hairlineSoft
-                    implicitHeight: grantRow.implicitHeight + 16
-                    RowLayout {
-                        id: grantRow
-                        anchors.fill: parent; anchors.margins: 8; spacing: 10
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 4
-                            Text {
-                                Layout.fillWidth: true
-                                text: grow.modelData.tool + (grow.modelData.target ? " · " + grow.modelData.target : "")
-                                textFormat: Text.PlainText
-                                color: Theme.text; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: [grow.modelData.actor ? page.agentLabel(grow.modelData.actor) : qsTr("Legacy grant"),
-                                       grow.modelData.task ? qsTr("For one task") : qsTr("Standing"),
-                                       grow.modelData.until ? qsTr("Expires %1").arg(new Date(grow.modelData.until).toLocaleString()) : ""]
-                                      .filter(Boolean).join(" · ")
-                                textFormat: Text.PlainText
-                                color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
-                            }
-                        }
-                        Widgets.PillButton {
-                            label: qsTr("Revoke"); enabledBtn: bridge.connected
-                            onClicked: bridge.policyCall("grants.revoke", { "id": grow.modelData.id })
-                        }
+                    implicitHeight: Math.max(120, contentHeight + 20)
+                    wrapMode: TextEdit.Wrap
+                    placeholderText: qsTr("Ask me before spending money.")
+                    Accessible.name: qsTr("Natural-language rule")
+                    onTextChanged: page.rulePreviewed = false
+                    Keys.onTabPressed: event => {
+                        ruleActor.focusControl();
+                        event.accepted = true;
+                    }
+                    Keys.onBacktabPressed: event => {
+                        ruleCategory.forceActiveFocus();
+                        event.accepted = true;
                     }
                 }
-            }
-            Text {
-                visible: (page.doc.standing || []).length === 0
-                text: "No grants. “Always allow” on an approval card creates one; revoke it here."
-                color: Theme.textFaint; font.family: Theme.fontSans; font.pixelSize: 12
+                ModelChoice {
+                    id: ruleActor
+                    objectName: "ruleScope"
+                    label: qsTr("Applies to")
+                    key: ""
+                    options: [
+                        {
+                            key: "",
+                            label: qsTr("All bots")
+                        }
+                    ].concat(page.effectiveBots.map(b => ({
+                                key: b.id,
+                                label: b.name || b.id
+                            })))
+                    onPicked: value => {
+                        key = value;
+                        page.rulePreviewed = false;
+                    }
+                }
+                CindroCheckBox {
+                    id: ruleEnabled
+                    objectName: "ruleEnabled"
+                    text: qsTr("Enable this rule")
+                    checked: true
+                    onClicked: page.rulePreviewed = false
+                }
+                Copy {
+                    visible: !!page.ruleError
+                    text: page.ruleError
+                    color: Tokens.red
+                }
+                Panel {
+                    visible: !!page.rulePreview
+                    Heading {
+                        text: qsTr("How this rule will work")
+                        font.pixelSize: 14
+                    }
+                    Copy {
+                        text: page.rulePreview ? (page.rulePreview.rule || page.rulePreview).interpretation || qsTr("Contextual interpretation requires an active reviewer.") : ""
+                    }
+                    Copy {
+                        text: page.rulePreview && (page.rulePreview.rule || page.rulePreview).enforcement === "deterministic" ? qsTr("Enforced directly by Core") : qsTr("Requires an active independent reviewer")
+                        color: page.rulePreview && (page.rulePreview.rule || page.rulePreview).enforcement === "deterministic" ? Tokens.green : Tokens.amber
+                        font.pixelSize: 12
+                    }
+                    Copy {
+                        visible: page.rulePreview && (page.rulePreview.conflicts || []).length > 0
+                        text: page.rulePreview ? page.conflictSummary(page.rulePreview.conflicts || [], page.ruleDraft.id) + "\n" + qsTr("Never allow takes precedence, then Always ask.") : ""
+                        color: Tokens.amber
+                        font.pixelSize: 12
+                    }
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Btn {
+                        objectName: "previewRule"
+                        text: page.pending === "constitution.preview" ? qsTr("Checking…") : qsTr("Preview rule")
+                        enabledBtn: page.online && !page.pending && !!ruleText.text.trim()
+                        onClicked: page.previewRule()
+                    }
+                    Btn {
+                        objectName: "saveRule"
+                        text: page.pending === "constitution.set" ? qsTr("Saving…") : qsTr("Save rule")
+                        variant: "pri"
+                        enabledBtn: page.online && !page.pending && page.rulePreviewed
+                        onClicked: page.saveRule()
+                    }
+                    Btn {
+                        text: qsTr("Cancel")
+                        enabledBtn: !page.pending
+                        onClicked: ruleDialog.close()
+                    }
+                }
             }
         }
     }

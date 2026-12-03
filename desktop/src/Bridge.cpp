@@ -1,4 +1,5 @@
 #include "Bridge.h"
+#include "jarvis/ControlTokens.h"
 #include <algorithm>
 #include "FrameProvider.h"
 #include "jarvis/CliResolve.h"
@@ -939,6 +940,7 @@ void Bridge::onConnected()
 
 void Bridge::onSessionReady()
 {
+    ++m_sessionCreateReceiptGeneration;
     const bool resumed = m_everConnected;
     m_everConnected = true;
     if (!m_remoteMode)
@@ -978,7 +980,10 @@ void Bridge::onSessionReady()
     flushOutbox();
     // A first message typed offline into a fresh chat: its session.create was
     // dropped while unreachable — create it now; the reply flushes the text.
-    if (m_sessionId.isEmpty() && !m_pendingText.isEmpty())
+    if (!m_pendingSessionCreateApproval.isEmpty() && m_creatingSession)
+        request(QStringLiteral("approval.status"), {{QStringLiteral("approval_id"), m_pendingSessionCreateApproval}},
+                QStringLiteral("__session_create_receipt__:") + m_pendingSessionCreateApproval);
+    else if (m_sessionId.isEmpty() && !m_pendingText.isEmpty())
         createSession(QString(), QString(), QString());
     if (m_remoteMode) {
         m_liveTicks = 0;
@@ -1221,6 +1226,8 @@ void Bridge::createSession(const QString &profile, const QString &brain, const Q
         params.insert(QStringLiteral("brain"), brain);
     if (!model.isEmpty())
         params.insert(QStringLiteral("model"), model);
+    m_pendingSessionCreateApproval.clear();
+    m_pendingSessionCreateContext.clear();
     m_creatingSession = true;  // ignore our own session.opened echo until the reply
     request(QStringLiteral("session.create"), params);
 }
@@ -1233,6 +1240,8 @@ void Bridge::startAgentChat(const QString &agent)
     // The daemon resolves the agent's brain/model/profile from its AGENT.md and
     // injects its system prompt; we pass only the agent name.
     params.insert(QStringLiteral("agent"), agent.trimmed());
+    m_pendingSessionCreateApproval.clear();
+    m_pendingSessionCreateContext.clear();
     m_creatingSession = true;
     request(QStringLiteral("session.create"), params);
 }
@@ -1244,6 +1253,11 @@ void Bridge::sendMessage(const QString &text)
 
 void Bridge::sendMessageWithImages(const QString &text, const QVariantList &images)
 {
+    sendMessageWithTaskScope(text, images, false);
+}
+
+void Bridge::sendMessageWithTaskScope(const QString &text, const QVariantList &images, bool replaceTaskScope)
+{
     if (m_sessionId.isEmpty()) {
         // NO BUTTONS: the composer fires createSession() (async) right before this.
         // The session id hasn't arrived yet, so don't error — QUEUE the message and
@@ -1251,18 +1265,22 @@ void Bridge::sendMessageWithImages(const QString &text, const QVariantList &imag
         // (Auto-creates the session + its computer-use desktop on the first turn.)
         m_pendingText = text;
         m_pendingImages = images;
+        m_pendingReplaceTaskScope = replaceTaskScope;
         setStatus(QStringLiteral("starting session…"));
         return;
     }
-    queueMessageFor(m_sessionId, text, images);
+    queueMessageFor(m_sessionId, text, images, replaceTaskScope);
 }
 
-void Bridge::queueMessageFor(const QString &sessionId, const QString &text, const QVariantList &images)
+void Bridge::queueMessageFor(const QString &sessionId, const QString &text, const QVariantList &images,
+                             bool replaceTaskScope)
 {
     QVariantMap params;
     params.insert(QStringLiteral("session_id"), sessionId);
     params.insert(QStringLiteral("text"), text);
     params.insert(QStringLiteral("time_zone"), QString::fromUtf8(QTimeZone::systemTimeZoneId()));
+    if (replaceTaskScope)
+        params.insert(QStringLiteral("replace_task_scope"), true);
     if (!images.isEmpty()) {
         // Strip the QML-only preview thumbnails — the daemon wants {mime,b64}.
         QVariantList wire;
@@ -1407,6 +1425,12 @@ void Bridge::openSession(const QString &sessionId)
 {
     if (sessionId.isEmpty())
         return;
+    m_pendingSessionCreateApproval.clear();
+    m_pendingSessionCreateContext.clear();
+    m_creatingSession = false;
+    m_pendingText.clear();
+    m_pendingImages.clear();
+    m_pendingReplaceTaskScope = false;
     m_sessionId = sessionId;
     refreshRemoteMirror();
     emit sessionIdChanged();
@@ -1486,11 +1510,15 @@ void Bridge::deleteSession(const QString &sessionId)
 
 void Bridge::newSession()
 {
+    m_pendingSessionCreateApproval.clear();
+    m_pendingSessionCreateContext.clear();
+    m_creatingSession = false;
     // Forget the current session WITHOUT touching the daemon: the next createSession
     // (fired by the composer on first send) will spin up a brand-new one. Also drop
     // any queued first-turn text so it can't land in a future unrelated session.
     m_pendingText.clear();
     m_pendingImages.clear();
+    m_pendingReplaceTaskScope = false;
     setHistoryPaging(false, false, -1);
     setSessionMeta(QString(), QString());
     if (!m_sessionId.isEmpty()) {
@@ -2612,10 +2640,12 @@ void Bridge::policyCall(const QString &method, const QVariantMap &params)
         QStringLiteral("grants.revoke"), QStringLiteral("grants.set_agent"),
         // E09
         QStringLiteral("policy.decisions"), QStringLiteral("judge.status"), QStringLiteral("judge.profile.set"),
-        QStringLiteral("judge.check"), QStringLiteral("judge.profile.test"),
+        QStringLiteral("judge.check"), QStringLiteral("judge.profile.test"), QStringLiteral("judge.eval.run"),
+        QStringLiteral("security.overview"), QStringLiteral("security.diagnostics"), QStringLiteral("security.activity"),
+        QStringLiteral("session.workspace.get"), QStringLiteral("session.workspace.set"),
         QStringLiteral("intent.active"),
         QStringLiteral("judge.promote"), QStringLiteral("judge.demote"), QStringLiteral("constitution.list"),
-        QStringLiteral("constitution.set"), QStringLiteral("constitution.remove"), QStringLiteral("constitution.rollback"),
+        QStringLiteral("constitution.preview"), QStringLiteral("constitution.set"), QStringLiteral("constitution.remove"), QStringLiteral("constitution.rollback"),
         // E24.07 MCP Studio
         QStringLiteral("mcp.studio.matrix"), QStringLiteral("mcp.studio.native"),
         QStringLiteral("mcp.studio.devices"), QStringLiteral("mcp.provider.approve"), QStringLiteral("mcp.provider.rotate_start"),
@@ -4057,6 +4087,8 @@ void Bridge::startCoworker(const QString &brain, const QString &model)
         params.insert(QStringLiteral("model"), model);
     // Tag the request so the response handler knows to wire up the co-worker
     // session + auto-start the agent-desktop mirror.
+    m_pendingSessionCreateApproval.clear();
+    m_pendingSessionCreateContext.clear();
     m_creatingSession = true;
     request(QStringLiteral("session.create"), params, QStringLiteral("coworker:agent"));
 }
@@ -4084,6 +4116,8 @@ void Bridge::takeOver(const QString &brain, const QString &model)
         params.insert(QStringLiteral("model"), model);
     // target="real" is approval/biometric gated by the daemon; the driving flag
     // only flips once the daemon confirms via a driving.state event.
+    m_pendingSessionCreateApproval.clear();
+    m_pendingSessionCreateContext.clear();
     m_creatingSession = true;
     request(QStringLiteral("session.create"), params, QStringLiteral("coworker:real"));
 }
@@ -5425,6 +5459,38 @@ void Bridge::onTextMessageReceived(const QString &message)
             emit policyChanged();
             return;
         }
+        if (evn == QStringLiteral("security.configuration_applied")) {
+            const QJsonObject data = obj.value(QStringLiteral("data")).toObject();
+            const QString approval = data.value(QStringLiteral("approval_id")).toString();
+            if (data.value(QStringLiteral("method")) == QStringLiteral("session.create")
+                && !approval.isEmpty() && approval == m_pendingSessionCreateApproval && m_creatingSession) {
+                // Only the desktop that initiated this exact create may adopt
+                // it. Reuse the normal subscription/queued-message path after
+                // Core confirms the authorized operation actually applied.
+                const int resumed = nextId();
+                m_pending.insert(resumed, QStringLiteral("session.create"));
+                m_pendingCtx.insert(resumed, m_pendingSessionCreateContext);
+                m_pendingSessionCreateApproval.clear();
+                m_pendingSessionCreateContext.clear();
+                const bool applied = data.value(QStringLiteral("ok")).toBool();
+                handleResponse(resumed, applied, data.value(QStringLiteral("result")).toObject().toVariantMap(),
+                    {{QStringLiteral("code"), QStringLiteral("authorization_failed")},
+                     {QStringLiteral("message"), data.value(QStringLiteral("error")).toString()}});
+            }
+            emit securityConfigurationApplied(data.value(QStringLiteral("method")).toString(),
+                data.value(QStringLiteral("ok")).toBool(), data.value(QStringLiteral("error")).toString(), approval);
+            if (data.value(QStringLiteral("ok")).toBool()) {
+                emit policyChanged();
+                emit teamChanged();
+                emit intelChanged();
+                emit devicesChanged();
+                if (data.value(QStringLiteral("method")) == QStringLiteral("settings.set"))
+                    loadSettings();
+                listMcp();
+                mcpCliList();
+            }
+            return;
+        }
         if (evn == QStringLiteral("desktop.changed")) {
             emit teamChanged();
             return;
@@ -5514,6 +5580,9 @@ void Bridge::onTextMessageReceived(const QString &message)
         jarvis::resolveCliLaunch(program, args);
         proc->setProgram(program);
         proc->setArguments(args);
+        QProcessEnvironment judgeEnvironment = QProcessEnvironment::systemEnvironment();
+        jarvis::ControlTokens::scrubChildEnvironment(judgeEnvironment);
+        proc->setProcessEnvironment(judgeEnvironment);
         const auto cwd = std::make_shared<QTemporaryDir>();
         if (!cwd->isValid()) {
             proc->deleteLater();
@@ -5549,7 +5618,8 @@ void Bridge::onTextMessageReceived(const QString &message)
                          + d.value(QStringLiteral("payload")).toString()).toUtf8());
             proc->closeWriteChannel();
         });
-        timer->start(23000);
+        const int configuredTimeout = qBound(1000, d.value(QStringLiteral("timeout_ms")).toInt(23000), 120000);
+        timer->start(qMax(1000, configuredTimeout - 250));
         proc->start();
         return;
     }
@@ -5579,6 +5649,17 @@ void Bridge::onTextMessageReceived(const QString &message)
             if (m_approvalOutcomes.size() >= 200 && !m_approvalOutcomes.contains(approvalId))
                 m_approvalOutcomes.erase(m_approvalOutcomes.begin());
             m_approvalOutcomes.insert(approvalId, decision);
+        }
+        if (!approvalId.isEmpty() && approvalId == m_pendingSessionCreateApproval
+            && !QStringList{QStringLiteral("allow"), QStringLiteral("approved"), QStringLiteral("completed")}.contains(decision)) {
+            m_pendingSessionCreateApproval.clear();
+            m_pendingSessionCreateContext.clear();
+            m_creatingSession = false;
+            m_pendingText.clear();
+            m_pendingImages.clear();
+            m_pendingReplaceTaskScope = false;
+            setStatus(tr("Conversation start was not authorized"));
+            emit errorOccurred(tr("The conversation was not started. Your queued message was not sent; retry when ready."));
         }
         m_daemonAsks.remove(approvalId);
         emit approvalsChanged();
@@ -5699,6 +5780,41 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     const QString ctx = m_pendingCtx.take(id);
     if (qEnvironmentVariableIsSet("CINDRO_TRACE_RPC"))
         qInfo("rpc-trace: id=%d method=%s ctx=%s ok=%d", id, qPrintable(method), qPrintable(ctx), ok);
+    if (ctx.startsWith(QStringLiteral("__session_create_receipt__:"))) {
+        const QString approval = ctx.mid(QStringLiteral("__session_create_receipt__:").size());
+        if (approval != m_pendingSessionCreateApproval || !m_creatingSession)
+            return;
+        const auto receipt = result.value(QStringLiteral("action_result")).toMap();
+        const auto actionState = result.value(QStringLiteral("action_state")).toString();
+        if (ok && receipt.value(QStringLiteral("approval_id")).toString() == approval
+            && receipt.value(QStringLiteral("method")) == QStringLiteral("session.create")
+            && (actionState == QStringLiteral("completed") || actionState == QStringLiteral("failed"))) {
+            // A reconnect may miss the event. Core retains only this safe
+            // receipt in ApprovalStore; apply the same exact-ID event path.
+            onTextMessageReceived(QString::fromUtf8(QJsonDocument(QJsonObject{
+                {QStringLiteral("event"), QStringLiteral("security.configuration_applied")},
+                {QStringLiteral("data"), QJsonObject::fromVariantMap(receipt)}}).toJson(QJsonDocument::Compact)));
+        } else if (ok && (result.value(QStringLiteral("state")) == QStringLiteral("pending")
+                    || actionState == QStringLiteral("executing") || actionState == QStringLiteral("approved"))) {
+            setStatus(tr("Waiting for independent authorization to start the conversation"));
+            const auto generation = m_sessionCreateReceiptGeneration;
+            QTimer::singleShot(1000, this, [this, approval, generation] {
+                if (m_connected && m_creatingSession && generation == m_sessionCreateReceiptGeneration
+                    && approval == m_pendingSessionCreateApproval)
+                    request(QStringLiteral("approval.status"), {{QStringLiteral("approval_id"), approval}},
+                            QStringLiteral("__session_create_receipt__:") + approval);
+            });
+        } else {
+            m_pendingSessionCreateApproval.clear();
+            m_pendingSessionCreateContext.clear();
+            m_creatingSession = false;
+            m_pendingText.clear();
+            m_pendingImages.clear();
+            m_pendingReplaceTaskScope = false;
+            emit errorOccurred(tr("The pending conversation authorization could not be recovered. Current conversations were not changed; retry the request."));
+        }
+        return;
+    }
     // E05.05: a definite answer (accepted, replayed, or refused) clears the
     // held request; only a lost connection keeps it for the next flush.
     if (const QString rid = m_inflightRequestIds.take(id); !rid.isEmpty()) {
@@ -5706,6 +5822,22 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             emit onboardingState({}, error.value(QStringLiteral("message")).toString());
         m_outbox.ack(rid);
         emit outboxChanged();
+    }
+    if (ok && result.value(QStringLiteral("pending_approval")).toBool()
+        && result.value(QStringLiteral("applied")).isValid()
+        && !result.value(QStringLiteral("applied")).toBool()) {
+        // A proof request is not a successful configuration write. Route all
+        // authority-changing families to the same security approval surface,
+        // before legacy per-method handlers could advertise success.
+        if (method == QStringLiteral("session.create") && m_creatingSession) {
+            m_pendingSessionCreateApproval = result.value(QStringLiteral("approval_id")).toString();
+            m_pendingSessionCreateContext = ctx;
+            setStatus(tr("Waiting for independent authorization to start the conversation"));
+        }
+        if (auto cb = m_callbacks.take(id))
+            cb(false, result, tr("Waiting for independent approval. Settings have not changed."));
+        emit policyResult(method, result, QString());
+        return;
     }
     if (auto cb = m_callbacks.take(id)) {
         QString message = error.value(QStringLiteral("code")).toString() + QStringLiteral(": ")
@@ -5924,6 +6056,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         // E08.10: Policy Studio errors show on the page, never as a chat toast.
         if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
             || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
+            || method.startsWith(QStringLiteral("security."))
+            || method.startsWith(QStringLiteral("session.workspace."))
             || method == QStringLiteral("intent.active")
             || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))
             || method.startsWith(QStringLiteral("mcp.provider."))) {
@@ -6266,6 +6400,7 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         if (method == QStringLiteral("session.create")) {
             m_pendingText.clear();
             m_pendingImages.clear();
+            m_pendingReplaceTaskScope = false;
             m_creatingSession = false;
         }
         emit errorOccurred(QStringLiteral("%1 failed: [%2] %3")
@@ -6323,7 +6458,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     }
 
     if (method == QStringLiteral("session.create")) {
+        if (!m_creatingSession)
+            return; // the user switched away or canceled this pending create
         m_creatingSession = false;
+        m_pendingSessionCreateApproval.clear();
+        m_pendingSessionCreateContext.clear();
         const QString sid = result.value(QStringLiteral("session_id")).toString();
         if (!sid.isEmpty()) {
             m_sessionId = sid;
@@ -6337,9 +6476,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             if (!m_pendingText.isEmpty() || !m_pendingImages.isEmpty()) {
                 const QString pending = m_pendingText;
                 const QVariantList pendingImgs = m_pendingImages;
+                const bool replaceScope = m_pendingReplaceTaskScope;
                 m_pendingText.clear();
                 m_pendingImages.clear();
-                sendMessageWithImages(pending, pendingImgs);
+                m_pendingReplaceTaskScope = false;
+                sendMessageWithTaskScope(pending, pendingImgs, replaceScope);
             }
 
             // The engine url for this session's per-session computer-use engine,
@@ -6438,6 +6579,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                || method == QStringLiteral("policy.update")
                || method == QStringLiteral("policy.remove")
                || method == QStringLiteral("policy.set_default")) {
+        if (result.value(QStringLiteral("pending_approval")).toBool()
+            && !result.value(QStringLiteral("applied")).toBool()) {
+            emit policyResult(method, result, QString());
+            return;
+        }
         emit policyChanged();
         policyList(); // refresh the Settings card after a mutation
     } else if (method == QStringLiteral("policy.test")) {
@@ -6740,6 +6886,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit intelResult(method, result, QString());
     } else if (method.startsWith(QStringLiteral("policy.")) || method.startsWith(QStringLiteral("grants."))
                || method.startsWith(QStringLiteral("judge.")) || method.startsWith(QStringLiteral("constitution."))
+            || method.startsWith(QStringLiteral("security."))
+            || method.startsWith(QStringLiteral("session.workspace."))
                || method == QStringLiteral("intent.active")
                || method.startsWith(QStringLiteral("mcp.studio.")) || method.startsWith(QStringLiteral("mcp.pins."))
             || method.startsWith(QStringLiteral("mcp.provider."))) {
@@ -6986,7 +7134,8 @@ void Bridge::workspaceReviewCall(const QString &method, const QVariantMap &param
 {
     static const QSet<QString> allowed{QStringLiteral("workspace.list"), QStringLiteral("workspace.sync_status"),
                                       QStringLiteral("workspace.conflicts"), QStringLiteral("workspace.conflict.inspect"),
-                                      QStringLiteral("workspace.resolve_conflict")};
+                                      QStringLiteral("workspace.resolve_conflict"), QStringLiteral("workspace.request_root"),
+                                      QStringLiteral("workspace.grant.request")};
     if (allowed.contains(method))
         callWith(method, params, [this, tag](bool, const QVariantMap &result, const QString &error) {
             emit workspaceReviewResult(tag, result, error);

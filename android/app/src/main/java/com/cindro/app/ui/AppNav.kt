@@ -531,6 +531,7 @@ fun AppNav(
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
                         com.cindro.app.ui.shell.AutoModeScreen(
                             repo = app.repository, onBack = { nav.popBackStack() },
+                            onNavigate = { route -> nav.navigate(route) },
                         )
                     }
                 }

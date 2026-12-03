@@ -10,6 +10,7 @@ import CindroSidebar
 // default-model ComboBox (model.list), and theme toggles. Save -> settings.set.
 Item {
     id: page
+    signal openSecurity()
 
     // provider key id -> field text (write-only; never pre-filled with secrets)
     property var providers: [
@@ -74,6 +75,8 @@ Item {
     property string pendingPin: ""               // new PIN to save (write-only)
     property bool dirty: false
     property bool saving: false
+    property string securityNotice: ""
+    property string securityApprovalId: ""
 
     // ---- Updates (auto-updater) --------------------------------------------
     property bool autoUpdate: true               // periodic auto-update-check
@@ -290,10 +293,29 @@ Item {
         }
         function onSettingsSaved() {
             page.saving = false
+            page.securityApprovalId = ""
             page.pendingKeys = ({})
             page.dirty = false
             // re-pull so api_keys_set badges flip to "saved"
             page.load()
+        }
+        function onPolicyResult(method, result, error) {
+            if (method !== "settings.set" || result.pending_approval !== true || result.applied !== false) return
+            page.saving = false
+            page.securityApprovalId = result.approval_id || ""
+            page.securityNotice = qsTr("Your settings are awaiting independent authorization in Security & Permissions. Current settings remain in effect.")
+            page.openSecurity()
+        }
+        function onSecurityConfigurationApplied(method, ok, error, approvalId) {
+            if (method !== "settings.set" || !page.securityApprovalId || page.securityApprovalId !== approvalId) return
+            page.securityApprovalId = ""
+            page.saving = false
+            page.securityNotice = error || (ok ? qsTr("Authorized settings applied.") : qsTr("Core did not apply the settings."))
+            if (ok) {
+                page.pendingKeys = ({})
+                page.dirty = false
+                page.load()
+            }
         }
         // ---- Auto-updater results ------------------------------------------
         function onUpdateChecked(current, latest, behind, version, reason) {
@@ -525,6 +547,13 @@ Item {
                     Layout.alignment: Qt.AlignTop
                     onClicked: page.save()
                 }
+            }
+            Text {
+                visible: !!page.securityNotice
+                Layout.fillWidth: true
+                text: page.securityNotice
+                textFormat: Text.PlainText; wrapMode: Text.WordWrap
+                color: Tokens.amber; font.family: Theme.fontSans; font.pixelSize: 13
             }
 
             // ===== E15.13 proactive + E45.05 connections =====================
@@ -1856,356 +1885,23 @@ Item {
                 }
             }
 
-            // ===== Permissions ============================================
-            Text {
-                text: "// PERMISSIONS"
-                color: Theme.accent
-                font.family: Theme.fontDisplay
-                font.pixelSize: 11
-                font.letterSpacing: Theme.trackMid
-                font.weight: Font.DemiBold
-                Layout.topMargin: 2
-                Layout.leftMargin: 2
-            }
-
+            // Approval behavior is configured once, in the authoritative security area.
             Widgets.SectionCard {
                 Layout.fillWidth: true
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 12
-
+                    spacing: 10
                     Text {
-                        text: "How cautious Cindro is before risky actions"
-                        color: Theme.text
-                        font.family: Theme.fontSans
-                        font.pixelSize: 13
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        text: qsTr("Security & Permissions")
+                        color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; font.weight: Font.DemiBold
                     }
                     Text {
-                        text: "Tools are auto-ranked by risk. HIGH = irreversible / touches your real world (delete files, destructive shell, your real screen, ssh, installs, sending things out). MEDIUM = reversible / scoped to the agent (edit files, agent desktop, memory). LOW = read-only (read, list, search, render)."
-                        color: Theme.textMuted
-                        font.family: Theme.fontSans
-                        font.pixelSize: 11
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true; wrapMode: Text.WordWrap
+                        text: qsTr("Manage global approval modes, natural-language rules, bot access and the independent reviewer in one place.")
+                        color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
                     }
-
-                    // 3-way segmented selector
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        Repeater {
-                            model: [
-                                { key: "high",   name: "Cautious",    sub: "Ask before HIGH + MEDIUM" },
-                                { key: "medium", name: "Balanced",    sub: "Ask before HIGH only" },
-                                { key: "low",    name: "Autonomous",  sub: "Only confirm the worst" }
-                            ]
-                            delegate: Rectangle {
-                                id: seg
-                                required property var modelData
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 58
-                                radius: Theme.radiusSm
-                                readonly property bool sel: page.permissionLevel === seg.modelData.key
-                                color: seg.sel ? Theme.accentDim
-                                           : (segMa.containsMouse ? Theme.surfaceStrong : Theme.surface)
-                                border.width: 1
-                                border.color: seg.sel ? Theme.accent
-                                              : (segMa.containsMouse ? Theme.accentDim : Theme.hairlineSoft)
-                                Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                                Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
-
-                                ColumnLayout {
-                                    anchors.centerIn: parent
-                                    width: seg.width - 16
-                                    spacing: 2
-                                    Text {
-                                        text: seg.modelData.name.toUpperCase()
-                                        color: seg.sel ? Theme.accentBright : Theme.text
-                                        font.family: Theme.fontDisplay
-                                        font.pixelSize: 12
-                                        font.weight: Font.DemiBold
-                                        font.letterSpacing: Theme.trackMid
-                                        Layout.alignment: Qt.AlignHCenter
-                                    }
-                                    Text {
-                                        text: seg.modelData.sub
-                                        color: Theme.textMuted
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 10
-                                        Layout.alignment: Qt.AlignHCenter
-                                        horizontalAlignment: Text.AlignHCenter
-                                        Layout.fillWidth: true
-                                        wrapMode: Text.WordWrap
-                                    }
-                                }
-                                MouseArea {
-                                    id: segMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (page.permissionLevel !== seg.modelData.key) {
-                                            page.permissionLevel = seg.modelData.key
-                                            page.dirty = true
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Text {
-                        text: "Cindro calls ask_user (tap to approve on your phone or here) before any action above your chosen line. This is a policy, not the sandbox — capability limits still apply."
-                        color: Theme.textMuted
-                        font.family: Theme.fontSans
-                        font.pixelSize: 10
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                    }
-                }
-            }
-
-            // ---- Trust policies (jarvis#71): per-tool/per-app guardrails,
-            // ENFORCED at the tool layer by the computer-use engine ----------
-            Widgets.SectionCard {
-                id: trustCard
-                Layout.fillWidth: true
-
-                property var rules: []
-                property string defaultAction: "allow"
-                property string newAction: "ask"
-
-                function refresh() { if (bridge.connected) bridge.policyList() }
-                Component.onCompleted: refresh()
-                Connections {
-                    target: bridge
-                    function onConnectedChanged() { if (bridge.connected) trustCard.refresh() }
-                    function onPolicyListed(doc) {
-                        trustCard.rules = doc.rules !== undefined ? doc.rules : []
-                        trustCard.defaultAction = doc["default"] !== undefined ? doc["default"] : "allow"
-                    }
-                }
-                function actionColor(a) {
-                    return a === "deny" ? Theme.danger
-                         : a === "ask" ? Theme.warn : Theme.success
-                }
-                function nextAction(a) {
-                    return a === "allow" ? "ask" : (a === "ask" ? "deny" : "allow")
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 12
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Text {
-                            text: "Trust policies — per-tool / per-app rules"
-                            color: Theme.text
-                            font.family: Theme.fontSans
-                            font.pixelSize: 13
-                            Layout.fillWidth: true
-                        }
-                        Text {
-                            text: "ENFORCED"
-                            color: Theme.success
-                            font.family: Theme.fontDisplay
-                            font.pixelSize: 9
-                            font.letterSpacing: Theme.trackMid
-                            font.weight: Font.DemiBold
-                        }
-                    }
-                    Text {
-                        text: "Unlike the level above (advice to the model), these rules are enforced on every tool call: DENY fails the call, ASK pops an approval on desktop + phone. Most specific rule wins. Globs: browser_* on app *bank* → ask."
-                        color: Theme.textMuted
-                        font.family: Theme.fontSans
-                        font.pixelSize: 11
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                    }
-
-                    // Default action for tools no rule matches.
-                    RowLayout {
-                        spacing: 8
-                        Text {
-                            text: "DEFAULT (no rule matches):"
-                            color: Theme.textMuted
-                            font.family: Theme.fontDisplay
-                            font.pixelSize: 9
-                            font.letterSpacing: Theme.trackMid
-                        }
-                        Repeater {
-                            model: ["allow", "ask", "deny"]
-                            delegate: Rectangle {
-                                required property string modelData
-                                readonly property bool sel: trustCard.defaultAction === modelData
-                                radius: 6
-                                implicitWidth: defTxt.implicitWidth + 18
-                                implicitHeight: 20
-                                color: sel ? Qt.alpha(trustCard.actionColor(modelData), 0.18) : "transparent"
-                                border.width: 1
-                                border.color: sel ? trustCard.actionColor(modelData) : Theme.hairlineSoft
-                                Text {
-                                    id: defTxt
-                                    anchors.centerIn: parent
-                                    text: parent.modelData.toUpperCase()
-                                    color: parent.sel ? trustCard.actionColor(parent.modelData) : Theme.textMuted
-                                    font.family: Theme.fontDisplay
-                                    font.pixelSize: 9
-                                    font.letterSpacing: Theme.trackTight
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: bridge.policySetDefault(parent.modelData)
-                                }
-                            }
-                        }
-                    }
-
-                    // Existing rules.
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        Repeater {
-                            model: trustCard.rules
-                            delegate: Rectangle {
-                                id: ruleRow
-                                required property var modelData
-                                Layout.fillWidth: true
-                                implicitHeight: 40
-                                radius: Theme.radiusSm
-                                color: Theme.surface
-                                border.width: 1
-                                border.color: Theme.hairlineSoft
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 10
-                                    anchors.rightMargin: 10
-                                    spacing: 10
-                                    // action pill — click to cycle allow→ask→deny
-                                    Rectangle {
-                                        radius: 6
-                                        implicitWidth: actTxt.implicitWidth + 16
-                                        implicitHeight: 20
-                                        color: Qt.alpha(trustCard.actionColor(ruleRow.modelData.action), 0.16)
-                                        border.width: 1
-                                        border.color: trustCard.actionColor(ruleRow.modelData.action)
-                                        Text {
-                                            id: actTxt
-                                            anchors.centerIn: parent
-                                            text: ("" + ruleRow.modelData.action).toUpperCase()
-                                            color: trustCard.actionColor(ruleRow.modelData.action)
-                                            font.family: Theme.fontDisplay
-                                            font.pixelSize: 9
-                                            font.letterSpacing: Theme.trackTight
-                                        }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: bridge.policyUpdate(ruleRow.modelData.id,
-                                                trustCard.nextAction(ruleRow.modelData.action))
-                                        }
-                                    }
-                                    Text {
-                                        text: ruleRow.modelData.tool
-                                        color: Theme.text
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: 12
-                                        elide: Text.ElideRight
-                                    }
-                                    Text {
-                                        visible: ("" + ruleRow.modelData.app) !== "*"
-                                        text: "on " + ruleRow.modelData.app
-                                        color: Theme.accent
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: 11
-                                        elide: Text.ElideRight
-                                    }
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: ruleRow.modelData.note !== undefined ? ruleRow.modelData.note : ""
-                                        color: Theme.textMuted
-                                        font.family: Theme.fontSans
-                                        font.pixelSize: 11
-                                        elide: Text.ElideRight
-                                    }
-                                    Text {
-                                        text: "✕"
-                                        color: Theme.textMuted
-                                        font.pixelSize: 12
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            anchors.margins: -6
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: bridge.policyRemove(ruleRow.modelData.id)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Text {
-                            visible: trustCard.rules.length === 0
-                            text: "No rules yet — everything falls through to the default above."
-                            color: Theme.textFaint
-                            font.family: Theme.fontSans
-                            font.pixelSize: 11
-                        }
-                    }
-
-                    // Add a rule.
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        Widgets.StyledField {
-                            id: newTool
-                            Layout.preferredWidth: 150
-                            placeholder: "tool glob (browser_*)"
-                        }
-                        Widgets.StyledField {
-                            id: newApp
-                            Layout.preferredWidth: 130
-                            placeholder: "app glob (* = any)"
-                        }
-                        Widgets.StyledField {
-                            id: newNote
-                            Layout.fillWidth: true
-                            placeholder: "note (why)"
-                        }
-                        Rectangle {
-                            radius: 6
-                            implicitWidth: newActTxt.implicitWidth + 18
-                            implicitHeight: 24
-                            color: Qt.alpha(trustCard.actionColor(trustCard.newAction), 0.16)
-                            border.width: 1
-                            border.color: trustCard.actionColor(trustCard.newAction)
-                            Text {
-                                id: newActTxt
-                                anchors.centerIn: parent
-                                text: trustCard.newAction.toUpperCase()
-                                color: trustCard.actionColor(trustCard.newAction)
-                                font.family: Theme.fontDisplay
-                                font.pixelSize: 9
-                                font.letterSpacing: Theme.trackTight
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: trustCard.newAction = trustCard.nextAction(trustCard.newAction)
-                            }
-                        }
-                        Widgets.PillButton {
-                            label: "+ ADD RULE"
-                            onClicked: {
-                                if (newTool.text.trim().length === 0 && newApp.text.trim().length === 0)
-                                    return
-                                bridge.policyAdd(newTool.text.trim(), newApp.text.trim(),
-                                                 trustCard.newAction, newNote.text.trim())
-                                newTool.text = ""; newApp.text = ""; newNote.text = ""
-                            }
-                        }
-                    }
+                    Btn { text: qsTr("Open Security & Permissions"); onClicked: page.openSecurity() }
                 }
             }
 

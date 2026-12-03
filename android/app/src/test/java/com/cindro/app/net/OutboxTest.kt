@@ -38,4 +38,22 @@ class OutboxTest {
         assertEquals(listOf(r2), Outbox(f).items().map { it.requestId })
         dir.deleteRecursively()
     }
+
+    @Test fun explicitTaskReplacementStaysBoundToTheSameOfflineMessage() {
+        val dir = Files.createTempDirectory("outbox-task-scope").toFile()
+        try {
+            val file = File(dir, "outbox.json")
+            val outbox = Outbox(file)
+            val newTask = outbox.enqueue("session.send", msg("Fix CI and open a PR for project A").apply {
+                addProperty("replace_task_scope", true)
+            })
+            val continuation = outbox.enqueue("session.send", msg("Use the existing test runner"))
+            val resumed = Outbox(file)
+            assertEquals(newTask, resumed.items()[0].requestId)
+            assertTrue(resumed.items()[0].params.get("replace_task_scope").asBoolean)
+            assertEquals("Fix CI and open a PR for project A", resumed.items()[0].params.get("text").asString)
+            assertEquals(continuation, resumed.items()[1].requestId)
+            assertFalse(resumed.items()[1].params.has("replace_task_scope"))
+        } finally { dir.deleteRecursively() }
+    }
 }

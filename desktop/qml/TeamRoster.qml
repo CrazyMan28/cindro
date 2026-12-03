@@ -247,7 +247,7 @@ ColumnLayout {
                     enabled: hName.text.trim().length > 0
                     onClicked: {
                         bridge.teamCall("bots.hire", { "bot": { "name": hName.text.trim(),
-                                                                 "stage": hObserve.checked ? "observe" : "supervised",
+                                                                 "stage": hObserve.checked ? "observe" : "inherit",
                                                                  "identity": { "name": hName.text.trim(), "personality": hPers.text,
                                                                                "body": hBody.currentText } } })
                         roster.pendingFolder = hSync.checked ? (hFolder.text.trim() || bridge.defaultBotFolder(hName.text.trim())) : ""

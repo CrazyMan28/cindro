@@ -133,11 +133,11 @@ Item {
             if (wiz.phoneAuth.trim().length > 0) pp["twilio_auth_token"]  = wiz.phoneAuth.trim()
             if (wiz.phoneFrom.trim().length > 0) pp["twilio_from_number"] = wiz.phoneFrom.trim()
             if (Object.keys(pp).length > 0) bridge.phoneConfigSet(pp)
-            // E13.09: hire the specialists the user kept (they start supervised).
+            // E13.09: hire the specialists the user kept (they inherit global security).
             for (var pi = 0; pi < wiz.proposals.length; pi++) {
                 var pr = wiz.proposals[pi]
                 if (wiz.hireNames[pr.name] === true)
-                    bridge.teamCall("bots.hire", { "bot": { "name": pr.name, "identity": pr.identity, "stage": "supervised" } })
+                    bridge.teamCall("bots.hire", { "bot": { "name": pr.name, "identity": pr.identity, "stage": "inherit" } })
             }
         }
         wiz.finished()
