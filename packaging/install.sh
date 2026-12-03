@@ -40,8 +40,13 @@ cmake --build "${BUILD_DIR}"
 # --- 2. Install the binaries -------------------------------------------------
 log "Installing binaries into ${BIN_DIR}..."
 mkdir -p "${BIN_DIR}"
-install -m 0755 "${BUILD_DIR}/daemon/jarvisd"          "${BIN_DIR}/jarvisd"
-install -m 0755 "${BUILD_DIR}/desktop/cindro-sidebar"  "${BIN_DIR}/cindro-sidebar"
+# A running executable cannot be overwritten (ETXTBSY). Stage and rename so
+# source updates install the complete current runtime without killing a process.
+# shellcheck source=packaging/atomic-install.sh
+. "${PKG_DIR}/atomic-install.sh"
+atomic_install_executable "${BUILD_DIR}/daemon/jarvisd" "${BIN_DIR}/jarvisd"
+atomic_install_executable "${BUILD_DIR}/desktop/cindro-sidebar" "${BIN_DIR}/cindro-sidebar"
+atomic_install_executable "${PKG_DIR}/cindro-core/desktop-sandbox.py" "${BIN_DIR}/cindro-desktop-sandbox"
 rm -f "${BIN_DIR}/jarvis-sidebar"  # stale pre-rebrand binary — doesn't self-clean
 
 # --- 3. Install the scalable icon -------------------------------------------
@@ -87,8 +92,8 @@ fi
 # these timers, CINDRO_WATCHDOG_SCOPE=system, JARVIS_CONFIG_DIR=/srv/cindro/...;
 # see packaging/cindro-core-install.sh). Defaults here are unchanged.
 log "Installing cindro-watchdog / cindro-backup and their units..."
-install -m 0755 "${PKG_DIR}/cindro-watchdog" "${BIN_DIR}/cindro-watchdog"
-install -m 0755 "${PKG_DIR}/cindro-backup"   "${BIN_DIR}/cindro-backup"
+atomic_install_executable "${PKG_DIR}/cindro-watchdog" "${BIN_DIR}/cindro-watchdog"
+atomic_install_executable "${PKG_DIR}/cindro-backup" "${BIN_DIR}/cindro-backup"
 for unit in cindro-watchdog.service cindro-watchdog.timer cindro-watchdog-alert.service \
             cindro-backup.service cindro-backup.timer; do
   install -m 0644 "${PKG_DIR}/${unit}" "${SYSTEMD_USER_DIR}/${unit}"
@@ -139,9 +144,10 @@ CLI_VENV="${HOME}/.local/share/jarvis/cli-venv"
 if [ -d "${REPO_ROOT}/cli" ]; then
   log "Installing the cindro CLI into ${CLI_VENV}..."
   if env -u PYTHONPATH python3 -m venv "${CLI_VENV}" 2>/dev/null; then
-    env -u PYTHONPATH "${CLI_VENV}/bin/pip" install -q --upgrade "${REPO_ROOT}/cli" \
-      && ln -sf "${CLI_VENV}/bin/cindro" "${HOME}/.local/bin/cindro" \
-      || log "WARNING: cindro CLI install failed (pip); skipping"
+    if ! env -u PYTHONPATH "${CLI_VENV}/bin/pip" install -q --upgrade "${REPO_ROOT}/cli" \
+        || ! ln -sf "${CLI_VENV}/bin/cindro" "${HOME}/.local/bin/cindro"; then
+      log "WARNING: cindro CLI install failed (pip); skipping"
+    fi
   else
     log "WARNING: python3 -m venv unavailable; skipping the cindro CLI"
   fi
@@ -171,6 +177,8 @@ add_local_bin_to_path() {
     printf '%s\n' "$2"
   } >> "$1" && log "PATH: added ~/.local/bin to $(basename "$1")"
 }
+# These variables must expand when the user's shell reads its profile.
+# shellcheck disable=SC2016
 POSIX_PATH_LINE='export PATH="$HOME/.local/bin:$PATH"'   # bash + zsh share this
 if command -v bash >/dev/null 2>&1 || [ -f "${HOME}/.bashrc" ]; then
   add_local_bin_to_path "${HOME}/.bashrc" "${POSIX_PATH_LINE}"
@@ -179,6 +187,7 @@ if command -v zsh >/dev/null 2>&1 || [ -f "${HOME}/.zshrc" ]; then
   add_local_bin_to_path "${HOME}/.zshrc" "${POSIX_PATH_LINE}"
 fi
 if command -v pwsh >/dev/null 2>&1; then
+  # shellcheck disable=SC2016
   add_local_bin_to_path "${HOME}/.config/powershell/Microsoft.PowerShell_profile.ps1" \
     '$env:PATH = "$HOME/.local/bin:$env:PATH"'
 fi
@@ -190,9 +199,11 @@ fi
 # but paying it at install keeps the first pairing fast).
 if [ -x "${REPO_ROOT}/outpost-agent/build.sh" ] && command -v go >/dev/null 2>&1; then
   log "Building outpost-agent binaries (Go found)..."
-  ( cd "${REPO_ROOT}/outpost-agent" && ./build.sh ) >/dev/null 2>&1 \
-    && log "outpost-agent binaries built into outpost-mcp/agent-bin/" \
-    || log "WARNING: outpost-agent build failed; the server will build on demand"
+  if ( cd "${REPO_ROOT}/outpost-agent" && ./build.sh ) >/dev/null 2>&1; then
+    log "outpost-agent binaries built into outpost-mcp/agent-bin/"
+  else
+    log "WARNING: outpost-agent build failed; the server will build on demand"
+  fi
 fi
 
 # --- 6.6 Install outpost-mcp into its own venv -------------------------------
@@ -208,9 +219,10 @@ OUTPOST_AGENT_BIN_DIR="${HOME}/.local/share/jarvis/outpost-agent-bin"
 if [ -d "${REPO_ROOT}/outpost-mcp" ]; then
   log "Installing outpost-mcp into ${OUTPOST_VENV}..."
   if env -u PYTHONPATH python3 -m venv "${OUTPOST_VENV}" 2>/dev/null; then
-    env -u PYTHONPATH "${OUTPOST_VENV}/bin/pip" install -q --upgrade "${REPO_ROOT}/outpost-mcp" \
-      && ln -sf "${OUTPOST_VENV}/bin/outpost-mcp" "${BIN_DIR}/outpost-mcp" \
-      || log "WARNING: outpost-mcp install failed (pip); skipping"
+    if ! env -u PYTHONPATH "${OUTPOST_VENV}/bin/pip" install -q --upgrade "${REPO_ROOT}/outpost-mcp" \
+        || ! ln -sf "${OUTPOST_VENV}/bin/outpost-mcp" "${BIN_DIR}/outpost-mcp"; then
+      log "WARNING: outpost-mcp install failed (pip); skipping"
+    fi
   else
     log "WARNING: python3 -m venv unavailable; skipping outpost-mcp"
   fi

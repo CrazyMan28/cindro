@@ -48,6 +48,15 @@ complete; database migrations may require restoring a compatible backup before
 downgrading the daemon. No production Core or personal device is used by these
 automated tests.
 
+Local source installations also stage executables and rename them into
+`~/.local/bin`, including the personal-desktop sandbox helper. Updating a running
+binary no longer hits `ETXTBSY`. The source updater reports build, engine refresh
+and installation failures instead of swallowing them and claiming success. If the
+runtime installed successfully but its user service could not restart, the result
+explicitly reports `restart_required`.
+Failed source upgrades retain a private pending-installation marker so advancing
+the Git checkout cannot make the next retry falsely report an up-to-date runtime.
+
 ## Verification commands and evidence
 
 The disposable installer tests exercise full install, no-op rerun, upgrade from an
@@ -68,8 +77,10 @@ shellcheck -x packaging/cindro-core-install.sh packaging/build-appimage.sh \
 in a disposable HOME, writes supported configuration through its authenticated
 RPCs, then starts the new daemon over that state. It checks global preference,
 legacy bot restrictions, deterministic rules, reviewer profile and authorization
-identities, then adopts inheritance and verifies an actual deny decision and another
-Core restart. The old AppImage is pinned to SHA-256
+identities, then adopts inheritance and checks the migrated deny using the
+authenticated policy diagnostic and another Core restart. It also verifies that
+raw ENGINE callers cannot impersonate a session through `policy.decide`. Model-facing
+execution enforcement is a separate signed-gateway acceptance check. The old AppImage is pinned to SHA-256
 `7bd9ca7489f5415cce2051f9ef862524568ce4513790c47cd92353ee566ed7e5`.
 
 ```sh
@@ -83,6 +94,18 @@ Linux release CI builds on Fedora 42 and enforces the existing glibc 2.41 baseli
 the frozen browser engine and real packaged Core. The engine freeze is required;
 its failure no longer produces an apparently successful but incomplete release.
 The Outpost freeze is required too because the installed Core service starts it.
+The release must contain all six Outpost peer binaries (Linux and macOS on amd64
+and arm64, Windows on amd64 and 386). Linux release CI installs Go and enables
+the toolchain version required by `outpost-agent/go.mod`; Windows cross-compile
+and hub-freeze failures are fatal. Package checks verify every peer binary and
+start the frozen hub with a private configuration to check health and the
+operator/model-token authorization boundary.
+The frozen engine entry point also dispatches its two supported re-exec workers,
+background jobs and the widget supervisor. Previously Linux's entry ignored the
+workers' `-m` arguments and started another HTTP engine instead. The actual frozen
+package check now runs background-job help, rejects arbitrary module dispatch,
+starts a private widget supervisor, and verifies its graceful shutdown and pidfile
+cleanup. Private engine health checks suppress the unrelated host supervisor.
 `CINDRO_PACKAGE_BUILD_DIR` permits a separate build tree for baseline packaging
 without sharing another toolchain's CMake cache.
 

@@ -60,7 +60,7 @@ jobs:
             qt6-qtwebsockets-devel qt6-qtmultimedia-devel qt6-qtsvg-devel \
             qt6-qtwayland qt6-qtwayland-devel layer-shell-qt-devel \
             extra-cmake-modules libsodium-devel qrencode-devel libsecret-devel openssl-devel \
-            python3 python3-pip python3-devel python3-pytest \
+            python3 python3-pip python3-devel python3-pytest golang \
             desktop-file-utils fuse fuse-libs xcb-util-cursor \
             mesa-libGL-devel mesa-libEGL-devel unzip binutils
 
@@ -88,16 +88,12 @@ jobs:
       # appimage.sh step 3b) — and also attach them to the Release so a binary
       # install (no Go toolchain) still gets them.
       - name: Build outpost-agent binaries
+        env:
+          GOTOOLCHAIN: auto
         run: |
-          if command -v go >/dev/null 2>&1; then
-            # No `|| true`: a real cross-compile failure MUST red the job, else a
-            # tagged Release silently ships without the agent binaries and every
-            # fresh-hub pairing 404s again — the exact bug this step prevents.
-            (cd outpost-agent && ./build.sh)
-            ls -la outpost-mcp/agent-bin/
-          else
-            echo "go toolchain absent on the runner; skipping outpost-agent build"
-          fi
+          go version
+          (cd outpost-agent && ./build.sh)
+          ls -la outpost-mcp/agent-bin/
 
       - name: Build the AppImage
         run: packaging/build-appimage.sh "${{ steps.ver.outputs.version }}"

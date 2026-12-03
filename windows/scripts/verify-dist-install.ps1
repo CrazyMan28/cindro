@@ -12,9 +12,15 @@ $sourceRoot = (Resolve-Path $Payload).Path.TrimEnd('\')
 $targetRoot = (Resolve-Path $Installed).Path.TrimEnd('\')
 foreach ($required in @('jarvisd.exe', 'cindro-sidebar.exe', 'engine\jarvis-engine.exe',
                         'jarvis-launch.vbs', 'isolation\sandbox\bootstrap.ps1',
+                        'outpost\outpost-mcp\outpost-mcp.exe',
                         'paired-chrome\manifest.json', 'paired-chrome\managed.js')) {
     if (-not (Test-Path (Join-Path $sourceRoot $required) -PathType Leaf)) {
         throw "The staged release is missing required runtime support: $required"
+    }
+}
+foreach ($target in @('linux-amd64', 'linux-arm64', 'darwin-amd64', 'darwin-arm64', 'windows-amd64.exe', 'windows-386.exe')) {
+    if (-not (Test-Path (Join-Path $sourceRoot "outpost\agent-bin\outpost-agent-$target") -PathType Leaf)) {
+        throw "The staged release is missing an Outpost peer agent: $target"
     }
 }
 $count = 0

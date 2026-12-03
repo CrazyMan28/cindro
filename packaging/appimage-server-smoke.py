@@ -88,12 +88,15 @@ if (args.includes("app-server")) {
 
 def selftest(image, home):
     home.mkdir()
+    temporary = home / "tmp"
+    temporary.mkdir()
     with subprocess.Popen(
         [image, "--selftest"], start_new_session=True,
         env={**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
              "XDG_DATA_HOME": str(home / ".local/share"), "JARVIS_CONFIG_DIR": str(home / "cfg"),
              "JARVIS_DATA_DIR": str(home / "data"), "APPIMAGE_EXTRACT_AND_RUN": "1",
-             "QT_QPA_PLATFORM": "offscreen"},
+             "QT_QPA_PLATFORM": "offscreen", "TMPDIR": str(temporary),
+             "CINDRO_ISOLATED_DESKTOP": "1"},
     ) as proc:
         try:
             assert proc.wait(timeout=120) == 0, f"AppImage selftest exit {proc.returncode}"
@@ -109,6 +112,9 @@ def check_packaged_engine(app):
     runtime = app / "usr/share/cindro/runtime"
     subprocess.run([sys.executable, str(runtime / "packaging/core-runtime.py"),
                     "verify", str(runtime)], check=True)
+    for target in ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64", "windows-amd64.exe", "windows-386.exe"):
+        agent = app / "usr/bin/outpost/agent-bin" / f"outpost-agent-{target}"
+        assert agent.is_file() and agent.stat().st_size > 100_000, f"Missing packaged Outpost peer: {target}"
     sandbox = app / "usr/bin/cindro-desktop-sandbox"
     assert sandbox.is_file() and os.access(sandbox, os.X_OK), "Missing executable personal-desktop sandbox helper"
     engine = app / "usr/bin/engine/jarvis-engine/jarvis-engine"
@@ -124,6 +130,7 @@ def check_packaged_engine(app):
             "COMPUTER_USE_BEARER": "fixture-desktop-bearer", "JARVIS_AGENT_SESSION": "packaged-engine-test",
             "JARVIS_AGENT_RUNTIME_DIR": str(root), "CU_CONFIG_DIR": str(root / "engine-config"),
             "JARVIS_DATA_DIR": str(root / "state"),
+            "CINDRO_ISOLATED_DESKTOP": "1",
         }
         env.pop("PYTHONPATH", None)
         with (root / "engine.log").open("w+") as log, subprocess.Popen(
@@ -158,7 +165,103 @@ def check_packaged_engine(app):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+    check_packaged_engine_workers(engine)
     print("PASS packaged agent engine uses its private endpoint and ships the Chromium bridge", flush=True)
+
+
+def check_packaged_engine_workers(engine):
+    with tempfile.TemporaryDirectory(prefix="cindro-packaged-workers-") as temporary:
+        root = Path(temporary)
+        pidfile = root / "widget_supervisor.pid"
+        env = {**os.environ, "HOME": str(root), "XDG_DATA_HOME": str(root / "data"),
+               "JARVIS_WIDGET_SUPERVISOR_PID": str(pidfile),
+               "JARVIS_WIDGET_JOBS": str(root / "jobs"),
+               "JARVIS_WIDGET_VIEWERS": str(root / "viewers"),
+               "CINDRO_ISOLATED_DESKTOP": "1"}
+        env.pop("PYTHONPATH", None)
+        def run_worker(*args):
+            with subprocess.Popen([engine, *args], env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, start_new_session=True) as proc:
+                try:
+                    stdout, stderr = proc.communicate(timeout=25)
+                    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+                finally:
+                    with suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+
+        result = run_worker("-m", "computer_use_mcp.bg_jobs", "--help")
+        assert result.returncode == 0 and "--job" in result.stdout, result.stderr
+        rejected = run_worker("-m", "http.server")
+        assert rejected.returncode != 0 and "Unsupported frozen engine worker" in rejected.stderr
+        with (root / "worker.log").open("w+") as log, subprocess.Popen(
+            [engine, "-m", "computer_use_mcp.live_widgets", "--supervise"],
+            env=env, stdout=log, stderr=log, start_new_session=True,
+        ) as proc:
+            try:
+                deadline = time.monotonic() + 25
+                while not pidfile.is_file():
+                    if proc.poll() is not None or time.monotonic() >= deadline:
+                        log.seek(0)
+                        raise RuntimeError("Packaged widget supervisor unavailable: " + log.read())
+                    time.sleep(0.1)
+                worker = int(pidfile.read_text())
+                assert os.getpgid(worker) == proc.pid, "Supervisor escaped its owning process group"
+                os.kill(worker, signal.SIGTERM)
+                assert proc.wait(timeout=12) == 0
+                assert not pidfile.exists(), "Supervisor did not clean its own pidfile"
+            finally:
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+    print("PASS frozen background and widget workers dispatch without starting another HTTP engine", flush=True)
+
+
+def check_packaged_outpost(app):
+    binary = app / "usr/bin/outpost/outpost-mcp/outpost-mcp"
+    assert binary.is_file() and os.access(binary, os.X_OK), "Missing packaged Outpost hub"
+    with tempfile.TemporaryDirectory(prefix="cindro-packaged-outpost-") as temporary:
+        root = Path(temporary)
+        port = free_port()
+        env = {**os.environ, "HOME": str(root), "OUTPOST_CONFIG_DIR": str(root / "config"),
+               "OUTPOST_MCP_HOST": "127.0.0.1", "OUTPOST_MCP_PORT": str(port),
+               "OUTPOST_ADVERTISE_HOST": "127.0.0.1", "OUTPOST_MCP_TOKEN": "package-engine-fixture",
+               "OUTPOST_AGENT_BIN_DIR": str(app / "usr/bin/outpost/agent-bin")}
+        env.pop("PYTHONPATH", None)
+        with (root / "outpost.log").open("w+") as log, subprocess.Popen(
+                [binary], env=env, stdout=log, stderr=log) as proc:
+            try:
+                url = f"http://127.0.0.1:{port}"
+                deadline = time.monotonic() + 25
+                while True:
+                    try:
+                        with urllib.request.urlopen(url + "/health", timeout=1) as response:
+                            assert json.load(response)["service"] == "outpost-mcp"
+                        break
+                    except OSError:
+                        if proc.poll() is not None or time.monotonic() >= deadline:
+                            log.seek(0)
+                            raise RuntimeError("Packaged Outpost unavailable: " + log.read()) from None
+                        time.sleep(0.2)
+                request = urllib.request.Request(url + "/api/pair/start", data=b"{}",
+                    headers={"Content-Type": "application/json", "Authorization": "Bearer package-engine-fixture"})
+                try:
+                    urllib.request.urlopen(request, timeout=3)
+                    raise AssertionError("Packaged model-facing Outpost token granted enrollment authority")
+                except urllib.error.HTTPError as error:
+                    assert error.code == 401
+                operator = (root / "config/admin/outpost_operator_token").read_text().strip()
+                request = urllib.request.Request(url + "/api/fleet", headers={"Authorization": "Bearer " + operator})
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    assert response.status == 200
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+    print("PASS packaged Outpost starts with separate operator authority and cannot enroll through the engine token", flush=True)
 
 
 async def server_checks(app, host_libs, codex, expected_version):
@@ -262,6 +365,7 @@ def main(image, codex):
         host_libs = work / "host-libs"
         host_libs.mkdir()
         check_packaged_engine(app)
+        check_packaged_outpost(app)
         expected_version = image.name.removeprefix("Cindro-").removesuffix("-x86_64.AppImage")
         asyncio.run(server_checks(app, host_libs, codex, expected_version))
 

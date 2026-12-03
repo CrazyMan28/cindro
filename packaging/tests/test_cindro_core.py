@@ -103,6 +103,8 @@ def changes(box) -> list[str]:
 # =========================================================================== shellcheck
 
 SHELL_SCRIPTS = [INSTALLER, CORE / "claude-guard.sh", CORE / "headless-desktop.sh", FAKES,
+                 REPO / "packaging" / "atomic-install.sh", REPO / "packaging" / "install.sh",
+                 REPO / "packaging" / "update.sh", REPO / "packaging" / "build-appimage.sh",
                  REPO / "packaging" / "check-glibc-baseline.sh", REPO / "packaging" / "appimage-distro-smoke.sh",
                  REPO / "scripts" / "installer_idempotency.sh", REPO / "scripts" / "server_claude_guard_check.sh"]
 
@@ -114,7 +116,7 @@ def test_shellcheck_clean():
 
 
 def test_bash_syntax():
-    for f in SHELL_SCRIPTS:
+    for f in [*SHELL_SCRIPTS, REPO / "packaging" / "bootstrap-install.sh"]:
         r = subprocess.run(["bash", "-n", str(f)], capture_output=True, text=True)
         assert r.returncode == 0, (f, r.stderr)
 

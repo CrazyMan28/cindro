@@ -253,8 +253,8 @@ $engineJob = Start-Job -Name "engine" -ArgumentList @("$repo","$win","$build","$
 # this runner has no git-bash on PATH (see windows-build.yml) — reimplemented
 # natively here. Self-heals a missing Go toolchain (mirrors build.ps1's Qt
 # self-heal) by pulling the current stable Windows zip from go.dev's release
-# JSON. Non-fatal: without these, pairing 404s with agent_binary_unavailable but
-# everything else still builds. Runs as a separate PROCESS so its GOOS/GOARCH
+# JSON. Required: without these, the installed hub's pairing fails with 404.
+# Runs as a separate PROCESS so its GOOS/GOARCH
 # env mutations can't leak into the foreground cmake/windeployqt.
 $goJob = Start-Job -Name "outpost-agent-go" -ArgumentList @("$repo","$build") -ScriptBlock {
   param($repo,$build)
@@ -303,17 +303,16 @@ $goJob = Start-Job -Name "outpost-agent-go" -ArgumentList @("$repo","$build") -S
         Write-Host "    outpost-agent binaries built into $agentBinDir"
       } finally { Pop-Location }
     } else {
-      Write-Warning "Go toolchain unavailable (self-heal failed) — outpost-agent binaries NOT built; pairing will 404 until the server builds one on demand or the runner is re-provisioned."
+      throw "Go toolchain unavailable; cannot build the required Outpost peer agents."
     }
   } catch {
-    Write-Warning "outpost-agent build skipped ($_). Pairing will 404 until agent-bin/ is populated."
+    throw "Required Outpost peer agents could not be built: $_"
   }
 }
 
 # 3d. outpost-mcp (PyInstaller one-folder) --------------------------------------
-# Resilient, not a hard build requirement — a broken pyinstaller/mcp wheel on
-# this runner must not block jarvisd/cindro-sidebar/engine. Without this stage
-# the Outpost UI panel fails every call with outpost_unreachable (nothing ever
+# Required: without this stage the Outpost UI panel fails every call with
+# outpost_unreachable (nothing ever
 # listens on :8798 on a fresh Windows install — see docs/OUTPOST.md).
 # (agent-bin staging happens in the foreground AFTER this and the go job join.)
 $outpostJob = Start-Job -Name "outpost-mcp" -ArgumentList @("$repo","$win","$build","$payload") -ScriptBlock {
@@ -341,7 +340,7 @@ $outpostJob = Start-Job -Name "outpost-mcp" -ArgumentList @("$repo","$win","$bui
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller (outpost-mcp) failed" }
     Write-Host "    outpost-mcp bundled."
   } catch {
-    Write-Warning "outpost-mcp bundling skipped ($_). The installer ships without Outpost; it can be added later."
+    throw "Required Outpost runtime could not be bundled: $_"
   }
 }
 
@@ -722,8 +721,8 @@ if (-not (Test-Path (Join-Path $payload "libsodium.dll"))) {
 
 # --- Join the background stages -------------------------------------------------
 # engine + node-runtime keep their old serial fatality (a payload without either
-# is not shippable); go/outpost/phone carry their own try/catch and only reach a
-# Failed state on a genuine crash — still non-fatal, exactly as before.
+# is not shippable); Outpost and its peer agents are required too. The optional
+# phone subsystem retains its existing behavior.
 #
 # IMPORTANT: a job's NATIVE stderr (pip/npm/pyinstaller progress + warnings, e.g.
 # pip's benign "ERROR: pip's dependency resolver…" notice) is marshalled back as
@@ -741,7 +740,7 @@ foreach ($j in $bgJobs) {
   $ErrorActionPreference = $prevEAP
   if ($j.State -eq "Failed") {
     $reason = try { $j.ChildJobs[0].JobStateInfo.Reason.Message } catch { "unknown" }
-    $fatal = $j.Name -in @("engine", "node-runtime")
+    $fatal = $j.Name -in @("engine", "node-runtime", "outpost-agent-go", "outpost-mcp")
     if ($fatal) { throw "background stage '$($j.Name)' failed: $reason" }
     Write-Warning "background stage '$($j.Name)' failed ($reason)"
   }
@@ -803,7 +802,13 @@ $outpostAgentBinSrc = Join-Path $repo "outpost-mcp\agent-bin"
 $outpostAgentBinDst = Join-Path $payload "outpost\agent-bin"
 if ((Test-Path $outpostAgentBinSrc) -and (Test-Path (Join-Path $payload "outpost"))) {
   New-Item -ItemType Directory -Force -Path $outpostAgentBinDst | Out-Null
-  Copy-Item (Join-Path $outpostAgentBinSrc "*") $outpostAgentBinDst -Force -ErrorAction SilentlyContinue
+  foreach ($target in @('linux-amd64', 'linux-arm64', 'darwin-amd64', 'darwin-arm64', 'windows-amd64.exe', 'windows-386.exe')) {
+    $agent = Join-Path $outpostAgentBinSrc "outpost-agent-$target"
+    if (-not (Test-Path $agent -PathType Leaf)) { throw "Missing required Outpost peer agent: $target" }
+    Copy-Item $agent $outpostAgentBinDst -Force -ErrorAction Stop
+  }
+} else {
+  throw "Required Outpost runtime or peer agents are missing from the release"
 }
 
 # 4b. Sign Cindro's own executables (not third-party/Qt ones) before packaging.

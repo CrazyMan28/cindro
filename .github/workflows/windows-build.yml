@@ -243,6 +243,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest desktop/tests/test_security_permissions.py -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest packaging/tests/test_windows_payload_verifier.py -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Synchronize workspace folders with the packaged Windows app
         if: github.event_name == 'pull_request'

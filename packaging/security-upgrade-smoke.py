@@ -54,8 +54,8 @@ async def exercise(previous, binary, libraries, work):
         config = Path(daemon.cfg)
         original_rule = next(row for row in (await admin.call("constitution.list"))["rules"] if row["id"] == "keep-backups")
         identity_files = [config / "admin/admin_token", config / "control_token", config / "identity.key", config / "secrets.json"]
-        before = {path: fingerprint(path) for path in identity_files if path.is_file()}
-        assert before, "Published Core did not persist its identity"
+        assert all(path.is_file() for path in identity_files), "Published Core did not persist every expected identity/credential file"
+        before = {path: fingerprint(path) for path in identity_files}
         await admin.close()
         daemon.stop()
         daemon.binary = str(binary)
@@ -76,15 +76,20 @@ async def exercise(previous, binary, libraries, work):
         assert all(fingerprint(path) == digest for path, digest in before.items()), "Upgrade replaced an authorization identity"
         assert require(await admin.call("settings.get"))["api_keys_set"]["openai"], "Reviewer credential no longer available"
         print("PASS published v0.12.168 state upgrades with global mode, bot restrictions, rules, reviewer and identities preserved", flush=True)
-        # Explicitly adopt global configuration, then demonstrate actual rule
-        # enforcement and inheritance through the new model-facing RPC.
+        # Explicitly adopt global configuration and inspect the migrated rule
+        # through the authenticated diagnostic. Raw ENGINE transport cannot
+        # supply its own session/actor/effect after this upgrade; actual model
+        # execution is exercised separately by the signed gateway smokes.
         require(await admin.call("policy.mode.set", {"bot_id": bot_id, "mode": "inherit", "adopt_global": True}))
         require(await admin.call("policy.mode.set", {"mode": "Auto-review"}))
         session = require(await admin.call("bots.standing", {"id": bot_id}))["session_id"]
         assert session == legacy_session, "Upgrade replaced the bot's persistent conversation"
         engine = await control(daemon, daemon.engine_token())
-        verdict = require(await engine.call("policy.decide", {"session_id": session, "action": {
-            "tool": "backup.delete", "target": "backup:upgrade-fixture", "args": {}}}))
+        probe = {"session_id": session, "action": {
+            "tool": "backup.delete", "target": "backup:upgrade-fixture", "args": {}}}
+        refused = await engine.call("policy.decide", probe)
+        assert refused.get("__error__", {}).get("code") == "forbidden", refused
+        verdict = require(await admin.call("policy.decide", probe))
         assert verdict["decision"] == "deny" and "C-keep-backups" in verdict["rule_ids"], verdict
         future = require(await admin.call("bots.hire", {"bot": {"name": "After upgrade scout"}}))["bot"]
         future_mode = next(row for row in (await admin.call("policy.mode.get"))["bots"] if row["id"] == future["id"])
@@ -99,7 +104,7 @@ async def exercise(previous, binary, libraries, work):
         assert restarted["global_mode"] == "Auto", restarted
         assert next(row for row in restarted["bots"] if row["id"] == bot_id)["inherits_global"], restarted
         await admin.close()
-        print("PASS adopted inheritance and migrated deterministic deny affect decisions and survive another restart", flush=True)
+        print("PASS inheritance and migrated deny persist; authenticated policy diagnostic enforces the rule and raw ENGINE impersonation is refused", flush=True)
     finally:
         daemon.stop()
         daemon.log.close()

@@ -65,8 +65,6 @@ if ( set -e
      # [cloud-video]: bundle the optional Gemini/OpenAI SDKs so the Settings
      # UI's "available when API key set" promise holds in the AppImage too.
      env -u PYTHONPATH "$ENV_VENV/bin/pip" install -q -e "$REPO/computer-use[cloud-video]"
-     printf 'from computer_use_mcp.server import main\nif __name__=="__main__":\n    main()\n' \
-        > "$BUILD/engine_entry.py"
      # --collect-data + --copy-metadata: jsonschema_specifications ships its
      # metaschemas as package data and fastmcp resolves version("mcp") from
      # dist-info — a stale pyinstaller-hooks-contrib drops both and the frozen
@@ -75,7 +73,7 @@ if ( set -e
      # Video understanding: ctranslate2/av/onnxruntime ship compiled payloads the
      # default import scanner misses (same silent-drop class as jsonschema above);
      # huggingface_hub/tokenizers dist-info feeds faster_whisper's version probes.
-     env -u PYTHONPATH "$ENV_VENV/bin/pyinstaller" --noconfirm --name jarvis-engine \
+     env -u PYTHONPATH "$ENV_VENV/bin/pyinstaller" --noconfirm --specpath "$BUILD" --name jarvis-engine \
         --distpath "$APPDIR/usr/bin/engine" --workpath "$BUILD/pyi-appimg" \
         --collect-data jsonschema_specifications --collect-data jsonschema \
         --copy-metadata mcp \
@@ -87,7 +85,7 @@ if ( set -e
         --copy-metadata tokenizers \
         --collect-submodules yt_dlp --collect-data yt_dlp \
         --collect-data computer_use_mcp --collect-submodules pywayland \
-        --collect-submodules computer_use_mcp "$BUILD/engine_entry.py" >/dev/null
+        --collect-submodules computer_use_mcp "$REPO/packaging/engine-entry.py" >/dev/null
    ); then
   say "engine bundled."
 else
@@ -105,6 +103,11 @@ fi
 # already built it via outpost-agent/build.sh before calling this script.
 say "Bundling outpost-mcp (PyInstaller)..."
 if ( set -e
+     # Pairing downloads these from the installed hub. A hub without its peer
+     # agents is not a complete release, even if the Python server starts.
+     # Fedora's packaged Go defaults to GOTOOLCHAIN=local and can be older than
+     # this module. Let Go obtain the module's pinned minimum toolchain.
+     (cd "$REPO/outpost-agent" && GOTOOLCHAIN=auto ./build.sh)
      OUTPOST_VENV="$BUILD/appimg-outpost-venv"
      env -u PYTHONPATH python3 -m venv "$OUTPOST_VENV"
      env -u PYTHONPATH "$OUTPOST_VENV/bin/pip" install -q --upgrade pip pyinstaller
@@ -115,13 +118,15 @@ if ( set -e
      # imports `typer` (not a dependency here) and hard-fails the freeze.
      # --copy-metadata mcp alone is enough for mcp's importlib.metadata lookups
      # (same choice the engine bundling above makes).
-     env -u PYTHONPATH "$OUTPOST_VENV/bin/pyinstaller" --noconfirm --name outpost-mcp \
+     env -u PYTHONPATH "$OUTPOST_VENV/bin/pyinstaller" --noconfirm --specpath "$BUILD" --name outpost-mcp \
         --distpath "$APPDIR/usr/bin/outpost" --workpath "$BUILD/pyi-appimg-outpost" \
         --collect-all uvicorn --collect-all fastapi --collect-all starlette \
         --collect-submodules mcp.server --copy-metadata mcp \
         "$BUILD/outpost_entry.py" >/dev/null
      mkdir -p "$APPDIR/usr/bin/outpost/agent-bin"
-     cp "$REPO/outpost-mcp/agent-bin/"* "$APPDIR/usr/bin/outpost/agent-bin/" 2>/dev/null || true
+     for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64.exe windows-386.exe; do
+       install -m755 "$REPO/outpost-mcp/agent-bin/outpost-agent-$target" "$APPDIR/usr/bin/outpost/agent-bin/"
+     done
    ); then
   say "outpost-mcp bundled."
 else
@@ -172,8 +177,14 @@ chmod +x "$APPDIR/AppRun"
 
 # 5. linuxdeploy + the Qt plugin bundle Qt/LayerShellQt/libsodium, then package --
 fetch(){ # name url
-  local out="$TOOLS/$1"
-  if [ ! -x "$out" ]; then say "fetching $1..."; curl -fsSL "$2" -o "$out"; chmod +x "$out"; fi
+  local out="$TOOLS/$1" temporary
+  if [ ! -x "$out" ] || [ ! -s "$out" ]; then
+    say "fetching $1..."
+    temporary="$(mktemp "$TOOLS/$1.download.XXXXXX")" || return 1
+    if ! curl -fsSL --retry 3 "$2" -o "$temporary" || ! chmod 0755 "$temporary" || ! mv -f "$temporary" "$out"; then
+      rm -f "$temporary"; return 1
+    fi
+  fi
   echo "$out"
 }
 LD="$(fetch linuxdeploy "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${ARCH}.AppImage")"
@@ -290,6 +301,9 @@ install -m644 "$REPO/packaging/cindro.png" "$APPDIR/.DirIcon"
 # Package the pruned AppDir with appimagetool.
 say "Packaging with appimagetool..."
 AT="$(fetch appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${ARCH}.AppImage")"
+# Fetch with the same verified TLS/CA configuration as the other build tools.
+# appimagetool's internal downloader does not honor every configured CA bundle.
+RUNTIME="$(fetch appimage-runtime "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${ARCH}")"
 mkdir -p "$DIST"
-ARCH="$ARCH" "$AT" "$APPDIR" "$DIST/$OUTPUT"
+ARCH="$ARCH" "$AT" --runtime-file "$RUNTIME" "$APPDIR" "$DIST/$OUTPUT"
 say "done: dist/$OUTPUT"
