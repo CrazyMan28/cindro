@@ -109,6 +109,24 @@ async def run(binary):
         events = await wait_for(original_finished, 15)
         ok(bool(events) and not any(e.get("text") in ("Discard this follow-up", "Replacement follow-up") for e in events),
            "canceling queued messages leaves the original turn running", events)
+        uncertain = await admin.call("session.create", {"profile":"coder", "brain":"codex", "title":"Uncertain delivery"})
+        uncertain_sid = uncertain["session_id"]
+        await admin.call("session.send", {"session_id":uncertain_sid, "text":"Running work"})
+        await admin.call("session.send", {"session_id":uncertain_sid, "text":"May have started"})
+        with sqlite3.connect(Path(daemon.home, ".local/share/jarvis/team.db")) as db:
+            saved = json.loads(db.execute("SELECT value FROM held WHERE kind='pending_turn' AND key=?", (uncertain_sid,)).fetchone()[0])
+        # Model the crash window after the user message was durably recorded but
+        # before the queued record was removed. Its provider outcome is unknown.
+        message_id = saved.get("message_id") or "queue:" + saved["queue_id"]
+        with sqlite3.connect(session_db) as db:
+            seq = db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM events WHERE session_id=?", (uncertain_sid,)).fetchone()[0]
+            db.execute("INSERT INTO events(session_id,seq,json,ts,message_id) VALUES(?,?,?,?,?)",
+                       (uncertain_sid, seq, json.dumps({"kind":"message", "role":"user", "text":"May have started"}), 0, message_id))
+        state = await admin.call("session.pending.get", {"session_id":uncertain_sid})
+        refused = await admin.call("session.pending.cancel", {"session_id":uncertain_sid, "token":state.get("token", "")})
+        ok(state.get("state") == "unconfirmed" and refused.get("__error__", {}).get("code") == "delivery_unconfirmed",
+           "a possibly delivered message cannot be discarded as safely undelivered", (state, refused))
+        await admin.call("session.cancel", {"session_id":uncertain_sid})
     except Exception as exc:
         import traceback
         traceback.print_exc()
