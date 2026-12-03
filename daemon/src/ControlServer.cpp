@@ -5621,6 +5621,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         if (!onboarding && m_config.isServer())
             instructions += QStringLiteral("\nFor substantial, separable work that would keep this conversation busy, "
                 "use computer_use__agent_start when that tool is available, with only the scope needed for the user's request. "
+                "For work in an authorized workspace, use native__workspace_list and pass its root ID as workspace_root_id "
+                "with workspace in the worker scope; never invent a workspace or pass a filesystem path. "
                 "Keep simple questions and one-step work in this conversation. Do not start a worker if the user says not to. "
                 "For background work, return to the user without calling agent_wait so this conversation remains available. "
                 "Say work started only when the tool confirms it; report an approval or failure honestly. "
@@ -10388,10 +10390,23 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
     const bool files = !p.contains(QStringLiteral("scope")) ||
         p.value(QStringLiteral("scope")).toArray().contains(QStringLiteral("workspace")) ||
         p.value(QStringLiteral("scope")).toArray().contains(QStringLiteral("files"));
+    QString workerCwd = p.value(QStringLiteral("cwd")).toString();
+    const auto root = p.value(QStringLiteral("workspace_root_id"));
+    if (!root.isUndefined() && (!root.isString() || root.toString().size() > 96))
+        return Response::failure(req.id, QStringLiteral("scope_denied"), QStringLiteral("Choose a valid workspace ID."));
+    if (!root.isUndefined() && !root.toString().isEmpty()) {
+        if (!managed || !files || !p.value(QStringLiteral("scope")).isArray() || !root.isString() ||
+            !workerCwd.isEmpty())
+            return Response::failure(req.id, QStringLiteral("scope_denied"), QStringLiteral("Choose one accessible workspace with a matching worker scope."));
+        const auto resolved = workerWorkspaceRoot(parent, root.toString());
+        if (!resolved)
+            return Response::failure(req.id, QStringLiteral("scope_denied"), QStringLiteral("The parent no longer has access to this workspace."));
+        workerCwd = *resolved;
+    }
     QString err;
     const QString sid = createSession(
         /*profile=*/QString(), /*brain=*/brain, /*model=*/model,
-        /*cwd=*/p.value(QStringLiteral("cwd")).toString(),
+        /*cwd=*/workerCwd,
         /*title=*/label, &err, /*target=*/QString(),
         /*parentSessionId=*/parent, /*agent=*/label,
         /*agentPromptOverride=*/sysPrompt, /*scheduleTargetRef=*/QString(),
@@ -10417,7 +10432,7 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
         m_workerScopes.insert(sid, m_workerScopes.value(parent)); // never wider than its parent
     }
     if (!configureWorkerDesktop(sid, p.value(QStringLiteral("desktop_mode")).toString(),
-            m_workerScopes.value(sid), p.value(QStringLiteral("cwd")).toString(), &err)) {
+            m_workerScopes.value(sid), workerCwd, &err)) {
         cancelSession(sid, nullptr);
         return Response::failure(req.id, QStringLiteral("dispatch_failed"), err);
     }

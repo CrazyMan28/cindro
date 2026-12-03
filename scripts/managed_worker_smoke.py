@@ -35,6 +35,9 @@ def worker_turn(prompt):
         return json.loads(reply["content"][0]["text"])
 
     if "WORKER_CONCURRENT" in prompt:
+        roots = native("workspace_list")["roots"]
+        assert len(roots) == 1 and "broker-only marker" in json.dumps(
+            native("workspace_read", {"root_id": roots[0]["id"], "path": "seed.txt"})), roots
         update = native("communicate", {"id": "concurrent", "kind": "discovery",
                         "text": "I found a detail worth sharing."})
         assert update["delivered"], update
@@ -90,12 +93,22 @@ PARENT = r'''
             address = next(arg for arg in sys.argv if arg.startswith("mcp_servers.cindro_gateway.url="))
             url = address.split("=", 1)[1].strip('"')
             headers = {"Authorization": "Bearer " + os.environ["CINDRO_GATEWAY_TOKEN"], "Content-Type": "application/json"}
-            def start_worker():
+            def call_tool(name, arguments):
                 request = urllib.request.Request(url, headers=headers, data=json.dumps({"jsonrpc":"2.0", "id":1,
-                    "method":"tools/call", "params":{"name":"computer_use__agent_start", "arguments":
-                    {"name":"background", "task":"WORKER_CONCURRENT", "scope":[]}}}).encode())
+                    "method":"tools/call", "params":{"name":name, "arguments":arguments}}).encode())
                 with urllib.request.urlopen(request, timeout=20) as reply:
-                    result = json.load(reply)["result"]
+                    return json.load(reply)["result"]
+            roots_result = call_tool("native__workspace_list", {})
+            assert not roots_result.get("isError"), roots_result
+            roots = json.loads(roots_result["content"][0]["text"])["roots"]
+            assert len(roots) == 1, roots
+            args = {"name":"background", "task":"WORKER_CONCURRENT", "scope":["workspace"], "workspace_root_id":roots[0]["id"]}
+            invalid = call_tool("computer_use__agent_start", {**args, "workspace_root_id":"missing-root"})
+            assert invalid.get("isError"), invalid
+            unscoped = call_tool("computer_use__agent_start", {**args, "scope":[]})
+            assert unscoped.get("isError"), unscoped
+            def start_worker():
+                result = call_tool("computer_use__agent_start", args)
                 assert not result.get("isError"), result
                 return json.loads(result["content"][0]["text"])
             first = start_worker()

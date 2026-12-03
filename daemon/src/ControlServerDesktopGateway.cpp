@@ -1215,6 +1215,15 @@ Response ControlServer::callGatewayWorkerTool(const SessionRow &row, const QStri
     for (const auto &key : schema.value(QStringLiteral("required")).toArray())
         if (!args.contains(key.toString()))
             return failed("bad_arguments", QStringLiteral("Missing required worker argument."));
+    if (tool == QStringLiteral("agent_start") && args.contains(QStringLiteral("workspace_root_id"))) {
+        const auto root = args.value(QStringLiteral("workspace_root_id"));
+        const auto scope = args.value(QStringLiteral("scope")).toArray();
+        if (!root.isString() || root.toString().size() > 96 ||
+            (!root.toString().isEmpty() &&
+             ((!scope.contains(QStringLiteral("workspace")) && !scope.contains(QStringLiteral("files"))) ||
+              !workerWorkspaceRoot(row.id, root.toString()))))
+            return failed("scope_denied", QStringLiteral("Choose an accessible workspace and include workspace in the worker scope."));
+    }
     auto canonical = nativeToolAction(row, policyName(tool), args);
     canonical.target = QStringLiteral("bot:") + bot->id;
     canonical.task = execution ? execution->taskId : m_actionTasks.value(row.id, m_intents.value(row.id).intentId);

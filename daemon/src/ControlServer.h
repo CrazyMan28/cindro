@@ -1876,6 +1876,7 @@ public:
     std::optional<WorkspaceProcess> workerWorkspace(const SessionRow &row, const QString &requested,
                                                     const QString &taskId, QString *error);
     WorkspaceAccess approvedWorkerPath(const QString &parentSession, const QString &path);
+    std::optional<QString> workerWorkspaceRoot(const QString &parentSession, const QString &rootId);
     void revalidateWorkerWorkspaces();
     QHash<QString, WorkspaceProcess> m_workerMounts;
     void configureDesktopWorkspaces(const QString &sessionId,

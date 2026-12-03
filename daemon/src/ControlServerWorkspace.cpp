@@ -645,6 +645,23 @@ WorkspaceAccess ControlServer::approvedWorkerPath(const QString &parentSession, 
     return access;
 }
 
+std::optional<QString> ControlServer::workerWorkspaceRoot(const QString &parentSession, const QString &rootId)
+{
+    const auto parent = botRowOf(parentSession);
+    if (!m_config.isServer() || !parent || parent->archived || parent->kind == QStringLiteral("worker") ||
+        m_store.standingSession(parent->id) != parentSession || !m_workspaces.open())
+        return std::nullopt;
+    const auto root = m_workspaces.root(rootId);
+    const auto owner = root ? m_team.bot(root->owner) : std::nullopt;
+    if (!root || !owner || owner->archived ||
+        (parent->kind != QStringLiteral("executive") && parent->trustDomain != owner->trustDomain) ||
+        !m_workspaces.canAccess(rootId, parent->id, WorkspaceAccess::Read) ||
+        QFileInfo(root->serverPath).canonicalFilePath() != root->serverPath ||
+        QDir(root->serverPath).isRoot() || approvedWorkerPath(parentSession, root->serverPath) == WorkspaceAccess::None)
+        return std::nullopt;
+    return root->serverPath;
+}
+
 std::optional<WorkspaceProcess> ControlServer::workerWorkspace(const SessionRow &row,
                                                                const QString &requested,
                                                                const QString &taskId, QString *error)
