@@ -207,6 +207,7 @@ void CodexAppServerBrain::processStopped(const QString &error)
     m_threadRequested = false;
     m_buf.clear();
     const auto pending = std::exchange(m_pending, {});
+    settleSteer(QStringLiteral("unconfirmed"));
     const auto queued = std::exchange(m_accountQueue, {});
     for (const QString &method : pending)
         if (method.startsWith(QStringLiteral("account/")) || method == QStringLiteral("model/list"))
@@ -217,6 +218,34 @@ void CodexAppServerBrain::processStopped(const QString &error)
         emit event(sessionId(), NormalizedBrainEvent::error(error));
         finishTurn();
     }
+}
+
+bool CodexAppServerBrain::steer(const QString &token, const QString &expectedTurnId, const QString &text)
+{
+    if (!m_busy || !m_proc || m_proc->state() != QProcess::Running || m_threadId.isEmpty() ||
+        m_turnId.isEmpty() || expectedTurnId != m_turnId || token.trimmed().isEmpty() ||
+        text.trimmed().isEmpty() || m_steerRequestId)
+        return false;
+    m_steerToken = token;
+    m_steerTurnId = expectedTurnId;
+    const QJsonArray input{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), text}}};
+    m_steerRequestId = request(QStringLiteral("turn/steer"), {{QStringLiteral("threadId"), m_threadId},
+        {QStringLiteral("expectedTurnId"), expectedTurnId}, {QStringLiteral("input"), input}});
+    const qint64 requestId = m_steerRequestId;
+    QTimer::singleShot(30000, this, [this, requestId] {
+        if (m_steerRequestId == requestId) settleSteer(QStringLiteral("unconfirmed"));
+    });
+    return true;
+}
+
+void CodexAppServerBrain::settleSteer(const QString &status)
+{
+    if (!m_steerRequestId) return;
+    m_pending.remove(m_steerRequestId);
+    m_steerRequestId = 0;
+    const QString token = std::exchange(m_steerToken, {});
+    m_steerTurnId.clear();
+    emit steerResult(token, status);
 }
 
 qint64 CodexAppServerBrain::request(const QString &method, const QJsonObject &params)
@@ -379,6 +408,16 @@ void CodexAppServerBrain::handle(const QJsonObject &msg)
     if (msg.contains(QStringLiteral("id")) && !msg.contains(QStringLiteral("method"))) {
         const qint64 id = msg.value(QStringLiteral("id")).toInteger();
         const QString method = m_pending.take(id);
+        if (method == QStringLiteral("turn/steer")) {
+            if (id != m_steerRequestId) return;
+            if (msg.contains(QStringLiteral("error"))) settleSteer(QStringLiteral("rejected"));
+            else if (m_busy && m_turnId == m_steerTurnId &&
+                     msg.value(QStringLiteral("result")).toObject().value(QStringLiteral("turnId")).toString() == m_steerTurnId)
+                settleSteer(QStringLiteral("accepted"));
+            else settleSteer(QStringLiteral("unconfirmed"));
+            return;
+        }
+        if (method.isEmpty()) return; // late or unknown replies cannot affect the current turn
         if (method == QStringLiteral("config/mcpServer/reload")) {
             if (msg.contains(QStringLiteral("error"))) {
                 // Older CLIs can still execute the stable remote entry points.
@@ -481,6 +520,7 @@ void CodexAppServerBrain::finishTurn()
     if (!m_busy)
         return;
     m_busy = false;
+    settleSteer(QStringLiteral("unconfirmed"));
     m_turnTimeout.stop();
     m_turnId.clear();
     emit turnFinished(sessionId());

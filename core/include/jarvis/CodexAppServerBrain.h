@@ -61,6 +61,9 @@ public:
     void invalidateGatewayTools() override;
     bool isBusy() const override { return m_busy; }
     QString threadId() const { return m_threadId; }
+    QString activeTurnId() const { return m_busy ? m_turnId : QString(); }
+    // Only reports provider delivery, never grants task authority by itself.
+    bool steer(const QString &token, const QString &expectedTurnId, const QString &text);
     QStringList buildArgs() const;
 
     // E14.14 account side (Sign in with ChatGPT inside Cindro): the same
@@ -72,6 +75,7 @@ public:
     QJsonObject threadParams() const;
 
 signals:
+    void steerResult(const QString &token, const QString &status); // accepted | rejected | unconfirmed
     void providerThreadOpened(bool resumed);
     void accountResult(const QString &method, const QJsonObject &result, const QString &error);
     void accountNotice(const QString &method, const QJsonObject &params);
@@ -86,6 +90,7 @@ private:
     void startTurn();
     void prepareTurn();
     void finishTurn();
+    void settleSteer(const QString &status);
 
     Options m_opts;
     QProcess *m_proc = nullptr;
@@ -97,6 +102,9 @@ private:
     QTimer m_turnTimeout;
     QString m_threadId;
     QString m_turnId;
+    qint64 m_steerRequestId = 0;
+    QString m_steerToken;
+    QString m_steerTurnId;
     QString m_devInstructions;
     QString m_queuedText;
     QStringList m_queuedImages;
