@@ -61,12 +61,12 @@ def test_missing_file_allows(tmp_path, monkeypatch):
     assert policy.evaluate("anything", "")[0] == "allow"
 
 
-def test_corrupt_file_allows_and_recovers(tmp_path, monkeypatch):
+def test_corrupt_file_fails_closed_and_recovers(tmp_path, monkeypatch):
     f = tmp_path / "trust_policies.json"
     f.write_text("{not json")
     monkeypatch.setenv("JARVIS_TRUST_POLICIES_FILE", str(f))
     policy._cache.update(mtime=None, path=None, doc=None)
-    assert policy.evaluate("mouse_click", "")[0] == "allow"
+    assert policy.evaluate("mouse_click", "")[0] == "deny"
     f.write_text(json.dumps({"version": 1, "default": "allow", "rules": [
         {"id": "r", "tool": "mouse_click", "app": "*", "action": "deny"}]}))
     assert policy.evaluate("mouse_click", "")[0] == "deny"
@@ -82,22 +82,22 @@ def test_deny_rule_blocks(tmp_path, monkeypatch):
     policy.gate("mouse_click")  # unmatched tool stays allowed
 
 
-def test_most_specific_wins_over_order(tmp_path, monkeypatch):
+def test_deny_precedes_more_specific_allow(tmp_path, monkeypatch):
     write_rules(tmp_path, monkeypatch, [
         {"id": "broad", "tool": "browser_*", "app": "*", "action": "deny"},
         {"id": "narrow", "tool": "browser_click", "app": "*", "action": "allow"},
     ])
-    assert policy.evaluate("browser_click", "")[1]["id"] == "narrow"
+    assert policy.evaluate("browser_click", "")[1]["id"] == "broad"
     assert policy.evaluate("browser_navigate", "")[1]["id"] == "broad"
 
 
-def test_tie_goes_to_earliest_rule(tmp_path, monkeypatch):
+def test_deny_precedes_earlier_ask(tmp_path, monkeypatch):
     write_rules(tmp_path, monkeypatch, [
         {"id": "first", "tool": "key_press", "app": "*", "action": "ask"},
         {"id": "second", "tool": "key_press", "app": "*", "action": "deny"},
     ])
     action, rule = policy.evaluate("key_press", "")
-    assert (action, rule["id"]) == ("ask", "first")
+    assert (action, rule["id"]) == ("deny", "second")
 
 
 def test_app_pattern_matching(tmp_path, monkeypatch):
@@ -478,6 +478,16 @@ def _trust_policy_fixture_path() -> Path:
     # computer-use/tests/test_policy.py -> repo root is two parents up.
     repo_root = Path(__file__).resolve().parents[2]
     return repo_root / "core" / "tests" / "fixtures" / "trust_policy_vectors.json"
+
+
+def test_legacy_precedence_matches_shared_cpp_fixture(tmp_path, monkeypatch):
+    fixture = _trust_policy_fixture_path().with_name("legacy_policy_precedence.json")
+    cases = json.loads(fixture.read_text(encoding="utf-8"))["cases"]
+    assert len(cases) >= 8
+    for case in cases:
+        write_rules(tmp_path, monkeypatch, case["rules"], default=case["default"])
+        verdict, rule = policy.evaluate(case["tool"], case["app"])
+        assert (verdict, (rule or {}).get("id", "")) == (case["decision"], case["rule"]), case["name"]
 
 
 def test_glob_matching_matches_shared_cpp_fixture():

@@ -129,20 +129,23 @@ async def run(binary):
     return finish(d, False)
 
 async def run_sync(binary):
-    stubborn = '#!/bin/sh\ntrap "" TERM\nfor a in "$@"; do if [ "$a" = exec ]; then exec sleep 600; fi; done\n'
+    # Codex now uses the app-server on Core. Exercise the distinct synchronous
+    # CLI stop path with Claude on a disposable client-role daemon instead.
+    stubborn = '#!/bin/sh\ntrap "" TERM\nexec sleep 600\n'
     d = Daemon(binary, 'companion-task-sync-stop-', fake_codex=stubborn)
+    Path(d.home, 'bin', 'claude').symlink_to('codex')
     d.start()
     try:
         await d.wait_ready()
         admin = await control(d)
-        tid = (await admin.call('task.create', {'title': 'CLI task', 'prompt': 'Long running work', 'profile': 'coder'}))['id']
+        tid = (await admin.call('task.create', {'title': 'CLI task', 'prompt': 'Long running work', 'profile': 'coder', 'brain':'claude'}))['id']
         async def running():
             row = (await admin.call('task.get', {'id': tid})).get('task', {})
             return row if row.get('status') == 'running' and row.get('session_id') else None
         if ok(bool(await wait_for(running, 30)), 'CLI fixture task starts'):
             answer = await admin.call('task.hold', {'id': tid})
             ok(answer.get('task', {}).get('status') == 'held', 'CLI task is held after a forced process exit', answer)
-        tid = (await admin.call('task.create', {'title': 'CLI emergency task', 'prompt': 'Long running work', 'profile': 'coder'}))['id']
+        tid = (await admin.call('task.create', {'title': 'CLI emergency task', 'prompt': 'Long running work', 'profile': 'coder', 'brain':'claude'}))['id']
         if ok(bool(await wait_for(running, 30)), 'CLI emergency task starts'):
             await admin.call('emergency.stop', {'reason':'fixture'})
             state = (await admin.call('task.get', {'id':tid})).get('task', {})

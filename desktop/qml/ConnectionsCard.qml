@@ -61,6 +61,17 @@ Rectangle {
     Connections {
         target: bridge
         function onConnectedChanged() { card.load() }
+        function onPolicyResult(method, result, error) {
+            if (!method.startsWith("connector.") || result.pending_approval !== true || result.applied !== false) return
+            card.failed = false
+            card.notice = qsTr("Waiting for independent authorization. Account permissions have not changed.")
+        }
+        function onSecurityConfigurationApplied(method, ok, error) {
+            if (!method.startsWith("connector.")) return
+            card.failed = !ok
+            card.notice = error || (ok ? qsTr("Authorized account settings applied.") : qsTr("Account settings were not changed."))
+            card.load()
+        }
         function onTeamResult(method, result, error) {
             if (method === "bots.list" && !error)
                 card.bots = (result.bots || []).filter(bot => !bot.archived && bot.kind !== "worker")

@@ -18,7 +18,7 @@ qint64 now() { return QDateTime::currentMSecsSinceEpoch(); }
 
 constexpr const char *kBotCols =
     "id,slug,kind,parent_id,name,body,colour,personality,memory_scope,workspace_root,"
-    "profile_ref,trust_domain,stage,archived,created,updated,voice_id";
+    "profile_ref,trust_domain,stage,archived,created,updated,voice_id,stage_source";
 constexpr const char *kMsgCols =
     "id,to_agent,to_session,from_agent,thread,kind,body,dedupe_key,state,created,delivered_at,acked_at,"
     "task_id,wake,delivery_attempts";
@@ -43,6 +43,7 @@ BotRow botFrom(const QSqlQuery &q)
     b.created = q.value(14).toLongLong();
     b.updated = q.value(15).toLongLong();
     b.voiceId = q.value(16).toString();
+    b.stageSource = q.value(17).toString();
     return b;
 }
 
@@ -85,6 +86,7 @@ QJsonObject BotRow::toJson() const
                        {QStringLiteral("voice_id"), voiceId},
                        {QStringLiteral("trust_domain"), trustDomain},
                        {QStringLiteral("stage"), stage},
+                       {QStringLiteral("stage_source"), stageSource},
                        {QStringLiteral("archived"), archived},
                        {QStringLiteral("created"), created},
                        {QStringLiteral("updated"), updated}};
@@ -113,7 +115,9 @@ BotRow BotRow::fromJson(const QJsonObject &o)
     b.profileRef = o.value(QStringLiteral("profile_ref")).toString();
     b.voiceId = o.value(QStringLiteral("voice_id")).toString();
     b.trustDomain = o.value(QStringLiteral("trust_domain")).toString(QStringLiteral("personal"));
-    b.stage = o.value(QStringLiteral("stage")).toString(QStringLiteral("supervised"));
+    b.stage = o.value(QStringLiteral("stage")).toString(QStringLiteral("inherit"));
+    b.stageSource = o.value(QStringLiteral("stage_source")).toString(
+        b.stage == QStringLiteral("inherit") ? QStringLiteral("global") : QStringLiteral("user"));
     b.archived = o.value(QStringLiteral("archived")).toBool();
     return b;
 }
@@ -224,8 +228,17 @@ bool TeamStore::migrate()
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_msgs_thread ON agent_messages(thread, id)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_msgs_sender ON agent_messages(from_agent, created)"),
     });
-    mig.addStep(4, QStringLiteral("companion communication preferences"), QStringList{
-        QStringLiteral("CREATE TABLE companion_preferences (bot_id TEXT PRIMARY KEY, preferences TEXT NOT NULL)"),
+    mig.addStep(4, QStringLiteral("explicit security stage provenance and global inheritance"), QStringList{
+        // Older rows did not distinguish a default supervised stage from a
+        // deliberate restriction. Preserve both until the user reviews them.
+        QStringLiteral("ALTER TABLE bots ADD COLUMN stage_source TEXT NOT NULL DEFAULT 'legacy'"),
+    });
+    // Both features shipped independently as version 4. Version 5 repairs
+    // either prior database shape as well as fresh installations.
+    mig.addStep(5, QStringLiteral("reconcile companion preferences and security stage"), [](QSqlDatabase &db, QString *err) {
+        return SchemaMigrator::addColumnIfMissing(db, QStringLiteral("bots"), QStringLiteral("stage_source"),
+                   QStringLiteral("TEXT NOT NULL DEFAULT 'legacy'"), err)
+            && SchemaMigrator::exec(db, QStringLiteral("CREATE TABLE IF NOT EXISTS companion_preferences (bot_id TEXT PRIMARY KEY, preferences TEXT NOT NULL)"), err);
     });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
@@ -339,13 +352,13 @@ bool TeamStore::upsertBot(const BotRow &in)
     b.created = prev ? prev->created : now();
     b.updated = now();
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("INSERT OR REPLACE INTO bots (%1) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    q.prepare(QStringLiteral("INSERT OR REPLACE INTO bots (%1) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
                   .arg(QLatin1String(kBotCols)));
     for (const QVariant &v : {QVariant(b.id), QVariant(b.slug), QVariant(b.kind), QVariant(b.parentId),
                               QVariant(b.name), QVariant(b.body), QVariant(b.colour), QVariant(b.personality),
                               QVariant(b.memoryScope), QVariant(b.workspaceRoot), QVariant(b.profileRef),
                               QVariant(b.trustDomain), QVariant(b.stage), QVariant(b.archived ? 1 : 0),
-                              QVariant(b.created), QVariant(b.updated), QVariant(b.voiceId)})
+                              QVariant(b.created), QVariant(b.updated), QVariant(b.voiceId), QVariant(b.stageSource)})
         q.addBindValue(v);
     if (!q.exec()) {
         m_lastError = q.lastError().text();

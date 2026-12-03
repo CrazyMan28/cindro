@@ -100,7 +100,11 @@ async def steps(d: Daemon | None, url: str, ctl: Rpc | None, pair_code: str):
            "server sees the client as an online laptop with role client", (me.get("role"), me.get("state")))
         # approval card reaches the remote client, and it can answer
         eng = await control(d, d.engine_token())
-        ask = await eng.call("approval.request", {"session_id": sid, "kind": "tool", "question": "Allow push?"})
+        rejected = await eng.call("approval.request", {"kind": "tool", "question": "forged"})
+        ok(rejected.get("__error__", {}).get("code") == "forbidden",
+           "the shared engine cannot create remote-client approval cards")
+        # Authenticated fixture request checks delivery, not model ingress.
+        ask = await ctl.call("approval.request", {"session_id": sid, "kind": "tool", "question": "Allow push?"})
         card = await wait_for(lambda: [e for e in cli.events if e.get("event") == "approval.requested"], 5)
         ok(bool(card), "E43.01 approval.requested reaches the remote desktop client")
         ans = await cli.call("approval.respond", {"session_id": sid, "approval_id": ask["approval_id"], "decision": "deny"})

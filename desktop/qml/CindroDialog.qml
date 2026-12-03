@@ -22,7 +22,8 @@ Basic.Dialog {
         visible: dialog.title.length > 0 && parent?.parent === Basic.Overlay.overlay
         text: dialog.title
         textFormat: Text.PlainText
-        elide: Text.ElideRight
+        wrapMode: Text.WordWrap
+        elide: Text.ElideNone
         padding: dialog.padding
         bottomPadding: 0
         font.family: Theme.fontSans

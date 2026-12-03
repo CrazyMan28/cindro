@@ -45,6 +45,7 @@ final class DeviceClient: NSObject, ObservableObject {
     let widgetEvents = PassthroughSubject<WidgetEvent, Never>()
     let authChallenges = PassthroughSubject<AuthChallenge, Never>()
     let frames = PassthroughSubject<MirrorFrame, Never>()
+    let securityConfigurationChanged = PassthroughSubject<String, Never>()
 
     // MARK: Deps
     private let identity: DeviceIdentity
@@ -233,6 +234,10 @@ final class DeviceClient: NSObject, ObservableObject {
         }
 
         // --- authed envelope phase ---
+        if let event = obj.str("event"), ["policy.changed", "security.configuration_applied", "approval.resolved", "approval.withdrawn"].contains(event) {
+            publish { self.securityConfigurationChanged.send(event) }
+            return
+        }
         if let ev = SessionEvent.from(obj) { publish { self.events.send(ev) }; return }
         if let fo = FileOffer.event(obj) { publish { self.fileOffers.send(fo) }; return }
         if let w = WidgetEvent.from(obj) { publish { self.widgetEvents.send(w) }; return }

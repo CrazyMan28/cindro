@@ -434,13 +434,13 @@ class ChatController {
     void loop()
   }
 
-  async send(text: string): Promise<void> {
+  async send(text: string, replaceTaskScope = false): Promise<void> {
     const sid = await this.ensureSession()
     this.push({ id: mkId(), kind: "user", text })
     this.setBusy(true)
     this.setStatus("thinking…")
     try {
-      await this.client.call("session.send", { session_id: sid, text }, 30000)
+      await this.client.call("session.send", { session_id: sid, text, ...(replaceTaskScope ? { replace_task_scope: true } : {}) }, 30000)
     } catch (e) {
       this.setBusy(false)
       this.setStatus("")
@@ -1265,10 +1265,12 @@ function TranscriptItemView(props: {
 // composer (input + inline "/" popup)
 // ---------------------------------------------------------------------------
 
-function Composer(props: { busy: () => boolean; onSubmit: (text: string) => void; onStop: () => void }) {
+function Composer(props: { busy: () => boolean; sessionId: () => string; onSubmit: (text: string, replaceTaskScope?: boolean) => void; onStop: () => void }) {
   const [value, setValue] = createSignal("")
   const [selected, setSelected] = createSignal(0)
   const [popupClosed, setPopupClosed] = createSignal(false)
+  const [replaceTaskScope, setReplaceTaskScope] = createSignal(false)
+  createEffect(() => { props.sessionId(); setReplaceTaskScope(false) })
   let inputRef: HTMLInputElement | undefined
 
   onMount(() => inputRef?.focus())
@@ -1320,7 +1322,8 @@ function Composer(props: { busy: () => boolean; onSubmit: (text: string) => void
       }
     }
     setValue("")
-    props.onSubmit(text)
+    props.onSubmit(text, replaceTaskScope())
+    setReplaceTaskScope(false)
   }
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -1355,6 +1358,8 @@ function Composer(props: { busy: () => boolean; onSubmit: (text: string) => void
 
   return (
     <div class="chat-composer-wrap">
+      <label style={{ display: "flex", gap: "8px", "align-items": "center", "font-size": "12px", padding: "4px 8px" }}><input type="checkbox" checked={replaceTaskScope()} disabled={props.busy()} onChange={e => setReplaceTaskScope(e.currentTarget.checked)} />Start a new task</label>
+      <Show when={replaceTaskScope()}><p style={{ "font-size": "11px", color: "var(--text-muted)", margin: "4px 8px" }}>Restate the full task in your next message. This replaces the task scope without granting resource access.</p></Show>
       <Show when={popupOpen()}>
         <div class="chat-slash-popup">
           <For each={matches()}>
@@ -1725,7 +1730,7 @@ function ChatPage() {
     }
   }
 
-  const submitText = (raw: string) => {
+  const submitText = (raw: string, replaceTaskScope = false) => {
     const text = raw.trim()
     if (!text) return
     if (text.startsWith("/")) {
@@ -1734,7 +1739,7 @@ function ChatPage() {
       return
     }
     void controller
-      .send(text)
+      .send(text, replaceTaskScope)
       .then(loadSessions)
       .catch(() => {
         // controller.send() already pushed an inline error card
@@ -1815,7 +1820,7 @@ function ChatPage() {
             )}
           </For>
         </div>
-        <Composer busy={controller.busy} onSubmit={submitText} onStop={() => void controller.stop()} />
+        <Composer busy={controller.busy} sessionId={controller.sessionId} onSubmit={submitText} onStop={() => void controller.stop()} />
       </div>
       <Show when={subagentId()}>
         <SubagentModal sessionId={subagentId()} onClose={() => setSubagentId("")} />

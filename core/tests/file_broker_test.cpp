@@ -46,6 +46,20 @@ int main(int argc, char **argv)
     check(broker.remove("docs/note.md", &written.sha256).status == Status::Conflict, "stale deletes conflict");
     check(broker.write("../outside/secret", "blocked").status == Status::InvalidPath, "traversal rejected");
     check(broker.read("docs/../docs/note.md").status == Status::InvalidPath, "normalized traversal rejected");
+    {
+        const QString chosenRoot = dir.filePath("selected-project");
+        check(QDir().mkpath(chosenRoot), "create an explicitly selected project");
+        const int descriptor = FileBroker::openDirectory(chosenRoot);
+        const QString identity = FileBroker::directoryIdentity(descriptor);
+        if (descriptor >= 0) ::close(descriptor);
+        check(!identity.isEmpty(), "project identity comes from the opened descriptor");
+        FileBroker pinned(chosenRoot, 1024, identity);
+        check(pinned.write("note.txt", "selected").status == Status::Ok, "pinned project permits authorized writes");
+        check(QDir().rename(chosenRoot, dir.filePath("old-project")) && QDir().mkpath(chosenRoot), "replace project root with a different directory");
+        check(pinned.read("note.txt").status != Status::Ok && pinned.write("outside.txt", "blocked").status != Status::Ok &&
+              pinned.list({}, {}, 10).status != Status::Ok && pinned.listPage({}, {}, 10).status != Status::Ok,
+              "root replacement cannot reuse a signed directory authorization");
+    }
 
     QFile secret(outside + "/secret");
     if (!secret.open(QIODevice::WriteOnly) || secret.write("outside") != 7)

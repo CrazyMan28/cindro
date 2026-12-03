@@ -68,7 +68,11 @@ public:
     // install flow onto the Proxmox host itself — proxmox-mcp and the jarvisd
     // that drives it are always co-located, so this is a fixed localhost port,
     // exactly like builtinEndpoint() is for the desktop computer-use engine.
-    static QString proxmoxAgentEndpoint() { return QStringLiteral("http://127.0.0.1:8799/mcp"); }
+    static QString proxmoxAgentEndpoint()
+    {
+        const QString override = qEnvironmentVariable("JARVIS_PROXMOX_AGENT_MCP_URL");
+        return override.startsWith(QStringLiteral("http://127.0.0.1:")) ? override : QStringLiteral("http://127.0.0.1:8799/mcp");
+    }
     // /etc/jarvis-proxmox-agent/mcp_token -> bearer (written by the installer;
     // best-effort, empty if absent).
     static QString proxmoxAgentBearer();

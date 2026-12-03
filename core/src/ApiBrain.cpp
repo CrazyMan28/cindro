@@ -1,5 +1,6 @@
 #include "jarvis/ApiBrain.h"
 #include "jarvis/ContextCompiler.h"
+#include "jarvis/Redactor.h"
 
 #include <QPointer>
 #include <memory>
@@ -1289,6 +1290,8 @@ void ApiBrain::runGatedToolCall(const QJsonObject &tc, int gateDecision)
     const QJsonDocument argDoc = QJsonDocument::fromJson(fn.value(QStringLiteral("arguments")).toString().toUtf8());
     const QJsonObject args = argDoc.isObject() ? argDoc.object() : QJsonObject{};
     QString output;
+    if (gateDecision == 0 && m_opts.authorizeToolAtDispatch && !m_opts.authorizeToolAtDispatch(name, args))
+        gateDecision = 1;
     if (gateDecision != 0) {
         // The model gets a denial result and moves on; the tool never runs.
         output = QStringLiteral(
@@ -1306,7 +1309,12 @@ void ApiBrain::runGatedToolCall(const QJsonObject &tc, int gateDecision)
         return;
     }
     QJsonArray images;
-    const bool ok = callMcpTool(name, args, &output, m_toolImages ? &images : nullptr);
+    bool ok = callMcpTool(name, args, &output, m_toolImages ? &images : nullptr);
+    if (m_opts.authorizeToolResult && !m_opts.authorizeToolResult(name, args)) {
+        ok = false;
+        images = {};
+        output = QStringLiteral("Authorization changed during execution. The outcome is uncertain; inspect it before retrying. Private results were withheld.");
+    }
     if (m_cancelled)
         return; // cancel() raced in during the (blocking) MCP call
     if (!images.isEmpty()) {
@@ -1521,10 +1529,10 @@ bool ApiBrain::callMcpTool(const QString &name, const QJsonObject &args, QString
     }
     if (result->contains(QStringLiteral("error"))) {
         if (output)
-            *output = result->value(QStringLiteral("error"))
+            *output = Redactor::redact(result->value(QStringLiteral("error"))
                           .toObject()
                           .value(QStringLiteral("message"))
-                          .toString(QStringLiteral("tool error"));
+                          .toString(QStringLiteral("tool error")));
         return false;
     }
     const QJsonObject r = result->value(QStringLiteral("result")).toObject();
@@ -1537,7 +1545,7 @@ bool ApiBrain::callMcpTool(const QString &name, const QJsonObject &args, QString
             text += c.value(QStringLiteral("text")).toString();
     }
     if (output)
-        *output = text;
+        *output = Redactor::redact(text);
     if (images)
         *images = mcpImageParts(content);
     // MCP marks a tool-level failure with isError:true (result still 200/no error).

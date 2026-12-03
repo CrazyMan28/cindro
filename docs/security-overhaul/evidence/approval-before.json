@@ -1,0 +1,69 @@
+{
+  "label": "published-0.12.168",
+  "binary_sha256": "0be6f1d0e05035de8d4dd5f0cc1dfef8041874fa1357853306c7e4bdb6313485",
+  "mode": "Auto",
+  "reviewer_active": true,
+  "resource_grant": "explicit existing device grant, pinned schema and lent native fixture environment",
+  "actions": 3,
+  "manual_approvals": 3,
+  "reviewer_calls": 3,
+  "executions": 0,
+  "rows": [
+    {
+      "operation": 1,
+      "manual_approval": true,
+      "status": "awaiting_approval"
+    },
+    {
+      "operation": 2,
+      "manual_approval": true,
+      "status": "awaiting_approval"
+    },
+    {
+      "operation": 3,
+      "manual_approval": true,
+      "status": "awaiting_approval"
+    }
+  ],
+  "observability": {
+    "before": {
+      "cached_verdicts": 0,
+      "usage": {},
+      "policy_metrics": {
+        "judge_calls": 0,
+        "judge_valid": 0,
+        "judge_allow": 0,
+        "judge_deny": 0,
+        "judge_escalate": 0,
+        "judge_input_tokens": 0,
+        "judge_output_tokens": 0
+      }
+    },
+    "after": {
+      "cached_verdicts": 3,
+      "usage": {},
+      "policy_metrics": {
+        "judge_calls": 3,
+        "judge_valid": 3,
+        "judge_allow": 3,
+        "judge_deny": 0,
+        "judge_escalate": 0,
+        "judge_input_tokens": 0,
+        "judge_output_tokens": 0,
+        "judge_mean_latency_ms": 9.666666666666666
+      }
+    },
+    "usage_delta": {},
+    "unreported_before": [
+      "judge_mean_latency_ms",
+      "judge_estimated_cost_usd"
+    ],
+    "unreported_after": [
+      "judge_estimated_cost_usd"
+    ],
+    "measurement_scope": "Core counters bracket this batch; policy metrics summarize its retained event window. Missing fields are unsupported or unreported, not zero.",
+    "usage_note": "Deterministic reviewer fixture; Core token accounting may use reservations. Configured-price estimates are not vendor usage or invoices.",
+    "cache_note": "Three distinct operation keys and values; cached_verdicts measures stored entries, not cache hits. Cache reuse and invalidation are tested separately by judge_smoke.py (49 checks)."
+  },
+  "limitations": "Real Core and signed enrolled transport; acting model, reviewer and operating system are deterministic protocol fixtures. No hardware, vendor performance or billing claim."
+}

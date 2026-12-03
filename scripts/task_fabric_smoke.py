@@ -23,33 +23,28 @@ import json
 import os
 import signal
 import sys
+import shlex
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from smoke_lib import Daemon, control, find_jarvisd, finish, ok, pair_device, wait_for  # noqa: E402
+from smoke_lib import Daemon, FAKE_CODEX_APP_SERVER, control, find_jarvisd, finish, ok, pair_device, wait_for  # noqa: E402
 
 # codex stand-in: logs argv per call; a prompt containing SLOWJOB never finishes
 # (until the daemon dies); everything else answers at once on thread fake-thread-<n>.
-FAKE_CODEX = r"""#!/bin/sh
-for a in "$@"; do
-  if [ "$a" = "exec" ]; then
-    prompt=$(cat)
-    printf '%s || %s\n' "$*" "$(printf '%s' "$prompt" | tr '\n' ' ')" >> "$HOME/codex_argv.log"
-    case "$prompt" in
-      *SLOWJOB*) case "$prompt" in *RESUMING*) ;; *)
-        echo '{"type":"thread.started","thread_id":"thread-slow"}'
-        echo '{"type":"turn.started"}'
-        exec sleep 600 ;; esac ;;
-    esac
-    n=$(cat "$HOME/.codex_turns" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$HOME/.codex_turns"
-    echo "{\"type\":\"thread.started\",\"thread_id\":\"thread-$n\"}"
-    echo '{"type":"turn.started"}'
-    echo "{\"type\":\"item.completed\",\"item\":{\"id\":\"m$n\",\"type\":\"agent_message\",\"text\":\"SUMMARY: done $n\"}}"
-    echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
-    exit 0
-  fi
-done
-exit 0
-"""
+TASK_SERVER = FAKE_CODEX_APP_SERVER.replace(
+    'def complete(turn, number, stopped):', 'def complete(turn, number, stopped, delay):'
+).replace(
+    'stopped.wait(float(os.environ.get("FAKE_CODEX_DELAY", "0.2")))', 'stopped.wait(delay)'
+).replace(
+    '    elif method == "turn/start":\n',
+    '    elif method == "turn/start":\n'
+    '        prompt = params["input"][0]["text"]\n'
+    '        with (Path(os.environ["HOME"]) / "codex_argv.log").open("a") as log:\n'
+    '            log.write(prompt.replace("\\n", " ") + "\\n")\n'
+).replace(
+    'args=(turn, number, stopped), daemon=True',
+    'args=(turn, number, stopped, 600 if "SLOWJOB" in prompt else 0.2), daemon=True'
+)
+FAKE_CODEX = '#!/bin/sh\nexec python3 -u -c ' + shlex.quote(TASK_SERVER) + '\n'
 
 
 async def task(rpc, tid):
@@ -80,7 +75,9 @@ async def smoke(d: Daemon):
        "E06.02 same idempotency_key => one task", (a.get("id"), b.get("id")))
     ok(a.get("task", {}).get("type") == "user", "E06.09 a task created by a person is a user task",
        a.get("task", {}).get("type"))
-    se = await eng.call("task.create", {"profile": "coder", "title": "pay", "prompt": "pay the invoice", "type": "side_effect",
+    denied = await eng.call("task.create", {"profile": "coder", "title": "pay", "prompt": "pay the invoice", "type": "side_effect"})
+    ok(denied.get("__error__", {}).get("code") == "forbidden", "legacy engine cannot create tasks", denied)
+    se = await ctl.call("task.create", {"profile": "coder", "title": "pay", "prompt": "pay the invoice", "type": "side_effect",
                                         "idempotency_key": "pay-1"})
     ok(se.get("task", {}).get("type") == "side_effect", "E06.09 side_effect type visible in the API")
     await ctl.call("task.cancel", {"id": se["id"]})
@@ -101,11 +98,11 @@ async def smoke(d: Daemon):
 
     # --- delegation guard ----------------------------------------------------------------
     disp = await eng.call("agents.dispatch", {"task": "help me", "parent_session_id": wsid})
-    ok(disp.get("__error__", {}).get("code") == "delegation_refused",
-       "E06.08 a worker cannot dispatch subagents (depth 1)", disp.get("__error__"))
+    ok(disp.get("__error__", {}).get("code") == "forbidden",
+       "the shared engine cannot impersonate a worker dispatch", disp.get("__error__"))
     promo = await eng.call("queue.add", {"prompt": "spawn more", "created_by_session": wsid})
-    ok(promo.get("__error__", {}).get("code") == "delegation_refused",
-       "E06.08 a worker cannot promote work to new top-level tasks", promo.get("__error__"))
+    ok(promo.get("__error__", {}).get("code") == "forbidden",
+       "the shared engine cannot impersonate a worker's task creation", promo.get("__error__"))
 
     # --- crash mid-task: preserve the checkpoint without replaying unknown work -----------
     slow = await ctl.call("task.create", {"profile": "coder", "title": "slow job", "prompt": "SLOWJOB: migrate the db"})
@@ -113,9 +110,9 @@ async def smoke(d: Daemon):
     running = await wait_for(lambda: _running_with_thread(ctl, sid_slow), 25, 0.3)
     ok(bool(running), "slow task running with its brain thread recorded",
        running and (running.get("session_id"), running.get("thread_id")))
-    cp = await eng.call("task.checkpoint", {"id": sid_slow, "checkpoint": {
+    cp = await ctl.call("task.checkpoint", {"id": sid_slow, "checkpoint": {
         "step": "schema migrated", "done": ["ALTER TABLE users"]}})
-    ok("__error__" not in cp, "engine records a checkpoint", cp)
+    ok("__error__" not in cp, "the task checkpoint is recorded before interruption", cp)
     first_session = running and running["session_id"]
     first_thread = running and running["thread_id"]
     await ctl.close(); await eng.close()

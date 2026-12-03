@@ -22,7 +22,7 @@
 # See docs/CINDRO_CORE_INSTALL.md for the full flow, flags and sizing.
 set -uo pipefail
 
-INSTALLER_VERSION=1
+INSTALLER_VERSION=2
 SELF="$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null || echo "${BASH_SOURCE[0]:-$0}")"
 SELF_DIR="$(dirname "$SELF")"
 
@@ -575,6 +575,20 @@ apply_dirs() {
 }
 
 app_version_file() { p "$OPT/app/.cindro-version"; }
+runtime_source() {
+  local bundled; bundled="$(p "$OPT/app/usr/share/cindro/runtime")"
+  if [ -d "$bundled" ]; then
+    # Never silently fall back to an unrelated checkout when a release claims
+    # to contain support files but its inventory is incomplete or corrupted.
+    local version; version="$(cat "$(app_version_file)")"
+    env -u PYTHONPATH python3 "$SRC/packaging/core-runtime.py" verify "$bundled" \
+      --version "${version#v}" >&2 || return 1
+    printf '%s' "$bundled"
+  else
+    # Published releases before the runtime manifest need the installer bundle.
+    printf '%s' "$SRC"
+  fi
+}
 desc_app() { echo "Cindro (jarvisd, outpost-mcp, computer-use engine) into $OPT/app"; }
 check_app() {
   [ "$UPDATE_APP" -eq 1 ] && return 1
@@ -583,15 +597,23 @@ check_app() {
   as_cindro test -x "$(p "$OPT/app/usr/bin/jarvisd")" 2>/dev/null || return 1
   [ -z "$(find "$(p "$OPT/app/")" ! -perm -o+r -print -quit 2>/dev/null)" ] || return 1
   [ -s "$(app_version_file)" ] || return 1
-  [ -z "$RELEASE" ] || [ "$(cat "$(app_version_file)")" = "$RELEASE" ]
+  local installed_version; installed_version="$(cat "$(app_version_file)")"
+  [ -z "$RELEASE" ] || [ "$RELEASE" = latest ] || [ "${installed_version#v}" = "${RELEASE#v}" ]
 }
 apply_app() {
-  local img="$APPIMAGE" ver
+  local img="$APPIMAGE" ver stage
+  if [ "$DRY_RUN" -eq 1 ]; then stage="$(p "$OPT")/.app-staging.dryrun"
+  else
+    mkdir -p "$(p "$OPT")" || return 1
+    stage="$(mktemp -d "$(p "$OPT")/.app-staging.XXXXXX")" || return 1
+  fi
   if [ -n "$SOURCE" ]; then
     run cmake -S "$SOURCE" -B "$SOURCE/build" -G Ninja -DCMAKE_BUILD_TYPE=Release || return 1
     run cmake --build "$SOURCE/build" --target jarvisd || return 1
     ver="src-$(git -C "$SOURCE" rev-parse --short HEAD 2>/dev/null || echo local)"
-    run install -D -m 0755 "$SOURCE/build/daemon/jarvisd" "$(p "$OPT/app-$ver/usr/bin/jarvisd")" || return 1
+    run install -D -m 0755 "$SOURCE/build/daemon/jarvisd" "$stage/usr/bin/jarvisd" || return 1
+    run env -u PYTHONPATH python3 "$SRC/packaging/core-runtime.py" stage "$SOURCE" \
+      "$stage/usr/share/cindro/runtime" --version "$ver" || return 1
   else
     if [ -z "$img" ]; then
       ver="${RELEASE:-latest}"
@@ -600,30 +622,52 @@ apply_app() {
     fi
     ver="$(basename "$img" .AppImage)"; ver="${ver#Cindro-}"; ver="${ver%-x86_64}"
     [ -n "$RELEASE" ] && ver="$RELEASE"
-    run mkdir -p "$(p "$OPT/app-$ver")" || return 1
     if [ "$DRY_RUN" -eq 1 ]; then
       run "$img" --appimage-extract
     else
       local tmp; tmp="$(mktemp -d)"
       ( cd "$tmp" && APPIMAGE_EXTRACT_AND_RUN=1 "$(readlink -f "$img")" --appimage-extract >/dev/null ) || { rm -rf "$tmp"; return 1; }
-      cp -a "$tmp/squashfs-root/." "$(p "$OPT/app-$ver")/" || { rm -rf "$tmp"; return 1; }
+      cp -a "$tmp/squashfs-root/." "$stage/" || { rm -rf "$tmp" "$stage"; return 1; }
       rm -rf "$tmp"
     fi
   fi
+  if [ "$DRY_RUN" -ne 1 ] && [ -d "$stage/usr/share/cindro/runtime" ]; then
+    local expected=() bundled_version
+    [ -n "$RELEASE" ] && [ "$RELEASE" != latest ] && expected=(--version "${RELEASE#v}")
+    bundled_version="$(env -u PYTHONPATH python3 "$SRC/packaging/core-runtime.py" verify \
+      "$stage/usr/share/cindro/runtime" "${expected[@]}" --print-version)" || { rm -rf "$stage"; return 1; }
+    # A user may rename an AppImage, and 'latest' is not a version. The verified
+    # release inventory carries the actual build version, independent of its filename.
+    ver="$bundled_version"
+  fi
+  if [ "$DRY_RUN" -ne 1 ] && [ ! -x "$stage/usr/bin/jarvisd" ]; then
+    warn "release has no executable jarvisd; keeping the previous application"
+    rm -rf "$stage"; return 1
+  fi
   # AppImage squashfs dirs are often 0700: the cindro service user must be able to run it
   # (found in the fedora:44 run: "jarvisd: Permission denied" as cindro). Root keeps ownership.
-  run chmod -R u+rwX,go+rX,go-w "$(p "$OPT/app-$ver")" || return 1
-  run ln -sfn "app-$ver" "$(p "$OPT/app")" || return 1
+  run chmod -R u+rwX,go+rX,go-w "$stage" || return 1
+  # Keep release trees immutable, including reinstalling the same version.
+  # Copying over the previous extraction leaves stale helpers and can hit
+  # ETXTBSY on its running jarvisd. A unique tree preserves rollback too.
+  local installed; installed="app-$ver-${stage##*.}"
+  run mv "$stage" "$(p "$OPT/$installed")" || return 1
+  local next_link; next_link="$(p "$OPT")/.app-link-${stage##*.}"
+  run ln -s "$installed" "$next_link" || return 1
+  run mv -Tf "$next_link" "$(p "$OPT/app")" || return 1
   if [ "$DRY_RUN" -ne 1 ]; then
     printf '%s\n' "$ver" > "$(app_version_file)" || return 1
     # This nonsecret marker is part of the service-readable installation, even
     # when the invoking administrator uses a restrictive umask.
     chmod 0644 "$(app_version_file)" || return 1
+    state_set runtime.restart pending || return 1
   fi
+  # --update forces the pre-check only, never the post-install verification.
+  UPDATE_APP=0
 }
 
 fetch_release_appimage() { # tag dest — private repo: token from $CINDRO_GITHUB_TOKEN_FILE (0600), never argv
-  local tag="$1" dest="$2" repo="${CINDRO_GITHUB_REPO:-CrazyMan28/jarvis}" tokf="${CINDRO_GITHUB_TOKEN_FILE:-/root/.config/cindro/github-token}"
+  local tag="$1" dest="$2" repo="${CINDRO_GITHUB_REPO:-CrazyMan28/cindro}" tokf="${CINDRO_GITHUB_TOKEN_FILE:-/root/.config/cindro/github-token}"
   local hdr=(); [ -s "$tokf" ] && hdr=(-H "@$(mktemp_auth_header "$tokf")")
   local api="https://api.github.com/repos/$repo/releases/${tag/#latest/latest}"
   [ "$tag" = "latest" ] || api="https://api.github.com/repos/$repo/releases/tags/$tag"
@@ -652,23 +696,26 @@ SUPPORT=(
 )
 desc_support-files() { echo "Claude guard, headless-desktop helper, pairing + migration tools into $OPT/bin"; }
 check_support-files() {
-  local line s d m
+  local line s d m source_root
+  source_root="$(runtime_source)" || return 1
   for line in "${SUPPORT[@]}"; do
     read -r s d m <<<"$line"
-    same_file "$SRC/$s" "$(p "$d")" || return 1
+    same_file "$source_root/$s" "$(p "$d")" || return 1
     [ "$(stat -c %a "$(p "$d")")" = "${m#0}" ] || return 1
   done
   # /opt/cindro/bin/claude IS the guard: no other way to start Claude Code on the server
   [ "$(readlink "$(p "$OPT/bin/claude")")" = "claude-guard" ]
 }
 apply_support-files() {
-  local line s d m
+  local line s d m source_root
+  source_root="$(runtime_source)" || return 1
   for line in "${SUPPORT[@]}"; do
     read -r s d m <<<"$line"
-    same_file "$SRC/$s" "$(p "$d")" && [ "$(stat -c %a "$(p "$d")")" = "${m#0}" ] && continue
-    run install -D -m "$m" "$SRC/$s" "$(p "$d")" || return 1
+    same_file "$source_root/$s" "$(p "$d")" && [ "$(stat -c %a "$(p "$d")")" = "${m#0}" ] && continue
+    run install -D -m "$m" "$source_root/$s" "$(p "$d")" || return 1
   done
-  run ln -sfn claude-guard "$(p "$OPT/bin/claude")"
+  run ln -sfn claude-guard "$(p "$OPT/bin/claude")" || return 1
+  state_set runtime.restart pending
 }
 
 desc_config() { echo "jarvisd config: role = \"server\" (Claude only through the guard) in $CONFIG_DIR/config.toml"; }
@@ -709,20 +756,23 @@ UNIT_FILES=(
 )
 desc_units() { echo "systemd system units (User=$CUSER): jarvisd (Type=notify, watchdog), outpost, bot desktops, watchdog + backup timers; polkit rule for the watchdog"; }
 check_units() {
-  local line s d
+  local line s d source_root
+  source_root="$(runtime_source)" || return 1
   for line in "${UNIT_FILES[@]}"; do
     read -r s d <<<"$line"
-    same_file "$SRC/$s" "$(p "$d")" || return 1
+    same_file "$source_root/$s" "$(p "$d")" || return 1
   done
 }
 apply_units() {
-  local line s d
+  local line s d source_root
+  source_root="$(runtime_source)" || return 1
   for line in "${UNIT_FILES[@]}"; do
     read -r s d <<<"$line"
-    same_file "$SRC/$s" "$(p "$d")" && continue
-    run install -D -m 0644 "$SRC/$s" "$(p "$d")" || return 1
+    same_file "$source_root/$s" "$(p "$d")" && continue
+    run install -D -m 0644 "$source_root/$s" "$(p "$d")" || return 1
   done
-  run systemctl daemon-reload
+  run systemctl daemon-reload || return 1
+  state_set runtime.restart pending
 }
 
 # The proof app: a KDE program (Konsole) must map a window inside a fresh headless desktop.
@@ -847,13 +897,32 @@ apply_backup-key() {
 desc_services() { echo "enable + start cindro-jarvisd, cindro-outpost and the watchdog + backup timers (up at boot with nobody logged in)"; }
 SERVICES=(cindro-jarvisd.service cindro-outpost.service cindro-watchdog.timer cindro-backup.timer)
 check_services() {
+  [ "$(state_get runtime.restart)" = pending ] && return 1
   local s
   for s in "${SERVICES[@]}"; do
     [ "$(systemctl is-enabled "$s" 2>/dev/null)" = "enabled" ] || return 1
     systemctl is-active --quiet "$s" 2>/dev/null || return 1
   done
 }
-apply_services() { run systemctl enable --now "${SERVICES[@]}"; }
+apply_services() {
+  local service running=()
+  if [ "$(state_get runtime.restart)" = pending ]; then
+    if ! check_support-files || ! check_units; then
+      warn "runtime helpers or units are not ready; rerun the full installer before restarting Core"
+      return 1
+    fi
+  fi
+  for service in cindro-jarvisd.service cindro-outpost.service; do
+    systemctl is-active --quiet "$service" 2>/dev/null && running+=("$service")
+  done
+  run systemctl enable --now "${SERVICES[@]}" || return 1
+  if [ "${#running[@]}" -gt 0 ] && [ "$(state_get runtime.restart)" = pending ]; then
+    # A still-running old daemon does not become updated merely because the
+    # symlink changed. Restart only these Core services, after helpers/units.
+    run systemctl restart "${running[@]}" || return 1
+  fi
+  state_set runtime.restart "done"
+}
 
 desc_pairing() { echo "print the laptop Outpost one-liner and the phone pairing QR (devices.pair_start)"; }
 check_pairing() { return 1; }   # informational: fresh single-use codes each run, nothing is stored
@@ -935,7 +1004,7 @@ ensure_source() { # args: the original command line (for the re-exec)
   # from there. The repo is private, so a read-only GitHub token is needed; it is
   # read from $CINDRO_GITHUB_TOKEN_FILE or asked for (hidden) and never put in argv.
   if [ -d "$SELF_DIR/cindro-core" ]; then SRC="$(cd "$SELF_DIR/.." && pwd)"; return 0; fi
-  local repo="${CINDRO_GITHUB_REPO:-CrazyMan28/jarvis}" ref="${CINDRO_REF:-${RELEASE:-main}}"
+  local repo="${CINDRO_GITHUB_REPO:-CrazyMan28/cindro}" ref="${CINDRO_REF:-${RELEASE:-main}}"
   local tokf="${CINDRO_GITHUB_TOKEN_FILE:-/root/.config/cindro/github-token}" tok="" tmp hdr
   if [ -s "$tokf" ]; then tok="$(head -n1 "$tokf")"
   elif [ -r "$TTY" ]; then
@@ -990,6 +1059,9 @@ main() {
     return "$rc"
   fi
   say "CINDRO_INSTALL_RESULT role=$role changed=$CHANGED failed=none$( [ "$DRY_RUN" -eq 1 ] && echo ' dry-run=1')"
+  if [ "$role" = vm ] && [ "$(state_get runtime.restart)" = pending ]; then
+    say "Runtime update still needs its helpers, units and service restart. Re-run without --only/--skip to finish."
+  fi
   if [ "$CHANGED" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then say "Everything was already in place: nothing changed."; fi
   return 0
 }

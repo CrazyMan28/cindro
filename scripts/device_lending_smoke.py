@@ -64,11 +64,14 @@ async def smoke(d: Daemon):
     ok(ov["server"].get("face_state") == "idle", "E01.05 aggregate executive face: idle",
        ov["server"].get("face_state"))
     eng0 = await control(d, d.engine_token())
-    ask = await eng0.call("approval.request", {"kind": "tool", "question": "Allow?", "timeout_ms": 60000})
+    rejected = await eng0.call("approval.request", {"kind": "tool", "question": "forged"})
+    ok(rejected.get("__error__", {}).get("code") == "forbidden",
+       "the shared engine cannot forge an executive approval")
+    ask = await ctl.call("approval.request", {"kind": "tool", "question": "Allow?", "timeout_ms": 60000})
     state = (await overview(ctl))["server"].get("face_state")
     ok(bool(ask.get("approval_id")) and state == "approval",
        "E01.05 an unanswered approval makes the executive's face show approval", state)
-    await eng0.call("approval.cancel", {"approval_id": ask["approval_id"]})
+    await ctl.call("approval.cancel", {"approval_id": ask["approval_id"]})
     ok(dev(ov, phone_id).get("kind") == "phone" and dev(ov, fed_id).get("kind") == "laptop",
        "E04.01 overview lists phone and laptop with their kind",
        [(x["name"], x["kind"], x["state"]) for x in ov.get("devices", [])])

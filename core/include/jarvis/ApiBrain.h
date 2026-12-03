@@ -96,6 +96,10 @@ public:
         // brain is gone is safe.
         std::function<void(const QString &name, const QJsonObject &args,
                            std::function<void(int)> done)> approveToolAsync;
+        // Dedicated upstreams revalidate exact authority at dispatch and before
+        // returning private data, after any asynchronous approval/review wait.
+        std::function<bool(const QString &, const QJsonObject &)> authorizeToolAtDispatch;
+        std::function<bool(const QString &, const QJsonObject &)> authorizeToolResult;
         // Context compression (jarvis#76 item 6): when > 0 and the estimated
         // prompt exceeds this many tokens, older history is collapsed into a
         // digest before the request (the PreCompact hook fires first and may

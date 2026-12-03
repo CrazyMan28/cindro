@@ -347,7 +347,8 @@ public:
                        const QStringList &images, QString *err,
                        const QString &turnSource = {}, const QString &scheduleId = {},
                        bool setupRetry = false, const QString &messageId = {}, const QString &clientTimeZone = {},
-                       QString *disposition = nullptr, bool heldDispatch = false, const QString &queueId = {});
+                       QString *disposition = nullptr, bool heldDispatch = false, const QString &queueId = {},
+                       bool replaceTaskScope = false, const QJsonObject &browserContext = {});
     bool cancelSession(const QString &sessionId, QString *err);
     // Permanently delete a session: cancel/tear down its live brain + nested
     // desktop first, then drop the row + its event stream from the store.
@@ -388,6 +389,23 @@ public:
     static bool isConnectorMethod(const QString &m);
     static bool isModeMethod(const QString &m);
     Response dispatchPolicyV2(const Request &req);
+    static bool isSecuritySettingsMethod(const QString &method);
+    Response dispatchSecuritySettings(const Request &req);
+    bool requiresHostSecurityProof(const Request &req) const;
+    std::optional<Response> gateHostSecurityChange(const Request &req, bool remote);
+    Response applyHostSecurityChange(const QString &approvalId, const QJsonObject &payload);
+    QString m_hostSecurityApprovedRequest; // consumed at dispatcher entry, before nested event loops
+    bool m_localHostAuthorityExposed = false;
+    bool m_hostExposureLatchLoaded = false;
+    struct HeldSecurityChange {
+        Request request;
+        QString actor;
+        bool remote = false;
+        int policyRev = 0;
+        QString digest;
+        qint64 expiresAt = 0;
+    };
+    QHash<QString, HeldSecurityChange> m_hostSecurityChanges;
     // Decide an action now (also used in-process by operatorGate, the gateway, ...).
     bool redeemBound(const QString &approvalId, const CanonicalAction &a);
     Decision decideAction(CanonicalAction a, const QString &sessionId = QString(), bool dryRun = false);
@@ -427,7 +445,7 @@ signals:
     void deviceKilled(const QString &deviceId); // E11.02: close its sockets (not a revoke)
     // E09.07: ask the laptop (a client device) to run the Claude CLI judge.
     void judgeToLaptop(const QString &deviceId, const QString &requestId, const QString &system,
-                       const QString &payload, const QString &model, const QString &effort);
+                       const QString &payload, const QString &model, const QString &effort, int timeoutMs);
     // E05.03: an approval was resolved (first-valid-wins) — the device channel
     // fans {approval_id, decision, session_id, by_device} to every authed device.
     void approvalResolved(const QJsonObject &ev);
@@ -898,13 +916,13 @@ private:
     void operatorGateAsync(const QString &sessionId, const QString &tool, const QJsonObject &args,
                            std::function<void(int)> done);
     void finishOperatorApproval(const QString &approvalId, int decision);
-    int operatorGate(const QString &sessionId, const QString &tool,
-                     const QJsonObject &args);
+    CanonicalAction operatorAction(const QString &sessionId, const QString &tool, const QJsonObject &args);
+    bool operatorExecutionAllowed(const QString &sessionId, const QString &tool, const QJsonObject &args, bool result = false);
     // Resolve a mutating tool's effect ("allow"|"ask"|"deny") from the policy
     // file; *matchOut (when non-null) gets the rule-match a subsequent "always"
     // should persist. Free tools should be filtered by operatorToolIsFree first.
     QString operatorResolveEffect(const QString &tool, const QJsonObject &args,
-                                  QJsonObject *matchOut);
+                                  QJsonObject *matchOut, bool *explicitAsk = nullptr);
     // Append a standing {match, effect:"allow"} rule (from an "always" answer).
     void operatorAppendAllowRule(const QJsonObject &match);
     // Reads/writes freely: reads + local board writes (mirrors FREE_TOOLS).
@@ -1212,6 +1230,12 @@ private:
     int m_judgeCalls = 0;
     int m_judgeGeneration = 0;
     bool m_judgeChecking = false;
+    bool m_judgeEvaluating = false;
+    QJsonObject m_judgeEvalProgress;
+    QString m_judgeUsageDay;
+    int m_judgeDailyCalls = 0;
+    qint64 m_judgeDailyTokens = 0;
+    double m_judgeDailyCostUsd = 0;
     qint64 m_judgeLastCheckedAt = 0;
     QString m_judgeLastDevice;
     QString m_judgeLastError;
@@ -1227,6 +1251,9 @@ private:
     };
     QHash<QString, JudgeWait> m_judgeLaptopWaits;       // request id -> waiter
     QJsonObject m_judgeEval;                            // last eval report
+    void startJudgeEvaluation();
+    QString judgeBudgetUnavailable() const;
+    bool judgeActivationValid() const;
     // E24 gateway state.
     class QTcpServer *m_gatewayServer = nullptr;
     int m_gatewayPort = 0;
@@ -1262,8 +1289,11 @@ private:
     QStringList missingDesktopToolDependencies(const QJsonObject &tool) const;
     void checkDesktopToolDependencies();
     void releaseDesktopTaskInput(const QString &sid, const QJsonObject &owner = {});
-    Response callGatewayPhoneTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution = nullptr);
-    Response callGatewayWorkerTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution = nullptr);
+    Response callGatewayPhoneTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution = nullptr,
+                                  const std::function<void(const Response &)> &complete = {});
+    Response callGatewayWorkerTool(const SessionRow &row, const QString &tool, const QJsonObject &args,
+                                   const ActionRow *execution = nullptr,
+                                   const std::function<void(const Response &)> &complete = {});
     QHash<QString, std::function<void()>> m_desktopCallCancels;
     QHash<QString, QString> m_desktopCallSessions;
     QHash<QString, QJsonObject> m_desktopTaskOrigins;
@@ -1275,6 +1305,18 @@ private:
     std::optional<BotRow> nativeWorkerParent(const SessionRow &row);
     Decision nativeWorkerParentPolicy(const SessionRow &row, const BotRow &parent, CanonicalAction action);
     std::optional<WorkspaceRoot> nativeWorkerWorkspace(const SessionRow &row, WorkspaceAccess access);
+    bool localWorkspaceSession(const SessionRow &row);
+    QString localWorkspacePrincipal(const SessionRow &row);
+    std::optional<WorkspaceRoot> localWorkspaceRoot(const SessionRow &row, WorkspaceAccess access);
+    QString localWorkspaceRootIdentity(const SessionRow &row);
+    QString localWorkspaceDomain(const SessionRow &row);
+    bool bindLocalWorkspace(const SessionRow &row, const QString &directory, QString *error);
+    Response handleSessionWorkspace(const Request &req);
+    Response dispatchLocalWorkspace(const SessionRow &row, const Request &req);
+    QJsonObject localWorkspaceBinding(const SessionRow &row);
+    bool loadLocalWorkspaceBindings();
+    QJsonObject m_localWorkspaceBindings;
+    bool m_localWorkspaceBindingsLoaded = false;
     Response dispatchBrainTeam(const QString &sessionId, const QString &tool, const QJsonObject &args);
     QJsonArray gatewayTools(const QString &sessionId);
     struct LiveDeviceProvider {
@@ -1309,7 +1351,8 @@ private:
     QString remoteDeviceGrant(const SessionRow &row, const QString &deviceId);
     QJsonObject remoteDeviceEnvironment(const QJsonObject &report, const QString &environment) const;
     Response callRemoteDevice(const SessionRow &row, const QString &tool, QJsonObject args,
-                              const ActionRow *execution = nullptr);
+                              const ActionRow *execution = nullptr,
+                              const std::function<void(const Response &)> &complete = {});
     bool remoteDeviceResultAllowed(const ActionRow &action);
     void revokeRemoteCalls(const QString &deviceId = {}, const QString &sessionId = {});
     void remoteDeviceChanged(const QString &deviceId);
@@ -1377,7 +1420,7 @@ private:
     void runApprovalExecution(const QString &id);
     void finishApprovalExecution(const QString &id, const Response &result);
     void publishApprovalExecution(const ApprovalRow &row, const QString &state);
-    QString approvalRequestHash(const QString &sessionId, const QString &tool, const QJsonObject &args) const;
+    QString approvalRequestHash(const QString &sessionId, const QString &tool, const QJsonObject &args);
     std::optional<ApprovalRow> recentApprovalExecution(const QString &sessionId, const QString &requestHash,
                                                        const QString &actionHash);
     Response renderChatWidget(const SessionRow &row, const QJsonObject &args);
@@ -1398,6 +1441,13 @@ private:
                         std::function<void(bool, const QString &)> done);
     QString sessionBot(const QString &sessionId);
     QString judgeKey(const QString &actionHash, int rev, const QString &sessionId);
+    bool authenticIntent(const IntentEnvelope &intent) const;
+    IntentEnvelope effectiveIntent(const QString &sessionId);
+    bool judgePending(const QString &key) const;
+    Response deferSecurityReview(const QString &key, const QString &sessionId,
+                                 const std::function<void(const Response &)> &complete,
+                                 const std::function<Response()> &retry);
+    void delegateIntent(const QString &parentSession, const QString &childSession);
     QString judgeUnavailableReason() const;
     QString judgeUnavailable(QString *laptopDevice = nullptr) const;
     QJsonObject judgeStatus() const;
@@ -1406,7 +1456,7 @@ private:
     void runJudge(const CanonicalAction &a, const Decision &d, const QString &sessionId,
                   std::function<void(const JudgeVerdict &)> done);
     void noteIntent(const QString &sessionId, const QString &text, const QString &trigger,
-                    const QString &scheduleId = QString());
+                    const QString &scheduleId = QString(), bool replaceTaskScope = false);
     Response dispatchJudge(const Request &req);
     void loadJudgeState();
     bool saveJudgeState();
@@ -1524,6 +1574,9 @@ private:
         QString author;
         QString proof;
         QStringList imageHashes;
+        QString actor; // authenticated sender retained across queue/restart
+        bool replaceTaskScope = false;
+        QJsonObject browserContext; // untrusted page metadata, separate from user intent
     };
     QHash<QString, HeldTurn> m_injectionHeld;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
@@ -1668,8 +1721,19 @@ private:
         QString summary;
         QString risk;
         QJsonObject match;          // {tool,verb?,method?} to persist on "always"
+
+        CanonicalAction action;
+        int policyRev = 0;
     };
     QHash<QString, OperatorApproval> m_operatorApprovals;
+    struct OperatorExecution {
+        CanonicalAction action;
+        int policyRev = 0;
+        bool humanApproved = false;
+        qint64 expiresAt = 0;
+        bool dispatched = false;
+    };
+    QHash<QString, OperatorExecution> m_operatorExecutions;
     // Drop TTL-expired pending approvals AND any prior pending approval for this
     // (sessionId, kind) before registering a new one, so a session that re-gates
     // repeatedly (or a device that requests take-over then never answers) can't

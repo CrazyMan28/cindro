@@ -3,15 +3,42 @@
 #include "jarvis/Config.h"
 
 #include <QDir>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 #include <QUuid>
 
 namespace jarvis {
+
+namespace {
+bool validLegacyRules(const QJsonArray &rules)
+{
+    const QSet<QString> fields{QStringLiteral("id"), QStringLiteral("tool"), QStringLiteral("app"),
+        QStringLiteral("action"), QStringLiteral("note")};
+    QSet<QString> ids;
+    for (const auto &value : rules) {
+        if (!value.isObject()) return false;
+        const auto rule = value.toObject();
+        if (!rule.value(QStringLiteral("action")).isString() ||
+            !TrustPolicyStore::isAction(rule.value(QStringLiteral("action")).toString())) return false;
+        for (auto it = rule.constBegin(); it != rule.constEnd(); ++it)
+            if (!fields.contains(it.key()) || !it.value().isString()) return false;
+        // Legacy files may omit ID/tool/app; omitted or empty patterns retain
+        // their documented wildcard semantics. Present IDs must be unique.
+        if (rule.contains(QStringLiteral("id"))) {
+            const auto id = rule.value(QStringLiteral("id")).toString();
+            if (id.trimmed().isEmpty() || ids.contains(id)) return false;
+            ids.insert(id);
+        }
+    }
+    return true;
+}
+} // namespace
 
 TrustPolicyStore::TrustPolicyStore(const QString &root)
 {
@@ -41,18 +68,32 @@ void TrustPolicyStore::load()
 {
     m_default = QStringLiteral("allow");
     m_rules = QJsonArray();
+    m_corrupt = false;
+    m_lastError.clear();
     QFile f(m_path);
-    if (!f.open(QIODevice::ReadOnly))
-        return; // no file yet = no policies
-    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-    if (!doc.isObject())
-        return; // corrupt file must never brick the daemon
+    if (!f.exists()) return;
+    if (!f.open(QIODevice::ReadOnly)) {
+        m_corrupt = true;
+        m_lastError = f.errorString();
+        return;
+    }
+    QJsonParseError error;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &error);
+    if (error.error != QJsonParseError::NoError || !doc.isObject()) {
+        m_corrupt = true;
+        m_lastError = QStringLiteral("Existing tool policy is corrupt; repair it before executing actions.");
+        return;
+    }
     const QJsonObject obj = doc.object();
     const QString def = obj.value(QStringLiteral("default")).toString();
     if (isAction(def))
         m_default = def;
+    else if (obj.contains(QStringLiteral("default"))) m_corrupt = true;
     if (obj.value(QStringLiteral("rules")).isArray())
         m_rules = obj.value(QStringLiteral("rules")).toArray();
+    else if (obj.contains(QStringLiteral("rules"))) m_corrupt = true;
+    if (!validLegacyRules(m_rules)) m_corrupt = true;
+    if (m_corrupt) m_lastError = QStringLiteral("Existing tool policy contains invalid restrictions.");
 }
 
 QJsonObject TrustPolicyStore::toJson() const
@@ -61,22 +102,36 @@ QJsonObject TrustPolicyStore::toJson() const
     obj.insert(QStringLiteral("version"), 1);
     obj.insert(QStringLiteral("default"), m_default);
     obj.insert(QStringLiteral("rules"), m_rules);
+    obj.insert(QStringLiteral("corrupt"), m_corrupt);
     return obj;
 }
 
 bool TrustPolicyStore::save() const
 {
+    if (m_corrupt || !validLegacyRules(m_rules)) {
+        m_lastError = QStringLiteral("Preserve the damaged legacy tool policy and restore a known-good copy before saving changes.");
+        return false;
+    }
     QDir().mkpath(QFileInfo(m_path).absolutePath());
     QSaveFile f(m_path);
     if (!f.open(QIODevice::WriteOnly)) {
         m_lastError = QStringLiteral("cannot write ") + m_path;
         return false;
     }
-    f.write(QJsonDocument(toJson()).toJson(QJsonDocument::Indented));
+    QJsonObject persisted = toJson();
+    persisted.remove(QStringLiteral("corrupt"));
+    const QByteArray bytes = QJsonDocument(persisted).toJson(QJsonDocument::Indented);
+    if (f.write(bytes) != bytes.size()) {
+        m_lastError = f.errorString();
+        f.cancelWriting();
+        return false;
+    }
     if (!f.commit()) {
         m_lastError = QStringLiteral("commit failed for ") + m_path;
         return false;
     }
+    m_corrupt = false;
+    QFile::setPermissions(m_path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     return true;
 }
 
@@ -102,7 +157,9 @@ QString TrustPolicyStore::addRule(const QString &tool, const QString &app,
               + QUuid::createUuid().toString(QUuid::Id128).left(6);
     }
     // Ids are unique — replace any existing rule with the same id.
-    removeRule(rid);
+    const QJsonArray previous = m_rules;
+    for (int i = m_rules.size() - 1; i >= 0; --i)
+        if (m_rules.at(i).toObject().value(QStringLiteral("id")).toString() == rid) m_rules.removeAt(i);
     QJsonObject r;
     r.insert(QStringLiteral("id"), rid);
     r.insert(QStringLiteral("tool"), t);
@@ -111,7 +168,9 @@ QString TrustPolicyStore::addRule(const QString &tool, const QString &app,
     if (!note.trimmed().isEmpty())
         r.insert(QStringLiteral("note"), note.trimmed());
     m_rules.append(r);
-    return save() ? rid : QString();
+    if (save()) return rid;
+    m_rules = previous;
+    return {};
 }
 
 bool TrustPolicyStore::updateRule(const QString &id, const QJsonObject &fields)
@@ -131,8 +190,11 @@ bool TrustPolicyStore::updateRule(const QString &id, const QJsonObject &fields)
             }
             r.insert(key, it.value());
         }
+        const QJsonValue previous = m_rules.at(i);
         m_rules.replace(i, r);
-        return save();
+        if (save()) return true;
+        m_rules.replace(i, previous);
+        return false;
     }
     m_lastError = QStringLiteral("no rule: ") + id;
     return false;
@@ -142,8 +204,11 @@ bool TrustPolicyStore::removeRule(const QString &id)
 {
     for (int i = 0; i < m_rules.size(); ++i) {
         if (m_rules.at(i).toObject().value(QStringLiteral("id")).toString() == id) {
+            const QJsonValue previous = m_rules.at(i);
             m_rules.removeAt(i);
-            return save();
+            if (save()) return true;
+            m_rules.insert(i, previous);
+            return false;
         }
     }
     return false;
@@ -155,8 +220,11 @@ bool TrustPolicyStore::setDefaultAction(const QString &action)
         m_lastError = QStringLiteral("bad action: ") + action;
         return false;
     }
+    const QString previous = m_default;
     m_default = action;
-    return save();
+    if (save()) return true;
+    m_default = previous;
+    return false;
 }
 
 int TrustPolicyStore::specificity(const QJsonObject &rule)
@@ -224,6 +292,8 @@ bool TrustPolicyStore::globMatch(const QString &pattern, const QString &value,
 
 TrustDecision TrustPolicyStore::evaluate(const QString &tool, const QString &app) const
 {
+    if (m_corrupt)
+        return {QStringLiteral("deny"), QStringLiteral("POLICY-DOWN"), m_lastError};
     const QJsonObject *bestPtr = nullptr;
     QJsonObject best;
     int bestSpec = -1;
@@ -238,6 +308,8 @@ TrustDecision TrustPolicyStore::evaluate(const QString &tool, const QString &app
         if (apat != QStringLiteral("*")
             && !globMatch(apat, app, Qt::CaseInsensitive))
             continue;
+        if (r.value(QStringLiteral("action")).toString() == QStringLiteral("deny"))
+            return {QStringLiteral("deny"), r.value(QStringLiteral("id")).toString(), r.value(QStringLiteral("note")).toString()};
         const int spec = specificity(r);
         if (spec > bestSpec) { // ties keep the EARLIEST rule
             best = r;

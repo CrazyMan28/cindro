@@ -1,0 +1,80 @@
+PASS  the local desktop can read Core's desktop limits
+PASS  the paired phone reads the same desktop limits
+PASS  the local desktop can read live resource usage
+PASS  Core without resource enforcement rejects edits without changing its desktop limits
+PASS  the engine token cannot read the user's desktop limits
+PASS  the isolated Codex adapter discovers and invokes a native tool during its turn
+PASS  catalog exposes working Core tools and hides unconfigured connectors
+PASS  engine token cannot inspect user tool administration
+PASS  paired devices receive the same human-facing access matrix
+PASS  Tool Studio reports the missing connection separately
+PASS  foreign token and non-standing access are rejected
+PASS  tool schema rejects a caller-supplied session identity
+PASS  search is scoped to the current conversation
+PASS  memory stores a typed, private fact
+PASS  search returns the stored fact
+PASS  memory creation used the authenticated bot
+PASS  a correction persists through the policy lane
+PASS  credential-shaped fact is rejected
+PASS  workspace discovery omits server paths
+PASS  workspace synchronization status is read through the authorized root
+PASS  file discovery excludes links and sensitive names
+PASS  workspace reads through the descriptor broker
+PASS  test path denial was installed
+PASS  path policy hides entries and refuses direct reads
+PASS  relative traversal is rejected
+PASS  broker writes the approved text exactly
+PASS  the native response preserves the broker's revision
+PASS  matching revision updates the file
+PASS  a stale revision cannot overwrite the newer file
+PASS  a previous task's completed action does not bypass this task's revision check
+PASS  a managed workspace request appears only after approval
+PASS  native signed workspace request is applied automatically
+PASS  scheduling requires a bound approval and cannot run before it
+PASS  engine cannot forge a schedule approval
+PASS  an identical pending request shares one action and approval
+PASS  the user approves the exact schedule
+PASS  signed approval creates the exact schedule without a tool retry
+PASS  repeating a completed call returns the prior result without another schedule
+PASS  an approval for one schedule cannot be spent on changed text
+PASS  a denied call returns the same action without another approval
+PASS  the approved schedule is persisted and bound to the executive
+PASS  a signed edit pauses the schedule
+PASS  a signed cancellation removes the schedule
+PASS  the separate standing specialist was approved
+PASS  specialists have scoped tools without executive privileges
+PASS  a second bot cannot read a foreign action record
+PASS  a valid second bot cannot expand a foreign private memory
+PASS  cross-bot file access requires a share
+PASS  a separate signed share grants read access
+PASS  a signed share takes effect on the existing specialist gateway token
+PASS  read-only share does not allow a write
+PASS  signed revocation removed the share
+PASS  file access revocation takes effect immediately
+PASS  the executive can discover the active specialist
+PASS  a message can be delegated to an eligible teammate
+PASS  the follow-up appears in that bot's inbox
+PASS  the inbox thread is visible to its recipient
+PASS  teammate acknowledgements run within existing permissions
+PASS  the specialist's reply reaches the executive in the same thread
+PASS  the specialist conversation persists a visible teammate reply
+PASS  both bots wake, reply, and acknowledge the same thread without duplicate sends or approvals
+PASS  a bot cannot acknowledge an inbox receipt owned by another bot
+PASS  the executive can create a reviewed Markdown skill
+PASS  the new skill is discoverable and readable
+PASS  the executive can publish a scoped briefing
+PASS  briefing is read back through its owning conversation
+PASS  Core resource metrics come from the shared live meter
+PASS  configured the disposable Canvas endpoint
+PASS  connection alone does not grant a companion access
+PASS  a new grant updates discovery for the same gateway token
+PASS  native connector read is live and keeps the bearer server-side
+PASS  GitHub-specific policy removes the connected capability from discovery
+PASS  a connected GitHub account does not bypass the tool policy
+PASS  connector request reached the test server
+PASS  a revoked connector grant blocks an in-flight response
+PASS  revocation updates both catalog and direct calls
+PASS  native Core tools remain present when onboarding is suspended
+PASS  the same phone can review the saved signed action after Core restarts
+PASS  completion and duplicate suppression survive another Core restart
+ALL PASS

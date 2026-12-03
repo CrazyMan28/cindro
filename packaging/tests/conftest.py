@@ -109,7 +109,19 @@ class Jarvisd:
         except (OSError, ValueError):
             return None
 
-    def kill(self, sig=signal.SIGKILL):
+    def kill(self, sig=None):
+        if os.name == "nt":
+            # Popen.kill uses TerminateProcess on our owned handle. Windows
+            # has no SIGKILL, and os.kill(pid, 0) is not a liveness probe there.
+            if self.proc:
+                if sig is None:
+                    self.proc.kill()
+                else:
+                    self.proc.send_signal(sig)
+                self.proc.wait(5)
+            return
+        if sig is None:
+            sig = signal.SIGKILL
         p = self.pid()
         if p:
             try:

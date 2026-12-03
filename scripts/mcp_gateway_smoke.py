@@ -157,6 +157,12 @@ async def smoke(d, port):
     t = await adm.call("mcp.gateway.token", {"session_id": sid})
     url, tok = t["url"], t["token"]
 
+    # This fixture knows its upstream implementation is read-only. Tool names
+    # alone cannot establish that for arbitrary third-party MCP servers.
+    allowed_read = await adm.call("policy.rules.add", {"rule": {"id": "fixture-read", "layer": "allow",
+        "match": {"tool": "mcp.fakeup.read"}}})
+    assert "__error__" not in allowed_read, allowed_read
+
     # ---- 3) list -------------------------------------------------------------------------------
     await adm.call("policy.rules.add", {"rule": {"id": "no-wipe", "layer": "deny", "match": {"tool": "mcp.*.delete_all"}}})
     code, res = await gw(url, tok, "initialize")
@@ -200,7 +206,7 @@ async def smoke(d, port):
     SEEN_AUTH.clear()
     code, res = await gw(url, tok, "tools/call", {"name": "fakeup__read", "arguments": {"q": "x"}})
     txt = tool_text(res)
-    ok("read ok" in txt and "sk-livesecret" not in txt, "a read passes; the upstream's secret is redacted", txt)
+    ok("read ok" in txt and "sk-livesecret" not in txt, "the explicitly allowed fixture read passes and its upstream secret is redacted", txt)
     ok(SEEN_AUTH and all(a == f"Bearer {UPSTREAM_TOKEN}" for a in SEEN_AUTH) and not any("cgw_" in a for a in SEEN_AUTH),
        "upstream sees its own bearer, never the session token (no passthrough)", SEEN_AUTH[:2])
     code, res = await gw(url, tok, "tools/call", {"name": "fakeup__post_message", "arguments": {"text": "hi"}})

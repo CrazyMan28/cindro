@@ -2,7 +2,7 @@
 """E05.02 + E05.03 live smoke against a REAL jarvisd it starts itself.
 
 E05.03 ApprovalStore:
-  * an engine-token approval.request is pending; jarvisd restarts; it is STILL pending
+  * an authenticated fixture approval.request is pending; jarvisd restarts; it is STILL pending
   * phone and laptop answer the same approval: the first wins, the second gets `stale`
     (naming the winner); every authed device receives approval.resolved{by_device}
   * approval.status after the answer survives another restart
@@ -43,10 +43,14 @@ async def smoke(d):
     s = await ctl.call("session.create", {"profile": "coder", "brain": "codex", "title": "appr"})
     sid = s["session_id"]
 
-    ask = await eng.call("approval.request", {"session_id": sid, "kind": "tool",
+    rejected = await eng.call("approval.request", {"kind": "tool", "question": "forged"})
+    ok(rejected.get("__error__", {}).get("code") == "forbidden",
+       "the shared engine cannot create an unscoped approval")
+    # The operator fixture isolates durable registry behavior from model ingress.
+    ask = await ctl.call("approval.request", {"session_id": sid, "kind": "tool",
                                               "question": "Allow deploy to prod?", "timeout_ms": 600000})
     aid = ask.get("approval_id")
-    ok(bool(aid), "engine: approval.request registered", ask)
+    ok(bool(aid), "authenticated fixture approval.request registered", ask)
 
     # --- restart: still pending -------------------------------------------------------
     await phone.close(); await ctl.close(); await eng.close()

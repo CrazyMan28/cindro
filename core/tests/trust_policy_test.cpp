@@ -6,6 +6,8 @@
 
 #include <QByteArray>
 #include <QFile>
+#include <QFileInfo>
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -87,6 +89,26 @@ int main(int argc, char **argv)
     if (argc > 1)
         fixturePath = QString::fromLocal8Bit(argv[1]);
     runGlobFixture(fixturePath);
+    {
+        QFile fixture(QFileInfo(fixturePath).dir().filePath(QStringLiteral("legacy_policy_precedence.json")));
+        check(fixture.open(QIODevice::ReadOnly), "legacy precedence fixture opens");
+        const QJsonArray cases = QJsonDocument::fromJson(fixture.readAll()).object().value("cases").toArray();
+        check(cases.size() >= 8, "legacy precedence adversarial cases loaded");
+        for (const QJsonValue &value : cases) {
+            const QJsonObject test = value.toObject();
+            QTemporaryDir isolated;
+            TrustPolicyStore policy(isolated.path());
+            policy.setDefaultAction(test.value("default").toString());
+            for (const QJsonValue &row : test.value("rules").toArray()) {
+                const QJsonObject rule = row.toObject();
+                policy.addRule(rule.value("tool").toString(), rule.value("app").toString(),
+                               rule.value("action").toString(), {}, rule.value("id").toString());
+            }
+            const auto verdict = policy.evaluate(test.value("tool").toString(), test.value("app").toString());
+            check(verdict.action == test.value("decision").toString() && verdict.ruleId == test.value("rule").toString(),
+                  qPrintable(test.value("name").toString()));
+        }
+    }
 
     QTemporaryDir tmp;
 
@@ -105,19 +127,19 @@ int main(int argc, char **argv)
         check(store.evaluate("mouse_click", "").action == "allow",
               "unmatched tool stays allowed");
 
-        // Most specific wins regardless of order.
+        // An explicit deny always wins, even over a more specific allow.
         store.addRule("browser_*", "*", "deny", "", "broad");
         store.addRule("browser_click", "*", "allow", "", "narrow");
-        check(store.evaluate("browser_click", "").ruleId == "narrow",
-              "most specific rule wins");
+        check(store.evaluate("browser_click", "").ruleId == "broad",
+              "explicit deny precedes a more specific allow");
         check(store.evaluate("browser_navigate", "").ruleId == "broad",
               "broad rule catches the rest");
 
         // Tie -> earliest rule in the list.
         store.addRule("key_press", "*", "ask", "", "first");
         store.addRule("key_press", "*", "deny", "", "second");
-        check(store.evaluate("key_press", "").ruleId == "first",
-              "tie goes to the earliest rule");
+        check(store.evaluate("key_press", "").ruleId == "second",
+              "deny precedes an earlier Always ask rule");
 
         // App matching is case-insensitive glob.
         store.addRule("*", "*bank*", "deny", "", "bank");
@@ -156,7 +178,7 @@ int main(int argc, char **argv)
     }
 
     {
-        // Corrupt file: never brick, behave as empty.
+        // Corrupt restrictions must fail closed, and remain recoverable.
         QTemporaryDir tmp2;
         TrustPolicyStore pre(tmp2.path());
         QFile f(pre.filePath());
@@ -164,8 +186,54 @@ int main(int argc, char **argv)
         f.write("{not json");
         f.close();
         TrustPolicyStore store3(tmp2.path());
-        check(store3.evaluate("anything", "").action == "allow",
-              "corrupt file behaves as empty (allow)");
+        check(store3.corrupt() && store3.evaluate("anything", "").action == "deny",
+              "corrupt file is visible and fails closed");
+        check(!store3.setDefaultAction("allow") && store3.corrupt() &&
+              store3.addRule("file.read", "*", "allow").isEmpty() && !store3.save(),
+              "ordinary edits cannot clear corruption or erase unknown legacy restrictions");
+        check(f.open(QIODevice::ReadOnly) && f.readAll() == QByteArray("{not json"),
+              "failed legacy edits preserve the original damaged bytes");
+        f.close();
+        check(f.open(QIODevice::WriteOnly | QIODevice::Truncate), "known-good restore opens");
+        f.write(R"({"default":"deny","rules":[{"id":"restored","tool":"file.*","app":"*","action":"deny"}]})");
+        f.close();
+        store3.load();
+        check(!store3.corrupt() && store3.evaluate("file.read", "").ruleId == "restored",
+              "explicit known-good restoration retains restrictions and restores normal operation");
+        const QJsonArray malformed{
+            QJsonObject{{"id", "bad"}, {"tool", 42}, {"app", "*"}, {"action", "allow"}},
+            QJsonObject{{"id", "bad"}, {"tool", "file.*"}, {"app", QJsonArray{}}, {"action", "allow"}},
+            QJsonObject{{"id", "bad"}, {"tool", "file.*"}, {"action", "allow"}, {"scope", "private"}},
+            QJsonObject{{"id", 5}, {"tool", "file.*"}, {"action", "allow"}}};
+        for (const auto &rule : malformed) {
+            f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+            f.write(QJsonDocument(QJsonObject{{"default", "deny"}, {"rules", QJsonArray{rule}}}).toJson());
+            f.close();
+            store3.load();
+            check(store3.corrupt() && store3.evaluate("file.read", "").action == "deny",
+                  "malformed legacy constraints cannot suppress a restrictive default");
+        }
+        f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+        const auto duplicate = QJsonObject{{"id", "duplicate"}, {"tool", "*"}, {"app", "*"}, {"action", "deny"}};
+        f.write(QJsonDocument(QJsonObject{{"default", "deny"}, {"rules", QJsonArray{duplicate, duplicate}}}).toJson());
+        f.close();
+        store3.load();
+        check(store3.corrupt(), "duplicate legacy identities fail closed");
+    }
+    {
+        QTemporaryDir isolated;
+        TrustPolicyStore policy(isolated.path());
+        check(policy.setDefaultAction("deny"), "restrictive legacy policy saves");
+        const QString ruleId = policy.addRule("file.*", "*", "deny", {}, "protected");
+        check(!ruleId.isEmpty(), "restrictive legacy rule saves");
+        QFile::remove(policy.filePath());
+        QDir().mkdir(policy.filePath()); // force QSaveFile failure even when running tests as root
+        check(!policy.setDefaultAction("allow") && policy.defaultAction() == "deny",
+              "failed persistence cannot relax the running legacy default");
+        check(!policy.updateRule(ruleId, {{"action", "allow"}}) && policy.evaluate("file.read", "").action == "deny",
+              "failed rule update preserves the running deny");
+        check(!policy.removeRule(ruleId) && policy.evaluate("file.read", "").ruleId == ruleId,
+              "failed rule removal preserves the running deny");
     }
 
     if (g_failures) {

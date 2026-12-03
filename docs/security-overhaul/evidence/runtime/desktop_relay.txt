@@ -1,0 +1,18 @@
+PASS  Paired clients receive no engine endpoint or bearer
+PASS  Thumbnail capture is capped
+PASS  Remote client decoded real Sway thumbnail
+PASS  A watch belongs to the authenticated socket
+PASS  Owner releases thumbnail
+PASS  Replacing the last watcher retains the capture cooldown
+PASS  Phone live video uses the existing biometric route
+PASS  Phone mirror retains its biometric capability tier
+PASS  Phone mirror response remains compatible
+PASS  Expanded capture negotiates the high-resolution cap
+PASS  Remote client decodes native-resolution Sway frames instead of an enlarged thumbnail
+PASS  Phone decoded real Sway video with legacy framing
+PASS  Stopping the phone stream leaves the desktop stream running
+PASS  Real Core and capture survive repeated expanded/thumbnail subscription lifecycles
+PASS  Two authenticated desktop clients share the bot's compositor with independent watch ownership and release
+PASS  Distinct standing bot desktops keep separate gateway audiences and reject cross-bot tokens
+PASS  A rejected live watch neither wakes its desktop nor suspends another
+ALL PASS

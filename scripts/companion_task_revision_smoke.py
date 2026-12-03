@@ -4,29 +4,23 @@ import argparse
 import asyncio
 import os
 from pathlib import Path
+import shlex
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from smoke_lib import Daemon, control, find_jarvisd, finish, ok, pair_device, wait_for
+from smoke_lib import Daemon, FAKE_CODEX_APP_SERVER, control, find_jarvisd, finish, ok, pair_device, wait_for
 
-FAKE = r'''#!/bin/sh
-for a in "$@"; do
-  if [ "$a" = "exec" ]; then
-    cat > "$HOME/task-input.txt"
-    echo '{"type":"thread.started","thread_id":"revision-thread"}'
-    echo '{"type":"turn.started"}'
-    sleep 5
-    echo '{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"Done"}}'
-    echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
-    exit 0
-  fi
-done
-'''
+CAPTURE_SERVER = FAKE_CODEX_APP_SERVER.replace(
+    '    elif method == "turn/start":\n',
+    '    elif method == "turn/start":\n'
+    '        (Path(os.environ["HOME"]) / "task-input.txt").write_text(params["input"][0]["text"])\n',
+)
+FAKE = '#!/bin/sh\nexec python3 -u -c ' + shlex.quote(CAPTURE_SERVER) + '\n'
 
 
 async def run(binary):
-    daemon = Daemon(binary, 'companion-revision-', fake_codex=FAKE)
+    daemon = Daemon(binary, 'companion-revision-', fake_codex=FAKE, extra_env={'FAKE_CODEX_DELAY': '5'})
     daemon.start()
     try:
         await daemon.wait_ready()
@@ -41,9 +35,18 @@ async def run(binary):
         stale = await admin.call('task.revise', {'id':tid, 'expected_revision':0, 'text':'Stale change'})
         forbidden = await engine.call('task.revise', {'id':tid, 'expected_revision':1, 'text':'Forged change'})
         second = await admin.call('task.revise', {'id':tid, 'expected_revision':1, 'text':'Preserve the original behavior'})
+        await asyncio.sleep(0.1)
+        notices = [e for e in phone.events if e.get('event') == 'task.changed' and e.get('data', {}).get('id') == tid]
         ok(first.get('task', {}).get('context_revision') == 1 and '__error__' in stale and '__error__' in forbidden and
-           second.get('task', {}).get('context_revision') == 2, 'only current authenticated revisions are accepted',
+           second.get('task', {}).get('context_revision') == 2 and notices, 'only current authenticated revisions are accepted and paired clients are notified',
            (first, stale, forbidden, second))
+        revoked_phone, revoked_id, _, _ = await pair_device(daemon, admin, 'revoked-revision-phone')
+        blocked = await admin.call('task.create', {'title':'Revoked correction', 'prompt':'Do not run yet', 'profile':'coder',
+            'spec': {'not_before': int(time.time() * 1000) + 22000}})
+        added = await revoked_phone.call('task.revise', {'id':blocked['id'], 'expected_revision':0, 'text':'Revoked correction'})
+        revoked = await admin.call('devices.revoke', {'id':revoked_id})
+        ok(added.get('task', {}).get('context_revision') == 1 and revoked.get('ok') is True,
+           'a correction author can be revoked before work starts', (added, revoked))
         daemon.stop()
         daemon.start()
         await daemon.wait_ready()
@@ -61,6 +64,16 @@ async def run(binary):
         ok(running.get('__error__', {}).get('code') == 'not_available' and
            state.get('task', {}).get('context_revision') == 2,
            'running work rejects corrections until live authority can be revised safely', (running, state))
+        intent = await admin.call('intent.get', {'session_id':state.get('task', {}).get('session_id', '')})
+        request = intent.get('trusted_user_request', '')
+        ok('Also test the second bug' in request and 'Preserve the original behavior' in request,
+           'accepted corrections are included in the verified task intent', intent)
+        async def blocked_after_revocation():
+            task = await admin.call('task.get', {'id':blocked['id']})
+            return task.get('task') if task.get('task', {}).get('status') == 'blocked' else None
+        blocked_state = await wait_for(blocked_after_revocation, 20)
+        ok(bool(blocked_state) and not blocked_state.get('session_id'),
+           'a revoked correction author blocks work before a provider is started', blocked_state)
     except Exception as exc:
         import traceback
         traceback.print_exc()

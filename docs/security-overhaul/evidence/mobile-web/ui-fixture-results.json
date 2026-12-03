@@ -1,0 +1,28 @@
+{
+  "result": "pass",
+  "scope": "production web and extension scripts against deterministic RPC fixtures and Chrome API mocks; not Core security enforcement or native extension enrollment",
+  "mutations": [
+    "policy.mode.set",
+    "constitution.set",
+    "constitution.set",
+    "policy.mode.set",
+    "policy.mode.set",
+    "policy.mode.set",
+    "judge.profile.set",
+    "judge.promote"
+  ],
+  "screenshots": [
+    "extension-reviewer-highdpi.png",
+    "extension-rules-highdpi.png",
+    "web-access-desktop.png",
+    "web-activity-desktop.png",
+    "web-evaluation-results-desktop.png",
+    "web-mode-rule-rejection.png",
+    "web-overview-1920.png",
+    "web-overview-390.png",
+    "web-overview-768.png",
+    "web-overview-desktop.png",
+    "web-reviewer-desktop.png",
+    "web-rules-long-desktop.png"
+  ]
+}

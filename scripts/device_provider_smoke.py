@@ -156,7 +156,15 @@ async def exercise_sdk_refresh(auth, target):
                 changed.clear()
                 assert not (await sdk.call_tool("remote__select_target", target)).isError
                 await asyncio.wait_for(changed.wait(), 10)
-                assert "remote__echo" in {tool.name for tool in (await sdk.list_tools()).tools}
+                sdk_names = {tool.name for tool in (await sdk.list_tools()).tools}
+                if "remote__echo" not in sdk_names:
+                    raw = await client.post(auth["url"], headers={"Mcp-Session-Id": transport_id},
+                        json={"jsonrpc": "2.0", "id": "sdk-catalog-diagnostic", "method": "tools/list", "params": {}})
+                    raw_names = [tool["name"] for tool in raw.json().get("result", {}).get("tools", [])]
+                    print(json.dumps({"sdk_catalog": sorted(sdk_names), "same_transport_raw_catalog": raw_names,
+                        "fresh_transport_raw_catalog": sorted(await catalog(auth)),
+                        "selected_target": await call_raw(auth, "remote__list_devices")}), flush=True)
+                assert "remote__echo" in sdk_names, sorted(sdk_names)
                 invalid = await client.post(auth["url"], headers={"Mcp-Session-Id": "foreign-transport"},
                     json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
                 assert invalid.status_code == 404
@@ -252,6 +260,29 @@ async def exercise_windows_package(daemon, engine, allow_real_desktop):
         assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
         assert "remote__app_list" in await catalog(auth)
 
+        # Auto permits a verified routine inventory read without interrupting
+        # the user. Use a different idempotency key from the manual test below.
+        assert "__error__" not in await admin.call("policy.mode.set", {"mode": "Auto"})
+        assert live["grants"]["exec"] == "y", live
+        app_schema = next(tool["schema_hash"] for env in live["environments"]
+                          if env["id"] == target["environment"] for tool in env["tools"]
+                          if tool["name"] == "app_list")
+        automatic = await call_raw(auth, "remote__app_list", target | {"schema_hash": app_schema,
+            "operation_key": "windows_packaged_auto_app_list", "arguments": {}, "continuation": "silent"})
+        assert automatic["status"] == "authorized" and automatic["approval_required"] is False, automatic
+        assert not automatic["approval_id"], automatic
+        automatic_result = await action_outcome(admin, automatic["action_id"])
+        assert automatic_result["status"] == "completed", automatic_result
+        ok(True, "Auto completes a routine packaged Windows inventory read without a manual approval")
+
+        # Keep the signed phone-approval contract explicit and scoped to this
+        # device, rather than assuming every routine read asks by default.
+        manual_rule_id = "packaged-provider-explicit-review"
+        manual_match = {"agent": "exec", "tool": "device.execute", "target": "device:" + device_id + "/"}
+        assert "__error__" not in await admin.call("policy.rules.add", {"rule": {
+            "id": manual_rule_id, "layer": "ask", "match": manual_match,
+            "note": "Packaged provider fixture requires signed phone approval"}})
+
         async def signed_call(target, name, args=None):
             tools = next(env["tools"] for env in live["environments"] if env["id"] == target["environment"])
             schema_hash = next(tool["schema_hash"] for tool in tools if tool["name"] == name)
@@ -286,7 +317,10 @@ async def exercise_windows_package(daemon, engine, allow_real_desktop):
         auth = await admin.call("mcp.gateway.token", {"session_id": sid})
         assert (await call_raw(auth, "remote__list_devices"))["selected"] == target
         assert "remote__app_list" in await catalog(auth)
-        assert live["device_id"] == device_id and live["grants"]["exec"] == "a"
+        assert live["device_id"] == device_id and live["grants"]["exec"] == "y"
+        rules = (await admin.call("policy.rules.list"))["rules"]
+        restored = next(rule for rule in rules if rule["id"] == manual_rule_id)
+        assert restored["layer"] == "ask" and restored["match"] == manual_match, restored
         ok(True, "Core restart retains the existing conversation and selected target while the packaged Windows provider reconnects automatically")
         await turn(admin, sid, "Continue using my paired Windows computer in this conversation.")
 
@@ -334,6 +368,7 @@ async def exercise_windows_package(daemon, engine, allow_real_desktop):
         assert "remote__app_list" not in await catalog(auth)
         ok((await call_raw(auth, "remote__list_devices"))["selected"] == target,
            "the packaged provider going offline retained the conversation target and withdrew the live tools")
+        assert "__error__" not in await admin.call("policy.rules.remove", {"id": manual_rule_id})
         return sid
     finally:
         if process is not None and process.returncode is None:
@@ -785,7 +820,7 @@ async def main():
     parser.add_argument("--windows-real-desktop", action="store_true",
                         help="Opt a disposable Windows desktop into the consent dialog and MCP screenshot test")
     parser.add_argument("--windows-ui", type=Path, help="Packaged Windows app for real Settings controls")
-    parser.add_argument("--windows-previous-ui", type=Path, help="Installed v0.12.167 app to verify pairing before upgrading")
+    parser.add_argument("--windows-previous-ui", type=Path, help="Installed published application to verify pairing before upgrading")
     parser.add_argument("--ui-capture", type=Path)
     parser.add_argument("--windows-installer", type=Path)
     parser.add_argument("--keep", action="store_true")

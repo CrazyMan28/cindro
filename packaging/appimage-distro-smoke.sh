@@ -22,7 +22,7 @@ if command -v apt-get >/dev/null 2>&1; then
     libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
     libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libudev1 libsystemd0 \
     libasound2t64 libpulse0 libpipewire-0.3-0t64 libdrm2 libgbm1 libharfbuzz0b libcom-err2 \
-    procps nodejs npm python3-websockets python3-nacl >/dev/null || { echo "apt-get install failed" >&2; exit 2; }
+    curl procps nodejs npm python3-websockets python3-nacl >/dev/null || { echo "apt-get install failed" >&2; exit 2; }
 else
   dnf -y -q install --setopt=install_weak_deps=False mesa-libGL mesa-libEGL libglvnd-opengl glib2 \
     fontconfig freetype libxkbcommon libwayland-client libwayland-cursor libwayland-egl dbus-libs \
@@ -35,8 +35,21 @@ fi
 
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
+if [ "${CINDRO_TEST_PUBLISHED_UPGRADE:-0}" = 1 ] && [ -z "${CINDRO_TEST_PREVIOUS_APPIMAGE:-}" ]; then
+  CINDRO_TEST_PREVIOUS_APPIMAGE="$W/previous-0.12.168.AppImage"
+  curl -fL --retry 3 \
+    https://github.com/CrazyMan28/cindro/releases/download/v0.12.168/Cindro-0.12.168-x86_64.AppImage \
+    -o "$CINDRO_TEST_PREVIOUS_APPIMAGE"
+fi
 npm install --prefix "$W/cli" --no-audit --no-fund @openai/codex@0.133.0
 env -u PYTHONPATH python3 "$HERE/appimage-server-smoke.py" "$IMG" "$W/cli/node_modules/.bin/codex"
+
+if [ -n "${CINDRO_TEST_PREVIOUS_APPIMAGE:-}" ]; then
+  mkdir -p "$W/upgrade-new"
+  (cd "$W/upgrade-new" && "$IMG" --appimage-extract >/dev/null)
+  env -u PYTHONPATH python3 "$HERE/security-upgrade-smoke.py" \
+    --previous-image "$CINDRO_TEST_PREVIOUS_APPIMAGE" --app "$W/upgrade-new/squashfs-root"
+fi
 
 if [[ "${ID}" == "fedora" ]]; then
   useradd --create-home cindro-smoke

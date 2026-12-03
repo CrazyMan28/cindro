@@ -1,0 +1,31 @@
+PASS  a paired phone verifies its scoped launcher grant, and the device kill switch withholds it
+PASS  re-enabling allows a fresh launcher grant, and revoking the device closes its connection
+PASS  standing bot gets the render tool without a desktop
+PASS  shell-backed live widgets are unavailable
+PASS  foreign conversation cannot reuse a gateway bearer
+PASS  forged approval does not become a chat card
+PASS  unapproved live data does not get published
+PASS  raw uptime template fails with a repair location and creates no card
+PASS  ordinary conversation cannot create standing cards
+PASS  unavailable private desktop cannot report that an attachment was published
+PASS  engine tokens cannot fetch private chat attachments
+PASS  paired phone reaches the private attachment resolver
+PASS  MCP confirms publication only after durable insert
+PASS  desktop and paired phone receive the same session card
+PASS  retrying an acknowledged widget does not create another chat event
+PASS  updating by model id retains the card identity
+PASS  compact replay places only the updated card in the conversation
+PASS  other conversation cannot read the card
+PASS  an active viewer receives measured RAM and chart history as a transient patch
+PASS  leaving the conversation stops live sampling
+PASS  appearance preferences save through the desktop protocol
+PASS  invalid appearance settings leave the previous preference intact
+PASS  the standing executive revises one proposal and an old visible version cannot be applied
+PASS  ordinary executive chat contains one trusted specialist review entry
+PASS  paired device restores the same widget after daemon restart
+PASS  appearance choices survive server restart and are visible on the paired phone
+PASS  voice replay returns the most recently revised widget with its actual sequence
+PASS  the executive can publish a widget during active setup
+PASS  the setup widget survives into the same permanent executive conversation
+PASS  standing bot policy kill switch blocks widget publication
+ALL PASS

@@ -1,0 +1,65 @@
+{
+  "core_sha256": "e596a6f8750de13b09cbce0d6c283292652b4207fc7024d08a3403b96362e6a8",
+  "desktop_sha256": "24b8003f9f8627250b82a13070749555c58e390bd1c470e0a5b60c4c12044b25",
+  "source_sha256": {
+    "desktop/qml/PolicyPage.qml": "b7fd1d26a1ba1d40a723d50a0705f650f297bab7b08f8f1076be51b3ecee6aac",
+    "desktop/qml/JarvisPanel.qml": "2fc27707bd5c414007325c2edfd71259fe77efae42d20a51f909c1e863737cdc",
+    "desktop/qml/SessionsPage.qml": "122bcef8c571fb38c245f8ca957730cc2f7f5074d4055f5b1e3b8d1fded78599",
+    "desktop/qml/AppShell.qml": "39e2149f7c3d3d2efbc19e6cdcdeac3bbccfa4425d0ce2ee13f907441ccea6e8",
+    "desktop/qml/LockGate.qml": "b36c6e9ecf26f0a7ed9413c9aa833cf85fe8fb8e1566571fa2836e7ed1bd21f8",
+    "desktop/src/Bridge.cpp": "810a879d5bb52a8e3740eb5154c2dea06e7b1f89dea0a8ea6d2a757b1ee965fa"
+  },
+  "scope": "Real compiled desktop and Core; HTTP reviewer and model peers are deterministic fixtures. No production state/devices.",
+  "captures": [
+    "native-overview-unconfigured.png",
+    "native-overview-active.png",
+    "native-overview-ask.png",
+    "native-overview-after-restart.png"
+  ],
+  "capture_context": "App lock stays enabled. Each compiled native app is unlocked through its actual PIN UI with a disposable fixture PIN before capture; initial PIN setup is separately tested through actual native UI.",
+  "initial": {
+    "mode": "Auto",
+    "operational": false
+  },
+  "configured": {
+    "operational": true,
+    "reviewer_state": "active",
+    "evaluation_passed": true,
+    "rule_enforcement": "deterministic",
+    "bots": [
+      {
+        "approval_mode": "Auto",
+        "approval_restricted_resources": [],
+        "effective_mode": "Auto",
+        "global_mode": "Auto",
+        "id": "exec",
+        "inherits_global": true,
+        "name": "Cindro",
+        "override": "",
+        "restriction_reason": "",
+        "stage": "trusted",
+        "stage_source": "global"
+      },
+      {
+        "approval_mode": "Auto",
+        "approval_restricted_resources": [],
+        "effective_mode": "Auto",
+        "global_mode": "Auto",
+        "id": "b_4f12941917dcd401",
+        "inherits_global": true,
+        "name": "UI Verification",
+        "override": "",
+        "restriction_reason": "",
+        "stage": "inherit",
+        "stage_source": "global"
+      }
+    ]
+  },
+  "after_restart": {
+    "mode": "Ask",
+    "bot_count": 2,
+    "rule_count": 1,
+    "operational": true,
+    "reviewer_state": "active"
+  }
+}

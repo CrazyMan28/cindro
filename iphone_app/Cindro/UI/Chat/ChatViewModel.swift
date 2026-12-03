@@ -11,6 +11,7 @@ final class ChatViewModel: ObservableObject {
     @Published private(set) var busy = false
     @Published var draft = ""
     @Published var pendingImages: [PendingImage] = []
+    @Published var replaceTaskScope = false
     @Published var errorText: String?
 
     let sessionId: String
@@ -70,6 +71,7 @@ final class ChatViewModel: ObservableObject {
     func sendCurrent() async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let images = pendingImages
+        let replacingScope = replaceTaskScope
         guard !text.isEmpty || !images.isEmpty else { return }
 
         if text.hasPrefix("/"), await handleSlash(text) { return }
@@ -77,10 +79,10 @@ final class ChatViewModel: ObservableObject {
         // Optimistic local echo (deduped against the daemon's own echo of this turn).
         optimisticEchoText = text
         appendOrUpdate(id: "local-\(nextSeq())", .message(role: "user", text: text, streaming: false))
-        draft = ""; pendingImages = []
+        draft = ""; pendingImages = []; replaceTaskScope = false
         busy = true
         do {
-            try await repo.send(sessionId, text: text, images: images)
+            try await repo.send(sessionId, text: text, images: images, replaceTaskScope: replacingScope)
         } catch {
             errorText = error.localizedDescription
             busy = false

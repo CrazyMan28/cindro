@@ -273,3 +273,41 @@ def test_installer_criteria_are_local_checks():
     kinds = [(c.key, c.local, c.implemented) for c in install.criteria]
     assert kinds[:4] == [("c01", True, True), ("c02", True, True), ("c03", True, True), ("c04", True, True)]
     assert kinds[4] == ("c05", False, True)   # pairing: live, against an installed cindro-core
+
+
+@pytest.mark.parametrize("returncode,lines", [
+    (1, ["PASS  requested behavior", "FAIL  unrelated regression", "11 passed, 1 failed"]),
+    (0, ["PASS  requested behavior", "FAIL  unrelated regression", "11 passed, 1 failed"]),
+    (2, ["PASS  requested behavior"]),
+])
+def test_local_script_failure_cannot_hide_behind_requested_pass(monkeypatch, returncode, lines):
+    import localchecks
+    from verifier import local
+
+    monkeypatch.setattr(localchecks, "_run_script", lambda rel: (returncode, lines))
+
+    async def records(ctx):
+        await localchecks._expect(ctx, "fixture.sh", "requested behavior")
+
+    sc = scenario("t", "T", ["001"], [step("s", "E03")],
+                  [local("ran", records, note="harness regression fixture")])
+    result = _run(Verifier(None, static=True).verify(sc))[0]
+    assert result.status == FAIL
+    assert "fixture.sh exited" in result.reason
+
+
+def test_local_script_success_keeps_selected_evidence_and_summary(monkeypatch):
+    import localchecks
+    from verifier import local
+
+    monkeypatch.setattr(localchecks, "_run_script", lambda rel:
+                        (0, ["PASS  requested behavior", "12 passed, 0 failed"]))
+
+    async def records(ctx):
+        await localchecks._expect(ctx, "fixture.sh", "requested behavior")
+
+    sc = scenario("t", "T", ["001"], [step("s", "E03")],
+                  [local("ran", records, note="harness regression fixture")])
+    result = _run(Verifier(None, static=True).verify(sc))[0]
+    assert result.status == PASS
+    assert len(result.evidence) == 2

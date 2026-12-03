@@ -1,0 +1,49 @@
+PASS  the engine cannot forge a user's standing conversation turn
+PASS  the shared engine token cannot call session.wake on a standing conversation
+PASS  the shared engine token cannot call session.set_goals on a standing conversation
+PASS  the shared engine token cannot call session.cancel on a standing conversation
+PASS  the shared engine cannot inspect task scopes or standing grants across bots
+PASS  Core gives the model the same current instant in the user's time zone and UTC
+PASS  requesting wait uses one provider turn
+PASS  workspace remains unchanged while approval is pending
+PASS  engine token cannot read the user's action records
+PASS  a suspended approval does not provision a desktop
+PASS  waiting for approval makes zero extra provider turns
+PASS  same suspended action and signed approval survive Core process loss
+PASS  forged signer and changed action hash do not authorize execution
+PASS  paired device can authorize the restored action
+PASS  approved wait action executes without a repeated tool call
+PASS  both the control and paired device channels receive the final action status
+PASS  signed authorization and execution are reported as distinct transitions
+PASS  replayed proof is rejected
+PASS  automatic execution and approval replay create one workspace
+PASS  wait resumes the same conversation with one structured outcome turn
+PASS  continuation is absent from the user-authored transcript
+PASS  notify mode allows another conversation to finish independent work
+PASS  notify mode records the typed execution result
+PASS  notify mode delivers one additional structured outcome turn
+PASS  a wait group stays suspended until all dependencies resolve
+PASS  resolved dependencies are delivered in one resumed turn
+PASS  cancel removes a pending approval and records the reason
+PASS  denial is terminal without creating the workspace
+PASS  denial resumes the dependent turn with the terminal outcome
+PASS  signed silent reminder registers without a model
+PASS  relative reminder reaches the paired protocol client at the approval-relative time
+PASS  silent registration and delivery use zero extra provider turns
+PASS  the shared engine cannot inspect schedules outside its authenticated gateway
+PASS  late approval preserves a lapsed request-relative deadline instead of rescheduling
+PASS  a proposed standing authorization has no effect before approval
+PASS  the bot can inspect its own signed grant without provider binding details
+PASS  the native permission list rejects caller-selected owners
+PASS  the signed bot-and-operation grant authorizes schedule creation
+PASS  the schedule creation grant does not authorize canceling a schedule
+PASS  new actions ask for approval after the scoped grant is revoked
+PASS  native standing permission requests cannot choose or target another bot
+PASS  a bot permission request previews the expiry, deduplicates, and cannot authorize itself
+PASS  signed managed approval creates the exact time-limited permission and returns its result
+PASS  the bot-requested permission authorizes the approved operation
+PASS  Auto allows an explicit one-time reminder in the authenticated user's intent
+PASS  the paired phone receives the actual Auto reminder task decision without signing metadata
+PASS  the Auto reminder reaches the paired device without an extra model turn
+PASS  emergency stop withdraws an unexecuted action and its approval
+ALL PASS

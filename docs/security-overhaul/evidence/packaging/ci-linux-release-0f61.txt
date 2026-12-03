@@ -1,0 +1,44 @@
+Linux release CI evidence: PR #776 head 0f61fde960ad20b13359035d61b9c06694f0dd9e
+Run: https://github.com/CrazyMan28/cindro/actions/runs/47107625223
+Outcome: appimage, Debian trixie distro smoke and Fedora 44 distro smoke all SUCCESS.
+CI artifact version: 0.0.0-acc0212. Packaged Core RPC reported CI merge source acc0212.
+Build: six Outpost cross-compilation targets succeeded; frozen engine and Outpost required bundles succeeded.
+ABI gate: 688 ELF files checked; highest required glibc 2.39; baseline 2.41.
+Artifacts: upload, offscreen selftest and explicit bundled Wayland EGL plugin gate succeeded.
+Entry command (both distro jobs): CINDRO_TEST_PUBLISHED_UPGRADE=1 bash packaging/appimage-distro-smoke.sh dist/Cindro-*.AppImage
+Executed inventory assertions: 22 hash-verified runtime support files, six Go peer binaries, six Chromium extension assets, system-PyUNO worker source and executable desktop sandbox helper.
+Upgrade baseline: SHA-pinned actual published v0.12.168 AppImage. Four identity/credential files unchanged: admin/admin_token, control_token, identity.key, secrets.json.
+Upgrade checks: global Ask, conservative legacy bot restriction, hard rule, reviewer profile/credential availability and persistent conversation preserved; global inheritance adopted; deny persists across restart; authenticated policy diagnostic denies and raw ENGINE impersonation is forbidden.
+Counts below are grouped PASS output lines, not counts of every underlying assertion.
+Native scope: real bundled Qt/Core/engine/gateway/Codex, signed operations and pixels, using a deterministic local model endpoint. Does not claim live-vendor inference or systemd boot/device-hardware verification.
+
+debian: 10 grouped PASS outputs
+Core runtime 0.0.0-acc0212: 22 files verified
+PASS frozen background and widget workers dispatch without starting another HTTP engine
+PASS packaged agent engine uses its private endpoint and ships the Chromium bridge
+PASS packaged Outpost starts with separate operator authority and cannot enroll through the engine token
+PASS packaged Core reports the AppImage release version and source acc0212
+PASS bundled SQLite is available and briefing schedules are seeded at startup
+PASS packaged jarvisd launched the real npm Codex app-server
+PASS remote desktop phone events arrive once and honor unsubscribe
+PASS a remote session completed the host Node fixture turn with clean library paths and no local provider environment
+PASS published v0.12.168 state upgrades with global mode, bot restrictions, rules, reviewer and identities preserved
+PASS inheritance and migrated deny persist; authenticated policy diagnostic enforces the rule and raw ENGINE impersonation is refused
+
+fedora: 14 grouped PASS outputs
+Core runtime 0.0.0-acc0212: 22 files verified
+PASS frozen background and widget workers dispatch without starting another HTTP engine
+PASS packaged agent engine uses its private endpoint and ships the Chromium bridge
+PASS packaged Outpost starts with separate operator authority and cannot enroll through the engine token
+PASS packaged Core reports the AppImage release version and source acc0212
+PASS bundled SQLite is available and briefing schedules are seeded at startup
+PASS packaged jarvisd launched the real npm Codex app-server
+PASS remote desktop phone events arrive once and honor unsubscribe
+PASS a remote session completed the host Node fixture turn with clean library paths and no local provider environment
+PASS published v0.12.168 state upgrades with global mode, bot restrictions, rules, reviewer and identities preserved
+PASS inheritance and migrated deny persist; authenticated policy diagnostic enforces the rule and raw ENGINE impersonation is refused
+PASS Settings discovers Core's built-in computer catalog before onboarding without fabricating a desktop
+PASS active setup publishes native calendar and connector cards, verifies signed edits, and opens the specialist
+PASS real Codex resumed the executive, received screenshot pixels, and hired and configured a specialist with signed approvals
+PASS real Codex received the specialist identity and called its desktop without executive or host-native tools
+

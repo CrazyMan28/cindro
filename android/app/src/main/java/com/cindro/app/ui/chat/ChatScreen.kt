@@ -205,6 +205,7 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
+    var replaceTaskScope by remember(state.sessionId) { mutableStateOf(false) }
     var showModelInfo by remember { mutableStateOf(false) }
     var micGranted by remember {
         mutableStateOf(
@@ -522,6 +523,15 @@ fun ChatScreen(
                     }
                 }
 
+                if (!readOnly) {
+                    androidx.compose.material3.FilterChip(
+                        selected = replaceTaskScope, enabled = !state.sending && !state.busy,
+                        onClick = { replaceTaskScope = !replaceTaskScope },
+                        label = { Text("Start a new task") },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    if (replaceTaskScope) Text("Restate the full task in your next message. This replaces the current task scope without granting new resource access.", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                }
                 if (!readOnly) InputRow(
                     draft = draft,
                     onDraftChange = {
@@ -565,7 +575,8 @@ fun ChatScreen(
                         }
                     },
                     onSend = {
-                        viewModel.send(draft)
+                        viewModel.send(draft, replaceTaskScope)
+                        replaceTaskScope = false
                         draft = ""
                     },
                     onStop = { viewModel.cancel() },

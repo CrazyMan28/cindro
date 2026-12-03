@@ -471,7 +471,7 @@ class ChatViewModel(
         }
     }
 
-    fun send(text: String) {
+    fun send(text: String, replaceTaskScope: Boolean = false) {
         val trimmed = text.trim()
         val images = _uiState.value.pending
         if (trimmed.isEmpty() && images.isEmpty()) return
@@ -504,6 +504,7 @@ class ChatViewModel(
                         text = trimmed,
                         images = images.map { it.mime to it.b64 },
                         messageId = messageId,
+                        replaceTaskScope = replaceTaskScope,
                     )
                 }
             }.onSuccess { disposition ->

@@ -30,12 +30,10 @@ export interface SettingsSectionDef {
 export const SECTIONS: Array<{ key: string; label: string }> = [
   { key: "identity", label: "Identity" },
   { key: "defaults", label: "Defaults" },
-  { key: "mode-autonomy", label: "Mode & Autonomy" },
   { key: "voice", label: "Voice" },
   { key: "video", label: "Video" },
   { key: "api-keys", label: "API Keys" },
-  { key: "security", label: "Security" },
-  { key: "trust-policies", label: "Trust Policies" },
+  { key: "security", label: "Security & Permissions" },
   { key: "updates", label: "Updates" },
   { key: "connectors", label: "Connectors" },
   { key: "extension", label: "Extension" },
@@ -136,6 +134,12 @@ function SettingsPage() {
           overflow-y: auto;
         }
         .settings-placeholder { max-width: 520px; }
+        @media (max-width: 760px) {
+          .settings-shell { flex-direction: column; }
+          .settings-nav { flex: 0 0 auto; flex-direction: row; overflow-x: auto; padding: 6px; }
+          .settings-nav-item { flex: 0 0 auto; }
+          .settings-detail { min-height: 0; }
+        }
       `}</style>
 
       <div class="settings-header">

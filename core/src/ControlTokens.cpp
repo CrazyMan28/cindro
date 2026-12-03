@@ -143,19 +143,6 @@ QString ControlTokens::readAdminToken(const QString &configDir)
     return readTrimmed(adminTokenPath(configDir));
 }
 
-QStringList ControlTokens::secretEnvNames()
-{
-    return {QStringLiteral("JARVIS_ADMIN_TOKEN"), QStringLiteral("JARVIS_ADMIN_TOKEN_FILE"),
-            QStringLiteral("JARVIS_CONTROL_TOKEN"), QStringLiteral("CINDRO_ADMIN_TOKEN"),
-            QStringLiteral("CINDRO_CORE_CONTROL_TOKEN"), QStringLiteral("JARVIS_CONTROL_URL")};
-}
-
-void ControlTokens::scrubChildEnvironment(QProcessEnvironment &env)
-{
-    for (const QString &k : secretEnvNames())
-        env.remove(k);
-}
-
 bool ControlTokens::equals(const QString &a, const QString &b)
 {
     if (a.isEmpty() || b.isEmpty())

@@ -1,0 +1,9 @@
+Core runtime 0.12.169-dev: 22 files verified
+PASS frozen background and widget workers dispatch without starting another HTTP engine
+PASS packaged agent engine uses its private endpoint and ships the Chromium bridge
+PASS packaged Outpost starts with separate operator authority and cannot enroll through the engine token
+PASS packaged Core reports the AppImage release version and source 8160f1d3
+PASS bundled SQLite is available and briefing schedules are seeded at startup
+PASS packaged jarvisd launched the real npm Codex app-server
+PASS remote desktop phone events arrive once and honor unsubscribe
+PASS a remote session completed the host Node fixture turn with clean library paths and no local provider environment

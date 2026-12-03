@@ -98,3 +98,49 @@ def test_tool_output_is_redacted():
     blocks = [B()]
     policy._redact_result((blocks, {}))
     assert "AKIA" not in blocks[0].text
+
+
+def test_profile_policy_path_matches_core(tmp_path, monkeypatch):
+    monkeypatch.delenv("JARVIS_TRUST_POLICIES_FILE")
+    monkeypatch.setenv("JARVIS_CONFIG_DIR", str(tmp_path))
+    assert policy.policies_file() == tmp_path / "trust_policies.json"
+
+
+def test_run_everything_skips_discretionary_scans_only(monkeypatch):
+    _daemon(monkeypatch, {"decision": "allow", "effective_mode": "Run Everything"})
+    calls = []
+    monkeypatch.setattr(policy.desktop_authorization, "enabled", lambda: False)
+    monkeypatch.setattr(policy, "_plan_mode_gate", lambda *a: calls.append("plan"))
+    monkeypatch.setattr(policy, "_phone_gate", lambda *a: calls.append("phone"))
+    monkeypatch.setattr(policy, "_scan_command", lambda *a: calls.append("command"))
+    monkeypatch.setattr(policy, "_scan_tui_layout", lambda *a: calls.append("layout"))
+    policy.authorize_tool_call("bg_start", {"command": "echo test"})
+    assert calls == ["plan", "phone"]
+    assert policy._decision_context.get() is None
+
+
+def test_run_everything_metadata_never_leaks_into_next_action(monkeypatch):
+    replies = iter([{"decision": "allow", "effective_mode": "Run Everything"},
+                    {"decision": "allow", "effective_mode": "Auto"}])
+    monkeypatch.setattr(daemon_client, "call", lambda *a, **kw: next(replies))
+    monkeypatch.setattr(policy.desktop_authorization, "enabled", lambda: False)
+    monkeypatch.setattr(policy, "_plan_mode_gate", lambda *a: None)
+    monkeypatch.setattr(policy, "_phone_gate", lambda *a: None)
+    scans = []
+    monkeypatch.setattr(policy, "_scan_command", lambda *a: scans.append(a[0]))
+    monkeypatch.setattr(policy, "_scan_tui_layout", lambda *a: None)
+    policy.authorize_tool_call("bg_start", {"command": "first"})
+    policy.authorize_tool_call("bg_start", {"command": "second"})
+    assert scans == ["bg_start"]
+
+
+def test_run_everything_still_enforces_explicit_phone_ask(monkeypatch):
+    _daemon(monkeypatch, {"decision": "allow", "effective_mode": "Run Everything"})
+    monkeypatch.setattr(policy.desktop_authorization, "enabled", lambda: False)
+    monkeypatch.setattr(policy, "_plan_mode_gate", lambda *a: None)
+    def restricted(*args):
+        raise PermissionError("explicit phone restriction")
+    monkeypatch.setattr(policy, "_phone_gate", restricted)
+    with pytest.raises(PermissionError, match="explicit phone restriction"):
+        policy.authorize_tool_call("phone_send_sms", {})
+    assert policy._decision_context.get() is None

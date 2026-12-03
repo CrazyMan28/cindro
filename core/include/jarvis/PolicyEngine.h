@@ -73,6 +73,8 @@ struct CanonicalAction {
     bool verifiedNativeScope = false;  // native capability verified current ownership and arguments
     bool verifiedDesktopScope = false; // Core verified OS isolation and the desktop lease; never accepted from RPC
     bool classifierMayAllow = false;   // an executor has independently confirmed resource authority
+    bool opaqueOperation = false;     // arbitrary integration metadata cannot attest that an operation is read-only
+    bool localConsentEnforced = false; // pinned executor enforces device/browser consent at dispatch; never deserialized
     QJsonObject reviewContext;        // bounded policy metadata assembled by Core, not part of signed arguments
 
     QJsonObject toJson() const;   // the canonical action object (what gets hashed)
@@ -129,7 +131,12 @@ struct PolicyContext {
     bool estop = false;
     QSet<QString> killedActors, killedDomains, killedTools;
     QVector<PolicyRule> rules;
+    QVector<PolicyRule> legacyRules; // identifies the v1 match set for default fallback, separate from v2/NL rules
+    QString legacyDefault = QStringLiteral("allow");
     QString mode = QStringLiteral("Auto"); // Auto | Ask | Read-only | Plan | custom:<name>
+    QString botMode;              // explicit authenticated override; empty inherits global
+    bool semanticRulesApplicable = false; // contextual user rules must be reviewed even for routine actions
+    bool taskContextIncomplete = false; // authoritative user request missing/truncated; mutations cannot infer omitted constraints
     // E08.05: a custom scoped profile ("custom:<name>") = a base mode plus the
     // ONLY tool groups it may use; anything outside them is a hard deny. The
     // store resolves the name into these two fields (decide() stays pure).
@@ -175,6 +182,9 @@ struct Decision {
     QString reason;
     QString by = QStringLiteral("rule"); // rule | classifier | default
     QJsonObject shadowVerdict;           // judge verdict logged in shadow mode
+    QString effectiveMode;
+    QString botId;
+    QString taskId;
     QJsonObject toJson() const;
 };
 
@@ -186,6 +196,7 @@ public:
     static QString toolGroup(const QString &tool);
     // E08.05: the mode decide() applies (custom base, stricter session mode).
     static QString effectiveMode(const PolicyContext &ctx);
+    static QString normalizeMode(const QString &mode);
     static bool isMutation(const QString &tool);
     static bool isRoutine(const QString &tool);
     static bool supportsNativeStandingGrant(const QString &tool);

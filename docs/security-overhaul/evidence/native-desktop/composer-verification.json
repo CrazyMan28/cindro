@@ -1,0 +1,33 @@
+{
+  "result": "passed",
+  "boundary": "Actual compiled desktop + real disposable Core, no seeded conversation. Codex inference is a deterministic app-server fixture. No production files/account/device.",
+  "fresh_archive_new_project_chat": true,
+  "actual_directory_picker_used": true,
+  "selected_exact_project": true,
+  "scope": {
+    "available": true,
+    "cwd": "/workspace/cindro/.superpowers/ui-native/native-composer-si5flpuz/verification-project",
+    "name": "verification-project",
+    "root_id": "local-32a300b4-7e25-4331-a579-d485293dbb0d",
+    "session_id": "sess_88cc52512c010ced4ba15eb41b38c4ab",
+    "supported": true,
+    "writable": true
+  },
+  "actual_composer_send_completed": true,
+  "actual_new_task_send_completed": true,
+  "normal_archive_resume_verified": true,
+  "assistant_fixture_reply": "reply 1",
+  "session_state": "idle",
+  "native_pin_setup_and_unlock": true,
+  "native_primary_pin_change_verified": true,
+  "core_sha256": "100b89e9a3b23517e7a106942a9129232b41471b4c56c079e2899de818501ff3",
+  "desktop_sha256": "eea05474451c618eb0aebee58a2ce9d3a1639a4cb1bb25e4df89ac0bb5161ada",
+  "final_verification": {
+    "core_sha256": "e596a6f8750de13b09cbce0d6c283292652b4207fc7024d08a3403b96362e6a8",
+    "desktop_sha256": "24b8003f9f8627250b82a13070749555c58e390bd1c470e0a5b60c4c12044b25",
+    "selected_project_persisted_after_restart": true,
+    "changed_pin_persisted_and_unlocked_actual_native_ui": true,
+    "archive_refresh_on_return_verified": true,
+    "note": "Original interaction hashes are retained above; final restart and refreshed archive checks use these final build snapshots."
+  }
+}

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.cindro.app.JarvisApp
 import com.cindro.app.net.JarvisRepository
+import com.cindro.app.net.DeviceClient
 import com.cindro.app.protocol.QueuedTask
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 data class QueueUiState(
     val tasks: List<QueuedTask> = emptyList(),
@@ -26,15 +28,21 @@ class QueueViewModel(private val repo: JarvisRepository) : ViewModel() {
 
     private val _uiState = MutableStateFlow(QueueUiState())
     val uiState: StateFlow<QueueUiState> = _uiState.asStateFlow()
+    private val refreshGeneration = AtomicLong()
 
-    init { refresh() }
+    init {
+        refresh()
+        viewModelScope.launch { repo.taskChanges.collect { refresh() } }
+        viewModelScope.launch { repo.connectionState.collect { if (it == DeviceClient.State.CONNECTED) refresh() } }
+    }
 
     fun refresh() {
+        val generation = refreshGeneration.incrementAndGet()
         _uiState.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { repo.listTasks() } }
-                .onSuccess { list -> _uiState.update { it.copy(tasks = list, loading = false) } }
-                .onFailure { e -> _uiState.update { it.copy(loading = false, error = e.message) } }
+                .onSuccess { list -> if (generation == refreshGeneration.get()) _uiState.update { it.copy(tasks = list, loading = false) } }
+                .onFailure { e -> if (generation == refreshGeneration.get()) _uiState.update { it.copy(loading = false, error = e.message) } }
         }
     }
 

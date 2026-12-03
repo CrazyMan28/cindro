@@ -85,6 +85,13 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      - name: Verify checkout metadata for build tools
+        run: |
+          # checkout's safe.directory entry uses its temporary HOME. CMake
+          # reads the runner-owned checkout later from the container's HOME.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" status --porcelain >/dev/null
+
       - name: Built-in desktop tool catalog is current
         run: |
           env -u PYTHONPATH python3 scripts/generate_desktop_catalog.py --check
@@ -130,6 +137,32 @@ jobs:
           python3 scripts/phone_setup_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/workspace_conflict_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/workspace_retention_smoke.py --jarvisd build/daemon/jarvisd
+
+      - name: Security modes, settings and authorization through real Core
+        env:
+          PYTHONPATH: ""
+        run: |
+          python3 scripts/security_settings_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/security_modes_smoke.py --jarvisd build/daemon/jarvisd
+          # Exercise real rootless workspace recipes and worker namespaces.
+          # Container root cannot create these nested namespaces without extra
+          # capabilities; use the user verified by the procfs gate above.
+          runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/local_coding_policy_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/host_security_proof_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/native_planning_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/security_rules_smoke.py --jarvisd build/daemon/jarvisd
+          runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/security_autonomy_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/operator_gate_async_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/approval_binding_smoke.py --jarvisd build/daemon/jarvisd
+
+      - name: Security interface rendering, layouts and interactions
+        env:
+          PYTHONPATH: ""
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          python3 -m pip install "PySide6==6.10.2" pytest
+          python3 -m pytest desktop/tests/test_security_permissions.py -q
 
       # E07: cindro-watchdog / cindro-backup / unit files, against the jarvisd just built
       # (crash-loop stop + phone alert, secrets-grep over a decrypted backup, ...).

@@ -58,7 +58,9 @@ def worker_turn(prompt):
         worker_tools = {tool["name"] for tool in mcp("tools/list", {})["tools"]}
         assert worker_tools <= {"native__current_time", "native__time_now", "native__action_get", "native__action_list",
                                 "native__action_cancel", "native__workspace_list", "native__workspace_files",
-                                "native__workspace_read", "native__workspace_write", "native__communicate"}, worker_tools
+                                "native__workspace_read", "native__workspace_write", "native__communicate",
+                                "native__enter_plan_mode", "native__exit_plan_mode", "native__plan_status",
+                                "native__present_plan", "native__todo_write", "native__todo_read", "native__todo_clear"}, worker_tools
         update = {"id": "worker-progress-1", "kind": "progress", "text": "I found a useful detail while working."}
         assert native("communicate", update)["delivered"]
         assert native("communicate", update)["duplicate"]

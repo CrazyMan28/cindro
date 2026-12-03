@@ -1,0 +1,2 @@
+PASS published v0.12.168 state upgrades with global mode, bot restrictions, rules, reviewer and identities preserved
+PASS inheritance and migrated deny persist; authenticated policy diagnostic enforces the rule and raw ENGINE impersonation is refused

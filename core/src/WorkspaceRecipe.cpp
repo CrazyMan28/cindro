@@ -37,13 +37,14 @@ bool WorkspaceRecipe::available()
 }
 
 QString WorkspaceRecipe::capture(const QString &root, const QString &destination, QString *error,
-                                 const std::function<bool(const QString &)> &mayRead, bool skipDeniedFiles)
+                                 const std::function<bool(const QString &)> &mayRead, bool skipDeniedFiles,
+                                 const QString &expectedRootIdentity)
 {
 #ifdef Q_OS_LINUX
     constexpr qint64 fileLimit = 4 * 1024 * 1024;
     constexpr qint64 totalLimit = 64 * 1024 * 1024;
     constexpr int entryLimit = 4096;
-    const FileBroker broker(root, fileLimit);
+    const FileBroker broker(root, fileLimit, expectedRootIdentity);
     QCryptographicHash hash(QCryptographicHash::Sha256);
     QStringList directories{QString()};
     QElapsedTimer deadline;
@@ -124,6 +125,7 @@ QString WorkspaceRecipe::capture(const QString &root, const QString &destination
     Q_UNUSED(destination)
     Q_UNUSED(mayRead)
     Q_UNUSED(skipDeniedFiles)
+    Q_UNUSED(expectedRootIdentity)
     *error = QStringLiteral("Workspace recipes require Linux sandbox support.");
     return {};
 #endif

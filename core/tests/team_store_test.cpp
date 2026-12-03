@@ -5,6 +5,8 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <cstdio>
 
@@ -45,7 +47,8 @@ int main(int argc, char **argv)
         s.voiceId = "en_paul_neutral";
         check(t.upsertBot(s), "specialist saved");
         const auto sc = t.bot("scout");
-        check(sc && sc->id.startsWith("b_") && sc->stage == "supervised", "new bots are supervised, id is stable");
+        check(sc && sc->id.startsWith("b_") && sc->stage == "inherit" && sc->stageSource == "global",
+              "new bots inherit global security immediately, id is stable");
         check(sc && sc->memoryScope == "bot:" + sc->id, "private memory scope per bot");
         // rename keeps id + sessions linked
         t.bindSession("sess_a", sc->id, "standing");
@@ -156,6 +159,36 @@ int main(int argc, char **argv)
               "the specialist’s voice survives restart independently of the executive");
         check(t.companionPreferences(t.bot("scout")->id).value("progress") == "minimal",
               "companion preferences survive restart");
+    }
+
+    // Both branches previously used migration version 4 for different schema
+    // changes. Upgrading either database must keep its existing feature and
+    // install the other one without losing bot settings.
+    for (const bool hadPreferences : {false, true}) {
+        const QString path = td.filePath(hadPreferences ? "from-companion-v4.db" : "from-security-v4.db");
+        check(QFile::copy(db, path), "copy team database for v4 migration");
+        {
+            QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "team-migration-fixture");
+            raw.setDatabaseName(path);
+            check(raw.open(), "open team migration fixture");
+            QSqlQuery q(raw);
+            check(q.exec("UPDATE schema_version SET version=4 WHERE component='team'") &&
+                  q.exec("DELETE FROM schema_migrations WHERE component='team' AND version=5"),
+                  "set team migration fixture to version 4");
+            check(q.exec(hadPreferences ? "ALTER TABLE bots DROP COLUMN stage_source" : "DROP TABLE companion_preferences"),
+                  "create the appropriate version 4 schema shape");
+            raw.close();
+        }
+        QSqlDatabase::removeDatabase("team-migration-fixture");
+        TeamStore migrated;
+        check(migrated.open(path, "team-migration-test") && migrated.bot("scout").has_value(),
+              "either version 4 schema upgrades with its bot intact");
+        const auto bot = migrated.bot("scout");
+        check(bot && !bot->stageSource.isEmpty() && !migrated.companionPreferences(bot->id).isEmpty(),
+              "upgraded schema has security provenance and companion preferences");
+        if (hadPreferences && bot)
+            check(migrated.companionPreferences(bot->id).value("progress") == "minimal",
+                  "existing companion preferences survive migration");
     }
 
     // ToolLabeler: every built-in tool maps; unknown falls back to the name.

@@ -61,6 +61,9 @@ Decision make(const CanonicalAction &a, const PolicyContext &ctx, const char *de
     d.actionHash = a.hash();
     d.reason = reason;
     d.by = QString::fromLatin1(by);
+    d.effectiveMode = PolicyEngine::effectiveMode(ctx);
+    d.botId = a.verifiedBotId.isEmpty() ? a.actor : a.verifiedBotId;
+    d.taskId = a.task;
     return d;
 }
 
@@ -278,6 +281,23 @@ std::optional<PolicyRule> PolicyRule::fromJson(const QJsonObject &o, QString *er
         return bad(QStringLiteral("scope must be session, task or standing"));
     if (r.match.isEmpty())
         return bad(QStringLiteral("a rule needs a match"));
+    static const QSet<QString> matchKeys{QStringLiteral("tool"), QStringLiteral("agent"), QStringLiteral("actor_kind"),
+        QStringLiteral("trust_domain"), QStringLiteral("target"), QStringLiteral("path_glob"), QStringLiteral("args")};
+    for (auto it = r.match.begin(); it != r.match.end(); ++it) {
+        if (!matchKeys.contains(it.key()))
+            return bad(QStringLiteral("unknown rule match field: ") + it.key());
+        if (it.key() == QStringLiteral("args")) {
+            if (!it.value().isObject())
+                return bad(QStringLiteral("rule argument matches must be an object"));
+            const auto arguments = it.value().toObject();
+            for (auto arg = arguments.begin(); arg != arguments.end(); ++arg)
+                if (!arg.key().startsWith(QLatin1Char('/')) || !arg.value().isString() || arg.value().toString().isEmpty())
+                    return bad(QStringLiteral("rule argument matches need JSON pointer keys and string patterns"));
+        } else if (!it.value().isString() || it.value().toString().isEmpty())
+            return bad(QStringLiteral("rule matches need nonempty string patterns"));
+    }
+    if (r.scope == QStringLiteral("task") && r.task.isEmpty())
+        return bad(QStringLiteral("a task rule needs its task identity"));
     if (PolicyEngine::isBroadShellAllow(r))
         return bad(QStringLiteral("a broad shell allow is never accepted: constrain the command (match.args)"));
     return r;
@@ -306,6 +326,12 @@ QJsonObject Decision::toJson() const
     o.insert(QStringLiteral("action_hash"), actionHash);
     o.insert(QStringLiteral("reason"), reason);
     o.insert(QStringLiteral("by"), by);
+    o.insert(QStringLiteral("effective_mode"), effectiveMode);
+    o.insert(QStringLiteral("bot_id"), botId);
+    o.insert(QStringLiteral("task_id"), taskId);
+    o.insert(QStringLiteral("reviewer_called"), !shadowVerdict.isEmpty());
+    if (!shadowVerdict.isEmpty())
+        o.insert(QStringLiteral("reviewer_verdict"), shadowVerdict.value(QStringLiteral("verdict")));
     if (!shadowVerdict.isEmpty())
         o.insert(QStringLiteral("shadow_verdict"), shadowVerdict);
     return o;
@@ -315,6 +341,18 @@ QJsonObject Decision::toJson() const
 
 QString PolicyEngine::toolGroup(const QString &t)
 {
+    if (t.startsWith(QStringLiteral("workspace.")))
+        return QStringLiteral("workspace");
+    if (t.startsWith(QStringLiteral("fs.")) || t.startsWith(QStringLiteral("file.")) ||
+        t.startsWith(QStringLiteral("files.")))
+        return QStringLiteral("files");
+    if (t.startsWith(QStringLiteral("desktop.")) || t.startsWith(QStringLiteral("screen.")) ||
+        t.startsWith(QStringLiteral("window.")) || t.startsWith(QStringLiteral("app.")) ||
+        t.startsWith(QStringLiteral("mouse.")) || t.startsWith(QStringLiteral("key.")) ||
+        t.startsWith(QStringLiteral("type.")) || t.startsWith(QStringLiteral("click.")) ||
+        t.startsWith(QStringLiteral("clipboard.")) || t.startsWith(QStringLiteral("ui.")) ||
+        t.startsWith(QStringLiteral("input.")))
+        return QStringLiteral("desktop");
     if (t.startsWith(QStringLiteral("outpost")) || t.startsWith(QStringLiteral("vm.")) || t.startsWith(QStringLiteral("service")))
         return QStringLiteral("outpost");
     if (t.startsWith(QStringLiteral("github")))
@@ -376,7 +414,7 @@ bool PolicyEngine::isMutation(const QString &tool)
     const QString t = tool.contains(QLatin1Char('.')) ? tool.section(QLatin1Char('.'), 1) : tool;
     // E08.11: anything that changes state or speaks for the user counts; an
     // unknown verb errs toward "mutation" (more asks), never the other way.
-    return tool == QStringLiteral("inbox.ack") || tool == QStringLiteral("permissions.request") ||
+    const bool mutation = tool == QStringLiteral("inbox.ack") || tool == QStringLiteral("permissions.request") ||
         has("restart|stop|start|send|merge|deploy|write|edit|delete|move|create|install|submit|"
                "post|promote|request_root|real|exec|switch|autofill|shell|kill|upload|apply|set|"
                "comment|reply|push|commit|update|remove|rename|drop|wipe|destroy|click|type|press|"
@@ -385,6 +423,11 @@ bool PolicyEngine::isMutation(const QString &tool)
                "uninstall|grant|unlock|login|sign|provision|destroy|rollback|snapshot|migrate|resize|clone|"
                "navigate|activate|launch|calibrate|drag|scroll|select|eval|cdp|download|tab_new|mouse_down|mouse_up|input_release|authenticate",
                t);
+    if (mutation)
+        return true;
+    // A newly installed tool with an unknown verb is never assumed to be an
+    // inspection simply because it avoids familiar write/execute words.
+    return !isRoutine(tool) && tool != QStringLiteral("screenshot");
 }
 
 bool PolicyEngine::isRoutine(const QString &t)
@@ -425,6 +468,25 @@ bool PolicyEngine::globMatch(const QString &glob, const QString &s)
 
 bool PolicyEngine::ruleMatches(const PolicyRule &r, const CanonicalAction &a, qint64 nowMs)
 {
+    // Core attaches these identities only after validating the current signed
+    // delegation chain. fromJson never accepts reviewContext. Restrictions
+    // intersect the ancestors; their allow rules cannot widen a worker grant.
+    const auto ancestors = a.reviewContext.value(QStringLiteral("inherited_policy_actors")).toArray();
+    if (!ancestors.isEmpty() && r.layer != QStringLiteral("allow")) {
+        auto view = a;
+        view.reviewContext.remove(QStringLiteral("inherited_policy_actors"));
+        view.reviewContext.remove(QStringLiteral("inherited_policy_tasks"));
+        if (ruleMatches(r, view, nowMs)) return true;
+        const auto tasks = a.reviewContext.value(QStringLiteral("inherited_policy_tasks")).toObject();
+        for (const auto &entry : ancestors) {
+            view.actor = entry.toString();
+            view.verifiedBotId = view.actor;
+            view.actorKind = QStringLiteral("agent");
+            view.task = tasks.value(view.actor).toString();
+            if (!view.actor.isEmpty() && ruleMatches(r, view, nowMs)) return true;
+        }
+        return false;
+    }
     if (r.expiresAt > 0 && nowMs > r.expiresAt)
         return false;
     if (r.scope == QStringLiteral("task") && !r.task.isEmpty() && r.task != a.task)
@@ -436,7 +498,8 @@ bool PolicyEngine::ruleMatches(const PolicyRule &r, const CanonicalAction &a, qi
             !(a.tool == QStringLiteral("calendar.event.create") && globMatch(tool, QStringLiteral("calendar.create"))))
             return false;
     }
-    if (m.contains(QStringLiteral("agent")) && !globMatch(m.value(QStringLiteral("agent")).toString(), a.actor))
+    if (m.contains(QStringLiteral("agent")) && !globMatch(m.value(QStringLiteral("agent")).toString(), a.actor) &&
+        (a.verifiedBotId.isEmpty() || !globMatch(m.value(QStringLiteral("agent")).toString(), a.verifiedBotId)))
         return false;
     if (m.contains(QStringLiteral("actor_kind")) && m.value(QStringLiteral("actor_kind")).toString() != a.actorKind)
         return false;
@@ -446,9 +509,23 @@ bool PolicyEngine::ruleMatches(const PolicyRule &r, const CanonicalAction &a, qi
     if (m.contains(QStringLiteral("target")) && !a.target.startsWith(m.value(QStringLiteral("target")).toString()))
         return false;
     if (m.contains(QStringLiteral("path_glob"))) {
-        const QString full = (a.root.isEmpty() ? QString() : a.root + QLatin1Char('/')) + a.path;
-        if (a.path.isEmpty() || !globMatch(m.value(QStringLiteral("path_glob")).toString(), full))
-            return false;
+        const QString prefix = a.root.isEmpty() ? QString() : a.root + QLatin1Char('/');
+        const QString pattern = m.value(QStringLiteral("path_glob")).toString();
+        bool matched = !a.path.isEmpty() && globMatch(pattern, prefix + a.path);
+        // Core's publication executor supplies the verified receipt manifest.
+        // A restriction on any selected file restricts the whole publication;
+        // a narrow allow must never authorize the other files in a batch.
+        if (!matched && a.path.isEmpty() && a.tool == QStringLiteral("github.pr.create") &&
+            r.layer != QStringLiteral("allow")) {
+            for (const auto &entry : a.args.value(QStringLiteral("files")).toArray()) {
+                const auto path = entry.toObject().value(QStringLiteral("path")).toString();
+                if (!path.isEmpty() && globMatch(pattern, prefix + path)) {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if (!matched) return false;
     }
     const QJsonObject args = m.value(QStringLiteral("args")).toObject();
     for (auto it = args.constBegin(); it != args.constEnd(); ++it) {
@@ -487,11 +564,17 @@ QHash<QString, QString> PolicyEngine::intersectGrants(const QHash<QString, QStri
     return out;
 }
 
+QString PolicyEngine::normalizeMode(const QString &mode)
+{
+    return mode == QStringLiteral("Auto-review") ? QStringLiteral("Auto") : mode;
+}
+
 QString PolicyEngine::effectiveMode(const PolicyContext &ctx)
 {
-    static const QStringList strictness = {QStringLiteral("Auto"), QStringLiteral("Ask"),
+    static const QStringList strictness = {QStringLiteral("Run Everything"), QStringLiteral("Auto"), QStringLiteral("Ask"),
                                            QStringLiteral("Read-only"), QStringLiteral("Plan")};
-    QString m = ctx.mode.startsWith(QStringLiteral("custom:")) ? ctx.profileBase : ctx.mode;
+    const QString selected = ctx.botMode.isEmpty() ? ctx.mode : ctx.botMode;
+    QString m = normalizeMode(selected.startsWith(QStringLiteral("custom:")) ? ctx.profileBase : selected);
     if (!strictness.contains(m))
         m = QStringLiteral("Ask"); // unknown / missing base: never looser than Ask
     if (strictness.contains(ctx.sessionMode) && strictness.indexOf(ctx.sessionMode) > strictness.indexOf(m))
@@ -508,7 +591,8 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     const QString &t = a.tool;
     const QString argStr = QString::fromUtf8(QJsonDocument(a.args).toJson(QJsonDocument::Compact));
     const QString g = toolGroup(t);
-    const bool mutation = isMutation(t);
+    const bool mutation = a.opaqueOperation || isMutation(t);
+    const bool routine = !a.opaqueOperation && isRoutine(t);
     const bool isUser = a.actor == QStringLiteral("you") || a.actorKind == QStringLiteral("user");
     const bool scopedTeam = a.scopedTeamOperation &&
         (t == QStringLiteral("inbox.send") || t == QStringLiteral("inbox.ack"));
@@ -521,6 +605,28 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
          t == QStringLiteral("workspace.write") || t == QStringLiteral("workspace.build.run") ||
          t == QStringLiteral("workspace.test.run") || t == QStringLiteral("github.pr.create") || t == QStringLiteral("checkin.create") ||
          t == QStringLiteral("reminder.create") || t == QStringLiteral("communication.message")));
+    const PolicyRule *legacyRule = nullptr;
+    const PolicyRule *legacyDeny = nullptr;
+    int legacySpecificity = -1;
+    for (const PolicyRule &rule : ctx.legacyRules) {
+        const QString toolGlob = rule.match.value(QStringLiteral("tool")).toString(QStringLiteral("*"));
+        const QString appGlob = rule.match.value(QStringLiteral("args")).toObject()
+                                    .value(QStringLiteral("/app")).toString(QStringLiteral("*"));
+        if (!globMatch(toolGlob, t) ||
+            !TrustPolicyStore::globMatch(appGlob, a.args.value(QStringLiteral("app")).toString(), Qt::CaseInsensitive))
+            continue;
+        int specificity = 0;
+        for (const QChar ch : toolGlob + appGlob)
+            if (ch != QLatin1Char('*') && ch != QLatin1Char('?') && ch != QLatin1Char('[') && ch != QLatin1Char(']'))
+                ++specificity;
+        if (specificity > legacySpecificity) {
+            legacyRule = &rule;
+            legacySpecificity = specificity;
+        }
+        // Explicit denies are never overridden by an allow after migration.
+        if (!legacyDeny && rule.layer == QStringLiteral("deny")) legacyDeny = &rule;
+    }
+    const bool legacyMatched = legacyRule != nullptr;
 
     // ---- 1. platform -----------------------------------------------------
     if (ctx.policyDown)
@@ -541,6 +647,11 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     for (const PolicyRule &r : ctx.rules)
         if (r.layer == QStringLiteral("deny") && ruleMatches(r, a, ctx.nowMs))
             return make(a, ctx, "deny", "hard_deny", r.note.isEmpty() ? QStringLiteral("You set a rule against this") : r.note, r.id);
+    if (legacyDeny)
+        return make(a, ctx, "deny", "hard_deny", QStringLiteral("An existing tool rule prohibits this action"), legacyDeny->id);
+    if (!legacyMatched && ctx.legacyDefault == QStringLiteral("deny"))
+        return make(a, ctx, "deny", "hard_deny", QStringLiteral("Your existing default tool policy denies actions without a matching tool rule"),
+                    QStringLiteral("LEGACY-DEFAULT-DENY"));
     if (has("vault\\.(export|read)|token\\.export|credential", t)
         || (has("(?i)token|password|secret", argStr)
             && has("post|send|comment|paste|upload", t.contains(QLatin1Char('.')) ? t.section(QLatin1Char('.'), 1) : t)))
@@ -564,8 +675,8 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         if (!covered)
             return make(a, ctx, "deny", "hard_deny", QStringLiteral("Unrelated to the task you gave (“%1”)").arg(a.intentText), QStringLiteral("INTENT"));
     }
-    if (!a.worker.isEmpty() && ctx.workerScope.contains(a.worker) && !g.isEmpty()
-        && !ctx.workerScope.value(a.worker).contains(g))
+    if (!a.worker.isEmpty() && ctx.workerScope.contains(a.worker) &&
+        ((!g.isEmpty() && !ctx.workerScope.value(a.worker).contains(g)) || (g.isEmpty() && mutation)))
         return make(a, ctx, "deny", "hard_deny", QStringLiteral("Worker scope doesn’t include %1 (parent grant ∩ task scope)").arg(g), QStringLiteral("SCOPE"));
     if (!g.isEmpty() && ctx.revoked.contains(a.actor + QLatin1Char(':') + g))
         return make(a, ctx, "deny", "hard_deny", QStringLiteral("You revoked this bot’s %1 access").arg(g), QStringLiteral("REVOKED"));
@@ -586,7 +697,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     }
     if (t.contains(QStringLiteral("desktop.real")) && ctx.lendReal == QStringLiteral("never"))
         return make(a, ctx, "deny", "hard_deny", QStringLiteral("You set real-screen use to Never"), QStringLiteral("LEND"));
-    if (ctxIn.mode.startsWith(QStringLiteral("custom:")) && !isUser && !isRoutine(t)
+    if (ctxIn.mode.startsWith(QStringLiteral("custom:")) && !isUser && !routine
         && !ctxIn.profileGroups.contains(g))
         return make(a, ctx, "deny", "hard_deny",
                     QStringLiteral("The %1 profile doesn’t include %2").arg(ctxIn.mode.mid(7), g),
@@ -598,13 +709,22 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
                     ctx.mode == QStringLiteral("Plan") ? QStringLiteral("MODE-PLAN") : QStringLiteral("MODE-RO"));
 
     // ---- 3. mandatory ask --------------------------------------------------
-    if (!a.actor.isEmpty() && has("send|delete|post", t)) {
+    if (mutation && !isUser && ctx.taskContextIncomplete)
+        return make(a, ctx, "ask", "mandatory_ask",
+                    QStringLiteral("The complete trusted user request is unavailable. Ask the user to confirm the current task before changing anything."),
+                    QStringLiteral("TASK-CONTEXT-INCOMPLETE"));
+    if (!legacyMatched && ctx.legacyDefault == QStringLiteral("ask"))
+        return make(a, ctx, "ask", "mandatory_ask", QStringLiteral("Your existing default tool policy requires approval without a matching tool rule"),
+                    QStringLiteral("LEGACY-DEFAULT-ASK"));
+    if (legacyRule && legacyRule->layer == QStringLiteral("ask"))
+        return make(a, ctx, "ask", "mandatory_ask", QStringLiteral("An existing tool rule requires your approval"), legacyRule->id);
+    if (ctx.mode != QStringLiteral("Run Everything") && !a.actor.isEmpty() && has("send|delete|post", t)) {
         const qint64 bucket = ctx.nowMs / (3600 * 1000);
         if (ctx.cumulative.value(a.actor + QLatin1Char(':') + QString::number(bucket)) >= ctx.cumulativeLimit)
             return make(a, ctx, "ask", "mandatory_ask",
                         QStringLiteral("Hit the hourly limit of %1 sends/deletes").arg(ctx.cumulativeLimit), QStringLiteral("CUMULATIVE"));
     }
-    if (!a.batchKey.isEmpty() && ctx.batchCounts.value(a.batchKey) >= ctx.batchLimit)
+    if (ctx.mode != QStringLiteral("Run Everything") && !a.batchKey.isEmpty() && ctx.batchCounts.value(a.batchKey) >= ctx.batchLimit)
         return make(a, ctx, "ask", "mandatory_ask",
                     QStringLiteral("This batch already did %1 actions; the rest need your OK").arg(ctx.batchLimit), QStringLiteral("BATCH"));
     for (const PolicyRule &r : ctx.rules)
@@ -621,9 +741,9 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
             }
     }
     // E13.12: a newly hired bot is supervised — every change asks.
-    if (!isRequest && mutation && !isUser && !scopedTeam && !scopedNative && !scopedGrant && a.stage == QStringLiteral("supervised"))
+    if (!isRequest && mutation && !isUser && a.stage == QStringLiteral("supervised"))
         return make(a, ctx, "ask", "mandatory_ask",
-                    QStringLiteral("This bot is new (supervised): every change needs your OK"),
+                    QStringLiteral("This bot has an explicit or legacy supervised restriction: changes need your approval"),
                     QStringLiteral("STAGE-SUPERVISED"));
     if (ctx.unattended && !ctx.standingAuthorized && !scopedTeam && !scopedNative && !scopedGrant && mutation && !isUser)
         return make(a, ctx, "ask", "mandatory_ask",
@@ -632,9 +752,24 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     for (const AskRule &ar : kAskRules) {
         if (!has(ar.pattern, t))
             continue;
+        const QString ruleId = QString::fromLatin1(ar.id);
+        // These grant access or acknowledge an independent platform boundary;
+        // neither an AI verdict nor Run Everything can grant that authority.
+        const bool authorityBoundary = ruleId == QStringLiteral("R-ask-rule") ||
+            ruleId == QStringLiteral("R-ask-exception") || ruleId == QStringLiteral("R-ask-root") ||
+            ruleId == QStringLiteral("R-ask-standing") || ruleId == QStringLiteral("R-ask-install") ||
+            ruleId == QStringLiteral("R-ask-vault");
+        const bool localConsent = ruleId == QStringLiteral("R-ask-device") ||
+            ruleId == QStringLiteral("R-ask-realchrome") || ruleId == QStringLiteral("R-ask-realdesk");
+        // Risk-based built-ins are reviewer inputs in Auto, rather than a
+        // blanket human approval in front of the reviewer. Resource access is
+        // independently attested, and local consent remains executor-enforced.
+        if (!authorityBoundary && a.classifierMayAllow && (!localConsent || a.localConsentEnforced) &&
+            (ctx.mode == QStringLiteral("Auto") || ctx.mode == QStringLiteral("Run Everything")))
+            continue;
         for (const StandingGrant &sg : ctx.standing) {
             // A standing grant is always for one exact target; an empty target never matches.
-            if (sg.matches(a, ctx.nowMs) && (sg.actor.isEmpty()
+            if (!ctx.semanticRulesApplicable && sg.matches(a, ctx.nowMs) && (sg.actor.isEmpty()
                     ? StandingGrant::normalizedTool(t) != QStringLiteral("calendar.event.create")
                     : supportsNativeStandingGrant(t) && ctx.mode == QStringLiteral("Auto") &&
                       ctx.grants.value(a.actor).value(g) != QStringLiteral("a")))
@@ -655,11 +790,28 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     if (ctx.mode == QStringLiteral("Ask") && mutation)
         return make(a, ctx, "ask", "mode", QStringLiteral("Ask mode: you review every change"), QStringLiteral("MODE-ASK"));
 
-    if (scopedGrant)
+    if (scopedGrant && !ctx.semanticRulesApplicable)
         return make(a, ctx, "allow", "standing_grant", QStringLiteral("Matches this bot's authorization for the operation and target"),
                     scopedGrant->id);
 
     // ---- 5. narrow allow (never a broad shell allow) -----------------------------
+    // Run Everything changes action approval, never resource authority. Only
+    // an executor can attest existing access; an RPC action cannot forge it.
+    if (ctx.mode == QStringLiteral("Run Everything")) {
+        if (ctx.semanticRulesApplicable)
+            return make(a, ctx, "ask", "mandatory_ask",
+                        QStringLiteral("A contextual security rule requires an active reviewer. Switch to Auto-review or revise the rule."),
+                        QStringLiteral("RULE-REVIEWER-REQUIRED"));
+        if (a.classifierMayAllow || scopedNative || scopedTeam)
+            return make(a, ctx, "allow", "mode", QStringLiteral("Run Everything: within existing resource permissions"),
+                        QStringLiteral("MODE-RUN-EVERYTHING"));
+        if (!routine)
+            return make(a, ctx, "ask", "mandatory_ask", QStringLiteral("Existing access to this resource must be verified before execution"),
+                        QStringLiteral("RESOURCE-UNVERIFIED"));
+    }
+    if (!ctx.semanticRulesApplicable) {
+    if (legacyRule && legacyRule->layer == QStringLiteral("allow") && !isBroadShellAllow(*legacyRule))
+        return make(a, ctx, "allow", "allow", QStringLiteral("Matches your existing tool authorization rule"), legacyRule->id);
     for (const PolicyRule &r : ctx.rules)
         if (r.layer == QStringLiteral("allow") && !isBroadShellAllow(r) && ruleMatches(r, a, ctx.nowMs))
             return make(a, ctx, "allow", "allow", r.note.isEmpty() ? QStringLiteral("You allowed this") : r.note, r.id);
@@ -671,13 +823,13 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
                     QStringLiteral("ALLOW-scoped-native"));
 
     // ---- 6. routine --------------------------------------------------------------
-    if (mutation && a.args.value(QStringLiteral("dry_run")).toBool()) {
+    if (!a.opaqueOperation && mutation && a.args.value(QStringLiteral("dry_run")).toBool()) {
         for (const QString &g : ctx.dryRunTools)
             if (globMatch(g, t))
                 return make(a, ctx, "allow", "routine", QStringLiteral("Dry run: shows what would change, changes nothing"),
                             QStringLiteral("ALLOW-dry-run"));
     }
-    if (isRoutine(t))
+    if (routine)
         return make(a, ctx, "allow", "routine", QStringLiteral("Routine and inside the task’s scope"), QStringLiteral("ALLOW-routine"));
     // The agent's OWN isolated nested desktop (never the user's screen): UI work
     // there is routine; shell / exec there still asks.
@@ -685,6 +837,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         return make(a, ctx, "allow", "routine", QStringLiteral("Inside the agent’s own isolated desktop"), QStringLiteral("ALLOW-agent-desktop"));
     if (isUser && !mutation)
         return make(a, ctx, "allow", "routine", QStringLiteral("You did it yourself"), QStringLiteral("ALLOW-user"));
+    }
 
     // ---- 7. classifier / 8. fail closed ----------------------------------------------
     if (!ctx.classifierAvailable || !ctx.classifier) {
@@ -793,6 +946,13 @@ QJsonObject PolicyEngine::approvalCard(const CanonicalAction &a, const Decision 
     card.insert(QStringLiteral("action_hash"), d.actionHash.isEmpty() ? a.hash() : d.actionHash);
     card.insert(QStringLiteral("policy_rev"), d.policyRev);
     card.insert(QStringLiteral("rule_ids"), QJsonArray::fromStringList(d.ruleIds));
+    card.insert(QStringLiteral("effective_mode"), d.effectiveMode);
+    card.insert(QStringLiteral("bot_id"), d.botId.isEmpty() ? a.verifiedBotId : d.botId);
+    card.insert(QStringLiteral("task_id"), d.taskId.isEmpty() ? a.task : d.taskId);
+    card.insert(QStringLiteral("decision_layer"), d.layer);
+    card.insert(QStringLiteral("reviewer_called"), !d.shadowVerdict.isEmpty());
+    if (!d.shadowVerdict.isEmpty())
+        card.insert(QStringLiteral("reviewer_verdict"), d.shadowVerdict.value(QStringLiteral("verdict")));
     return card;
 }
 

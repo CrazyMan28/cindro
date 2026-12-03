@@ -309,6 +309,8 @@ def _verify(engine, other_engine):
     assert "checked" in engine.tool("ui_find", {"name": "Toggle fixture"})["elements"][0]["states"]
     assert engine.tool("ui_expand", {"name": "Fixture details"}, bound=True)["performed"] == "expand"
     assert engine.tool("ui_expand", {"name": "Fixture details", "expand": False}, bound=True)["performed"] == "collapse"
+    # GTK can finish its layout after reporting the collapsed accessibility state.
+    assert engine.tool("wait_for_screen_idle", {"quiet_s": .3, "timeout_s": 3})["idle"] is True
     assert engine.tool("ui_select", {"name": "Second fixture tab"}, bound=True)["performed"] == "select"
     assert "selected" in engine.tool("ui_find", {"name": "Second fixture tab"})["elements"][0]["states"]
 

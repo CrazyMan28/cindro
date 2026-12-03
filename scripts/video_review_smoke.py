@@ -31,16 +31,11 @@ async def smoke(daemon):
        and "video_watch" in skill.get("body", ""), "Core installs the video skill and both slash commands")
     for _ in range(3):
         response = await engine.call("skills.create", payload)
-        ok(response.get("__error__", {}).get("code") == "managed_by_core",
-           "an older engine boot cannot queue a video review", response)
+        ok(response.get("__error__", {}).get("code") == "forbidden",
+           "a legacy engine cannot queue a review through an unscoped RPC", response)
     proposals = (await admin.call("review.list"))["proposals"]
     ok(not proposals, "Home starts with no phantom review cards", proposals)
 
-    custom = dict(payload, body="A user-specific video checklist", group="self")
-    first = await engine.call("skills.create", custom)
-    second = await engine.call("skills.create", custom)
-    custom_id = first["proposal_id"]
-    ok(second["proposal_id"] == custom_id, "an identical legitimate pending proposal retains one ID")
     await engine.close()
     await admin.close()
     daemon.stop()
@@ -48,6 +43,13 @@ async def smoke(daemon):
     db_payload = json.dumps(dict(payload, _method="skills.create"), ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     obsolete = set()
     with sqlite3.connect(db) as conn:
+        # Seed genuine legacy proposal rows. New model proposals use the scoped
+        # native action pipeline; this test specifically covers old-database
+        # migration, including a user-authored proposal that must be retained.
+        custom = dict(payload, body="A user-specific video checklist", group="self", _method="skills.create")
+        custom_id = conn.execute("INSERT INTO proposals (kind, by, session, payload, state, created) "
+                                 "VALUES ('skill', 'exec', NULL, ?, 'pending', 1)",
+                                 (json.dumps(custom, ensure_ascii=False, separators=(",", ":"), sort_keys=True),)).lastrowid
         for _ in range(3):
             row = conn.execute("INSERT INTO proposals (kind, by, session, payload, state, created) "
                                "VALUES ('skill', 'exec', NULL, ?, 'pending', 1)", (db_payload,))

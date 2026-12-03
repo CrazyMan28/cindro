@@ -1,0 +1,4 @@
+PASS Settings discovers Core's built-in computer catalog before onboarding without fabricating a desktop
+PASS active setup publishes native calendar and connector cards, verifies signed edits, and opens the specialist
+PASS real Codex resumed the executive, received screenshot pixels, and hired and configured a specialist with signed approvals
+PASS real Codex received the specialist identity and called its desktop without executive or host-native tools

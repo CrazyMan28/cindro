@@ -55,6 +55,35 @@ QString outcomeEvent(const ActionRow &a)
 
 } // namespace
 
+bool ControlServer::judgePending(const QString &key) const
+{
+    return m_judgeProfile && !m_policy.judgeShadow() && m_judgeInflight.contains(key);
+}
+
+Response ControlServer::deferSecurityReview(const QString &key, const QString &sessionId,
+    const std::function<void(const Response &)> &complete, const std::function<Response()> &retry)
+{
+    if (!complete || m_judgeReplies.value(key).size() >= 16)
+        return Response::failure(0, QStringLiteral("security_review_pending"),
+            QStringLiteral("The security reviewer is evaluating this action. Retry shortly."));
+    const QString intent = effectiveIntent(sessionId).intentId;
+    const int revision = m_policy.rev(), generation = m_judgeGeneration;
+    m_judgeReplies[key].append([this, sessionId, intent, revision, generation, complete, retry] {
+        ActorScope actor(this, QStringLiteral("engine"));
+        if (!m_store.get(sessionId) || m_userStopped.contains(sessionId) || m_emergency.isEngaged() ||
+            effectiveIntent(sessionId).intentId != intent || m_policy.rev() != revision ||
+            m_judgeGeneration != generation) {
+            complete(Response::failure(0, QStringLiteral("authorization_changed"),
+                QStringLiteral("The task or security configuration changed during review.")));
+            return;
+        }
+        const Response result = retry();
+        if (!result.deferred)
+            complete(result);
+    });
+    return Response::deferredReply(0);
+}
+
 Response ControlServer::requestNativeAction(const SessionRow &row, const QString &tool, const QString &label,
                                              const QJsonObject &args, const CanonicalAction &canonical,
                                              const Decision &decision, const QString &continuation,
@@ -71,7 +100,7 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
         return fail("unconfirmed", QStringLiteral("The previous work outcome is unconfirmed; check it before starting another action."));
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const QString task = m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
+    const QString task = m_actionTasks.value(row.id, effectiveIntent(row.id).intentId);
     const bool publication = canonical.tool == QStringLiteral("github.pr.create");
     const bool durableDispatch = canonical.tool == QStringLiteral("agent.start") && !task.isEmpty();
     const bool remoteExecution = canonical.tool == QStringLiteral("device.execute");
@@ -118,11 +147,15 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
         {QStringLiteral("risk"), risk},
         {QStringLiteral("changes"), changes}, {QStringLiteral("private_result"), privateResult},
         {QStringLiteral("decision_source"), decision.layer},
+        {QStringLiteral("effective_mode"), card.value(QStringLiteral("effective_mode"))},
+        {QStringLiteral("rule_ids"), card.value(QStringLiteral("rule_ids"))},
+        {QStringLiteral("reviewer_called"), card.value(QStringLiteral("reviewer_called"))},
+        {QStringLiteral("reviewer_verdict"), card.value(QStringLiteral("reviewer_verdict"))},
         {QStringLiteral("resource"), canonical.target},
         {QStringLiteral("origin"), canonical.source},
         {QStringLiteral("verified_routine"), canonical.verifiedNativeScope || canonical.verifiedDesktopScope},
         {QStringLiteral("task_scope"), canonical.source == QStringLiteral("user")
-            ? m_actionIntent.value(row.id, m_intents.value(row.id)).toJson() : QJsonObject()},
+            ? effectiveIntent(row.id).toJson() : QJsonObject()},
         {QStringLiteral("private_policy_action"), privateResult ? canonical.toJson() : QJsonObject()},
         {QStringLiteral("objective"), m_actionObjectives.value(row.id)}};
     if (remoteExecution)
@@ -309,7 +342,7 @@ void ControlServer::cancelActionTask(const QString &sid)
 {
     if (!m_actions.isOpen())
         return;
-    const QString taskId = m_actionTasks.value(sid, m_intents.value(sid).intentId);
+    const QString taskId = m_actionTasks.value(sid, effectiveIntent(sid).intentId);
     const auto row = m_store.get(sid);
     const bool managedWorker = row && isManagedNativeWorker(*row);
     for (const auto &action : m_actions.list(sid, 100)) {
@@ -357,9 +390,12 @@ QJsonObject ControlServer::actionForWorker(const ActionRow &a)
         const QString priorRoot = a.details.value(QStringLiteral("private_root")).toString();
         const auto row = m_store.get(a.sessionId);
         if (row && row->standingBotId.isEmpty()) {
-            const auto root = nativeWorkerWorkspace(*row, WorkspaceAccess::Read);
+            const auto root = localWorkspaceSession(*row) ? localWorkspaceRoot(*row, access)
+                : nativeWorkerWorkspace(*row, access);
             accessible = root && root->id == rootId && root->serverPath == priorRoot &&
                 nativeCompanionId(*row) == a.botId;
+            if (accessible && localWorkspaceSession(*row))
+                dataDomain = localWorkspaceDomain(*row);
         } else {
             const auto root = m_workspaces.root(rootId);
             const auto owner = root ? m_team.bot(root->owner) : std::nullopt;
@@ -421,6 +457,7 @@ QJsonObject ControlServer::actionForWorker(const ActionRow &a)
         canonical.verifiedBotId = a.botId;
         canonical.verifiedNativeScope = a.details.value(QStringLiteral("verified_routine")).toBool();
         canonical.verifiedDesktopScope = a.tool.startsWith(QStringLiteral("computer_use__")) && canonical.verifiedNativeScope;
+        canonical.classifierMayAllow = true; // the current resource scope was independently revalidated above
         canonical.dataDomain = dataDomain;
         canonical.root = a.details.value(QStringLiteral("private_root")).toString();
         canonical.path = a.details.value(QStringLiteral("private_path")).toString();
@@ -445,7 +482,9 @@ QJsonObject ControlServer::actionForWorker(const ActionRow &a)
 
 bool ControlServer::claimNativeAction(const ActionRow &a, const QJsonObject &dispatchBinding)
 {
-    if (m_emergency.isEngaged() || !m_actions.claim(a, QDateTime::currentMSecsSinceEpoch(), dispatchBinding))
+    const auto intent = effectiveIntent(a.sessionId);
+    if (m_emergency.isEngaged() || m_userStopped.contains(a.sessionId) || intent.intentId.isEmpty() ||
+        a.taskId != intent.intentId || !m_actions.claim(a, QDateTime::currentMSecsSinceEpoch(), dispatchBinding))
         return false;
     if (const auto action = m_actions.get(a.id))
         publishAction(*action);
@@ -684,6 +723,12 @@ void ControlServer::pumpActions()
         if (!row || nativeCompanionId(*row) != a.botId) {
             finishAction(a.id, Response::failure(0, QStringLiteral("authorization_changed"),
                 QStringLiteral("Action ownership changed.")));
+            continue;
+        }
+        const auto intent = effectiveIntent(a.sessionId);
+        if (intent.intentId.isEmpty() || a.taskId != intent.intentId) {
+            finishAction(a.id, Response::failure(0, QStringLiteral("authorization_changed"),
+                QStringLiteral("The original task expired or changed before execution.")));
             continue;
         }
         if (m_runningActions.contains(a.id))

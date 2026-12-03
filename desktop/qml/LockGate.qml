@@ -14,13 +14,13 @@ import CindroSidebar
 //   3) We unlock on "approved" (instant via the push; a 2s poll on auth.status is
 //      the fallback). A 130s timeout shows "Timed out — Retry".
 //
-// FAIL-OPEN: if NO phone is paired the daemon answers paired=false + state=
-// "approved", so the gate unlocks immediately and the user is never locked out.
+// Without a reachable phone, Core requires recovery PIN verification or setup.
+// The desktop waits for Core to confirm that its unlock challenge is approved.
 Item {
     id: gate
     anchors.fill: parent
 
-    // Emitted when the desktop is unlocked (approved OR fail-open).
+    // Emitted after Core confirms that the desktop is unlocked.
     signal unlocked()
 
     // Where this gate lives — "desktop" or "extension" (tagged on the challenge).
@@ -300,6 +300,8 @@ Item {
                         echoMode: TextInput.Password
                         inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData
                         placeholderText: setupBox.index === 0 ? "New PIN" : "Repeat PIN"
+                        maximumLength: 12
+                        validator: RegularExpressionValidator { regularExpression: /[0-9]{6,12}/ }
                         color: Theme.text
                         font.family: Theme.fontMono; font.pixelSize: 18; font.letterSpacing: 4
                         background: null
@@ -314,11 +316,11 @@ Item {
                 Text { anchors.centerIn: parent; text: "SET PIN AND UNLOCK"; color: Theme.inkOnAccent
                        font.family: Theme.fontDisplay; font.pixelSize: 12; font.weight: Font.DemiBold }
                 MouseArea {
-                    id: setGo; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                    id: setGo; objectName: "setupRecoveryPin"; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        if (gate.setupPin.length < 6 || gate.setupPin !== gate.setupPin2) {
+                        if (!/^[0-9]{6,12}$/.test(gate.setupPin) || gate.setupPin !== gate.setupPin2) {
                             gate.pinError = true
-                            gate.pinMessage = gate.setupPin.length < 6 ? "6 to 12 digits" : ""
+                            gate.pinMessage = !/^[0-9]{6,12}$/.test(gate.setupPin) ? "6 to 12 digits" : ""
                             return
                         }
                         bridge.setupRecoveryPin(gate.challengeId, gate.setupPin)

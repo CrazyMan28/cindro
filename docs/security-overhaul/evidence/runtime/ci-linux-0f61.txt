@@ -1,0 +1,33 @@
+Source: 0f61fde960ad20b13359035d61b9c06694f0dd9e
+Run: https://github.com/CrazyMan28/cindro/actions/runs/47107625214
+Job: build-test (144257614967)
+Conclusion: success
+{"ctest_passed":78,"ctest_skipped":1,"ctest_failed":0}
+2026-12-03T12:38:51.8080682Z ##[group]Runner Image Provisioner
+2026-12-03T12:38:51.8092042Z ##[group]Runner Image
+2026-12-03T12:38:57.0548762Z ##[group]Run dnf -y install --setopt=install_weak_deps=False \
+2026-12-03T12:40:01.6705738Z ##[group]Run cmake --version && ninja --version && qmake6 --version
+2026-12-03T12:40:01.7411168Z ##[group]Run useradd --create-home cindro-test
+2026-12-03T12:40:01.8276636Z ##[group]Run actions/checkout@v4
+2026-12-03T12:40:04.2525989Z ##[group]Run # checkout's safe.directory entry uses its temporary HOME. CMake
+2026-12-03T12:40:04.4731224Z ##[group]Run env -u PYTHONPATH python3 scripts/generate_desktop_catalog.py --check
+2026-12-03T12:40:04.9269402Z ##[group]Run runuser -u cindro-test -- env CINDRO_TEST_REAL_DESKTOP_SANDBOX=1 \
+2026-12-03T12:40:09.3087060Z 55 passed in 4.13s
+2026-12-03T12:40:09.3463571Z ##[group]Run cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+2026-12-03T12:40:13.1309495Z ##[group]Run cmake --build build
+2026-12-03T12:50:17.9395573Z ##[group]Run QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+2026-12-03T12:54:18.0895184Z 100% tests passed, 0 tests failed out of 79
+2026-12-03T12:54:18.0895590Z Total Test time (real) = 240.09 sec
+2026-12-03T12:54:18.0998699Z ##[group]Run python3 scripts/workspace_runtime_smoke.py --jarvisd build/daemon/jarvisd --sidebar build/desktop/cindro-sidebar
+2026-12-03T12:54:21.1182732Z ##[group]Run python3 -m pip install "mcp>=1.26.0,<2"
+2026-12-03T12:56:10.9874160Z ##[group]Run python3 scripts/security_settings_smoke.py --jarvisd build/daemon/jarvisd
+2026-12-03T12:56:44.9311512Z ##[group]Run python3 -m pip install "PySide6==6.10.2" pytest
+2026-12-03T12:57:18.3705977Z 50 passed in 27.64s
+2026-12-03T12:57:18.5837446Z ##[group]Run python3 -m pytest packaging/tests -q -p no:cacheprovider
+2026-12-03T12:58:27.7662757Z 161 passed, 7 skipped in 68.86s (0:01:08)
+2026-12-03T12:58:27.8285279Z ##[group]Run python3 -m pip install --upgrade pip
+2026-12-03T13:02:34.4943638Z 1216 passed, 26 skipped in 227.60s (0:03:47)
+2026-12-03T13:02:35.0206920Z ##[group]Run runuser -u cindro-test -- env CINDRO_REQUIRE_DESKTOP_STACK=1 CINDRO_GTK_TEST_PYTHON=/usr/bin/python3 \
+2026-12-03T13:02:52.4745896Z 69 passed in 16.95s
+2026-12-03T13:02:59.2754547Z ##[group]Run python3 -m pip install uv
+2026-12-03T13:03:18.4088321Z ##[group]Run runuser -u cindro-test -- python3 scripts/office_uno_smoke.py

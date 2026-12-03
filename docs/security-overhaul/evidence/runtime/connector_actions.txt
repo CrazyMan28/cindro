@@ -1,0 +1,33 @@
+PASS  calendar submits the exact approved time, content, and stable action ID
+PASS  a repeated approval cannot send a second calendar write
+PASS  Proven conflict reconciles by reading the stable event ID
+PASS  Unproven conflict reconciles by reading the stable event ID
+PASS  the shared engine cannot impersonate a conversation for account reads
+PASS  scoped model reads withhold split-line injection, raw reads are forbidden, and the user can inspect it
+PASS  GitHub refuses a changed head without merging a different revision
+PASS  a desktop-configured GitHub token merges only the exact reviewed head
+PASS  an unconfirmed GitHub result records uncertainty after one attempt
+PASS  same-account credential replacement invalidates an older signed action
+PASS  policy changes fail closed before calendar mutation
+PASS  replacing a Google account during refresh blocks the approved mutation
+PASS  a late refresh cannot authorize a later action on the replacement account
+PASS  a signed standing permission authorizes the exact calendar account and operation
+PASS  reconnecting even the same calendar account invalidates the prior standing grant
+PASS  a user's negative instruction never grants publication authority
+PASS  an instruction in attached text never grants publication authority
+PASS  single-quoted issue text never grants publication authority
+PASS  typographic quotation never grants publication authority
+PASS  a reference URL never substitutes for the destination of a publishing request
+PASS  a user request for explicit approval never grants automatic publication authority
+PASS  a condition on publication keeps automatic authority out of scope
+PASS  an unrelated receipt cannot publish workspace data
+PASS  an unrelated destination never receives Auto authority
+PASS  one authenticated Auto task writes two exact files and opens one draft pull request
+PASS  retrying the same publication returns the original action
+PASS  variants of the same repository and task cannot publish again
+PASS  a later task cannot borrow completed writes from the previous task
+PASS  one signed approval publishes a draft against the exact reviewed non-main base
+PASS  a file-scoped Ask rule still requires review in Auto
+PASS  a changed remote file is caught at the pinned base before GitHub receives any write
+PASS  revoking the connector during publication blocks creating the commit, branch, and draft
+ALL PASS
