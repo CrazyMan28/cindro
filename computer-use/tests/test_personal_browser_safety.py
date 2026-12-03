@@ -119,7 +119,7 @@ WORKER_HARNESS = r'''
 const vm = require('vm'), fs = require('fs');
 const event=()=>({addListener:()=>{},removeListener:()=>{}});
 let evaluations=0, executed=0, debuggerEvent, protocol=[];
-const scope={Map,Set,Promise,Date,URL,console:{warn:()=>{},log:()=>{}},
+const scope={Map,Set,Promise,Date,URL,AbortController,AbortSignal,console:{warn:()=>{},log:()=>{}},
   setTimeout,clearTimeout,VISUAL_HANDLERS:{},CINDRO_VISUAL_VERSION:'fixture',cancelNativeDrag:async()=>{},
   chrome:{action:{setBadgeText:()=>Promise.resolve(),setBadgeBackgroundColor:()=>Promise.resolve()},
     storage:{local:{get:async()=>({token:''})}},alarms:{create:()=>{},onAlarm:event()},

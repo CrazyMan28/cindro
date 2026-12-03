@@ -104,8 +104,18 @@ class Device:
         await self.tap(field, resource=True)
         if previous:
             await self.run("shell", "input", "keyevent", "123", *["67"] * len(previous))
-        await self.run("shell", "input", "text", text.replace(" ", "%s"))
+        await self.input_text(field, text)
         await self.run("shell", "input", "keyevent", "4")
+
+    async def input_text(self, field, text, *, prefix=""):
+        # adb can finish injecting before Compose has consumed a long burst.
+        # Synchronize bounded chunks with the actual EditText before dismissing
+        # the IME or sending; otherwise the test submits a truncated prompt.
+        for offset in range(0, len(text), 8):
+            await self.run("shell", "input", "text", text[offset:offset + 8].replace(" ", "%s"))
+            expected = prefix + text[:offset + 8]
+            await self.wait_matching(f"complete input in {field}", lambda node:
+                node.attrib.get("resource-id") == field and self.label(node) == expected)
 
     async def replace_description(self, field, original, updated):
         node = await self.wait(field, resource=True, scroll=True)
@@ -116,9 +126,9 @@ class Device:
         await self.run("shell", "input", "keyevent", *["67"] * len(original))   # DEL
         await self.run("shell", "input", "keyevent", *["112"] * len(original))  # FORWARD_DEL
         first, second = updated.split("\n")
-        await self.run("shell", "input", "text", first.replace(" ", "%s"))
+        await self.input_text(field, first)
         await self.run("shell", "input", "keyevent", "66")
-        await self.run("shell", "input", "text", second.replace(" ", "%s"))
+        await self.input_text(field, second, prefix=first + "\n")
         await self.run("shell", "input", "keyevent", "4")
 
     async def assert_one_message(self, text):
