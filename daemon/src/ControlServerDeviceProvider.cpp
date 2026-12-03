@@ -137,6 +137,14 @@ QJsonObject findTool(const QJsonObject &environment, const QString &name)
 
 } // namespace
 
+bool ControlServer::providerOwnerAvailable(const QString &deviceId) const
+{
+    const auto owner = m_toolPins.value(pinKey(deviceId)).toObject().value(QStringLiteral("owner_client")).toString();
+    if (owner.isEmpty()) return true; // legacy administrator-enrolled provider
+    const auto row = m_deviceReg.get(owner);
+    return row && row->role == QStringLiteral("client");
+}
+
 bool ControlServer::consumeProviderPairCode(const QString &code)
 {
     if (!m_config.isServer() || m_emergency.isEngaged() ||
@@ -169,7 +177,7 @@ QString ControlServer::connectDeviceProvider(const QString &deviceId, std::funct
 {
     const auto device = m_deviceReg.get(deviceId);
     if (!m_config.isServer() || m_emergency.isEngaged() || m_shuttingDown ||
-        !device || device->role != QStringLiteral("provider") || !allowsLauncherPreview(deviceId))
+        !device || device->role != QStringLiteral("provider") || !providerOwnerAvailable(deviceId) || !allowsLauncherPreview(deviceId))
         return {};
     const QString generation = QUuid::createUuid().toString(QUuid::Id128);
     if (const auto previous = m_deviceProviders.value(deviceId); previous.close) {
@@ -215,7 +223,7 @@ void ControlServer::remoteDeviceChanged(const QString &deviceId)
 bool ControlServer::deviceProviderFrame(const QString &deviceId, const QString &generation, const QJsonObject &frame)
 {
     auto provider = m_deviceProviders.find(deviceId);
-    if (provider == m_deviceProviders.end() || provider->generation != generation || !allowsLauncherPreview(deviceId) ||
+    if (provider == m_deviceProviders.end() || provider->generation != generation || !providerOwnerAvailable(deviceId) || !allowsLauncherPreview(deviceId) ||
         m_shuttingDown || m_emergency.isEngaged() || !m_deviceReg.get(deviceId))
         return false;
     const QString type = frame.value(QStringLiteral("type")).toString();
@@ -396,7 +404,7 @@ QString ControlServer::remoteDeviceGrant(const SessionRow &row, const QString &d
     const auto bot = m_team.bot(row.standingBotId);
     if (!bot || bot->archived || bot->kind == QStringLiteral("worker") || isManagedNativeWorker(row) ||
         !m_config.isServer() || m_policy.corrupt() || m_emergency.isEngaged() || m_shuttingDown ||
-        m_userStopped.contains(row.id) || !allowsLauncherPreview(deviceId) || !m_deviceReg.get(deviceId) ||
+        m_userStopped.contains(row.id) || !providerOwnerAvailable(deviceId) || !allowsLauncherPreview(deviceId) || !m_deviceReg.get(deviceId) ||
         m_sessionProfile.value(row.id).chatOnly)
         return {};
     const auto group = deviceGroup(deviceId);
@@ -571,6 +579,15 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
     if (req.method == QStringLiteral("mcp.provider.self.status"))
         return status();
     const auto p = req.params;
+    static const QSet<QString> fields{QStringLiteral("device_id"), QStringLiteral("public_key"), QStringLiteral("proof"),
+        QStringLiteral("report"), QStringLiteral("sync_only"), QStringLiteral("enabled"), QStringLiteral("environments"),
+        QStringLiteral("bots"), QStringLiteral("directories"), QStringLiteral("rotation"), QStringLiteral("setup_revision")};
+    for (auto it = p.constBegin(); it != p.constEnd(); ++it)
+        if (!fields.contains(it.key())) return fail("bad_request", "Unknown sharing setting.");
+    static const QRegularExpression deviceIdPattern(QStringLiteral("\\A[0-9a-f]{16}\\z"));
+    if (!deviceIdPattern.match(p.value(QStringLiteral("device_id")).toString()).hasMatch() ||
+        !p.value(QStringLiteral("sync_only")).isBool() || p.value(QStringLiteral("bots")).toArray().size() > 32)
+        return fail("bad_request", "Invalid computer identity or bot selection.");
     const auto id = p.value(QStringLiteral("device_id")).toString();
     const auto key = QByteArray::fromBase64(p.value(QStringLiteral("public_key")).toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
     const auto proof = QByteArray::fromBase64(p.value(QStringLiteral("proof")).toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
@@ -582,9 +599,27 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
         return fail("forbidden", "This computer could not prove ownership of its lending identity.");
     const auto device = m_deviceReg.get(id);
     auto pin = m_toolPins.value(pinKey(id)).toObject();
+    if (req.method == QStringLiteral("mcp.provider.self.reset")) {
+        if ((!pin.value(QStringLiteral("owner_client")).toString().isEmpty() && pin.value(QStringLiteral("owner_client")) != clientId) ||
+            (device && device->pubkey != key) || (!device && pin.value(QStringLiteral("owner_client")) != clientId))
+            return fail("forbidden", "Only this computer's paired owner can reset its sharing.");
+        if (device) {
+            const auto revoked = handleDevicesRevoke({req.id, QStringLiteral("devices.revoke"), {{QStringLiteral("id"), id}}});
+            if (!revoked.ok) return revoked;
+        }
+        return status();
+    }
     const bool syncOnly = p.value(QStringLiteral("sync_only")).toBool();
+    const auto setupRevision = p.value(QStringLiteral("setup_revision")).toInteger(-1);
+    if (setupRevision < 0 || (pin.value(QStringLiteral("revoked")).toBool() &&
+        (syncOnly || setupRevision <= pin.value(QStringLiteral("setup_revision")).toInteger())))
+        return fail("enrollment_revoked", "Sharing was revoked. Review your choices and save to authorize it again.");
+    const bool rotating = device && device->pubkey != key;
+    const auto rotation = QByteArray::fromBase64(p.value(QStringLiteral("rotation")).toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    const bool rotationAllowed = rotating && pin.value(QStringLiteral("owner_client")) == clientId &&
+        m_deviceReg.verify(id, message + key, rotation);
     if ((!device && id != DeviceRegistry::fingerprintFor(key)) ||
-        (device && (device->role != QStringLiteral("provider") || device->pubkey != key)) ||
+        (device && (device->role != QStringLiteral("provider") || (device->pubkey != key && !rotationAllowed))) ||
         (!pin.value(QStringLiteral("owner_client")).toString().isEmpty() && pin.value(QStringLiteral("owner_client")) != clientId) ||
         (syncOnly && (!device || pin.value(QStringLiteral("owner_client")) != clientId || pin.value(QStringLiteral("setup_incomplete")).toBool())))
         return fail("enrollment_required", "Access was revoked or belongs to another paired app. Review sharing in This computer.");
@@ -599,6 +634,24 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
     if (reported != known)
         return fail("bad_catalog", "Update the Windows app to provide its complete supported capability catalog.");
     const auto hash = deviceProviderManifestHash(*report);
+    const auto choiceHash = ActionCanon::hash(QJsonObject{{QStringLiteral("enabled"), p.value(QStringLiteral("enabled"))},
+        {QStringLiteral("bots"), p.value(QStringLiteral("bots"))}, {QStringLiteral("environments"), p.value(QStringLiteral("environments"))},
+        {QStringLiteral("directories"), p.value(QStringLiteral("directories"))}});
+    if (!syncOnly && device && pin.value(QStringLiteral("owner_client")) == clientId &&
+        !pin.value(QStringLiteral("setup_incomplete")).toBool() &&
+        setupRevision <= pin.value(QStringLiteral("setup_revision")).toInteger(-1)) {
+        if (setupRevision == pin.value(QStringLiteral("setup_revision")).toInteger(-1) &&
+            pin.value(QStringLiteral("choice_hash")) == choiceHash)
+            return status(); // lost acknowledgment: never undo a later administrator revocation
+        return fail("stale_setup", "Sharing choices changed. Refresh This computer before saving again.");
+    }
+    if (rotating) {
+        if (!m_deviceReg.rotateProviderKey(id, device->credentialRevision, key))
+            return fail("store_error", "Core could not rotate this computer's credential. Retry from This computer.");
+        const auto live = m_deviceProviders.value(id);
+        disconnectDeviceProvider(id, live.generation);
+        if (live.close) live.close();
+    }
     if (!syncOnly) {
         if (!p.value(QStringLiteral("enabled")).isBool() || !p.value(QStringLiteral("environments")).isObject() ||
             !p.value(QStringLiteral("bots")).isArray() || !p.value(QStringLiteral("directories")).isArray())
@@ -627,6 +680,9 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
         // Quarantine before changing multiple durable stores. Interrupted setup
         // stays closed and can be replayed with the same staged identity.
         pin.insert(QStringLiteral("owner_client"), clientId);
+        pin.insert(QStringLiteral("setup_revision"), setupRevision);
+        pin.insert(QStringLiteral("choice_hash"), choiceHash);
+        pin.remove(QStringLiteral("revoked"));
         pin.remove(QStringLiteral("schema_hash"));
         pin.insert(QStringLiteral("setup_incomplete"), true);
         m_toolPins.insert(pinKey(id), pin);

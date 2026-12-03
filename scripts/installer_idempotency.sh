@@ -136,6 +136,10 @@ else bad "VM dry-run" "rc=$RC steps=$(grep -c '^\[' <<<"$OUT") changes=$(changes
 H="$T/host"; mkdir -p "$H/root/etc/pve" "$H/root/proc"
 printf 'processor\t: 0\nflags\t\t: fpu sse sse2 sse4_1 sse4_2 popcnt\n' > "$H/root/proc/cpuinfo"
 cindro_make_fakes "$H/fakebin" "$H/state"
+# The fixture is an R710, independent of a hosted runner's CPU allocation.
+# A two-core CI runner otherwise fails preflight before reaching the consent gate.
+printf '#!/usr/bin/env bash\necho 8\n' > "$H/fakebin/nproc"
+chmod +x "$H/fakebin/nproc"
 # Proxmox CLIs: reads (list/get) are logged plainly and find nothing; anything else is a CHANGE
 for f in pveum pvesm pvesh qm; do
   printf '#!/usr/bin/env bash\ncase "$*" in *" list"*|"get "*|*" get "*) echo "%s $*" >> %q/calls.log; exit 1 ;; esac\necho "CHANGE %s $*" >> %q/calls.log\nexit 1\n' \

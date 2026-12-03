@@ -89,7 +89,7 @@ def test_existing_enrollment_keeps_identity_and_needs_explicit_choices(setup):
     assert migrated["device_id"] == legacy["device_id"]
     assert provider._read_config(path)["identity"] == legacy["identity"]
     with pytest.raises(ValueError, match="another Core"):
-        provider._desktop_setup(path, pending, None, request | {"fingerprint": "c" * 64})
+        provider._desktop_setup(path, pending, None, request | {"fingerprint": "c" * 64, "settings": settings})
 
 
 def test_permission_validation_and_no_implicit_enrollment(setup):
@@ -100,3 +100,47 @@ def test_permission_validation_and_no_implicit_enrollment(setup):
         with pytest.raises(ValueError):
             provider._desktop_setup(path, pending, None, request | {"settings": settings | patch})
     assert not path.exists()
+
+
+def test_key_rotation_recovers_candidate_and_preserves_identity(setup):
+    path, pending, request, settings = setup
+    staged = provider._desktop_setup(path, pending, None, request | {"settings": settings})
+    provider._desktop_setup(path, pending, None, request | {"ack_revision": staged["revision"]})
+    original = provider._read_config(path)
+    old_key = provider._load_identity(original).private_key.public_key()
+    rotated = provider._desktop_setup(path, pending, None, request | {"settings": settings | {"rotate_key": True}})
+    registration = rotated["registration"]
+    public = base64.b64decode(registration["public_key"])
+    message = b"cindro-provider-owner-v1\0" + CLIENT.encode() + b"\0" + original["device_id"].encode()
+    old_key.verify(base64.b64decode(registration["rotation"]), message + public)
+    Ed25519PublicKey.from_public_bytes(public).verify(base64.b64decode(registration["proof"]), message)
+    assert provider._read_config(path)["identity"] == original["identity"]
+    assert provider._desktop_setup(path, pending, None, request)["registration"] == registration
+    provider._desktop_setup(path, pending, None, request | {"ack_revision": rotated["revision"]})
+    current = provider._read_config(path)
+    assert current["identity"] != original["identity"] and current["device_id"] == original["device_id"]
+    assert current["bots"] == original["bots"] and not path.with_name("provider-rotation.json").exists()
+    # A scheduled key refresh is catalog-only: it cannot restore remotely revoked grants.
+    current["credential_created"] = 0
+    provider._save_config(path, current)
+    automatic = provider._desktop_setup(path, pending, None, request)
+    assert automatic["pending"] and automatic["registration"]["sync_only"]
+    assert automatic["registration"]["rotation"]
+
+
+def test_stop_and_reset_work_with_missing_folders_and_other_core(setup):
+    path, pending, request, settings = setup
+    staged = provider._desktop_setup(path, pending, None, request | {"settings": settings})
+    provider._desktop_setup(path, pending, None, request | {"ack_revision": staged["revision"]})
+    stopped = provider._desktop_setup(path, pending, None, request | {"settings": settings | {
+        "enabled": False, "directories": ["Z:/missing"], "origins": ["invalid"]}})
+    assert not stopped["enabled"] and stopped["registration"]["bots"] == []
+    old_url = provider._read_config(path)["core_url"]
+    other = request | {"fingerprint": "c" * 64, "core_url": "ws://other.example/device/ws"}
+    status = provider._desktop_setup(path, pending, None, other)
+    assert status["other_core"] and "registration" not in status
+    assert provider._read_config(path)["core_url"] == old_url
+    reset = provider._desktop_setup(path, pending, None, other | {"reset": True})
+    assert reset["reset_requested"] and not reset["enabled"]
+    forgotten = provider._desktop_setup(path, pending, None, other | {"forget": True})
+    assert not forgotten["enrolled"] and not path.exists()

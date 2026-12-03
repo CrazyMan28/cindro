@@ -66,7 +66,7 @@ def _promote_rotation(path: Path, pending: Path, stage: dict) -> bool:
         if not config or staged != stage:
             return config.get("identity") == stage["identity"]
         if config["identity"] == stage["previous"]:
-            config.update(device_id=stage["device_id"], identity=stage["identity"])
+            config.update(device_id=stage["device_id"], identity=stage["identity"], credential_created=time.time())
             _save_config(path, config)
         if config["identity"] == stage["identity"]:
             pending.unlink()
@@ -316,7 +316,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
     The DPAPI identity and pending choices survive lost responses and upgrades.
     No client key or Core administrator credential enters the provider process.
     """
-    if not isinstance(request, dict) or not set(request) <= {"core_url", "fingerprint", "client_id", "settings", "ack_revision"}:
+    if not isinstance(request, dict) or not set(request) <= {"core_url", "fingerprint", "client_id", "settings", "ack_revision", "reset", "forget"}:
         raise ValueError("Invalid Windows sharing input.")
     url, fingerprint, client_id = (request.get(k, "") for k in ("core_url", "fingerprint", "client_id"))
     if (not isinstance(url, str) or urlsplit(url).scheme not in {"ws", "wss"} or not urlsplit(url).hostname or
@@ -325,15 +325,28 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
         raise ValueError("Connect this Windows app to Core before sharing.")
     target = path.parent / "chrome-extension"
     settings = request.get("settings")
+    rotating = path.with_name("provider-rotation.json")
     with _config_lock(path):
         config = _read_config(path) or _read_config(pending)
-        if config and config.get("core_fingerprint") != fingerprint:
+        other_core = bool(config) and config.get("core_fingerprint") != fingerprint
+        if request.get("forget") is True:
+            path.unlink(missing_ok=True)
+            pending.unlink(missing_ok=True)
+            rotating.unlink(missing_ok=True)
+            return {"enrolled": False, "enabled": False}
+        if config and (request.get("reset") is True or (isinstance(settings, dict) and settings.get("enabled") is False)):
+            config.update(paused=True, bots=[], setup_pending=True, permission_revision=config.get("permission_revision", 0) + 1)
+            _save_config(path, config)
+            settings = None  # stopping must work even when a configured folder no longer exists
+        if other_core and settings is not None:
             raise ValueError("This computer's tools belong to another Core. Turn off sharing there before switching Core.")
         if settings is not None:
             fields = {"enabled", "inventory", "real", "origins", "files", "office", "uploads", "downloads", "directories", "bots"}
-            if not client_id or not isinstance(settings, dict) or set(settings) != fields:
+            if (not client_id or not isinstance(settings, dict) or not fields <= set(settings) or
+                    set(settings) - fields - {"rotate_key"}):
                 raise ValueError("Choose what to share and which bots may use it.")
-            if any(type(settings[k]) is not bool for k in fields - {"origins", "directories", "bots"}):
+            if (any(type(settings[k]) is not bool for k in fields - {"origins", "directories", "bots"}) or
+                    ("rotate_key" in settings and type(settings["rotate_key"]) is not bool)):
                 raise ValueError("Invalid sharing switch.")
             for key, limit in (("origins", 256), ("directories", 1024), ("bots", 120)):
                 values = settings[key]
@@ -374,20 +387,37 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
                           setup_pending=True, permission_revision=config.get("permission_revision", 0) + 1)
             _save_config(path, config)
             pending.unlink(missing_ok=True)
+        # Rotate automatically through the same paired ownership proof; a
+        # catalog-only refresh must preserve Core's current grants.
+        due = (config and config.get("owner_client") == client_id and
+               config.get("paused") is not True and time.time() - config.get("credential_created", time.time()) > 90 * 86400)
+        if config and (due or (settings is not None and settings.get("rotate_key") is True)) and not rotating.exists():
+            import win32crypt
+            candidate = Ed25519PrivateKey.generate()
+            protected = win32crypt.CryptProtectData(candidate.private_bytes_raw(), "Cindro provider", None, None, None, 1)
+            _save_config(rotating, {"previous": config["identity"], "identity": base64.b64encode(protected).decode("ascii"),
+                                    "device_id": config["device_id"]})
         if config and "ack_revision" in request:
             if request["ack_revision"] != config.get("permission_revision") or config.get("owner_client") != client_id:
                 raise ValueError("Sharing changed while Core was saving it. Retry with the current choices.")
-            config.update(setup_pending=False, enrolled=True)
+            stage = _read_config(rotating)
+            if stage and stage.get("previous") == config["identity"]:
+                config["identity"] = stage["identity"]
+                rotating.unlink()
+            config.update(setup_pending=False, enrolled=True, credential_created=time.time())
             _save_config(path, config)
-        if config and config.get("core_url") != url:
+        if config and not other_core and config.get("core_url") != url:
             config["core_url"] = url
             _save_config(path, config)
     if not config:
         return {"enrolled": False, "enabled": False}
     if "ack_revision" in request or config.get("enrolled", not config.get("setup_pending", False)):
         _start_enrolled_provider()
+    stage = _read_config(rotating)
+    rotation_pending = bool(stage and stage.get("previous") == config["identity"])
     result = {"enrolled": config.get("enrolled", not config.get("setup_pending", False)),
-              "enabled": config.get("paused") is not True, "inventory": config.get("lend_inventory") is True,
+              "enabled": config.get("paused") is not True, "other_core": other_core,
+              "reset_requested": request.get("reset") is True, "inventory": config.get("lend_inventory") is True,
               "real": config.get("lend_real") is True,
               "origins": config.get("chrome_origins", []) if config.get("lend_chrome") else [],
               "files": config.get("lend_workspace") is True, "office": config.get("lend_office") is True,
@@ -395,14 +425,15 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
               "directories": sorted(set(config.get("workspace_directories", []) + config.get("office_directories", []) +
                                         config.get("chrome_upload_directories", []))),
               "bots": config.get("bots", []), "device_id": config["device_id"],
-              "revision": config.get("permission_revision", 0), "pending": config.get("setup_pending", False),
+              "revision": config.get("permission_revision", 0), "pending": config.get("setup_pending", False) or rotation_pending,
               "extension_path": str(target) if (target / "manifest.json").is_file() else ""}
     runtime = _read_config(path.parent / "status.json")
     result["chrome_connected"] = (time.time() - runtime.get("updated", 0) < 30 and runtime.get("chrome_connected") is True)
     # The GUI forwards this only over its already authenticated Core channel.
     # Building a catalog here must not bind the running provider's Chrome port.
-    if client_id and "ack_revision" not in request and (result["pending"] or config.get("owner_client") == client_id):
-        identity = _load_identity(config)
+    if client_id and not other_core and "ack_revision" not in request and (result["pending"] or config.get("owner_client") == client_id):
+        current = _load_identity(config)
+        identity = _load_identity(config | stage) if rotation_pending else current
         async def catalog():
             provider = WindowsProvider(path, engine)
             report = await WindowsInventory.report(provider)
@@ -415,8 +446,11 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
         result["registration"] = {"device_id": identity.device_id,
             "public_key": base64.b64encode(identity.private_key.public_key().public_bytes_raw()).decode(),
             "proof": base64.b64encode(identity.private_key.sign(b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode())).decode(),
-            "report": asyncio.run(catalog()), "sync_only": not result["pending"], "enabled": result["enabled"],
+            "report": asyncio.run(catalog()), "setup_revision": result["revision"], "sync_only": not config.get("setup_pending", False), "enabled": result["enabled"],
             "environments": environments, "directories": result["directories"], "bots": result["bots"]}
+        if rotation_pending:
+            message = b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode()
+            result["registration"]["rotation"] = base64.b64encode(current.private_key.sign(message + identity.private_key.public_key().public_bytes_raw())).decode()
     return result
 
 

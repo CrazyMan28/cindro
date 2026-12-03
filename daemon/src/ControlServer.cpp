@@ -8667,6 +8667,14 @@ Response ControlServer::handleDevicesRevoke(const Request &req)
     if (!m_deviceReg.revoke(id))
         return Response::failure(req.id, QStringLiteral("revoke_failed"),
                                  QStringLiteral("could not revoke device: ") + id);
+    // App-owned providers lose their parent authentication relationship too.
+    const auto pins = m_toolPins;
+    for (auto it = pins.constBegin(); it != pins.constEnd(); ++it) {
+        if (it.value().toObject().value(QStringLiteral("owner_client")) != id) continue;
+        const auto ownedId = it.key().mid(7).section(QLatin1Char('/'), 0, 0);
+        if (m_deviceReg.get(ownedId))
+            handleDevicesRevoke({req.id, QStringLiteral("devices.revoke"), {{QStringLiteral("id"), ownedId}}});
+    }
     // Drop any push token + pending tasks for the revoked device.
     m_store.removePushToken(id);
     // E04.03: live sockets close at once (DeviceServer), the device is offline,
@@ -8680,8 +8688,18 @@ Response ControlServer::handleDevicesRevoke(const Request &req)
     for (auto it = grants.cbegin(); it != grants.cend(); ++it)
         if (it.value().contains(providerGroup))
             m_policy.revokeAgentGroup(it.key(), providerGroup);
-    if (m_toolPins.contains(QStringLiteral("device:") + id + QStringLiteral("/*"))) {
-        m_toolPins.remove(QStringLiteral("device:") + id + QStringLiteral("/*"));
+    const auto providerPinKey = QStringLiteral("device:") + id + QStringLiteral("/*");
+    if (m_toolPins.contains(providerPinKey)) {
+        auto pin = m_toolPins.value(providerPinKey).toObject();
+        if (!pin.value(QStringLiteral("owner_client")).toString().isEmpty()) {
+            // Retain only ownership/replay metadata so a lost setup reply cannot
+            // resurrect a provider revoked by the administrator.
+            pin.remove(QStringLiteral("schema_hash"));
+            pin.insert(QStringLiteral("revoked"), true);
+            m_toolPins.insert(providerPinKey, pin);
+        } else {
+            m_toolPins.remove(providerPinKey);
+        }
         saveToolPins();
     }
     notifyGatewayToolsChanged();
@@ -19691,7 +19709,8 @@ Response ControlServer::dispatchGateway(const Request &req)
                                                      {QStringLiteral("sessions"), int(m_gatewayTokenBySession.size())}});
     if (!human)
         return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("forbidden: MCP Studio is the user's"));
-    if (m == QStringLiteral("mcp.provider.self.configure") || m == QStringLiteral("mcp.provider.self.status"))
+    if (m == QStringLiteral("mcp.provider.self.configure") || m == QStringLiteral("mcp.provider.self.status") ||
+        m == QStringLiteral("mcp.provider.self.reset"))
         return configureOwnDeviceProvider(req);
     if (m == QStringLiteral("mcp.gateway.token")) {
         // For tests / external clients: a token for exactly one session.

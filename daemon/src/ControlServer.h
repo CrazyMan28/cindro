@@ -1295,6 +1295,7 @@ private:
     QJsonArray remoteDeviceInventory(const SessionRow *row = nullptr);
     Response approveDeviceProvider(const Request &req);
     Response configureOwnDeviceProvider(const Request &req);
+    bool providerOwnerAvailable(const QString &deviceId) const;
     QString remoteDeviceGrant(const SessionRow &row, const QString &deviceId);
     QJsonObject remoteDeviceEnvironment(const QJsonObject &report, const QString &environment) const;
     Response callRemoteDevice(const SessionRow &row, const QString &tool, QJsonObject args,
