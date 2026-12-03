@@ -15,12 +15,14 @@
 #include <QDateTime>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QScopedValueRollback>
 #include <QTimer>
 #include <QUuid>
+#include <sodium.h>
 
 namespace jarvis {
 
@@ -32,6 +34,23 @@ constexpr int kInboxHourLimit = 20;
 constexpr int kInboxThreadLimit = 12;
 bool isHumanActor(const QString &a) { return a == QStringLiteral("admin") || a.startsWith(QStringLiteral("device:")); }
 QString str(const QJsonObject &o, const char *k) { return o.value(QString::fromLatin1(k)).toString(); }
+std::optional<QStringList> queuedImageHashes(const QStringList &paths)
+{
+    QStringList hashes;
+    for (const QString &path : paths) {
+        const QFileInfo info(path);
+        if (!info.isFile() || info.isSymLink() || info.size() > 32LL * 1024 * 1024)
+            return std::nullopt;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return std::nullopt;
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        if (!hash.addData(&file))
+            return std::nullopt;
+        hashes << QString::fromLatin1(hash.result().toHex());
+    }
+    return hashes;
+}
 } // namespace
 
 bool ControlServer::isTeamMethod(const QString &m)
@@ -339,19 +358,103 @@ void ControlServer::finishInboxStructuredTurn(const QString &sid, const QJsonArr
     }
 }
 
+QJsonObject ControlServer::heldTurnPayload(const QString &sessionId, const HeldTurn &turn) const
+{
+    QJsonObject data{{QStringLiteral("text"), turn.text},
+                     {QStringLiteral("images"), QJsonArray::fromStringList(turn.images)},
+                     {QStringLiteral("source"), turn.source},
+                     {QStringLiteral("schedule_id"), turn.scheduleId},
+                     {QStringLiteral("message_id"), turn.messageId},
+                     {QStringLiteral("time_zone"), turn.clientTimeZone},
+                     {QStringLiteral("queue_id"), turn.queueId}};
+    if (!turn.author.isEmpty()) {
+        data.insert(QStringLiteral("proof_version"), 1);
+        data.insert(QStringLiteral("session_id"), sessionId);
+        data.insert(QStringLiteral("author"), turn.author);
+        data.insert(QStringLiteral("image_sha256"), QJsonArray::fromStringList(turn.imageHashes));
+    }
+    return data;
+}
+
+bool ControlServer::sealHeldTurn(const QString &sessionId, HeldTurn &turn)
+{
+    if (turn.source != QStringLiteral("user"))
+        return true;
+    const QString actor = currentActor();
+    const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
+    const bool human = actor == QStringLiteral("admin") || (device && (device->role == QStringLiteral("phone") || device->role == QStringLiteral("client")));
+    if (!human)
+        return false;
+    const auto hashes = queuedImageHashes(turn.images);
+    if (!hashes)
+        return false;
+    turn.imageHashes = *hashes;
+    turn.author = actor;
+    const QJsonObject signedData{{QStringLiteral("domain"), QStringLiteral("cindro.pending-user-turn.v1")},
+                                 {QStringLiteral("turn"), heldTurnPayload(sessionId, turn)}};
+    turn.proof = QString::fromLatin1(m_deviceReg.signWithIdentity(QJsonDocument(signedData).toJson(QJsonDocument::Compact)).toBase64());
+    return !turn.proof.isEmpty();
+}
+
+std::optional<QString> ControlServer::verifiedHeldTurnActor(const QString &sessionId, const QJsonObject &data) const
+{
+    const QString author = data.value(QStringLiteral("author")).toString();
+    const QString proof = data.value(QStringLiteral("proof")).toString();
+    if (author.isEmpty() && proof.isEmpty() && !data.contains(QStringLiteral("proof_version")))
+        return data.value(QStringLiteral("source")).toString() == QStringLiteral("user")
+            ? std::optional<QString>{} : std::optional<QString>{QString()};
+    if (author.isEmpty() || proof.isEmpty() || data.value(QStringLiteral("proof_version")).toInt() != 1 ||
+        data.value(QStringLiteral("session_id")).toString() != sessionId || data.value(QStringLiteral("source")).toString() != QStringLiteral("user"))
+        return std::nullopt;
+    const auto device = author.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(author.mid(7)) : std::nullopt;
+    if (author != QStringLiteral("admin") && !(device && (device->role == QStringLiteral("phone") || device->role == QStringLiteral("client"))))
+        return std::nullopt;
+    QJsonObject payload = data;
+    payload.remove(QStringLiteral("proof"));
+    const QJsonObject signedData{{QStringLiteral("domain"), QStringLiteral("cindro.pending-user-turn.v1")},
+                                 {QStringLiteral("turn"), payload}};
+    const QByteArray bytes = QJsonDocument(signedData).toJson(QJsonDocument::Compact);
+    const QByteArray sig = QByteArray::fromBase64(proof.toLatin1());
+    const QByteArray pk = m_deviceReg.identityPublicKey();
+    if (sig.size() != crypto_sign_BYTES || pk.size() != crypto_sign_PUBLICKEYBYTES ||
+        crypto_sign_verify_detached(reinterpret_cast<const unsigned char *>(sig.constData()),
+                                    reinterpret_cast<const unsigned char *>(bytes.constData()),
+                                    static_cast<unsigned long long>(bytes.size()),
+                                    reinterpret_cast<const unsigned char *>(pk.constData())) != 0)
+        return std::nullopt;
+    QStringList images;
+    for (const auto &item : data.value(QStringLiteral("images")).toArray())
+        images << item.toString();
+    const auto hashes = queuedImageHashes(images);
+    if (!hashes || QJsonArray::fromStringList(*hashes) != data.value(QStringLiteral("image_sha256")).toArray())
+        return std::nullopt;
+    return author;
+}
+
+void ControlServer::notifyHeldTurnUnverified(const QString &sessionId, const QJsonObject &data)
+{
+    const QByteArray digest = QCryptographicHash::hash(QJsonDocument(data).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex();
+    const QString id = QStringLiteral("queue-unverified:") + QString::fromLatin1(digest);
+    const auto exists = m_store.userMessageExists(sessionId, id);
+    if (!exists.has_value() || *exists)
+        return;
+    auto warning = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral(
+        "A queued message could not be verified or its sending device was removed. It remains saved; cancel it and send it again if needed."));
+    warning.fields.insert(QStringLiteral("source"), QStringLiteral("queue_recovery"));
+    warning.fields.insert(QStringLiteral("message_id"), id);
+    warning.fields.insert(QStringLiteral("recovery_state"), QStringLiteral("unverified"));
+    publishLifecycleEvent(sessionId, warning);
+}
+
 bool ControlServer::persistPendingTurn(const QString &sessionId)
 {
     const auto it = m_pendingTurns.constFind(sessionId);
     if (!m_team.isOpen() || it == m_pendingTurns.cend())
         return false;
     const auto &turn = it.value();
-    const QJsonObject data{{QStringLiteral("text"), turn.text},
-                           {QStringLiteral("images"), QJsonArray::fromStringList(turn.images)},
-                           {QStringLiteral("source"), turn.source},
-                           {QStringLiteral("schedule_id"), turn.scheduleId},
-                           {QStringLiteral("message_id"), turn.messageId},
-                           {QStringLiteral("time_zone"), turn.clientTimeZone},
-                           {QStringLiteral("queue_id"), turn.queueId}};
+    QJsonObject data = heldTurnPayload(sessionId, turn);
+    if (!turn.proof.isEmpty())
+        data.insert(QStringLiteral("proof"), turn.proof);
     if (m_heldTurnData.value(sessionId) != data &&
         !m_team.putHeld(QStringLiteral("pending_turn"), sessionId, data))
         return false;
@@ -415,11 +518,26 @@ void ControlServer::restoreHeldQueues()
         for (const auto &[sid, v] : turns) {
             if (m_userStopped.contains(sid))
                 continue;
-            if (!m_team.heldEquals(QStringLiteral("pending_turn"), sid, v))
-                continue; // canceled or replaced since startup
+            if (!m_team.heldEquals(QStringLiteral("pending_turn"), sid, v)) {
+                // A noncanonical stored value cannot pass the compare-and-swap
+                // check. Distinguish it from a genuinely replaced entry so the
+                // user sees why the unchanged entry remains held.
+                for (const auto &[key, current] : m_team.held(QStringLiteral("pending_turn")))
+                    if (key == sid && current == v) {
+                        notifyHeldTurnUnverified(sid, v);
+                        break;
+                    }
+                continue;
+            }
             if (!m_store.get(sid)) {
                 if (m_team.dropHeldIfEquals(QStringLiteral("pending_turn"), sid, v))
                     m_recoveryHeldSessions.remove(sid);
+                continue;
+            }
+            const auto author = verifiedHeldTurnActor(sid, v);
+            if (!author.has_value()) {
+                qWarning("jarvisd: held turn for %s has invalid or revoked provenance", qPrintable(sid));
+                notifyHeldTurnUnverified(sid, v);
                 continue;
             }
             const QString queueId = str(v, "queue_id");
@@ -450,6 +568,7 @@ void ControlServer::restoreHeldQueues()
             if (m_flushingPendingTurns.contains(sid))
                 continue;
             m_flushingPendingTurns.insert(sid);
+            ActorScope actor(this, author->isEmpty() ? QStringLiteral("daemon") : *author);
             const bool sent = sendToSession(sid, str(v, "text"), images, &err, str(v, "source"), str(v, "schedule_id"),
                                             false, originalId, str(v, "time_zone"), &disposition, true, queueId);
             m_flushingPendingTurns.remove(sid);

@@ -1454,6 +1454,9 @@ private:
         QString messageId;
         QString clientTimeZone;
         QString queueId;
+        QString author;
+        QString proof;
+        QStringList imageHashes;
     };
     QHash<QString, HeldTurn> m_injectionHeld;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
@@ -1758,6 +1761,10 @@ private:
     QJsonObject botFaceJson(const BotRow &b);
     void syncHeldQueues();
     bool persistPendingTurn(const QString &sessionId);
+    QJsonObject heldTurnPayload(const QString &sessionId, const HeldTurn &turn) const;
+    bool sealHeldTurn(const QString &sessionId, HeldTurn &turn);
+    std::optional<QString> verifiedHeldTurnActor(const QString &sessionId, const QJsonObject &data) const;
+    void notifyHeldTurnUnverified(const QString &sessionId, const QJsonObject &data);
     void restoreHeldQueues();
     void applyTeamApproval(const QJsonObject &action, const QString &approvalId);
     QString askTeamApproval(const QString &sid, const QString &question, const QJsonObject &action, const QString &tool);

@@ -56,6 +56,9 @@ async def run(binary):
 
         ok(bool(await wait_for(replayed_once, 10)), "preserved turn is delivered once after the blocker is removed")
         ok(not held(), "successful restart delivery clears the held record")
+        intent = await admin.call("intent.get", {"session_id":sid})
+        ok(intent.get("trigger") == "user" and intent.get("objective") == "Recover this follow-up",
+           "restart delivery preserves verified user provenance", intent)
     except Exception as exc:
         import traceback
         traceback.print_exc()

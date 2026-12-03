@@ -4701,9 +4701,25 @@ void ControlServer::onTurnFinished(const QString &sessionId)
     if (!m_pendingTurns.contains(sessionId))
         return;
     const HeldTurn pending = m_pendingTurns.take(sessionId);
+    const QJsonObject saved = m_heldTurnData.value(sessionId);
+    QString author;
+    if (!saved.isEmpty()) {
+        QJsonObject payload = saved;
+        payload.remove(QStringLiteral("proof"));
+        const auto verified = verifiedHeldTurnActor(sessionId, saved);
+        if (!verified.has_value() || payload != heldTurnPayload(sessionId, pending) ||
+            !m_team.heldEquals(QStringLiteral("pending_turn"), sessionId, saved)) {
+            qWarning("jarvisd: queued turn for %s has invalid or revoked provenance", qPrintable(sessionId));
+            notifyHeldTurnUnverified(sessionId, saved);
+            m_pendingTurns.insert(sessionId, pending); // preserve it for explicit cancellation/review
+            return;
+        }
+        author = *verified;
+    }
     QString err;
     // Re-enter the normal send path (injection gate + memory prefetch re-applied).
     m_flushingPendingTurns.insert(sessionId);
+    ActorScope actor(this, author.isEmpty() ? QStringLiteral("daemon") : author);
     const bool sent = sendToSession(sessionId, pending.text, pending.images, &err, pending.source, pending.scheduleId,
                                     false, pending.messageId, pending.clientTimeZone, nullptr, true, pending.queueId);
     m_flushingPendingTurns.remove(sessionId);
@@ -4884,6 +4900,25 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     }
     if (heldDispatch && m_userStopped.contains(sessionId)) {
         if (err) *err = QStringLiteral("The queued message was canceled.");
+        return false;
+    }
+    const auto heldStillAuthorized = [&]() {
+        if (!heldDispatch || turnSource != QStringLiteral("user"))
+            return true;
+        const QJsonObject saved = m_heldTurnData.value(sessionId);
+        const auto actor = verifiedHeldTurnActor(sessionId, saved);
+        return !saved.isEmpty() && actor.has_value() && (actor->isEmpty() || *actor == currentActor()) &&
+            saved.value(QStringLiteral("text")).toString() == text &&
+            saved.value(QStringLiteral("images")).toArray() == QJsonArray::fromStringList(images) &&
+            saved.value(QStringLiteral("source")).toString() == turnSource &&
+            saved.value(QStringLiteral("schedule_id")).toString() == scheduleId &&
+            saved.value(QStringLiteral("message_id")).toString() == messageId &&
+            saved.value(QStringLiteral("time_zone")).toString() == clientTimeZone &&
+            saved.value(QStringLiteral("queue_id")).toString() == queueId &&
+            m_team.heldEquals(QStringLiteral("pending_turn"), sessionId, saved);
+    };
+    if (!heldStillAuthorized()) {
+        if (err) *err = QStringLiteral("The saved message's authorization is no longer valid.");
         return false;
     }
     const QString trackedMessageId = !messageId.isEmpty() ? messageId
@@ -5171,8 +5206,13 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                 *err = QStringLiteral("This conversation already has a queued message.");
             return false;
         }
-        m_pendingTurns.insert(sessionId, HeldTurn{text, images, turnSource, scheduleId, messageId, turnZone,
-                                                QUuid::createUuid().toString(QUuid::WithoutBraces)});
+        HeldTurn pending{text, images, turnSource, scheduleId, messageId, turnZone,
+                         QUuid::createUuid().toString(QUuid::WithoutBraces)};
+        if (!sealHeldTurn(sessionId, pending)) {
+            if (err) *err = QStringLiteral("Could not verify the queued message's author.");
+            return false;
+        }
+        m_pendingTurns.insert(sessionId, pending);
         if ((canonical || turnSource == QStringLiteral("user")) && !persistPendingTurn(sessionId)) {
             m_pendingTurns.remove(sessionId);
             if (err) *err = QStringLiteral("Could not save the queued message.");
@@ -5786,6 +5826,17 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         if (err) *err = QStringLiteral("The turn was canceled before execution.");
         return false;
     }
+    if (!heldStillAuthorized()) {
+        if (err) *err = QStringLiteral("The queued message's authorization changed before execution.");
+        m_intents.remove(sessionId);
+        saveIntents();
+        m_turnAnnounced.remove(sessionId);
+        m_store.updateState(sessionId, QStringLiteral("idle"));
+        publishLifecycleEvent(sessionId, NormalizedBrainEvent::error(QStringLiteral("The queued message was not started because its authorization changed.")));
+        publishLifecycleEvent(sessionId, NormalizedBrainEvent(NormalizedBrainEvent::Kind::Final,
+                              QJsonObject{{QStringLiteral("cancelled"), true}}));
+        return false;
+    }
     brain->send(withCurrentTime(sessionId, effectiveText), images);
 
     // Memory SYNC (post-turn write of salient user facts). SKIPPED for a subagent —
@@ -6337,7 +6388,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         if (durableApproval) {
             if (m_userStopped.contains(sessionId) ||
                 savedApproval.value(QStringLiteral("queue_id")).toString() != queuedApproval.queueId ||
-                !m_team.heldEquals(QStringLiteral("pending_turn"), sessionId, savedApproval)) {
+                !m_team.heldEquals(QStringLiteral("pending_turn"), sessionId, savedApproval) ||
+                !verifiedHeldTurnActor(sessionId, savedApproval).has_value()) {
                 if (err) *err = QStringLiteral("The saved queued message is no longer available.");
                 return false;
             }
@@ -6410,6 +6462,7 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                        allow ? QStringLiteral("user approved a flagged turn")
                              : QStringLiteral("user denied a flagged turn"),
                        sessionId);
+        bool delivered = false;
         if (allow && !held.text.isEmpty()) {
             Brain *brain = m_brains.value(sessionId, nullptr);
             if (brain) {
@@ -6426,9 +6479,12 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                 if (!held.clientTimeZone.isEmpty())
                     m_clientTimeZones.insert(sessionId, held.clientTimeZone);
                 if (!durableApproval || (!m_userStopped.contains(sessionId) &&
-                    m_team.heldEquals(QStringLiteral("pending_turn"), sessionId, savedApproval)))
+                    m_team.heldEquals(QStringLiteral("pending_turn"), sessionId, savedApproval) &&
+                    verifiedHeldTurnActor(sessionId, savedApproval).has_value())) {
                     brain->send(withCurrentTime(sessionId, eff), held.images);
-                if (held.source != QStringLiteral("inbox"))
+                    delivered = true;
+                }
+                if (delivered && held.source != QStringLiteral("inbox"))
                     syncTurnMemory(sessionId, held.text);
             }
         } else {
@@ -6436,7 +6492,7 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         }
         if (durableApproval) {
             m_flushingPendingTurns.remove(sessionId);
-            const bool removed = !allow || m_team.dropHeldIfEquals(QStringLiteral("pending_turn"), sessionId, savedApproval);
+            const bool removed = !allow || (delivered && m_team.dropHeldIfEquals(QStringLiteral("pending_turn"), sessionId, savedApproval));
             if (removed) {
                 m_recoveryHeldSessions.remove(sessionId);
                 m_heldSyncedTurns.remove(sessionId);

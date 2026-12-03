@@ -622,7 +622,8 @@ int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEve
         (role == QStringLiteral("user") || role == QStringLiteral("teammate") ||
          (role == QStringLiteral("assistant") &&
           (ev.fields.value(QStringLiteral("source")) == QStringLiteral("reminder") ||
-           ev.fields.value(QStringLiteral("source")) == QStringLiteral("worker_communication"))));
+           ev.fields.value(QStringLiteral("source")) == QStringLiteral("worker_communication") ||
+           ev.fields.value(QStringLiteral("source")) == QStringLiteral("queue_recovery"))));
     const QString messageId = trackedMessage ? ev.fields.value(QStringLiteral("message_id")).toString() : QString();
     q.addBindValue(messageId.isEmpty() ? QString() : messageId);
     const bool widget = ev.kind == NormalizedBrainEvent::Kind::ChatCard &&

@@ -304,6 +304,12 @@ int main(int argc, char **argv)
         check(store.appendEvent(a.id, update) >= 0 && store.appendEvent(a.id, update) < 0 &&
               store.userMessageExists(a.id, QStringLiteral("comm:fixture")) == std::optional<bool>(true),
               "worker communication identities are deduplicated per conversation");
+        auto warning = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral("Queued message needs review"));
+        warning.fields.insert(QStringLiteral("source"), QStringLiteral("queue_recovery"));
+        warning.fields.insert(QStringLiteral("message_id"), QStringLiteral("queue-unverified:fixture"));
+        check(store.appendEvent(a.id, warning) >= 0 && store.appendEvent(a.id, warning) < 0 &&
+              store.userMessageExists(a.id, QStringLiteral("queue-unverified:fixture")) == std::optional<bool>(true),
+              "queued recovery warnings are deduplicated per conversation");
     }
 
     // --- delete clears the FTS mirror ----------------------------------------

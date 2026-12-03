@@ -76,8 +76,8 @@ async def run(binary):
             current = await admin.call("intent.get", {"session_id":delayed_sid})
             return current if current.get("intent_id") != old.get("intent_id") and current.get("objective") == "Delayed follow-up" else None
         advanced = await wait_for(advanced_intent, 15)
-        ok(bool(advanced) and advanced.get("trigger") == "queue",
-           "the queued turn gets a new conservative intent only when it starts", advanced)
+        ok(bool(advanced) and advanced.get("trigger") == "user",
+           "the queued turn gets its verified user intent only when it starts", advanced)
     except Exception as exc:
         import traceback
         traceback.print_exc()

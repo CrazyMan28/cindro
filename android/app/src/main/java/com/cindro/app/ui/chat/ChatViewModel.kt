@@ -608,7 +608,7 @@ class ChatViewModel(
     private fun fold(ev: BrainEvent) {
         val live = historyReplayed && replayState == null
         val standaloneMessage = ev.kind == "message" &&
-            (ev.role == "teammate" || ev.str("source") in setOf("reminder", "worker_communication"))
+            (ev.role == "teammate" || ev.str("source") in setOf("reminder", "worker_communication", "queue_recovery"))
         // Any live, non-terminal event means the model is working — don't rely on
         // turn_started alone (older daemons never sent one for Claude brains).
         if (live && !standaloneMessage && ev.kind != "final" && ev.kind != "error" && ev.kind !in listOf("usage", "chat_card", "widget_state", "attachment")
