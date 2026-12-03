@@ -167,7 +167,13 @@ int main(int argc, char **argv)
     REQUIRE(expanded);
     for (int cycle = 0; cycle < 8; ++cycle) {
         const int beforeLive = liveCaptures, beforeSequence = bridge.botDesktopSeq("exec");
-        big->setProperty("open", true);
+        REQUIRE(QMetaObject::invokeMethod(big.get(), "show",
+            Q_ARG(QVariant, QVariant(QStringLiteral("exec"))),
+            Q_ARG(QVariant, QVariant(QStringLiteral("Runtime desktop"))),
+            Q_ARG(QVariant, QVariant(QStringLiteral("blob"))),
+            Q_ARG(QVariant, QVariant(QStringLiteral("#f4f4f5"))),
+            Q_ARG(QVariant, QVariant(QStringLiteral("idle"))),
+            Q_ARG(QVariant, QVariant(QStringLiteral("desk")))));
         REQUIRE(until([&] { return liveCaptures > beforeLive && bridge.botDesktopSeq("exec") > beforeSequence &&
             expanded->property("live").toBool() && expanded->property("imageWidth").toInt() >= 1400; }));
         REQUIRE(until([&] {
@@ -176,7 +182,7 @@ int main(int argc, char **argv)
         }));
         REQUIRE(minimumLiveQuality >= 80);
         const int before = captures;
-        big->setProperty("open", false);
+        REQUIRE(QMetaObject::invokeMethod(big.get(), "close"));
         REQUIRE(until([&] { return requestedWidth == 320 && captures > before; }));
         REQUIRE(thumb->property("live").toBool());
     }
