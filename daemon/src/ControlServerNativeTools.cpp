@@ -714,9 +714,11 @@ CanonicalAction ControlServer::nativeToolAction(const SessionRow &row, const QSt
             if (!parent) break;
             const auto bot = botRowOf(ancestor);
             const QString actor = bot ? bot->id : sessionBot(ancestor);
-            if (!actor.isEmpty()) {
-                if (!inheritedActors.contains(actor)) inheritedActors.append(actor);
-                inheritedTasks.insert(actor, effectiveIntent(ancestor).intentId);
+            const auto parentTask = effectiveIntent(ancestor).intentId;
+            for (const auto &identity : QStringList{actor, sessionBot(ancestor)}) {
+                if (identity.isEmpty()) continue;
+                if (!inheritedActors.contains(identity)) inheritedActors.append(identity);
+                inheritedTasks.insert(identity, parentTask);
             }
             ancestor = parent->parentSessionId;
         }

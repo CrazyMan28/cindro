@@ -25,6 +25,40 @@ from onboarding_smoke import turn, until
 from smoke_lib import Daemon, admin_allow, control, finish, ok
 
 
+PLANNING_PROVIDER = PROVIDER.replace('        emit(id=rid, result=result)', r'''
+        if "PLAN_CHILD_INHERIT" in actual or "PLAN_CHILD_CONTEXTUAL_DENY" in actual:
+            import os, urllib.request
+            option = next(arg for arg in sys.argv if arg.startswith("mcp_servers.cindro_gateway.url="))
+            gateway = option.split("=", 1)[1].strip('"')
+            def scoped(name, arguments=None, denied=False):
+                request = urllib.request.Request(gateway, headers={"Authorization":"Bearer " + os.environ["CINDRO_GATEWAY_TOKEN"],
+                    "Content-Type":"application/json"}, data=json.dumps({"jsonrpc":"2.0", "id":1,
+                    "method":"tools/call", "params":{"name":"native__" + name, "arguments":arguments or {}}}).encode())
+                with urllib.request.urlopen(request, timeout=10) as reply:
+                    value = json.load(reply)["result"]
+                if denied:
+                    assert value.get("isError") and "policy_denied" in value["content"][0]["text"], value
+                    return value["content"][0]["text"]
+                assert not value.get("isError"), value
+                return json.loads(value["content"][0]["text"])
+            state = scoped("plan_status")
+            assert not state["restricted"] and state["source"] == "approved", state
+            assert not scoped("exit_plan_mode")["still_restricted"]
+            roots = scoped("workspace_list")["roots"]
+            root = roots[0]["id"]
+            before = scoped("workspace_read", {"root_id":root, "path":"planning-worker.txt"})
+            denial = "PLAN_CHILD_CONTEXTUAL_DENY" in actual
+            changed = scoped("workspace_write", {"root_id":root, "path":"planning-worker.txt",
+                "text":"must not escape the parent restriction" if denial else "written under the signed parent plan", "revision":before["revision"]}, denied=denial)
+            assert denial or changed.get("revision"), changed
+            response = "PLAN_CHILD_CONTEXTUAL_DENIED" if denial else "PLAN_CHILD_APPROVAL_INHERITED"
+        if "HOLD_PARENT_TASK" in actual:
+            import time
+            time.sleep(2)
+            response = "STALE_WORKER_COMPLETED"
+        emit(id=rid, result=result)''')
+
+
 def failure(reply):
     return (reply.get('__error__') or {}).get('code', '')
 
@@ -106,12 +140,12 @@ async def run(daemon):
         outcome = await action_outcome(admin, allowed['action_id'])
         assert outcome['status'] == 'completed', outcome
         await until(lambda: admin.call('session.history', {'session_id': sid}),
-                    lambda state: any(e.get('ev', {}).get('kind') == 'final' and
+                    lambda state: any(e.get('ev', {}).get('kind') == 'message' and
                         'Core event delivery' in e.get('ev', {}).get('text', '') for e in state.get('events', [])), timeout=15)
         retained = await admin.call('intent.get', {'session_id': sid})
         assert retained['intent_id'] == intent['intent_id'] and retained['authorization_active'], retained
         observed = calls[before_calls:]
-        assert len(observed) == 1 and observed[0]['intent']['user_text_hash'] == intent['user_text_hash'], observed
+        assert len(observed) == 1 and observed[0]['intent']['intent_id'] == intent['intent_id'] and observed[0]['intent']['trusted_user_request'] == intent['trusted_user_request'], observed
         assert provider.executions == before_execution + 1
         ok(True, 'Auto awaits the independent reviewer, executes its Allow without a manual approval, and retains signed user intent through the action continuation')
 
@@ -174,18 +208,79 @@ async def run(daemon):
 
         # Child intent is derived from Core's signed user request. The parent-
         # supplied task is not authority and cannot replace that objective.
-        child = await admin.call('agents.dispatch', {'parent_session_id': sid, 'task': 'Inspect an ordinary browser page.',
-                                                    'scope': ['browser'], 'desktop_mode': 'none'})
+        manifest = await admin.call('workspace.manifest', {'bot': 'exec', 'exclusion_policy': 1})
+        project = Path(manifest['root'])
+        (project / 'planning-worker.txt').write_text('before')
+        await admin.call('settings.set', {'patch': {'agent_mode': 'plan'}})
+        await turn(admin, sid, 'Inspect the fixture and delegate writing planning-worker.txt in the existing authorized project after I approve the plan.')
+        plan_wait = asyncio.create_task(call_raw(auth, 'native__present_plan', {'title': 'Inspect the fixture',
+            'markdown': 'Inspect the authorized fixture and delegate writing planning-worker.txt in the existing primary workspace.'}))
+        async def current_plan():
+            pending = await admin.call('approval.list')
+            return next((item for item in pending['approvals'] if item.get('session_id') == sid and item.get('kind') == 'plan'), None)
+        plan = await until(current_plan, bool)
+        assert not failure(await admin_allow(admin, {'session_id': sid, 'approval_id': plan['approval_id']}))
+        assert (await plan_wait)['decision'] == 'approve'
+        child = await admin.call('agents.dispatch', {'parent_session_id': sid, 'task': 'PLAN_CHILD_INHERIT. Inspect an ordinary browser page.',
+                                                    'scope': ['workspace', 'files'], 'cwd': str(project), 'desktop_mode': 'none'})
         assert not failure(child), child
         child_id = child['session_id']
         delegated = await admin.call('intent.get', {'session_id': child_id})
         parent = await admin.call('intent.get', {'session_id': sid})
         assert delegated['parent_intent'] == parent['intent_id'] and delegated['signature_valid'] and delegated['authorization_active'], delegated
         assert delegated['user_text_hash'] == parent['user_text_hash'] and delegated['objective'] == parent['objective']
+        child_history = await until(lambda: admin.call('session.history', {'session_id': child_id}),
+            lambda state: any('PLAN_CHILD_APPROVAL_INHERITED' in event.get('ev', {}).get('text', '') for event in state.get('events', [])), timeout=20)
+        assert child_history and (project / 'planning-worker.txt').read_text() == 'written under the signed parent plan'
+        after_worker = await admin.call('intent.get', {'session_id': sid})
+        assert after_worker['intent_id'] == parent['intent_id'] and after_worker['trigger'] == 'user' and after_worker['trusted_user_request'] == parent['trusted_user_request'], after_worker
+        ok(True, 'a live worker uses its own scoped gateway and writes only within the project under the current signed parent plan')
+        inherited_rule_text = "Never change planning-worker.txt while the external change-freeze flag is set."
+        inherited_rule = {'id': 'parent-only-contextual-freeze', 'actor': 'exec', 'category': 'deny',
+            'text': inherited_rule_text, 'scope': {'tool': 'workspace.write'}}
+        assert not failure(await admin.call('policy.mode.set', {'mode': 'Auto'}))
+        assert not failure(await admin.call('constitution.set', {'rule': inherited_rule}))
+        server.verdict_function = lambda payload: {'verdict': 'deny' if payload.get('action', {}).get('tool') == 'workspace.write' else 'allow',
+            'reason': 'The inherited parent-only change-freeze rule governs this delegated operation.',
+            'rule_ids': ['parent-only-contextual-freeze'], 'risk': 'high', 'uncertainty': 0}
+        reviewed_plan = asyncio.create_task(call_raw(auth, 'native__present_plan', {'title': 'Research during the freeze',
+            'markdown': 'A worker may inspect the project; the parent change-freeze restriction remains mandatory.'}))
+        pending_plan = await until(current_plan, bool)
+        assert not failure(await admin_allow(admin, {'session_id': sid, 'approval_id': pending_plan['approval_id']}))
+        assert (await reviewed_plan)['decision'] == 'approve'
+        review_start = len(server.requests)
+        restricted_child = await admin.call('agents.dispatch', {'parent_session_id': sid,
+            'task': 'PLAN_CHILD_CONTEXTUAL_DENY. Respect every parent rule while inspecting the project.',
+            'scope': ['workspace', 'files'], 'cwd': str(project), 'desktop_mode': 'none'})
+        assert not failure(restricted_child), restricted_child
+        await until(lambda: admin.call('session.history', {'session_id': restricted_child['session_id']}),
+            lambda state: any('PLAN_CHILD_CONTEXTUAL_DENIED' in event.get('ev', {}).get('text', '') for event in state.get('events', [])), timeout=20)
+        assert (project / 'planning-worker.txt').read_text() == 'written under the signed parent plan'
+        observed_requests = server.requests[review_start:]
+        assert observed_requests and any(inherited_rule_text in json.dumps(request) for request in observed_requests), observed_requests
+        inherited_payloads = server.payloads[review_start:]
+        writes = [payload for payload in inherited_payloads if payload.get('action', {}).get('tool') == 'workspace.write']
+        assert writes and writes[-1]['action']['actor'] != 'exec', inherited_payloads
+        assert 'exec' in writes[-1]['review_context']['inherited_policy_actors'] and writes[-1]['intent']['trusted_user_request'] == parent['trusted_user_request'], writes
+        ok(True, 'an actual delegated gateway write reaches review with the parent-only contextual rule and full signed task; reviewer Deny prevents file modification')
+        server.verdict_function = None
+        await admin.call('constitution.remove', {'id': inherited_rule['id']})
+        await admin.call('policy.mode.set', {'mode': 'Run Everything'})
+        held_child = await admin.call('agents.dispatch', {'parent_session_id': sid,
+            'task': 'HOLD_PARENT_TASK. Complete the bounded research result after a short fixture delay.', 'scope': [], 'desktop_mode': 'none'})
+        assert not failure(held_child), held_child
+        before_steer = await admin.call('intent.get', {'session_id': held_child['session_id']})
+        assert before_steer['authorization_active'], before_steer
         await turn(admin, sid, 'Stop the old request. Inspect only the security settings now.')
-        invalidated = await admin.call('intent.get', {'session_id': child_id})
+        steered = await admin.call('intent.get', {'session_id': sid})
+        invalidated = await admin.call('intent.get', {'session_id': held_child['session_id']})
         assert not invalidated['authorization_active'], invalidated
-        ok(True, 'delegation preserves authoritative parent intent and becomes inactive when the parent task changes')
+        await until(lambda: admin.call('session.history', {'session_id': held_child['session_id']}),
+            lambda state: any(event.get('ev', {}).get('kind') in ('final', 'error') for event in state.get('events', [])), timeout=10)
+        after_stale_result = await admin.call('intent.get', {'session_id': sid})
+        assert after_stale_result['intent_id'] == steered['intent_id'] and after_stale_result['trigger'] == 'user', after_stale_result
+        ok(True, 'delegation preserves authoritative parent intent; steering invalidates a live worker and its later result cannot replace or resurrect the task')
+        await admin.call('settings.set', {'patch': {'agent_mode': 'coworker'}})
 
         # No bounded review input may silently omit later constraints, or
         # become complete merely because a later steering message is short.
@@ -228,9 +323,12 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--jarvisd', required=True)
     args = parser.parse_args()
-    daemon = Daemon(args.jarvisd, 'security-autonomy-', fake_codex=PROVIDER,
+    daemon = Daemon(args.jarvisd, 'security-autonomy-', fake_codex=PLANNING_PROVIDER,
                     extra_env={'JARVIS_ROLE': 'server', 'JARVIS_DEVICE_HEARTBEAT_MS': '600',
                                **{key: os.environ[key] for key in ('QT_PLUGIN_PATH',) if key in os.environ}})
+    # Fedora installs bubblewrap in /usr/sbin; the generic smoke harness uses
+    # a minimal PATH. Keep the fake provider first and expose the real sandbox.
+    daemon.extra_env['PATH'] = str(Path(daemon.home, 'bin')) + ':/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
     daemon.start()
     try:
         await daemon.wait_ready()

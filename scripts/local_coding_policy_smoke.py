@@ -188,8 +188,13 @@ async def run(daemon, model):
         action = await call(auth, "workspace_test", {"root_id": root, "recipe": "make", "continuation": "silent"})
         assert isinstance(action, dict) and action.get("action_id"), action
         outcome = await action_outcome(admin, action["action_id"])
-        ok(outcome.get("status") == "completed" and outcome.get("result", {}).get("passed") is True,
-           "offline test recipe executes within the signed local project snapshot", outcome)
+        # Administrative action views hide private recipe output. Retrieve it
+        # through the same authenticated conversation capability as the model.
+        visible = await call(auth, "action_get", {"action_id": action["action_id"]})
+        result = visible.get("action", {}) if isinstance(visible, dict) else {}
+        ok(outcome.get("status") == "completed" and result.get("result", {}).get("passed") is True
+           and "project-tests-passed" in result.get("result", {}).get("output", ""),
+           "offline test recipe executes and returns its actual result through the authorized conversation", visible)
     else:
         print("SKIP offline recipe: this Core lacks the existing bubblewrap/prlimit backend", flush=True)
 

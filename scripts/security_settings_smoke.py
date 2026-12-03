@@ -46,10 +46,10 @@ async def smoke(d):
 
         # New reviewer credentials are isolated from every acting provider pool.
         for provider in ("openai", "anthropic", "gemini"):
-            await admin.call("judge.profile.set", {"profile": {"provider": provider, "model": "fixture-model"},
+            saved_profile = await admin.call("judge.profile.set", {"profile": {"provider": provider, "model": "fixture-model"},
                 "api_key": "fixture-reviewer-only-credential"})
             keys = (await admin.call("settings.get")).get("api_keys_set", {})
-            ok(keys.get(provider) is not True and any(k.startswith("judge_") and v for k, v in keys.items()),
+            ok(keys.get(provider) is not True and saved_profile.get("health", {}).get("state") == "untested",
                f"saving a {provider} reviewer key never configures the acting provider credential pool")
         await admin.call("judge.profile.set", {"clear": True})
         bot = (await admin.call("bots.hire", {"bot": {"name": "Plan diagnostics fixture"}})).get("bot", {})

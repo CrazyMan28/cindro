@@ -164,7 +164,7 @@ async def history(rpc, sid):
 
 async def turn(rpc, sid, text, timeout=40):
     before = len(await history(rpc, sid))
-    result = await rpc.call("session.send", {"session_id": sid, "text": text, "request_id": f"setup-{before}-{text[:30]}"})
+    result = await rpc.call("session.send", {"session_id": sid, "text": text, "request_id": f"setup-{sid}-{before}-{text[:30]}"})
     if rejected(result):
         raise AssertionError(result)
     async def recent():

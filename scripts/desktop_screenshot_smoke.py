@@ -20,7 +20,7 @@ from PIL import Image
 
 from chat_widgets_smoke import mcp
 from onboarding_smoke import FIXTURE
-from smoke_lib import Daemon, FAKE_CODEX_ECHO, control, find_jarvisd, finish, ok, pair_device, wait_for
+from smoke_lib import Daemon, FAKE_CODEX_LEGACY_ECHO, control, find_jarvisd, finish, ok, pair_device, wait_for
 
 
 SHARE = "computer_use__share_desktop_screenshot"
@@ -146,7 +146,7 @@ if __name__ == "__main__":
     binary = str(Path(binary).resolve())
     pass_through = ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "JARVIS_ENGINE_DIR", "UV_PROJECT_ENVIRONMENT", "UV_NO_SYNC", "CINDRO_DESKTOP_RUNTIME_ASSETS")
     environment = {key: os.environ[key] for key in pass_through if key in os.environ}
-    codex = FAKE_CODEX_ECHO.rsplit("exit 0", 1)[0] + 'exec python3 "$HOME/bin/codex_app_server.py" "$@"\n'
+    codex = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + 'exec python3 "$HOME/bin/codex_app_server.py" "$@"\n'
     lab = Daemon(binary, "cindro-screenshot-", fake_codex=codex,
                  extra_env={**environment, "JARVIS_ROLE": "server"})
     Path(lab.home, "bin", "codex_app_server.py").write_text(FIXTURE)

@@ -4391,14 +4391,32 @@ void ControlServer::wakeParentForSubagent(const QString &childSid)
         const QString status = failed ? QStringLiteral("failed") : actionFailed
             ? QStringLiteral("completed_with_action_issues") : QStringLiteral("completed");
         const QString summary = Redactor::redact(subagentSummary(childSid)).left(2500);
-        if (!enqueueStructuredEvent(parentSid, QStringLiteral("worker.completed:") + childSid,
-            {{QStringLiteral("event"), QStringLiteral("worker.completed")},
-             {QStringLiteral("source"), QStringLiteral("core.worker")},
-             {QStringLiteral("worker_session_id"), childSid}, {QStringLiteral("worker_name"), row->agent},
-             {QStringLiteral("status"), status}, {QStringLiteral("body"), summary},
-             {QStringLiteral("action_outcomes"), outcomes},
-             {QStringLiteral("continuation_failed"), continuationFailed}}))
-            return;
+        const auto childIntent = effectiveIntent(childSid);
+        const auto parentIntent = effectiveIntent(parentSid);
+        const bool resumesTask = !childIntent.parentIntent.isEmpty() &&
+            childIntent.parentIntent == parentIntent.intentId;
+        if (resumesTask) {
+            // A worker result resumes exactly the signed task that delegated
+            // it. Summary text is untrusted data and never new user authority.
+            if (!enqueueStructuredEvent(parentSid, QStringLiteral("worker.completed:") + childSid,
+                {{QStringLiteral("event"), QStringLiteral("worker.completed")},
+                 {QStringLiteral("source"), QStringLiteral("core.worker")},
+                 {QStringLiteral("worker_session_id"), childSid}, {QStringLiteral("worker_name"), row->agent},
+                 {QStringLiteral("status"), status}, {QStringLiteral("body"), summary},
+                 {QStringLiteral("action_outcomes"), outcomes},
+                 {QStringLiteral("continuation_failed"), continuationFailed},
+                 {QStringLiteral("continuation"), QStringLiteral("wait")},
+                 {QStringLiteral("task_id"), parentIntent.intentId},
+                 {QStringLiteral("task_origin"), parentIntent.trigger},
+                 {QStringLiteral("objective"), parentIntent.objective},
+                 {QStringLiteral("task_scope"), parentIntent.toJson()}}))
+                return;
+        } else {
+            // A completed old task remains inspectable in its worker history.
+            // It cannot wake a new task and replace its authoritative request.
+            m_audit.record(QStringLiteral("worker.stale_result"), true, QStringLiteral("low"),
+                QStringLiteral("Completed worker did not resume a changed or expired parent task."), parentSid);
+        }
         m_subagentPendingWake.remove(childSid);
         releaseWorkerDesktop(childSid);
         if (const auto worker = botRowOf(childSid))
@@ -16537,8 +16555,12 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
         for (int depth = 0; ancestor && depth < 8; ++depth) {
             const auto bot = botRowOf(ancestor->id);
             const QString actor = bot ? bot->id : sessionBot(ancestor->id);
-            identities.append(actor);
-            tasks.insert(actor, effectiveIntent(ancestor->id).intentId);
+            const auto parentTask = effectiveIntent(ancestor->id).intentId;
+            for (const auto &identity : QStringList{actor, sessionBot(ancestor->id)}) {
+                if (identity.isEmpty()) continue;
+                if (!identities.contains(identity)) identities.append(identity);
+                tasks.insert(identity, parentTask);
+            }
             ancestor = m_store.get(ancestor->parentSessionId);
         }
         a.reviewContext.insert(QStringLiteral("inherited_policy_actors"), identities);

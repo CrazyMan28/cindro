@@ -478,6 +478,7 @@ bool PolicyEngine::ruleMatches(const PolicyRule &r, const CanonicalAction &a, qi
         const auto tasks = a.reviewContext.value(QStringLiteral("inherited_policy_tasks")).toObject();
         for (const auto &entry : ancestors) {
             view.actor = entry.toString();
+            view.verifiedBotId = view.actor;
             view.actorKind = QStringLiteral("agent");
             view.task = tasks.value(view.actor).toString();
             if (!view.actor.isEmpty() && ruleMatches(r, view, nowMs)) return true;
@@ -495,7 +496,8 @@ bool PolicyEngine::ruleMatches(const PolicyRule &r, const CanonicalAction &a, qi
             !(a.tool == QStringLiteral("calendar.event.create") && globMatch(tool, QStringLiteral("calendar.create"))))
             return false;
     }
-    if (m.contains(QStringLiteral("agent")) && !globMatch(m.value(QStringLiteral("agent")).toString(), a.actor))
+    if (m.contains(QStringLiteral("agent")) && !globMatch(m.value(QStringLiteral("agent")).toString(), a.actor) &&
+        (a.verifiedBotId.isEmpty() || !globMatch(m.value(QStringLiteral("agent")).toString(), a.verifiedBotId)))
         return false;
     if (m.contains(QStringLiteral("actor_kind")) && m.value(QStringLiteral("actor_kind")).toString() != a.actorKind)
         return false;

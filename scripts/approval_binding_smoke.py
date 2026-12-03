@@ -34,8 +34,8 @@ def err(r: dict) -> str:
     return (r.get("__error__") or {}).get("code", "")
 
 
-async def ask(eng, action, q="send it?"):
-    return await adm.call("approval.request", {"session_id": "", "kind": "tool", "question": q,
+async def ask(rpc, action, q="send it?"):
+    return await rpc.call("approval.request", {"session_id": "", "kind": "tool", "question": q,
                                                "action": action, "timeout_ms": 60000})
 
 

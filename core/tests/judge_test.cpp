@@ -303,6 +303,13 @@ int main(int argc, char **argv)
           "a signed delegate must review the parent's contextual restrictions and send the actual rule text");
     check(CanonicalAction::fromJson({{"review_context", delegated.reviewContext}}).reviewContext.isEmpty(),
           "RPC input cannot attest inherited policy identities");
+    auto executive = delegated;
+    executive.actor = "cindro";
+    executive.verifiedBotId = "parent";
+    executive.reviewContext = {};
+    check(inherited.hasSemanticRules(&executive), "bot-scoped rules use the executor's actual bot ID alongside legacy actor aliases");
+    const auto forgedBot = CanonicalAction::fromJson({{"actor", "cindro"}, {"verified_bot_id", "parent"}});
+    check(forgedBot.verifiedBotId.isEmpty(), "RPC JSON cannot attest a bot identity for scoped rules");
     PolicyRule parentDeny;
     parentDeny.layer = "deny";
     parentDeny.match = {{"agent", "parent"}, {"tool", "workspace.*"}};

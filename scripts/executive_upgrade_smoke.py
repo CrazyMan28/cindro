@@ -10,12 +10,12 @@ import sqlite3
 import uuid
 
 from onboarding_smoke import FIXTURE, start, until
-from smoke_lib import Daemon, FAKE_CODEX_ECHO, control, pair_device
+from smoke_lib import Daemon, FAKE_CODEX_LEGACY_ECHO, control, pair_device
 
 
 def fixture():
     # v0.12.141 uses codex exec for normal chat and app-server for setup.
-    return FAKE_CODEX_ECHO.rsplit("exit 0", 1)[0] + 'exec python3 "$HOME/bin/codex_app_server.py" "$@"\n'
+    return FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + 'exec python3 "$HOME/bin/codex_app_server.py" "$@"\n'
 
 
 async def history(rpc, sid):
