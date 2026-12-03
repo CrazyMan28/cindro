@@ -43,7 +43,7 @@
 - [ ] Reuse event bus and scheduler for scoped, deduplicated, cooled down, budgeted proactive investigations with recorded triggers and no self-granted permissions or recursive wake loops.
 - [ ] Add meaningful automated coverage for concurrency, stale revisions, revocation, ownership, restart, deduplication, redaction, cancellation, approval visibility, cross-device replay and mode switching. Run relevant Core, daemon, desktop and Android checks.
 - [ ] Run the real acceptance scenarios in REQUEST.md, including 20 actual tool calls, active mode switching, concurrent conversation, steering, proactive creation, waiting, reconnect/restart and cancellation. Record actual provider turns and proactive wakeups versus baseline. Separate authenticated providers, fixtures, emulators and physical-device evidence; never claim unavailable checks passed.
-- [ ] Update architecture/acceptance documentation and missing nonduplicate issues; use the single permitted reviewer, address findings and request re-review. Run hosted CI, open a PR against main and merge only when required checks and approvals permit.
+- [ ] Update architecture/acceptance documentation and missing nonduplicate issues; use the single permitted reviewer, address findings and request re-review. Open a PR against main after local verification; stop there without monitoring remote CI.
 
 ## Progress ledger
 
