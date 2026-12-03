@@ -79,6 +79,10 @@ async def verify(daemon):
                                          {"role": "phone", "kind": "phone"})
     call = await binary_rpc(client)
     try:
+        # The shared daemon fixture starts with computer use disabled. Enable
+        # the disposable lab through the same administrator setting as the UI.
+        enabled = await admin.call("settings.set", {"patch": {"let_jarvis_use_computer": True}})
+        assert "__error__" not in enabled, enabled
         created = await admin.call("session.create", {"profile": "coworker", "target": "agent", "title": "Desktop relay lab"},
                                    timeout=60)
         assert "__error__" not in created, created
