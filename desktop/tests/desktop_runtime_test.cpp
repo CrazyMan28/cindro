@@ -1,0 +1,214 @@
+#include "Bridge.h"
+#include "DesktopRelay.h"
+#include "FrameProvider.h"
+#include <QBuffer>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPainter>
+#include <QQmlApplicationEngine>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QSettings>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QUrlQuery>
+#include <QWebSocket>
+#include <QWebSocketServer>
+#include <cstdio>
+#include <memory>
+
+static bool until(const std::function<bool()> &condition, int timeout = 8000)
+{
+    QElapsedTimer clock;
+    clock.start();
+    while (!condition() && clock.elapsed() < timeout) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(5);
+    }
+    return condition();
+}
+#define REQUIRE(c) do { if (!(c)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (false)
+
+static QObject *stream(QObject *root)
+{
+    if (root->metaObject()->indexOfProperty("watched") >= 0) return root;
+    for (auto *child : root->children()) if (auto *found = stream(child)) return found;
+    return nullptr;
+}
+
+int main(int argc, char **argv)
+{
+    QTemporaryDir home;
+    qputenv("JARVIS_CONFIG_DIR", home.path().toUtf8());
+    qputenv("JARVIS_DATA_DIR", (home.path() + "/data").toUtf8());
+    qputenv("XDG_DATA_HOME", (home.path() + "/data").toUtf8());
+    QGuiApplication app(argc, argv);
+    QCoreApplication::setOrganizationName("CindroRuntimeTest");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home.path());
+
+    QTcpServer capture;
+    REQUIRE(capture.listen(QHostAddress::LocalHost));
+    int captures = 0, requestedWidth = 0, requestedQuality = 0;
+    QObject::connect(&capture, &QTcpServer::newConnection, &capture, [&] {
+        auto *socket = capture.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+            auto request = socket->property("request").toByteArray() + socket->readAll();
+            socket->setProperty("request", request);
+            if (!request.contains("\r\n\r\n") || socket->property("answered").toBool()) return;
+            socket->setProperty("answered", true);
+            const QUrlQuery query(QUrl(QString::fromLatin1(request.split(' ').value(1))));
+            requestedWidth = query.queryItemValue("width").toInt();
+            requestedQuality = query.queryItemValue("quality").toInt();
+            QImage image(1600, 1000, QImage::Format_RGB32);
+            image.fill(Qt::white);
+            QPainter painter(&image);
+            painter.setPen(Qt::black);
+            painter.drawText(30, 50, "Readable desktop fixture: ABC 0123456789");
+            painter.end();
+            if (requestedWidth < image.width()) image = image.scaledToWidth(requestedWidth, Qt::SmoothTransformation);
+            QByteArray jpeg;
+            QBuffer buffer(&jpeg);
+            buffer.open(QIODevice::WriteOnly);
+            image.save(&buffer, "JPEG", requestedQuality);
+            socket->write("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                QByteArray::number(jpeg.size()) + "\r\nConnection: close\r\n\r\n" + jpeg);
+            socket->disconnectFromHost();
+            ++captures;
+        });
+    });
+    jarvis::DesktopRelay relay;
+    QWebSocketServer server("Runtime fixture", QWebSocketServer::NonSecureMode);
+    REQUIRE(server.listen(QHostAddress::LocalHost));
+    QFile config(home.filePath("config.toml"));
+    REQUIRE(config.open(QIODevice::WriteOnly));
+    config.write("[ports]\ncontrol = " + QByteArray::number(server.serverPort()) + "\n");
+    config.close();
+    QFile token(home.filePath("control_token"));
+    REQUIRE(token.open(QIODevice::WriteOnly)); token.write("fixture"); token.close();
+    QPointer<QWebSocket> peer;
+    int watches = 0, removes = 0, liveWatches = 0, cap = 1920;
+    QObject::connect(&server, &QWebSocketServer::newConnection, &server, [&] {
+        auto *socket = server.nextPendingConnection();
+        peer = socket;
+        QObject::connect(socket, &QWebSocket::disconnected, &relay, [&, socket] { relay.forget(socket); socket->deleteLater(); });
+        QObject::connect(socket, &QWebSocket::textMessageReceived, &relay, [&, socket](const QString &text) {
+            const auto req = QJsonDocument::fromJson(text.toUtf8()).object();
+            const auto method = req.value("method").toString();
+            const auto params = req.value("params").toObject();
+            QJsonObject result;
+            int delay = 0;
+            if (method == "desktop.watch") {
+                const bool live = params.value("mode") == "live";
+                auto policy = jarvis::DesktopRelay::limit(live, params.value("width").toInt(), params.value("fps").toInt());
+                policy.width = qMin(policy.width, cap);
+                const QString id = relay.watch(socket, policy, [&] {
+                    jarvis::AgentDesktopInfo info;
+                    info.up = true; info.ownerKey = "fixture-desk"; info.swaysock = "fixture-socket";
+                    info.port = capture.serverPort(); info.bearer = "fixture-capture-token";
+                    return info;
+                }, [&] { ++removes; }, {});
+                result = {{"watch_id", id}, {"mode", live ? "live" : "thumb"}, {"width", policy.width}, {"fps", policy.fps}};
+                ++watches; if (live) ++liveWatches;
+                delay = 100; // Exercise close/reopen while watch creation is in flight.
+            } else if (method == "desktop.unwatch") {
+                result.insert("removed", relay.unwatch(socket, params.value("watch_id").toString()));
+            }
+            const QJsonObject reply{{"v", 1}, {"id", req.value("id")}, {"ok", true}, {"result", result}};
+            QTimer::singleShot(delay, socket, [socket, reply] {
+                socket->sendTextMessage(QString::fromUtf8(QJsonDocument(reply).toJson(QJsonDocument::Compact)));
+            });
+        });
+    });
+    QQmlApplicationEngine engine;
+    auto *provider = new FrameProvider;
+    engine.addImageProvider("jarvisframe", provider);
+    Bridge bridge;
+    bridge.setFrameProvider(provider);
+    engine.rootContext()->setContextProperty("bridge", &bridge);
+    engine.rootContext()->setContextProperty("reducedMotionDefault", true);
+    bridge.connectToDaemon();
+    REQUIRE(until([&] { return bridge.isConnected(); }));
+    QQuickWindow window;
+    window.resize(1500, 950);
+    window.show();
+
+    QQmlComponent thumbComponent(&engine);
+    thumbComponent.loadFromModule("CindroSidebar", "BotDeskThumb");
+    std::unique_ptr<QObject> thumb(thumbComponent.createWithInitialProperties({{"botId", "exec"}, {"width", 112}, {"height", 70}}));
+    if (!thumb) std::fprintf(stderr, "%s\n", qPrintable(thumbComponent.errorString()));
+    REQUIRE(thumb);
+    qobject_cast<QQuickItem *>(thumb.get())->setParentItem(window.contentItem());
+    REQUIRE(until([&] { return thumb->property("live").toBool(); }));
+    REQUIRE(thumb->property("imageWidth").toInt() == 320);
+
+    QQmlComponent bigComponent(&engine);
+    bigComponent.loadFromModule("CindroSidebar", "BigView");
+    std::unique_ptr<QObject> big(bigComponent.createWithInitialProperties({{"botId", "exec"}, {"width", 1500}, {"height", 950}}));
+    if (!big) std::fprintf(stderr, "%s\n", qPrintable(bigComponent.errorString()));
+    REQUIRE(big);
+    qobject_cast<QQuickItem *>(big.get())->setParentItem(window.contentItem());
+    auto *expanded = stream(big.get());
+    REQUIRE(expanded);
+    for (int cycle = 0; cycle < 8; ++cycle) {
+        big->setProperty("open", true);
+        REQUIRE(until([&] { return expanded->property("live").toBool() && expanded->property("imageWidth").toInt() >= 1400; }));
+        REQUIRE(requestedQuality >= 80);
+        const int before = captures;
+        big->setProperty("open", false);
+        REQUIRE(until([&] { return requestedWidth == 320 && captures > before; }));
+        REQUIRE(thumb->property("live").toBool());
+    }
+    thumb->setProperty("active", false);
+    // Recreate the provider slot: image sequence URLs must not alias an old slot.
+    const int oldSequence = bridge.botDesktopSeq("exec");
+    big->setProperty("open", true);
+    big->setProperty("open", false);
+    big->setProperty("open", true);
+    REQUIRE(until([&] { return expanded->property("live").toBool() && bridge.botDesktopSeq("exec") > oldSequence; }));
+    // A packaged client accepts an older Core's negotiated cap instead of
+    // throwing every successful watch away and remaining blank forever.
+    cap = 960;
+    big->setProperty("open", false);
+    big->setProperty("open", true);
+    REQUIRE(until([&] { return expanded->property("live").toBool() && expanded->property("imageWidth").toInt() == 960; }));
+    big->setProperty("open", false);
+    REQUIRE(until([&] { return removes == watches; }));
+    REQUIRE(!bridge.botDesktopUp("exec"));
+
+    // A legacy expanded view borrows the mirror while the thumbnail already
+    // owns it. Hiding/destroying either view must release only its own lease.
+    bridge.openSession("fixture-session");
+    QObject preview;
+    auto expandedOwner = std::make_unique<QObject>();
+    bridge.watchMirror(&preview, true, 320);
+    bridge.watchMirror(expandedOwner.get(), true, 1600);
+    REQUIRE(until([&] { return bridge.frameSeq() > 0; }));
+    bridge.watchMirror(&preview, false);
+    REQUIRE(bridge.mirroring());
+    int seq = bridge.frameSeq();
+    REQUIRE(until([&] { return bridge.frameSeq() > seq; }));
+    expandedOwner.reset();
+    REQUIRE(!bridge.mirroring());
+
+    // A disconnect invalidates socket-owned watches and all QML render state.
+    cap = 1920;
+    big->setProperty("open", true);
+    REQUIRE(until([&] { return expanded->property("live").toBool(); }));
+    peer->close();
+    REQUIRE(until([&] { return !expanded->property("live").toBool(); }));
+    REQUIRE(until([&] { return bridge.isConnected() && expanded->property("live").toBool(); }, 12000));
+    big.reset(); thumb.reset();
+    REQUIRE(until([&] { return removes == watches; }));
+    std::printf("desktop_runtime_test: PASS (%d watches, %d releases, %d captures, %d live watches)\n", watches, removes, captures, liveWatches);
+    return 0;
+}

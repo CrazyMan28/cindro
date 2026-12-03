@@ -843,6 +843,7 @@ void Bridge::onSessionReady()
         createSession(QString(), QString(), QString());
     if (m_remoteMode) {
         m_liveTicks = 0;
+        request(QStringLiteral("devices.overview"), {}, QStringLiteral("__desktop_role__"));
         m_pingSentMs = QDateTime::currentMSecsSinceEpoch();
         request(QStringLiteral("ping"), {}, QStringLiteral("__latency__"));
         probeLaptopClaude();
@@ -963,6 +964,7 @@ void Bridge::onDisconnected()
     m_actionInspections.clear();
     setCoworkerBrowserEndpoint(0, {});
     m_remoteAuthed = false;
+    m_remoteRole.clear();
     m_mirrorRelayWatch.clear();
     m_mirrorRelaySession.clear();
     m_mirrorRelayPending = 0;
@@ -4099,8 +4101,36 @@ void Bridge::refreshRemoteMirror()
     if (session.isEmpty() || !m_mirrorRelayWatch.isEmpty() || m_mirrorRelayPending || now < m_mirrorRetryAfter)
         return;
     m_mirrorRelayPending = request(QStringLiteral("desktop.watch"), {{QStringLiteral("session_id"), session},
+                                                                      {QStringLiteral("width"), m_mirrorWidth},
                                                                       {QStringLiteral("mode"), QStringLiteral("live")}},
                                    QStringLiteral("__deskmirror__"));
+}
+
+void Bridge::watchMirror(QObject *viewer, bool on, int width)
+{
+    if (!viewer) return;
+    auto it = m_mirrorViewers.find(viewer);
+    if (!on) {
+        if (it == m_mirrorViewers.end()) return;
+        disconnect(it->destroyed);
+        m_mirrorViewers.erase(it);
+    } else if (it == m_mirrorViewers.end()) {
+        m_mirrorViewers.insert(viewer, {qBound(320, width, 1920),
+            connect(viewer, &QObject::destroyed, this, [this, viewer] { watchMirror(viewer, false); })});
+    } else {
+        it->width = qBound(320, width, 1920);
+    }
+    int wanted = 320;
+    for (const auto &entry : std::as_const(m_mirrorViewers)) wanted = qMax(wanted, entry.width);
+    if (wanted != m_mirrorWidth) {
+        m_mirrorWidth = wanted;
+        stopDesktopRelay(m_mirrorRelayWatch);
+        m_mirrorRelayWatch.clear();
+        m_mirrorRelayPending = 0; // Late replies release their own watch.
+        m_mirrorRetryAfter = 0;
+    }
+    if (m_mirrorViewers.isEmpty()) mirrorStop();
+    else { mirrorStart(); refreshRemoteMirror(); }
 }
 
 void Bridge::mirrorStart()
@@ -4114,6 +4144,7 @@ void Bridge::mirrorStart()
 
 void Bridge::mirrorStop()
 {
+    if (!m_mirrorViewers.isEmpty()) return;
     if (!m_mirroring && !m_frameTimer->isActive())
         return;
     m_frameTimer->stop();
@@ -4146,8 +4177,11 @@ void Bridge::watchBotDesktop(const QString &botId, bool on, bool wake)
             return;
         if (wake)
             --it->wakeRefs;
-        if (--it->refs > 0)
+        if (--it->refs > 0) {
+            it->idleTicks = 0;
+            botDeskTick(botId);
             return;
+        }
         if (!m_remoteMode)
             removeWidgetViewer(scope);
         if (it->timer) it->timer->deleteLater();
@@ -4165,6 +4199,7 @@ void Bridge::watchBotDesktop(const QString &botId, bool on, bool wake)
             ++it->wakeRefs;
             it->idleTicks = 0;
         }
+        botDeskTick(botId);
         return;
     }
     if (!m_remoteMode)
@@ -4197,14 +4232,21 @@ bool Bridge::botDesktopUp(const QString &botId) const
     return it != m_botDesks.constEnd() && it->up;
 }
 
+int Bridge::botDesktopSeq(const QString &botId) const
+{
+    const auto it = m_botDesks.constFind(botId);
+    return it != m_botDesks.cend() && it->up ? it->seq : 0;
+}
+
 void Bridge::setBotDesktopQuality(const QString &botId, int width, int fps)
 {
     auto desk = m_botDesks.find(botId);
     if (desk == m_botDesks.end()) return;
-    desk->liveWidth = qBound(320, width, 960);
-    desk->liveFps = qBound(1, fps, 4);
-    stopDesktopRelay(desk->relayWatch);
-    desk->relayWatch.clear();
+    width = qBound(320, width, 1920);
+    fps = qBound(1, fps, 4);
+    if (desk->liveWidth == width && desk->liveFps == fps) return;
+    desk->liveWidth = width;
+    desk->liveFps = fps;
     desk->idleTicks = 0;
     botDeskTick(botId);
 }
@@ -4221,14 +4263,18 @@ void Bridge::botDeskTick(const QString &botId)
         emit botDesktopChanged(botId, false);
     }
     const bool live = it->wakeRefs > 0;
-    if (!it->relayWatch.isEmpty() && it->relayLive == live && !stale) return;
+    const int width = live ? it->liveWidth : 320, fps = live ? it->liveFps : 1;
+    if (!it->relayWatch.isEmpty() && it->relayLive == live &&
+        it->requestedWidth == width && it->requestedFps == fps && !stale) return;
     stopDesktopRelay(it->relayWatch);
     it->relayWatch.clear();
     if (it->idleTicks++ % 12 != 0) return;
+    it->requestedWidth = width;
+    it->requestedFps = fps;
     it->relayPending = request(QStringLiteral("desktop.watch"),
         {{QStringLiteral("bot_id"), botId},
          {QStringLiteral("mode"), live ? QStringLiteral("live") : QStringLiteral("thumb")},
-         {QStringLiteral("width"), live ? it->liveWidth : 320}, {QStringLiteral("fps"), live ? it->liveFps : 1}},
+         {QStringLiteral("width"), width}, {QStringLiteral("fps"), fps}},
         QStringLiteral("__deskbot__:") + botId);
 }
 
@@ -4255,7 +4301,8 @@ void Bridge::handleDesktopFrame(const QByteArray &payload)
                 desk->up = true;
                 emit botDesktopChanged(desk.key(), true);
             }
-            emit botFrameReady(desk.key(), ++desk->seq);
+            desk->seq = ++m_botFrameSeq;
+            emit botFrameReady(desk.key(), desk->seq);
         }
         return;
     }
@@ -5521,8 +5568,29 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit outboxChanged();
     }
     if (auto cb = m_callbacks.take(id)) {
-        cb(ok, result, ok ? QString() : (error.value(QStringLiteral("code")).toString() + QStringLiteral(": ")
-                                         + error.value(QStringLiteral("message")).toString()));
+        QString message = error.value(QStringLiteral("code")).toString() + QStringLiteral(": ")
+                          + error.value(QStringLiteral("message")).toString();
+        if (!ok && method.startsWith(QStringLiteral("workspace.")) && m_remoteMode &&
+            error.value(QStringLiteral("code")) == QStringLiteral("unknown_method")) {
+            message += m_remoteRole == QStringLiteral("phone")
+                ? QStringLiteral(". This desktop was paired with a phone code. On Core run cindro-pair --desktop, then pair again in Settings > Server.")
+                : QStringLiteral(". Check the Core version and this device's role in Settings > Devices. Workspace sync requires a desktop client pairing.");
+        }
+        cb(ok, result, ok ? QString() : message);
+        return;
+    }
+    if (ctx == QStringLiteral("__desktop_role__")) {
+        if (ok) {
+            for (const QVariant &value : result.value(QStringLiteral("devices")).toList()) {
+                const auto device = value.toMap();
+                if (device.value(QStringLiteral("id")).toString() == m_remote.deviceId()) {
+                    m_remoteRole = device.value(QStringLiteral("role")).toString();
+                    if (m_remoteRole == QStringLiteral("phone"))
+                        emit connectionErrorOccurred(QStringLiteral("This desktop is paired as a phone. On Core run cindro-pair --desktop and use that code in Settings > Server to enable desktop streaming and folder sync."), false);
+                    break;
+                }
+            }
+        }
         return;
     }
     if (method == QStringLiteral("desktop.watch")) {
@@ -5536,9 +5604,14 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                 desk->relayPending = 0;
                 if (ok) {
                     const bool live = result.value(QStringLiteral("mode")).toString() == QStringLiteral("live");
-                    const bool qualityMatches = !live ||
-                        (result.value(QStringLiteral("width")).toInt() == desk->liveWidth &&
-                         result.value(QStringLiteral("fps")).toInt() == desk->liveFps);
+                    // Compare the request with current demand. The server may
+                    // negotiate a smaller rendition (e.g. an older Core's cap).
+                    const bool qualityMatches = desk->requestedWidth == (live ? desk->liveWidth : 320) &&
+                        desk->requestedFps == (live ? desk->liveFps : 1) && !watch.isEmpty() &&
+                        result.value(QStringLiteral("width")).toInt() > 0 &&
+                        result.value(QStringLiteral("width")).toInt() <= desk->requestedWidth &&
+                        result.value(QStringLiteral("fps")).toInt() > 0 &&
+                        result.value(QStringLiteral("fps")).toInt() <= desk->requestedFps;
                     if ((desk->wakeRefs > 0) == live && qualityMatches) {
                         stopDesktopRelay(desk->relayWatch);
                         desk->relayWatch = watch;

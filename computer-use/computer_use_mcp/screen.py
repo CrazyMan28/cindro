@@ -233,7 +233,7 @@ def grab_jpeg_frame(which: str = "agent", *, width: int | None = None,
     if width and img.width > width:
         img.thumbnail((width, 10_000_000), PILImage.LANCZOS)
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=int(quality))
+    img.save(buf, format="JPEG", quality=int(quality), subsampling=0 if quality >= 80 else 2)
     return buf.getvalue()
 
 

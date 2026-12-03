@@ -177,6 +177,28 @@ jobs:
           & .\windows\dist\payload\engine\jarvis-engine.exe --device-provider --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Reopen expanded desktop streams through production QML and relay
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\windows\dist\payload;$env:PATH"
+          & .\windows\build-win\desktop_runtime_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Synchronize workspace folders with the packaged Windows app
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          PYTHONPATH: ""
+        run: |
+          python -m pip install websockets pynacl cryptography
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/workspace_runtime_smoke.py --jarvisd windows/dist/payload/jarvisd.exe --sidebar windows/dist/payload/cindro-sidebar.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Route signed MCP calls to the packaged Windows provider
         if: github.event_name == 'pull_request'
         shell: pwsh

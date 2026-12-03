@@ -139,6 +139,25 @@ pairing since E44) it calls `outpost.pair_start` and `devices.pair_start` on the
 prints the laptop one-liner (Fedora and Windows boots) and the phone's code + QR (`qrencode -t ANSIUTF8`). Codes
 are single-use and expire after a few minutes; run `sudo -u cindro /opt/cindro/bin/cindro-pair` for fresh ones.
 
+For the **Windows or Linux desktop app**, mint a desktop client code explicitly:
+
+```bash
+sudo -u cindro -H python3 /opt/cindro/bin/cindro-pair --config-dir /srv/cindro/state/config --desktop --wait 60
+```
+
+Enter this code in the desktop app's Settings → Server. The default command above issues a phone
+code and a separate Outpost enrollment; neither grants desktop-client RPC access. A desktop paired
+with the phone code can chat but receives `unknown_method: workspace.manifest` and cannot open a
+live desktop watch. Re-pair that same app with a desktop code. Core takes the role from the
+administrator-issued code; a device's hello cannot promote itself. No phone or provider role is
+automatically elevated. Existing server workspaces and conversations remain on Core.
+
+`workspace.manifest` is included in both daemon builds in v0.12.167. Updating only the client does
+not change a stored phone role. The helper is installed from `packaging/cindro-core/cindro-pair.py`;
+update the Core installation's helper when installing this fix. On older Core installations without
+`--desktop`, an administrator can mint the same code using `devices.pair_start {"role":"client"}`
+on the local admin control socket. Do not use the restricted engine token.
+
 ## Moving today's laptop state over (E03.12)
 
 ```bash

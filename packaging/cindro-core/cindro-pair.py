@@ -196,6 +196,7 @@ def render(res: dict, out=sys.stdout) -> None:
     qr = qr_text(ph["payload"] or "")
     print(qr if qr else f"(install qrencode to draw the QR) payload: {ph['payload']}", file=out)
     print(f"Or type the code: {ph['code']}", file=out)
+    print("This code is for a phone. For the Windows or Linux desktop app, run cindro-pair --desktop.", file=out)
     exp = ph.get("expires_at")
     if exp:
         print(f"Codes expire at {time.strftime('%H:%M', time.localtime(int(exp) / 1000))}; "
@@ -208,6 +209,7 @@ def main(argv=None) -> int:
     ap.add_argument("--url", help="control socket URL (default from the config dir)")
     ap.add_argument("--token-file")
     ap.add_argument("--name", default="laptop", help="name for the paired laptop")
+    ap.add_argument("--desktop", action="store_true", help="pair the Windows/Linux desktop app (client role), not a phone or Outpost")
     ap.add_argument("--json", action="store_true", help="print machine-readable JSON")
     ap.add_argument("--wait", type=float, default=0, help="seconds to wait for jarvisd to come up")
     a = ap.parse_args(argv)
@@ -227,7 +229,13 @@ def main(argv=None) -> int:
                 return 1
             time.sleep(2)
     try:
-        res = pair(ctl, a.name)
+        if a.desktop:
+            desktop = ctl.call("devices.pair_start", {"role": "client"})
+            if desktop.get("role") != "client" or not desktop.get("code"):
+                raise WsError("Core did not mint a desktop client code. Update Core before pairing the desktop app.")
+            res = {"desktop": desktop}
+        else:
+            res = pair(ctl, a.name)
     except WsError as exc:
         print(f"cindro-pair: {exc}", file=sys.stderr)
         return 1
@@ -235,9 +243,14 @@ def main(argv=None) -> int:
         ctl.ws.close()
     if a.json:
         print(json.dumps(res))
+    elif a.desktop:
+        print("\n=== Pair your Windows or Linux desktop app ===")
+        print("Open Settings > Server, enter the Core address, and use this desktop client code:")
+        print(res["desktop"]["code"])
+        print("An existing phone-role pairing must be paired again with this code; it is never upgraded automatically.")
     else:
         render(res)
-    return 0 if res["phone"].get("code") else 1
+    return 0 if res.get("desktop", res.get("phone", {})).get("code") else 1
 
 
 if __name__ == "__main__":

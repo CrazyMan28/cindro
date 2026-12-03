@@ -541,6 +541,35 @@ def test_cindro_pair_reports_outpost_down_but_still_pairs_the_phone(tmp_path):
 
 # =========================================================================== migration (E03.12)
 
+@pytest.mark.parametrize("role", ["client", "phone", None])
+def test_cindro_pair_desktop_uses_explicit_admin_role(tmp_path, role):
+    calls = []
+
+    def handler(method, params):
+        calls.append((method, params))
+        result = {"code": "812345", "payload": "desktop fixture", "expires_at": 4102444800000}
+        if role is not None:
+            result["role"] = role
+        return True, result
+
+    port, seen = _ws_server(handler)
+    cfg = tmp_path / "config"
+    (cfg / "admin").mkdir(parents=True)
+    (cfg / "admin/admin_token").write_text("desktop-admin-fixture")
+    (cfg / "control_token").write_text("engine-must-not-be-used")
+    (cfg / "config.toml").write_text(f"control_port = {port}\n")
+    out = subprocess.run([sys.executable, str(CORE / "cindro-pair.py"), "--config-dir", str(cfg),
+                          "--desktop", "--json"], capture_output=True, text=True, timeout=30)
+    assert calls == [("devices.pair_start", {"role": "client"})]
+    assert seen["path"] == "/control/ws?token=desktop-admin-fixture"
+    if role == "client":
+        assert out.returncode == 0, out.stderr
+        assert json.loads(out.stdout)["desktop"]["role"] == "client"
+    else:
+        assert out.returncode == 1
+        assert "Update Core" in out.stderr
+        assert "812345" not in out.stdout
+
 def _laptop(tmp_path):
     cfg, data = tmp_path / "laptop-cfg", tmp_path / "laptop-data"
     (data / "skills" / "standup").mkdir(parents=True)

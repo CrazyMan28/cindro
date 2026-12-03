@@ -406,3 +406,6 @@ target_compile_options(cindro-sidebar PRIVATE ${FORCE_INCLUDE_FLAGS})
 # GUI subsystem (no console window). qt_add_executable wires the Qt entry point so
 # WinMain -> main() works; WIN32_EXECUTABLE selects /SUBSYSTEM:WINDOWS.
 set_target_properties(cindro-sidebar PROPERTIES WIN32_EXECUTABLE TRUE)
+
+enable_testing()
+include(${DESKTOP_DIR}/tests/runtime.cmake)

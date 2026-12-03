@@ -124,6 +124,7 @@ jobs:
           python3 scripts/phone_setup_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/workspace_conflict_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/workspace_retention_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/workspace_runtime_smoke.py --jarvisd build/daemon/jarvisd --sidebar build/desktop/cindro-sidebar
 
       # E07: cindro-watchdog / cindro-backup / unit files, against the jarvisd just built
       # (crash-loop stop + phone alert, secrets-grep over a decrypted backup, ...).
