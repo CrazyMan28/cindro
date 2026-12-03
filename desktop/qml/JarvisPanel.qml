@@ -47,6 +47,7 @@ Item {
     property var projectScope: ({})
     property string projectNotice: ""
     property bool projectSaving: false
+    property bool projectPickerRequested: false
     property string projectApprovalId: ""
     readonly property string projectSupportGuidance: Qt.platform.os === "windows" && !bridge.remoteConfigured
         && panel.projectScope.supported === false
@@ -61,6 +62,7 @@ Item {
         projectScope = ({})
         projectNotice = ""
         projectSaving = false
+        projectPickerRequested = false
         projectApprovalId = ""
         projectDialog.close()
         panel.loadProjectScope()
@@ -73,6 +75,18 @@ Item {
     function loadProjectScope() {
         if (bridge.connected && bridge.sessionId && !bridge.remoteConfigured)
             bridge.policyCall("session.workspace.get", {session_id:bridge.sessionId})
+    }
+    function openProjectSelection() {
+        if (!bridge.connected || bridge.remoteConfigured || panel.busy) return
+        if (panel.projectScope.supported === true) {
+            panel.projectPickerRequested = false
+            projectPath.text = panel.projectScope.cwd || ""
+            panel.projectNotice = ""
+            projectDialog.open()
+        } else {
+            panel.projectPickerRequested = true
+            panel.loadProjectScope()
+        }
     }
     FolderDialog {
         id: projectFolderPicker
@@ -147,13 +161,18 @@ Item {
             if (!method.startsWith("session.workspace.")) return
             if (result.session_id && result.session_id !== bridge.sessionId) return
             if (method === "session.workspace.set") panel.projectSaving = false
-            if (error) { panel.projectNotice = error; return }
+            if (error) { panel.projectPickerRequested = false; panel.projectNotice = error; return }
             if (result.pending_approval && result.applied === false) {
                 panel.projectApprovalId = result.approval_id || ""
                 panel.projectNotice = qsTr("Project access is waiting for your independent authorization. Current access has not changed.")
                 projectDialog.close()
             } else {
                 panel.projectScope = result
+                if (method === "session.workspace.get" && panel.projectPickerRequested) {
+                    panel.projectPickerRequested = false
+                    if (result.supported === true) panel.openProjectSelection()
+                    else panel.projectNotice = qsTr("Project selection is unavailable for this conversation. Use registered folders in Security & Permissions.")
+                }
                 if (method === "session.workspace.set") {
                     panel.projectNotice = qsTr("Project workspace selected. Describe the complete task to authorize work in this folder.")
                     panel.replaceTaskScope = true
@@ -2159,11 +2178,7 @@ Item {
                     : panel.projectSupportGuidance || (panel.projectScope.supported !== true ? qsTr("Project selection applies to standalone coding conversations. Permanent bots use registered workspaces.")
                     : panel.projectScope.name || panel.projectScope.cwd || qsTr("Choose a project folder")
                     )
-                onClicked: {
-                    projectPath.text = panel.projectScope.cwd || ""
-                    panel.projectNotice = ""
-                    projectDialog.open()
-                }
+                onClicked: panel.openProjectSelection()
             }
             Btn {
                 objectName: "startNewTask"

@@ -11,6 +11,22 @@ Item {
     id: page
 
     signal openBot(string botId)
+    signal openStandaloneSession(string sessionId, bool chooseProject)
+    property bool creatingProject: false
+    property string previousSessionId: ""
+    property string projectError: ""
+    property var projectApproval: ({})
+    readonly property bool localProjectChats: !bridge.remoteConfigured && Qt.platform.os === "linux"
+    onVisibleChanged: if (!visible) creatingProject = false
+
+    function newProjectChat() {
+        if (!localProjectChats || !bridge.connected || creatingProject) return
+        creatingProject = true
+        previousSessionId = bridge.sessionId
+        projectError = ""
+        projectApproval = ({})
+        bridge.createSession("coder", "", "")
+    }
     // Start a brand-new conversation (AppShell routes this to the Chat page and
     // tells JarvisPanel.startNewChat()).
     // Scrub a session's timeline in Mission Control Replay (jarvis#66).
@@ -23,7 +39,37 @@ Item {
 
     Connections {
         target: bridge
-        function onConnectedChanged() { if (bridge.connected) page.refresh() }
+        function onConnectedChanged() {
+            if (bridge.connected) page.refresh()
+            else page.creatingProject = false
+        }
+        function onSessionIdChanged() {
+            if (!page.creatingProject || !bridge.sessionId || bridge.sessionId === page.previousSessionId) return
+            page.creatingProject = false
+            page.projectApproval = ({})
+            page.openStandaloneSession(bridge.sessionId, true)
+        }
+        function onErrorOccurred(message) {
+            if (!page.creatingProject) return
+            page.creatingProject = false
+            page.projectError = message
+        }
+        function onPolicyResult(method, result, error) {
+            if (method !== "session.create" || !page.creatingProject) return
+            if (error) {
+                page.creatingProject = false
+                page.projectError = error
+            } else if (result.pending_approval && result.applied === false) {
+                page.projectApproval = {id:result.approval_id, question:qsTr("Authorize this project conversation"), card:result.card || {}}
+            }
+        }
+        function onApprovalsChanged() {
+            const outcome = bridge.approvalOutcomes[page.projectApproval.id] || ""
+            if (["deny", "denied", "expired", "canceled", "failed"].includes(outcome)) {
+                page.creatingProject = false
+                page.projectError = qsTr("The project conversation was not authorized. Try again when ready.")
+            }
+        }
         // A delete landed (or was optimistically applied) — re-pull the list.
         function onSessionDeleted(sessionId) { page.refresh() }
         function onSessionsListed(sessions) {
@@ -47,6 +93,7 @@ Item {
                 sessionsModel.append({
                     "sid": s.id !== undefined ? s.id : "",
                     "standingBotId": s.standing_bot_id || "",
+                    "canResume": page.localProjectChats && s.profile === "coder" && !s.target_ref,
                     "title": (s.title && s.title.length > 0) ? s.title : "Untitled session",
                     "brain": s.brain !== undefined ? s.brain : "",
                     "model": s.model !== undefined ? s.model : "",
@@ -87,10 +134,34 @@ Item {
                 subtitle: "Browse past transcripts and manage conversation history."
             }
             Widgets.PillButton {
+                objectName: "newProjectChat"
+                visible: page.localProjectChats
+                label: page.creatingProject ? qsTr("Opening…") : qsTr("New project chat")
+                enabledBtn: bridge.connected && !page.creatingProject
+                Layout.alignment: Qt.AlignTop
+                onClicked: page.newProjectChat()
+            }
+            Widgets.PillButton {
                 label: "Refresh"
                 Layout.alignment: Qt.AlignTop
                 onClicked: page.refresh()
             }
+        }
+
+        Text {
+            Layout.fillWidth: true
+            visible: !!page.projectError || !!page.projectApproval.id
+            text: page.projectError || qsTr("Waiting for independent approval. No project task has started.")
+            color: Theme.amber
+            font.family: Theme.fontSans
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
+        }
+        ApprovalCard {
+            visible: !!page.projectApproval.id
+            Layout.fillWidth: true
+            ask: page.projectApproval
+            actionable: page.creatingProject && !bridge.approvalOutcomes[page.projectApproval.id]
         }
 
         // (The sub-agent tree was removed — sessions are a single flat list now.)
@@ -150,6 +221,8 @@ Item {
                 id: row
                 required property string sid
                 required property string standingBotId
+                required property bool canResume
+                objectName: "archiveSession_" + sid
                 required property string title
                 required property string brain
                 required property string model
@@ -314,8 +387,11 @@ Item {
                             row.confirming = false
                             return
                         }
+                        page.creatingProject = false
                         if (row.standingBotId)
                             page.openBot(row.standingBotId)
+                        else if (row.canResume)
+                            page.openStandaloneSession(row.sid, false)
                         else
                             page.replaySession(row.sid)
                     }
@@ -325,6 +401,7 @@ Item {
                 // Opens this session in Mission Control Replay (jarvis#66).
                 Rectangle {
                     id: replayBtn
+                    objectName: "replaySession_" + row.sid
                     anchors.right: actions.left
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter

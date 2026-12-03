@@ -299,7 +299,7 @@ Item {
                         verticalAlignment: TextInput.AlignVCenter
                         echoMode: TextInput.Password
                         inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData
-                        placeholderText: setupBox.index === 0 ? "New PIN (6–12 digits)" : "Repeat PIN"
+                        placeholderText: setupBox.index === 0 ? "New PIN" : "Repeat PIN"
                         maximumLength: 12
                         validator: RegularExpressionValidator { regularExpression: /[0-9]{6,12}/ }
                         color: Theme.text
@@ -316,7 +316,7 @@ Item {
                 Text { anchors.centerIn: parent; text: "SET PIN AND UNLOCK"; color: Theme.inkOnAccent
                        font.family: Theme.fontDisplay; font.pixelSize: 12; font.weight: Font.DemiBold }
                 MouseArea {
-                    id: setGo; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                    id: setGo; objectName: "setupRecoveryPin"; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         if (!/^[0-9]{6,12}$/.test(gate.setupPin) || gate.setupPin !== gate.setupPin2) {
                             gate.pinError = true

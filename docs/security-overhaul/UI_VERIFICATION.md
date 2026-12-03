@@ -42,7 +42,10 @@ rules, resource access, reviewer health and decisions.
 - The chat composer provides an explicit next-message **Start a new task** option.
   It tells the user to restate their complete request, binds the replacement to
   the exact queued message and clears the toggle on session changes. Eligible
-  standalone coding chats also expose a native **Project…** folder picker; remote
+  standalone coding chats also expose a native **Project…** folder picker. On Linux,
+  Archive has **New project chat**, and local coder rows resume Chat while their
+  explicit Replay action remains available. New project chats open project selection
+  before a task is sent; remote
   Core conversations use the registered workspace manager instead.
 - Approvals always show the reason for interruption plus available task, mode,
   reviewer and rule context. Reusable permissions require a scope confirmation.
@@ -112,7 +115,7 @@ and UI evidence; these desktop captures do not establish their rendering.
 - History filters prefer canonical bot identity. Live pending approvals and
   historical escalation decisions have distinct labels and data sources.
 
-Latest complete desktop production-QML run: **47 passed**. The targeted proof
+Latest complete desktop production-QML run: **50 passed**. The targeted proof
 update rerun also passed after approval IDs were added to configuration result
 signals. Shared Windows-sharing QML regression: **6 passed**. Both scale-factor
 runs passed their overview/rule-preview checks. These results do not replace the

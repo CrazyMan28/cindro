@@ -433,6 +433,12 @@ Item {
         id: sessionsComp
         SessionsPage {
             onOpenBot: function(id) { shell.openBotChat(id) }
+            onOpenStandaloneSession: function(sid, chooseProject) {
+                bridge.openSession(sid)
+                shell.currentIndex = 1
+                if (chooseProject)
+                    Qt.callLater(() => { if (shell.chatPanel) shell.chatPanel.openProjectSelection() })
+            }
             // "▶ Replay" opens the session in Mission Control Replay (jarvis#66).
             onReplaySession: function(sid) {
                 shell.currentIndex = shell.replayIndex

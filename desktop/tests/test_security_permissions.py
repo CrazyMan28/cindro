@@ -26,7 +26,7 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtGui import QColor
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtQml import QQmlEngine, QQmlExpression
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QTest, QSignalSpy
 
 
 class Bridge(QObject):
@@ -49,6 +49,13 @@ class Bridge(QObject):
     approvalForwarded = Signal(str, str, str)
     approvalsChanged = Signal()
     securityConfigurationApplied = Signal(str, bool, str, str)
+    sessionIdChanged = Signal()
+    sessionsListed = Signal("QVariantList")
+    errorOccurred = Signal(str)
+    settingsLoaded = Signal("QVariantMap")
+    pinRejected = Signal(str)
+    authChallengeStarted = Signal(str, str, bool)
+    authStateChanged = Signal(str, str)
     recoveryPinStatus = Signal("QVariantMap")
     recoveryPinResult = Signal(bool, str)
     workspaceReviewResult = Signal(str, "QVariantMap", str)
@@ -58,7 +65,11 @@ class Bridge(QObject):
         self.calls = []
         self.online = True
         self.outcomes = {}
+        self.sid = ""
+        self.remote = False
 
+    sessionId = Property(str, lambda self: self.sid, notify=sessionIdChanged)
+    remoteConfigured = Property(bool, lambda self: self.remote, notify=connectedChanged)
     connected = Property(bool, lambda self: self.online, notify=connectedChanged)
     uiPrefs = Property("QVariantMap", lambda self: {}, constant=True)
     actionHistory = Property("QVariantList", lambda self: [], constant=True)
@@ -94,6 +105,34 @@ class Bridge(QObject):
     @Slot(str, "QVariantMap")
     def intelCall(self, method, params):
         self.calls.append((method, dict(params)))
+
+    @Slot(str, str, str)
+    def createSession(self, profile, brain, model):
+        self.calls.append(("session.create", {"profile": profile, "brain": brain, "model": model}))
+
+    @Slot()
+    def listSessions(self):
+        self.calls.append(("session.list", {}))
+
+    @Slot()
+    def loadSettings(self):
+        self.calls.append(("settings.get", {}))
+
+    @Slot(str)
+    def authRequest(self, origin):
+        self.calls.append(("auth.request", {"origin": origin}))
+
+    @Slot(str)
+    def authStatus(self, challenge):
+        self.calls.append(("auth.status", {"challenge_id": challenge}))
+
+    @Slot(str, str)
+    def verifyPin(self, challenge, pin):
+        self.calls.append(("auth.verify_pin", {"challenge_id": challenge, "pin": pin}))
+
+    @Slot(str, str)
+    def setupRecoveryPin(self, challenge, pin):
+        self.calls.append(("recovery_pin.setup", {"challenge_id": challenge, "pin": pin}))
 
     @Slot()
     def loadRecoveryPinStatus(self):
@@ -766,3 +805,81 @@ def test_recovery_pin_pending_proof_and_enrolled_phone_are_truthful(view):
     bridge.connectedChanged.emit()
     assert child(page, "currentRecoveryPin").property("text") == ""
     assert child(page, "newRecoveryPin").property("text") == ""
+
+
+def load_component(view, tmp_path, component):
+    window, _, bridge = view
+    window.setSource(QUrl())
+    directory = tmp_path / (component + "-view")
+    directory.mkdir()
+    harness = directory / "Harness.qml"
+    harness.write_text("import QtQuick\nimport CindroSidebar\n" + component + " {}\n")
+    window.setSource(QUrl.fromLocalFile(str(harness)))
+    assert window.status() == QQuickView.Ready, [e.toString() for e in window.errors()]
+    QTest.qWait(80)
+    return window, window.rootObject(), bridge
+
+
+def test_local_project_chat_has_normal_archive_creation_and_resume(view, tmp_path):
+    window, page, bridge = load_component(view, tmp_path, "SessionsPage")
+    if not page.property("localProjectChats"):
+        pytest.skip("Local scoped project chats require Linux Core")
+    opened = QSignalSpy(page.openStandaloneSession)
+    replayed = QSignalSpy(page.replaySession)
+    bridge.sessionsListed.emit([
+        {"id": "local-code", "profile": "coder", "brain": "codex", "title": "My local project"},
+        {"id": "remote-code", "profile": "coder", "brain": "codex", "target_ref": "proxmox-test", "title": "Remote archive"},
+    ])
+    QTest.qWait(50)
+    click(window, child(page, "archiveSession_local-code"))
+    assert opened.count() == 1 and opened.at(0) == ["local-code", False]
+    assert replayed.count() == 0
+    click(window, child(page, "replaySession_local-code"))
+    assert replayed.count() == 1 and replayed.at(0) == ["local-code"]
+    click(window, child(page, "newProjectChat"))
+    assert bridge.calls[-1] == ("session.create", {"profile": "coder", "brain": "", "model": ""})
+    assert page.property("creatingProject")
+    bridge.sid = "new-project"
+    bridge.sessionIdChanged.emit()
+    assert opened.count() == 2 and opened.at(1) == ["new-project", True]
+    assert not page.property("creatingProject")
+    capture(window, "security-project-chat-entry")
+    bridge.remote = True
+    bridge.connectedChanged.emit()
+    assert not child(page, "newProjectChat").isVisible()
+
+
+def test_new_project_chat_does_not_claim_pending_authorization_completed(view, tmp_path):
+    window, page, bridge = load_component(view, tmp_path, "SessionsPage")
+    if not page.property("localProjectChats"):
+        pytest.skip("Local scoped project chats require Linux Core")
+    opened = QSignalSpy(page.openStandaloneSession)
+    click(window, child(page, "newProjectChat"))
+    bridge.policyResult.emit("session.create", {"pending_approval": True, "applied": False, "approval_id": "project-create", "card": {"why": "Authorize selected project"}}, "")
+    assert page.property("creatingProject") and opened.count() == 0
+    assert variant(page.property("projectApproval"))["id"] == "project-create"
+    bridge.outcomes["project-create"] = "deny"
+    bridge.approvalsChanged.emit()
+    assert not page.property("creatingProject") and opened.count() == 0
+    assert "not authorized" in page.property("projectError")
+
+
+def test_native_lock_setup_validates_pin_and_waits_for_core_unlock(view, tmp_path):
+    window, page, bridge = load_component(view, tmp_path, "LockGate")
+    unlocked = QSignalSpy(page.unlocked)
+    bridge.authChallengeStarted.emit("unlock-test", "pin_setup_required", False)
+    QTest.qWait(50)
+    first, again = child(page, "pinNew"), child(page, "pinAgain")
+    assert first.property("maximumLength") == again.property("maximumLength") == 12
+    first.setProperty("text", "123")
+    again.setProperty("text", "123")
+    click(window, child(page, "setupRecoveryPin"))
+    assert page.property("pinError")
+    assert not any(method == "recovery_pin.setup" for method, _ in bridge.calls)
+    first.setProperty("text", "123456")
+    again.setProperty("text", "123456")
+    click(window, child(page, "setupRecoveryPin"))
+    assert bridge.calls[-1] == ("recovery_pin.setup", {"challenge_id": "unlock-test", "pin": "123456"})
+    assert unlocked.count() == 0
+    bridge.authStateChanged.emit("unlock-test", "approved")
+    assert unlocked.count() == 1

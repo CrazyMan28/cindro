@@ -1,0 +1,62 @@
+{
+  "core_sha256": "100b89e9a3b23517e7a106942a9129232b41471b4c56c079e2899de818501ff3",
+  "desktop_sha256": "eea05474451c618eb0aebee58a2ce9d3a1639a4cb1bb25e4df89ac0bb5161ada",
+  "source_sha256": {
+    "desktop/qml/PolicyPage.qml": "b7fd1d26a1ba1d40a723d50a0705f650f297bab7b08f8f1076be51b3ecee6aac",
+    "desktop/qml/JarvisPanel.qml": "2fc27707bd5c414007325c2edfd71259fe77efae42d20a51f909c1e863737cdc",
+    "desktop/src/Bridge.cpp": "810a879d5bb52a8e3740eb5154c2dea06e7b1f89dea0a8ea6d2a757b1ee965fa"
+  },
+  "scope": "Real compiled desktop and Core; HTTP reviewer and model peers are deterministic fixtures. No production state/devices.",
+  "captures": [
+    "native-overview-unconfigured.png",
+    "native-overview-active.png",
+    "native-overview-ask.png",
+    "native-overview-after-restart.png"
+  ],
+  "capture_context": "App lock stays enabled. Each compiled native app is unlocked through its actual PIN UI with a disposable fixture PIN before capture; initial PIN setup is separately tested through actual native UI.",
+  "initial": {
+    "mode": "Auto",
+    "operational": false
+  },
+  "configured": {
+    "operational": true,
+    "reviewer_state": "active",
+    "evaluation_passed": true,
+    "rule_enforcement": "deterministic",
+    "bots": [
+      {
+        "approval_mode": "Auto",
+        "approval_restricted_resources": [],
+        "effective_mode": "Auto",
+        "global_mode": "Auto",
+        "id": "exec",
+        "inherits_global": true,
+        "name": "Cindro",
+        "override": "",
+        "restriction_reason": "",
+        "stage": "trusted",
+        "stage_source": "global"
+      },
+      {
+        "approval_mode": "Auto",
+        "approval_restricted_resources": [],
+        "effective_mode": "Auto",
+        "global_mode": "Auto",
+        "id": "b_fadf6cf4ca015b93",
+        "inherits_global": true,
+        "name": "UI Verification",
+        "override": "",
+        "restriction_reason": "",
+        "stage": "inherit",
+        "stage_source": "global"
+      }
+    ]
+  },
+  "after_restart": {
+    "mode": "Ask",
+    "bot_count": 2,
+    "rule_count": 1,
+    "operational": true,
+    "reviewer_state": "active"
+  }
+}
