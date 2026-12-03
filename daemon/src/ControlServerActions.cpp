@@ -70,8 +70,9 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const QString task = m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
     const bool publication = canonical.tool == QStringLiteral("github.pr.create");
-    if (const auto existing = m_actions.recent(row.id, task, requestHash, publication ? 0 : now - 15 * 60 * 1000);
-        existing && (publication || existing->policyRev == decision.policyRev || !existing->terminal()))
+    const bool durableDispatch = canonical.tool == QStringLiteral("agent.start") && !task.isEmpty();
+    if (const auto existing = m_actions.recent(row.id, task, requestHash, publication || durableDispatch ? 0 : now - 15 * 60 * 1000);
+        existing && (publication || durableDispatch || existing->policyRev == decision.policyRev || !existing->terminal()))
         return Response::success(0, actionForWorker(*existing));
 
     if (m_actions.outstanding(row.id) >= 12 || m_actions.outstanding({}) >= 128)

@@ -1237,6 +1237,28 @@ Response ControlServer::callGatewayWorkerTool(const SessionRow &row, const QStri
             {QStringLiteral("text"), QStringLiteral("The worker receives exclusive control of the parent's whole private desktop, including its browser sessions. Use a throwaway computer for a narrower workspace task.")}} : QJsonObject();
         return requestNativeAction(row, QStringLiteral("computer_use__") + tool, label,
             args, canonical, decision, QStringLiteral("wait"), true, changes, true, ActionCanon::hash(QJsonArray{tool, args}));
+    } else if (tool == QStringLiteral("agent_start")) {
+        // A lost tool reply must not launch the same worker twice. Persist and
+        // claim the existing Action before dispatch, as for other native work.
+        const auto requested = requestNativeAction(row, QStringLiteral("computer_use__") + tool,
+            QStringLiteral("Start background work"), args, canonical, decision, QStringLiteral("silent"),
+            false, {}, true, ActionCanon::hash(QJsonArray{tool, args}));
+        if (!requested.ok)
+            return requested;
+        auto record = m_actions.get(requested.result.value(QStringLiteral("action_id")).toString());
+        if (!record)
+            return failed("store_error", QStringLiteral("Could not reload the worker dispatch."));
+        if (record->status == QStringLiteral("completed"))
+            return Response::success(0, record->result);
+        if (record->status != QStringLiteral("authorized") ||
+            !m_actions.queue(*record, QDateTime::currentMSecsSinceEpoch()))
+            return requested;
+        record->status = QStringLiteral("queued");
+        m_runningActions.insert(record->id);
+        const auto result = callGatewayWorkerTool(row, tool, args, &*record);
+        if (!result.deferred)
+            finishAction(record->id, result);
+        return result;
     }
     // This private audience already passed gateway authentication. It is not
     // an engine token, and cannot select somebody else's parent conversation.

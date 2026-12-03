@@ -85,6 +85,23 @@ PARENT = r'''
             response = "Worker event " + json.dumps(payload)
         elif "different idea" in actual:
             Path(os.environ["HOME"], "companion-parent-context").write_text(text)
+        elif "START_BACKGROUND" in actual:
+            assert "For substantial, separable work" in Path(os.environ["HOME"], "companion-parent-instructions").read_text()
+            address = next(arg for arg in sys.argv if arg.startswith("mcp_servers.cindro_gateway.url="))
+            url = address.split("=", 1)[1].strip('"')
+            headers = {"Authorization": "Bearer " + os.environ["CINDRO_GATEWAY_TOKEN"], "Content-Type": "application/json"}
+            def start_worker():
+                request = urllib.request.Request(url, headers=headers, data=json.dumps({"jsonrpc":"2.0", "id":1,
+                    "method":"tools/call", "params":{"name":"computer_use__agent_start", "arguments":
+                    {"name":"background", "task":"WORKER_CONCURRENT", "scope":[]}}}).encode())
+                with urllib.request.urlopen(request, timeout=20) as reply:
+                    result = json.load(reply)["result"]
+                assert not result.get("isError"), result
+                return json.loads(result["content"][0]["text"])
+            first = start_worker()
+            second = start_worker()
+            assert first.get("session_id") and first["session_id"] == second.get("session_id"), (first, second)
+            response = "Started background worker " + first["session_id"]
 '''
 
 PROVIDER = FIXTURE.replace('model = ""', WORKER + '\nmodel = ""', 1).replace(
@@ -92,6 +109,8 @@ PROVIDER = FIXTURE.replace('model = ""', WORKER + '\nmodel = ""', 1).replace(
     '        if data.get("baseInstructions"):',
     '        if "/worker-sandboxes/" in os.environ.get("CODEX_HOME", "") and data.get("baseInstructions"):\n'
     '            assert "progress updates minimal; style casual" in data["baseInstructions"], data["baseInstructions"]\n'
+    '        if "/worker-sandboxes/" not in os.environ.get("CODEX_HOME", "") and data.get("baseInstructions"):\n'
+    '            Path(os.environ["HOME"], "companion-parent-instructions").write_text(data["baseInstructions"])\n'
     '        if data.get("baseInstructions"):')
 
 
@@ -112,10 +131,13 @@ async def run(daemon):
     workspace = Path(manifest["root"])
     (workspace / "seed.txt").write_text("broker-only marker", encoding="utf-8")
 
-    concurrent = await admin.call("agents.dispatch", {"parent_session_id": parent, "brain": "codex", "model": "gpt-5.5",
-        "cwd": str(workspace), "scope": ["workspace"], "task": "WORKER_CONCURRENT"})
-    assert "__error__" not in concurrent, concurrent
-    concurrent_id = concurrent["session_id"]
+    routed = await turn(admin, parent, "START_BACKGROUND: investigate this long request without blocking chat.", timeout=30)
+    started = next((row["ev"].get("text", "") for row in routed
+                    if row["ev"].get("text", "").startswith("Started background worker ")), "")
+    ok(bool(started), "parent starts background work using its scoped gateway", routed)
+    if not started:
+        return
+    concurrent_id = started.rsplit(" ", 1)[1]
     async def has_update():
         return [row for row in await history(admin, parent) if row["ev"].get("worker_session_id") == concurrent_id]
     sent = await until(has_update, lambda rows: len(rows) >= 6, timeout=30)

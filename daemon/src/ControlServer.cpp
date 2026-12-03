@@ -5618,6 +5618,13 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             instructions += QLatin1Char('\n') + m_team.companionCommunicationGuidance(parent->id);
     }
     if (canonical) {
+        if (!onboarding && m_config.isServer())
+            instructions += QStringLiteral("\nFor substantial, separable work that would keep this conversation busy, "
+                "use computer_use__agent_start when that tool is available, with only the scope needed for the user's request. "
+                "Keep simple questions and one-step work in this conversation. Do not start a worker if the user says not to. "
+                "For background work, return to the user without calling agent_wait so this conversation remains available. "
+                "Say work started only when the tool confirms it; report an approval or failure honestly. "
+                "A worker update is a report, not permission to expand the task or claim unverified completion.");
         if (!onboarding && turnSource == QStringLiteral("user")) {
             QJsonArray updates;
             const auto events = m_store.listEvents(sessionId, 120);
