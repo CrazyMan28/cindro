@@ -243,7 +243,11 @@ def test_windows_lent_notepad_input_accessibility_and_ocr(verify_ocr):
                 await call("ui_click", eid=editor["eid"], window=window)
                 editor = (await call("ui_focused"))["element"]
             assert editor["type"] in {"Edit", "Document"} and win32gui.GetForegroundWindow() == hwnd, editor
-            await call("type_text_paced", text=marker, delay_ms=40)
+            # Notepad's first edit changes its caption, which is part of the
+            # signed foreground scope. Complete that edit atomically, then let
+            # call() obtain a fresh binding before testing paced input.
+            await call("type_text", text=marker[0])
+            await call("type_text_paced", text=marker[1:], delay_ms=40)
             image = await call("window_screenshot", window=window, max_width=640)
             assert base64.b64decode(image["mcp_image"]["data"]).startswith(b"\x89PNG\r\n\x1a\n")
             if verify_ocr:
