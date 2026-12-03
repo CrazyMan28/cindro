@@ -9,6 +9,7 @@ ColumnLayout {
     property bool busy: false
     property bool loaded: false
     property bool edited: false
+    property bool applyingState: false
     property var local: ({})
     property var core: ({})
     property var selectedBots: []
@@ -45,6 +46,7 @@ ColumnLayout {
             sharing.local = status
             sharing.core = status.core || sharing.core
             if (preserveEdits) return
+            sharing.applyingState = true
             enabledSharing.checked = status.enabled === true
             inventory.checked = status.inventory === true
             real.checked = status.real === true
@@ -59,6 +61,7 @@ ColumnLayout {
             sharing.selectedBots = device.grants ? sharing.authorizedBots : status.bots || []
             sharing.loaded = true
             sharing.edited = false
+            sharing.applyingState = false
             if (!error && status.enrolled && !status.pending) sharing.saved()
         }
         function onPolicyResult(method, result, error) {
@@ -76,7 +79,7 @@ ColumnLayout {
     Text {
         Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Tokens.mut
         text: sharing.busy ? qsTr("Saving and connecting…")
-            : sharing.local.damaged ? qsTr("Saved sharing credentials are damaged. Reset sharing to reconnect safely.")
+            : sharing.local.damaged ? qsTr("Saved sharing setup is damaged. Reset sharing to reconnect safely.")
             : sharing.local.other_core ? qsTr("Sharing belongs to another Core. Reset sharing to disconnect it and choose access for this Core.")
             : !bridge.connected ? qsTr("Core is offline. Local changes still stop sharing immediately; reconnect and retry to finish saving.")
             : !sharing.local.enrolled ? qsTr("Choose what to share and which bots may use it. Your existing Core pairing is all you need.")
@@ -88,21 +91,21 @@ ColumnLayout {
             : sharing.online ? qsTr("Connected · %1 tools ready. Selected bots can discover them in existing conversations; their security policy still applies.").arg(sharing.device.ready_tools || 0)
             : qsTr("Computer is offline or reconnecting. Retry to check sharing; your conversations are preserved.")
     }
-    CindroCheckBox { id: enabledSharing; enabled: !sharing.busy && !sharing.local.other_core && !sharing.local.damaged; text: qsTr("Share with the bots I select below"); onClicked: sharing.edited = true }
+    CindroCheckBox { id: enabledSharing; enabled: !sharing.busy && !sharing.local.other_core && !sharing.local.damaged; text: qsTr("Share with the bots I select below"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
     ColumnLayout {
         Layout.fillWidth: true; enabled: enabledSharing.checked && !sharing.busy && !sharing.local.other_core
-        CindroCheckBox { id: inventory; text: qsTr("Installed applications and Office availability"); onClicked: sharing.edited = true }
-        CindroCheckBox { id: real; text: qsTr("Desktop, screenshots, keyboard, mouse and UI Automation (ask me locally)"); onClicked: sharing.edited = true }
-        CindroTextField { id: origins; Layout.fillWidth: true; maximumLength: 8192; placeholderText: qsTr("Chrome origins to share, e.g. https://example.com"); onTextEdited: sharing.edited = true }
+        CindroCheckBox { id: inventory; text: qsTr("Installed applications and Office availability"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
+        CindroCheckBox { id: real; text: qsTr("Desktop, screenshots, keyboard, mouse and UI Automation (ask me locally)"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
+        CindroTextField { id: origins; Layout.fillWidth: true; maximumLength: 8192; placeholderText: qsTr("Chrome sites to share, e.g. https://example.com"); onTextChanged: if (!sharing.applyingState) sharing.edited = true }
         Text {
             Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Tokens.mut
             text: sharing.chromeConnected ? qsTr("Chrome profile connected")
                 : qsTr("Chrome needs its extension and permission in the profile you choose. Save, then follow Connect Chrome below.")
         }
-        CindroCheckBox { id: files; text: qsTr("Read files in the folders below"); onClicked: sharing.edited = true }
-        CindroCheckBox { id: office; text: qsTr("Use installed Excel, Word and PowerPoint in the folders below (desktop consent required)"); onClicked: { sharing.edited = true; if (checked) real.checked = true } }
-        CindroCheckBox { id: uploads; text: qsTr("Upload files from these folders in the shared Chrome profile"); onClicked: sharing.edited = true }
-        CindroCheckBox { id: downloads; text: qsTr("Download bounded files into Chrome’s Cindro Downloads folder"); onClicked: sharing.edited = true }
+        CindroCheckBox { id: files; text: qsTr("Read files in the folders below"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
+        CindroCheckBox { id: office; text: qsTr("Use installed Excel, Word and PowerPoint in the folders below (desktop consent required)"); onCheckedChanged: { if (!sharing.applyingState) { sharing.edited = true; if (checked) real.checked = true } } }
+        CindroCheckBox { id: uploads; text: qsTr("Upload files from these folders in the shared Chrome profile"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
+        CindroCheckBox { id: downloads; text: qsTr("Download bounded files into Chrome’s Cindro Downloads folder"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
         RowLayout {
             Btn { text: qsTr("Choose folder"); onClicked: folderPicker.open() }
             Text { text: qsTr("Only the folders you select are shared."); color: Tokens.faint; wrapMode: Text.WordWrap; Layout.fillWidth: true }
@@ -123,7 +126,12 @@ ColumnLayout {
                 required property var modelData
                 text: modelData.name || modelData.id
                 checked: sharing.selectedBots.indexOf(modelData.id) >= 0
-                onClicked: { sharing.edited = true; sharing.selectedBots = checked ? sharing.selectedBots.concat([modelData.id]) : sharing.selectedBots.filter(id => id !== modelData.id) }
+                onCheckedChanged: {
+                    if (!sharing.applyingState && checked !== (sharing.selectedBots.indexOf(modelData.id) >= 0)) {
+                        sharing.edited = true
+                        sharing.selectedBots = checked ? sharing.selectedBots.concat([modelData.id]) : sharing.selectedBots.filter(id => id !== modelData.id)
+                    }
+                }
             }
         }
     }
@@ -156,5 +164,5 @@ ColumnLayout {
     }
     Text { visible: sharing.message.length > 0; Layout.fillWidth: true; text: sharing.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: Tokens.mut }
     Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Tokens.faint
-           text: qsTr("Changing capabilities or bots withdraws active leases. Desktop and Chrome control still require local consent and Cindro’s action approvals. Start Cindro at sign-in using your existing startup preference.") }
+           text: qsTr("Changing capabilities or bots ends active control sessions. Desktop and Chrome control still require local consent and Cindro’s action approvals. Start Cindro at sign-in using your existing startup preference.") }
 }

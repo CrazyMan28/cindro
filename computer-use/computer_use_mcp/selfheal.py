@@ -20,7 +20,8 @@ for the Activity page / debugging.
 Honesty note: "the screen changed" is a heuristic (32x32 grayscale delta).
 It cannot know the change was the INTENDED one — that judgement stays with
 the model; this loop just guarantees silent no-ops can't hide. Disable with
-JARVIS_SELF_HEAL=0 (verification only; transient retries always apply).
+JARVIS_SELF_HEAL=0 (verification only). Signed provider operations disable
+transient retries in their execution context so partial input is not replayed.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import hashlib
 import json
 import os
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable
 
@@ -37,6 +39,9 @@ _LOG_FILE = Path(
 ) / "jarvis" / "selfheal_log.jsonl"
 
 _RETRIES = 2                       # extra attempts after the first failure
+# Signed provider calls return uncertain outcomes to their action coordinator.
+# A context variable keeps this per-operation and leaves standalone behavior intact.
+retry_allowed: ContextVar[bool] = ContextVar("selfheal_retry_allowed", default=True)
 _BACKOFF = (0.25, 0.6)             # seconds before retry 1 / retry 2
 _SETTLE_STEPS = (0.35, 0.45, 0.5)  # post-action re-sample waits (~1.3s max)
 _DIFF_THRESHOLD = 2.0              # mean |pixel delta| (0..255) to call "changed"
@@ -121,7 +126,8 @@ def run(tool: str, which: str, action: Callable[[], Any],
     attempts = 0
     last_exc: Exception | None = None
     result: Any = None
-    for attempt in range(1 + _RETRIES):
+    retries = _RETRIES if retry_allowed.get() else 0
+    for attempt in range(1 + retries):
         attempts = attempt + 1
         try:
             result = action()
@@ -129,7 +135,7 @@ def run(tool: str, which: str, action: Callable[[], Any],
             break
         except Exception as exc:  # noqa: BLE001 — transient injection hiccups
             last_exc = exc
-            if attempt < _RETRIES:
+            if attempt < retries:
                 time.sleep(_BACKOFF[min(attempt, len(_BACKOFF) - 1)])
     if last_exc is not None:
         _log({"ts": int(time.time() * 1000), "tool": tool, "which": which,

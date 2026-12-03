@@ -353,6 +353,14 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
             return {"enrolled": False, "enabled": False, "damaged": True, "reset_requested": request.get("reset") is True}
         if config and not {"identity", "device_id", "core_fingerprint"} <= config.keys():
             return {"enrolled": False, "enabled": False, "damaged": True, "reset_requested": request.get("reset") is True}
+        if config:
+            try:
+                _load_identity(config)
+            except Exception:
+                # DPAPI damage must expose the same app recovery as damaged
+                # JSON. The paired owner can withdraw its enrollment without
+                # decrypting this key; no replacement is created implicitly.
+                return {"enrolled": False, "enabled": False, "damaged": True, "reset_requested": request.get("reset") is True}
         other_core = bool(config) and config.get("core_fingerprint") != fingerprint
         if not config and isinstance(settings, dict) and settings.get("enabled") is False:
             return {"enrolled": False, "enabled": False}

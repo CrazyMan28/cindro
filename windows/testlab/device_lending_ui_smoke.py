@@ -83,14 +83,16 @@ async def exercise_sharing_ui(daemon, sidebar, session_id, capture=None, install
         checkbox(window, "Installed applications and Office availability").GetTogglePattern().Toggle()
         checkbox(window, bot_name).GetTogglePattern().Toggle()
         press(window, "Save sharing")
-        live = await until(provider, lambda row: row.get("ready_tools", 0) > 0, timeout=60)
+        live = await until(provider, lambda row: row.get("ready_tools", 0) > 0 and row.get("grants", {}).get("exec") in ("a", "y"), timeout=60)
         device_id = live["device_id"]
         config = root / "local" / "Cindro" / "device-provider" / "provider.json"
         assert config.is_file()
         identity = json.loads(config.read_text())["identity"]
+        assert json.loads(config.read_text())["bots"] == ["exec"]
         auth = await admin.call("mcp.gateway.token", {"session_id": session_id})
         target = {"device_id": device_id, "environment": "windows_inventory"}
-        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+        selected = await call_raw(auth, "remote__select_target", target)
+        assert isinstance(selected, dict) and selected.get("state") == "ready", selected
         assert "remote__app_list" in await catalog(auth)
         ok(True, "real Windows Settings controls enroll, pin, grant and start sharing in a previously existing conversation without another code")
         if capture:

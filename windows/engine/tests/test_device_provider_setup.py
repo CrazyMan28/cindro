@@ -158,7 +158,8 @@ def test_stop_and_reset_work_with_missing_folders_and_other_core(setup):
 
 def test_damaged_state_has_an_app_recovery_path(setup):
     path, pending, request, settings = setup
-    for raw in ("broken JSON", "[]", '{"identity": "damaged"}'):
+    for raw in ("broken JSON", "[]", '{"identity": "damaged"}', json.dumps({
+            "identity": "damaged", "device_id": "a" * 16, "core_fingerprint": PIN})):
         path.write_text(raw)
         status = provider._desktop_setup(path, pending, None, request)
         assert status["damaged"] and not status["enabled"]
