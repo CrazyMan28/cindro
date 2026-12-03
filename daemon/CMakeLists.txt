@@ -31,6 +31,7 @@ add_executable(jarvisd
     src/ControlServerDesktopWorkers.cpp
     src/ControlServerTeam.cpp
     src/ControlServerIntel.cpp
+    src/ControlServerReviewerModels.cpp
     src/ControlServerProactive.cpp
     src/ControlServerConnectors.cpp
     src/ControlServerModes.cpp

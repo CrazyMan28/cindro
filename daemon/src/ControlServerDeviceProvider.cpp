@@ -358,7 +358,19 @@ bool ControlServer::deviceProviderFrame(const QString &deviceId, const QString &
         }
         pending.complete(Response::success(0, outcome));
     } else if (status == QStringLiteral("failed")) {
-        pending.complete(remoteError("device_failure", "The device reported that the operation failed. Check for partial effects before retrying."));
+        // A provider result is untrusted. Select fixed copy by a small refusal
+        // code allowlist; never expose arbitrary backend exception/credential text.
+        const QString refusal = data.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString();
+        if (refusal == QStringLiteral("local_consent_denied"))
+            pending.complete(remoteError("local_consent_denied", "Local desktop or browser consent was not approved on the Windows computer. Signed Core approval does not approve that local dialog. Start a new operation to request local consent again."));
+        else if (refusal == QStringLiteral("local_consent_expired"))
+            pending.complete(remoteError("local_consent_expired", "The signed request expired before Windows could request local consent. Start a new operation to request consent again."));
+        else if (refusal == QStringLiteral("local_desktop_unavailable"))
+            pending.complete(remoteError("local_desktop_unavailable", "Windows desktop lending is unavailable or its interactive desktop is locked. Unlock the computer and check This computer sharing before retrying."));
+        else if (refusal == QStringLiteral("local_control_unavailable"))
+            pending.complete(remoteError("local_control_unavailable", "This task has no active local desktop or browser control lease. Request local consent with the begin tool before continuing."));
+        else
+            pending.complete(remoteError("device_failure", "The device reported that the operation failed. Check for partial effects before retrying."));
     } else if (status == QStringLiteral("canceled")) {
         pending.complete(remoteError("remote_canceled", "The provider confirmed cancellation."));
     } else {
@@ -586,12 +598,15 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
                 if (it->deviceId == id)
                     running.append(it.key());
             info.insert(QStringLiteral("running_operations"), running);
-            QJsonObject grants;
+            QJsonObject grants, grantOrigins;
             const auto all = m_policy.grants();
             for (auto it = all.cbegin(); it != all.cend(); ++it)
-                if (it.value().contains(deviceGroup(id)))
+                if (it.value().contains(deviceGroup(id))) {
                     grants.insert(it.key(), it.value().value(deviceGroup(id)));
+                    grantOrigins.insert(it.key(), m_policy.agentGrantOrigin(it.key(), deviceGroup(id)));
+                }
             info.insert(QStringLiteral("grants"), grants);
+            info.insert(QStringLiteral("grant_origins"), grantOrigins);
         }
         inventory.append(info);
     }
@@ -787,7 +802,7 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
         if (saved && enabled)
             for (const auto &bot : selected)
                 if (m_policy.grants().value(bot).value(group) == QStringLiteral("n") || !m_policy.grants().value(bot).contains(group))
-                    saved = m_policy.setAgentGrant(bot, group, QStringLiteral("y")) && saved;
+                    saved = m_policy.setAgentGrant(bot, group, QStringLiteral("y"), QStringLiteral("sharing_default")) && saved;
         onPolicyChanged(QStringLiteral("mcp.provider.self.configure"));
         if (!saved)
             return fail("store_error", "Core could not save all permissions. Access is withheld; retry in This computer.");
@@ -1143,7 +1158,7 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         decision.decision = QStringLiteral("ask");
         decision.layer = QStringLiteral("mandatory_ask");
         decision.ruleIds = {QStringLiteral("GRANT-ASK")};
-        decision.reason = QStringLiteral("This bot's device permission explicitly requires approval for each operation. Choose global approval behavior for this device in Security & Permissions to remove that override.");
+        decision.reason = QStringLiteral("This bot has a saved Ask override for this device. Choose global approval behavior for this device in Security & Permissions to remove that override.");
     }
     if (reviewPending && !execution) {
         auto operation = action;

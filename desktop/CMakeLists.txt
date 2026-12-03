@@ -116,6 +116,8 @@ qt_add_qml_module(cindro-sidebar
         qml/TeamRoster.qml
         qml/IntelligencePage.qml
         qml/ModelChoice.qml
+        qml/ProviderModelPicker.qml
+        qml/PhonePairingCard.qml
         qml/ModelProfileSheet.qml
         qml/ModelSettings.js
         qml/ModeChip.qml

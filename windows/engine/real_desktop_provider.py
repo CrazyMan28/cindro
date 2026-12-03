@@ -14,7 +14,7 @@ import re
 import threading
 import time
 
-from computer_use_mcp.device_provider import OperationUncertain
+from computer_use_mcp.device_provider import OperationRefused, OperationUncertain
 from computer_use_mcp import selfheal
 
 import backend_windows
@@ -310,7 +310,7 @@ class WindowsRealDesktop:
         now = int(time.time() * 1000)
         expires = auth["operation_expires"]
         if now >= expires:
-            raise PermissionError("The signed request for local consent expired")
+            raise OperationRefused("local_consent_expired")
         self.lease = lease = Lease(self._owner(auth), auth["args"]["local_permission_revision"],
                                    time.monotonic() + _LEASE_SECONDS, self.label)
         approved = Future()
@@ -318,7 +318,7 @@ class WindowsRealDesktop:
         self.monitor.start()
         try:
             if not await asyncio.shield(asyncio.wrap_future(approved)) or not self._valid(lease):
-                raise PermissionError("Real desktop use was not approved on the laptop")
+                raise OperationRefused("local_consent_denied")
             return {"state": "ready", "expires_in": max(0, int(lease.deadline - time.monotonic()))}
         except BaseException:
             lease.revoked.set()
@@ -328,13 +328,13 @@ class WindowsRealDesktop:
         args = auth["args"]
         if (args["environment"] != ENVIRONMENT or self.policy() != (True, args["local_permission_revision"]) or
                 not self.desktop.available()):
-            raise PermissionError("Real Windows desktop lending is unavailable")
+            raise OperationRefused("local_desktop_unavailable")
         name, arguments = args["tool"], dict(args["arguments"])
         if name == _BEGIN and not arguments:
             return await self._begin(auth)
         lease = self.lease
         if lease is None or lease.owner != self._owner(auth):
-            raise PermissionError("This task does not own the real Windows desktop")
+            raise OperationRefused("local_control_unavailable")
         if name == _END and not arguments:
             lease.revoked.set()
             if not await asyncio.to_thread(lease.released.wait, 2):

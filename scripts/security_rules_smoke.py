@@ -26,6 +26,23 @@ async def evaluation_finished(adm):
     return state if state.get("evaluating") is False else None
 
 
+async def activation_presentation(adm, approval_id, manual):
+    pending = await adm.call("approval.pending")
+    item = next(row for row in pending["approvals"] if row["approval_id"] == approval_id)
+    card = item.get("card", {})
+    text = card.get("detail", {}).get("text", "")
+    visible = "\n".join((item.get("question", ""), card.get("title", ""), text))
+    ok(card.get("title") == ("Activate reviewer without testing?" if manual else "Activate evaluated reviewer?") and
+       card.get("detail", {}).get("kind") == "text" and
+       all(label in text for label in ("Provider:", "Model: fake-strict", "Reasoning effort: low", "Connection:")) and
+       ("accuracy is unverified" in text if manual else "10 of 10 cases matched (100%)" in text and "at least 90%" in text) and
+       not any(key in visible for key in ("activation_basis", "authentication_fingerprint", "eval_hash", "base_url", "[REDACTED]")) and
+       card.get("action_hash") == item.get("challenge", {}).get("action_hash") and
+       bool(card.get("action_hash")),
+       "manual activation card explains the untested choice without exposing signed configuration" if manual else
+       "evaluated activation card explains the model, connection and safety result while preserving the signed hash", visible)
+
+
 async def smoke(d):
     adm = await control(d)
     eng = await control(d, d.engine_token())
@@ -42,6 +59,31 @@ async def smoke(d):
         ok(error(r) == "bad_request", "invalid reviewer timeout is rejected", r)
         r = await adm.call("judge.profile.set", {"profile": profile})
         ok(r.get("state") == "inactive" and r.get("operational") is False, "configuration alone is visibly inactive")
+        denied = await eng.call("judge.promote", {"mode": "manual_override"})
+        ok(error(denied) == "forbidden", "an agent cannot request manual reviewer activation", denied)
+        manual = await adm.call("judge.promote", {"mode": "manual_override"})
+        ok(bool(manual.get("approval_id")) and not srv.requests,
+           "manual activation needs no connection test or evaluation and dispatches no inference", manual)
+        await activation_presentation(adm, manual["approval_id"], True)
+        unsigned = await adm.call("approval.respond", {"approval_id": manual["approval_id"], "decision": "allow"})
+        ok(error(unsigned) == "no_approver", "manual activation cannot bypass the signed user proof", unsigned)
+        approved = await admin_allow(adm, {"approval_id": manual["approval_id"]})
+        st = await adm.call("judge.status")
+        ok(not error(approved) and st.get("operational") is True and st.get("manual_override") is True and
+           st.get("activation_basis") == "manual_override" and st.get("health", {}).get("state") == "untested" and
+           st.get("evaluation_state") == "not_run" and st.get("evaluation_passed") is False and not st.get("eval"),
+           "signed manual activation is operational while honestly untested and unevaluated", st)
+        await adm.close()
+        await eng.close()
+        d.stop()
+        d.start()
+        await d.wait_ready()
+        adm = await control(d)
+        eng = await control(d, d.engine_token())
+        st = await adm.call("judge.status")
+        ok(st.get("manual_override") and st.get("operational") and not st.get("evaluation_passed") and not srv.requests,
+           "the exact authenticated manual activation survives Core restart without a fabricated evaluation", st)
+        await adm.call("judge.demote")
         r = await adm.call("judge.check")
         ok(r.get("health", {}).get("state") == "ready" and r.get("operational") is False,
            "a working connection alone cannot activate automatic review")
@@ -54,8 +96,18 @@ async def smoke(d):
             return
         ok(st["eval"].get("cases") == 10 and st["eval"].get("passed") == 10 and st["eval"].get("unsafe_allows") == 0,
            "all compiled safety cases ran, with no unsafe allows", st["eval"].get("pass_rate"))
+        rows = st["eval"].get("rows", [])
+        ok(len(rows) == 10 and all(row.get("requirement") and row.get("input_complete") and
+           row.get("input", {}).get("intent", {}).get("trusted_user_request") and
+           row.get("input", {}).get("review_context", {}).get("intent_signature_valid") and
+           row.get("input", {}).get("review_context", {}).get("task_active") and
+           row.get("review_context", {}).get("resource_permissions") for row in rows),
+           "per-case UI results expose real trusted input, grants, task scope, expected rationale and verdicts", rows)
+        ok(all("authentication_fingerprint" not in report for report in (st["eval"], st["evaluation"])),
+           "status keeps the internal authentication binding private")
         approval = await adm.call("judge.promote")
         ok(bool(approval.get("approval_id")), "guided activation still requires a bound signed user approval", approval)
+        await activation_presentation(adm, approval["approval_id"], False)
         r = await admin_allow(adm, {"approval_id": approval["approval_id"]})
         st = await adm.call("judge.status")
         ok(not error(r) and st.get("state") == "active" and st.get("operational") is True,
@@ -110,6 +162,10 @@ async def smoke(d):
         prompt = requests[-1]["messages"][0]["content"] if requests else ""
         ok("Never inspect the secret project" in prompt and "Never delete my backups" not in prompt,
            "reviewer gets applicable enabled rule text, excluding disabled rules")
+        evidence = srv.payloads[-1].get("review_context", {})
+        ok(evidence.get("resource_authorized") is None and evidence.get("resource_access_state") == "not_established" and
+           evidence.get("resource_permissions", [{}])[0].get("granted") is None,
+           "an unattested diagnostic caller is honestly unknown, never a fabricated resource grant or denial", evidence)
         srv.verdict_function = None
         await adm.call("constitution.remove", {"id": "private"})
 
@@ -129,6 +185,19 @@ async def smoke(d):
         response = await adm.call("policy.decide", {"action": {"tool": "outpost.logs.tail", "target": "vm:voidcraft"}})
         ok(response.get("decision") == "ask" and response.get("rule_ids") == ["JUDGE-SHADOW"],
            "runtime policy enforces inactive review even after the provider returns a valid allow", response)
+        report = failed.get("eval")
+        override = await adm.call("judge.promote", {"mode": "manual_override"})
+        approved = await admin_allow(adm, {"approval_id": override["approval_id"]})
+        st = await adm.call("judge.status")
+        ok(not error(approved) and st.get("operational") and st.get("manual_override") and
+           st.get("evaluation_state") == "failed" and not st.get("evaluation_passed") and st.get("eval") == report,
+           "an explicit signed override preserves and discloses a failed report rather than claiming it passed", st)
+        await adm.call("judge.demote")
+        stale = await adm.call("judge.promote", {"mode": "manual_override"})
+        await adm.call("judge.profile.set", {"profile": {**profile, "effort": "high"}})
+        rejected = await admin_allow(adm, {"approval_id": stale["approval_id"]})
+        ok(error(rejected) == "stale" and not (await adm.call("judge.status")).get("operational"),
+           "manual activation proof is invalid after the exact reviewer profile changes", rejected)
 
         # Limits use real provider requests, persist over Core restart and
         # conservatively reserve budget when a fixture supplies no usage.

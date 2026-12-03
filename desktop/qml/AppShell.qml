@@ -45,10 +45,15 @@ Item {
         if (i >= 0) currentIndex = i
     }
     property string setupSettingsSection: ""
+    property var pendingReviewerDraft: null
     function openSettingsSection(section) {
         setupSettingsSection = ""
         setupSettingsSection = section
         go("settings")
+    }
+    function openReviewerProvider(provider, draft) {
+        pendingReviewerDraft = draft || ({})
+        openSettingsSection("models/" + encodeURIComponent(provider))
     }
     function openPalette() { cmdPalette.show() }
     // open a bot's standing chat (the Bots page listens)
@@ -400,8 +405,8 @@ Item {
     Component { id: activityComp; ActivityPage {} }
     Component { id: tasksComp; TasksPage {} }
     Component { id: outpostComp;  OutpostPage {} }
-    Component { id: policyComp;   PolicyPage {} }
-    Component { id: brainsComp;   IntelligencePage { onOpenSecurity: shell.go("policy") } }
+    Component { id: policyComp;   PolicyPage { onOpenProviderSettings: (provider, draft) => shell.openReviewerProvider(provider, draft) } }
+    Component { id: brainsComp;   IntelligencePage { onOpenSecurity: shell.openSettingsSection("permissions/reviewer") } }
     Component { id: memoryComp;   MemoryPage {} }
     Component { id: memGraphComp; MemoryGraphPage {} }
     Component { id: replayComp;   ReplayPage { Component.onCompleted: shell.replayPanel = this } }
@@ -453,14 +458,22 @@ Item {
         id: settingsComp
         SettingsShell {
             id: settingsPage
+            function applyShellRoute() {
+                const section = shell.setupSettingsSection
+                if (!section) return
+                if (section.indexOf("models/") === 0 && shell.pendingReviewerDraft !== null) {
+                    const draft = shell.pendingReviewerDraft
+                    shell.pendingReviewerDraft = null
+                    openReviewerProvider(decodeURIComponent(section.substring(7)), draft)
+                } else open(section)
+            }
             Connections {
                 target: shell
                 function onSetupSettingsSectionChanged() {
-                    if (shell.setupSettingsSection)
-                        settingsPage.open(shell.setupSettingsSection)
+                    settingsPage.applyShellRoute()
                 }
             }
-            Component.onCompleted: if (shell.setupSettingsSection) open(shell.setupSettingsSection)
+            Component.onCompleted: applyShellRoute()
         }
     }
     // E18.13: Inbox, Plans, Files

@@ -8,10 +8,13 @@ var providers = {
     "api:openai": ["OpenAI API", "", "spark", "#7cd9ba"],
     "api:anthropic": ["Anthropic API", "", "spark", "#e6a787"],
     "api:gemini": ["Gemini API", "", "spark", "#9fb8ff"],
-    "api:mistral": ["Mistral API", "", "layers", "#f7ac72"]
+    "api:mistral": ["Mistral API", "", "layers", "#f7ac72"],
+    "api:xai": ["xAI API", "", "spark", "#c1c5cc"],
+    "api:deepseek": ["DeepSeek API", "", "spark", "#9fb8ff"],
+    "api:ollama": ["Ollama", "Local", "laptop", "#a8aaff"]
 }
 
-var order = ["chatgpt", "codex", "server_claude", "claude", "api:openai", "api:anthropic", "api:gemini", "api:mistral"]
+var order = ["chatgpt", "codex", "server_claude", "claude", "api:openai", "api:anthropic", "api:gemini", "api:mistral", "api:xai", "api:deepseek", "api:ollama"]
 
 var groups = [
     { title: "Default model profiles", description: "Set the models for the executive, general workers, memory and voice.", roles: ["executive", "worker.default", "memory", "stt", "tts"] },
@@ -31,6 +34,7 @@ var botStates = {
 }
 
 function name(id) {
+    if ((id || "").indexOf("reviewer:") === 0) return "Saved custom connection"
     var p = providers[id]
     return p ? p[0] + (id === "claude" || id === "server_claude" ? " · " + p[1] : "") : (id || "Not configured")
 }
@@ -49,8 +53,8 @@ function own(snapshot, key) {
 
 function selectableProviders(snapshot, selected) {
     var available = (snapshot.providers || []).filter(p =>
-        !(p === "claude" && snapshot.host === "cindro-core")
-        && !(p === "server_claude" && snapshot.host !== "cindro-core"))
+        snapshot.reviewer === true || (!(p === "claude" && snapshot.host === "cindro-core")
+        && !(p === "server_claude" && snapshot.host !== "cindro-core")))
     if (selected && !available.includes(selected))
         available.push(selected)
     return available
@@ -58,6 +62,20 @@ function selectableProviders(snapshot, selected) {
 
 function models(snapshot, provider) {
     return (snapshot.models || []).filter(m => m.provider === provider && m.id && m.status !== "failed")
+}
+
+function efforts(snapshot, provider, model) {
+    var capability = models(snapshot, provider).find(m => m.id === model)
+    if (snapshot.reviewer === true && (!capability || capability.efforts_verified === false)) return []
+    return capability ? (capability.efforts || []) : ((snapshot.efforts || {})[provider] || [])
+}
+
+function defaultModel(snapshot, provider) {
+    var catalog = models(snapshot, provider)
+    var selected = snapshot.selected || ({})
+    if (selected.provider === provider && catalog.some(m => m.id === selected.model)) return selected.model
+    var recommended = catalog.find(m => m.recommended === true || m.is_default === true)
+    return recommended ? recommended.id : catalog.length ? catalog[0].id : ""
 }
 
 function modelLabel(value) { return value || "Provider default" }
@@ -69,7 +87,8 @@ function sourceLabel(bot) {
 }
 
 function status(id, snapshot, account, accountError) {
-    if (id === "chatgpt") {
+    account = account || ({})
+    if (id === "chatgpt" && (account.signed_in !== undefined || accountError || !(snapshot.auth || {})[id])) {
         if (accountError)
             return { label: "Unavailable", tone: "muted", detail: accountError }
         if (account.signed_in === true)
@@ -81,6 +100,8 @@ function status(id, snapshot, account, accountError) {
     var health = (snapshot.auth || {})[id]
     if (!health || health.unknown)
         return { label: "Unverified", tone: "muted", detail: health ? health.detail : "Health information unavailable" }
+    if (health.ok && id === "api:ollama")
+        return { label: "Connected", tone: "good", detail: health.detail || "Local Ollama service is reachable." }
     if (health.ok && id.indexOf("api:") === 0)
         return { label: "Key configured", tone: "good", detail: "Account access is checked when a request runs." }
     if (health.ok)
@@ -93,6 +114,7 @@ function status(id, snapshot, account, accountError) {
 function location(provider, host) {
     if (provider === "claude") return "Laptop"
     if (provider === "server_claude") return "cindro-core"
+    if (provider === "api:ollama") return "Local service on " + (host || "inference host")
     if (provider.indexOf("api:") === 0) return "Provider cloud"
     return host || "Inference host"
 }

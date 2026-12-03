@@ -1033,12 +1033,24 @@ QVariantMap Bridge::laptopCaps() const
     const bool signedIn = QFileInfo::exists(cfg + QStringLiteral("/.credentials.json"))
                           || !qEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN").isEmpty()
                           || !qEnvironmentVariable("ANTHROPIC_API_KEY").isEmpty();
+    auto read = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.read(1024 * 1024) : QByteArray();
+    };
+    auto account = QJsonDocument::fromJson(read(cfg + QStringLiteral("/.claude.json"))).object().value(QStringLiteral("oauthAccount")).toObject();
+    if (account.isEmpty() && cfg == QDir::homePath() + QStringLiteral("/.claude"))
+        account = QJsonDocument::fromJson(read(QDir::homePath() + QStringLiteral("/.claude.json"))).object().value(QStringLiteral("oauthAccount")).toObject();
+    const QString accountId = account.value(QStringLiteral("accountUuid")).toString(account.value(QStringLiteral("emailAddress")).toString());
+    QByteArray identity = cfg.toUtf8() + '\n' + (accountId.isEmpty() ? read(cfg + QStringLiteral("/.credentials.json")) : accountId.toUtf8());
+    identity += '\n' + qEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN").toUtf8() + '\n' + qEnvironmentVariable("ANTHROPIC_API_KEY").toUtf8();
+    const QString accountFingerprint = QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
     return QVariantMap{
         {QStringLiteral("caps"),
          QVariantMap{{QStringLiteral("claude_version"), m_laptopClaudeVersion},
                      {QStringLiteral("claude_models"), QVariantList{QStringLiteral("sonnet"), QStringLiteral("opus"), QStringLiteral("haiku")}},
                      {QStringLiteral("claude_auth"),
                       QVariantMap{{QStringLiteral("ok"), signedIn},
+                                  {QStringLiteral("account_fingerprint"), accountFingerprint},
                                   {QStringLiteral("detail"), signedIn ? QStringLiteral("signed in on the laptop")
                                                                       : QStringLiteral("not signed in — run claude on the laptop")}}}}}};
 }
@@ -5575,7 +5587,7 @@ void Bridge::onTextMessageReceived(const QString &message)
         const QString effort = d.value(QStringLiteral("effort")).toString();
         if (!model.isEmpty() && model != QStringLiteral("claude"))
             args << QStringLiteral("--model=") + model;
-        if (QStringList{QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high")}.contains(effort))
+        if (QStringList{QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high"), QStringLiteral("xhigh")}.contains(effort))
             args << QStringLiteral("--effort=") + effort;
         jarvis::resolveCliLaunch(program, args);
         proc->setProgram(program);

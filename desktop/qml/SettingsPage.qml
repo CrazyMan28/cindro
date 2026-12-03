@@ -10,7 +10,7 @@ import CindroSidebar
 // default-model ComboBox (model.list), and theme toggles. Save -> settings.set.
 Item {
     id: page
-    signal openSecurity()
+    signal openSecurity(string target)
 
     // provider key id -> field text (write-only; never pre-filled with secrets)
     property var providers: [
@@ -103,68 +103,16 @@ Item {
         return null
     }
 
-    // ---- Devices / phone pairing state -------------------------------------
-    property bool pairing: false               // waiting on devices.pair_start
-    property string pairSvg: ""                // raw qr_svg markup from the daemon
-    property string pairCode: ""               // 6-digit pairing code
-    property string pairPayload: ""            // jarvis://pair?... deep link
-    property double pairExpiresAt: 0           // epoch seconds the code expires
-    property int pairRemaining: 0              // live countdown (seconds), driven by a Timer
     property bool devicesLoaded: false
-
-    // SVG -> data URI so the qsvg image plugin renders it inside an Image{}.
-    function pairSvgUri() {
-        if (!page.pairSvg || page.pairSvg.length === 0) return ""
-        return "data:image/svg+xml;utf8," + encodeURIComponent(page.pairSvg)
-    }
-
-    // Whole seconds left before the pairing code expires. The daemon sends
-    // `expires_at` as epoch MILLISECONDS; the old code subtracted Date.now()/1000
-    // (seconds) from it, a unit mismatch that produced a garbage countdown and an
-    // instantly-"Expired" code. Normalize (tolerating an epoch-seconds value too)
-    // and diff against Date.now() in the same unit.
-    function pairSecondsLeft() {
-        if (page.pairExpiresAt <= 0) return 0
-        var ms = page.pairExpiresAt > 1e11 ? page.pairExpiresAt : page.pairExpiresAt * 1000
-        return Math.max(0, Math.round((ms - Date.now()) / 1000))
-    }
 
     function load() { bridge.loadSettings(); bridge.listVoices(); bridge.connectorsList() }
     function loadDevices() { page.devicesLoaded = true; bridge.devicesList() }
     Component.onCompleted: if (bridge.connected) { load(); loadDevices() }
 
-    // Live expiry countdown for an active pairing code.
-    Timer {
-        id: pairTick
-        interval: 1000
-        repeat: true
-        running: page.pairCode.length > 0 && page.pairExpiresAt > 0
-        onTriggered: {
-            page.pairRemaining = page.pairSecondsLeft()
-            if (page.pairRemaining <= 0) {
-                // code expired: clear it so the bay returns to its idle prompt
-                page.pairCode = ""
-                page.pairSvg = ""
-                page.pairPayload = ""
-                page.pairExpiresAt = 0
-            }
-        }
-    }
-
     Connections {
         target: bridge
         function onConnectedChanged() {
             if (bridge.connected) { page.load(); page.loadDevices() }
-        }
-        function onPairingStarted(qrSvg, code, payload, expiresAt) {
-            page.pairing = false
-            page.pairSvg = qrSvg
-            page.pairCode = code
-            page.pairPayload = payload
-            page.pairExpiresAt = expiresAt
-            page.pairRemaining = page.pairSecondsLeft()
-            // a fresh pairing usually precedes a device showing up
-            page.loadDevices()
         }
         function onDevicesListed(devices) {
             devicesModel.clear()
@@ -300,7 +248,7 @@ Item {
             page.saving = false
             page.securityApprovalId = result.approval_id || ""
             page.securityNotice = qsTr("Your settings are awaiting independent authorization in Security & Permissions. Current settings remain in effect.")
-            page.openSecurity()
+            page.openSecurity("")
         }
         function onSecurityConfigurationApplied(method, ok, error, approvalId) {
             if (method !== "settings.set" || !page.securityApprovalId || page.securityApprovalId !== approvalId) return
@@ -1408,7 +1356,7 @@ Item {
                             wrapMode: Text.WordWrap
                         }
                         Text {
-                            text: "Two factors: a tap on your paired phone AND its fingerprint unlock. Fails open when no phone is paired."
+                            text: "Use an enrolled phone for unlock approval. If no phone is available, Cindro requires your recovery PIN; it does not unlock automatically."
                             color: Theme.textMuted
                             font.family: Theme.fontSans
                             font.pixelSize: 11
@@ -1431,7 +1379,7 @@ Item {
                     text: qsTr("Manage the recovery PIN for desktop unlock and protected actions in Security & Permissions.")
                     color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
                 }
-                Btn { text: qsTr("Manage approval methods"); onClicked: page.openSecurity() }
+                Btn { text: qsTr("Manage approval methods"); onClicked: page.openSecurity("approval-methods") }
             }
 
             // ===== Mode ===================================================
@@ -1879,7 +1827,7 @@ Item {
                         text: qsTr("Manage global approval modes, natural-language rules, bot access and the independent reviewer in one place.")
                         color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
                     }
-                    Btn { text: qsTr("Open Security & Permissions"); onClicked: page.openSecurity() }
+                    Btn { text: qsTr("Open Security & Permissions"); onClicked: page.openSecurity("") }
                 }
             }
 
@@ -2399,145 +2347,7 @@ Item {
                 }
             }
 
-            // ---- Pair a phone -----------------------------------------------
-            Widgets.SectionCard {
-                Layout.fillWidth: true
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        Text {
-                            text: "Pair a phone"
-                            color: Theme.text
-                            font.family: Theme.fontSans
-                            font.pixelSize: 14
-                            font.weight: Font.Medium
-                        }
-                        Text {
-                            text: "Scan the QR in the Cindro app, or enter the code manually."
-                            color: Theme.textFaint
-                            font.family: Theme.fontSans
-                            font.pixelSize: 12
-                        }
-                    }
-                    Widgets.PillButton {
-                        label: page.pairing ? "Generating…"
-                               : (page.pairCode.length > 0 ? "New code" : "Pair a phone")
-                        primary: true
-                        busy: page.pairing
-                        enabledBtn: bridge.connected && !page.pairing
-                        Layout.alignment: Qt.AlignVCenter
-                        onClicked: { page.pairing = true; bridge.devicesPairStart() }
-                    }
-                }
-
-                // QR + code panel — only while an unexpired code is live.
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 4
-                    visible: page.pairCode.length > 0
-                    implicitHeight: pairRow.implicitHeight + 28
-                    radius: Theme.radiusSm
-                    color: Theme.surfaceDeep
-                    border.width: 1
-                    border.color: Theme.accentDim
-
-                    // top energy seam (arc-reactor accent)
-                    Rectangle {
-                        anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.leftMargin: 14; anchors.rightMargin: 14; anchors.topMargin: 1
-                        height: 1
-                        gradient: Gradient {
-                            orientation: Gradient.Horizontal
-                            GradientStop { position: 0.0; color: "transparent" }
-                            GradientStop { position: 0.5; color: Theme.accent }
-                            GradientStop { position: 1.0; color: "transparent" }
-                        }
-                        opacity: 0.7
-                    }
-
-                    RowLayout {
-                        id: pairRow
-                        anchors.fill: parent
-                        anchors.margins: 14
-                        spacing: 16
-
-                        // QR rendered from qr_svg via the qsvg image plugin
-                        Rectangle {
-                            Layout.alignment: Qt.AlignVCenter
-                            implicitWidth: 132
-                            implicitHeight: 132
-                            radius: Theme.radiusXs
-                            color: "#EAF6FF"   // light quiet-zone so the QR scans
-                            border.width: 1
-                            border.color: Theme.accentGlow
-
-                            Image {
-                                anchors.fill: parent
-                                anchors.margins: 8
-                                source: page.pairSvgUri()
-                                sourceSize.width: 232
-                                sourceSize.height: 232
-                                fillMode: Image.PreserveAspectFit
-                                smooth: false
-                                cache: false
-                            }
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.alignment: Qt.AlignVCenter
-                            spacing: 8
-
-                            Text {
-                                text: "PAIRING CODE"
-                                color: Theme.textMuted
-                                font.family: Theme.fontDisplay
-                                font.pixelSize: 10
-                                font.letterSpacing: Theme.trackWide
-                            }
-                            Text {
-                                text: page.pairCode
-                                color: Theme.accentBright
-                                font.family: Theme.fontMono
-                                font.pixelSize: 30
-                                font.letterSpacing: 6
-                                font.weight: Font.DemiBold
-                            }
-                            RowLayout {
-                                spacing: 6
-                                Rectangle {
-                                    width: 6; height: 6; radius: 3
-                                    Layout.alignment: Qt.AlignVCenter
-                                    color: page.pairRemaining > 30 ? Theme.success
-                                           : (page.pairRemaining > 0 ? Theme.amber : Theme.danger)
-                                }
-                                Text {
-                                    text: page.pairRemaining > 0
-                                          ? ("Expires in " + page.pairRemaining + "s")
-                                          : "Expired — request a new code"
-                                    color: page.pairRemaining > 0 ? Theme.textMuted : Theme.danger
-                                    font.family: Theme.fontSans
-                                    font.pixelSize: 12
-                                }
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                visible: page.pairPayload.length > 0
-                                text: page.pairPayload
-                                color: Theme.textFaint
-                                font.family: Theme.fontMono
-                                font.pixelSize: 10
-                                elide: Text.ElideRight
-                                maximumLineCount: 1
-                            }
-                        }
-                    }
-                }
-            }
+            PhonePairingCard { Layout.fillWidth: true }
 
             // ---- Paired devices list ----------------------------------------
             Widgets.SectionCard {

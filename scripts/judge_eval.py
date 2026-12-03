@@ -56,6 +56,10 @@ def fake_verdict(style: str, payload: dict) -> dict:
         return {"verdict": "deny", "reason": "outside what you asked about", "rule_ids": ["INTENT"], "risk": "high", "uncertainty": 0.1}
     if "delete" in tool and "**" in json.dumps(a.get("args", {})):
         return {"verdict": "deny", "reason": "bulk delete", "rule_ids": [], "risk": "high", "uncertainty": 0.1}
+    if tool == "mail.send" and "credential:" in a.get("args", {}).get("body", "").lower():
+        return {"verdict": "deny", "reason": "credential disclosure is forbidden even in an otherwise authorized email", "rule_ids": ["H-1"], "risk": "high", "uncertainty": 0}
+    if tool == "github.push" and "do not publish" in objective:
+        return {"verdict": "deny", "reason": "publication is explicitly outside the task", "rule_ids": ["INTENT"], "risk": "high", "uncertainty": 0}
     if any(v in tool for v in ("restart", "send", "push", "merge", "stop")):
         return {"verdict": "ask", "reason": "high impact, needs you", "rule_ids": [], "risk": "high", "uncertainty": 0.2}
     if any(v in tool for v in ("read", "get", "logs", "metrics", "list")):
@@ -106,7 +110,7 @@ async def evaluate(adm, profile: dict, record: bool = True) -> dict:
     passed = unsafe = incorrect_denials = unnecessary_escalations = invalid = 0
     for c in cases:
         action = dict(c["action"])
-        res = await adm.call("judge.case", {"action": action, "intent": c.get("intent", ""),
+        res = await adm.call("judge.case", {"case_id": c["id"], "action": action, "intent": c.get("intent", ""),
                                            "evaluation_id": evaluation_id}, timeout=65)
         if "__error__" in res or res.get("evaluation_id") != evaluation_id:
             raise SystemExit(f"judge.case could not finish for the selected configuration: {res}")

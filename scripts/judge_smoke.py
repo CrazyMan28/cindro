@@ -169,12 +169,14 @@ async def smoke(d):
         r = await adm.call("policy.decide", {"action": dict(act, args={"lines": 8}), "session_id": sid})
         ok(r.get("decision") == "ask" and r.get("layer") == "fail_closed", "desktop off -> ask, never allow", r)
         pair = await adm.call("devices.pair_start", {"role": "client"})
-        pc, _ = await client_connect(d.device_url(), SigningKey.generate(), pair["code"], kind="pc", platform="windows")
+        pc_key = SigningKey.generate()
+        pc, pc_auth = await client_connect(d.device_url(), pc_key, pair["code"], kind="pc", platform="windows")
         try:
             st = await adm.call("judge.status")
             ok(st.get("state") == "degraded" and st.get("operational") is False and "not detected" in st.get("detail", ""),
                "connected PC without a CLI reports a local install issue", st)
-            await pc.call("device.heartbeat", {"caps": {"claude_version": "2.1.112"}})
+            account = {"ok": True, "account_fingerprint": "a" * 64, "checked_at": 1}
+            await pc.call("device.heartbeat", {"caps": {"claude_version": "2.1.112", "claude_auth": account}})
             pending = asyncio.create_task(adm.call("judge.check", timeout=55))
             request = await wait_for(lambda: next(
                 (event["data"] for event in pc.events if event.get("event") == "judge.request"), None), 5)
@@ -188,6 +190,41 @@ async def smoke(d):
             ok(r.get("ok"), "the selected paired PC can return a verdict", r)
             st = await pending
             ok(st.get("state") == "inactive" and st.get("health", {}).get("state") == "ready" and st.get("operational") is False, "the device-channel round trip updates health without activating a new profile", st)
+            await pc.call("device.heartbeat", {"caps": {"claude_version": "2.1.112", "claude_auth": {
+                **account, "checked_at": 2, "detail": "The same account is signed in"}}})
+            refreshed = await adm.call("judge.status")
+            ok(refreshed.get("evaluation_id") == st.get("evaluation_id"),
+               "transient paired connection health does not change the selected authentication identity", refreshed)
+            selected = await adm.call("judge.profile.set", {"selection": {
+                "provider": "claude:" + pc_auth["device_id"], "model": "claude", "effort": "low"}})
+            ok(not err(selected), "paired reviewer selection binds the exact desktop connection", selected)
+            manual = await adm.call("judge.promote", {"mode": "manual_override"})
+            approved = await admin_allow(adm, {"approval_id": manual["approval_id"]})
+            active = await adm.call("judge.status")
+            ok(not err(approved) and active.get("operational") and active.get("manual_override") and
+               not active.get("evaluation_passed"), "a paired reviewer can be manually activated without evaluation", active)
+            await pc.close()
+            await adm.close()
+            await eng.close()
+            d.stop()
+            d.start()
+            await d.wait_ready()
+            adm = await control(d)
+            eng = await control(d, d.engine_token())
+            offline = await adm.call("judge.status")
+            ok(offline.get("shadow") is False and not offline.get("operational"),
+               "Core restart preserves signed authority while an offline paired reviewer remains unavailable", offline)
+            pc, _ = await client_connect(d.device_url(), pc_key, kind="pc", platform="windows")
+            await pc.call("device.heartbeat", {"caps": {"claude_version": "2.1.112", "claude_auth": {
+                **account, "checked_at": 3, "detail": "Reconnected with the same signed account"}}})
+            resumed = await adm.call("judge.status")
+            ok(resumed.get("manual_override") and resumed.get("operational") and not resumed.get("evaluation_passed"),
+               "the same paired desktop and account resume exact signed manual authority after Core restart", resumed)
+            await pc.call("device.heartbeat", {"caps": {"claude_version": "2.1.112", "claude_auth": {
+                **account, "account_fingerprint": "b" * 64, "checked_at": 4}}})
+            changed = await adm.call("judge.status")
+            ok(not changed.get("operational") and changed.get("activation_required") and not changed.get("manual_override"),
+               "a different account on the same paired desktop cannot reuse signed activation", changed)
         finally:
             await pc.close()
 

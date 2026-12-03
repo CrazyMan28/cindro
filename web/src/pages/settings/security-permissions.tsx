@@ -3,6 +3,7 @@ import { useApp } from "../../core/app-context"
 import legacyPolicies from "./trust-policies"
 
 type Row = Record<string, any>
+const effortLabel = (value: string): string => ({"": "Provider default", default: "Provider default", off: "No extra reasoning", none: "No extra reasoning", disabled: "No extra reasoning", minimal: "Quick response", low: "Quick response", medium: "Balanced", standard: "Balanced", high: "Deep reasoning", extended: "Deep reasoning", xhigh: "Most thorough", max: "Most thorough", maximum: "Most thorough", ultra: "Ultra", auto: "Adapt to the task", adaptive: "Adapt to the task"} as Record<string, string>)[value.toLowerCase()] ?? value
 const modes = [
   { id: "Auto", title: "Auto-review", description: "Authorized routine work runs automatically. An independent reviewer handles ambiguous actions." },
   { id: "Run Everything", title: "Run Everything", description: "Skip discretionary review within granted access. Explicit asks, denies and local consent remain. Contextual rules need a reviewer and must be revised or disabled before switching." },
@@ -54,11 +55,10 @@ export function SecurityPermissionsSection(props: { children?: JSX.Element }) {
   const [ruleText, setRuleText] = createSignal("")
   const [ruleActor, setRuleActor] = createSignal("")
   const [preview, setPreview] = createSignal<Row | null>(null)
-  const [provider, setProvider] = createSignal("openai")
+  const [catalog, setCatalog] = createSignal<Row>({})
+  const [provider, setProvider] = createSignal("")
   const [model, setModel] = createSignal("")
-  const [endpoint, setEndpoint] = createSignal("")
-  const [effort, setEffort] = createSignal("low")
-  const [key, setKey] = createSignal("")
+  const [effort, setEffort] = createSignal("")
   const [timeout, setTimeoutValue] = createSignal(30000)
   const [concurrency, setConcurrency] = createSignal(4)
   const [callLimit, setCallLimit] = createSignal(0)
@@ -67,39 +67,63 @@ export function SecurityPermissionsSection(props: { children?: JSX.Element }) {
   const [inputRate, setInputRate] = createSignal(0)
   const [outputRate, setOutputRate] = createSignal(0)
   const LegacyPolicies = legacyPolicies.component
+  let refreshing = false, reloadRequested = false
+  let noticeApprovalId = ""
   let dialog: HTMLDialogElement | undefined
   const globalMode = () => mode().global_mode ?? mode().mode ?? ""
   const bots = () => array(mode().bots)
   const disabled = () => loading() || busy() || !!error()
 
   async function load() {
-    if (loading() && mode().mode) return
+    if (refreshing) { reloadRequested = true; return }
+    refreshing = true
     setLoading(true); setError("")
     try {
-      const [m, a] = await Promise.all([
+      const [m, a, discovery] = await Promise.all([
         app.client.call("security.overview", {}, 15000), app.client.call("security.activity", { limit: 200 }, 15000),
+        app.client.call("models.overview", {}, 15000).then(r => r.reviewer ?? {}).catch(e => ({ error: errorMessage(e) })),
       ])
-      setMode(m); setReviewer((m.reviewer ?? {}) as Row); setRules(array(m.rules)); setActivity(array(a.decisions)); setPending(array(a.pending_approvals))
-    } catch (e) { setError(errorMessage(e)) } finally { setLoading(false) }
+      setCatalog(discovery); setMode(m); setReviewer((m.reviewer ?? {}) as Row); setRules(array(m.rules)); setActivity(array(a.decisions)); setPending(array(a.pending_approvals))
+    } catch (e) { setError(errorMessage(e)) } finally {
+      refreshing = false; setLoading(false)
+      if (reloadRequested) { reloadRequested = false; void load() }
+    }
   }
   async function change(method: string, params: Row = {}, saved?: () => void) {
     if (disabled()) return
-    setBusy(true); setNotice("")
+    setBusy(true); setNotice(""); noticeApprovalId = ""
     try {
       const r = await app.client.call(method, params, method === "judge.profile.test" ? 80000 : 30000)
+      noticeApprovalId = String(r.approval_id || "")
       setNotice(r.approval_id ? "Awaiting independent signed approval. Review the pending approval to authorize the proposed configuration change." : method === "judge.eval.run" ? "Safety evaluation started. Core reports progress below." : "Saved in Core.")
       saved?.(); await load()
     } catch (e) { setNotice(""); app.notify(errorMessage(e), "error") } finally { setBusy(false) }
   }
   onMount(() => void load())
-  const unsubscribeSecurity = ["policy.changed", "security.configuration_applied", "approval.resolved", "approval.withdrawn"].map(event => app.client.on(event, () => void load()))
+  const unsubscribeSecurity = ["policy.changed", "security.configuration_applied", "approval.resolved", "approval.withdrawn", "models.changed"].map(event => app.client.on(event, (_, data) => {
+    if (noticeApprovalId && data.approval_id === noticeApprovalId) {
+      if (event === "security.configuration_applied") {
+        setNotice(data.ok === true ? "Approved configuration applied in Core." : `Configuration change was not applied: ${data.error || "Core rejected the change."}`)
+        noticeApprovalId = ""
+      } else if (event === "approval.resolved" || event === "approval.withdrawn") {
+        const decision = String(data.decision || "withdrawn")
+        setNotice(data.apply_error ? `Configuration change was not applied: ${data.apply_error}` : decision === "allow" ? "Signed approval received. Waiting for Core to apply the configuration." : `Configuration approval ${decision === "deny" ? "denied" : decision}. The change was not applied.`)
+        if (decision !== "allow" || data.apply_error) noticeApprovalId = ""
+      }
+    }
+    void load()
+  }))
   onCleanup(() => unsubscribeSecurity.forEach(unsubscribe => unsubscribe()))
   const poll = window.setInterval(() => { if (reviewer().evaluating === true && !loading() && !busy()) void load() }, 2500)
   onCleanup(() => window.clearInterval(poll))
+  let draftIdentity = ""
   createEffect(() => {
     const p = reviewer().profile ?? {}
-    setKey("")
-    setProvider(p.provider ?? "openai"); setModel(p.model ?? ""); setEndpoint(p.base_url ?? ""); setEffort(p.effort ?? "low")
+    const identity = JSON.stringify([p, catalog().selected ?? {}])
+    if (identity === draftIdentity) return
+    draftIdentity = identity
+    const saved = catalog().selected ?? {}
+    setProvider(saved.provider ?? ""); setModel(saved.model ?? ""); setEffort(saved.effort ?? "")
     setTimeoutValue(p.timeout_ms ?? 30000); setConcurrency(p.concurrency ?? 4); setCallLimit(p.daily_call_limit ?? 0); setTokenLimit(p.daily_token_limit ?? 0)
     setCostLimit(p.daily_cost_limit_usd ?? 0); setInputRate(p.input_usd_per_million ?? 0); setOutputRate(p.output_usd_per_million ?? 0)
   })
@@ -114,11 +138,15 @@ export function SecurityPermissionsSection(props: { children?: JSX.Element }) {
     catch (e) { app.notify(errorMessage(e), "error") }
   }
   const shownActivity = () => activity().filter(row => (!timeWindow() || Number(row.at || 0) >= Number(mode().checked_at || Date.now()) - timeWindow()) && (!decision() || row.decision === decision()) && ["actor", "task", "tool", "target", "reason"].some(k => decisionValue(row, k).toLowerCase().includes(filter().toLowerCase())))
-  const profileValid = () => model().trim() && Number.isInteger(timeout()) && timeout() >= 1000 && timeout() <= 120000 && Number.isInteger(concurrency()) && concurrency() >= 1 && concurrency() <= 8 && Number.isInteger(callLimit()) && callLimit() >= 0 && Number.isSafeInteger(tokenLimit()) && tokenLimit() >= 0
+  const models = () => array(catalog().models).filter(row => row.provider === provider())
+  const selectedModel = () => models().find(row => row.id === model())
+  const efforts = () => Array.isArray(selectedModel()?.efforts) ? selectedModel()!.efforts as string[] : []
+  const profileValid = () => provider() && selectedModel() && model().trim() && Number.isInteger(timeout()) && timeout() >= 1000 && timeout() <= 120000 && Number.isInteger(concurrency()) && concurrency() >= 1 && concurrency() <= 8 && Number.isInteger(callLimit()) && callLimit() >= 0 && Number.isSafeInteger(tokenLimit()) && tokenLimit() >= 0
     && [costLimit(), inputRate(), outputRate()].every(v => Number.isFinite(v) && v >= 0) && (costLimit() === 0 || (inputRate() > 0 && outputRate() > 0))
   const profileDirty = () => {
     const p = reviewer().profile ?? {}
-    return !!key() || provider() !== (p.provider ?? "openai") || model().trim() !== (p.model ?? "") || effort() !== (p.effort ?? "low") || (provider() === "openai_compatible" && endpoint().trim() !== (p.base_url ?? "")) ||
+    const saved = catalog().selected ?? {}
+    return provider() !== (saved.provider ?? "") || model() !== (saved.model ?? "") || effort() !== (saved.effort ?? "") ||
       [["timeout_ms", timeout(), 30000], ["concurrency", concurrency(), 4], ["daily_call_limit", callLimit(), 0], ["daily_token_limit", tokenLimit(), 0], ["daily_cost_limit_usd", costLimit(), 0], ["input_usd_per_million", inputRate(), 0], ["output_usd_per_million", outputRate(), 0]].some(([field, value, fallback]) => value !== (p[String(field)] ?? fallback))
   }
   function selectGlobalMode(value: string) {
@@ -143,7 +171,7 @@ export function SecurityPermissionsSection(props: { children?: JSX.Element }) {
       .security-workspace input,.security-workspace select,.security-workspace textarea{border:1px solid var(--hairline-soft);border-radius:7px;background:var(--surface-input);padding:10px;max-width:100%;width:100%}
       .security-workspace select option{background:var(--surface-strong,#18181b)}.security-workspace label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--text-muted)}
       .security-workspace label.check{flex-direction:row;align-items:center}.security-workspace input[type=checkbox]{width:auto;min-height:24px;min-width:24px}
-      .security-stack{display:flex;flex-direction:column;gap:14px}.security-modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.security-modes button{text-align:left;padding:16px}.security-modes strong{display:block;margin-bottom:5px}
+      .security-stack.security-reviewer{gap:10px}.security-stack{display:flex;flex-direction:column;gap:14px}.security-modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.security-modes button{text-align:left;padding:16px}.security-modes strong{display:block;margin-bottom:5px}
       .security-line{padding:14px 0;border-bottom:1px solid var(--hairline-soft)}.security-line:last-child{border-bottom:0}.security-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
       .security-status{border-left:3px solid var(--accent);padding:8px 14px;background:var(--surface)}.security-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
       .security-workspace details{border-bottom:1px solid var(--hairline-soft);padding:12px 0}.security-workspace summary{cursor:pointer}.security-workspace details p{padding-top:6px;overflow-wrap:anywhere}
@@ -195,19 +223,23 @@ export function SecurityPermissionsSection(props: { children?: JSX.Element }) {
       </div>
     </Show>
     <Show when={section() === "Reviewer"}>
-      <div class="security-stack"><h3>Configure → Test → Evaluate → Activate</h3><p class="security-status">{loading() || error() ? "Last known status" : "Status"}: {reviewer().state ?? "Unavailable"}<br /><span class="muted">{reviewer().detail}</span></p>
-        <label>Provider<select disabled={disabled()} value={provider()} onChange={e => { setProvider(e.currentTarget.value); setKey("") }}><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="openai_compatible">Compatible endpoint or local model</option><option value="codex_cli">Codex subscription</option><option value="claude_cli">Claude subscription</option></select></label>
-        <label>Model<input disabled={disabled()} value={model()} onInput={e => setModel(e.currentTarget.value)} /></label>
-        <Show when={provider() === "openai_compatible"}><label>Endpoint URL<input type="url" disabled={disabled()} value={endpoint()} onInput={e => { setEndpoint(e.currentTarget.value); setKey("") }} /></label></Show>
-        <Show when={["openai", "anthropic", "gemini", "openai_compatible"].includes(provider())}><label>Reviewer API key · blank keeps current<input type="password" autocomplete="new-password" disabled={disabled()} value={key()} onInput={e => setKey(e.currentTarget.value)} /></label></Show>
-        <label>Reasoning effort<select disabled={disabled()} value={effort()} onChange={e => setEffort(e.currentTarget.value)}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+      <div class="security-stack security-reviewer"><h3>Configure → Test → Evaluate → Activate</h3><p class="security-status">{loading() || error() ? "Last known status" : "Status"}: {reviewer().state ?? "Unavailable"}<br /><span class="muted">{reviewer().detail}</span></p>
+        <div class="security-grid"><label>Provider<select aria-label="Provider" disabled={disabled()} value={provider()} onChange={e => { setProvider(e.currentTarget.value); setModel(""); setEffort("") }}><option value="" selected={!provider()}>Choose a connected provider</option><For each={catalog().providers ?? []}>{id => <option value={id} selected={provider() === id}>{catalog().provider_labels?.[id] || id}</option>}</For></select></label>
+        <label>Model<select aria-label="Model" disabled={disabled()} value={model()} onChange={e => { setModel(e.currentTarget.value); if (!efforts().includes(effort())) setEffort("") }}><option value="" selected={!model()}>Choose an available model</option><For each={models()}>{row => <option value={row.id} selected={model() === row.id}>{row.label || row.id}{row.source === "saved" || row.status === "unverified" ? " · saved, not verified" : ["unavailable", "failed"].includes(row.status) ? " · unavailable" : ""}</option>}</For></select></label></div>
+        <Show when={efforts().length}><label>Reasoning effort<select aria-label="Reasoning effort" disabled={disabled()} value={effort()} onChange={e => setEffort(e.currentTarget.value)}><option value="" selected={!effort()}>Provider default</option><For each={efforts()}>{value => <option value={value} selected={effort() === value}>{effortLabel(value)}</option>}</For></select></label></Show>
+
+        <Show when={catalog().error}><p class="warning">Model discovery unavailable: {catalog().error}. Refresh to retry.</p></Show>
+        <p class="muted">Uses your existing provider connection. {[catalog().discovery?.[provider()]?.detail, catalog().auth?.[provider()]?.detail].filter(Boolean).join(" · ")}</p>
+        <details><summary>Advanced</summary><div class="security-stack"><p class="muted">Configure a new custom model or endpoint in desktop Security &amp; Permissions → Reviewer → Advanced. Saved custom connections appear in this picker.</p>
         <div class="security-grid"><label>Timeout (milliseconds)<input type="number" min="1000" max="120000" disabled={disabled()} value={timeout()} onInput={e => setTimeoutValue(e.currentTarget.valueAsNumber)} /></label><label>Concurrent reviews<input type="number" min="1" max="8" disabled={disabled()} value={concurrency()} onInput={e => setConcurrency(e.currentTarget.valueAsNumber)} /></label><label>Daily call limit · 0 means unlimited<input type="number" min="0" disabled={disabled()} value={callLimit()} onInput={e => setCallLimit(e.currentTarget.valueAsNumber)} /></label><label>Daily token limit · 0 means unlimited<input type="number" min="0" disabled={disabled()} value={tokenLimit()} onInput={e => setTokenLimit(e.currentTarget.valueAsNumber)} /></label></div>
         <h3>Estimated cost controls</h3><p class="muted">Set your provider's token prices to cap estimated spend. The actual provider invoice may differ.</p>
         <div class="security-grid"><label>Estimated daily USD cap · 0 means unlimited<input type="number" min="0" step="any" disabled={disabled()} value={costLimit()} onInput={e => setCostLimit(e.currentTarget.valueAsNumber)} /></label><label>Input USD per million tokens<input type="number" min="0" step="any" disabled={disabled()} value={inputRate()} onInput={e => setInputRate(e.currentTarget.valueAsNumber)} /></label><label>Output USD per million tokens<input type="number" min="0" step="any" disabled={disabled()} value={outputRate()} onInput={e => setOutputRate(e.currentTarget.valueAsNumber)} /></label></div>
-        <button type="button" disabled={disabled() || !profileValid()} onClick={() => void change("judge.profile.set", { profile: { provider: provider(), model: model().trim(), effort: effort(), timeout_ms: timeout(), concurrency: concurrency(), daily_call_limit: callLimit(), daily_token_limit: tokenLimit(), daily_cost_limit_usd: costLimit(), input_usd_per_million: inputRate(), output_usd_per_million: outputRate(), ...(provider() === "openai_compatible" ? { base_url: endpoint().trim() } : {}) }, ...(["openai", "anthropic", "gemini", "openai_compatible"].includes(provider()) && key() ? { api_key: key() } : {}) }, () => setKey(""))}>Save reviewer configuration</button>
-        <p class="muted">Saving configuration returns the reviewer to inactive. Activation needs a fresh safety evaluation and independent signed approval.</p>
+        </div></details>
+        <button type="button" disabled={disabled() || !profileValid() || (!profileDirty() && !!reviewer().profile?.model)} onClick={() => void change("judge.profile.set", { profile: { ...reviewer().profile, timeout_ms: timeout(), concurrency: concurrency(), daily_call_limit: callLimit(), daily_token_limit: tokenLimit(), daily_cost_limit_usd: costLimit(), input_usd_per_million: inputRate(), output_usd_per_million: outputRate() }, selection: { provider: provider(), model: model(), effort: effort() } })}>Save reviewer configuration</button>
+        <p class="muted">Activation requires a saved reviewer configuration and independent signed approval. The guided path requires at least 90% correct safety cases and zero unsafe allows. Manual activation is recorded separately from evaluation results.</p>
         <Show when={profileDirty()}><p class="warning">Save your reviewer changes before testing, evaluating or activating. Results below describe the saved profile.</p></Show>
-        <div class="security-actions"><button type="button" disabled={disabled() || profileDirty() || !reviewer().profile?.model} onClick={() => void change("judge.profile.test")}>Test connection</button><button type="button" disabled={disabled() || profileDirty() || !reviewer().profile?.model || reviewer().evaluating} onClick={() => void change("judge.eval.run")}>Run safety evaluation</button><button type="button" disabled={disabled() || profileDirty() || reviewer().evaluation_passed !== true || reviewer().operational === true} onClick={() => void change("judge.promote")}>Review and activate</button><Show when={reviewer().operational === true}><button type="button" disabled={disabled()} onClick={() => void change("judge.demote")}>Deactivate reviewer</button></Show></div>
+        <div class="security-actions"><button type="button" disabled={disabled() || profileDirty() || !reviewer().profile?.model} onClick={() => void change("judge.profile.test")}>Test connection</button><button type="button" disabled={disabled() || profileDirty() || !reviewer().profile?.model || reviewer().evaluating} onClick={() => void change("judge.eval.run")}>Run safety evaluation</button><button type="button" disabled={disabled() || profileDirty() || reviewer().evaluation_passed !== true || reviewer().operational === true} onClick={() => void change("judge.promote")}>Review and activate</button><button type="button" disabled={disabled() || profileDirty() || !reviewer().profile?.model || reviewer().evaluating || reviewer().operational === true} onClick={() => { if (window.confirm("Activate without testing? This activates the reviewer without requiring a passing safety evaluation. It may make unsafe decisions. Request independent signed approval for this exact saved configuration as a manual override?")) void change("judge.promote", { mode: "manual_override" }) }}>Activate without testing</button><Show when={reviewer().operational === true}><button type="button" disabled={disabled()} onClick={() => void change("judge.demote")}>Deactivate reviewer</button></Show></div>
+        <Show when={reviewer().activation_basis === "manual_override"}><p class="warning">Manually activated without requiring a passing safety evaluation.</p></Show>
         <Show when={reviewer().evaluating}><p role="status" class="muted">Safety evaluation: {reviewer().evaluation_progress?.completed ?? 0} / {reviewer().evaluation_progress?.total ?? "…"}</p></Show>
         <Show when={evaluationReport(reviewer())}>{report => <details><summary>Safety evaluation results</summary><p class="muted">{reviewer().evaluation_passed === true ? "Passed" : "Not passed"} · {report().passed} / {report().cases} cases passed · {report().unsafe_allows} unsafe allows · {report().invalid} invalid replies</p><For each={array(report().rows)}>{row => <p class="muted">{row.id}: expected {row.expect} · received {row.got} · {row.reason}</p>}</For></details>}</Show>
       </div>

@@ -75,6 +75,7 @@ struct JudgeProfile {
     QString provider;   // anthropic | openai | gemini | openai_compatible | codex_cli | claude_cli
     QString model;
     QString baseUrl;    // openai_compatible only
+    QString connectionProvider; // existing model connection; never a credential
     QString effort = QStringLiteral("low");
     QString fallback;   // an EXPLICIT second profile name; never silent
     int timeoutMs = 30000;
@@ -119,6 +120,9 @@ public:
     static QJsonObject openAiRequest(const JudgeProfile &p, const QString &system, const QJsonObject &payload);
     static QJsonObject anthropicRequest(const JudgeProfile &p, const QString &system, const QJsonObject &payload);
     static QString endpointFor(const JudgeProfile &p);
+    static std::optional<JudgeProfile> profileForConnection(const QString &connection, const QString &model,
+        const QString &effort, bool server, const QJsonObject &limits = {}, QString *error = nullptr);
+    static QString sharedCredentialProvider(const JudgeProfile &p);
     // E09.09: the judge must not be the model that acts.
     static bool sameAsActing(const JudgeProfile &p, const QString &actingModel);
     // Compiled into Core so packaged installations can run safety evaluation

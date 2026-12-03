@@ -1,0 +1,46 @@
+{
+  "result": "pass",
+  "execution": "genuine Core-managed Codex app-server -> actual Core MCP gateway -> signed production Windows provider and desktop adapter",
+  "model_requests": 8,
+  "adapter": "codex-app-server",
+  "global_mode": "Run Everything",
+  "bot_inherits_global": true,
+  "effective_mode": "Run Everything",
+  "legacy_default": "ask",
+  "default_device_grant": "y",
+  "default_grant_origin": "sharing_default",
+  "operations": [
+    "remote__real_desktop_begin",
+    "remote__mouse_position",
+    "remote__real_desktop_end"
+  ],
+  "outcomes": [
+    "completed",
+    "completed",
+    "completed"
+  ],
+  "discretionary_phone_approvals": 0,
+  "signed_ask_resume": "completed",
+  "checks": [
+    "explicit tool Ask",
+    "natural-language Ask",
+    "saved device Ask",
+    "legacy default Deny",
+    "explicit tool Deny",
+    "global Ask",
+    "Read-only",
+    "local consent denial recovery",
+    "fresh local consent after signed Core approval",
+    "persisted grant provenance",
+    "approval-only edit cannot regrant withdrawn access"
+  ],
+  "fixtures": [
+    "model inference",
+    "local consent interaction",
+    "OS primitives",
+    "setup/provider-discovery metadata",
+    "software phone signing key"
+  ],
+  "production_state_modified": false,
+  "physical_desktop_controlled": false
+}

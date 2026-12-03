@@ -14,11 +14,15 @@
 
 #include <QByteArray>
 #include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
 
 namespace jarvis {
 
 struct ModelCatalogResult {
     QJsonArray models;
+    QJsonArray capabilities; // id, display_name and model-supported efforts when reported
+    QString nextCursor;
     // True iff the expected top-level JSON shape was found, even if the
     // resulting model list came back empty. False means "don't trust this
     // result at all" (caller should keep whatever it had before and retry
@@ -33,6 +37,8 @@ struct ModelCatalogResult {
 // explicitly unofficial/undocumented subcommand, not part of codex's stable
 // --help surface — ok=false on ANY shape mismatch, never a thrown exception.
 ModelCatalogResult parseCodexModelCatalog(const QByteArray &processStdout);
+ModelCatalogResult parseCodexAccountModelCatalog(const QJsonObject &body);
+ModelCatalogResult parseApiModelCatalog(const QByteArray &body, bool ollama = false);
 
 // Parses a `GET https://api.anthropic.com/v1/models` response body: a
 // top-level JSON OBJECT with a "data" array of {id, ...}. Returns the model

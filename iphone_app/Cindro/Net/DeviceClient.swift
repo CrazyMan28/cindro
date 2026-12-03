@@ -234,7 +234,7 @@ final class DeviceClient: NSObject, ObservableObject {
         }
 
         // --- authed envelope phase ---
-        if let event = obj.str("event"), ["policy.changed", "security.configuration_applied", "approval.resolved", "approval.withdrawn"].contains(event) {
+        if let event = obj.str("event"), ["policy.changed", "security.configuration_applied", "models.changed", "approval.resolved", "approval.withdrawn"].contains(event) {
             publish { self.securityConfigurationChanged.send(event) }
             return
         }
