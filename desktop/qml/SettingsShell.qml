@@ -873,33 +873,11 @@ Item {
             property var lend: set.demo ? { files: true, desktop: true, claude: true, real: "ask" } : ({})
             property string msg: ""
             readonly property bool windowsLending: Qt.platform.os === "windows" && bridge.remoteConfigured && !set.demo
-            property bool providerBusy: false
-            property var provider: ({})
-            property string providerMessage: ""
-            Component.onCompleted: {
-                if (bridge.remoteConfigured) bridge.loadThisLend()
-                if (tc.windowsLending) tc.refreshProvider()
-            }
-            function refreshProvider() {
-                tc.providerBusy = true
-                bridge.windowsProviderSetup({})
-            }
+            Component.onCompleted: if (bridge.remoteConfigured && !tc.windowsLending) bridge.loadThisLend()
             Connections {
                 target: bridge
                 function onThisLendLoaded(l) { tc.lend = l }
                 function onLendSaved(ok, error) { tc.msg = ok ? "Saved." : error }
-                function onWindowsProviderSetupResult(status, error) {
-                    tc.providerBusy = false
-                    if (error) {
-                        tc.providerMessage = error
-                        return
-                    }
-                    tc.provider = status
-                    realLending.checked = status.real === true
-                    chromeOrigins.text = (status.origins || []).join(" ")
-                    pairingCode.text = ""
-                    tc.providerMessage = ""
-                }
             }
             function flip(k) {
                 var patch = {}
@@ -916,87 +894,9 @@ Item {
                        text: bridge.remoteConfigured || set.demo
                              ? "Bots run on your server. While this computer is on, the server can borrow these, only as you allow. When it’s off, bots keep working."
                              : "This computer is the server: bots run here. Pair it with another server (Appearance › Connect this computer to a server) to make it a client that lends tools." }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    visible: tc.windowsLending
-                    spacing: 8
-                    Text {
-                        Layout.fillWidth: true
-                        text: qsTr("Windows desktop and Chrome")
-                        color: Tokens.fg
-                        font.bold: true
-                        font.pixelSize: 16
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: tc.provider.other_core ? qsTr("This Windows provider is enrolled with another Core.")
-                              : tc.provider.enrolled ? qsTr("Windows tool provider enrolled. Approve the catalog, grant your bot access, and lend the environments in Core Tool Studio.")
-                              : qsTr("Generate a Windows tool code in Core Tool Studio → Device providers, or run cindro-pair --provider on Core.")
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WordWrap
-                        color: Tokens.mut
-                    }
-                    CindroTextField {
-                        id: pairingCode
-                        Layout.fillWidth: true
-                        visible: !tc.provider.enrolled && !tc.provider.other_core
-                        placeholderText: qsTr("Six-digit Windows tool code")
-                        inputMethodHints: Qt.ImhDigitsOnly
-                        maximumLength: 6
-                        echoMode: TextInput.Password
-                        validator: RegularExpressionValidator { regularExpression: /[0-9]{0,6}/ }
-                    }
-                    CindroCheckBox {
-                        id: realLending
-                        enabled: !tc.providerBusy && !tc.provider.other_core
-                        text: qsTr("Allow bots to request control of my Windows desktop")
-                    }
-                    CindroTextField {
-                        id: chromeOrigins
-                        Layout.fillWidth: true
-                        enabled: !tc.providerBusy && !tc.provider.other_core
-                        placeholderText: qsTr("Allowed Chrome origins, e.g. https://example.com")
-                        maximumLength: 8192
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        visible: !!tc.provider.extension_path && chromeOrigins.text.trim().length > 0
-                        text: qsTr("In the Chrome profile you want to lend, go to chrome://extensions, load this folder as an unpacked extension, and choose Connect this profile from the toolbar.")
-                        wrapMode: Text.WordWrap
-                        color: Tokens.mut
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Btn {
-                            text: tc.provider.enrolled ? qsTr("Save Windows lending") : qsTr("Enroll Windows tools")
-                            enabledBtn: !tc.providerBusy && !tc.provider.other_core &&
-                                        (tc.provider.enrolled || pairingCode.text.length === 6)
-                            onClicked: {
-                                tc.providerBusy = true
-                                tc.providerMessage = ""
-                                const urls = chromeOrigins.text.trim()
-                                bridge.windowsProviderSetup({code: pairingCode.text, real: realLending.checked,
-                                                           origins: urls.length ? urls.split(/\s+/) : []})
-                            }
-                        }
-                        Btn {
-                            visible: !!tc.provider.extension_path && chromeOrigins.text.trim().length > 0
-                            text: qsTr("Copy Chrome extension folder")
-                            onClicked: bridge.copyToClipboard(tc.provider.extension_path)
-                        }
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        visible: tc.providerBusy || tc.providerMessage.length > 0 || tc.provider.paused === true
-                        text: tc.providerBusy ? qsTr("Checking Windows lending…") : tc.providerMessage ||
-                              qsTr("Windows lending is paused locally.")
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WordWrap
-                        color: Tokens.mut
-                    }
-                }
+                Loader { Layout.fillWidth: true; active: tc.windowsLending; sourceComponent: Component { WindowsSharing {} } }
                 Rectangle {
-                    visible: bridge.remoteConfigured || set.demo
+                    visible: (bridge.remoteConfigured || set.demo) && !tc.windowsLending
                     Layout.fillWidth: true; implicitHeight: lc.implicitHeight + 12; radius: 16; color: Tokens.s1; border.width: 1; border.color: Tokens.line
                     ColumnLayout {
                         id: lc

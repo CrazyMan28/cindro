@@ -14,6 +14,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
+from urllib.parse import urlsplit
 from tempfile import TemporaryDirectory
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -174,6 +176,8 @@ class WindowsProvider(WindowsInventory):
     async def report(self) -> dict:
         report = await super().report()
         report["environments"].extend([await self.real.report(), await self.chrome.report(), self.workspace.report()])
+        from computer_use_mcp.browser_bridge import bridge
+        _save_config(self.config_path.parent / "status.json", {"updated": time.time(), "pid": os.getpid(), "chrome_connected": bridge.ready})
         return report
 
     async def invoke(self, authorization: dict, progress) -> dict:
@@ -307,50 +311,113 @@ def _start_enrolled_provider() -> None:
 
 
 def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict) -> dict:
-    if not isinstance(request, dict) or not set(request) <= {"core_url", "fingerprint", "settings"}:
-        raise ValueError("Invalid Windows lending setup input.")
-    url, fingerprint = request.get("core_url", ""), request.get("fingerprint", "")
-    if not isinstance(url, str) or not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
-        raise ValueError("Connect the Windows app to Core before setting up lending.")
-    settings = request.get("settings")
+    """Prepare locally, register through the paired app, then acknowledge.
+
+    The DPAPI identity and pending choices survive lost responses and upgrades.
+    No client key or Core administrator credential enters the provider process.
+    """
+    if not isinstance(request, dict) or not set(request) <= {"core_url", "fingerprint", "client_id", "settings", "ack_revision"}:
+        raise ValueError("Invalid Windows sharing input.")
+    url, fingerprint, client_id = (request.get(k, "") for k in ("core_url", "fingerprint", "client_id"))
+    if (not isinstance(url, str) or urlsplit(url).scheme not in {"ws", "wss"} or not urlsplit(url).hostname or
+            not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint) or
+            not isinstance(client_id, str) or (client_id and not re.fullmatch(r"[0-9a-f]{16}", client_id))):
+        raise ValueError("Connect this Windows app to Core before sharing.")
     target = path.parent / "chrome-extension"
-    if settings is not None:
-        if not isinstance(settings, dict) or set(settings) != {"code", "real", "origins"}:
-            raise ValueError("Invalid Windows lending settings.")
-        code, real, origins = settings["code"], settings["real"], settings["origins"]
-        if (not isinstance(code, str) or (code and not re.fullmatch(r"[0-9]{6}", code)) or type(real) is not bool or
-                not isinstance(origins, list) or len(origins) > 32 or
-                any(not isinstance(value, str) or len(value) > 256 for value in origins)):
-            raise ValueError("Use the six-digit pairing code and up to 32 Chrome origins.")
-        try:
-            origins = sorted({origin(value, origin_only=True) for value in origins})
-        except (ValueError, UnicodeError):
-            raise ValueError("Use Chrome origins such as https://example.com, without paths.") from None
-        if not _read_config(path):
-            if not code:
-                raise ValueError("Enter a Windows tool pairing code generated on Core.")
-            _enroll_windows(path, pending, url, fingerprint, lambda: (code, _windows_name()))
-        with _config_lock(path):
-            config = _read_config(path)
-            if config.get("core_fingerprint") != fingerprint:
-                raise ValueError("This Windows provider is enrolled with a different Core.")
+    settings = request.get("settings")
+    with _config_lock(path):
+        config = _read_config(path) or _read_config(pending)
+        if config and config.get("core_fingerprint") != fingerprint:
+            raise ValueError("This computer's tools belong to another Core. Turn off sharing there before switching Core.")
+        if settings is not None:
+            fields = {"enabled", "inventory", "real", "origins", "files", "office", "uploads", "downloads", "directories", "bots"}
+            if not client_id or not isinstance(settings, dict) or set(settings) != fields:
+                raise ValueError("Choose what to share and which bots may use it.")
+            if any(type(settings[k]) is not bool for k in fields - {"origins", "directories", "bots"}):
+                raise ValueError("Invalid sharing switch.")
+            for key, limit in (("origins", 256), ("directories", 1024), ("bots", 120)):
+                values = settings[key]
+                if (not isinstance(values, list) or len(values) > 32 or
+                        any(not isinstance(value, str) or len(value) > limit or "\x00" in value for value in values)):
+                    raise ValueError("Choose at most 32 origins, folders and bots.")
+            try:
+                origins = sorted({origin(value, origin_only=True) for value in settings["origins"]})
+            except (ValueError, UnicodeError):
+                raise ValueError("Use Chrome origins such as https://example.com, without paths.") from None
+            paths = office.roots(settings["directories"])
+            if len(paths) != len(set(settings["directories"])):
+                raise ValueError("Choose existing local folders with absolute paths.")
+            if any(settings[k] for k in ("files", "office", "uploads")) and not paths:
+                raise ValueError("Choose folders before sharing files, Office documents or Chrome uploads.")
+            if not config:
+                if not settings["enabled"]:
+                    return {"enrolled": False, "enabled": False}
+                import win32crypt
+                key = Ed25519PrivateKey.generate()
+                protected = win32crypt.CryptProtectData(key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
+                config = {"identity": base64.b64encode(protected).decode("ascii"),
+                          "device_id": hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()[:16],
+                          "core_fingerprint": fingerprint, "permission_revision": 0}
             if origins:
                 target.mkdir(exist_ok=True)
-                if not (target / "manifest.json").is_file():
-                    stage_extension(_extension_assets(engine), target)
-            changes = {"core_url": url, "lend_real": real, "lend_chrome": bool(origins), "chrome_origins": origins}
-            if any(config.get(key) != value for key, value in changes.items()):
-                config.update(changes)
-                config["permission_revision"] = config.get("permission_revision", 0) + 1
-                _save_config(path, config)
+                # Refresh bundled code on upgrades while retaining profile credentials.
+                stage_extension(_extension_assets(engine), target)
+            enabled = settings["enabled"]
+            directories = sorted({str(folder) for folder in paths})
+            config.update(core_url=url, owner_client=client_id, paused=not enabled,
+                          lend_inventory=settings["inventory"], lend_real=settings["real"],
+                          lend_chrome=bool(origins), chrome_origins=origins,
+                          lend_workspace=settings["files"], workspace_directories=directories,
+                          lend_office=settings["office"], office_directories=directories,
+                          lend_chrome_uploads=settings["uploads"], chrome_upload_directories=directories,
+                          lend_chrome_downloads=settings["downloads"], bots=sorted(set(settings["bots"])),
+                          setup_pending=True, permission_revision=config.get("permission_revision", 0) + 1)
+            _save_config(path, config)
+            pending.unlink(missing_ok=True)
+        if config and "ack_revision" in request:
+            if request["ack_revision"] != config.get("permission_revision") or config.get("owner_client") != client_id:
+                raise ValueError("Sharing changed while Core was saving it. Retry with the current choices.")
+            config.update(setup_pending=False, enrolled=True)
+            _save_config(path, config)
+        if config and config.get("core_url") != url:
+            config["core_url"] = url
+            _save_config(path, config)
+    if not config:
+        return {"enrolled": False, "enabled": False}
+    if "ack_revision" in request or config.get("enrolled", not config.get("setup_pending", False)):
         _start_enrolled_provider()
-    config = _read_config(path)
-    same_core = config.get("core_fingerprint") == fingerprint
-    return {"enrolled": same_core, "other_core": bool(config) and not same_core,
-            "real": same_core and config.get("lend_real") is True,
-            "origins": config.get("chrome_origins", []) if same_core and config.get("lend_chrome") else [],
-            "paused": same_core and config.get("paused") is True,
-            "extension_path": str(target) if same_core and (target / "manifest.json").is_file() else ""}
+    result = {"enrolled": config.get("enrolled", not config.get("setup_pending", False)),
+              "enabled": config.get("paused") is not True, "inventory": config.get("lend_inventory") is True,
+              "real": config.get("lend_real") is True,
+              "origins": config.get("chrome_origins", []) if config.get("lend_chrome") else [],
+              "files": config.get("lend_workspace") is True, "office": config.get("lend_office") is True,
+              "uploads": config.get("lend_chrome_uploads") is True, "downloads": config.get("lend_chrome_downloads") is True,
+              "directories": sorted(set(config.get("workspace_directories", []) + config.get("office_directories", []) +
+                                        config.get("chrome_upload_directories", []))),
+              "bots": config.get("bots", []), "device_id": config["device_id"],
+              "revision": config.get("permission_revision", 0), "pending": config.get("setup_pending", False),
+              "extension_path": str(target) if (target / "manifest.json").is_file() else ""}
+    runtime = _read_config(path.parent / "status.json")
+    result["chrome_connected"] = (time.time() - runtime.get("updated", 0) < 30 and runtime.get("chrome_connected") is True)
+    # The GUI forwards this only over its already authenticated Core channel.
+    # Building a catalog here must not bind the running provider's Chrome port.
+    if client_id and "ack_revision" not in request and (result["pending"] or config.get("owner_client") == client_id):
+        identity = _load_identity(config)
+        async def catalog():
+            provider = WindowsProvider(path, engine)
+            report = await WindowsInventory.report(provider)
+            report["environments"].extend([await provider.real.report(), await provider.chrome.report(start_bridge=False), provider.workspace.report()])
+            return report
+        environments = {"windows_inventory": "ask" if result["inventory"] else "off",
+                        "windows_real": "ask" if result["real"] else "off",
+                        "windows_chrome": "ask" if result["origins"] else "off",
+                        "windows_workspace": "ask" if result["files"] else "off"}
+        result["registration"] = {"device_id": identity.device_id,
+            "public_key": base64.b64encode(identity.private_key.public_key().public_bytes_raw()).decode(),
+            "proof": base64.b64encode(identity.private_key.sign(b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode())).decode(),
+            "report": asyncio.run(catalog()), "sync_only": not result["pending"], "enabled": result["enabled"],
+            "environments": environments, "directories": result["directories"], "bots": result["bots"]}
+    return result
 
 
 def main(argv: list[str]) -> None:
@@ -534,7 +601,7 @@ def main(argv: list[str]) -> None:
                     updated = device._config()
                     if not updated:
                         return False
-                    if updated.get("identity") != current["identity"]:
+                    if (updated.get("identity") != current["identity"] or updated.get("core_url") != current["core_url"]):
                         return True
                 await runner
                 return False

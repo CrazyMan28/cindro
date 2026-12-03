@@ -19691,6 +19691,8 @@ Response ControlServer::dispatchGateway(const Request &req)
                                                      {QStringLiteral("sessions"), int(m_gatewayTokenBySession.size())}});
     if (!human)
         return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("forbidden: MCP Studio is the user's"));
+    if (m == QStringLiteral("mcp.provider.self.configure") || m == QStringLiteral("mcp.provider.self.status"))
+        return configureOwnDeviceProvider(req);
     if (m == QStringLiteral("mcp.gateway.token")) {
         // For tests / external clients: a token for exactly one session.
         const QString sid = p.value(QStringLiteral("session_id")).toString();

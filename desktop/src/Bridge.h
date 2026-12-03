@@ -1395,6 +1395,7 @@ private:
     QHash<int, QString> m_pending;
     // E21.09: request -> callback (FolderSync's workspace.* calls)
     QHash<int, FolderSync::Reply> m_callbacks;
+    bool m_windowsProviderBusy = false;
     int callWith(const QString &method, const QVariantMap &params, FolderSync::Reply reply);
     FolderSync *m_folderSync = nullptr;
     QVariantMap m_syncStatus;

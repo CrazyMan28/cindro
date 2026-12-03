@@ -365,7 +365,7 @@ Item {
                 visible: deviceStudio.expanded && (deviceStudio.loading || deviceStudio.error.length > 0 || deviceStudio.devices.length === 0)
                 text: deviceStudio.loading ? qsTr("Checking Core for enrolled providers…")
                       : deviceStudio.error || (Qt.platform.os === "windows" && bridge.remoteConfigured
-                          ? qsTr("Core has no enrolled tool providers. Open Settings → This computer to enroll Windows tools using a code from the Core administrator.")
+                          ? qsTr("Core has no enrolled tool providers. Open Settings → This computer, choose capabilities and authorize your bots. Your existing pairing is enough.")
                           : qsTr("Core has no enrolled tool providers."))
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap

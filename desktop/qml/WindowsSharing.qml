@@ -1,0 +1,141 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Dialogs
+
+// Used by both pairing and Settings so upgrades get the same sharing controls.
+ColumnLayout {
+    id: sharing
+    signal saved()
+    property bool busy: false
+    property bool loaded: false
+    property var local: ({})
+    property var core: ({})
+    property var selectedBots: []
+    property var folders: []
+    property string message: ""
+    readonly property var device: (core.devices || []).filter(row => row.device_id === local.device_id)[0] || ({})
+    readonly property bool chromeConnected: online && (device.environments || []).some(env => env.id === "windows_chrome" && env.ready_tools > 0)
+    readonly property bool online: bridge.connected && device.online === true
+    spacing: 8
+    function refresh() {
+        if (busy) return
+        busy = true
+        bridge.windowsProviderSetup({})
+    }
+    function save() {
+        busy = true
+        message = ""
+        const urls = origins.text.trim()
+        bridge.windowsProviderSetup({enabled: enabledSharing.checked, inventory: inventory.checked,
+            real: real.checked, origins: urls.length ? urls.split(/\s+/) : [],
+            files: files.checked, office: office.checked, uploads: uploads.checked,
+            downloads: downloads.checked, directories: folders, bots: selectedBots})
+    }
+    Component.onCompleted: refresh()
+    Connections {
+        target: bridge
+        function onConnectedChanged() { if (bridge.connected && !sharing.loaded) sharing.refresh() }
+        function onWindowsProviderSetupResult(status, error) {
+            sharing.busy = false
+            sharing.message = error
+            if (error && !Object.keys(status).length) return
+            sharing.local = status
+            sharing.core = status.core || ({})
+            enabledSharing.checked = status.enabled === true
+            inventory.checked = status.inventory === true
+            real.checked = status.real === true
+            origins.text = (status.origins || []).join(" ")
+            files.checked = status.files === true
+            office.checked = status.office === true
+            uploads.checked = status.uploads === true
+            downloads.checked = status.downloads === true
+            sharing.folders = status.directories || []
+            // Current Core grants are authoritative after a remote revocation.
+            const device = sharing.device
+            sharing.selectedBots = device.grants ? Object.keys(device.grants).filter(id => device.grants[id] !== "n") : status.bots || []
+            sharing.loaded = true
+            if (!error && status.enrolled && !status.pending) sharing.saved()
+        }
+        function onPolicyResult(method, result, error) {
+            if (method === "mcp.provider.self.status" && !error) sharing.core = result
+        }
+    }
+    Timer {
+        interval: 5000; repeat: true; running: sharing.visible && bridge.connected && !sharing.busy
+        onTriggered: bridge.policyCall("mcp.provider.self.status", {})
+    }
+    Text { Layout.fillWidth: true; text: qsTr("Share this computer"); color: Tokens.fg; font.pixelSize: 16; font.bold: true }
+    Text {
+        Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Tokens.mut
+        text: sharing.busy ? qsTr("Saving and connecting…")
+            : !bridge.connected ? qsTr("Core is offline. Local changes still stop sharing immediately; reconnect and retry to finish saving.")
+            : !sharing.local.enrolled ? qsTr("Choose what to share and which bots may use it. Your existing Core pairing is all you need.")
+            : sharing.online ? qsTr("Connected · %1 tools ready. Available in your existing conversations.").arg(sharing.device.ready_tools || 0)
+            : qsTr("Computer is offline or reconnecting. Retry to check sharing; your conversations are preserved.")
+    }
+    CindroCheckBox { id: enabledSharing; enabled: !sharing.busy; text: qsTr("Share with the bots I select below") }
+    ColumnLayout {
+        Layout.fillWidth: true; enabled: enabledSharing.checked && !sharing.busy
+        CindroCheckBox { id: inventory; text: qsTr("Installed applications and Office availability") }
+        CindroCheckBox { id: real; text: qsTr("Desktop, screenshots, keyboard, mouse and UI Automation (ask me locally)") }
+        CindroTextField { id: origins; Layout.fillWidth: true; maximumLength: 8192; placeholderText: qsTr("Chrome origins to share, e.g. https://example.com") }
+        Text {
+            Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Tokens.mut
+            text: sharing.chromeConnected ? qsTr("Chrome profile connected")
+                : qsTr("Chrome needs its extension and permission in the profile you choose. Save, then follow Connect Chrome below.")
+        }
+        CindroCheckBox { id: files; text: qsTr("Read files in the folders below") }
+        CindroCheckBox { id: office; text: qsTr("Use installed Excel, Word and PowerPoint in the folders below") }
+        CindroCheckBox { id: uploads; text: qsTr("Upload files from these folders in the shared Chrome profile") }
+        CindroCheckBox { id: downloads; text: qsTr("Download bounded files into Chrome’s Cindro Downloads folder") }
+        RowLayout {
+            Btn { text: qsTr("Choose folder"); onClicked: folderPicker.open() }
+            Text { text: qsTr("Only the folders you select are shared."); color: Tokens.faint; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+        }
+        Repeater {
+            model: sharing.folders
+            delegate: RowLayout {
+                required property string modelData
+                Text { text: modelData; textFormat: Text.PlainText; color: Tokens.mut; Layout.fillWidth: true; elide: Text.ElideMiddle }
+                Btn { small: true; text: qsTr("Remove"); onClicked: sharing.folders = sharing.folders.filter(path => path !== modelData) }
+            }
+        }
+        Text { text: qsTr("Authorized bots"); color: Tokens.fg; font.bold: true }
+        Text { visible: !(sharing.core.bots || []).length; text: qsTr("Create a bot on Core before granting access."); color: Tokens.mut }
+        Repeater {
+            model: sharing.core.bots || []
+            delegate: CindroCheckBox {
+                required property var modelData
+                text: modelData.name || modelData.id
+                checked: sharing.selectedBots.indexOf(modelData.id) >= 0
+                onClicked: sharing.selectedBots = checked ? sharing.selectedBots.concat([modelData.id]) : sharing.selectedBots.filter(id => id !== modelData.id)
+            }
+        }
+    }
+    FolderDialog {
+        id: folderPicker; title: qsTr("Choose a folder to share with your selected bots")
+        onAccepted: {
+            const path = bridge.localPath(selectedFolder.toString())
+            if (sharing.folders.indexOf(path) < 0) sharing.folders = sharing.folders.concat([path])
+        }
+    }
+    Flow {
+        Layout.fillWidth: true; spacing: 8
+        Btn { text: qsTr("Save sharing"); enabledBtn: !sharing.busy && sharing.loaded; onClicked: sharing.save() }
+        Btn { text: qsTr("Stop sharing"); visible: sharing.local.enrolled === true; enabledBtn: !sharing.busy
+              onClicked: { enabledSharing.checked = false; sharing.save() } }
+        Btn { text: qsTr("Retry connection"); enabledBtn: !sharing.busy; onClicked: sharing.refresh() }
+        Btn { text: qsTr("Connect Chrome"); visible: !!sharing.local.extension_path
+              onClicked: { bridge.copyToClipboard(sharing.local.extension_path); Qt.openUrlExternally("https://support.google.com/chrome_webstore/answer/2664769") } }
+        Btn { text: qsTr("Open extension folder"); visible: !!sharing.local.extension_path
+              onClicked: Qt.openUrlExternally(bridge.folderUrl(sharing.local.extension_path)) }
+    }
+    Text {
+        visible: !!sharing.local.extension_path
+        Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Tokens.mut
+        text: qsTr("In your chosen Chrome profile, open chrome://extensions, enable Developer mode, choose Load unpacked and paste the copied extension folder. Open Cindro Paired Chrome from the toolbar and choose Connect this profile. Reload the extension there after an upgrade. Chrome requires you to confirm its permissions.")
+    }
+    Text { visible: sharing.message.length > 0; Layout.fillWidth: true; text: sharing.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: Tokens.mut }
+    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Tokens.faint
+           text: qsTr("Changing capabilities or bots withdraws active leases. Desktop and Chrome control still require local consent and Cindro’s action approvals. Start Cindro at sign-in using your existing startup preference.") }
+}

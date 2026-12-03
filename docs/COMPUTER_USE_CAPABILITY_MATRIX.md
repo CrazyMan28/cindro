@@ -584,6 +584,7 @@ to testing actual visible browser effects.
 | `readExpression` | Core bridge | Evaluate limited read-only paired Chrome document expressions | Internal content-script operation |
 | `scroll` | Both copies | Reveal a referenced control or scroll the document | Internal content-script operation |
 | `select` | Both copies | Change the selected HTML option and emit DOM events | Internal content-script operation |
+| `sensitiveSurface` | Core bridge | Refuse observation while a visible credential field is present | Internal content-script operation |
 | `snapshot` | Both copies | Serialize relevant page elements and stable references for the current snapshot | Internal content-script operation |
 | `type` | Both copies | Enter text while preserving input/change semantics | Internal content-script operation |
 | `upload` | Core bridge | Select verified file bytes using a bound paired Chrome input | Internal content-script operation |

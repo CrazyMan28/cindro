@@ -6,6 +6,7 @@ import argparse
 import base64
 import asyncio
 import json
+import hashlib
 from pathlib import Path
 import os
 import struct
@@ -119,7 +120,7 @@ async def exercise_windows_package(daemon, engine, allow_real_desktop):
 
         upgrade = await windows_setup_status()
         assert upgrade["enrolled"] is False and not config.exists(), upgrade
-        config.parent.mkdir(parents=True)
+        config.parent.mkdir(parents=True, exist_ok=True)
         protected = win32crypt.CryptProtectData(key.private_key.private_bytes_raw(), "Cindro provider", None, None, None, 1)
         config.write_text(json.dumps({"core_url": daemon.device_url(), "core_fingerprint": key.core_fingerprint,
             "device_id": device_id, "identity": base64.b64encode(protected).decode(), "lend_inventory": True,
@@ -222,6 +223,84 @@ async def exercise_windows_package(daemon, engine, allow_real_desktop):
         await admin.close()
 
 
+async def exercise_one_pair_setup(daemon, admin, sid, phone):
+    """Real Core/device/MCP protocols, fixture executor; no second enrollment code."""
+    desktop, client_id, _, client_key = await pair_device(daemon, admin, "One-pair Windows app",
+        {"platform": "windows", "kind": "laptop"}, role="client")
+    other, other_id, _, _ = await pair_device(daemon, admin, "Other Windows app",
+        {"platform": "windows", "kind": "laptop"}, role="client")
+    core_pk = base64.b64decode(Path(daemon.cfg, "identity.key").read_bytes())[:32]
+    identity = Identity(Ed25519PrivateKey.generate(), hashlib.sha256(core_pk).hexdigest())
+    identity = Identity(identity.private_key, identity.core_fingerprint,
+                        hashlib.sha256(identity.private_key.public_key().public_bytes_raw()).hexdigest()[:16])
+    fixture = ReferenceProvider()
+    original_report = fixture.report
+    async def report():
+        data = await original_report()
+        data["environments"][0]["id"] = "windows_inventory"
+        data["environments"][1]["id"] = "windows_real"
+        data["environments"] += [{"id": name, "type": kind, "tools": []} for name, kind in
+            (("windows_chrome", "real"), ("windows_workspace", "native"))]
+        return data
+    fixture.report = report
+    registration = {"device_id": identity.device_id,
+        "public_key": base64.b64encode(identity.private_key.public_key().public_bytes_raw()).decode(),
+        "proof": base64.b64encode(identity.private_key.sign(b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode())).decode(),
+        "report": await report(), "sync_only": False, "enabled": True, "bots": ["exec"],
+        "environments": {"windows_inventory": "ask", "windows_real": "off", "windows_chrome": "off", "windows_workspace": "off"},
+        "directories": []}
+    method = "mcp.provider.self.configure"
+    journal = ExecutionJournal(Path(daemon.home, "one-pair.sqlite"))
+    task = None
+    try:
+        before = await desktop.call("mcp.provider.self.status")
+        assert before["devices"] == [] and before["bots"]
+        assert "__error__" in await phone.rpc.call(method, registration)
+        assert "__error__" in await other.call(method, registration)
+        assert "__error__" in await desktop.call(method, registration | {"proof": "invalid"})
+        configured = await desktop.call(method, registration)
+        assert "__error__" not in configured, configured
+        assert len(configured["devices"]) == 1 and configured["devices"][0]["pinned"]
+        assert "__error__" not in await desktop.call(method, registration)  # lost acknowledgment replay
+        assert len((await desktop.call("mcp.provider.self.status"))["devices"]) == 1
+        stolen = registration | {"proof": base64.b64encode(identity.private_key.sign(
+            b"cindro-provider-owner-v1\0" + other_id.encode() + b"\0" + identity.device_id.encode())).decode()}
+        assert "__error__" in await other.call(method, stolen)  # ownership remains bound even with both keys
+        task = asyncio.create_task(serve_connection(daemon.device_url(), identity, fixture, journal))
+        async def live():
+            return (await desktop.call("mcp.provider.self.status"))["devices"][0]
+        state = await until(live, lambda row: row["ready_tools"] > 0, timeout=15)
+        auth = await admin.call("mcp.gateway.token", {"session_id": sid})
+        target = {"device_id": identity.device_id, "environment": "windows_inventory"}
+        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+        assert "remote__echo" in await catalog(auth)
+        spec = next(tool for env in state["environments"] if env["id"] == "windows_inventory" for tool in env["tools"] if tool["name"] == "echo")
+        action = await call_raw(auth, "remote__echo", target | {"schema_hash": spec["schema_hash"],
+            "operation_key": "one_pair_setup_1", "arguments": {"value": "one pairing"}})
+        assert action["status"] == "awaiting_approval", action
+        assert "__error__" not in await phone.approve(action["approval_id"], session_id=sid)
+        assert (await action_outcome(admin, action["action_id"]))["status"] == "completed"
+        assert fixture.executions == 1
+        # A catalog refresh may neither restore an admin's revoked bot grant nor enroll a revoked device.
+        assert "__error__" not in await admin.call("grants.set_agent", {"agent": "exec", "group": f"device.{identity.device_id}", "mode": "n"})
+        assert "__error__" not in await desktop.call(method, registration | {"sync_only": True})
+        assert not (await call_raw(auth, "remote__list_devices"))["devices"]
+        assert "__error__" not in await desktop.call(method, registration | {"bots": []})
+        assert "remote__echo" not in await catalog(auth)
+        assert "__error__" not in await desktop.call(method, registration | {"enabled": False, "bots": []})
+        assert (await live())["lend"]["paused"]
+        assert "__error__" not in await admin.call("devices.revoke", {"id": identity.device_id})
+        assert "__error__" in await desktop.call(method, registration | {"sync_only": True})
+        ok(True, "normal paired Windows app enrolls once, pins the installed catalog, grants only selected bots, executes signed tools in an existing conversation and respects revocation")
+    finally:
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        journal.close()
+        await desktop.close()
+        await other.close()
+
+
 async def run(daemon):
     admin = await control(daemon)
     sid = await prepare_conversation(admin)
@@ -239,6 +318,7 @@ async def run(daemon):
         ok(True, "Tool Studio distinguishes a desktop pairing, a restricted device session and an empty inventory")
     finally:
         await desktop.close()
+    await exercise_one_pair_setup(daemon, admin, sid, phone)
     auth = await admin.call("mcp.gateway.token", {"session_id": sid})
     assert "remote__echo" not in await catalog(auth)
     pair = await admin.call("mcp.provider.pair_start")
