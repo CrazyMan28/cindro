@@ -145,6 +145,7 @@ int main(int argc, char **argv)
     bridge.connectToDaemon();
     REQUIRE(until([&] { return bridge.isConnected(); }));
     QQuickWindow window;
+    window.setColor(Qt::black); // An empty window must not pass the white-frame pixel assertion.
     window.resize(1500, 950);
     window.show();
 

@@ -185,7 +185,7 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           $env:PATH = "$env:GITHUB_WORKSPACE\windows\dist\payload;$env:PATH"
-          & .\windows\build-win\runtime-tests\desktop_runtime_test.exe
+          & .\windows\build-win\desktop_runtime_test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Synchronize workspace folders with the packaged Windows app
