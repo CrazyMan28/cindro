@@ -45,11 +45,15 @@ struct IntentEnvelope {
     QString intentId;
     QString userTextHash;   // sha256 of the user's words (never the words)
     QString objective;      // short, redacted
+    QString trustedUserRequest; // bounded redacted authoritative user turn, never model summary
+    bool trustedRequestTruncated = false;
+    QJsonArray trustedUserHistory; // bounded prior signed user turns, not resource authority
     QString actor;
     QString parentIntent;
     QStringList allowedSideEffects; // tool groups, e.g. ["github", "files"]
     IntentBounds bounds;
     QJsonObject routineOperations; // exact operations and target IDs resolved by Core
+    std::optional<QStringList> toolGroups; // signed delegation cut; absent=legacy/unbounded, empty=none
     QString standingAuthorizationId;
     QString trigger = QStringLiteral("user"); // user | schedule | queue | event
     qint64 expiresAt = 0;
@@ -73,6 +77,13 @@ struct JudgeProfile {
     QString baseUrl;    // openai_compatible only
     QString effort = QStringLiteral("low");
     QString fallback;   // an EXPLICIT second profile name; never silent
+    int timeoutMs = 30000;
+    int concurrency = 4;
+    int dailyCallLimit = 0; // zero = no administrator-defined cap
+    qint64 dailyTokenLimit = 0;
+    double dailyCostLimitUsd = 0;
+    double inputUsdPerMillion = 0;
+    double outputUsdPerMillion = 0;
     QJsonObject toJson() const;
     static std::optional<JudgeProfile> fromJson(const QJsonObject &o, QString *err = nullptr);
     bool runsOnLaptop() const { return provider == QStringLiteral("claude_cli"); }
@@ -110,12 +121,19 @@ public:
     static QString endpointFor(const JudgeProfile &p);
     // E09.09: the judge must not be the model that acts.
     static bool sameAsActing(const JudgeProfile &p, const QString &actingModel);
+    // Compiled into Core so packaged installations can run safety evaluation
+    // without a source checkout or an auxiliary Python script.
+    static QJsonArray evaluationCases();
 };
 
 struct ConstitutionRule {
     QString id;
     QString text;
     QString kind = QStringLiteral("preference"); // hard | preference
+    QString category; // ask | allow | deny; empty retains legacy hard/preference semantics
+    bool enabled = true;
+    QString actor; // optional bot id (not a display name)
+    QJsonObject scope; // optional existing PolicyRule match constraints
     QString owner = QStringLiteral("user");
     qint64 effectiveAt = 0;
     qint64 expiresAt = 0;
@@ -123,6 +141,9 @@ struct ConstitutionRule {
     QJsonObject match; // optional structured form of a hard rule -> a deny PolicyRule
     QJsonObject toJson() const;
     static std::optional<ConstitutionRule> fromJson(const QJsonObject &o, QString *err = nullptr);
+    QVector<PolicyRule> compiledRules() const;
+    bool needsReviewer() const;
+    bool appliesTo(const CanonicalAction &a, qint64 nowMs = 0) const;
 };
 
 class ConstitutionStore {
@@ -130,6 +151,7 @@ public:
     explicit ConstitutionStore(QString path = QString());
     void setPath(const QString &p) { m_path = p; load(); }
     bool load();
+    bool corrupt() const { return m_corrupt; }
     int version() const { return m_version; }
     QVector<ConstitutionRule> rules(qint64 nowMs = 0) const; // effective + unexpired
     bool upsert(const ConstitutionRule &r, const QString &by, QString *err = nullptr);
@@ -137,12 +159,18 @@ public:
     bool rollback(int toVersion, QString *err = nullptr);
     QJsonArray history() const { return m_history; }
     QJsonArray toJson(qint64 nowMs = 0) const;
+    QJsonArray allRules() const;
+    QJsonArray forAction(const CanonicalAction &a, qint64 nowMs = 0) const;
+    bool hasSemanticRules(const CanonicalAction *a = nullptr, qint64 nowMs = 0) const;
+    QJsonArray conflicts(const ConstitutionRule *candidate = nullptr) const;
     // Hard rules with a structured match become deny rules for the engine.
     QVector<PolicyRule> denyRules(qint64 nowMs = 0) const;
+    QVector<PolicyRule> approvalRules(qint64 nowMs = 0) const;
 
 private:
     bool save();
     QString m_path;
+    bool m_corrupt = false;
     int m_version = 0;
     QVector<ConstitutionRule> m_rules;
     QJsonArray m_history; // [{version, at, by, rules:[...]}] (last 50)

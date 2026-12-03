@@ -37,7 +37,8 @@ struct BotRow {
     QString workspaceRoot;
     QString profileRef;    // E14 model profile
     QString trustDomain = QStringLiteral("personal");
-    QString stage = QStringLiteral("supervised"); // observe | supervised | trusted
+    QString stage = QStringLiteral("inherit"); // inherit | observe | supervised | trusted (legacy)
+    QString stageSource = QStringLiteral("global"); // global | user | legacy (unknown provenance)
     bool archived = false;
     qint64 created = 0;
     qint64 updated = 0;

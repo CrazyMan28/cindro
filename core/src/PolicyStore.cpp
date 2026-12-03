@@ -20,52 +20,128 @@ PolicyStore::PolicyStore(QString path)
 
 bool PolicyStore::load()
 {
+    const auto invalid = [this](const QString &detail) {
+        m_corrupt = true;
+        m_mode = QStringLiteral("Read-only");
+        m_judgeShadow = true;
+        m_lastError = QStringLiteral("Invalid security policy: ") + detail;
+        return false;
+    };
     QFile f(m_path);
     if (!f.exists())
         return true;
-    if (!f.open(QIODevice::ReadOnly)) {
-        m_lastError = f.errorString();
-        return false;
-    }
+    if (!f.open(QIODevice::ReadOnly))
+        return invalid(f.errorString());
+    if (f.size() > 4 * 1024 * 1024)
+        return invalid(QStringLiteral("policy exceeds the supported size"));
     QJsonParseError pe{};
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
-    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
-        // A corrupt policy never loads as permissive: policy-down = Read-only
-        // for every bot until the user repairs it (the file is kept as evidence).
-        m_corrupt = true;
-        m_mode = QStringLiteral("Read-only");
-        m_lastError = QStringLiteral("policy file is corrupt: ") + pe.errorString();
-        return false;
+    if (pe.error != QJsonParseError::NoError || !doc.isObject())
+        return invalid(pe.errorString());
+    const auto o = doc.object();
+    for (const char *key : {"rules", "standing", "granted_groups", "revoked"})
+        if (o.contains(QLatin1String(key)) && !o.value(QLatin1String(key)).isArray())
+            return invalid(QString::fromLatin1(key) + QStringLiteral(" must be an array"));
+    for (const char *key : {"judge", "grants", "profiles", "bot_overrides"})
+        if (o.contains(QLatin1String(key)) && !o.value(QLatin1String(key)).isObject())
+            return invalid(QString::fromLatin1(key) + QStringLiteral(" must be an object"));
+    const auto integer = [](const QJsonValue &v) {
+        return v.isDouble() && v.toDouble() >= 0 && double(v.toInteger(-1)) == v.toDouble();
+    };
+    if ((o.contains(QStringLiteral("rev")) && (!integer(o.value(QStringLiteral("rev"))) || o.value(QStringLiteral("rev")).toInteger() < 1)) ||
+        (o.contains(QStringLiteral("mode")) && !o.value(QStringLiteral("mode")).isString()))
+        return invalid(QStringLiteral("invalid revision or mode"));
+    const auto profiles = o.value(QStringLiteral("profiles")).toObject();
+    const auto validMode = [&profiles](const QString &mode, bool custom) {
+        return QStringList{QStringLiteral("Auto"), QStringLiteral("Run Everything"), QStringLiteral("Ask"),
+            QStringLiteral("Read-only"), QStringLiteral("Plan")}.contains(PolicyEngine::normalizeMode(mode)) ||
+            (custom && mode.startsWith(QStringLiteral("custom:")) && profiles.contains(mode.mid(7)));
+    };
+    if (!validMode(o.value(QStringLiteral("mode")).toString(QStringLiteral("Auto")), true))
+        return invalid(QStringLiteral("unknown operating mode"));
+    const auto overrides = o.value(QStringLiteral("bot_overrides")).toObject();
+    for (auto it = overrides.begin(); it != overrides.end(); ++it)
+        if (it.key().isEmpty() || !it.value().isString() || !validMode(it.value().toString(), false))
+            return invalid(QStringLiteral("invalid bot override"));
+    const auto judge = o.value(QStringLiteral("judge")).toObject();
+    if (judge.contains(QStringLiteral("shadow")) && !judge.value(QStringLiteral("shadow")).isBool())
+        return invalid(QStringLiteral("invalid reviewer activation flag"));
+    for (auto it = profiles.begin(); it != profiles.end(); ++it) {
+        const auto profile = it.value().toObject();
+        if (!it.value().isObject() || !profile.value(QStringLiteral("base")).isString() ||
+            !validMode(profile.value(QStringLiteral("base")).toString(), false) || !profile.value(QStringLiteral("groups")).isArray())
+            return invalid(QStringLiteral("invalid approval profile"));
+        for (const auto &group : profile.value(QStringLiteral("groups")).toArray())
+            if (!group.isString() || group.toString().isEmpty() || group.toString() == QStringLiteral("*"))
+                return invalid(QStringLiteral("invalid profile group"));
     }
+    QVector<PolicyRule> rules;
+    QSet<QString> ruleIds;
+    for (const auto &value : o.value(QStringLiteral("rules")).toArray()) {
+        QString error;
+        const auto rule = value.isObject() ? PolicyRule::fromJson(value.toObject(), &error) : std::optional<PolicyRule>{};
+        if (!rule || ruleIds.contains(rule->id))
+            return invalid(QStringLiteral("invalid or duplicate rule: ") + error);
+        ruleIds.insert(rule->id);
+        rules.append(*rule);
+    }
+    QVector<StandingGrant> standing;
+    QSet<QString> grantIds;
+    for (const auto &value : o.value(QStringLiteral("standing")).toArray()) {
+        const auto row = value.toObject();
+        const auto grant = StandingGrant::fromJson(row);
+        if (!value.isObject() || grant.id.isEmpty() || grant.tool.isEmpty() || grant.target.isEmpty() ||
+            grantIds.contains(grant.id) || (row.contains(QStringLiteral("arguments")) && !row.value(QStringLiteral("arguments")).isObject()))
+            return invalid(QStringLiteral("invalid standing authorization"));
+        for (const char *key : {"id", "tool", "target", "task", "actor"})
+            if (row.contains(QLatin1String(key)) && !row.value(QLatin1String(key)).isString())
+                return invalid(QStringLiteral("invalid standing authorization identity"));
+        for (const char *key : {"until", "not_before"})
+            if (row.contains(QLatin1String(key)) && !integer(row.value(QLatin1String(key))))
+                return invalid(QStringLiteral("invalid standing authorization expiry"));
+        grantIds.insert(grant.id);
+        standing.append(grant);
+    }
+    QHash<QString, QHash<QString, QString>> grants;
+    const auto sourceGrants = o.value(QStringLiteral("grants")).toObject();
+    for (auto it = sourceGrants.begin(); it != sourceGrants.end(); ++it) {
+        if (it.key().isEmpty() || !it.value().isObject())
+            return invalid(QStringLiteral("invalid resource permission map"));
+        const auto entries = it.value().toObject();
+        for (auto entry = entries.begin(); entry != entries.end(); ++entry) {
+            if (entry.key().isEmpty() || !entry.value().isString() ||
+                !QStringList{QStringLiteral("y"), QStringLiteral("a"), QStringLiteral("n")}.contains(entry.value().toString()))
+                return invalid(QStringLiteral("invalid resource permission value"));
+            grants[it.key()][entry.key()] = entry.value().toString();
+        }
+    }
+    QSet<QString> groups, revoked;
+    for (const auto &value : o.value(QStringLiteral("granted_groups")).toArray()) {
+        if (!value.isString() || value.toString().isEmpty())
+            return invalid(QStringLiteral("invalid governed resource group"));
+        groups.insert(value.toString());
+    }
+    // A truncated governed-group list must not make existing grants optional.
+    for (const auto &entries : grants)
+        for (auto it = entries.begin(); it != entries.end(); ++it)
+            groups.insert(it.key());
+    for (const auto &value : o.value(QStringLiteral("revoked")).toArray()) {
+        if (!value.isString() || value.toString().isEmpty())
+            return invalid(QStringLiteral("invalid revocation entry"));
+        revoked.insert(value.toString());
+    }
+    m_rev = o.value(QStringLiteral("rev")).toInt(1);
+    m_mode = PolicyEngine::normalizeMode(o.value(QStringLiteral("mode")).toString(QStringLiteral("Auto")));
+    m_botOverrides = overrides;
+    m_judgeShadow = judge.value(QStringLiteral("shadow")).toBool(true);
+    m_profiles = profiles;
+    m_rules = rules;
+    m_standing = standing;
+    m_grants = grants;
+    m_grantedGroups = groups;
+    m_revoked = revoked;
     m_corrupt = false;
-    const QJsonObject o = doc.object();
-    m_rev = qMax(1, o.value(QStringLiteral("rev")).toInt(1));
-    m_mode = o.value(QStringLiteral("mode")).toString(QStringLiteral("Auto"));
-    m_judgeShadow = o.value(QStringLiteral("judge")).toObject().value(QStringLiteral("shadow")).toBool(true);
-    m_profiles = o.value(QStringLiteral("profiles")).toObject();
-    m_rules.clear();
-    for (const QJsonValue &v : o.value(QStringLiteral("rules")).toArray()) {
-        QString err;
-        if (auto r = PolicyRule::fromJson(v.toObject(), &err))
-            m_rules << *r; // an invalid (e.g. broad shell) rule never loads
-    }
-    m_standing.clear();
-    for (const QJsonValue &v : o.value(QStringLiteral("standing")).toArray()) {
-        m_standing << StandingGrant::fromJson(v.toObject());
-    }
-    m_grants.clear();
-    const QJsonObject g = o.value(QStringLiteral("grants")).toObject();
-    for (auto it = g.begin(); it != g.end(); ++it) {
-        const QJsonObject m = it.value().toObject();
-        for (auto j = m.begin(); j != m.end(); ++j)
-            m_grants[it.key()][j.key()] = j.value().toString();
-    }
-    m_grantedGroups.clear();
-    for (const QJsonValue &v : o.value(QStringLiteral("granted_groups")).toArray())
-        m_grantedGroups.insert(v.toString());
-    m_revoked.clear();
-    for (const QJsonValue &v : o.value(QStringLiteral("revoked")).toArray())
-        m_revoked.insert(v.toString());
+    m_lastError.clear();
     return true;
 }
 
@@ -75,6 +151,7 @@ QJsonObject PolicyStore::toJson() const
     o.insert(QStringLiteral("rev"), m_rev);
     o.insert(QStringLiteral("mode"), m_mode);
     o.insert(QStringLiteral("profiles"), m_profiles);
+    o.insert(QStringLiteral("bot_overrides"), m_botOverrides);
     QJsonArray rules;
     for (const PolicyRule &r : m_rules)
         rules.append(r.toJson());
@@ -101,9 +178,12 @@ bool PolicyStore::save()
 {
     if (m_corrupt) {
         // The user's first explicit change repairs it: keep the bad file aside.
-        QFile::rename(m_path, m_path + QStringLiteral(".corrupt-")
-                                  + QString::number(QDateTime::currentSecsSinceEpoch()));
-        m_corrupt = false;
+        const QString backup = m_path + QStringLiteral(".corrupt-")
+                               + QString::number(QDateTime::currentMSecsSinceEpoch());
+        if (!QFile::copy(m_path, backup)) {
+            m_lastError = QStringLiteral("could not preserve corrupt policy before repair");
+            return false;
+        }
     }
     QDir().mkpath(QFileInfo(m_path).absolutePath());
     QSaveFile f(m_path);
@@ -122,23 +202,66 @@ bool PolicyStore::save()
         return false;
     }
     QFile::setPermissions(m_path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    m_corrupt = false; // a failed write must never lift the policy-down state
     return true;
 }
 
 bool PolicyStore::setMode(const QString &mode, QString *err)
 {
-    // No global bypass: the mode list is closed. A custom profile must exist.
-    static const QStringList modes = {QStringLiteral("Auto"), QStringLiteral("Ask"),
+    // The list is closed. Run Everything only skips discretionary review;
+    // resource authority and platform boundaries remain executor-enforced.
+    const QString normalized = PolicyEngine::normalizeMode(mode);
+    static const QStringList modes = {QStringLiteral("Auto"), QStringLiteral("Run Everything"), QStringLiteral("Ask"),
                                       QStringLiteral("Read-only"), QStringLiteral("Plan")};
-    const bool custom = mode.startsWith(QStringLiteral("custom:")) && m_profiles.contains(mode.mid(7));
-    if (!modes.contains(mode) && !custom) {
+    const bool custom = normalized.startsWith(QStringLiteral("custom:")) && m_profiles.contains(normalized.mid(7));
+    if (!modes.contains(normalized) && !custom) {
         if (err)
-            *err = QStringLiteral("mode must be Auto, Ask, Read-only, Plan or custom:<existing profile>");
+            *err = QStringLiteral("mode must be Auto-review, Run Everything, Ask, Read-only, Plan or custom:<existing profile>");
         return false;
     }
-    m_mode = mode;
-    bump();
-    return true;
+    if (m_mode == normalized)
+        return true;
+    const QString previous = m_mode;
+    m_mode = normalized;
+    ++m_rev;
+    if (save())
+        return true;
+    --m_rev;
+    m_mode = previous;
+    if (err) *err = m_lastError;
+    return false;
+}
+
+bool PolicyStore::setBotMode(const QString &botId, const QString &mode, QString *err)
+{
+    const QString normalized = PolicyEngine::normalizeMode(mode);
+    static const QStringList modes = {QStringLiteral("Auto"), QStringLiteral("Run Everything"),
+                                      QStringLiteral("Ask"), QStringLiteral("Read-only"), QStringLiteral("Plan")};
+    const bool inherit = normalized.isEmpty() || normalized == QStringLiteral("inherit");
+    if (botId.isEmpty() || (!inherit && !modes.contains(normalized))) {
+        if (err) *err = QStringLiteral("choose a bot and a supported approval mode, or inherit");
+        return false;
+    }
+    if ((inherit && !m_botOverrides.contains(botId)) || (!inherit && botMode(botId) == normalized))
+        return true;
+    const QJsonObject previous = m_botOverrides;
+    if (inherit) m_botOverrides.remove(botId);
+    else m_botOverrides.insert(botId, normalized);
+    ++m_rev;
+    if (save()) return true;
+    --m_rev;
+    m_botOverrides = previous;
+    if (err) *err = m_lastError;
+    return false;
+}
+
+bool PolicyStore::advanceRevision(QString *err)
+{
+    ++m_rev;
+    if (save()) return true;
+    --m_rev;
+    if (err) *err = m_lastError;
+    return false;
 }
 
 bool PolicyStore::addRule(const PolicyRule &r, QString *err)
@@ -149,26 +272,32 @@ bool PolicyStore::addRule(const PolicyRule &r, QString *err)
             *err = e;
         return false;
     }
+    const auto previous = m_rules;
+    const auto commit = [&] {
+        if (advanceRevision(err)) return true;
+        m_rules = previous;
+        return false;
+    };
     for (PolicyRule &x : m_rules) {
         if (x.id == r.id) {
             x = r;
             x.rev = r.rev + 1;
-            bump();
-            return true;
+            return commit();
         }
     }
     m_rules << r;
-    bump();
-    return true;
+    return commit();
 }
 
 bool PolicyStore::removeRule(const QString &id)
 {
     for (int i = 0; i < m_rules.size(); ++i) {
         if (m_rules[i].id == id) {
+            const auto previous = m_rules;
             m_rules.removeAt(i);
-            bump();
-            return true;
+            if (advanceRevision()) return true;
+            m_rules = previous;
+            return false;
         }
     }
     return false;
@@ -290,10 +419,12 @@ bool PolicyStore::setProfile(const QString &name, const QString &base, const QSt
         if (!g.trimmed().isEmpty() && g != QStringLiteral("*")) // "*" would be a bypass
             gs << g.trimmed();
     gs.removeDuplicates();
+    const auto previous = m_profiles;
     m_profiles.insert(name, QJsonObject{{QStringLiteral("base"), base},
                                         {QStringLiteral("groups"), QJsonArray::fromStringList(gs)}});
-    bump();
-    return true;
+    if (advanceRevision(err)) return true;
+    m_profiles = previous;
+    return false;
 }
 
 bool PolicyStore::removeProfile(const QString &name, QString *err)
@@ -305,9 +436,28 @@ bool PolicyStore::removeProfile(const QString &name, QString *err)
     }
     if (!m_profiles.contains(name))
         return false;
+    const auto previous = m_profiles;
     m_profiles.remove(name);
-    bump();
-    return true;
+    if (advanceRevision(err)) return true;
+    m_profiles = previous;
+    return false;
+}
+
+bool PolicyStore::setJudgeShadow(bool shadow)
+{
+    if (m_judgeShadow == shadow) return true;
+    const bool previous = m_judgeShadow;
+    m_judgeShadow = shadow;
+    if (advanceRevision()) return true;
+    if (!shadow)
+        m_judgeShadow = previous; // failed promotion never enables authority
+    else {
+        // Withdrawal remains effective even when storage has failed; policy-down
+        // prevents a later mode/override from restoring reviewer authorization.
+        m_corrupt = true;
+        ++m_rev;
+    }
+    return false;
 }
 
 void PolicyStore::applyTo(PolicyContext &ctx) const

@@ -13,9 +13,9 @@
 //                  "action": "allow"|"ask"|"deny", "note": "..." } ] }
 //
 // Matching (identical to the engine): `tool`/`app` are glob patterns; tool is
-// case-sensitive, app is case-insensitive; the MOST SPECIFIC matching rule wins
-// (most non-wildcard characters across both patterns), ties go to the earliest
-// rule. No matching rule -> "default".
+// case-sensitive, app is case-insensitive. Any explicit deny wins. Otherwise
+// the MOST SPECIFIC matching ask/allow wins, ties go to the earliest rule.
+// No matching rule -> "default". Corrupt stores fail closed.
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -39,6 +39,7 @@ public:
 
     // (Re)load from disk. Missing file => empty rules, default allow.
     void load();
+    bool corrupt() const { return m_corrupt; }
     bool save() const;
 
     // The whole config (policy.list).
@@ -71,6 +72,7 @@ private:
     QString m_default = QStringLiteral("allow");
     QJsonArray m_rules;
     mutable QString m_lastError;
+    mutable bool m_corrupt = false;
 
     static int specificity(const QJsonObject &rule);
 

@@ -131,6 +131,28 @@ jobs:
           python3 scripts/workspace_conflict_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/workspace_retention_smoke.py --jarvisd build/daemon/jarvisd
 
+      - name: Security modes, settings and authorization through real Core
+        env:
+          PYTHONPATH: ""
+        run: |
+          python3 scripts/security_settings_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/security_modes_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/local_coding_policy_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/host_security_proof_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/security_rules_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/security_autonomy_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/operator_gate_async_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/approval_binding_smoke.py --jarvisd build/daemon/jarvisd
+
+      - name: Security interface rendering, layouts and interactions
+        env:
+          PYTHONPATH: ""
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          python3 -m pip install "PySide6==6.10.2" pytest
+          python3 -m pytest desktop/tests/test_security_permissions.py -q
+
       # E07: cindro-watchdog / cindro-backup / unit files, against the jarvisd just built
       # (crash-loop stop + phone alert, secrets-grep over a decrypted backup, ...).
       # E03: the cindro-core installer, guard, provision host flow, cindro-pair, migration

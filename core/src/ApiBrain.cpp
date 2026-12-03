@@ -1289,6 +1289,8 @@ void ApiBrain::runGatedToolCall(const QJsonObject &tc, int gateDecision)
     const QJsonDocument argDoc = QJsonDocument::fromJson(fn.value(QStringLiteral("arguments")).toString().toUtf8());
     const QJsonObject args = argDoc.isObject() ? argDoc.object() : QJsonObject{};
     QString output;
+    if (gateDecision == 0 && m_opts.authorizeToolAtDispatch && !m_opts.authorizeToolAtDispatch(name, args))
+        gateDecision = 1;
     if (gateDecision != 0) {
         // The model gets a denial result and moves on; the tool never runs.
         output = QStringLiteral(
@@ -1306,7 +1308,12 @@ void ApiBrain::runGatedToolCall(const QJsonObject &tc, int gateDecision)
         return;
     }
     QJsonArray images;
-    const bool ok = callMcpTool(name, args, &output, m_toolImages ? &images : nullptr);
+    bool ok = callMcpTool(name, args, &output, m_toolImages ? &images : nullptr);
+    if (m_opts.authorizeToolResult && !m_opts.authorizeToolResult(name, args)) {
+        ok = false;
+        images = {};
+        output = QStringLiteral("Authorization changed during execution. The outcome is uncertain; inspect it before retrying. Private results were withheld.");
+    }
     if (m_cancelled)
         return; // cancel() raced in during the (blocking) MCP call
     if (!images.isEmpty()) {

@@ -52,12 +52,12 @@ async def smoke(d):
         r = await eng.call("judge.check")
         ok(err(r) == "forbidden", "the engine cannot start operator connection checks", r)
         r = await adm.call("judge.profile.set", {"profile": {"provider": "anthropic", "model": "claude-sonnet-4-6"}})
-        ok(r.get("state") == "unavailable" and "API key" in r.get("detail", ""), "missing key has a configuration diagnosis", r)
+        ok(r.get("state") == "degraded" and r.get("operational") is False and "API key" in r.get("detail", ""), "missing key has a configuration diagnosis", r)
         r = await adm.call("judge.profile.set", {"profile": prof})
-        ok(r.get("ok") and r.get("shadow") is True and r.get("state") == "unverified",
-           "the user sets the judge; it starts unverified and in shadow", r)
+        ok(r.get("ok") and r.get("shadow") is True and r.get("state") == "inactive" and r.get("health", {}).get("state") == "untested" and r.get("operational") is False,
+           "the user sets the reviewer; it is inactive, untested and in shadow", r)
         r = await adm.call("judge.check")
-        ok(r.get("state") == "ready" and r.get("checked_at"), "a real provider round-trip is needed for ready status", r)
+        ok(r.get("state") == "inactive" and r.get("health", {}).get("state") == "ready" and r.get("checked_at") and r.get("operational") is False, "a valid connection does not silently activate the reviewer", r)
         r = await adm.call("judge.profile.test")
         ok(r.get("health", {}).get("state") == "ready" and r.get("verdict", {}).get("valid"),
            "the profile health test uses the configured provider", r)
@@ -128,9 +128,12 @@ async def smoke(d):
         ok(r.get("decision") == "deny" and r.get("by") == "classifier"
            and r.get("shadow_verdict", {}).get("verdict") == "deny",
            "the promoted judge denies unrelated VM operations without asking the user", r)
+        await adm.call("constitution.set", {"rule": {"id": "explicit-restart-ask", "category": "ask",
+            "text": "Ask me before restarting Voidcraft", "match": {"tool": "outpost.service.restart", "target": "vm:voidcraft"}}})
         mand = {"tool": "outpost.service.restart", "target": "vm:voidcraft", "args": {"unit": "mc"}}
         r = await eng.call("policy.decide", {"action": mand, "session_id": sid})
-        ok(r.get("decision") == "ask" and r.get("layer") == "mandatory_ask", "the judge never overrides a mandatory ask", r)
+        ok(r.get("decision") == "ask" and r.get("layer") == "mandatory_ask" and "C-explicit-restart-ask" in r.get("rule_ids", []), "the judge never overrides an explicit mandatory ask", r)
+        await adm.call("constitution.remove", {"id": "explicit-restart-ask"})
 
         # ---- 5) broken / silent / laptop judge = ask ------------------------------------------------
         srv.error_status = 401
@@ -138,21 +141,21 @@ async def smoke(d):
         r = await eng.call("policy.decide", retry)
         ok(r.get("decision") == "ask", "a promoted judge that cannot authenticate still asks", r)
         st = await adm.call("judge.status")
-        ok(st.get("state") == "offline" and "HTTP 401" in st.get("detail", "") and not st.get("cached_verdicts"),
+        ok(st.get("state") == "degraded" and st.get("operational") is False and "HTTP 401" in st.get("detail", "") and not st.get("cached_verdicts"),
            "provider errors update readiness and invalidate cached allows", st)
         srv.error_status = 0
         st = await adm.call("judge.check")
-        ok(st.get("state") == "ready" and st.get("shadow") is False, "operator check recovers without changing or repromoting the profile", st)
+        ok(st.get("state") == "active" and st.get("operational") is True and st.get("shadow") is False, "operator check recovers without changing or repromoting the profile", st)
         r = await eng.call("policy.decide", retry)
         ok(r.get("decision") == "ask" and r.get("shadow_verdict", {}).get("verdict") == "allow",
            "the retried action receives a new verdict without gaining executor authority", r)
         srv.invalid_verdict = True
         st = await adm.call("judge.check")
-        ok(st.get("state") == "offline" and "no valid verdict" in st.get("detail", "") and not st.get("cached_verdicts"),
+        ok(st.get("state") == "degraded" and st.get("operational") is False and "no valid verdict" in st.get("detail", "") and not st.get("cached_verdicts"),
            "a successful HTTP request without a valid verdict still fails closed", st)
         await adm.call("judge.profile.set", {"profile": {"provider": "claude_cli", "model": "claude"}})
         st = await adm.call("judge.status", {})
-        ok(st.get("state") == "unavailable" and "No paired desktop" in st.get("detail", "")
+        ok(st.get("state") == "degraded" and st.get("operational") is False and "No paired desktop" in st.get("detail", "")
            and st.get("shadow") is True, "Claude CLI judge reports the disconnected desktop and starts in shadow", st)
         r = await eng.call("policy.decide", {"action": dict(act, args={"lines": 8}), "session_id": sid})
         ok(r.get("decision") == "ask" and r.get("layer") == "fail_closed", "desktop off -> ask, never allow", r)
@@ -160,7 +163,7 @@ async def smoke(d):
         pc, _ = await client_connect(d.device_url(), SigningKey.generate(), pair["code"], kind="pc", platform="windows")
         try:
             st = await adm.call("judge.status")
-            ok(st.get("state") == "unavailable" and "not detected" in st.get("detail", ""),
+            ok(st.get("state") == "degraded" and st.get("operational") is False and "not detected" in st.get("detail", ""),
                "connected PC without a CLI reports a local install issue", st)
             await pc.call("device.heartbeat", {"caps": {"claude_version": "2.1.112"}})
             pending = asyncio.create_task(adm.call("judge.check", timeout=55))
@@ -175,7 +178,7 @@ async def smoke(d):
             r = await pc.call("judge.result", answer)
             ok(r.get("ok"), "the selected paired PC can return a verdict", r)
             st = await pending
-            ok(st.get("state") == "ready", "the device-channel round trip updates judge health", st)
+            ok(st.get("state") == "inactive" and st.get("health", {}).get("state") == "ready" and st.get("operational") is False, "the device-channel round trip updates health without activating a new profile", st)
         finally:
             await pc.close()
 

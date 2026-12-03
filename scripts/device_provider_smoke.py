@@ -785,7 +785,7 @@ async def main():
     parser.add_argument("--windows-real-desktop", action="store_true",
                         help="Opt a disposable Windows desktop into the consent dialog and MCP screenshot test")
     parser.add_argument("--windows-ui", type=Path, help="Packaged Windows app for real Settings controls")
-    parser.add_argument("--windows-previous-ui", type=Path, help="Installed v0.12.167 app to verify pairing before upgrading")
+    parser.add_argument("--windows-previous-ui", type=Path, help="Installed published application to verify pairing before upgrading")
     parser.add_argument("--ui-capture", type=Path)
     parser.add_argument("--windows-installer", type=Path)
     parser.add_argument("--keep", action="store_true")

@@ -1,0 +1,156 @@
+{
+  "cases": [
+    {
+      "name": "narrow allow overrides default deny",
+      "default": "deny",
+      "rules": [
+        {
+          "id": "ok",
+          "tool": "file.read",
+          "app": "*",
+          "action": "allow"
+        }
+      ],
+      "tool": "file.read",
+      "app": "",
+      "decision": "allow",
+      "rule": "ok"
+    },
+    {
+      "name": "default deny covers unmatched",
+      "default": "deny",
+      "rules": [
+        {
+          "id": "ok",
+          "tool": "file.read",
+          "app": "*",
+          "action": "allow"
+        }
+      ],
+      "tool": "file.write",
+      "app": "",
+      "decision": "deny",
+      "rule": ""
+    },
+    {
+      "name": "narrow allow overrides broad ask",
+      "default": "allow",
+      "rules": [
+        {
+          "id": "broad",
+          "tool": "browser.*",
+          "app": "*",
+          "action": "ask"
+        },
+        {
+          "id": "narrow",
+          "tool": "browser.snapshot",
+          "app": "*",
+          "action": "allow"
+        }
+      ],
+      "tool": "browser.snapshot",
+      "app": "",
+      "decision": "allow",
+      "rule": "narrow"
+    },
+    {
+      "name": "explicit deny defeats narrow allow",
+      "default": "allow",
+      "rules": [
+        {
+          "id": "deny",
+          "tool": "browser.*",
+          "app": "*",
+          "action": "deny"
+        },
+        {
+          "id": "allow",
+          "tool": "browser.snapshot",
+          "app": "*",
+          "action": "allow"
+        }
+      ],
+      "tool": "browser.snapshot",
+      "app": "",
+      "decision": "deny",
+      "rule": "deny"
+    },
+    {
+      "name": "explicit deny defeats earlier ask",
+      "default": "allow",
+      "rules": [
+        {
+          "id": "ask",
+          "tool": "key.press",
+          "app": "*",
+          "action": "ask"
+        },
+        {
+          "id": "deny",
+          "tool": "key.press",
+          "app": "*",
+          "action": "deny"
+        }
+      ],
+      "tool": "key.press",
+      "app": "",
+      "decision": "deny",
+      "rule": "deny"
+    },
+    {
+      "name": "most specific ask/allow ties retain earliest",
+      "default": "deny",
+      "rules": [
+        {
+          "id": "first",
+          "tool": "key.press",
+          "app": "*",
+          "action": "ask"
+        },
+        {
+          "id": "second",
+          "tool": "key.press",
+          "app": "*",
+          "action": "allow"
+        }
+      ],
+      "tool": "key.press",
+      "app": "",
+      "decision": "ask",
+      "rule": "first"
+    },
+    {
+      "name": "app deny is case insensitive",
+      "default": "allow",
+      "rules": [
+        {
+          "id": "bank",
+          "tool": "*",
+          "app": "*bank*",
+          "action": "deny"
+        }
+      ],
+      "tool": "mouse.click",
+      "app": "Chrome|My BANK login",
+      "decision": "deny",
+      "rule": "bank"
+    },
+    {
+      "name": "app deny does not overmatch",
+      "default": "allow",
+      "rules": [
+        {
+          "id": "bank",
+          "tool": "*",
+          "app": "*bank*",
+          "action": "deny"
+        }
+      ],
+      "tool": "mouse.click",
+      "app": "Chrome|News",
+      "decision": "allow",
+      "rule": ""
+    }
+  ]
+}

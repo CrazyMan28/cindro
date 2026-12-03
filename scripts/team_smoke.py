@@ -6,8 +6,8 @@ Against a REAL jarvisd (fake codex brain that echoes):
 
   1. one executive; bots.list returns faces; rename keeps the id + sessions
   2. the executive can only PROPOSE a specialist (fingerprint approval);
-     a specialist / worker can't hire; a new hire starts supervised and every
-     change asks; observe denies; raising a stage needs approval
+     a specialist / worker can't hire; a new hire inherits global settings;
+     explicit supervision asks; observe denies; raising a stage needs approval
   3. each permanent bot has one canonical standing session
   4. unlinked specialists can't message each other; linked ones can; an
      escalation reaches the executive AND the user; dedupe works
@@ -44,11 +44,11 @@ async def smoke(d):
     ok(len(bots) >= 1 and bots[0]["id"] == "exec" and bots[0]["kind"] == "executive", "one executive, listed first", bots[:1])
     ok("face" in bots[0] and bots[0]["face"].get("state"), "bots.list returns the face + state", bots[0].get("face"))
 
-    # the user hires a specialist directly (starts supervised)
+    # The user hires a specialist directly (inherits global security).
     r = await adm.call("bots.hire", {"bot": {"name": "Forge", "identity": {"name": "Forge", "colour": "#F28B50",
                                                                          "personality": "engineer"}}})
     forge = (r.get("bot") or {})
-    ok(forge.get("id", "").startswith("b_") and forge.get("stage") == "supervised", "a new hire starts supervised", r)
+    ok(forge.get("id", "").startswith("b_") and forge.get("stage") == "inherit", "a new hire inherits global security", r)
     fid = forge.get("id")
     # Distinct authenticated sockets open a bot that has no standing chat yet.
     phone, _, _, _ = await pair_device(d, adm, "standing-phone")
@@ -95,7 +95,8 @@ async def smoke(d):
     for b in (await adm.call("bots.list", {})).get("bots", []):
         if b["name"] == "Scholar":
             sch = b
-    ok(sch is not None and sch["stage"] == "supervised", "approved with a proof -> hired, supervised", sch)
+    ok(sch is not None and sch["stage"] == "inherit", "approved with a proof -> hired, inherits global", sch)
+    await adm.call("bots.stage.set", {"id": fid, "stage": "supervised"})
     act = {"tool": "github.issue.create", "target": "repo:cindro", "args": {"title": "x"}}
     r = await eng.call("policy.decide", {"action": act, "session_id": s_forge})
     ok(r.get("decision") == "ask" and "STAGE-SUPERVISED" in r.get("rule_ids", []),

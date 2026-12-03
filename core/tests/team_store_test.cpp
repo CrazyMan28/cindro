@@ -38,7 +38,8 @@ int main(int argc, char **argv)
         s.voiceId = "en_paul_neutral";
         check(t.upsertBot(s), "specialist saved");
         const auto sc = t.bot("scout");
-        check(sc && sc->id.startsWith("b_") && sc->stage == "supervised", "new bots are supervised, id is stable");
+        check(sc && sc->id.startsWith("b_") && sc->stage == "inherit" && sc->stageSource == "global",
+              "new bots inherit global security immediately, id is stable");
         check(sc && sc->memoryScope == "bot:" + sc->id, "private memory scope per bot");
         // rename keeps id + sessions linked
         t.bindSession("sess_a", sc->id, "standing");

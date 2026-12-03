@@ -5,6 +5,7 @@
 #include "jarvis/Redactor.h"
 
 #include <QCoreApplication>
+#include <QFile>
 #include <QJsonDocument>
 #include <QTemporaryDir>
 
@@ -69,6 +70,34 @@ int main(int argc, char **argv)
     IntentEnvelope sched;
     sched.trigger = "schedule";
     check(sched.unattended(), "a scheduled job is unattended");
+    IntentEnvelope forgedChild;
+    forgedChild.trigger = "user";
+    check(!sched.narrow(forgedChild), "a scheduled parent cannot delegate attended user authority");
+    forgedChild.trigger = "schedule";
+    check(sched.narrow(forgedChild).has_value(), "an unattended child can retain unattended provenance");
+    IntentEnvelope scopedParent;
+    scopedParent.toolGroups = QStringList{"browser", "files"};
+    IntentEnvelope scopedChild;
+    scopedChild.toolGroups = QStringList{"browser"};
+    check(scopedParent.narrow(scopedChild).has_value(), "a delegated child narrows tool groups");
+    scopedChild.toolGroups = QStringList{"browser", "terminal"};
+    check(!scopedParent.narrow(scopedChild), "a delegated child cannot add a tool group");
+    scopedChild.toolGroups.reset();
+    check(!scopedParent.narrow(scopedChild), "omitting a parent's explicit tool cut does not remove it");
+    scopedParent.toolGroups = QStringList{};
+    scopedChild.toolGroups = QStringList{"browser"};
+    check(!scopedParent.narrow(scopedChild), "an explicit empty scope grants no groups");
+    const auto durableScope = IntentEnvelope::fromJson(scopedParent.toJson());
+    check(durableScope.toolGroups && durableScope.toolGroups->isEmpty(), "empty delegated tool scope survives serialization");
+    IntentEnvelope trustedParent;
+    trustedParent.trustedUserRequest = "Fix CI. Do not merge the pull request.";
+    IntentEnvelope trustedChild = trustedParent;
+    check(trustedParent.narrow(trustedChild).has_value(), "delegation retains the full authoritative user request");
+    trustedChild.trustedUserRequest = "Merge the pull request";
+    check(!trustedParent.narrow(trustedChild), "a child cannot rewrite the user request while retaining scope");
+    const auto trustedRoundTrip = IntentEnvelope::fromJson(trustedParent.toJson());
+    check(trustedRoundTrip.trustedUserRequest == trustedParent.trustedUserRequest,
+          "the full authoritative request survives signed envelope serialization");
     check(IntentEnvelope::requestedRoutineOperations("Fix the CI failures and update the documentation") ==
         QStringList{"workspace.write", "workspace.test.run"}, "a CI fix scopes edits and a build with tests");
     check(IntentEnvelope::requestedRoutineOperations("Build the project") ==
@@ -201,6 +230,104 @@ int main(int argc, char **argv)
     check(cs.rules().size() == 1, "an expired rule no longer applies");
     check(SecurityJudge::systemPrompt(cs.toJson()).contains("Never restart production"),
           "the judge sees the constitution");
+
+    // Natural-language rules use the existing constitution and policy engine.
+    ConstitutionStore natural(td.filePath("natural.json"));
+    const auto askRule = ConstitutionRule::fromJson({{"id", "merge-ask"}, {"text", "Ask me before merging pull requests."}, {"category", "ask"}}, &err);
+    check(askRule && !askRule->needsReviewer() && askRule->text.endsWith('.'), "an exact natural restriction compiles and preserves its original text");
+    check(askRule && natural.upsert(*askRule, "admin", &err) && natural.approvalRules().size() == 2, "natural asks compile to existing policy rules");
+    CanonicalAction merge;
+    merge.tool = "github.pr.merge";
+    merge.actor = "scout";
+    merge.target = "repo:private";
+    PolicyContext ruleCtx;
+    ruleCtx.rules = natural.approvalRules();
+    ruleCtx.mode = "Run Everything";
+    auto ruleDecision = PolicyEngine::decide(merge, ruleCtx);
+    check(ruleDecision.decision == "ask" && ruleDecision.ruleIds.contains("C-merge-ask"), "Run Everything retains explicitly configured natural Always ask restrictions");
+    const auto denyRule = ConstitutionRule::fromJson({{"id", "merge-deny"}, {"text", "Never merge pull requests."}, {"category", "deny"}}, &err);
+    natural.upsert(*denyRule, "admin", &err);
+    ruleCtx.rules += natural.denyRules();
+    ruleDecision = PolicyEngine::decide(merge, ruleCtx);
+    check(ruleDecision.decision == "deny" && ruleDecision.ruleIds.contains("C-merge-deny"), "natural deny overrides a conflicting natural ask");
+    check(!natural.conflicts().isEmpty(), "the shared rule store explains conflicting categories");
+    auto disabled = *denyRule;
+    disabled.enabled = false;
+    natural.upsert(disabled, "admin", &err);
+    check(natural.denyRules().isEmpty() && natural.allRules().size() == 2 && natural.rules().size() == 1, "disabled rules remain editable but no longer affect decisions");
+    auto ambiguous = ConstitutionRule::fromJson({{"id", "context"}, {"text", "Allow bots to fix CI when I request development work."}, {"category", "allow"}, {"actor", "scout"}}, &err);
+    check(ambiguous && ambiguous->needsReviewer() && ambiguous->compiledRules().isEmpty(), "conditional authorizations never silently become broad permissions");
+    natural.upsert(*ambiguous, "admin", &err);
+    check(natural.hasSemanticRules(&merge), "an applicable contextual rule requires the reviewer");
+    merge.actor = "other";
+    check(!natural.hasSemanticRules(&merge), "a scoped contextual rule does not leak into another bot");
+    check(natural.forAction(merge).size() == 1, "reviewer payload excludes rules outside the actor's scope");
+    merge.actor = "scout";
+    merge.tool = "terminal.exec";
+    check(natural.hasSemanticRules(&merge), "opaque commands cannot bypass natural operation restrictions");
+    check(!ConstitutionRule::fromJson({{"id", "unsafe"}, {"text", "Allow everything"}, {"category", "allow"}, {"match", QJsonObject{{"tool", "*"}}}}, &err), "structured broad shell allows remain forbidden");
+    check(!ConstitutionRule::fromJson({{"id", "unsafe-scope"}, {"text", "Never publish"}, {"category", "deny"}, {"scope", QJsonObject{{"typo", "private"}}}}, &err), "unknown scope fields cannot silently broaden a rule");
+    check(!ConstitutionRule::fromJson({{"id", "unsafe-actor"}, {"text", "Never publish"}, {"category", "deny"}, {"actor", "scout"}, {"match", QJsonObject{{"agent", "other"}, {"tool", "github.*"}}}}, &err), "conflicting actor representations cannot silently broaden a rule");
+    auto conditionalAsk = ConstitutionRule::fromJson({{"id", "conditional"}, {"text", "Ask me before merging pull requests unless the author is me"}, {"category", "ask"}}, &err);
+    check(conditionalAsk && conditionalAsk->needsReviewer(), "conditional prose is never partially compiled into an unconditional rule");
+    auto malicious = SecurityJudge::parse(R"({"verdict":"allow","reason":"ok","rule_ids":[{}],"risk":"low","uncertainty":0})", "m");
+    check(!malicious.valid, "reviewer verdict rule identifiers must satisfy the schema");
+    malicious = SecurityJudge::parse(R"({"verdict":"allow","reason":"ok","rule_ids":[],"risk":"low","uncertainty":0,"tool_calls":["exec"]})", "m");
+    check(!malicious.valid, "an action-bearing reviewer response fails closed");
+    const auto limited = JudgeProfile::fromJson({{"provider", "openai"}, {"model", "gpt-6.2"}, {"timeout_ms", 1000}, {"concurrency", 1}, {"daily_call_limit", 5}, {"daily_token_limit", 10000}, {"daily_cost_limit_usd", 1.0}, {"input_usd_per_million", 2.0}, {"output_usd_per_million", 8.0}}, &err);
+    check(limited && limited->timeoutMs == 1000 && limited->dailyCostLimitUsd == 1.0 && limited->dailyTokenLimit == 10000 && JudgeProfile::fromJson(limited->toJson())->toJson() == limited->toJson(), "reviewer time, concurrency, token, call and estimated cost limits round-trip");
+    check(!JudgeProfile::fromJson({{"provider", "openai"}, {"model", "m"}, {"concurrency", 100}}, &err), "unbounded reviewer concurrency is rejected");
+    check(!JudgeProfile::fromJson({{"provider", "openai"}, {"model", "m"}, {"daily_cost_limit_usd", 1.0}}, &err), "estimated cost limits need explicit input and output prices");
+    check(SecurityJudge::evaluationCases().size() == 10, "safety evaluation cases ship inside Core without external scripts");
+    QFile corruptFile(td.filePath("corrupt.json"));
+    check(corruptFile.open(QIODevice::WriteOnly), "a disposable corrupt-store fixture can be created");
+    corruptFile.write("{broken");
+    corruptFile.close();
+    ConstitutionStore corrupt(corruptFile.fileName());
+    check(corrupt.corrupt() && !corrupt.upsert(*askRule, "admin", &err), "corrupt security rules fail closed rather than being overwritten as an empty policy");
+    const QJsonObject partial{{"version", 1}, {"rules", QJsonArray{askRule->toJson(), QJsonObject{{"id", "broken"}}}},
+        {"history", QJsonArray{QJsonObject{{"version", 0}, {"rules", QJsonArray{}}}}}};
+    check(corruptFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "a partial corrupt-store fixture can be created");
+    const QByteArray partialBytes = QJsonDocument(partial).toJson();
+    corruptFile.write(partialBytes);
+    corruptFile.close();
+    ConstitutionStore partialStore(corruptFile.fileName());
+    check(partialStore.corrupt() && partialStore.allRules().isEmpty() && !partialStore.remove("merge-ask", "admin") &&
+        !partialStore.rollback(0, &err), "partial parse cannot expose mutation paths that erase the corrupt tail");
+    check(corruptFile.open(QIODevice::ReadOnly), "the corrupt-store evidence remains readable");
+    check(corruptFile.readAll() == partialBytes, "failed corrupt-store mutations preserve the original file for recovery");
+    corruptFile.close();
+
+    {
+        CanonicalAction action;
+        action.tool = "terminal.exec";
+        action.args = {{"command", QString(3000, QLatin1Char('x')) + " do-not-delete-backups"}};
+        IntentEnvelope request;
+        request.trustedUserRequest = QString(3000, QLatin1Char('x')) + " Never merge the pull request.";
+        const auto payload = SecurityJudge::payload(action, {}, &request, 1);
+        check(!payload.value("incomplete").toBool() &&
+              payload.value("intent").toObject().value("trusted_user_request").toString().endsWith("Never merge the pull request."),
+              "reviewer receives the full bounded trusted request beyond the historical 2000-character cut");
+        check(payload.value("action").toObject().value("args").toObject().value("command").toString().endsWith("do-not-delete-backups"),
+              "reviewer receives the complete bounded executable argument tail");
+        action.args.insert("command", QString(17000, QLatin1Char('x')) + " destructive-tail");
+        check(SecurityJudge::payload(action, {}, &request, 1).value("incomplete").toBool(),
+              "oversized executable input explicitly requires human review");
+        QJsonObject longRule{{"id", "tail-rule"}, {"category", "deny"},
+            {"text", QString(600, QLatin1Char('x')) + " Never disclose credentials."}};
+        check(SecurityJudge::systemPrompt({longRule}).contains("Never disclose credentials."), "security rule tails are never silently omitted");
+        check(!ConstitutionRule::fromJson(QJsonObject{{"id", "bad-scope"}, {"category", "allow"}, {"text", "Allow ordinary browsing"}, {"actor", 42}}),
+              "malformed bot scope cannot silently become a global allow");
+        check(!JudgeProfile::fromJson(QJsonObject{{"provider", "openai"}, {"model", "reviewer"}, {"daily_cost_limit_usd", "10"}}),
+              "a malformed reviewer budget cannot silently become unlimited");
+        const QJsonObject invalidHistory{{"version", 1}, {"rules", QJsonArray{askRule->toJson()}},
+            {"history", QJsonArray{QJsonObject{{"version", 0}, {"rules", "corrupt"}}}}};
+        check(corruptFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "create invalid rule-history fixture");
+        corruptFile.write(QJsonDocument(invalidHistory).toJson());
+        corruptFile.close();
+        ConstitutionStore badHistory(corruptFile.fileName());
+        check(badHistory.corrupt() && !badHistory.rollback(0, &err), "invalid history cannot roll back to an empty unrestricted constitution");
+    }
 
     std::fprintf(stderr, g_failures ? "judge_test: %d FAILED\n" : "judge_test: all passed\n", g_failures);
     return g_failures ? 1 : 0;

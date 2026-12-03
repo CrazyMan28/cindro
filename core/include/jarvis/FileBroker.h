@@ -43,7 +43,7 @@ public:
         int examined = 0;
     };
 
-    explicit FileBroker(QString root, qint64 byteLimit);
+    explicit FileBroker(QString root, qint64 byteLimit, QString expectedRootIdentity = {});
     Listing list(const QString &path, const QString &query, qsizetype resultLimit) const;
     Result read(const QString &path) const;
     Result metadata(const QString &path) const;
@@ -54,11 +54,13 @@ public:
     Result remove(const QString &path, const QString *baseSha = nullptr) const;
 
     static bool validPath(const QString &path);
-    static int openDirectory(const QString &absolutePath);  // caller closes the descriptor
+    static int openDirectory(const QString &absolutePath, const QString &expectedIdentity = {}); // caller closes descriptor
+    static QString directoryIdentity(int descriptor); // device + inode, read from the opened directory
 
 private:
     QString m_root;
     qint64 m_byteLimit;
+    QString m_expectedRootIdentity;
 };
 
 } // namespace jarvis

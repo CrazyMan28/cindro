@@ -13,7 +13,8 @@ brain invokes passes through `evaluate()` first.
                "rules": [{"id": "...", "tool": "browser_*", "app": "*",
                           "action": "allow"|"ask"|"deny", "note": "..."}]}
 
-Matching: `tool` and `app` are fnmatch globs. The MOST SPECIFIC rule wins
+Matching: `tool` and `app` are fnmatch globs. Any explicit deny wins. Among
+other matching rules, the MOST SPECIFIC rule wins
 (highest count of non-wildcard characters across both patterns); ties go to the
 EARLIEST rule in the list. `app` is matched against the focused window's
 "class|title" on the agent's display — computed lazily, only when at least one
@@ -38,6 +39,7 @@ Every decision that isn't a default-allow is appended to
 from __future__ import annotations
 
 import hashlib
+import contextvars
 import json
 import os
 import time
@@ -62,20 +64,28 @@ _ASK_EXEMPT = {"ask_user", "notify_user", "todo_read", "bg_status", "bg_logs"}
 _ASK_TIMEOUT = float(os.environ.get("JARVIS_POLICY_ASK_TIMEOUT", "120"))
 
 _cache: dict[str, Any] = {"mtime": None, "path": None, "doc": None}
+# Per-call metadata comes only from Core's current decision. Context isolation
+# prevents one concurrent call's mode from authorizing another tool or task.
+_decision_context = contextvars.ContextVar("cindro_policy_decision", default=None)
 
 
 def policies_file() -> Path:
     override = os.environ.get("JARVIS_TRUST_POLICIES_FILE")
-    return Path(override) if override else _DEFAULT_FILE
+    if override:
+        return Path(override)
+    profile = os.environ.get("JARVIS_CONFIG_DIR")
+    return Path(profile) / "trust_policies.json" if profile else _DEFAULT_FILE
 
 
 def _load() -> dict:
-    """Load + cache the rules doc by mtime. Missing/broken file = no rules."""
+    """Load rules by mtime; absent is unconfigured, invalid fails closed."""
     path = policies_file()
     try:
-        mtime = path.stat().st_mtime
-    except OSError:
+        mtime = path.stat().st_mtime_ns
+    except FileNotFoundError:
         return {"default": "allow", "rules": []}
+    except OSError:
+        return {"default": "deny", "rules": []}
     if _cache["doc"] is not None and _cache["mtime"] == mtime \
             and _cache["path"] == str(path):
         return _cache["doc"]
@@ -83,10 +93,15 @@ def _load() -> dict:
         doc = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(doc, dict) or not isinstance(doc.get("rules"), list):
             raise ValueError("bad shape")
+        if doc.get("default", "allow") not in ("allow", "ask", "deny") or any(
+            not isinstance(rule, dict) or rule.get("action") not in ("allow", "ask", "deny")
+            for rule in doc["rules"]
+        ):
+            raise ValueError("invalid policy action")
     except Exception:
-        # A corrupt policies file must never brick the agent — treat as empty
-        # but do not cache, so a fixed file is picked up immediately.
-        return {"default": "allow", "rules": []}
+        # Never discard invalid restrictions as allow. Do not cache failures,
+        # so an authenticated user's repair is picked up immediately.
+        return {"default": "deny", "rules": []}
     _cache.update(mtime=mtime, path=str(path), doc=doc)
     return doc
 
@@ -132,6 +147,8 @@ def evaluate(tool: str, app: str | None = None) -> tuple[str, dict | None]:
         # "My Bank — login" (tool names are fixed lowercase, apps aren't).
         if apat != "*" and not fnmatchcase((app or "").lower(), apat.lower()):
             continue
+        if r.get("action") == "deny":
+            return "deny", r
         spec = _specificity(r)
         if spec > best_spec:  # ties keep the EARLIEST rule (list order)
             best, best_spec = r, spec
@@ -703,6 +720,9 @@ def _decide_gate(tool: str, arguments: Any, *, allow_prompt: bool = True) -> boo
             f"Blocked: the policy service is unreachable, so '{tool}' fails closed "
             "(only read-only tools run until it is back). Do not retry in a loop.")
     decision, layer = d.get("decision"), d.get("layer", "")
+    context = _decision_context.get()
+    if context is not None:
+        context.update(d)
     if decision not in ("allow", "ask", "deny"):
         if is_read_tool(tool) or tool in _ASK_EXEMPT:
             return False
@@ -757,15 +777,25 @@ def authorize_tool_call(name: str, arguments: dict, *, require_decision: bool = 
     if desktop_authorization.enabled():
         desktop_authorization.authorize(name, arguments)
         return
-    _plan_mode_gate(name, arguments)
-    decided = _decide_gate(name, arguments) if allow_prompt else _decide_gate(name, arguments, allow_prompt=False)
-    if not decided:
-        if require_decision:
-            raise PermissionError("Cindro could not verify the browser policy")
-        gate(name)
-    _phone_gate(name, arguments)
-    _scan_command(name, arguments)
-    _scan_tui_layout(name, arguments)
+    context: dict = {}
+    token = _decision_context.set(context)
+    try:
+        _plan_mode_gate(name, arguments)
+        decided = _decide_gate(name, arguments) if allow_prompt else _decide_gate(name, arguments, allow_prompt=False)
+        if not decided:
+            if require_decision:
+                raise PermissionError("Cindro could not verify the browser policy")
+            gate(name)
+        # Phone policies are explicit user restrictions. They survive every
+        # approval mode; command heuristics are discretionary review only.
+        _phone_gate(name, arguments)
+        run_everything = decided and context.get("decision") == "allow" and \
+            context.get("effective_mode") == "Run Everything"
+        if not run_everything:
+            _scan_command(name, arguments)
+            _scan_tui_layout(name, arguments)
+    finally:
+        _decision_context.reset(token)
 
 def install(mcp) -> None:
     """Wrap FastMCP's ToolManager.call_tool so EVERY tool passes the gate."""

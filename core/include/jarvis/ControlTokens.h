@@ -59,8 +59,17 @@ struct ControlTokens {
 
     // Environment variables that may carry an admin credential. Never passed
     // to a brain, engine, hook or plugin child process.
-    static QStringList secretEnvNames();
-    static void scrubChildEnvironment(QProcessEnvironment &env);
+    static QStringList secretEnvNames()
+    {
+        return {QStringLiteral("JARVIS_ADMIN_TOKEN"), QStringLiteral("JARVIS_ADMIN_TOKEN_FILE"),
+                QStringLiteral("JARVIS_CONTROL_TOKEN"), QStringLiteral("CINDRO_ADMIN_TOKEN"),
+                QStringLiteral("CINDRO_CORE_CONTROL_TOKEN"), QStringLiteral("JARVIS_CONTROL_URL")};
+    }
+    static void scrubChildEnvironment(QProcessEnvironment &env)
+    {
+        for (const QString &key : secretEnvNames())
+            env.remove(key);
+    }
 
     // Constant-time equality for token checks (empty never matches).
     static bool equals(const QString &a, const QString &b);

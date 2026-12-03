@@ -104,6 +104,25 @@ async def smoke(d):
     r5 = await ask(eng, mail("bob"))
     ok(err(r5) == "policy_denied", "a denied action cannot be asked for", r5)
 
+    # Any changed review requirement invalidates earlier one-time authority,
+    # including an Ask rule (not only a newly installed deny).
+    changed_review = (await ask(eng, mail("eve")))["approval_id"]
+    await admin_allow(adm, {"approval_id": changed_review})
+    await adm.call("policy.rules.add", {"rule": {"id": "review-eve", "layer": "ask",
+        "match": {"tool": "mail.send", "target": "mail:eve"}}})
+    stale = await eng.call("policy.consume", {"approval_id": changed_review, "action": mail("eve")})
+    ok(err(stale) == "stale", "an old approval cannot satisfy a new explicit Ask rule", stale)
+
+    session = await adm.call("session.create", {"profile": "coder", "brain": "codex", "title": "Authorized initial task"})
+    sid = session["session_id"]
+    task_approval = await eng.call("approval.request", {"session_id": sid, "kind": "tool", "question": "send for this task?",
+        "action": mail("frank"), "timeout_ms": 60000})
+    task_id = task_approval["approval_id"]
+    await admin_allow(adm, {"approval_id": task_id})
+    await adm.call("session.send", {"session_id": sid, "text": "A different task: inspect the project only.", "replace_task_scope": True})
+    stale_task = await eng.call("policy.consume", {"approval_id": task_id, "action": mail("frank")})
+    ok(err(stale_task) == "stale", "one-time authority cannot cross an authenticated task replacement", stale_task)
+
 
 if __name__ == "__main__":
     run_main(smoke, "approval-binding-", __doc__)
