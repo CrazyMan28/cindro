@@ -762,7 +762,11 @@ void Bridge::windowsProviderSetup(const QVariantMap &settings)
         input.insert(QStringLiteral("settings"), QJsonObject::fromVariantMap(settings));
     runWindowsSharingEngine(this, input, [this, input, clientId, finish](QJsonObject local, QString error) {
         if (!error.isEmpty()) { finish({}, error); return; }
-        if (clientId != m_remote.deviceId()) { finish({}, tr("Core pairing changed. Reopen This computer.")); return; }
+        if (clientId != m_remote.deviceId() || input.value(QStringLiteral("core_url")).toString() != m_remote.url() ||
+            input.value(QStringLiteral("fingerprint")).toString() != QString::fromLatin1(QCryptographicHash::hash(
+                QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1()), QCryptographicHash::Sha256).toHex())) {
+            finish({}, tr("Core pairing changed. Reopen This computer.")); return;
+        }
         const auto registration = local.take(QStringLiteral("registration")).toObject();
         const auto method = local.value(QStringLiteral("reset_requested")).toBool() ? QStringLiteral("mcp.provider.self.reset")
             : registration.isEmpty() ? QStringLiteral("mcp.provider.self.status")
@@ -770,7 +774,11 @@ void Bridge::windowsProviderSetup(const QVariantMap &settings)
         const int rpc = callWith(method, registration.toVariantMap(),
             [this, input, local, registration, clientId, finish](bool ok, const QVariantMap &result, const QString &why) {
                 if (!ok) { finish(local.toVariantMap(), why + tr(" Retry in Settings → This computer; update Core if it does not support sharing.")); return; }
-                if (clientId != m_remote.deviceId()) { finish({}, tr("Core pairing changed. Reopen This computer.")); return; }
+                if (clientId != m_remote.deviceId() || input.value(QStringLiteral("core_url")).toString() != m_remote.url() ||
+            input.value(QStringLiteral("fingerprint")).toString() != QString::fromLatin1(QCryptographicHash::hash(
+                QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1()), QCryptographicHash::Sha256).toHex())) {
+            finish({}, tr("Core pairing changed. Reopen This computer.")); return;
+        }
                 auto complete = [local, result, finish](QJsonObject committed, const QString &error) {
                     auto status = committed.isEmpty() ? local.toVariantMap() : committed.toVariantMap();
                     status.insert(QStringLiteral("core"), result);

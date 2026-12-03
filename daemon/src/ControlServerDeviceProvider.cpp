@@ -508,6 +508,15 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
                 tools.append(tool);
             }
             environment.insert(QStringLiteral("tools"), tools);
+            const bool realEnvironment = environment.value(QStringLiteral("type")) == QStringLiteral("real");
+            environment.insert(QStringLiteral("local_consent_required"), realEnvironment);
+            if (realEnvironment) environment.insert(QStringLiteral("consent_scope"), QStringLiteral("task_lease"));
+            if (report.value(QStringLiteral("provider")) == QStringLiteral("windows") && realEnvironment) {
+                if (environmentId == QStringLiteral("windows_real"))
+                    environment.insert(QStringLiteral("consent_tool"), remotePrefix + QStringLiteral("real_desktop_begin"));
+                else if (environmentId == QStringLiteral("windows_chrome"))
+                    environment.insert(QStringLiteral("consent_tool"), remotePrefix + QStringLiteral("browser_lend_begin"));
+            }
             environment.insert(QStringLiteral("ready_tools"), environmentReady);
             readyTools += environmentReady;
             environments.append(environment);
@@ -651,8 +660,15 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
     static const QSet<QString> known{QStringLiteral("windows_inventory"), QStringLiteral("windows_real"),
         QStringLiteral("windows_chrome"), QStringLiteral("windows_workspace")};
     QSet<QString> reported;
-    for (const auto &value : report->value(QStringLiteral("environments")).toArray())
-        reported.insert(value.toObject().value(QStringLiteral("id")).toString());
+    for (const auto &value : report->value(QStringLiteral("environments")).toArray()) {
+        const auto environment = value.toObject();
+        const auto id = environment.value(QStringLiteral("id")).toString();
+        const auto expected = id == QStringLiteral("windows_real") || id == QStringLiteral("windows_chrome")
+            ? QStringLiteral("real") : QStringLiteral("native");
+        if (environment.value(QStringLiteral("type")) != expected)
+            return fail("bad_catalog", "Windows desktop and Chrome environments must preserve their local consent boundary.");
+        reported.insert(id);
+    }
     if (reported != known)
         return fail("bad_catalog", "Update the Windows app to provide its complete supported capability catalog.");
     const auto hash = deviceProviderManifestHash(*report);
@@ -798,7 +814,7 @@ QJsonArray ControlServer::remoteDeviceTools(const SessionRow &row)
             {{QStringLiteral("device_id"), field("string")}, {QStringLiteral("environment"), field("string")}},
             {QStringLiteral("device_id"), QStringLiteral("environment")}),
         gatewaySchema(remotePrefix + QStringLiteral("select_target"),
-            QStringLiteral("Select the exact authorized device and environment for subsequent remote tools. Your personal Core computer remains available separately."),
+            QStringLiteral("Select the exact authorized device and environment for subsequent remote tools. Real desktop and Chrome require local consent for a task lease. Your personal Core computer remains available separately."),
             {{QStringLiteral("device_id"), field("string")}, {QStringLiteral("environment"), field("string")}},
             {QStringLiteral("device_id"), QStringLiteral("environment")}),
         gatewaySchema(remotePrefix + QStringLiteral("use_personal_core"),

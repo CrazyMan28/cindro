@@ -291,6 +291,9 @@ async def exercise_one_pair_setup(daemon, admin, sid, phone):
         configured = await desktop.call(method, registration)
         assert "__error__" not in configured, configured
         assert len(configured["devices"]) == 1 and configured["devices"][0]["pinned"]
+        real_environment = next(env for env in configured["devices"][0]["environments"] if env["id"] == "windows_real")
+        assert real_environment["local_consent_required"] and real_environment["consent_scope"] == "task_lease"
+        assert real_environment["consent_tool"] == "remote__real_desktop_begin"
         assert "__error__" not in await desktop.call(method, registration)  # lost acknowledgment replay
         assert len((await desktop.call("mcp.provider.self.status"))["devices"]) == 1
         stolen = registration | {"proof": base64.b64encode(identity.private_key.sign(
