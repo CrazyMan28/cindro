@@ -41,6 +41,6 @@ function reasoningLabel(value) {
         "": qsTr("Model default"), none: qsTr("Off · fastest replies"), minimal: qsTr("Minimal · simple requests"),
         low: qsTr("Quick · light reasoning"), medium: qsTr("Balanced · everyday tasks"),
         high: qsTr("Thorough · complex tasks"), xhigh: qsTr("Deep · hardest problems"),
-        max: qsTr("Maximum · most time to think"), adaptive: qsTr("Adaptive · model chooses")
-    })[value] || qsTr("Provider option")
+        max: qsTr("Maximum · most time to think"), ultra: qsTr("Ultra · extended reasoning"), adaptive: qsTr("Adaptive · model chooses")
+    })[value] || qsTr("Provider option · %1").arg(value)
 }

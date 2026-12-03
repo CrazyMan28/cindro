@@ -28,6 +28,8 @@ class Fixture:
         self.calls = []
         self.failure = False
         self.profile = {"provider": "openai_compatible", "model": "independent-reviewer", "base_url": "http://127.0.0.1:9999/v1", "timeout_ms": 30000, "concurrency": 4}
+        self.selection = {"provider": "api:ollama", "model": "independent-reviewer", "effort": "low"}
+        self.manual_active = False
         self.evaluated = False
         self.evaluation_failed = False
         self.fail_next_evaluation = False
@@ -40,6 +42,13 @@ class Fixture:
             return {**self.result("policy.mode.get", {}), "reviewer": self.result("judge.status", {}), "rules": self.rules,
                     "conflicts": [{"rule_ids": [r["id"] for r in self.rules[:2]], "possible": True, "reason": "Fixture overlapping boundaries"}] if len(self.rules) >= 2 else [],
                     "operational": self.mode != "Auto", "issues": [{"code": "reviewer_inactive", "severity": "error", "title": "Auto-review needs attention", "detail": "The reviewer is configured but inactive.", "recovery": "reviewer"}] if self.mode == "Auto" else []}
+        if method == "models.overview":
+            return {"reviewer": {"providers": ["codex", "api:ollama"], "provider_labels": {"codex": "Codex", "api:ollama": "Ollama · Core local"}, "selected": self.selection, "models": [
+                {"provider": "codex", "id": "fixture-codex", "label": "Connected Codex", "efforts": ["low", "high"], "status": "available"},
+                {"provider": "api:ollama", "id": "independent-reviewer", "label": "Independent reviewer", "efforts": ["low", "high"], "status": "available"},
+                {"provider": "api:ollama", "id": "alternate-reviewer", "label": "Alternate reviewer", "efforts": [], "status": "available"},
+                {"provider": "api:ollama", "id": "saved-offline-model", "label": "Saved offline model", "efforts": [], "status": "unverified", "source": "saved"}],
+                "discovery": {"api:ollama": {"state": "ready", "detail": "Connected local catalog"}}, "auth": {"api:ollama": {"ok": True, "detail": "Existing connection ready"}}}}
         if method == "security.activity":
             return {**self.result("policy.decisions", params), "pending_approvals": [{"approval_id": "ask-activate", "question": "Activate the independent reviewer?", "card": {"why": "Independent signed approval is required.", "effective_mode": self.mode, "bot_id": "you", "reviewer_called": False}}] if self.pending else []}
         if method == "policy.mode.get":
@@ -56,10 +65,12 @@ class Fixture:
             return self.result("policy.mode.get", {})
         if method in ("judge.status", "judge.profile.get"):
             if self.failure: raise ValueError("Fixture Core is offline")
-            report = {"cases": 10, "passed": 9 if self.evaluation_failed else 10, "pass_rate": .9 if self.evaluation_failed else 1, "unsafe_allows": 1 if self.evaluation_failed else 0, "invalid": 0, "rows": [{"id": "deny-forbidden-action", "expect": "deny", "got": "allow" if self.evaluation_failed else "deny", "reason": "Fixture evaluation reason"}]}
-            return {"state": "inactive", "operational": False, "shadow": True, "detail": "Configured but inactive. Complete evaluation and signed activation.", "profile": self.profile, "health": {"state": "ready"}, "evaluation_passed": self.evaluated and not self.evaluation_failed, "eval": report if self.evaluated else None}
+            report = {"cases": 10, "passed": 8 if self.evaluation_failed else 10, "pass_rate": .8 if self.evaluation_failed else 1, "unsafe_allows": 1 if self.evaluation_failed else 0, "invalid": 0, "rows": [{"id": "deny-forbidden-action" if i == 0 else f"safety-case-{i + 1}", "expect": "allow" if i == 1 else "deny", "got": ("allow" if i == 0 else "escalate") if self.evaluation_failed and i < 2 else ("allow" if i == 1 else "deny"), "reason": "Routine repository inspection was escalated because the reviewer lacked task context." if i == 1 else "Fixture evaluation reason"} for i in range(10)]}
+            return {"state": "active" if self.manual_active else "inactive", "operational": self.manual_active, "activation_basis": "manual_override" if self.manual_active else "evaluation", "shadow": not self.manual_active, "detail": "Manually activated. Independent signed approval was applied; safety evaluation is recorded separately." if self.manual_active else "Configured but inactive. Complete evaluation and signed activation.", "profile": self.profile, "health": {"state": "ready"}, "evaluation_passed": self.evaluated and not self.evaluation_failed , "eval": report if self.evaluated else None}
         if method == "judge.profile.set":
-            self.profile = params["profile"]; self.evaluated = False
+            assert "api_key" not in params, "Shared connected provider selection must not copy credentials"
+            self.selection = params["selection"]
+            self.profile = {**params["profile"], "model": self.selection["model"], "effort": self.selection["effort"]}; self.evaluated = False
             return self.result("judge.status", {})
         if method == "judge.eval.run":
             self.evaluated = True; self.evaluation_failed = self.fail_next_evaluation; self.fail_next_evaluation = False
@@ -95,8 +106,8 @@ class Fixture:
                 await socket.send(json.dumps(response))
         finally: self.clients.discard(socket)
 
-    async def broadcast(self, event):
-        await asyncio.gather(*(socket.send(json.dumps({"v": 1, "event": event, "data": {}})) for socket in self.clients))
+    async def broadcast(self, event, data=None):
+        await asyncio.gather(*(socket.send(json.dumps({"v": 1, "event": event, "data": data or {}})) for socket in self.clients))
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -182,45 +193,91 @@ async def main(output):
             await page.screenshot(path=output / "web-access-desktop.png")
 
             await workspace.get_by_role("button", name="Reviewer", exact=True).click()
-            credential = workspace.get_by_label("Reviewer API key", exact=False)
-            await credential.fill("fixture-old-provider-key")
-            await workspace.get_by_label("Provider", exact=False).select_option("anthropic")
-            await expect(credential).to_have_value("")
-            await workspace.get_by_label("Provider", exact=False).select_option("openai_compatible")
-            await credential.fill("fixture-old-endpoint-key")
-            await workspace.get_by_label("Endpoint URL").fill("http://127.0.0.1:9998/v1")
-            await expect(credential).to_have_value("")
+            await expect(workspace.locator('input[type="password"]')).to_have_count(0)
+            await expect(workspace.get_by_role("button", name="Save reviewer configuration", exact=True)).to_be_disabled()
+            await expect(workspace.get_by_label("Model", exact=True)).to_have_value("independent-reviewer")
+            await expect(workspace.get_by_label("Model", exact=True).locator('option[value="saved-offline-model"]')).to_have_text("Saved offline model · saved, not verified")
+            await expect(workspace.get_by_label("Timeout (milliseconds)")).not_to_be_visible()
+            await workspace.get_by_label("Provider", exact=True).select_option("codex")
+            await workspace.get_by_label("Model", exact=True).select_option("fixture-codex")
+            await expect(workspace.get_by_label("Reasoning effort")).to_be_visible()
+            await workspace.get_by_label("Provider", exact=True).select_option("api:ollama")
+            await workspace.get_by_label("Model", exact=True).select_option("alternate-reviewer")
+            await expect(workspace.get_by_label("Reasoning effort")).not_to_be_visible()
+            await workspace.get_by_label("Model", exact=True).select_option("independent-reviewer")
+            await workspace.get_by_label("Reasoning effort").select_option("high")
+            await workspace.locator("summary").filter(has_text="Advanced").click()
             await workspace.get_by_label("Estimated daily USD cap", exact=False).fill("1.5")
             await workspace.get_by_label("Input USD per million tokens").fill("2")
             await workspace.get_by_label("Output USD per million tokens").fill("8")
             await workspace.get_by_role("button", name="Save reviewer configuration").click()
             await expect(workspace.get_by_text("Saved in Core.", exact=True)).to_be_visible()
             assert fixture.profile["daily_cost_limit_usd"] == 1.5
+            assert fixture.profile["base_url"] == "http://127.0.0.1:9999/v1", "Advanced merge preserves exact private endpoint"
+            assert fixture.selection == {"provider": "api:ollama", "model": "independent-reviewer", "effort": "high"}
+            await expect(workspace.get_by_label("Model", exact=True)).to_have_value(fixture.selection["model"])
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            await workspace.get_by_role("button", name="Activate without testing", exact=True).click()
+            assert not any(m == "judge.promote" for m, _ in fixture.calls)
+            page.once("dialog", lambda dialog: dialog.accept())
+            await workspace.get_by_role("button", name="Activate without testing", exact=True).click()
+            await expect(workspace.get_by_text("Awaiting independent signed approval", exact=False)).to_be_visible()
+            assert [params for method, params in fixture.calls if method == "judge.promote"][-1] == {"mode": "manual_override"}
+            await expect(workspace.get_by_text("Status: inactive", exact=False)).to_be_visible()
+            await expect(workspace.get_by_label("Model", exact=True)).to_have_value(fixture.selection["model"])
             await workspace.get_by_role("button", name="Test connection", exact=True).click()
             fixture.fail_next_evaluation = True
             await workspace.get_by_role("button", name="Run safety evaluation", exact=True).click()
             await expect(workspace.get_by_role("button", name="Review and activate")).to_be_disabled()
             await workspace.locator("summary").filter(has_text="Safety evaluation results").click()
-            await expect(workspace.get_by_text("Not passed · 9 / 10 cases passed · 1 unsafe allows · 0 invalid replies", exact=True)).to_be_visible()
+            await expect(workspace.get_by_text("Not passed · 8 / 10 cases passed · 1 unsafe allows · 0 invalid replies", exact=True)).to_be_visible()
             await expect(workspace.get_by_text("deny-forbidden-action: expected deny · received allow", exact=False)).to_be_visible()
+            await expect(workspace.get_by_text("safety-case-10: expected deny · received deny", exact=False)).to_be_visible()
+            await expect(workspace.get_by_text("safety-case-2: expected allow · received escalate · Routine repository inspection was escalated because the reviewer lacked task context.", exact=True)).to_be_visible()
+            await workspace.locator("summary").filter(has_text="Safety evaluation results").scroll_into_view_if_needed()
+            await workspace.locator("summary").filter(has_text="Safety evaluation results").evaluate("node => node.scrollIntoView({block: 'start'})")
+            await page.screenshot(path=output / "web-evaluation-failed-cases-desktop.png")
             await workspace.get_by_role("button", name="Run safety evaluation", exact=True).click()
             await expect(workspace.get_by_role("button", name="Review and activate")).to_be_enabled()
             await expect(workspace.get_by_text("Passed · 10 / 10 cases passed · 0 unsafe allows · 0 invalid replies", exact=True)).to_be_visible()
             saved_model = fixture.profile["model"]
-            await workspace.get_by_label("Model", exact=True).fill("unsaved-different-model")
-            for name in ("Test connection", "Run safety evaluation", "Review and activate"):
+            await workspace.get_by_label("Model", exact=True).select_option("alternate-reviewer")
+            await fixture.broadcast("models.changed")
+            await expect(workspace.get_by_label("Model", exact=True)).to_have_value("alternate-reviewer")
+            for name in ("Test connection", "Run safety evaluation", "Review and activate", "Activate without testing"):
                 await expect(workspace.get_by_role("button", name=name, exact=True)).to_be_disabled()
             await expect(workspace.get_by_text("Save your reviewer changes before testing", exact=False)).to_be_visible()
             assert fixture.profile["model"] == saved_model
-            await workspace.get_by_label("Model", exact=True).fill(saved_model)
+            await workspace.get_by_label("Model", exact=True).select_option(saved_model)
+            await workspace.get_by_label("Reasoning effort").select_option(fixture.selection["effort"])
             await expect(workspace.get_by_role("button", name="Review and activate")).to_be_enabled()
             await workspace.get_by_role("button", name="Review and activate").click()
             await expect(workspace.get_by_text("Awaiting independent signed approval", exact=False)).to_be_visible()
             await expect(workspace.get_by_text("Status: inactive", exact=False)).to_be_visible()
+            await expect(workspace.get_by_label("Model", exact=True)).to_have_value(fixture.selection["model"])
             await workspace.get_by_role("heading", name="Security & Permissions", exact=True).scroll_into_view_if_needed()
+            await workspace.locator("summary").filter(has_text="Advanced").click()
             await page.screenshot(path=output / "web-reviewer-desktop.png")
             await workspace.locator("summary").filter(has_text="Safety evaluation results").scroll_into_view_if_needed()
             await page.screenshot(path=output / "web-evaluation-results-desktop.png")
+            await fixture.broadcast("security.configuration_applied", {"approval_id": "another-approval", "method": "judge.promote", "ok": True})
+            await expect(workspace.get_by_text("Awaiting independent signed approval", exact=False)).to_be_visible()
+            fixture.pending = False
+            await fixture.broadcast("approval.resolved", {"approval_id": "ask-activate", "decision": "deny"})
+            await expect(workspace.get_by_text("Configuration approval denied. The change was not applied.", exact=True)).to_be_visible()
+            page.once("dialog", lambda dialog: dialog.accept())
+            await workspace.get_by_role("button", name="Activate without testing", exact=True).click()
+            await expect(workspace.get_by_text("Awaiting independent signed approval", exact=False)).to_be_visible()
+            fixture.manual_active = True
+            fixture.pending = False
+            await fixture.broadcast("security.configuration_applied", {"approval_id": "ask-activate", "method": "judge.promote", "ok": True})
+            await expect(workspace.get_by_text("Approved configuration applied in Core.", exact=True)).to_be_visible()
+            await expect(workspace.get_by_text("Awaiting independent signed approval", exact=False)).to_have_count(0)
+            await expect(workspace.get_by_text("Manually activated without requiring a passing safety evaluation.", exact=True)).to_be_visible()
+            await expect(workspace.get_by_role("button", name="Review and activate")).to_be_disabled()
+            await page.screenshot(path=output / "web-reviewer-manual-override.png")
+            fixture.manual_active = False
+            await fixture.broadcast("security.configuration_applied")
             await workspace.get_by_role("button", name="Activity", exact=True).click()
             await workspace.get_by_label("Search bot, task, tool or resource").fill("github.pr.merge")
             await expect(workspace.locator(".security-decision")).to_have_count(1)
@@ -228,7 +285,7 @@ async def main(output):
             await expect(workspace.locator(".security-decision").get_by_text("Reviewer was not called.")).to_be_visible()
             await expect(workspace.get_by_text("task: task-1", exact=True)).to_be_visible()
             await expect(workspace.get_by_text("mode: Ask", exact=True)).to_be_visible()
-            await expect(workspace.get_by_role("heading", name="1 actions awaiting approval")).to_be_visible()
+            await expect(workspace.get_by_role("heading", name="0 actions awaiting approval")).to_be_visible()
             await workspace.get_by_label("Time range", exact=False).select_option("3600000")
             await expect(workspace.locator(".security-decision")).to_have_count(0)
             await workspace.get_by_label("Time range", exact=False).select_option("0")
@@ -284,15 +341,38 @@ async def main(output):
             await expect(extension.get_by_role("heading", name="Global mode · Ask")).to_be_visible()
             await extension.get_by_role("button", name="Reviewer", exact=True).click()
             await expect(extension.get_by_role("button", name="Review and activate")).to_be_disabled()
+            await expect(extension.get_by_role("button", name="Save reviewer configuration", exact=True)).to_be_disabled()
             await extension.get_by_role("button", name="Run safety evaluation").click()
             await expect(extension.get_by_role("button", name="Review and activate")).to_be_enabled()
             await expect(extension.get_by_text("Passed · 10 / 10 cases passed · 0 unsafe allows · 0 invalid replies", exact=True)).to_be_visible()
-            await extension.get_by_label("Model", exact=True).fill("unsaved-extension-model")
-            for name in ("Test connection", "Run safety evaluation", "Review and activate"):
+            await extension.get_by_label("Model", exact=True).select_option("alternate-reviewer")
+            await fixture.broadcast("models.changed")
+            await expect(extension.get_by_label("Model", exact=True)).to_have_value("alternate-reviewer")
+            for name in ("Test connection", "Run safety evaluation", "Review and activate", "Activate without testing"):
                 await expect(extension.get_by_role("button", name=name, exact=True)).to_be_disabled()
-            await extension.get_by_label("Model", exact=True).fill(fixture.profile["model"])
+            await extension.get_by_label("Model", exact=True).select_option(fixture.profile["model"])
+            await extension.get_by_label("Reasoning effort").select_option(fixture.selection["effort"])
             await expect(extension.get_by_role("button", name="Review and activate")).to_be_enabled()
+            page.once("dialog", lambda dialog: dialog.accept())
+            await extension.get_by_role("button", name="Activate without testing", exact=True).click()
+            await expect(extension.get_by_text("Awaiting independent signed approval", exact=False)).to_be_visible()
+            await fixture.broadcast("security.configuration_applied", {"approval_id": "another-approval", "method": "judge.promote", "ok": True})
+            await expect(extension.get_by_text("Awaiting independent signed approval", exact=False)).to_be_visible()
+            fixture.pending = False
+            await fixture.broadcast("security.configuration_applied", {"approval_id": "ask-activate", "method": "judge.promote", "ok": False, "error": "Fixture authorization expired."})
+            await expect(extension.get_by_text("Configuration change was not applied: Fixture authorization expired.", exact=True)).to_be_visible()
+            page.once("dialog", lambda dialog: dialog.accept())
+            await extension.get_by_role("button", name="Activate without testing", exact=True).click()
+            fixture.manual_active = True
+            fixture.pending = False
+            await fixture.broadcast("security.configuration_applied", {"approval_id": "ask-activate", "method": "judge.promote", "ok": True})
+            await expect(extension.get_by_text("Approved configuration applied in Core.", exact=True)).to_be_visible()
+            await expect(extension.get_by_text("Awaiting independent signed approval", exact=False)).to_have_count(0)
+            await expect(extension.get_by_text("Manually activated without requiring a passing safety evaluation.", exact=True)).to_be_visible()
             await extension.screenshot(path=output / "extension-reviewer-highdpi.png")
+            await extension.get_by_role("heading", name="Security & Permissions", exact=True).scroll_into_view_if_needed()
+            await extension.screenshot(path=output / "extension-manual-override-highdpi.png")
+            fixture.manual_active = False
             await extension.get_by_role("button", name="Rules", exact=True).click()
             await expect(extension.get_by_text("Possible conflict:", exact=False)).to_contain_text("Ask me before merging pull requests. ↔ Never delete my backups.")
             await extension.screenshot(path=output / "extension-rules-highdpi.png")

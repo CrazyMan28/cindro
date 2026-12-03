@@ -30,6 +30,23 @@ class OperationUncertain(RuntimeError):
     """An adapter could not verify the outcome of a dispatched operation."""
 
 
+class OperationRefused(PermissionError):
+    """A known refusal with fixed public copy, never an arbitrary exception string."""
+    MESSAGES = {
+        "local_consent_denied": "Local desktop or browser consent was not approved on the Windows computer.",
+        "local_consent_expired": "The signed request expired before local consent could be requested.",
+        "local_desktop_unavailable": "Windows desktop lending is unavailable or the interactive desktop is locked.",
+        "local_control_unavailable": "This task has no active local desktop or browser control lease.",
+    }
+
+    def __init__(self, code: str):
+        super().__init__(self.MESSAGES[code])
+        self.code = code
+
+    def public_error(self) -> dict:
+        return {"code": self.code, "message": self.MESSAGES[self.code]}
+
+
 Progress = Callable[[dict], Awaitable[None]]
 
 
@@ -284,6 +301,8 @@ async def serve_connection(url: str, identity: Identity, provider: Provider, jou
                 result, status = {}, "canceled" if operation.canceled else "uncertain"
             except OperationUncertain:
                 result, status = {}, "uncertain"
+            except OperationRefused as refusal:
+                result, status = {"error": refusal.public_error()}, "failed"
             except Exception:
                 result, status = {}, "failed"
             try:

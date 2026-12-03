@@ -1125,6 +1125,10 @@ private:
         qint64 fetchedAtMs = 0;
         bool lastFetchFailed = false;
         bool fetchInFlight = false;
+        QJsonArray capabilities;
+        QJsonArray pendingModels, pendingCapabilities;
+        int pages = 0;
+        QString detail;
     };
     QHash<QString, ModelCatalogEntry> m_liveModelCache; // key: brain ("codex"/"claude")
     QNetworkAccessManager *m_modelCatalogNam = nullptr;
@@ -1134,10 +1138,21 @@ private:
     void refreshLiveModelCatalog(const QString &brain);
     void fetchCodexModelCatalog();
     void fetchClaudeModelCatalog();
+    void fetchApiModelCatalog(const QString &provider);
+    void receiveCodexModelCatalog(const QJsonObject &result, const QString &error);
+    QJsonObject reviewerModels(bool refresh);
+    QString judgeCredential() const;
+    QString judgeAuthenticationFingerprint() const;
+    QString reviewerConnectionId(const JudgeProfile &profile) const;
+    void runCoreClaudeJudge(const JudgeProfile &profile, const QString &system, const QString &payload,
+        std::function<void(const JudgeVerdict &)> done);
+    void runCodexJudge(const JudgeProfile &profile, const QString &system, const QString &payload,
+        std::function<void(const JudgeVerdict &)> done);
     // Records a completed fetch's outcome. On failure the PREVIOUS good
     // `models` are kept (only `lastFetchFailed`/`fetchedAtMs` change) so a
     // transient hiccup degrades to a short retry cooldown, not a reverted list.
-    void storeLiveModelCatalog(const QString &brain, const QJsonArray &models, bool ok);
+    void storeLiveModelCatalog(const QString &brain, const QJsonArray &models, bool ok,
+        const QJsonArray &capabilities = {});
     // modelsForBrain(brain)'s static baseline with the cached live catalog
     // appended (case/whitespace-insensitive dedup) — live entries are never
     // prepended, so firstModelForBrain()'s default-model pick is unaffected by
@@ -1249,8 +1264,13 @@ private:
     };
     QHash<QString, JudgeWait> m_judgeLaptopWaits;       // request id -> waiter
     QJsonObject m_judgeEval;                            // last eval report
+    QJsonObject m_judgeActivation; // signed authority, separate from test results
+    QHash<QString, QJsonArray> m_judgeEvaluationRules; // compiled synthetic sessions only
     void startJudgeEvaluation();
+    void prepareJudgeEvaluationCase(const QJsonObject &test, const QString &sessionId,
+                                    CanonicalAction &action, Decision &decision);
     QString judgeBudgetUnavailable() const;
+    bool judgeEvaluationCurrent() const;
     bool judgeActivationValid() const;
     // E24 gateway state.
     class QTcpServer *m_gatewayServer = nullptr;

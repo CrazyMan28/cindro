@@ -131,8 +131,13 @@ def test_laptop_consent_task_and_generation(monkeypatch):
         monkeypatch.setattr(real_desktop_tools, "execute", handler)
         monkeypatch.setattr(backend_windows, "release_all", lambda: {"released": [], "pending": 0})
         begin = auth("real_desktop_begin")
-        with pytest.raises(PermissionError):
+        with pytest.raises(PermissionError) as refused:
             await provider.invoke(begin, None)
+        assert isinstance(refused.value, real.OperationRefused)
+        assert refused.value.public_error() == {
+            "code": "local_consent_denied",
+            "message": "Local desktop or browser consent was not approved on the Windows computer.",
+        }
         await asyncio.to_thread(provider.monitor.join, 2)
         desktop.consent = True
         assert (await provider.invoke(begin, None))["state"] == "ready"

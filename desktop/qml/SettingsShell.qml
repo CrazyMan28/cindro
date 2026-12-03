@@ -9,6 +9,10 @@ import QtQuick.Controls.Basic
 Item {
     id: set
     property string cur: "appearance"
+    property string pendingProvider: ""
+    property string securityTarget: ""
+    property bool returnToReviewer: false
+    property var reviewerDraft: ({})
     property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
 
     readonly property var sets: [
@@ -46,7 +50,31 @@ Item {
         if (mp) return [id, "grid", mp.title || mp.id, mp.source === "custom" ? "A custom page from the server" : "From the server’s manifest"]
         return sets[0]
     }
-    function open(id) { if (id === "security") id = "permissions"; if (id !== cur) { cur = id; paneT.t = 0; paneIn.restart() } }
+    function applyTarget() {
+        if (!paneLoader.item) return;
+        if (cur === "models" && pendingProvider && paneLoader.item.openProvider) {
+            paneLoader.item.openProvider(pendingProvider);
+            pendingProvider = "";
+        } else if (cur === "permissions") {
+            if (securityTarget === "reviewer") paneLoader.item.openReviewer();
+            else if (securityTarget === "approval-methods") paneLoader.item.openApprovalMethods();
+            else if (securityTarget === "pair-phone") paneLoader.item.openPairPhone();
+            securityTarget = "";
+            reviewerDraft = ({});
+        }
+    }
+    function openReviewerProvider(provider, draft) {
+        reviewerDraft = draft || ({});
+        returnToReviewer = true;
+        open("models/" + encodeURIComponent(provider));
+    }
+    function open(id) {
+        if (id.indexOf("models/") === 0) { pendingProvider = decodeURIComponent(id.substring(7)); id = "models"; }
+        if (id.indexOf("permissions/") === 0) { securityTarget = id.substring(12); id = "permissions"; }
+        if (id === "security") id = "permissions";
+        if (id !== cur) { cur = id; paneT.t = 0; paneIn.restart(); }
+        else Qt.callLater(applyTarget);
+    }
     function revealControl(viewport, control) {
         const top = control.mapToItem(viewport.contentItem, 0, 0).y
         if (top < viewport.contentY)
@@ -226,6 +254,7 @@ Item {
             }
             Loader {
                 id: paneLoader
+                onLoaded: set.applyTarget()
                 anchors.top: head.bottom
                 anchors.topMargin: paneT.hosted ? 0 : 16
                 anchors.left: parent.left
@@ -851,15 +880,23 @@ Item {
     }
 
     // ---- panels hosted from the pages that already exist ----
-    Component { id: brainsPage; IntelligencePage { onOpenSecurity: set.open("permissions") } }
-    Component { id: policyPage; PolicyPage {} }
+    Component { id: brainsPage; IntelligencePage { returnToReviewer: set.returnToReviewer; onOpenSecurity: set.open("permissions/reviewer") } }
+    Component {
+        id: policyPage
+        PolicyPage {
+            initialReviewerDraft: set.reviewerDraft
+            onOpenProviderSettings: (provider, draft) => {
+                set.openReviewerProvider(provider, draft);
+            }
+        }
+    }
     Component { id: outpostPage; OutpostPage {} }
     Component { id: memoryPage; MemoryPage {} }
     Component { id: skillsPage; SkillsPage {} }
     Component { id: mcpPage; McpPage {} }
     Component { id: schedulesPage; SchedulesPage {} }
     Component { id: phonePage; PhonePage {} }
-    Component { id: serverPage; SettingsPage { onOpenSecurity: set.open("permissions") } }
+    Component { id: serverPage; SettingsPage { onOpenSecurity: target => set.open(target ? "permissions/" + target : "permissions") } }
 
     // ---- This computer (E22.02): what bots may use here, while it's on ----
     Component {

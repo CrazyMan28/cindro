@@ -17,6 +17,7 @@ Item {
     property bool loading: false
     property bool accountLoading: false
     property bool allProviders: false
+    property bool returnToReviewer: false
     signal openSecurity()
 
     readonly property bool ready: snapshot.bots !== undefined
@@ -52,6 +53,12 @@ Item {
     function roleEditor(key) {
         var own = Models.own(snapshot, key)
         editor.openFor(key, Models.roleTitle(key, bots), { profile: own, unsupported: own ? own.unsupported : "" }, {}, true, false)
+    }
+    function openProvider(id) {
+        providerId = id;
+        apiKey.clear();
+        providerPopup.open();
+        if (id === "chatgpt") refreshAccount();
     }
 
     Component.onCompleted: refreshAll()
@@ -126,6 +133,7 @@ Item {
                 x: (parent.width - width) / 2
                 y: 26
                 spacing: 24
+                Btn { visible: page.returnToReviewer; text: qsTr("Back to reviewer"); icon: "left"; variant: "ghost"; onClicked: page.openSecurity() }
                 ColumnLayout {
                     spacing: 10
                     Layout.fillWidth: true

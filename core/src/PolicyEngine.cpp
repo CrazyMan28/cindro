@@ -711,7 +711,12 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
         return make(a, ctx, "ask", "mandatory_ask",
                     QStringLiteral("The complete trusted user request is unavailable. Ask the user to confirm the current task before changing anything."),
                     QStringLiteral("TASK-CONTEXT-INCOMPLETE"));
-    if (!legacyMatched && ctx.legacyDefault == QStringLiteral("ask"))
+    // The compatibility default is discretionary approval behavior, not an
+    // explicit tool/resource restriction. Run Everything replaces that default
+    // only after an executor independently attests current resource access.
+    // Explicit Ask rules and the local-consent boundaries below still apply.
+    if (!legacyMatched && ctx.legacyDefault == QStringLiteral("ask") &&
+        !(ctx.mode == QStringLiteral("Run Everything") && a.classifierMayAllow))
         return make(a, ctx, "ask", "mandatory_ask", QStringLiteral("Your existing default tool policy requires approval without a matching tool rule"),
                     QStringLiteral("LEGACY-DEFAULT-ASK"));
     if (legacyRule && legacyRule->layer == QStringLiteral("ask"))

@@ -194,9 +194,34 @@ std::optional<Response> ControlServer::gateHostSecurityChange(const Request &req
             proposed += QStringLiteral("\nStructured scope:\n") + Redactor::redact(QString::fromUtf8(
                 QJsonDocument(rule.value(QStringLiteral("match")).toObject()).toJson(QJsonDocument::Indented)));
     } else if (req.method == QStringLiteral("judge.profile.set") || req.method == QStringLiteral("profile.set")) {
-        proposed = QStringLiteral("Reviewer: %1 / %2").arg(profile.value(QStringLiteral("provider")).toString(), profile.value(QStringLiteral("model")).toString());
-        if (!profile.value(QStringLiteral("base_url")).toString().isEmpty())
-            proposed += QStringLiteral("\nEndpoint: ") + QUrl(profile.value(QStringLiteral("base_url")).toString()).adjusted(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment).toString();
+        auto resolved = profile;
+        const auto selection = req.params.value(QStringLiteral("selection")).toObject();
+        if (req.method == QStringLiteral("judge.profile.set") && !selection.isEmpty()) {
+            const auto connection = selection.value(QStringLiteral("provider")).toString();
+            const auto selected = SecurityJudge::profileForConnection(connection, selection.value(QStringLiteral("model")).toString(),
+                selection.value(QStringLiteral("effort")).toString(), m_config.isServer(), profile);
+            if (selected) resolved = selected->toJson();
+            else if (m_judgeProfile && connection == reviewerConnectionId(*m_judgeProfile)) {
+                resolved = m_judgeProfile->toJson();
+                resolved.insert(QStringLiteral("model"), selection.value(QStringLiteral("model")));
+                resolved.insert(QStringLiteral("effort"), selection.value(QStringLiteral("effort")));
+            } else resolved = selection;
+            proposed = QStringLiteral("Model connection: %1\n").arg(connection);
+        }
+        proposed += QStringLiteral("Reviewer: %1 / %2\nReasoning: %3").arg(resolved.value(QStringLiteral("provider")).toString(),
+            resolved.value(QStringLiteral("model")).toString(), resolved.value(QStringLiteral("effort")).toString().isEmpty()
+                ? QStringLiteral("Provider default") : resolved.value(QStringLiteral("effort")).toString());
+        if (!resolved.value(QStringLiteral("base_url")).toString().isEmpty())
+            proposed += QStringLiteral("\nEndpoint: ") + QUrl(resolved.value(QStringLiteral("base_url")).toString()).adjusted(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment).toString();
+        const QMap<QString, QString> limitLabels{{QStringLiteral("timeout_ms"), QStringLiteral("Timeout (ms)")},
+            {QStringLiteral("concurrency"), QStringLiteral("Concurrent reviews")},
+            {QStringLiteral("daily_call_limit"), QStringLiteral("Reviews per day")},
+            {QStringLiteral("daily_token_limit"), QStringLiteral("Daily allowance (tokens)")},
+            {QStringLiteral("daily_cost_limit_usd"), QStringLiteral("Daily estimated cost (USD)")},
+            {QStringLiteral("input_usd_per_million"), QStringLiteral("Input price (USD per million)")},
+            {QStringLiteral("output_usd_per_million"), QStringLiteral("Output price (USD per million)")}};
+        for (auto it = limitLabels.cbegin(); it != limitLabels.cend(); ++it)
+            if (profile.contains(it.key())) proposed += QStringLiteral("\n%1: %2").arg(it.value(), profile.value(it.key()).toVariant().toString());
         if (req.params.contains(QStringLiteral("api_key")))
             proposed += QStringLiteral("\nReplace stored reviewer credentials");
     } else if (req.method == QStringLiteral("settings.set")) {

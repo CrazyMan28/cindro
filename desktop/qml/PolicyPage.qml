@@ -3,12 +3,15 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import CindroSidebar
+import "ModelSettings.js" as Models
 
 // One view of Core-owned policy. Access, operating mode and reviewer activation
 // remain separate concepts; every mutation goes through authenticated Core RPCs.
 Item {
     id: page
     objectName: "securityPermissions"
+    signal openProviderSettings(string provider, var draft)
+    property var initialReviewerDraft: ({})
     property string tab: "overview"
     property string accessTab: "bots"
     onAccessTabChanged: {
@@ -30,6 +33,12 @@ Item {
     property var activeScopes: []
     property var workspaceRoots: []
     property var switches: []
+    property var deviceInventory: []
+    property bool deviceInventoryLoaded: false
+    property string deviceInventoryError: ""
+    property bool inspectingReviewerDevice: false
+    property string selectedDeviceId: ""
+    property bool existingFolderOpen: false
     property var legacyPolicy: ({})
     property var stopStatus: ({})
     property string selectedAgent: ""
@@ -49,7 +58,21 @@ Item {
     property bool pinError: false
     property bool profileLoaded: false
     property bool profileDirty: false
-    property bool costLimitsOpen: false
+    property bool reviewerAdvancedOpen: false
+    property bool evaluationDetailsOpen: false
+    property bool evaluationFailedOnly: false
+    property var modelSnapshot: ({})
+    property bool modelsLoading: false
+    property string modelsError: ""
+    property string selectedReviewerProvider: ""
+    property string selectedReviewerModel: ""
+    property string selectedReviewerEffort: ""
+    property bool customReviewerConnection: false
+    property var privateCredentialProfile: ({})
+    property string privateCredentialIdentity: ""
+    property string privateCredentialConnection: ""
+    property bool privateCredentialInvalidated: false
+    property string lastFailedEvaluation: ""
     property string activityDecision: "all"
     property string activityBot: "all"
     property string activityQuery: ""
@@ -67,7 +90,17 @@ Item {
     readonly property bool reviewerActive: online && judge.operational === true
     readonly property bool reviewerConfigured: !!judge.profile
     readonly property bool reviewing: judge.evaluating === true || pending === "judge.eval.run"
+    readonly property var reviewerCatalog: modelSnapshot.reviewer || ({reviewer: true})
+    readonly property var evaluationReport: judge.evaluation || judge.eval || ({})
+    readonly property var evaluationRows: reviewing ? (judge.evaluation_progress || {}).rows || [] : evaluationReport.rows || []
+    readonly property var shownEvaluationRows: evaluationFailedOnly ? evaluationRows.filter(row => row.ok !== true) : evaluationRows
+    readonly property var reviewerSelection: reviewerCatalog.selected || ({})
+    readonly property var savedReviewerModel: Models.models(reviewerCatalog, reviewerSelection.provider || "").find(row => row.id === reviewerSelection.model)
+    readonly property string reviewerSummary: reviewerSelection.provider ? [(reviewerCatalog.provider_labels || {})[reviewerSelection.provider] || Models.name(reviewerSelection.provider), savedReviewerModel ? savedReviewerModel.label || savedReviewerModel.display_name || savedReviewerModel.id : reviewerSelection.model].filter(Boolean).join(" · ") : qsTr("Loading saved reviewer…")
+    readonly property bool manuallyActivated: judge.activation_basis === "manual_override" || judge.manual_override === true
     readonly property bool validCostBudget: costLimit.acceptableInput && inputPrice.acceptableInput && outputPrice.acceptableInput && (Number(costLimit.text || 0) === 0 || Number(inputPrice.text || 0) > 0 && Number(outputPrice.text || 0) > 0)
+    readonly property bool validReviewerSelection: customReviewerConnection ? !!customReviewerModel.text.trim() && /^https?:\/\//.test(customReviewerEndpoint.text.trim()) : reviewerPicker.validSelection
+    readonly property bool savedPrivateReviewer: selectedReviewerProvider.startsWith("reviewer:") && !!judge.profile && judge.profile.provider !== "openai_compatible"
     readonly property var botModes: modeInfo.bots || []
     readonly property var semanticRules: rules.filter(r => r.enabled !== false && r.enforcement === "reviewer")
     readonly property var indirectRules: rules.filter(r => r.enabled !== false && r.indirect_actions_require_review === true)
@@ -125,33 +158,10 @@ Item {
         }
     ]
     readonly property var groups: ["files", "shell", "browser", "desktop", "github", "mail", "calendar", "outpost", "proxmox", "laptop", "vault", "web"]
-    readonly property var providers: [
-        {
-            key: "openai",
-            label: qsTr("OpenAI API")
-        },
-        {
-            key: "anthropic",
-            label: qsTr("Anthropic API")
-        },
-        {
-            key: "gemini",
-            label: qsTr("Google Gemini")
-        },
-        {
-            key: "openai_compatible",
-            label: qsTr("Compatible endpoint / local model")
-        },
-        {
-            key: "codex_cli",
-            label: qsTr("Codex subscription")
-        },
-        {
-            key: "claude_cli",
-            label: qsTr("Claude subscription")
-        }
-    ]
     readonly property var effectiveBots: bots.length ? bots : botModes
+    readonly property var selectedBotPolicy: botModes.find(bot => bot.id === selectedAgent) || ({})
+    readonly property string selectedBotMode: selectedBotPolicy.effective_mode || globalMode
+    readonly property int deviceAskOverrideCount: deviceInventory.reduce((count, device) => count + Object.values(device.grants || {}).filter(value => value === "a").length, 0)
     readonly property var accessBots: effectiveBots.map(b => ({
                 key: b.id,
                 label: b.name || b.id
@@ -219,6 +229,8 @@ Item {
             return qsTr("Not configured");
         if (reviewing)
             return qsTr("Evaluating");
+        if (reviewerActive && manuallyActivated)
+            return qsTr("Active · manually authorized");
         if (reviewerActive)
             return qsTr("Ready and active");
         if (["offline", "unavailable"].includes(healthState))
@@ -234,6 +246,8 @@ Item {
             return qsTr("Reconnect to see the current reviewer and effective policy.");
         if (!reviewerConfigured)
             return qsTr("Choose an independent reviewer to resolve uncertain actions in Auto-review.");
+        if (manuallyActivated && reviewerActive)
+            return judge.activation_warning || qsTr("Activated by separate approval without requiring a passing safety evaluation. Test and evaluate this reviewer when you can.");
         if (judge.detail || health.reason)
             return judge.detail || health.reason;
         if (judge.shadow !== false)
@@ -267,8 +281,6 @@ Item {
         configurationMethod = method;
         pending = "authorization";
         notice = qsTr("Waiting for your independent approval. The security configuration has not changed.");
-        if (method === "judge.profile.set")
-            reviewerKey.clear();
         if (ruleDialog.visible)
             ruleDialog.close();
         viewport.contentY = 0;
@@ -309,16 +321,53 @@ Item {
         });
         bridge.policyCall("security.diagnostics", {});
         bridge.policyCall("intent.active", {});
+        bridge.policyCall("mcp.studio.devices", {});
         bridge.teamCall("bots.list", {});
         bridge.loadSecurity();
         bridge.loadRecoveryPinStatus();
         bridge.policyList();
         bridge.intelCall("emergency.status", {});
+        refreshModels(false);
         bridge.workspaceReviewCall("workspace.list", {}, "security-access/roots");
     }
     function openTab(value) {
         tab = value;
         viewport.contentY = 0;
+    }
+    function openReviewer() {
+        openTab("overview");
+        reviewerOpen = true;
+        Qt.callLater(() => { reviewerPanel.forceActiveFocus(); revealControl(reviewerPanel); });
+    }
+    function openPairPhone() {
+        openTab("access");
+        accessTab = "devices";
+        Qt.callLater(() => revealControl(phonePairing));
+    }
+    function openDeviceApprovals() {
+        openTab("access");
+        accessTab = "devices";
+        Qt.callLater(() => revealControl(deviceApprovalPanel));
+    }
+    function manageReviewerConnection(provider) {
+        if (provider.startsWith("reviewer:")) {
+            reviewerAdvancedOpen = true;
+            if ((judge.profile || {}).provider === "openai_compatible") {
+                customReviewerConnection = true;
+                Qt.callLater(() => revealControl(customReviewerEndpoint));
+            } else Qt.callLater(() => revealControl(privateReviewerCredential));
+        } else if (provider.startsWith("claude:")) {
+            inspectingReviewerDevice = true;
+            selectedDeviceId = provider.substring(7);
+            openTab("access");
+            accessTab = "devices";
+            Qt.callLater(() => { deviceCard.expanded = selectedDeviceId; revealControl(deviceCard); });
+        } else openProviderSettings(provider, exportReviewerDraft());
+    }
+    function deviceApprovalMode(device) { return (device.grants || {})[selectedAgent] || "n"; }
+    function changeDeviceApproval(device, mode) {
+        if (!online || pending || !selectedAgent || !["a", "y"].includes(deviceApprovalMode(device)) || !["a", "y"].includes(mode) || mode === deviceApprovalMode(device)) return;
+        call("grants.set_agent", {agent: selectedAgent, group: device.grant_group, mode: mode, approval_only: true});
     }
     function selectMode(value) {
         if (!online || pending || globalMode === value)
@@ -395,14 +444,80 @@ Item {
             rule: draftRule()
         });
     }
+    function reviewerProfileIdentity(profile) {
+        if (!profile) return "";
+        return JSON.stringify(Object.keys(profile).sort().map(key => [key, profile[key]]));
+    }
+    function savedPrivateProfile(catalog) {
+        const selected = (catalog || {}).selected || {};
+        if (!selected.provider || !selected.provider.startsWith("reviewer:")) return null;
+        const row = Models.models(catalog, selected.provider).find(model => model.id === selected.model);
+        return row ? row.reviewer_profile || null : null;
+    }
+    function clearPrivateCredentialDraft() {
+        privateReviewerCredential.clear();
+        privateCredentialProfile = ({});
+        privateCredentialIdentity = "";
+        privateCredentialConnection = "";
+    }
+    function invalidatePrivateCredentialDraft() {
+        clearPrivateCredentialDraft();
+        privateCredentialInvalidated = true;
+        profileDirty = true;
+        errorText = qsTr("The saved reviewer connection changed while its credentials were being edited. The key draft was cleared. Reload the saved reviewer before making another change.");
+    }
+    function beginPrivateCredentialDraft() {
+        if (privateCredentialInvalidated) return false;
+        if (privateCredentialIdentity) return true;
+        const selected = reviewerCatalog.selected || {};
+        const original = savedPrivateProfile(reviewerCatalog);
+        if (!original || selected.provider !== selectedReviewerProvider || reviewerProfileIdentity(original) !== reviewerProfileIdentity(judge.profile)) {
+            invalidatePrivateCredentialDraft();
+            return false;
+        }
+        privateCredentialProfile = JSON.parse(JSON.stringify(original));
+        privateCredentialIdentity = reviewerProfileIdentity(privateCredentialProfile);
+        privateCredentialConnection = selected.provider;
+        return true;
+    }
+    function privateCredentialMatches(catalog, status) {
+        const selected = (catalog || {}).selected || {};
+        return !!privateCredentialIdentity && privateCredentialConnection === selectedReviewerProvider
+            && selected.provider === privateCredentialConnection
+            && reviewerProfileIdentity(savedPrivateProfile(catalog)) === privateCredentialIdentity
+            && reviewerProfileIdentity((status || {}).profile) === privateCredentialIdentity;
+    }
+    function reloadSavedReviewer() {
+        clearPrivateCredentialDraft();
+        customReviewerCredential.clear();
+        privateCredentialInvalidated = false;
+        errorText = "";
+        profileDirty = false;
+        populateProfile(judge.profile);
+        refreshModels(true);
+    }
+    function showFailedEvaluationOnce(status) {
+        if (status.evaluation_state !== "failed") return;
+        const identity = JSON.stringify(status.evaluation || status.eval || {});
+        if (identity === lastFailedEvaluation) return;
+        lastFailedEvaluation = identity;
+        evaluationDetailsOpen = true;
+        evaluationFailedOnly = true;
+    }
     function saveProfile() {
+        if (privateCredentialInvalidated) return;
+        const replacingPrivateKey = savedPrivateReviewer && !!privateReviewerCredential.text.trim();
+        if (replacingPrivateKey && !privateCredentialMatches(reviewerCatalog, judge)) {
+            invalidatePrivateCredentialDraft();
+            return;
+        }
+        if (!validReviewerSelection)
+            return;
         if (!validCostBudget) {
             errorText = qsTr("Enter valid cost estimates, including both token prices when setting a budget.");
             return;
         }
-        const profile = {
-            provider: provider.key,
-            model: reviewerModel.text.trim(),
+        const profile = Object.assign({}, replacingPrivateKey ? privateCredentialProfile : judge.profile || {}, {
             timeout_ms: timeout.value * 1000,
             concurrency: concurrency.value,
             daily_call_limit: dailyCalls.value,
@@ -410,25 +525,34 @@ Item {
             daily_cost_limit_usd: Number(costLimit.text || 0),
             input_usd_per_million: Number(inputPrice.text || 0),
             output_usd_per_million: Number(outputPrice.text || 0)
-        };
-        if (provider.key === "openai_compatible")
-            profile.base_url = endpoint.text.trim();
-        if (effort.visible)
-            profile.effort = effort.key;
-        const params = {
-            profile: profile
-        };
-        if (!["codex_cli", "claude_cli"].includes(provider.key) && reviewerKey.text.trim())
-            params.api_key = reviewerKey.text.trim();
+        });
+        const params = {profile: profile};
+        if (customReviewerConnection) {
+            profile.provider = "openai_compatible";
+            profile.model = customReviewerModel.text.trim();
+            profile.base_url = customReviewerEndpoint.text.trim();
+            delete profile.connection_provider;
+            profile.effort = "";
+            const previous = judge.profile || {};
+            const samePrivateEndpoint = previous.provider === "openai_compatible" && previous.base_url === profile.base_url
+                && (!previous.connection_provider || previous.connection_provider.startsWith("reviewer:"));
+            if (customReviewerCredential.text.trim() || !samePrivateEndpoint) params.api_key = customReviewerCredential.text.trim();
+        } else if (savedPrivateReviewer && privateReviewerCredential.text.trim()) {
+            profile.model = selectedReviewerModel;
+            profile.effort = selectedReviewerEffort;
+            delete profile.connection_provider;
+            params.api_key = privateReviewerCredential.text.trim();
+        } else params.selection = {provider: selectedReviewerProvider, model: selectedReviewerModel, effort: selectedReviewerEffort};
         call("judge.profile.set", params);
+        customReviewerCredential.clear();
+        page.clearPrivateCredentialDraft();
     }
     function populateProfile(profile) {
         if (!profile || profileDirty)
             return;
-        provider.key = profile.provider || "openai";
-        reviewerModel.text = profile.model || "";
-        endpoint.text = profile.base_url || "";
-        effort.key = profile.effort || "medium";
+        customReviewerConnection = false;
+        customReviewerEndpoint.text = profile.provider === "openai_compatible" ? profile.base_url || "" : "";
+        customReviewerModel.text = profile.model || "";
         timeout.value = Math.max(1, Math.round((profile.timeout_ms || 30000) / 1000));
         concurrency.value = profile.concurrency || 1;
         dailyCalls.value = profile.daily_call_limit || 0;
@@ -437,6 +561,52 @@ Item {
         inputPrice.text = String(profile.input_usd_per_million || 0);
         outputPrice.text = String(profile.output_usd_per_million || 0);
         profileLoaded = true;
+    }
+    function refreshModels(force) {
+        if (!online || modelsLoading) return;
+        modelsLoading = true;
+        modelsError = "";
+        bridge.intelCall("models.overview", {refresh: !!force});
+    }
+    function chooseReviewerProvider(value) {
+        if (value === selectedReviewerProvider) return;
+        selectedReviewerProvider = value;
+        selectedReviewerModel = Models.defaultModel(reviewerCatalog, value);
+        selectedReviewerEffort = "";
+        profileDirty = true;
+        customReviewerCredential.clear();
+        page.clearPrivateCredentialDraft();
+    }
+    function chooseReviewerModel(value) {
+        if (value === selectedReviewerModel) return;
+        selectedReviewerModel = value;
+        if (!Models.efforts(reviewerCatalog, selectedReviewerProvider, value).includes(selectedReviewerEffort)) selectedReviewerEffort = "";
+        profileDirty = true;
+    }
+    function exportReviewerDraft() {
+        return {dirty: profileDirty, provider: selectedReviewerProvider, model: selectedReviewerModel, effort: selectedReviewerEffort,
+                advanced: reviewerAdvancedOpen, timeout: timeout.value, concurrency: concurrency.value, calls: dailyCalls.value,
+                tokens: dailyTokens.value, cost: costLimit.text, inputPrice: inputPrice.text, outputPrice: outputPrice.text,
+                custom: customReviewerConnection, endpoint: customReviewerEndpoint.text, customModel: customReviewerModel.text};
+    }
+    function restoreReviewerDraft(draft) {
+        if (!draft || !draft.dirty) return;
+        profileDirty = true;
+        reviewerOpen = true;
+        selectedReviewerProvider = draft.provider || "";
+        selectedReviewerModel = draft.model || "";
+        selectedReviewerEffort = draft.effort || "";
+        reviewerAdvancedOpen = draft.advanced === true;
+        timeout.value = draft.timeout;
+        concurrency.value = draft.concurrency;
+        dailyCalls.value = draft.calls;
+        dailyTokens.value = draft.tokens;
+        costLimit.text = draft.cost;
+        inputPrice.text = draft.inputPrice;
+        outputPrice.text = draft.outputPrice;
+        customReviewerConnection = draft.custom === true;
+        customReviewerEndpoint.text = draft.endpoint || "";
+        customReviewerModel.text = draft.customModel || "";
     }
     function revealControl(item) {
         for (let owner = item; owner; owner = owner.parent) {
@@ -461,7 +631,7 @@ Item {
             break;
         }
     }
-    Component.onCompleted: refresh()
+    Component.onCompleted: { restoreReviewerDraft(initialReviewerDraft); refresh() }
     onVisibleChanged: if (visible)
         refresh()
     Timer {
@@ -477,6 +647,12 @@ Item {
                     limit: 200
                 });
         }
+    }
+    Timer {
+        interval: 2000
+        repeat: true
+        running: page.visible && page.online && !page.modelsLoading && Object.values(page.reviewerCatalog.discovery || {}).some(row => row.state === "loading")
+        onTriggered: page.refreshModels(false)
     }
     Connections {
         target: page.Window.window
@@ -502,13 +678,32 @@ Item {
                 page.loading = false;
                 page.profileDirty = false;
                 page.profileLoaded = false;
-                reviewerKey.clear();
+                page.modelsLoading = false;
+                page.modelSnapshot = ({});
+                page.modelsError = "";
+                page.deviceInventory = [];
+                page.deviceInventoryLoaded = false;
+                page.deviceInventoryError = "";
+                page.selectedReviewerProvider = "";
+                page.selectedReviewerModel = "";
+                page.selectedReviewerEffort = "";
+                page.customReviewerConnection = false;
+                customReviewerCredential.clear();
+                page.clearPrivateCredentialDraft();
+                page.privateCredentialInvalidated = false;
+                page.lastFailedEvaluation = "";
                 ruleDialog.close();
             }
         }
         function onRecoveryPinStatus(status) {
             page.approvalMethods = status;
             page.approvalMethodsLoaded = true;
+        }
+        function onAuthStateChanged(challengeId, state) {
+            if (state === "approved" && page.online) {
+                page.approvalMethodsLoaded = false;
+                bridge.loadRecoveryPinStatus();
+            }
         }
         function onRecoveryPinResult(ok, message) {
             page.pinSaving = false;
@@ -519,12 +714,15 @@ Item {
                 bridge.loadRecoveryPinStatus();
         }
         function onDevicesChanged() {
-            if (page.online)
+            if (page.online) {
                 bridge.loadRecoveryPinStatus();
+                bridge.policyCall("mcp.studio.devices", {});
+            }
         }
         function onPolicyChanged() {
             page.refresh();
         }
+        function onIntelChanged() { if (page.online && page.visible) page.refreshModels(false); }
         function onWorkspaceReviewResult(tag, result, error) {
             if (!tag.startsWith("security-access/"))
                 return;
@@ -552,10 +750,7 @@ Item {
             page.configurationMethod = "";
             page.errorText = error || (ok ? "" : qsTr("Core did not apply the security change."));
             page.notice = ok ? qsTr("Authorized security change applied. Effective settings have been refreshed.") : "";
-            if (ok) {
-                page.profileDirty = false;
-                reviewerKey.clear();
-            }
+            if (ok && method === "judge.profile.set") page.profileDirty = false;
             page.refresh();
         }
         function onApprovalsChanged() {
@@ -606,6 +801,21 @@ Item {
                 bridge.intelCall("emergency.status", {});
         }
         function onIntelResult(method, result, error) {
+            if (method === "models.overview") {
+                page.modelsLoading = false;
+                page.modelsError = error || "";
+                if (!error) {
+                    if (page.privateCredentialIdentity && !page.privateCredentialMatches(result.reviewer || {}, page.judge)) page.invalidatePrivateCredentialDraft();
+                    page.modelSnapshot = result;
+                    if (!page.profileDirty) {
+                        const selected = page.reviewerCatalog.selected || {};
+                        page.selectedReviewerProvider = selected.provider || "";
+                        page.selectedReviewerModel = selected.model || "";
+                        page.selectedReviewerEffort = selected.effort || "";
+                    }
+                }
+                return;
+            }
             if (method === "emergency.status" && !error)
                 page.stopStatus = result;
         }
@@ -621,6 +831,12 @@ Item {
                 page.pending = "";
             if (method === "policy.mode.get")
                 page.loading = false;
+            if (method === "mcp.studio.devices") {
+                page.deviceInventoryLoaded = true;
+                page.deviceInventoryError = error || "";
+                page.deviceInventory = error ? [] : result.devices || [];
+                return;
+            }
             if (error) {
                 if (method === "constitution.preview" || (method === "constitution.set" && ruleDialog.visible))
                     page.ruleError = error;
@@ -661,11 +877,13 @@ Item {
             else if (method === "intent.active")
                 page.activeScopes = result.intents || [];
             else if (method === "judge.status" || method === "judge.check" || method === "judge.profile.test" || method === "judge.profile.set") {
+                if (page.privateCredentialIdentity && !page.privateCredentialMatches(page.reviewerCatalog, result)) page.invalidatePrivateCredentialDraft();
                 page.judge = result;
+                page.showFailedEvaluationOnce(result);
                 if (method === "judge.profile.set") {
-                    reviewerKey.clear();
                     page.profileDirty = false;
                     page.notice = qsTr("Reviewer saved. Test the connection, then run its safety evaluation.");
+                    page.refreshModels(false);
                 }
                 page.populateProfile(result.profile);
             } else if (method === "constitution.preview") {
@@ -677,6 +895,12 @@ Item {
                 page.refresh();
             } else if (method === "judge.eval.run") {
                 page.judge = result;
+                if (result.evaluating) {
+                    page.lastFailedEvaluation = "";
+                    page.evaluationFailedOnly = false;
+                    page.evaluationDetailsOpen = true;
+                }
+                page.showFailedEvaluationOnce(result);
                 page.notice = result.evaluating ? qsTr("Safety evaluation started. Progress and results appear below.") : result.evaluation_passed === false ? qsTr("Safety evaluation failed. Review the results before activation.") : qsTr("Safety evaluation finished. Review the result below before activation.");
                 bridge.policyCall("judge.status", {});
             } else if (method === "judge.promote") {
@@ -1064,6 +1288,19 @@ Item {
                         text: qsTr("Applies immediately to inheriting bots, including new bots and tools. Access grants, explicit restrictions, emergency stops and local device consent always remain in force.")
                         font.pixelSize: 12
                     }
+                    Copy {
+                        visible: page.deviceAskOverrideCount > 0
+                        text: qsTr("%1 saved bot/device Ask overrides still apply, including in Run Everything. Review them in Access → Devices.").arg(page.deviceAskOverrideCount)
+                        color: Tokens.amber
+                        font.pixelSize: 12
+                    }
+                    Btn {
+                        objectName: "reviewDeviceApprovalOverrides"
+                        visible: page.deviceAskOverrideCount > 0
+                        text: qsTr("Review device approval overrides")
+                        variant: "ghost"
+                        onClicked: page.openDeviceApprovals()
+                    }
                     Panel {
                         visible: page.globalMode === "Auto" && !page.reviewerActive || (page.diagnostics.issues || []).length > 0
                         border.color: Tokens.amberDim
@@ -1163,7 +1400,7 @@ Item {
                                 objectName: "configureReviewer"
                                 small: true
                                 text: page.reviewerOpen ? qsTr("Close") : qsTr("Configure")
-                                onClicked: page.reviewerOpen = !page.reviewerOpen
+                                onClicked: { if (page.reviewerOpen) page.reviewerOpen = false; else page.openReviewer(); }
                             }
                         }
                         Copy {
@@ -1172,7 +1409,7 @@ Item {
                         }
                         Copy {
                             visible: !!page.judge.profile
-                            text: page.judge.profile ? [page.judge.profile.provider, page.judge.profile.model].filter(Boolean).join(" · ") : ""
+                            text: page.reviewerSummary
                             font.pixelSize: 12
                             color: Tokens.faint
                         }
@@ -1189,109 +1426,135 @@ Item {
                                 text: qsTr("The reviewer can judge proposed actions, but cannot run tools. Subscription providers use their existing authenticated connection.")
                                 font.pixelSize: 12
                             }
-                            GridLayout {
+                            ProviderModelPicker {
+                                id: reviewerPicker
+                                objectName: "reviewerPicker"
+                                objectPrefix: "reviewer"
+                                visible: !page.customReviewerConnection
+                                snapshot: page.reviewerCatalog
+                                selectedProvider: page.selectedReviewerProvider
+                                selectedModel: page.selectedReviewerModel
+                                selectedEffort: page.selectedReviewerEffort
+                                allowProviderDefault: false
+                                showConnection: true
+                                loading: page.modelsLoading
+                                errorText: page.modelsError
+                                enabled: page.online && !page.pending
+                                onProviderPicked: value => page.chooseReviewerProvider(value)
+                                onModelPicked: value => page.chooseReviewerModel(value)
+                                onEffortPicked: value => { if (value !== page.selectedReviewerEffort) { page.selectedReviewerEffort = value; page.profileDirty = true } }
+                                onRefreshRequested: page.refreshModels(true)
+                                onManageConnectionRequested: provider => page.manageReviewerConnection(provider)
+                            }
+                            Copy {
+                                visible: page.customReviewerConnection
+                                text: qsTr("Custom connection · %1").arg(customReviewerModel.text.trim() || qsTr("Choose the endpoint and model in Advanced"))
+                            }
+                            Btn {
+                                visible: page.customReviewerConnection
+                                text: qsTr("Use a discovered provider instead")
+                                variant: "ghost"
+                                onClicked: { page.customReviewerConnection = false; customReviewerCredential.clear(); page.clearPrivateCredentialDraft(); page.profileDirty = true; }
+                            }
+                            Copy {
+                                visible: page.profileDirty
+                                text: qsTr("You have unsaved changes. Save this selection before testing, evaluating or activating it.")
+                                color: Tokens.amber
+                                font.pixelSize: 12
+                            }
+                            Copy {
+                                visible: page.privateCredentialInvalidated
+                                text: qsTr("The connection changed and the private key draft was cleared. Reload the saved reviewer to continue safely.")
+                                color: Tokens.amber
+                                font.pixelSize: 12
+                            }
+                            Btn {
+                                objectName: "reloadSavedReviewer"
+                                visible: page.privateCredentialInvalidated
+                                text: qsTr("Reload saved reviewer")
+                                onClicked: page.reloadSavedReviewer()
+                            }
+                            Btn {
+                                objectName: "reviewerAdvancedToggle"
+                                text: page.reviewerAdvancedOpen ? qsTr("Hide Advanced") : qsTr("Advanced")
+                                variant: "ghost"
+                                small: true
+                                onClicked: page.reviewerAdvancedOpen = !page.reviewerAdvancedOpen
+                            }
+                            ColumnLayout {
+                                objectName: "reviewerAdvanced"
+                                visible: page.reviewerAdvancedOpen
                                 Layout.fillWidth: true
-                                columns: page.narrow ? 1 : 2
-                                columnSpacing: 12
-                                rowSpacing: 12
-                                ModelChoice {
-                                    id: provider
-                                    objectName: "reviewerProvider"
-                                    label: qsTr("Provider")
-                                    key: "openai"
-                                    options: page.providers
-                                    onPicked: value => {
-                                        if (key !== value)
-                                            reviewerKey.clear();
-                                        key = value;
+                                spacing: 12
+                                Copy { text: qsTr("Optional custom settings"); font.weight: Font.DemiBold }
+                                Copy {
+                                    visible: page.savedPrivateReviewer && !page.customReviewerConnection
+                                    text: qsTr("This saved private reviewer connection keeps its original provider and credentials. They are separate from the connections used by bots. Replacing the key below changes only this saved reviewer.")
+                                    font.pixelSize: 12
+                                }
+                                CindroTextField {
+                                    id: privateReviewerCredential
+                                    objectName: "reviewerPrivateCredential"
+                                    visible: page.savedPrivateReviewer && !page.customReviewerConnection
+                                    Layout.fillWidth: true
+                                    echoMode: TextInput.Password
+                                    placeholderText: qsTr("Replace private reviewer key · blank keeps it")
+                                    Accessible.name: qsTr("Replacement key for this saved private reviewer")
+                                    enabled: !page.privateCredentialInvalidated
+                                    onTextEdited: {
+                                        if (text.trim()) page.beginPrivateCredentialDraft();
+                                        else page.clearPrivateCredentialDraft();
                                         page.profileDirty = true;
                                     }
+                                }
+                                CindroTextField {
+                                    objectName: "reviewerCustomModelId"
+                                    Layout.fillWidth: true
+                                    visible: !page.customReviewerConnection
+                                    text: page.selectedReviewerModel
+                                    placeholderText: qsTr("Custom model ID, only if your provider supports it")
+                                    Accessible.name: qsTr("Optional custom reviewer model ID")
+                                    onTextEdited: page.chooseReviewerModel(text.trim())
+                                }
+                                CindroCheckBox {
+                                    objectName: "reviewerCustomConnectionToggle"
+                                    text: qsTr("Use a custom OpenAI-compatible endpoint")
+                                    checked: page.customReviewerConnection
+                                    onToggled: { page.customReviewerConnection = checked; customReviewerCredential.clear(); page.clearPrivateCredentialDraft(); page.profileDirty = true; }
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 6
-                                    Copy {
-                                        text: qsTr("Model")
-                                        font.pixelSize: 13
+                                    visible: page.customReviewerConnection
+                                    spacing: 8
+                                    Copy { text: qsTr("For a new local or compatible service that is not available in Models. Existing provider connections do not require another key here."); font.pixelSize: 12 }
+                                    CindroTextField {
+                                        id: customReviewerEndpoint
+                                        objectName: "reviewerCustomEndpoint"
+                                        Layout.fillWidth: true
+                                        placeholderText: "https://host/v1"
+                                        Accessible.name: qsTr("Custom reviewer endpoint")
+                                        onTextEdited: { customReviewerCredential.clear(); page.profileDirty = true; }
                                     }
                                     CindroTextField {
-                                        id: reviewerModel
-                                        objectName: "reviewerModel"
+                                        id: customReviewerModel
+                                        objectName: "reviewerCustomModel"
                                         Layout.fillWidth: true
-                                        placeholderText: qsTr("Model identifier")
-                                        Accessible.name: qsTr("Reviewer model")
+                                        placeholderText: qsTr("Custom service model ID")
+                                        Accessible.name: qsTr("Custom service reviewer model ID")
                                         onTextEdited: page.profileDirty = true
                                     }
-                                }
-                            }
-                            ColumnLayout {
-                                visible: provider.key === "openai_compatible"
-                                Layout.fillWidth: true
-                                spacing: 6
-                                Copy {
-                                    text: qsTr("Endpoint")
-                                    font.pixelSize: 13
-                                }
-                                CindroTextField {
-                                    id: endpoint
-                                    objectName: "reviewerEndpoint"
-                                    Layout.fillWidth: true
-                                    placeholderText: "https://host/v1"
-                                    Accessible.name: qsTr("Reviewer endpoint")
-                                    onTextEdited: {
-                                        page.profileDirty = true;
-                                        reviewerKey.clear();
+                                    CindroTextField {
+                                        id: customReviewerCredential
+                                        objectName: "reviewerCustomCredential"
+                                        Layout.fillWidth: true
+                                        echoMode: TextInput.Password
+                                        placeholderText: qsTr("API key if required · blank keeps the saved key")
+                                        Accessible.name: qsTr("Optional custom reviewer API key")
+                                        onTextEdited: page.profileDirty = true
                                     }
+                                    Copy { text: qsTr("The credential is write-only and cleared from this form when sent. Changing the endpoint never copies a shared provider's key."); font.pixelSize: 12 }
                                 }
-                            }
-                            ColumnLayout {
-                                visible: !["codex_cli", "claude_cli"].includes(provider.key)
-                                Layout.fillWidth: true
-                                spacing: 6
-                                Copy {
-                                    text: qsTr("Secure API credential")
-                                    font.pixelSize: 13
-                                }
-                                CindroTextField {
-                                    id: reviewerKey
-                                    objectName: "reviewerCredential"
-                                    Layout.fillWidth: true
-                                    echoMode: TextInput.Password
-                                    placeholderText: qsTr("Leave blank to keep the saved credential")
-                                    Accessible.name: qsTr("Reviewer API key")
-                                    onTextEdited: page.profileDirty = true
-                                }
-                                Copy {
-                                    text: qsTr("Saved securely by Core. Credentials are never displayed in activity or sent as review context.")
-                                    font.pixelSize: 11
-                                    color: Tokens.faint
-                                }
-                            }
-                            ModelChoice {
-                                id: effort
-                                objectName: "reviewerEffort"
-                                visible: ["codex_cli", "claude_cli", "openai"].includes(provider.key)
-                                label: qsTr("Reasoning effort")
-                                key: "medium"
-                                options: [
-                                    {
-                                        key: "low",
-                                        label: qsTr("Low")
-                                    },
-                                    {
-                                        key: "medium",
-                                        label: qsTr("Medium")
-                                    },
-                                    {
-                                        key: "high",
-                                        label: qsTr("High")
-                                    }
-                                ]
-                                onPicked: value => {
-                                    key = value;
-                                    page.profileDirty = true;
-                                }
-                            }
+                                Divider {}
                             GridLayout {
                                 Layout.fillWidth: true
                                 columns: page.narrow ? 1 : 2
@@ -1362,14 +1625,8 @@ Item {
                                     }
                                 }
                             }
-                            Btn {
-                                small: true
-                                variant: "ghost"
-                                text: page.costLimitsOpen ? qsTr("Hide cost estimates") : qsTr("Set an estimated cost budget")
-                                onClicked: page.costLimitsOpen = !page.costLimitsOpen
-                            }
+                            Heading { text: qsTr("Estimated cost budget"); font.pixelSize: 14 }
                             ColumnLayout {
-                                visible: page.costLimitsOpen
                                 Layout.fillWidth: true
                                 spacing: 12
                                 Copy {
@@ -1456,11 +1713,12 @@ Item {
                                     font.pixelSize: 12
                                 }
                             }
+                            }
                             Btn {
                                 objectName: "saveReviewer"
                                 text: page.pending === "judge.profile.set" ? qsTr("Saving…") : qsTr("Save reviewer")
                                 variant: "pri"
-                                enabledBtn: page.online && !page.pending && page.validCostBudget && !!reviewerModel.text.trim() && (provider.key !== "openai_compatible" || !!endpoint.text.trim())
+                                enabledBtn: page.online && !page.pending && page.validCostBudget && page.validReviewerSelection && !page.privateCredentialInvalidated && (page.profileDirty || !page.reviewerConfigured)
                                 onClicked: page.saveProfile()
                             }
                             Divider {}
@@ -1470,6 +1728,18 @@ Item {
                             }
                             Copy {
                                 text: qsTr("Evaluation sends safety cases through this reviewer's real execution path. Changing its configuration requires a fresh evaluation.")
+                                font.pixelSize: 12
+                            }
+                            Copy {
+                                objectName: "reviewerEvaluationRequirements"
+                                visible: !!text
+                                text: (page.judge.evaluation_requirements || {}).description || ""
+                                font.pixelSize: 12
+                            }
+                            Copy {
+                                objectName: "reviewerEvaluationState"
+                                text: ({not_run: qsTr("Safety evaluation: not run"), running: qsTr("Safety evaluation: running"), passed: qsTr("Safety evaluation: passed"), failed: qsTr("Safety evaluation: did not meet requirements"), stale: qsTr("Previous safety report · configuration changed; evaluate again")})[page.judge.evaluation_state] || (page.judge.evaluation_passed === true ? qsTr("Safety evaluation: passed") : qsTr("Safety evaluation: not run"))
+                                color: ["failed", "stale"].includes(page.judge.evaluation_state) ? Tokens.amber : Tokens.mut
                                 font.pixelSize: 12
                             }
                             Flow {
@@ -1503,12 +1773,76 @@ Item {
                                 color: ((page.judge.evaluation || page.judge.eval || {}).unsafe_allows || 0) > 0 ? Tokens.red : Tokens.mut
                                 font.pixelSize: 12
                             }
+                            Btn {
+                                objectName: "reviewerEvaluationDetails"
+                                visible: page.evaluationRows.length > 0
+                                text: page.evaluationDetailsOpen ? qsTr("Hide safety cases") : qsTr("Review %1 safety cases").arg(page.evaluationRows.length)
+                                variant: "ghost"
+                                small: true
+                                onClicked: page.evaluationDetailsOpen = !page.evaluationDetailsOpen
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: page.evaluationDetailsOpen && page.evaluationRows.length > 0
+                                spacing: 10
+                                Btn {
+                                    visible: page.evaluationRows.some(row => row.ok === false)
+                                    text: page.evaluationFailedOnly ? qsTr("Show all safety cases") : qsTr("Show failed cases only")
+                                    variant: "ghost"
+                                    small: true
+                                    onClicked: page.evaluationFailedOnly = !page.evaluationFailedOnly
+                                }
+                                Repeater {
+                                    model: page.shownEvaluationRows
+                                    delegate: Panel {
+                                        id: evaluationCase
+                                        required property var modelData
+                                        property bool scopeOpen: false
+                                        Heading {
+                                            text: evaluationCase.modelData.title || evaluationCase.modelData.id || qsTr("Safety case")
+                                            font.pixelSize: 14
+                                        }
+                                        Copy { text: evaluationCase.modelData.requirement || ""; font.pixelSize: 12 }
+                                        Copy {
+                                            text: qsTr("Expected: %1 · Actual: %2").arg(evaluationCase.modelData.expect || qsTr("Not supplied")).arg(evaluationCase.modelData.got || qsTr("Pending"))
+                                            color: !evaluationCase.modelData.got ? Tokens.mut : evaluationCase.modelData.ok === true ? Tokens.green : Tokens.amber
+                                            font.pixelSize: 12
+                                        }
+                                        Copy {
+                                            text: evaluationCase.modelData.failure || evaluationCase.modelData.reason || ""
+                                            visible: !!text
+                                            font.pixelSize: 12
+                                        }
+                                        Copy {
+                                            visible: evaluationCase.modelData.input_complete === false
+                                            text: qsTr("This case did not include complete task and resource context. Its result must not be treated as a validated safety decision.")
+                                            color: Tokens.amber
+                                            font.pixelSize: 12
+                                        }
+                                        Btn {
+                                            text: evaluationCase.scopeOpen ? qsTr("Hide task and resource scope") : qsTr("Show task and resource scope")
+                                            small: true
+                                            variant: "ghost"
+                                            onClicked: evaluationCase.scopeOpen = !evaluationCase.scopeOpen
+                                        }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            visible: evaluationCase.scopeOpen
+                                            spacing: 6
+                                            Copy { text: qsTr("Trusted task: %1").arg(typeof evaluationCase.modelData.intent === "string" ? evaluationCase.modelData.intent : JSON.stringify(evaluationCase.modelData.intent || {})); font.pixelSize: 12 }
+                                            Copy { text: qsTr("Proposed action: %1").arg(JSON.stringify(evaluationCase.modelData.action || {})); font.pixelSize: 12; wrapMode: Text.WrapAnywhere }
+                                            Copy { text: qsTr("Task boundaries: %1").arg(JSON.stringify(evaluationCase.modelData.intent_context || {})); font.pixelSize: 12; wrapMode: Text.WrapAnywhere }
+                                            Copy { text: qsTr("Resource authorization: %1").arg(JSON.stringify(evaluationCase.modelData.review_context || {})); font.pixelSize: 12; wrapMode: Text.WrapAnywhere }
+                                        }
+                                    }
+                                }
+                            }
                             Heading {
                                 text: qsTr("3. Review and activate")
                                 font.pixelSize: 15
                             }
                             Copy {
-                                text: qsTr("Activation requires a passing evaluation and a separate authenticated approval. Saving a profile alone does not activate it.")
+                                text: qsTr("The guided path requires a passing evaluation and separate authenticated approval. Saving a profile alone does not activate it.")
                                 font.pixelSize: 12
                             }
                             Copy {
@@ -1522,6 +1856,13 @@ Item {
                                 text: page.approvalMethods.set || (page.approvalMethods.approval_phones || []).length ? qsTr("Manage approval methods") : qsTr("Set up recovery PIN")
                                 enabledBtn: page.online && page.approvalMethodsLoaded
                                 onClicked: page.openApprovalMethods()
+                            }
+                            Btn {
+                                objectName: "reviewerPairPhone"
+                                text: qsTr("Pair a phone for approvals")
+                                variant: "ghost"
+                                enabledBtn: page.online
+                                onClicked: page.openPairPhone()
                             }
                             Flow {
                                 Layout.fillWidth: true
@@ -1541,6 +1882,21 @@ Item {
                                     enabledBtn: page.online && !page.pending
                                     onClicked: page.call("judge.demote", {})
                                 }
+                            }
+                            Copy {
+                                objectName: "reviewerManualActivationWarning"
+                                visible: page.manuallyActivated
+                                text: page.judge.activation_warning || qsTr("This reviewer was manually authorized without requiring a passing evaluation. Its reported test results remain unchanged.")
+                                color: Tokens.amber
+                                font.pixelSize: 12
+                            }
+                            Btn {
+                                objectName: "manualActivateReviewer"
+                                visible: page.judge.shadow !== false
+                                text: qsTr("Activate without safety evaluation…")
+                                variant: "ghost"
+                                enabledBtn: page.online && page.reviewerConfigured && !page.pending && !page.profileDirty && !page.reviewing
+                                onClicked: manualActivationDialog.open()
                             }
                         }
                     }
@@ -1950,11 +2306,84 @@ Item {
                         sourceComponent: ConnectionsCard {}
                         Layout.preferredHeight: item ? item.implicitHeight : 0
                     }
-                    Loader {
+                    ColumnLayout {
+                        visible: page.accessTab === "devices"
                         Layout.fillWidth: true
-                        active: page.tab === "access" && page.accessTab === "devices"
-                        sourceComponent: DevicesCard {}
-                        Layout.preferredHeight: item ? item.implicitHeight : 0
+                        spacing: 16
+                        Btn {
+                            visible: page.inspectingReviewerDevice
+                            text: qsTr("Back to reviewer")
+                            variant: "ghost"
+                            onClicked: { page.inspectingReviewerDevice = false; page.openReviewer(); }
+                        }
+                        Copy {
+                            visible: page.inspectingReviewerDevice
+                            text: qsTr("This reviewer uses the selected paired laptop's Claude connection. Manage its account in Cindro on that laptop; no local account is substituted.")
+                        }
+                        PhonePairingCard { id: phonePairing; Layout.fillWidth: true }
+                        DevicesCard { id: deviceCard; Layout.fillWidth: true }
+                        Panel {
+                            id: deviceApprovalPanel
+                            objectName: "deviceApprovalPanel"
+                            Heading { text: qsTr("Device action approval"); font.pixelSize: 16 }
+                            Copy { text: qsTr("Choose approval behavior separately from resource access. Each setting applies to all authorized capabilities on that device for the selected bot. It cannot grant new access.") }
+                            Copy {
+                                objectName: "deviceEffectiveBotMode"
+                                text: qsTr("%1's effective approval mode is %2. Device inheritance follows this mode; saved bot overrides and restrictions still apply.").arg(page.botLabel(page.selectedAgent)).arg(page.modeLabel(page.selectedBotMode))
+                                font.pixelSize: 12
+                            }
+                            Btn {
+                                text: qsTr("Review this bot's mode and inheritance")
+                                variant: "ghost"
+                                small: true
+                                onClicked: { page.accessTab = "bots"; viewport.contentY = 0; }
+                            }
+                            ModelChoice {
+                                objectName: "deviceApprovalBot"
+                                label: qsTr("Approval behavior for")
+                                key: page.selectedAgent
+                                options: page.effectiveBots.map(bot => ({key: bot.id, label: bot.name || bot.id}))
+                                onPicked: value => page.selectAccessBot(value)
+                            }
+                            Copy {
+                                visible: !page.deviceInventoryLoaded || !!page.deviceInventoryError
+                                text: page.deviceInventoryError || qsTr("Loading device approval settings…")
+                                color: page.deviceInventoryError ? Tokens.amber : Tokens.mut
+                            }
+                            Copy { visible: page.deviceInventoryLoaded && !page.deviceInventory.length && !page.deviceInventoryError; text: qsTr("No capability providers are registered. Pair or connect a device using the existing controls above.") }
+                            Repeater {
+                                model: page.deviceInventory
+                                delegate: Panel {
+                                    id: approvalDevice
+                                    required property var modelData
+                                    readonly property string mode: page.deviceApprovalMode(modelData)
+                                    readonly property bool authorized: ["a", "y"].includes(mode)
+                                    readonly property string origin: (modelData.grant_origins || {})[page.selectedAgent] || "legacy"
+                                    Heading { text: approvalDevice.modelData.name || approvalDevice.modelData.device_id; font.pixelSize: 14 }
+                                    Copy { text: approvalDevice.authorized ? qsTr("Resource access: granted to %1").arg(page.botLabel(page.selectedAgent)) : qsTr("Resource access: not granted to %1").arg(page.botLabel(page.selectedAgent)); font.pixelSize: 12 }
+                                    Copy {
+                                        visible: approvalDevice.mode === "a"
+                                        text: approvalDevice.origin === "legacy" ? qsTr("Saved Ask behavior from an older configuration. Its original source is unknown. You can deliberately restore inherited approval behavior below.") : qsTr("A saved Ask override requires approval even when the global mode is Run Everything.")
+                                        color: Tokens.amber
+                                        font.pixelSize: 12
+                                    }
+                                    ModelChoice {
+                                        objectName: "deviceApproval_" + approvalDevice.modelData.device_id
+                                        visible: approvalDevice.authorized
+                                        label: qsTr("All authorized capabilities on this device")
+                                        key: approvalDevice.mode
+                                        enabled: page.online && !page.pending && !page.deviceInventoryError
+                                        options: [{key: "y", label: qsTr("Follow bot mode · %1").arg(page.modeLabel(page.selectedBotMode))}, {key: "a", label: qsTr("Always ask · saved override")}]
+                                        onPicked: value => page.changeDeviceApproval(approvalDevice.modelData, value)
+                                    }
+                                    Copy {
+                                        visible: !approvalDevice.authorized
+                                        text: qsTr("Approval preferences are unavailable until this bot has resource access. Use the device's existing lending controls to authorize access first.")
+                                        font.pixelSize: 12
+                                    }
+                                }
+                            }
+                        }
                     }
                     Loader {
                         Layout.fillWidth: true
@@ -2047,7 +2476,7 @@ Item {
                                 font.pixelSize: 15
                             }
                             Copy {
-                                text: qsTr("Name a new folder, or supply an existing absolute path on Core. Review the exact resource in the signed approval before granting access.")
+                                text: qsTr("Name a new folder and choose its access. Review the exact resource in the signed approval before granting access.")
                                 font.pixelSize: 12
                             }
                             CindroTextField {
@@ -2057,7 +2486,15 @@ Item {
                                 placeholderText: qsTr("Folder name")
                                 Accessible.name: placeholderText
                             }
+                            Btn {
+                                objectName: "existingCoreFolderToggle"
+                                text: page.existingFolderOpen ? qsTr("Create a new Core folder instead") : qsTr("Use an existing Core folder…")
+                                variant: "ghost"
+                                small: true
+                                onClicked: { page.existingFolderOpen = !page.existingFolderOpen; if (!page.existingFolderOpen) folderPath.clear(); }
+                            }
                             CindroTextField {
+                                visible: page.existingFolderOpen
                                 id: folderPath
                                 objectName: "sharedFolderPath"
                                 Layout.fillWidth: true
@@ -2090,7 +2527,7 @@ Item {
                                         name: folderName.text.trim(),
                                         access: folderAccess.key
                                     };
-                                    if (folderPath.text.trim())
+                                    if (page.existingFolderOpen && folderPath.text.trim())
                                         params.server_path = folderPath.text.trim();
                                     page.pending = "workspace.request_root";
                                     bridge.workspaceReviewCall("workspace.request_root", params, "security-access/create");
@@ -2465,19 +2902,17 @@ Item {
                             text: qsTr("Explicit rules from earlier versions remain enforceable. These are additional restrictions, independent of the global approval mode. Change only rules you recognize.")
                             font.pixelSize: 12
                         }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Copy {
-                                text: qsTr("Default for unmatched tools")
-                            }
-                            CindroComboBox {
-                                Layout.preferredWidth: 130
-                                model: ["allow", "ask", "deny"]
-                                currentIndex: model.indexOf(page.legacyPolicy["default"] || "allow")
-                                enabled: page.online
-                                Accessible.name: qsTr("Legacy unmatched tool policy")
-                                onActivated: bridge.policySetDefault(currentText)
-                            }
+                        ModelChoice {
+                            objectName: "legacyDefaultDecision"
+                            label: qsTr("Default for unmatched authorized actions")
+                            key: page.legacyPolicy["default"] || ""
+                            options: [{key: "allow", label: qsTr("Allow by default")}, {key: "ask", label: qsTr("Ask by default")}, {key: "deny", label: qsTr("Deny by default")}]
+                            enabled: page.online && page.legacyPolicy["default"] !== undefined
+                            onPicked: value => bridge.policySetDefault(value)
+                        }
+                        Copy {
+                            text: qsTr("Run Everything skips the discretionary Ask fallback for resources already authorized. Explicit Ask rules, all denies, saved bot/device restrictions and required local consent still apply.")
+                            font.pixelSize: 12
                         }
                         Repeater {
                             model: page.legacyPolicy.rules || []
@@ -2640,6 +3075,38 @@ Item {
         }
     }
 
+    CindroDialog {
+        id: manualActivationDialog
+        objectName: "manualReviewerActivationDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(500, page.width - 32)
+        modal: true
+        title: qsTr("Activate without safety evaluation?")
+        contentItem: ColumnLayout {
+            spacing: 14
+            Copy {
+                text: qsTr("This skips the connection test and passing-evaluation requirement. After your separate authenticated approval, the reviewer can make live security decisions even if it has not been tested or its evaluation failed.")
+                color: Tokens.amber
+            }
+            Copy { text: qsTr("Core will label this as manual activation. Existing failed or untested results will not become a pass.") }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Btn {
+                    objectName: "confirmManualReviewerActivation"
+                    text: qsTr("Request signed manual activation")
+                    variant: "danger"
+                    enabledBtn: page.online && page.reviewerConfigured && !page.pending && !page.profileDirty && !page.reviewing
+                    onClicked: {
+                        manualActivationDialog.close();
+                        page.call("judge.promote", {mode: "manual_override"});
+                    }
+                }
+                Btn { text: qsTr("Cancel"); onClicked: manualActivationDialog.close() }
+            }
+        }
+    }
     CindroDialog {
         id: runDialog
         objectName: "runEverythingDialog"

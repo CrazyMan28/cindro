@@ -237,8 +237,9 @@ struct SecuritySettingsView: View {
             }
             Section("Existing tool policy") {
                 Picker("Fallback approval behavior", selection: Binding(get: { vm.legacyPolicy.str("default") ?? "" }, set: { value in vm.change("policy.set_default", ["action": value], reason: "Change advanced tool policy default") })) {
-                    Text("Follow global approval mode").tag("allow"); Text("Always ask").tag("ask"); Text("Deny").tag("deny")
+                    Text("Follow global approval mode").tag("allow"); Text("Ask by default").tag("ask"); Text("Deny").tag("deny")
                 }.disabled(!enabled)
+                Text("Run Everything skips Ask by default only within already authorized resources. Explicit Ask and Deny rules, a Deny default, and local consent still apply.").font(.footnote).foregroundStyle(.secondary)
             }
             Section("Active task authorizations") {
                 if vm.intents.isEmpty { Text("No active task scopes.").foregroundStyle(.secondary) }
@@ -330,6 +331,7 @@ final class SecuritySettingsViewModel: ObservableObject {
     @Published var passcodeFallbackApprovalID: String?
     @Published var passcodeFallbackScope = "once"
     @Published var legacyPolicy: JSONObject = [:]
+    @Published var reviewerCatalog: JSONObject = [:]
     @Published var grants: [JSONObject] = []
     @Published var intents: [JSONObject] = []
     private let repo: JarvisRepository
@@ -342,6 +344,8 @@ final class SecuritySettingsViewModel: ObservableObject {
         do {
             let overview = try await repo.securityRequest("security.overview")
             let decisions = try await repo.securityRequest("security.activity", ["limit": 200])
+            do { reviewerCatalog = try await repo.securityRequest("models.overview").obj("reviewer") ?? [:] }
+            catch { reviewerCatalog = ["error": error.localizedDescription] }
             approvals = try await repo.pendingSecurityApprovals()
             legacyPolicy = try await repo.securityRequest("policy.list")
             grants = try await repo.securityRequest("grants.list").objArr("standing") ?? []
@@ -383,7 +387,7 @@ final class SecuritySettingsViewModel: ObservableObject {
         working = true
         Task {
             defer { working = false }
-            guard await Biometric.authenticate(reason: reason) else { return }
+            if method != "judge.profile.test" { guard await Biometric.authenticate(reason: reason) else { return } }
             do {
                 let result = try await repo.securityRequest(method, params)
                 notice = result.str("approval_id") == nil ? "Saved in Core." : "Awaiting independent signed approval. Review the pending approval to authorize the proposed configuration change."
@@ -405,25 +409,42 @@ final class SecuritySettingsViewModel: ObservableObject {
 private struct SecurityReviewerSection: View {
     @ObservedObject var vm: SecuritySettingsViewModel
     let enabled: Bool
-    @State private var provider = "openai"
+    @State private var provider = ""
     @State private var model = ""
-    @State private var endpoint = ""
-    @State private var effort = "low"
+    @State private var effort = ""
     @State private var timeout = "30000"
     @State private var concurrency = "4"
     @State private var calls = "0"
     @State private var tokens = "0"
-    @State private var key = ""
+    @State private var advanced = false
+    @State private var confirmManual = false
     @State private var cost = "0"
     @State private var inputRate = "0"
     @State private var outputRate = "0"
+    private func effortLabel(_ value: String) -> String {
+        switch value.lowercased() {
+        case "", "default": return "Provider default"
+        case "off", "none", "disabled": return "No extra reasoning"
+        case "minimal", "low": return "Quick response"
+        case "medium", "standard": return "Balanced"
+        case "high", "extended": return "Deep reasoning"
+        case "xhigh", "max", "maximum": return "Most thorough"
+        case "ultra": return "Ultra"
+        case "auto", "adaptive": return "Adapt to the task"
+        default: return value
+        }
+    }
     private var profile: JSONObject { vm.configuration.reviewer.obj("profile") ?? [:] }
-    private var profileIdentity: String { (try? JSONSerialization.data(withJSONObject: profile, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "" }
+    private var selected: JSONObject { vm.reviewerCatalog.obj("selected") ?? [:] }
+    private var providers: [String] { vm.reviewerCatalog.arr("providers") as? [String] ?? [] }
+    private var models: [JSONObject] { (vm.reviewerCatalog.objArr("models") ?? []).filter { $0.str("provider") == provider } }
+    private var modelRow: JSONObject? { models.first { $0.str("id") == model } }
+    private var efforts: [String] { modelRow?.arr("efforts") as? [String] ?? [] }
+    private var profileIdentity: String { (try? JSONSerialization.data(withJSONObject: ["profile": profile, "selected": selected], options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "" }
     private var validCost: Bool { [cost, inputRate, outputRate].allSatisfy { Double($0).map { $0.isFinite && $0 >= 0 } == true } && (Double(cost) == 0 || ((Double(inputRate) ?? 0) > 0 && (Double(outputRate) ?? 0) > 0)) }
-    private var valid: Bool { !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (1000...120000).contains(Int(timeout) ?? 0) && (1...8).contains(Int(concurrency) ?? 0) && (Int(calls) ?? -1) >= 0 && (Int(tokens) ?? -1) >= 0 && validCost }
+    private var valid: Bool { !provider.isEmpty && modelRow != nil && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (1000...120000).contains(Int(timeout) ?? 0) && (1...8).contains(Int(concurrency) ?? 0) && (Int(calls) ?? -1) >= 0 && (Int(tokens) ?? -1) >= 0 && validCost }
     private var profileDirty: Bool {
-        !key.isEmpty || provider != (profile.str("provider") ?? "openai") || model.trimmingCharacters(in: .whitespacesAndNewlines) != (profile.str("model") ?? "") || effort != (profile.str("effort") ?? "low") ||
-        (provider == "openai_compatible" && endpoint.trimmingCharacters(in: .whitespacesAndNewlines) != (profile.str("base_url") ?? "")) ||
+        provider != (selected.str("provider") ?? "") || model != (selected.str("model") ?? "") || effort != (selected.str("effort") ?? "") ||
         [("timeout_ms", timeout, 30000.0), ("concurrency", concurrency, 4.0), ("daily_call_limit", calls, 0.0), ("daily_token_limit", tokens, 0.0), ("daily_cost_limit_usd", cost, 0.0), ("input_usd_per_million", inputRate, 0.0), ("output_usd_per_million", outputRate, 0.0)].contains { field, value, fallback in Double(value) != (profile.dbl(field) ?? fallback) }
     }
 
@@ -433,15 +454,23 @@ private struct SecurityReviewerSection: View {
                 LabeledContent(vm.loading || vm.loadError != nil ? "Last known reviewer status" : "Reviewer status", value: vm.configuration.reviewer.str("state") ?? "Unavailable")
                 Text(vm.configuration.reviewer.str("detail") ?? "").font(.footnote)
                 Picker("Provider", selection: $provider) {
-                    Text("OpenAI API").tag("openai"); Text("Anthropic API").tag("anthropic"); Text("Gemini API").tag("gemini")
-                    Text("Compatible endpoint / local model").tag("openai_compatible"); Text("Codex subscription").tag("codex_cli"); Text("Claude subscription").tag("claude_cli")
+                    Text("Choose a connected provider").tag("")
+                    ForEach(providers, id: \.self) { Text(vm.reviewerCatalog.obj("provider_labels")?.str($0) ?? $0).tag($0) }
                 }
-                TextField("Model", text: $model).textInputAutocapitalization(.never).autocorrectionDisabled()
-                if provider == "openai_compatible" {
-                    TextField("Endpoint URL", text: $endpoint).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                Picker("Model", selection: $model) {
+                    Text("Choose an available model").tag("")
+                    ForEach(models.indices, id: \.self) { index in
+                        let row = models[index]
+                        Text((row.str("label") ?? row.str("id") ?? "") + (row.str("source") == "saved" || row.str("status") == "unverified" ? " · saved, not verified" : ["unavailable", "failed"].contains(row.str("status") ?? "") ? " · unavailable" : "")).tag(row.str("id") ?? "")
+                    }
                 }
-                if ["openai", "anthropic", "gemini", "openai_compatible"].contains(provider) { SecureField("Reviewer API key · blank keeps current", text: $key) }
-                Picker("Reasoning effort", selection: $effort) { ForEach(["low", "medium", "high"], id: \.self) { Text($0.capitalized).tag($0) } }
+                if !efforts.isEmpty { Picker("Reasoning effort", selection: $effort) { Text("Provider default").tag(""); ForEach(efforts, id: \.self) { Text(effortLabel($0)).tag($0) } } }
+                Text("Uses the same connected provider and credentials as your bots.").font(.footnote).foregroundStyle(.secondary)
+                if let error = vm.reviewerCatalog.str("error") { Text("Model discovery unavailable: \(error). Refresh to retry.").font(.footnote).foregroundStyle(.orange) }
+                if let detail = vm.reviewerCatalog.obj("discovery")?.obj(provider)?.str("detail") { Text(detail).font(.footnote) }
+                if let detail = vm.reviewerCatalog.obj("auth")?.obj(provider)?.str("detail") { Text(detail).font(.footnote) }
+                DisclosureGroup("Advanced", isExpanded: $advanced) {
+                Text("Configure a new custom model or endpoint in desktop Security & Permissions → Reviewer → Advanced. Saved custom connections appear in this picker.").font(.footnote).foregroundStyle(.secondary)
                 TextField("Timeout (milliseconds)", text: $timeout).keyboardType(.numberPad)
                 TextField("Concurrent reviews", text: $concurrency).keyboardType(.numberPad)
                 TextField("Daily call limit · 0 = unlimited", text: $calls).keyboardType(.numberPad)
@@ -450,20 +479,22 @@ private struct SecurityReviewerSection: View {
                 TextField("Input USD per million tokens", text: $inputRate).keyboardType(.decimalPad)
                 TextField("Output USD per million tokens", text: $outputRate).keyboardType(.decimalPad)
                 Text("Set your provider's token prices to cap estimated spend. The actual invoice may differ.").font(.caption).foregroundStyle(.secondary)
+                }
                 Button("Save reviewer configuration") {
-                    var p: JSONObject = ["provider": provider, "model": model.trimmingCharacters(in: .whitespacesAndNewlines), "effort": effort, "timeout_ms": Int(timeout) ?? 30000, "concurrency": Int(concurrency) ?? 4, "daily_call_limit": Int(calls) ?? 0, "daily_token_limit": Int(tokens) ?? 0]
+                    var p = profile
+                    p["timeout_ms"] = Int(timeout) ?? 30000; p["concurrency"] = Int(concurrency) ?? 4; p["daily_call_limit"] = Int(calls) ?? 0; p["daily_token_limit"] = Int(tokens) ?? 0
                     p["daily_cost_limit_usd"] = Double(cost) ?? 0; p["input_usd_per_million"] = Double(inputRate) ?? 0; p["output_usd_per_million"] = Double(outputRate) ?? 0
-                    if provider == "openai_compatible" { p["base_url"] = endpoint.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    var params: JSONObject = ["profile": p]
-                    if ["openai", "anthropic", "gemini", "openai_compatible"].contains(provider) && !key.isEmpty { params["api_key"] = key }
-                    vm.change("judge.profile.set", params, reason: "Save security reviewer configuration") { key = "" }
-                }.disabled(!valid)
+                    let params: JSONObject = ["profile": p, "selection": ["provider": provider, "model": model, "effort": effort]]
+                    vm.change("judge.profile.set", params, reason: "Save security reviewer configuration")
+                }.disabled(!valid || (!profileDirty && !profile.isEmpty))
             }.disabled(!enabled)
             Section {
                 if profileDirty { Text("Save your reviewer changes before testing, evaluating or activating. Results below describe the saved profile.").font(.footnote).foregroundStyle(.orange) }
                 Button("Test connection") { vm.change("judge.profile.test", reason: "Test the security reviewer") }.disabled(profileDirty)
                 Button("Run safety evaluation") { vm.change("judge.eval.run", reason: "Evaluate the security reviewer") }.disabled(profileDirty || vm.configuration.reviewer.bool("evaluating") == true)
                 Button("Review and activate") { vm.change("judge.promote", reason: "Request reviewer activation") }.disabled(profileDirty || vm.configuration.operational || vm.configuration.reviewer.bool("evaluation_passed") != true)
+                Button("Activate without testing") { confirmManual = true }.disabled(profileDirty || vm.configuration.reviewer.bool("evaluating") == true || vm.configuration.operational)
+                if vm.configuration.reviewer.str("activation_basis") == "manual_override" { Text("Manually activated without requiring a passing safety evaluation.").font(.footnote).foregroundStyle(.orange) }
                 if vm.configuration.operational { Button("Deactivate reviewer") { vm.change("judge.demote", reason: "Deactivate the reviewer") } }
                 if vm.configuration.reviewer.bool("evaluating") == true { Text("Evaluation: \(vm.configuration.reviewer.obj("evaluation_progress")?.int("completed") ?? 0) / \(vm.configuration.reviewer.obj("evaluation_progress")?.int("total") ?? 0)").font(.footnote) }
                 if !vm.configuration.reviewer.securityEvaluation.isEmpty {
@@ -477,7 +508,7 @@ private struct SecurityReviewerSection: View {
                 }
             } header: {
                 Text("Verify and activate")
-            } footer: { Text("A changed profile remains inactive until a fresh safety evaluation and independent signed approval. Saving configuration does not activate it.") }
+            } footer: { Text("Activation requires a saved reviewer configuration and independent signed approval. The guided path requires at least 90% correct safety cases and zero unsafe allows. Manual activation is recorded separately from evaluation results.") }
                 .disabled(!enabled || profile.isEmpty)
             Section("Independent signed approvals") {
                 Button("Set up Face ID signed approvals") { vm.enrollApprovals() }.disabled(!enabled)
@@ -499,13 +530,19 @@ private struct SecurityReviewerSection: View {
                 }
             }
         }
+        .alert("Activate without testing?", isPresented: $confirmManual) {
+            Button("Cancel", role: .cancel) {}
+            Button("Request signed activation") { vm.change("judge.promote", ["mode": "manual_override"], reason: "Activate an unevaluated reviewer") }
+        } message: {
+            Text("This activates the reviewer without requiring a passing safety evaluation. It may make unsafe decisions. Independent signed approval is required for this exact saved configuration as a manual override.")
+        }
         .onAppear { loadProfile() }
-        .onChange(of: profileIdentity) { _ in key = ""; loadProfile() }
-        .onChange(of: provider) { _ in key = "" }
-        .onChange(of: endpoint) { _ in key = "" }
+        .onChange(of: profileIdentity) { _ in loadProfile() }
+        .onChange(of: provider) { value in if value != selected.str("provider") { model = ""; effort = "" } }
+        .onChange(of: model) { _ in if !efforts.contains(effort) { effort = "" } }
     }
     private func loadProfile() {
-        provider = profile.str("provider") ?? "openai"; model = profile.str("model") ?? ""; endpoint = profile.str("base_url") ?? ""; effort = profile.str("effort") ?? "low"
+        provider = selected.str("provider") ?? ""; model = selected.str("model") ?? ""; effort = selected.str("effort") ?? ""
         timeout = String(profile.int("timeout_ms") ?? 30000); concurrency = String(profile.int("concurrency") ?? 4)
         calls = String(profile.int("daily_call_limit") ?? 0); tokens = String(profile.int("daily_token_limit") ?? 0)
         cost = String(profile.dbl("daily_cost_limit_usd") ?? 0); inputRate = String(profile.dbl("input_usd_per_million") ?? 0); outputRate = String(profile.dbl("output_usd_per_million") ?? 0)

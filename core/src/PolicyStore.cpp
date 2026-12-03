@@ -116,6 +116,18 @@ bool PolicyStore::load()
         }
     }
     QSet<QString> groups, revoked;
+    const auto grantOrigins = o.value(QStringLiteral("grant_origins")).toObject();
+    if (o.contains(QStringLiteral("grant_origins")) && !o.value(QStringLiteral("grant_origins")).isObject())
+        return invalid(QStringLiteral("invalid resource permission provenance"));
+    for (auto it = grantOrigins.begin(); it != grantOrigins.end(); ++it) {
+        if (!it.value().isObject())
+            return invalid(QStringLiteral("invalid resource permission provenance"));
+        const auto origins = it.value().toObject();
+        for (auto origin = origins.begin(); origin != origins.end(); ++origin)
+            if (!grants.value(it.key()).contains(origin.key()) || !origin.value().isString() ||
+                !QStringList{QStringLiteral("user"), QStringLiteral("sharing_default")}.contains(origin.value().toString()))
+                return invalid(QStringLiteral("invalid resource permission provenance"));
+    }
     for (const auto &value : o.value(QStringLiteral("granted_groups")).toArray()) {
         if (!value.isString() || value.toString().isEmpty())
             return invalid(QStringLiteral("invalid governed resource group"));
@@ -138,6 +150,7 @@ bool PolicyStore::load()
     m_rules = rules;
     m_standing = standing;
     m_grants = grants;
+    m_grantOrigins = grantOrigins;
     m_grantedGroups = groups;
     m_revoked = revoked;
     m_corrupt = false;
@@ -168,6 +181,7 @@ QJsonObject PolicyStore::toJson() const
         g.insert(it.key(), m);
     }
     o.insert(QStringLiteral("grants"), g);
+    o.insert(QStringLiteral("grant_origins"), m_grantOrigins);
     o.insert(QStringLiteral("granted_groups"), QJsonArray::fromStringList(QStringList(m_grantedGroups.cbegin(), m_grantedGroups.cend())));
     o.insert(QStringLiteral("revoked"), QJsonArray::fromStringList(QStringList(m_revoked.cbegin(), m_revoked.cend())));
     o.insert(QStringLiteral("judge"), QJsonObject{{QStringLiteral("shadow"), m_judgeShadow}});
@@ -359,17 +373,27 @@ int PolicyStore::pruneExpired(qint64 nowMs)
     return n;
 }
 
-bool PolicyStore::setAgentGrant(const QString &agent, const QString &group, const QString &mode)
+QString PolicyStore::agentGrantOrigin(const QString &agent, const QString &group) const
+{
+    return m_grantOrigins.value(agent).toObject().value(group).toString(QStringLiteral("legacy"));
+}
+
+bool PolicyStore::setAgentGrant(const QString &agent, const QString &group, const QString &mode, const QString &origin)
 {
     m_lastError.clear();
     if (agent.isEmpty() || group.isEmpty()
-        || (mode != QStringLiteral("y") && mode != QStringLiteral("a") && mode != QStringLiteral("n")))
+        || (mode != QStringLiteral("y") && mode != QStringLiteral("a") && mode != QStringLiteral("n"))
+        || (origin != QStringLiteral("user") && origin != QStringLiteral("sharing_default")))
         return false;
     const auto previousGrants = m_grants;
+    const auto previousOrigins = m_grantOrigins;
     const auto previousGroups = m_grantedGroups;
     const auto previousRevoked = m_revoked;
     const bool wasCorrupt = m_corrupt;
     m_grants[agent][group] = mode;
+    auto origins = m_grantOrigins.value(agent).toObject();
+    origins.insert(group, origin);
+    m_grantOrigins.insert(agent, origins);
     m_grantedGroups.insert(group);
     if (mode == QStringLiteral("n"))
         m_revoked.insert(agent + QLatin1Char(':') + group);
@@ -381,6 +405,7 @@ bool PolicyStore::setAgentGrant(const QString &agent, const QString &group, cons
     m_corrupt = wasCorrupt;
     if (mode != QStringLiteral("n")) {
         m_grants = previousGrants;
+        m_grantOrigins = previousOrigins;
         m_grantedGroups = previousGroups;
         m_revoked = previousRevoked;
         --m_rev;
