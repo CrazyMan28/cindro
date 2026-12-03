@@ -20,10 +20,17 @@ else()
     target_link_libraries(desktop_runtime_test PRIVATE PkgConfig::SIDEBAR_SODIUM)
 endif()
 set(_runtime_qml)
+set(_runtime_qml_dir "${CMAKE_CURRENT_BINARY_DIR}/runtime-qml")
+if(WIN32)
+    # Windows configures this test in a generated source directory under the
+    # build tree. Qt 6.10 derives cachegen paths from the source directory;
+    # leading ../ would produce a target_.. directory Windows cannot create.
+    set(_runtime_qml_dir "${CMAKE_CURRENT_SOURCE_DIR}/qml")
+endif()
 foreach(_file BigView.qml BotDeskThumb.qml AgentPeek.qml BotFace.qml Seg.qml Btn.qml Icon.qml
         CindroComboBox.qml CindroPopup.qml CindroItemDelegate.qml CindroScrollBar.qml
         Tokens.qml Theme.qml FaceSpec.js FaceMotion.js Icons.js)
-    set(_copy "${CMAKE_CURRENT_BINARY_DIR}/runtime-qml/${_file}")
+    set(_copy "${_runtime_qml_dir}/${_file}")
     configure_file("${_runtime_root}/desktop/qml/${_file}" "${_copy}" COPYONLY)
     set_source_files_properties("${_copy}" PROPERTIES QT_RESOURCE_ALIAS "${_file}")
     if(_file STREQUAL "Tokens.qml" OR _file STREQUAL "Theme.qml")

@@ -104,6 +104,7 @@ Rectangle {
     onOpenChanged: syncMirror()
     onKindChanged: syncMirror()
     onBotIdChanged: syncMirror()
+    Timer { id: mirrorQualityDelay; interval: 150; onTriggered: bv.syncMirror() }
     Component.onDestruction: bridge.watchMirror(bv, false)
     Keys.onEscapePressed: close()
     Keys.onPressed: function(event) {
@@ -270,7 +271,7 @@ Rectangle {
                     wakeOnView: true
                     liveWidth: bv.streamWidth || Math.max(320, Math.min(1920, Math.ceil(width * Screen.devicePixelRatio)))
                     liveFps: bv.streamFps
-                    onLiveWidthChanged: bv.syncMirror()
+                    onLiveWidthChanged: mirrorQualityDelay.restart()
                     opacity: live ? 1 : 0
                 }
                 MouseArea {

@@ -408,4 +408,9 @@ target_compile_options(cindro-sidebar PRIVATE ${FORCE_INCLUDE_FLAGS})
 set_target_properties(cindro-sidebar PROPERTIES WIN32_EXECUTABLE TRUE)
 
 enable_testing()
-add_subdirectory(${DESKTOP_DIR}/tests ${CMAKE_CURRENT_BINARY_DIR}/runtime-tests)
+# Keep AOT test resources isolated from the app and their input paths below
+# their own source directory (Qt 6.10 cachegen + Windows path requirements).
+set(_runtime_test_source "${CMAKE_CURRENT_BINARY_DIR}/runtime-test-source")
+file(MAKE_DIRECTORY "${_runtime_test_source}")
+file(WRITE "${_runtime_test_source}/CMakeLists.txt" "include(\"${DESKTOP_DIR}/tests/runtime.cmake\")\n")
+add_subdirectory("${_runtime_test_source}" "${CMAKE_CURRENT_BINARY_DIR}/runtime-tests")
