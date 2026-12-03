@@ -16,6 +16,23 @@ Item {
     property string filter: "open"   // open | done | all
     property string lastError: ""
     property string reviewTaskId: ""
+    property string reviseTaskId: ""
+    property int reviseVersion: 0
+
+    Dialog {
+        id: reviseDialog
+        title: "Add a task requirement"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: CindroTextField {
+            id: revisionText
+            width: 400
+            placeholderText: "What should the task also do?"
+            maximumLength: 4000
+        }
+        onAccepted: bridge.taskRevise(page.reviseTaskId, page.reviseVersion, revisionText.text)
+    }
 
     Dialog {
         id: reviewDialog
@@ -77,7 +94,9 @@ Item {
                     "reason": t.route && t.route.reason ? ("" + t.route.reason) : "",
                     "attempt": t.attempt || 0,
                     "result": "" + (t.result || ""),
-                    "affinity": "" + (t.device_affinity || "")
+                    "affinity": "" + (t.device_affinity || ""),
+                    "sessionId": "" + (t.session_id || ""),
+                    "revision": t.context_revision || 0
                 })
             }
         }
@@ -173,6 +192,8 @@ Item {
                 required property int attempt
                 required property string result
                 required property string affinity
+                required property string sessionId
+                required property int revision
 
                 width: ListView.view.width
                 implicitHeight: col.implicitHeight + 20
@@ -228,6 +249,10 @@ Item {
                     RowLayout {
                         spacing: 6
                         visible: page.isOpen(row.status) || row.status === "error" || row.status === "cancelled"
+                        Widgets.PillButton {
+                            label: "Add requirement"; visible: row.status === "pending" && row.sessionId.length === 0
+                            onClicked: { page.reviseTaskId = row.tid; page.reviseVersion = row.revision; revisionText.text = ""; reviseDialog.open() }
+                        }
                         Widgets.PillButton {
                             label: "Review"; visible: row.status.indexOf("stop_unconfirmed_") === 0 || row.status === "execution_unconfirmed"
                             onClicked: { page.reviewTaskId = row.tid; reviewDialog.open() }

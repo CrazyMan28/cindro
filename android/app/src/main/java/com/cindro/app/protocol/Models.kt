@@ -84,6 +84,8 @@ data class QueuedTask(
     val attempt: Int = 0,
     val result: String = "",
     val affinity: String = "",
+    val sessionId: String = "",
+    val contextRevision: Int = 0,
 ) {
     val isOpen: Boolean get() = (status.ifEmpty { state ?: "" }) !in setOf("done", "cancelled")
 
@@ -106,6 +108,8 @@ data class QueuedTask(
                 attempt = o.get("attempt")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
                 result = o.str("result"),
                 affinity = o.str("device_affinity"),
+                sessionId = o.str("session_id"),
+                contextRevision = o.get("context_revision")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
             )
         }
     }

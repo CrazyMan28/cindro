@@ -2667,6 +2667,13 @@ void Bridge::taskReconcile(const QString &id)
         request(QStringLiteral("task.reconcile"), QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("confirmed_stopped"), true}});
 }
 
+void Bridge::taskRevise(const QString &id, int revision, const QString &text)
+{
+    if (!id.isEmpty() && !text.trimmed().isEmpty())
+        request(QStringLiteral("task.revise"), QVariantMap{{QStringLiteral("id"), id},
+                {QStringLiteral("expected_revision"), revision}, {QStringLiteral("text"), text}});
+}
+
 void Bridge::taskCreate(const QString &title, const QString &prompt)
 {
     if (prompt.trimmed().isEmpty())

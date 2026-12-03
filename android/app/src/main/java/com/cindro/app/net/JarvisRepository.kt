@@ -426,6 +426,10 @@ class JarvisRepository(
         client.request("task.reconcile", Params.of("id" to id, "confirmed_stopped" to true)).orThrow()
     }
 
+    suspend fun taskRevise(id: String, revision: Int, text: String) {
+        client.request("task.revise", Params.of("id" to id, "expected_revision" to revision, "text" to text)).orThrow()
+    }
+
     /** E06.10: pin a task to a device ("" = anywhere, "server", "laptop"). */
     suspend fun taskReassign(id: String, affinity: String) {
         client.request("task.reassign", Params.of("id" to id, "device_affinity" to affinity)).orThrow()
@@ -1030,7 +1034,7 @@ class JarvisRepository(
             "skills.list", "skills.get", "skills.today" -> Tier.READ
 
             "session.create", "session.send", "session.cancel", "session.pending.cancel", "session.delete",
-            "task.queue", "push.register", "voice.stt", "voice.tts",
+            "task.queue", "task.revise", "push.register", "voice.stt", "voice.tts",
             "plugins.install", "plugins.set_enabled", "plugins.remove",
             "memory.add", "memory.remove",
             "skills.create", "skills.invoke", "skills.remove",

@@ -11959,6 +11959,25 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         r.insert(QStringLiteral("events"), arr);
         return Response::success(req.id, r);
     }
+    if (m == QStringLiteral("task.revise")) {
+        const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
+        if (actor != QStringLiteral("admin") && !(device && (device->role == QStringLiteral("phone") || device->role == QStringLiteral("client"))))
+            return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Only an authenticated user can revise a task."));
+        const QJsonValue expected = p.value(QStringLiteral("expected_revision"));
+        const QJsonValue text = p.value(QStringLiteral("text"));
+        if (!expected.isDouble() || expected.toDouble() < 0 || expected.toDouble() > 15 ||
+            expected.toDouble() != double(expected.toInteger()) || !text.isString() ||
+            text.toString().trimmed().isEmpty() || text.toString().size() > 4000)
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("A current revision and a nonempty correction of at most 4000 characters are required."));
+        if (w->status != QStringLiteral("pending") || !w->sessionId.isEmpty())
+            return Response::failure(req.id, QStringLiteral("not_available"), QStringLiteral("This task has started; live corrections are not yet available."));
+        if (!m_kanban.appendContextRevision(id, expected.toInteger(), text.toString(), actor))
+            return Response::failure(req.id, QStringLiteral("stale_or_unavailable"), QStringLiteral("The task changed, started, or reached its correction limit. Refresh before retrying."));
+        m_audit.record(m, true, QStringLiteral("low"), QStringLiteral("Revised pending task ") + id);
+        broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), id}});
+        QJsonObject result{{QStringLiteral("task"), taskJson(id)}, {QStringLiteral("delivery"), QStringLiteral("pending")}};
+        return Response::success(req.id, result);
+    }
     if (m == QStringLiteral("task.reconcile")) {
         const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
         const bool human = actor == QStringLiteral("admin") || (device && (device->role == QStringLiteral("client") || device->role == QStringLiteral("phone")));
@@ -12447,6 +12466,26 @@ QString ControlServer::standingSessionFor(const QString &agent)
 
 void ControlServer::startOrResumeTask(const WorkItem &item)
 {
+    // claimReady's candidate may have been read just before a user revision.
+    // Once claimed, the revision store refuses further updates, so re-read it
+    // here and require a complete ordered history before starting any worker.
+    const auto current = m_kanban.get(item.id);
+    if (!current || current->status != QStringLiteral("running"))
+        return;
+    const auto revisions = m_kanban.contextRevisions(item.id);
+    bool complete = revisions && revisions->size() == current->contextRevision;
+    QJsonArray additions;
+    for (qsizetype i = 0; revisions && i < revisions->size(); ++i) {
+        const auto &revision = revisions->at(i);
+        complete = complete && revision.value(QStringLiteral("revision")).toInteger() == i + 1 &&
+                   revision.value(QStringLiteral("text")).isString();
+        additions.append(revision.value(QStringLiteral("text")));
+    }
+    if (!complete) {
+        m_kanban.updateStatus(item.id, QStringLiteral("blocked"), QString(),
+                              QStringLiteral("task corrections could not be verified"));
+        return;
+    }
     // E06.03: a reclaimed task resumes in the SAME session (the brain revives
     // on its stored thread) with its checkpoint, instead of a fresh session that
     // would redo side effects.
@@ -12516,6 +12555,9 @@ void ControlServer::startOrResumeTask(const WorkItem &item)
             .arg(item.id, item.type, where.isEmpty() ? QStringLiteral("cindro-core") : where,
                  item.title, item.prompt);
     }
+    if (!additions.isEmpty())
+        prompt += QStringLiteral("\n\n[USER TASK CORRECTIONS IN ORDER]\n")
+            + QString::fromUtf8(QJsonDocument(additions).toJson(QJsonDocument::Compact));
     QString serr;
     noteIntent(sid, prompt, item.type == QStringLiteral("user") ? QStringLiteral("user") : QStringLiteral("queue"));
     if (!sendToSession(sid, prompt, {}, &serr)) {

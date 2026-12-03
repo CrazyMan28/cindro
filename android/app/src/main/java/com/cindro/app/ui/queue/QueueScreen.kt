@@ -152,6 +152,21 @@ private fun typeLabel(t: String): String = when (t) {
 private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
     val st = task.status.ifEmpty { task.state ?: "queued" }
     var reviewing by remember(task.id) { mutableStateOf(false) }
+    var revising by remember(task.id) { mutableStateOf(false) }
+    var revisionText by remember(task.id) { mutableStateOf("") }
+    var revisionVersion by remember(task.id) { mutableStateOf(0) }
+    if (revising) {
+        AlertDialog(
+            onDismissRequest = { revising = false },
+            title = { Text("Add a task requirement") },
+            text = { OutlinedTextField(value = revisionText, onValueChange = { if (it.length <= 4000) revisionText = it },
+                label = { Text("What should the task also do?") }) },
+            confirmButton = { TextButton(enabled = revisionText.isNotBlank(), onClick = {
+                revising = false; vm.revise(task.id, revisionVersion, revisionText)
+            }) { Text("Add") } },
+            dismissButton = { TextButton(onClick = { revising = false }) { Text("Cancel") } },
+        )
+    }
     if (reviewing) {
         AlertDialog(
             onDismissRequest = { reviewing = false },
@@ -194,6 +209,9 @@ private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
                 Text(task.result, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary, maxLines = 3)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (st == "pending" && task.sessionId.isEmpty()) TextButton(onClick = {
+                    revisionText = ""; revisionVersion = task.contextRevision; revising = true
+                }) { Text("Add requirement") }
                 if (st.startsWith("stop_unconfirmed_") || st == "execution_unconfirmed") TextButton(onClick = { reviewing = true }) { Text("Review") }
                 if (st in setOf("pending", "queued", "running", "waiting")) TextButton(onClick = { vm.action("hold", task.id) }) { Text("Hold") }
                 if (st == "held") TextButton(onClick = { vm.action("resume", task.id) }) { Text("Resume") }

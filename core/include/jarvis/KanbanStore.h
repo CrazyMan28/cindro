@@ -59,6 +59,7 @@ struct WorkItem {
     QString location;          // where it runs: server_desktop | laptop | ... (E06.11 label)
     QJsonObject route;         // TaskRouter result that chose the location
     QString ownerAgent;        // the permanent bot that owns it (worker parent)
+    qint64 contextRevision = 0; // durable user-authored task-context version
     QStringList deps;          // task ids that must be done first (filled by get())
 
     QJsonObject toJson() const;
@@ -161,6 +162,10 @@ public:
     // session/thread/checkpoint. Returns the ids reclaimed.
     QStringList reclaimExpiredLeases(qint64 nowMs = 0);
     bool setCheckpoint(const QString &id, const QJsonObject &checkpoint);
+    // Compare-and-swap revision and its audit entry in one transaction.
+    bool appendContextRevision(const QString &id, qint64 expectedRevision,
+                               const QString &text, const QString &actor);
+    std::optional<QVector<QJsonObject>> contextRevisions(const QString &id);
     bool setThread(const QString &id, const QString &threadId);
     bool setSession(const QString &id, const QString &sessionId);
     bool setLocation(const QString &id, const QString &location, const QJsonObject &route);

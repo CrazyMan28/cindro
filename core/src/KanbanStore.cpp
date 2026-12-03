@@ -55,7 +55,7 @@ constexpr const char *kCols =
     // E06.02 (step 2)
     "type,spec_json,device_affinity,lease_owner,lease_until,attempt,checkpoint_json,"
     "COALESCE(idempotency_key,''),deadline,budget_json,objective_id,worktree,thread_id,"
-    "location,route_json,owner_agent";
+    "location,route_json,owner_agent,context_revision";
 
 // A null QString binds as SQL NULL; the task columns are NOT NULL ''.
 QString nn(const QString &s) { return s.isNull() ? QStringLiteral("") : s; }
@@ -105,6 +105,7 @@ WorkItem itemFromQuery(const QSqlQuery &q)
     w.location = q.value(30).toString();
     w.route = obj(q.value(31));
     w.ownerAgent = q.value(32).toString();
+    w.contextRevision = q.value(33).toLongLong();
     return w;
 }
 } // namespace
@@ -112,6 +113,7 @@ WorkItem itemFromQuery(const QSqlQuery &q)
 QJsonObject WorkItem::toJson() const
 {
     QJsonObject o;
+    o.insert(QStringLiteral("context_revision"), contextRevision);
     o.insert(QStringLiteral("id"), id);
     o.insert(QStringLiteral("title"), title);
     o.insert(QStringLiteral("prompt"), prompt);
@@ -316,6 +318,14 @@ bool KanbanStore::migrate()
     });
     mig.addStep(3, QStringLiteral("index companion task ownership"), QStringList{
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_work_queue_owner ON work_queue(owner_agent, updated DESC)"),
+    });
+    mig.addStep(4, QStringLiteral("durable task context revisions"), [](QSqlDatabase &db, QString *err) {
+        return SchemaMigrator::addColumnIfMissing(db, QStringLiteral("work_queue"),
+                   QStringLiteral("context_revision"), QStringLiteral("INTEGER NOT NULL DEFAULT 0"), err)
+            && SchemaMigrator::exec(db, QStringLiteral(
+                "CREATE TABLE IF NOT EXISTS task_context_revisions ("
+                "task_id TEXT NOT NULL, revision INTEGER NOT NULL, text TEXT NOT NULL,"
+                "actor TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(task_id,revision))"), err);
     });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
@@ -947,6 +957,77 @@ bool setCol(QSqlDatabase &db, const QString &id, const char *col, const QVariant
     return q.exec() && q.numRowsAffected() > 0;
 }
 } // namespace
+
+bool KanbanStore::appendContextRevision(const QString &id, qint64 expectedRevision,
+                                        const QString &text, const QString &actor)
+{
+    if (!isOpen() || expectedRevision < 0 || expectedRevision >= 16 ||
+        text.trimmed().isEmpty() || text.size() > 4000 || actor.trimmed().isEmpty() || actor.size() > 256)
+        return false;
+    if (!m_db.transaction()) {
+        m_lastError = m_db.lastError().text();
+        return false;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QSqlQuery update(m_db);
+    update.prepare(QStringLiteral("UPDATE work_queue SET context_revision=context_revision+1,updated=? "
+                                  "WHERE id=? AND context_revision=? AND status='pending' AND session_id='' "
+                                  "AND COALESCE((SELECT SUM(LENGTH(text)) FROM task_context_revisions WHERE task_id=work_queue.id),0)+?<=16000"));
+    update.addBindValue(now);
+    update.addBindValue(id);
+    update.addBindValue(expectedRevision);
+    update.addBindValue(text.size());
+    if (!update.exec() || update.numRowsAffected() != 1) {
+        m_lastError = update.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    QSqlQuery insert(m_db);
+    insert.prepare(QStringLiteral("INSERT INTO task_context_revisions(task_id,revision,text,actor,created) VALUES(?,?,?,?,?)"));
+    insert.addBindValue(id);
+    insert.addBindValue(expectedRevision + 1);
+    insert.addBindValue(text);
+    insert.addBindValue(actor);
+    insert.addBindValue(now);
+    QSqlQuery audit(m_db);
+    audit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) VALUES(?,?,?,?,?)"));
+    audit.addBindValue(id);
+    audit.addBindValue(now);
+    audit.addBindValue(actor);
+    audit.addBindValue(QStringLiteral("context_revised"));
+    audit.addBindValue(QString::number(expectedRevision + 1));
+    if (!insert.exec() || !audit.exec()) {
+        m_lastError = insert.lastError().isValid() ? insert.lastError().text() : audit.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    if (!m_db.commit()) {
+        m_lastError = m_db.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    return true;
+}
+
+std::optional<QVector<QJsonObject>> KanbanStore::contextRevisions(const QString &id)
+{
+    if (!isOpen())
+        return std::nullopt;
+    QVector<QJsonObject> result;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT revision,text,actor,created FROM task_context_revisions WHERE task_id=? ORDER BY revision"));
+    q.addBindValue(id);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return std::nullopt;
+    }
+    while (q.next())
+        result.append(QJsonObject{{QStringLiteral("revision"), q.value(0).toLongLong()},
+                                  {QStringLiteral("text"), q.value(1).toString()},
+                                  {QStringLiteral("actor"), q.value(2).toString()},
+                                  {QStringLiteral("created"), q.value(3).toLongLong()}});
+    return result;
+}
 
 bool KanbanStore::setCheckpoint(const QString &id, const QJsonObject &cp)
 {

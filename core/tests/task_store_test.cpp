@@ -83,6 +83,39 @@ int main(int argc, char **argv)
     }
     check(st.get(ida)->type == QStringLiteral("side_effect"), "type visible on the task");
 
+    // A revision must survive a restart, be ordered, and never replace a
+    // newer update when a second client submits a stale version.
+    const QString revisedId = st.create(spec("revision fixture", "user"));
+    check(st.get(revisedId)->contextRevision == 0, "new task starts at context revision zero");
+    check(st.appendContextRevision(revisedId, 0, QStringLiteral("Check the second bug too"), QStringLiteral("admin")),
+          "first task context revision is saved");
+    check(!st.appendContextRevision(revisedId, 0, QStringLiteral("stale correction"), QStringLiteral("admin")),
+          "stale task context revision is rejected");
+    check(st.appendContextRevision(revisedId, 1, QStringLiteral("Keep the original fix"), QStringLiteral("device:phone")),
+          "a current revision can be extended");
+    check(!st.appendContextRevision(revisedId, 2, QStringLiteral("   "), QStringLiteral("admin")) &&
+          !st.appendContextRevision(revisedId, 2, QString(4001, QLatin1Char('x')), QStringLiteral("admin")),
+          "empty and oversized task revisions are refused");
+    const auto revisions = st.contextRevisions(revisedId);
+    check(st.get(revisedId)->contextRevision == 2 && revisions && revisions->size() == 2 &&
+          revisions->at(0).value(QStringLiteral("text")) == QStringLiteral("Check the second bug too") &&
+          revisions->at(1).value(QStringLiteral("actor")) == QStringLiteral("device:phone"),
+          "task revisions preserve ordering and authors without accepting the stale update");
+    {
+        TaskStore second;
+        check(second.open(db, QStringLiteral("revision-reopen")) && second.get(revisedId)->contextRevision == 2 &&
+              second.contextRevisions(revisedId).has_value() && second.contextRevisions(revisedId)->size() == 2,
+              "task revisions survive opening a new store connection");
+    }
+    st.cancel(revisedId);
+    check(!st.appendContextRevision(revisedId, 2, QStringLiteral("too late"), QStringLiteral("admin")),
+          "completed or cancelled work cannot receive revisions");
+    const QString runningRevision = st.create(spec("running revision fixture", "user"));
+    st.updateStatus(runningRevision, QStringLiteral("running"));
+    check(!st.appendContextRevision(runningRevision, 0, QStringLiteral("change scope"), QStringLiteral("admin")),
+          "running work cannot accept a revision before execution is revision-bound");
+    st.cancel(runningRevision);
+
     TaskSpec own = spec("private title", "user");
     own.ownerAgent = QStringLiteral("bot-a");
     const QString ownId = st.create(own);

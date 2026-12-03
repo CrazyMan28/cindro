@@ -1091,6 +1091,7 @@ QString DeviceServer::tierFor(const QString &method)
         // E06.10 task controls from the phone (create/hold/resume/retry/
         // reassign/cancel are deliberate user actions on the user's own work).
         method == QStringLiteral("task.create") ||
+        method == QStringLiteral("task.revise") ||
         method == QStringLiteral("task.hold") ||
         method == QStringLiteral("task.resume") ||
         method == QStringLiteral("task.retry") ||
@@ -1243,7 +1244,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("task.queue"),
         QStringLiteral("task.list"),       QStringLiteral("push.register"),
         QStringLiteral("task.get"),        QStringLiteral("task.events"),
-        QStringLiteral("task.route"),      QStringLiteral("task.create"),
+        QStringLiteral("task.route"),      QStringLiteral("task.create"), QStringLiteral("task.revise"),
         QStringLiteral("task.hold"),       QStringLiteral("task.resume"),
         QStringLiteral("task.retry"),      QStringLiteral("task.reassign"),
         QStringLiteral("task.cancel"),      QStringLiteral("task.reconcile"),
