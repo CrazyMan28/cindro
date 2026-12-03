@@ -127,6 +127,8 @@ public:
                       const QString &result = QString());
     bool finishStopping(const QString &id, const QString &expectedStatus);
     bool markInterruptedStops();
+    // Preserve the outcome of dispatched work when its provider is lost.
+    bool markInterruptedExecutions(qint64 expiredBefore = 0);
     bool setPriority(const QString &id, int priority);
     // Refresh the heartbeat of a running item (worker liveness).
     bool heartbeat(const QString &id);

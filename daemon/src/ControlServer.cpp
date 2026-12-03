@@ -471,41 +471,42 @@ bool ControlServer::start()
     if (!m_kanban.open()) {
         qWarning("jarvisd: work queue unavailable: %s", qPrintable(m_kanban.lastError()));
     } else {
-        if (!m_kanban.markInterruptedStops())
-            qWarning("jarvisd: could not label interrupted task stops: %s", qPrintable(m_kanban.lastError()));
-        // Brains never survive a restart: every 'running' row at boot is an
-        // orphan by definition — reclaim NOW (staleMs=0), not after the tick
-        // loop's 3-minute silence threshold.
-        // E06.03: leased tasks keep their session/thread/checkpoint and resume
-        // in the SAME session; only legacy (lease-less) rows start over.
-        const QStringList resumable = m_kanban.reclaimExpiredLeases(
-            QDateTime::currentMSecsSinceEpoch() + 365LL * 24 * 3600 * 1000);
-        if (!resumable.isEmpty())
-            qInfo("jarvisd: %lld task(s) will resume in their own session",
-                  static_cast<long long>(resumable.size()));
-        if (const int n = m_kanban.reclaimStale(0); n > 0)
-            qInfo("jarvisd: reclaimed %d orphaned work item(s) back to pending", n);
-        // E06.06: rows the phone queued into the old Contract C tasks table were
-        // written but never executed. Move every still-queued one into the task
-        // fabric once (the old row is marked migrated) so it runs exactly once.
-        for (const TaskRow &t : m_store.listTasks()) {
-            if (t.state != QStringLiteral("queued"))
-                continue;
-            TaskSpec ts;
-            ts.title = t.text.left(60);
-            ts.prompt = t.text;
-            ts.type = QStringLiteral("user");
-            ts.idempotencyKey = QStringLiteral("contract-c-task:") + t.id;
-            if (t.whenAt > 0)
-                ts.spec.insert(QStringLiteral("not_before"), double(t.whenAt));
-            ts.spec.insert(QStringLiteral("origin"), QStringLiteral("device:") + t.deviceId);
-            if (!m_kanban.create(ts).isEmpty())
-                m_store.updateTaskState(t.id, QStringLiteral("migrated"));
+        const bool recoveryReady = m_kanban.markInterruptedStops() && m_kanban.markInterruptedExecutions();
+        if (!recoveryReady) {
+            qWarning("jarvisd: task recovery unavailable: %s", qPrintable(m_kanban.lastError()));
+            m_kanban.close(); // fail closed: neither actions nor the queue may resume
+        } else {
+            // A claimed row without a session has not started a provider. Only
+            // these undispatched rows can safely re-enter the ready queue.
+            const QStringList resumable = m_kanban.reclaimExpiredLeases(
+                QDateTime::currentMSecsSinceEpoch() + 365LL * 24 * 3600 * 1000);
+            if (!resumable.isEmpty())
+                qInfo("jarvisd: %lld undispatched task(s) returned to the queue",
+                      static_cast<long long>(resumable.size()));
+            if (const int n = m_kanban.reclaimStale(0); n > 0)
+                qInfo("jarvisd: reclaimed %d orphaned work item(s) back to pending", n);
+            // E06.06: rows the phone queued into the old Contract C tasks table were
+            // written but never executed. Move every still-queued one into the task
+            // fabric once (the old row is marked migrated) so it runs exactly once.
+            for (const TaskRow &t : m_store.listTasks()) {
+                if (t.state != QStringLiteral("queued"))
+                    continue;
+                TaskSpec ts;
+                ts.title = t.text.left(60);
+                ts.prompt = t.text;
+                ts.type = QStringLiteral("user");
+                ts.idempotencyKey = QStringLiteral("contract-c-task:") + t.id;
+                if (t.whenAt > 0)
+                    ts.spec.insert(QStringLiteral("not_before"), double(t.whenAt));
+                ts.spec.insert(QStringLiteral("origin"), QStringLiteral("device:") + t.deviceId);
+                if (!m_kanban.create(ts).isEmpty())
+                    m_store.updateTaskState(t.id, QStringLiteral("migrated"));
+            }
+            m_queueTimer = new QTimer(this);
+            m_queueTimer->setInterval(5000);
+            connect(m_queueTimer, &QTimer::timeout, this, &ControlServer::tickWorkQueue);
+            m_queueTimer->start();
         }
-        m_queueTimer = new QTimer(this);
-        m_queueTimer->setInterval(5000);
-        connect(m_queueTimer, &QTimer::timeout, this, &ControlServer::tickWorkQueue);
-        m_queueTimer->start();
     }
     // Proxmox agent -> user notifications (questions / fired pinged rules):
     // cheap no-op while proxmox_machines.json is empty.
@@ -4874,7 +4875,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         return false;
     }
     if (m_pendingTaskStops.contains(sessionId) || *stoppedTask) {
-        if (err) *err = QStringLiteral("This task's stop has not been confirmed; its worker cannot accept another turn.");
+        if (err) *err = QStringLiteral("This task's work or stop has not been confirmed; its worker cannot accept another turn.");
         return false;
     }
     if (!heldDispatch && m_flushingPendingTurns.contains(sessionId)) {
@@ -5792,6 +5793,20 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
 {
     Brain *brain = m_brains.value(sessionId, nullptr);
     const auto row = m_store.get(sessionId);
+    const auto unconfirmedTask = m_kanban.hasUnconfirmedStop(sessionId);
+    if (!unconfirmedTask || (*unconfirmedTask && !m_pendingTaskStops.contains(sessionId))) {
+        if (err) *err = QStringLiteral("This task's outcome has not been confirmed; check its work.");
+        return false;
+    }
+    if (!m_pendingTaskStops.contains(sessionId)) {
+        if (const auto task = m_kanban.findBySession(sessionId)) {
+            const Response stop = dispatchTaskMethod({0, QStringLiteral("task.cancel"),
+                                                      {{QStringLiteral("id"), task->id}}}, false);
+            if (!stop.ok && err)
+                *err = stop.errorMessage;
+            return stop.ok;
+        }
+    }
     const bool managedWorker = row && isManagedNativeWorker(*row);
     if (managedWorker && row->state == QStringLiteral("worker_uncertain")) {
         if (err) *err = QStringLiteral("This worker's previous outcome is unconfirmed. Check its work before retrying.");
@@ -6703,6 +6718,12 @@ Response ControlServer::handleSessionCancel(const Request &req)
         (!target->standingBotId.isEmpty() || (isManagedNativeWorker(*target) &&
           !mayCreateServerWorker(req, target->parentSessionId))))
         return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Open the managed conversation in the app or cancel your own action."));
+    if (const auto task = m_kanban.findBySession(sessionId)) {
+        Request stop = req;
+        stop.method = QStringLiteral("task.cancel");
+        stop.params.insert(QStringLiteral("id"), task->id);
+        return dispatchTaskMethod(stop, false);
+    }
     QString err;
     if (!cancelSession(sessionId, &err))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
@@ -11546,11 +11567,18 @@ Response ControlServer::dispatchQueueMethod(const Request &req)
         if (!w)
             return Response::failure(req.id, QStringLiteral("not_found"),
                                      QStringLiteral("unknown work item"));
-        // Stop a live worker session before flipping the row.
-        if (w->status == QStringLiteral("running") && !w->sessionId.isEmpty()) {
-            QString cerr;
-            cancelSession(w->sessionId, &cerr);
-            m_queueItemBySession.remove(w->sessionId);
+        if (w->status.startsWith(QStringLiteral("stopping_")) ||
+            w->status.startsWith(QStringLiteral("stop_unconfirmed_")) ||
+            w->status == QStringLiteral("execution_unconfirmed"))
+            return Response::failure(req.id, QStringLiteral("unconfirmed"), QStringLiteral("The task outcome has not been confirmed."));
+        // A running worker must use the same confirmed-stop path as task.cancel.
+        if (w->status == QStringLiteral("running")) {
+            Request stop = req;
+            stop.method = QStringLiteral("task.cancel");
+            Response response = dispatchTaskMethod(stop, false);
+            if (response.ok)
+                response.result.insert(QStringLiteral("ok"), true);
+            return response;
         }
         if (!m_kanban.cancel(id))
             return Response::failure(req.id, QStringLiteral("error"),
@@ -11697,7 +11725,7 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         r.insert(QStringLiteral("events"), arr);
         return Response::success(req.id, r);
     }
-    if (w->status.startsWith(QStringLiteral("stopping_")) || w->status.startsWith(QStringLiteral("stop_unconfirmed_")))
+    if (w->status.startsWith(QStringLiteral("stopping_")) || w->status.startsWith(QStringLiteral("stop_unconfirmed_")) || w->status == QStringLiteral("execution_unconfirmed"))
         return Response::failure(req.id, QStringLiteral("stop_pending"),
                                  QStringLiteral("This task's stop has not been confirmed."));
     if (m == QStringLiteral("task.deps")) {
@@ -11814,15 +11842,26 @@ void ControlServer::tickWorkQueue()
         }
     }
 
-    // 2) Reclaim expired leases. They keep session/thread/checkpoint, so the
-    //    claim below RESUMES them in the same session (E06.03).
+    // 2) A lapsed lease is not proof that external work stopped. Only an
+    //    undispatched claim can safely return to the ready queue.
+    if (!m_kanban.markInterruptedExecutions(QDateTime::currentMSecsSinceEpoch())) {
+        qWarning("jarvisd: cannot protect expired tasks: %s", qPrintable(m_kanban.lastError()));
+        return;
+    }
+    for (auto it = m_queueItemBySession.begin(); it != m_queueItemBySession.end();) {
+        const auto item = m_kanban.get(it.value());
+        if (item && item->status == QStringLiteral("execution_unconfirmed"))
+            it = m_queueItemBySession.erase(it);
+        else
+            ++it;
+    }
     for (const QString &id : m_kanban.reclaimExpiredLeases()) {
         for (auto it = m_queueItemBySession.begin(); it != m_queueItemBySession.end(); ++it)
             if (it.value() == id) {
                 m_queueItemBySession.erase(it);
                 break;
             }
-        qInfo("jarvisd: task %s lease expired; it resumes in its own session", qPrintable(id));
+        qInfo("jarvisd: undispatched task %s lease expired; returned to the queue", qPrintable(id));
     }
 
     // 3) Work that waits for a device: re-route with the current device state.
@@ -16229,15 +16268,13 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
         if (cancelSession(sid, &err))
             stoppedSessions.append(sid);
     }
-    // Workers whose sessions were cancelled: record why, so the queue shows it.
+    // Task cancellation updates its own status only after the stop is confirmed.
+    // Do not overwrite a stopping, terminal or still-running task with an error:
+    // that would make an unconfirmed side effect eligible for retry.
     for (auto it = queueBySession.constBegin(); it != queueBySession.constEnd(); ++it) {
         const auto item = m_kanban.get(it.value());
-        if (item && item->status.startsWith(QStringLiteral("stopping_")))
-            continue; // do not turn an unconfirmed stop into retryable work
-        m_kanban.updateStatus(it.value(), QStringLiteral("error"), it.key(),
-                              QStringLiteral("stopped by emergency stop"));
-        m_queueItemBySession.remove(it.key());
-        stoppedItems.append(it.value());
+        if (item && item->status == QStringLiteral("cancelled"))
+            stoppedItems.append(it.value());
     }
     // Anything parked to run later is dropped, not deferred.
     const int heldTurns = int(m_pendingTurns.size() + m_injectionHeld.size());

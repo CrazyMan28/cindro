@@ -450,7 +450,8 @@ void ControlServer::finishAction(const QString &id, const Response &response, in
 bool ControlServer::structuredTurnReady(const QString &sid)
 {
     const auto row = m_store.get(sid);
-    if (row && row->state == QStringLiteral("worker_uncertain"))
+    const auto blockedTask = m_kanban.hasUnconfirmedStop(sid);
+    if (!blockedTask || *blockedTask || (row && row->state == QStringLiteral("worker_uncertain")))
         return false;
     const auto brain = m_brains.value(sid);
     return !m_emergency.isEngaged() && !m_userStopped.contains(sid) &&
@@ -600,7 +601,8 @@ void ControlServer::pumpActions()
         return;
     for (const auto &runnable : m_actions.runnable(128)) {
         const auto runnableSession = m_store.get(runnable.sessionId);
-        if (runnableSession && runnableSession->state == QStringLiteral("worker_uncertain"))
+        const auto blockedTask = m_kanban.hasUnconfirmedStop(runnable.sessionId);
+        if (!blockedTask || *blockedTask || (runnableSession && runnableSession->state == QStringLiteral("worker_uncertain")))
             continue; // never continue work whose interrupted provider outcome is unknown
         int foreground = 0, background = 0;
         for (const auto &id : std::as_const(m_runningActions)) {

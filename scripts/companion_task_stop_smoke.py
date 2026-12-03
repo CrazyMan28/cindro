@@ -77,8 +77,8 @@ async def run(binary):
         worker = await wait_for(second_running, 35)
         if ok(bool(worker), 'second task starts', worker):
             await asyncio.sleep(0.3)
-            answer = await admin.call('task.cancel', {'id':second_id})
-            ok(answer.get('task', {}).get('status') == 'stopping_cancel', 'cancel reports stopping before confirmation', answer)
+            answer = await admin.call('queue.cancel', {'id':second_id})
+            ok(answer.get('task', {}).get('status') == 'stopping_cancel', 'queue cancel reports stopping before confirmation', answer)
             Path(d.home, 'release_interrupt').touch()
             async def cancelled():
                 row = (await admin.call('task.get', {'id':second_id})).get('task', {})
@@ -93,8 +93,8 @@ async def run(binary):
         worker = await wait_for(third_running, 35)
         if ok(bool(worker), 'third task starts', worker):
             await asyncio.sleep(0.3)
-            answer = await admin.call('task.cancel', {'id':third_id})
-            ok(answer.get('task', {}).get('status') == 'stopping_cancel', 'restart test stops before confirmation', answer)
+            answer = await admin.call('session.cancel', {'session_id':worker['session_id']})
+            ok(answer.get('task', {}).get('status') == 'stopping_cancel', 'session cancel stops before confirmation', answer)
             emergency = await admin.call('emergency.stop', {'reason': 'fixture'})
             state = (await admin.call('task.get', {'id': third_id})).get('task', {})
             ok('__error__' not in emergency and state.get('status') == 'stopping_cancel',
@@ -111,6 +111,15 @@ async def run(binary):
             send = await admin.call('session.send', {'session_id': worker['session_id'], 'text':'Do more work'})
             ok(state.get('status') == 'stop_unconfirmed_cancel' and 'not been confirmed' in send.get('__error__', {}).get('message', ''),
                'restart leaves an unconfirmed stop non-runnable', (state, send))
+        fourth_id = (await admin.call('task.create', {'title':'Emergency task', 'prompt':'Investigate another task', 'profile':'coder'}))['id']
+        async def fourth_running():
+            row = (await admin.call('task.get', {'id':fourth_id})).get('task', {})
+            return row if row.get('status') == 'running' and row.get('session_id') and row.get('thread_id') else None
+        if ok(bool(await wait_for(fourth_running, 35)), 'emergency test task starts'):
+            await admin.call('emergency.stop', {'reason':'fixture direct stop'})
+            state = (await admin.call('task.get', {'id':fourth_id})).get('task', {})
+            ok(state.get('status') == 'stopping_cancel', 'emergency stop does not mark a live task retryable', state)
+            Path(d.home, 'release_interrupt').touch()
     except Exception as exc:
         import traceback
         traceback.print_exc()
@@ -131,6 +140,11 @@ async def run_sync(binary):
         if ok(bool(await wait_for(running, 30)), 'CLI fixture task starts'):
             answer = await admin.call('task.hold', {'id': tid})
             ok(answer.get('task', {}).get('status') == 'held', 'CLI task is held after a forced process exit', answer)
+        tid = (await admin.call('task.create', {'title': 'CLI emergency task', 'prompt': 'Long running work', 'profile': 'coder'}))['id']
+        if ok(bool(await wait_for(running, 30)), 'CLI emergency task starts'):
+            await admin.call('emergency.stop', {'reason':'fixture'})
+            state = (await admin.call('task.get', {'id':tid})).get('task', {})
+            ok(state.get('status') == 'cancelled', 'confirmed CLI emergency stop is not overwritten with an error', state)
     except Exception as exc:
         import traceback
         traceback.print_exc()

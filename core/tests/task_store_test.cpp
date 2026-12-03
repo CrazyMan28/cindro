@@ -142,6 +142,20 @@ int main(int argc, char **argv)
           st.get(ida)->status == QStringLiteral("stop_unconfirmed_cancel") &&
           st.hasUnconfirmedStop(QStringLiteral("sess-1")) == std::optional<bool>(true),
           "an interrupted stop remains blocked and is labeled unconfirmed after restart");
+    check(st.updateStatus(ida, QStringLiteral("running")) && st.markInterruptedExecutions() &&
+          st.get(ida)->status == QStringLiteral("execution_unconfirmed") &&
+          st.hasUnconfirmedStop(QStringLiteral("sess-1")) == std::optional<bool>(true),
+          "interrupted dispatched execution is not eligible for replay");
+    check(!st.events(ida).isEmpty() && st.events(ida).last().action == QStringLiteral("execution_unconfirmed"),
+          "interrupted execution is recorded in the task audit trail");
+    check(st.updateStatus(ida, QStringLiteral("running")) && st.renewLease(ida, 60'000) &&
+          st.markInterruptedExecutions(QDateTime::currentMSecsSinceEpoch()) &&
+          st.get(ida)->status == QStringLiteral("running"), "an unexpired lease is preserved");
+    check(st.renewLease(ida, 1), "shorten lease for expiry check");
+    QThread::msleep(5);
+    check(st.markInterruptedExecutions(QDateTime::currentMSecsSinceEpoch()) &&
+          st.get(ida)->status == QStringLiteral("execution_unconfirmed"),
+          "an expired dispatched task remains uncertain rather than replaying");
     st.updateStatus(ida, QStringLiteral("running"));
     check(st.renewLease(ida, 1), "event-driven lease renewal");
     QThread::msleep(5);

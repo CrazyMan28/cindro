@@ -107,7 +107,7 @@ async def smoke(d: Daemon):
     ok(promo.get("__error__", {}).get("code") == "delegation_refused",
        "E06.08 a worker cannot promote work to new top-level tasks", promo.get("__error__"))
 
-    # --- crash mid-task, resume in the same session + thread -------------------------------
+    # --- crash mid-task: preserve the checkpoint without replaying unknown work -----------
     slow = await ctl.call("task.create", {"profile": "coder", "title": "slow job", "prompt": "SLOWJOB: migrate the db"})
     sid_slow = slow["id"]
     running = await wait_for(lambda: _running_with_thread(ctl, sid_slow), 25, 0.3)
@@ -125,19 +125,19 @@ async def smoke(d: Daemon):
     d.start()
     await d.wait_ready()
     ctl = await control(d)
-    resumed = await until_status(ctl, sid_slow, ["done"], 30)
-    ok(bool(resumed), "after the crash the task finishes", resumed and resumed.get("status"))
-    ok(resumed and resumed.get("session_id") == first_session,
-       "E06.03 resumed in the SAME session", (first_session, resumed and resumed.get("session_id")))
+    interrupted = await until_status(ctl, sid_slow, ["execution_unconfirmed"], 15)
+    ok(bool(interrupted), "after the crash the task outcome is unconfirmed", interrupted and interrupted.get("status"))
+    ok(interrupted and interrupted.get("session_id") == first_session and interrupted.get("thread_id") == first_thread,
+       "interrupted work retains its session and thread", interrupted)
     argv = open(os.path.join(d.home, "codex_argv.log")).read().splitlines()
     resume_calls = [l for l in argv if "RESUMING TASK" in l]
-    ok(bool(resume_calls) and first_thread in resume_calls[-1],
-       "E06.03 the resumed turn runs on the SAME brain thread", first_thread)
-    ok(bool(resume_calls) and "schema migrated" in resume_calls[-1] and "ALTER TABLE users" in resume_calls[-1],
-       "E06.03 the resume prompt carries the checkpoint (no side effect repeated)")
-    ok(resumed and resumed.get("attempt") == 2, "attempt counted", resumed and resumed.get("attempt"))
+    ok(not resume_calls, "interrupted work is not automatically replayed", resume_calls)
+    ok(interrupted and interrupted.get("checkpoint", {}).get("step") == "schema migrated" and
+       "ALTER TABLE users" in interrupted.get("checkpoint", {}).get("done", []),
+       "the checkpoint is retained for reconciliation")
+    ok(interrupted and interrupted.get("attempt") == 1, "no extra attempt was claimed", interrupted and interrupted.get("attempt"))
     evs = [e["action"] for e in (await ctl.call("task.events", {"id": sid_slow})).get("events", [])]
-    ok("lease_expired" in evs and "resumed_in_session" in evs, "task audit trail shows the reclaim", evs)
+    ok("execution_unconfirmed" in evs, "task audit trail records the uncertain outcome", evs)
 
     # --- phone task.queue runs once ------------------------------------------------------
     phone, _, _, _ = await pair_device(d, ctl, "phone")

@@ -30,7 +30,8 @@ Item {
         return ({ pending: "Ready", running: "Running", waiting: "Waiting for a device",
                   held: "On hold", blocked: "Blocked", error: "Failed", done: "Done",
                   cancelled: "Cancelled", stopping_hold: "Stopping for hold", stopping_cancel: "Stopping for cancellation",
-                  stop_unconfirmed_hold: "Hold unconfirmed · check work", stop_unconfirmed_cancel: "Stop unconfirmed · check work" })[st] || st
+                  stop_unconfirmed_hold: "Hold unconfirmed · check work", stop_unconfirmed_cancel: "Stop unconfirmed · check work",
+                  execution_unconfirmed: "Outcome unconfirmed · check work" })[st] || st
     }
     function typeLabel(t) {
         return ({ user: "You asked", agent: "Bot's own", side_effect: "Side effect" })[t] || t
@@ -230,7 +231,7 @@ Item {
                         }
                         Widgets.PillButton {
                             label: "Cancel"; danger: true
-                            visible: page.isOpen(row.status) && row.status.indexOf("stopping_") !== 0 && row.status.indexOf("stop_unconfirmed_") !== 0
+                            visible: page.isOpen(row.status) && row.status.indexOf("stopping_") !== 0 && row.status.indexOf("stop_unconfirmed_") !== 0 && row.status !== "execution_unconfirmed"
                             onClicked: bridge.taskAction("cancel", row.tid)
                         }
                     }

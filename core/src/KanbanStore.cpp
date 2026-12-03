@@ -23,7 +23,7 @@ QJsonArray KanbanStore::companionTaskStates(const QString &ownerAgent, int limit
         return states;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT id,status,updated FROM work_queue WHERE owner_agent=? "
-                             "ORDER BY CASE WHEN status IN ('pending','running','waiting','held','blocked','stopping_hold','stopping_cancel','stop_unconfirmed_hold','stop_unconfirmed_cancel') "
+                             "ORDER BY CASE WHEN status IN ('pending','running','waiting','held','blocked','stopping_hold','stopping_cancel','stop_unconfirmed_hold','stop_unconfirmed_cancel','execution_unconfirmed') "
                              "THEN 0 ELSE 1 END, updated DESC, id LIMIT ?"));
     q.addBindValue(ownerAgent);
     q.addBindValue(qBound(1, limit, 25));
@@ -34,7 +34,8 @@ QJsonArray KanbanStore::companionTaskStates(const QString &ownerAgent, int limit
         QStringLiteral("waiting"), QStringLiteral("held"), QStringLiteral("blocked"),
         QStringLiteral("done"), QStringLiteral("error"), QStringLiteral("cancelled"),
         QStringLiteral("stopping_hold"), QStringLiteral("stopping_cancel"),
-        QStringLiteral("stop_unconfirmed_hold"), QStringLiteral("stop_unconfirmed_cancel")};
+        QStringLiteral("stop_unconfirmed_hold"), QStringLiteral("stop_unconfirmed_cancel"),
+        QStringLiteral("execution_unconfirmed")};
     while (q.next()) {
         const QString id = q.value(0).toString();
         if (!safeId.match(id).hasMatch())
@@ -510,6 +511,40 @@ bool KanbanStore::markInterruptedStops()
     return true;
 }
 
+bool KanbanStore::markInterruptedExecutions(qint64 expiredBefore)
+{
+    if (!m_db.transaction()) {
+        m_lastError = m_db.lastError().text();
+        return false;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QString where = QStringLiteral(" WHERE status='running' AND session_id<>''");
+    if (expiredBefore > 0)
+        where += QStringLiteral(" AND lease_until>0 AND lease_until<?");
+    QSqlQuery audit(m_db);
+    audit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) SELECT id,?,'daemon','execution_unconfirmed',? FROM work_queue") + where);
+    audit.addBindValue(now);
+    audit.addBindValue(expiredBefore > 0 ? QStringLiteral("lease expired; outcome unknown") : QStringLiteral("Core restarted; outcome unknown"));
+    if (expiredBefore > 0)
+        audit.addBindValue(expiredBefore);
+    if (!audit.exec()) {
+        m_lastError = audit.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE work_queue SET status='execution_unconfirmed', lease_owner='', lease_until=0, updated=?") + where);
+    q.addBindValue(now);
+    if (expiredBefore > 0)
+        q.addBindValue(expiredBefore);
+    if (!q.exec() || !m_db.commit()) {
+        m_lastError = q.lastError().isValid() ? q.lastError().text() : m_db.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    return true;
+}
+
 bool KanbanStore::setPriority(const QString &id, int priority)
 {
     QSqlQuery q(m_db);
@@ -712,7 +747,7 @@ std::optional<bool> KanbanStore::hasUnconfirmedStop(const QString &sessionId)
     if (!m_db.isOpen())
         return std::nullopt;
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT 1 FROM work_queue WHERE session_id=? AND status IN ('stopping_hold','stopping_cancel','stop_unconfirmed_hold','stop_unconfirmed_cancel') LIMIT 1"));
+    q.prepare(QStringLiteral("SELECT 1 FROM work_queue WHERE session_id=? AND status IN ('stopping_hold','stopping_cancel','stop_unconfirmed_hold','stop_unconfirmed_cancel','execution_unconfirmed') LIMIT 1"));
     q.addBindValue(sessionId);
     if (!q.exec())
         return std::nullopt;
