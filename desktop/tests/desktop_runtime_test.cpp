@@ -141,7 +141,7 @@ int main(int argc, char **argv)
     Bridge bridge;
     bridge.setFrameProvider(provider);
     engine.rootContext()->setContextProperty("bridge", &bridge);
-    engine.rootContext()->setContextProperty("reducedMotionDefault", true);
+    engine.rootContext()->setContextProperty("reducedMotionDefault", false);
     bridge.connectToDaemon();
     REQUIRE(until([&] { return bridge.isConnected(); }));
     QQuickWindow window;
@@ -165,15 +165,22 @@ int main(int argc, char **argv)
     qobject_cast<QQuickItem *>(big.get())->setParentItem(window.contentItem());
     auto *expanded = stream(big.get());
     REQUIRE(expanded);
-    for (int cycle = 0; cycle < 8; ++cycle) {
-        const int beforeLive = liveCaptures, beforeSequence = bridge.botDesktopSeq("exec");
-        REQUIRE(QMetaObject::invokeMethod(big.get(), "show",
+    const auto showExpanded = [&] {
+        return QMetaObject::invokeMethod(big.get(), "show",
             Q_ARG(QVariant, QVariant(QStringLiteral("exec"))),
             Q_ARG(QVariant, QVariant(QStringLiteral("Runtime desktop"))),
             Q_ARG(QVariant, QVariant(QStringLiteral("blob"))),
             Q_ARG(QVariant, QVariant(QStringLiteral("#f4f4f5"))),
             Q_ARG(QVariant, QVariant(QStringLiteral("idle"))),
-            Q_ARG(QVariant, QVariant(QStringLiteral("desk")))));
+            Q_ARG(QVariant, QVariant(QStringLiteral("desk"))));
+    };
+    for (int cycle = 0; cycle < 8; ++cycle) {
+        const int beforeLive = liveCaptures, beforeSequence = bridge.botDesktopSeq("exec");
+        REQUIRE(showExpanded());
+        if (cycle == 0) { // Reopen before close's fade and watch reply finish.
+            REQUIRE(QMetaObject::invokeMethod(big.get(), "close"));
+            REQUIRE(showExpanded());
+        }
         REQUIRE(until([&] { return liveCaptures > beforeLive && bridge.botDesktopSeq("exec") > beforeSequence &&
             expanded->property("live").toBool() && expanded->property("imageWidth").toInt() >= 1400; }));
         REQUIRE(until([&] {
