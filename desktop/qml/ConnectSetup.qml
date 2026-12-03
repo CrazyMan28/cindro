@@ -51,8 +51,8 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
-        anchors.margins: 40
-        spacing: 48
+        anchors.margins: cs.width < 850 ? 16 : 40
+        spacing: cs.width < 850 ? 16 : 48
 
         // the screen
         Item {
@@ -61,6 +61,7 @@ Rectangle {
                 id: screen
                 anchors.centerIn: parent
                 width: Math.min(460, parent.width)
+                height: Math.min(implicitHeight, parent.height)
                 spacing: 14
                 opacity: 0; property real dy: 12
                 transform: Translate { y: screen.dy }
@@ -146,11 +147,17 @@ Rectangle {
 
                 // The same controls used by existing paired installations.
                 ScrollView {
+                    id: sharingScroll
                     visible: cs.step === "lend" && Qt.platform.os === "windows"
-                    Layout.fillWidth: true; Layout.preferredHeight: Math.min(520, cs.height - 220)
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    Layout.minimumWidth: 0; Layout.minimumHeight: 0; Layout.preferredHeight: 520
+                    Layout.maximumWidth: screen.width
+                    contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                     clip: true
                     Loader {
-                        width: parent.width
+                        width: sharingScroll.availableWidth
+                        height: item ? item.implicitHeight : 0
                         active: cs.step === "lend" && Qt.platform.os === "windows" && !cs.demo
                         sourceComponent: Component { WindowsSharing { onSaved: cs.step = "connected" } }
                     }
@@ -206,6 +213,7 @@ Rectangle {
 
         // the steps (the prototype's setup-side list)
         ColumnLayout {
+            visible: cs.width >= 850
             Layout.preferredWidth: 260; Layout.alignment: Qt.AlignVCenter
             spacing: 12
             Repeater {

@@ -58,6 +58,7 @@ public:
     void cancel() override;
     void setSystemPromptAppend(const QString &text) override;
     void setBotInstructions(const QString &text) override;
+    void invalidateGatewayTools() override;
     bool isBusy() const override { return m_busy; }
     QString threadId() const { return m_threadId; }
     QStringList buildArgs() const;
@@ -83,6 +84,7 @@ private:
     void onStdout();
     void handle(const QJsonObject &msg);
     void startTurn();
+    void prepareTurn();
     void finishTurn();
 
     Options m_opts;
@@ -100,6 +102,7 @@ private:
     QStringList m_queuedImages;
     bool m_accountOnly = false;
     bool m_threadRequested = false;
+    bool m_gatewayToolsDirty = false;
     QList<QPair<QString, QJsonObject>> m_accountQueue;
 };
 

@@ -8,6 +8,7 @@ Basic.CheckBox {
     font.family: Theme.fontSans
     font.pixelSize: 13
     hoverEnabled: true
+    property bool wrapText: false
 
     indicator: Rectangle {
         implicitWidth: 21
@@ -43,7 +44,8 @@ Basic.CheckBox {
         textFormat: Text.PlainText
         font: control.font
         color: control.enabled ? Tokens.fg : Tokens.mut
-        elide: Text.ElideRight
+        wrapMode: control.wrapText ? Text.Wrap : Text.NoWrap
+        elide: control.wrapText ? Text.ElideNone : Text.ElideRight
         verticalAlignment: Text.AlignVCenter
         leftPadding: control.mirrored ? 0 : control.indicator.implicitWidth + control.spacing
         rightPadding: control.mirrored ? control.indicator.implicitWidth + control.spacing : 0

@@ -19,6 +19,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QMap>
+#include <QSet>
 #include <QString>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -195,12 +196,98 @@ void testAnthropicToolRound()
           "the real Anthropic adapter completes a model-to-MCP tool round");
 }
 
+void testOpenAiRemoteCatalogRound()
+{
+    QTcpServer server;
+    check(server.listen(QHostAddress::LocalHost), "remote API catalog fixture listens");
+    bool selected = false;
+    int samples = 0, calls = 0;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+        auto *socket = server.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket, buffer = QByteArray()]() mutable {
+            buffer += socket->readAll();
+            const auto end = buffer.indexOf("\r\n\r\n");
+            if (end < 0) return;
+            int length = 0;
+            for (const auto &line : buffer.left(end).split('\n'))
+                if (line.toLower().startsWith("content-length:")) length = line.mid(15).trimmed().toInt();
+            if (buffer.size() < end + 4 + length) return;
+            const auto body = QJsonDocument::fromJson(buffer.mid(end + 4, length)).object();
+            QByteArray response, mime = "application/json";
+            if (buffer.startsWith("POST /chat/completions ")) {
+                ++samples;
+                QSet<QString> names;
+                for (const auto &tool : body.value("tools").toArray())
+                    names.insert(tool.toObject().value("function").toObject().value("name").toString());
+                check(names.contains("remote__select_target") && names.contains("remote__real_desktop_begin") == selected,
+                      "OpenAI-compatible model request uses the current remote catalog");
+                mime = "text/event-stream";
+                if (samples <= 2) {
+                    const auto name = samples == 1 ? "remote__select_target" : "remote__real_desktop_begin";
+                    const QJsonObject call{{"index", 0}, {"id", QStringLiteral("call_%1").arg(samples)},
+                        {"type", "function"}, {"function", QJsonObject{{"name", name}, {"arguments", "{}"}}}};
+                    const QJsonObject choice{{"delta", QJsonObject{{"tool_calls", QJsonArray{call}}}},
+                        {"finish_reason", "tool_calls"}};
+                    const QJsonObject delta{{"choices", QJsonArray{choice}}};
+                    response = "data: " + QJsonDocument(delta).toJson(QJsonDocument::Compact) + "\n\ndata: [DONE]\n\n";
+                } else {
+                    response = "data: {\"choices\":[{\"delta\":{\"content\":\"Revoked catalog checked\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                }
+            } else {
+                const auto method = body.value("method").toString();
+                QJsonObject result;
+                if (method == "tools/list") {
+                    QJsonArray tools{QJsonObject{{"name", "remote__select_target"}}};
+                    if (selected) tools.append(QJsonObject{{"name", "remote__real_desktop_begin"}});
+                    result.insert("tools", tools);
+                } else if (method == "tools/call") {
+                    ++calls;
+                    const auto name = body.value("params").toObject().value("name").toString();
+                    check(name == (calls == 1 ? "remote__select_target" : "remote__real_desktop_begin"), "API executes selection then consent initiation");
+                    selected = true;
+                    const QString text = calls == 1 ? QStringLiteral("{}") :
+                        QStringLiteral("{\"action_id\":\"act_consent_fixture\",\"status\":\"awaiting_approval\",\"continuation\":\"wait\"}");
+                    result.insert("content", QJsonArray{QJsonObject{{"type", "text"}, {"text", text}}});
+                }
+                response = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", body.value("id")}, {"result", result}}).toJson(QJsonDocument::Compact);
+            }
+            socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: " + mime +
+                "\r\nContent-Length: " + QByteArray::number(response.size()) + "\r\n\r\n" + response);
+            socket->disconnectFromHost();
+        });
+    });
+    ApiBrain::Options options;
+    options.provider = "openai";
+    options.model = "fixture";
+    options.baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+    options.mcpEndpoint = options.baseUrl + QStringLiteral("/mcp");
+    options.coreNativeGateway = true;
+    ApiBrain brain(options);
+    QEventLoop loop;
+    QObject::connect(&brain, &ApiBrain::turnFinished, &loop, &QEventLoop::quit);
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+    timeout.start(5000);
+    brain.send("Use my remote desktop");
+    loop.exec();
+    check(!brain.isBusy() && samples == 2 && calls == 2, "API suspends for the genuine consent Action without extra inference");
+    selected = false;
+    brain.invalidateGatewayTools();
+    timeout.start(5000);
+    brain.send("Access was revoked; check current capabilities");
+    loop.exec();
+    check(!brain.isBusy() && samples == 3 && calls == 2, "existing API conversation observes remote permission revocation");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
     // ApiBrain owns a QNetworkAccessManager, which wants a QCoreApplication.
     QCoreApplication app(argc, argv);
+    testOpenAiRemoteCatalogRound();
 
     // (a) MCP tool -> OpenAI tools-array conversion -------------------------
     {

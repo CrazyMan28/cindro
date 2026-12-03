@@ -4504,6 +4504,12 @@ void ControlServer::onTurnFinished(const QString &sessionId)
     }
 #endif
     finishStructuredTurn(sessionId);
+    // A suspended Action retains its task's lease until the continuation.
+    // Once the task has no outstanding work, hand the real device back even
+    // if the model omitted its explicit end tool.
+    if (!m_actions.hasContinuationWork(sessionId))
+        if (const auto row = m_store.get(sessionId); row && !row->providerDeviceId.isEmpty())
+            revokeRemoteLeases(row->providerDeviceId, sessionId);
     scheduleActionPump();
     // The user hit Stop: this turn-end is the cancellation itself, not completion.
     // Do NOT wake a parent, replay a held turn, auto-continue a goal, or resolve a
@@ -5599,8 +5605,12 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             taskId = m_intents.value(sessionId).intentId;
         if (taskId.isEmpty())
             taskId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        if (m_actionTasks.value(sessionId) != taskId)
+        if (m_actionTasks.value(sessionId) != taskId) {
             releaseDesktopTaskInput(sessionId);
+            if (!m_actionTasks.value(sessionId).isEmpty())
+                if (const auto previous = m_store.get(sessionId))
+                    releaseRemoteTarget(*previous);
+        }
         m_actionTasks.insert(sessionId, taskId);
         m_actionObjectives.insert(sessionId, objective);
         m_actionOrigins.insert(sessionId, origin);
@@ -6560,6 +6570,7 @@ Response ControlServer::handleSessionDiagnostics(const Request &req)
     }
     result.insert(QStringLiteral("session_id"), sid);
     result.insert(QStringLiteral("standing_bot_id"), row->standingBotId);
+    result.insert(QStringLiteral("gateway_notification_streams"), m_gatewaySubscribers.value(sid).size());
     result.insert(QStringLiteral("permanent_executive_session_id"), m_store.standingSession(QStringLiteral("exec")));
     result.insert(QStringLiteral("onboarding_session_id"), state.value(QStringLiteral("session_id")));
     result.insert(QStringLiteral("onboarding_phase"), state.value(QStringLiteral("phase")));
@@ -18643,18 +18654,22 @@ void ControlServer::startGateway()
     connect(m_gatewayServer, &QTcpServer::newConnection, this, &ControlServer::onGatewayConnection);
 }
 
+static QByteArray gatewayToolsChangedEvent()
+{
+    return "event: message\ndata: " + QJsonDocument(QJsonObject{
+        {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+        {QStringLiteral("method"), QStringLiteral("notifications/tools/list_changed")}}).toJson(QJsonDocument::Compact) + "\n\n";
+}
+
 void ControlServer::notifyGatewayToolsChanged(const QString &sessionId)
 {
     if (sessionId.isEmpty()) {
         for (auto *brain : std::as_const(m_brains))
-            if (auto *api = qobject_cast<ApiBrain *>(brain))
-                api->invalidateGatewayTools();
-    } else if (auto *api = qobject_cast<ApiBrain *>(m_brains.value(sessionId))) {
-        api->invalidateGatewayTools();
+            brain->invalidateGatewayTools();
+    } else if (auto *brain = m_brains.value(sessionId)) {
+        brain->invalidateGatewayTools();
     }
-    const QByteArray event = "event: message\ndata: " + QJsonDocument(QJsonObject{
-        {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
-        {QStringLiteral("method"), QStringLiteral("notifications/tools/list_changed")}}).toJson(QJsonDocument::Compact) + "\n\n";
+    const QByteArray event = gatewayToolsChangedEvent();
     const auto scopes = sessionId.isEmpty() ? m_gatewaySubscribers.keys() : QStringList{sessionId};
     for (const auto &sid : scopes) {
         const auto row = m_store.get(sid);
@@ -18696,7 +18711,7 @@ void ControlServer::onGatewayConnection()
             const QList<QByteArray> lines = buf->left(he).split('\n');
             const QList<QByteArray> reqLine = lines.value(0).trimmed().split(' ');
             qint64 len = 0;
-            QByteArray auth;
+            QByteArray auth, transportSession;
             for (const QByteArray &l : lines.mid(1)) {
                 const int c = l.indexOf(':');
                 const QByteArray k = l.left(c).trimmed().toLower(), v = l.mid(c + 1).trimmed();
@@ -18710,6 +18725,8 @@ void ControlServer::onGatewayConnection()
                 }
                 else if (k == "authorization")
                     auth = v;
+                else if (k == "mcp-session-id")
+                    transportSession = v;
             }
             if (buf->size() < he + 4 + len)
                 return;
@@ -18720,7 +18737,7 @@ void ControlServer::onGatewayConnection()
                 if (!guard)
                     return; // the client went away while an upstream call ran
                 QTcpSocket *sock = guard.data();
-                const QByteArray status = code == 200 ? "200 OK" : code == 202 ? "202 Accepted"
+                const QByteArray status = code == 200 ? "200 OK" : code == 202 ? "202 Accepted" : code == 204 ? "204 No Content"
                                         : code == 401 ? "401 Unauthorized" : code == 404 ? "404 Not Found"
                                         : code == 405 ? "405 Method Not Allowed" : "400 Bad Request";
                 QByteArray out = "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
@@ -18739,6 +18756,21 @@ void ControlServer::onGatewayConnection()
                                QStringLiteral("gateway call refused for session %1 (wrong / foreign token)").arg(sid));
                 return reply(401, R"({"error":"unauthorized"})");
             }
+            const QString transportId = QString::fromLatin1(transportSession);
+            if (!transportId.isEmpty()) {
+                auto transport = m_gatewayHttpSessions.find(transportId);
+                if (transport == m_gatewayHttpSessions.end() || transport->token != tok)
+                    return reply(404, R"({"error":"unknown_mcp_session"})");
+                transport->lastSeen = QDateTime::currentMSecsSinceEpoch();
+            }
+            if (reqLine.value(0) == "DELETE") {
+                if (transportId.isEmpty())
+                    return reply(400, R"({"error":"mcp_session_required"})");
+                const auto transport = m_gatewayHttpSessions.take(transportId);
+                for (const auto &stream : transport.streams)
+                    if (stream) stream->disconnectFromHost();
+                return reply(204, {});
+            }
             if (reqLine.value(0) == "GET") {
                 const auto row = m_store.get(sid);
                 const auto bot = row ? botRowOf(sid) : std::nullopt;
@@ -18751,10 +18783,18 @@ void ControlServer::onGatewayConnection()
                 if (subscribers.size() >= 8)
                     return reply(400, R"({"error":"too_many_catalog_streams"})");
                 subscribers.append(guard);
+                if (!transportId.isEmpty())
+                    m_gatewayHttpSessions[transportId].streams.append(guard);
                 sock->setReadBufferSize(4096);
                 connect(sock, &QTcpSocket::readyRead, sock, [guard] { if (guard) guard->readAll(); });
                 sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: cindro catalog\n\n");
-                connect(sock, &QTcpSocket::disconnected, this, [this, sid, guard] {
+                // Reconcile changes which occurred before GET connected or
+                // while a previous notification stream was disconnected.
+                sock->write(gatewayToolsChangedEvent());
+                connect(sock, &QTcpSocket::disconnected, this, [this, sid, transportId, guard] {
+                    auto transport = m_gatewayHttpSessions.find(transportId);
+                    if (transport != m_gatewayHttpSessions.end())
+                        transport->streams.removeIf([guard](const auto &stream) { return stream.isNull() || stream == guard; });
                     auto found = m_gatewaySubscribers.find(sid);
                     if (found == m_gatewaySubscribers.end())
                         return;
@@ -18764,28 +18804,56 @@ void ControlServer::onGatewayConnection()
                 });
                 auto *heartbeat = new QTimer(sock);
                 heartbeat->setInterval(20000);
-                connect(heartbeat, &QTimer::timeout, sock, [this, sid, tok, guard] {
+                connect(heartbeat, &QTimer::timeout, sock, [this, sid, tok, transportId, guard] {
                     if (!guard)
                         return;
                     const auto current = m_store.get(sid);
                     const auto owner = current ? botRowOf(sid) : std::nullopt;
                     if (m_gatewayTokens.value(tok) != sid || !current || (owner && owner->archived) ||
-                        m_shuttingDown || guard->bytesToWrite() > 64 * 1024) {
+                        m_shuttingDown || guard->bytesToWrite() > 64 * 1024 ||
+                        (!transportId.isEmpty() && !m_gatewayHttpSessions.contains(transportId))) {
                         guard->disconnectFromHost();
                         return;
                     }
+                    if (!transportId.isEmpty())
+                        m_gatewayHttpSessions[transportId].lastSeen = QDateTime::currentMSecsSinceEpoch();
                     guard->write(": heartbeat\n\n");
                 });
                 heartbeat->start();
                 return;
             }
             if (reqLine.value(0) != "POST")
-                return reply(405, "{}", "Allow: POST, GET\r\n");
+                return reply(405, "{}", "Allow: POST, GET, DELETE\r\n");
             const QJsonObject rpc = QJsonDocument::fromJson(body).object();
             if (!rpc.contains(QStringLiteral("id")))
                 return reply(202, "{}"); // notification
-            const auto send = [reply](const QJsonObject &out) {
-                reply(200, QJsonDocument(out).toJson(QJsonDocument::Compact));
+            QByteArray sessionHeader;
+            if (rpc.value(QStringLiteral("method")) == QStringLiteral("initialize")) {
+                // Both the Rust (Codex) and Python MCP SDKs only subscribe to
+                // standalone GET notifications after a stateful initialize.
+                // The opaque transport ID is not authority: every request must
+                // still authenticate the conversation's audience-bound bearer.
+                const auto now = QDateTime::currentMSecsSinceEpoch();
+                int audienceSessions = 0;
+                for (auto it = m_gatewayHttpSessions.begin(); it != m_gatewayHttpSessions.end();) {
+                    if (!m_gatewayTokens.contains(it->token) || now - it->lastSeen > 30 * 60 * 1000) {
+                        const auto streams = it->streams;
+                        it = m_gatewayHttpSessions.erase(it);
+                        for (const auto &stream : streams)
+                            if (stream) stream->disconnectFromHost();
+                    } else {
+                        audienceSessions += it->token == tok;
+                        ++it;
+                    }
+                }
+                if (audienceSessions >= 32 || m_gatewayHttpSessions.size() >= 512)
+                    return reply(400, R"({"error":"too_many_mcp_sessions"})");
+                const auto id = QUuid::createUuid().toString(QUuid::Id128);
+                m_gatewayHttpSessions.insert(id, {tok, now, {}});
+                sessionHeader = "Mcp-Session-Id: " + id.toLatin1() + "\r\n";
+            }
+            const auto send = [reply, sessionHeader](const QJsonObject &out) {
+                reply(200, QJsonDocument(out).toJson(QJsonDocument::Compact), sessionHeader);
             };
             const QJsonObject out = gatewayHandle(sid, rpc, send);
             if (!out.isEmpty())

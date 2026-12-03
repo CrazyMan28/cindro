@@ -50,6 +50,7 @@ public:
     std::optional<ActionRow> recent(const QString &session, const QString &task,
                                     const QString &hash, qint64 since);
     QVector<ActionRow> list(const QString &session, int limit);
+    QVector<ActionRow> activeForSession(const QString &session);
     QJsonObject counts(const QString &session);
     QVector<ActionRow> runnable(int limit);
     int outstanding(const QString &session);

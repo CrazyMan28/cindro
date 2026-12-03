@@ -39,7 +39,14 @@ QJsonObject remoteTarget(const SessionRow &row)
 bool isRemoteControlTool(const QString &name)
 {
     return name == QStringLiteral("list_devices") || name == QStringLiteral("select_target") ||
-        name == QStringLiteral("wait_for_device") || name == QStringLiteral("use_personal_core");
+        name == QStringLiteral("wait_for_device") || name == QStringLiteral("use_personal_core") ||
+        name == QStringLiteral("list_tools") || name == QStringLiteral("execute_tool");
+}
+
+bool isRemoteLifecycleTool(const QString &name)
+{
+    return name == QStringLiteral("real_desktop_begin") || name == QStringLiteral("real_desktop_end") ||
+        name == QStringLiteral("browser_lend_begin") || name == QStringLiteral("browser_lend_end");
 }
 
 QJsonObject field(const char *type)
@@ -417,6 +424,17 @@ QString ControlServer::remoteDeviceGrant(const SessionRow &row, const QString &d
     auto access = nativeToolAction(row, QStringLiteral("device.status.read"), {});
     access.target = QStringLiteral("device:") + deviceId;
     return decideAction(access, row.id, true).decision == QStringLiteral("deny") ? QString() : allowed;
+}
+
+void ControlServer::releaseRemoteTarget(const SessionRow &row)
+{
+    revokeRemoteLeases({}, row.id);
+    revokeRemoteCalls({}, row.id);
+    // Include old awaiting approvals, not only the most recent history page.
+    // Switching back must never revive authority from a previous selection.
+    for (const auto &action : m_actions.activeForSession(row.id))
+        if (action.tool.startsWith(remotePrefix))
+            dispatchActions({0, QStringLiteral("action.cancel"), {{QStringLiteral("action_id"), action.id}}}, row.id);
 }
 
 QJsonObject ControlServer::remoteDeviceEnvironment(const QJsonObject &report, const QString &environment) const
@@ -823,6 +841,53 @@ QJsonArray ControlServer::remoteDeviceTools(const SessionRow &row)
             {QStringLiteral("device_id"), QStringLiteral("environment")}),
         gatewaySchema(remotePrefix + QStringLiteral("use_personal_core"),
             QStringLiteral("Clear the remote target and return to your personal Core computer."), {})};
+    // CLI backends can retain their initial callable catalog for a whole turn
+    // (or provider thread). Discovery and invocation must remain callable even
+    // when tools/list_changed is delayed or unsupported. These entry points do
+    // not grant authority: every invocation still enters callRemoteDevice's
+    // exact target, schema pin, policy, signed Action and provider consent gates.
+    tools.append(gatewaySchema(remotePrefix + QStringLiteral("list_tools"),
+        QStringLiteral("Discover the current callable schemas on your selected remote environment. Select a device first. "
+                       "Use remote__execute_tool with a returned tool name and its exact inputs, even if that tool is absent from your callable catalog. "
+                       "For a real desktop or Chrome, call the returned consent tool to request local approval before operations; release control when finished."), {}));
+    QJsonObject invocation{{QStringLiteral("device_id"), field("string")}, {QStringLiteral("environment"), field("string")},
+        {QStringLiteral("schema_hash"), field("string")}, {QStringLiteral("operation_key"), field("string")},
+        {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}}},
+        {QStringLiteral("continuation"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+            {QStringLiteral("enum"), QJsonArray{QStringLiteral("wait"), QStringLiteral("notify"), QStringLiteral("silent")}}}}};
+    const QStringList required{QStringLiteral("device_id"), QStringLiteral("environment"), QStringLiteral("schema_hash"),
+        QStringLiteral("operation_key"), QStringLiteral("arguments")};
+    for (const auto &name : {QStringLiteral("real_desktop_begin"), QStringLiteral("real_desktop_end"),
+                            QStringLiteral("browser_lend_begin"), QStringLiteral("browser_lend_end")}) {
+        auto lifecycle = invocation;
+        lifecycle.insert(QStringLiteral("arguments"), QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+            {QStringLiteral("properties"), QJsonObject{}}, {QStringLiteral("additionalProperties"), false}});
+        tools.append(gatewaySchema(remotePrefix + name,
+            name.endsWith(QStringLiteral("begin"))
+                ? QStringLiteral("Request legitimate local consent for the selected remote task. Use the target and schema_hash from remote__list_tools. "
+                                 "Selection or verbal consent does not start a lease. Wait for this Action's completed result before controlling the device.")
+                : QStringLiteral("Release the selected remote task's local control lease. Use the target and schema_hash from remote__list_tools."),
+            lifecycle, required));
+    }
+    invocation.insert(QStringLiteral("tool"), field("string"));
+    auto executeRequired = required;
+    executeRequired.append(QStringLiteral("tool"));
+    tools.append(gatewaySchema(remotePrefix + QStringLiteral("execute_tool"),
+        QStringLiteral("Execute any tool discovered by remote__list_tools on the exact selected environment. "
+                       "Set tool to its returned name without remote__, copy its schema_hash and supply arguments matching its schema. "
+                       "Use a fresh operation_key per intentional call, reuse it only for retries. Keep the Action ID and wait for completion. "
+                       "Desktop and Chrome require the local consent begin tool first and the end tool when finished."), invocation, executeRequired));
+    for (const auto &entry : selectedRemoteDeviceTools(row)) {
+        const auto tool = entry.toObject();
+        if (!isRemoteLifecycleTool(tool.value(QStringLiteral("name")).toString().mid(remotePrefix.size())))
+            tools.append(tool);
+    }
+    return tools;
+}
+
+QJsonArray ControlServer::selectedRemoteDeviceTools(const SessionRow &row)
+{
+    QJsonArray tools;
     const auto &id = row.providerDeviceId;
     const auto &environmentId = row.providerEnvironment;
     const auto report = m_deviceProviders.value(id).report;
@@ -871,6 +936,22 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     const auto desktop = m_agentDesktops.info(row.id);
     const QString personal = !m_settings.letJarvisUseComputer() ? QStringLiteral("denied") :
         desktop.up ? QStringLiteral("ready") : desktop.suspended ? QStringLiteral("sleeping") : desktop.state;
+    if (tool == QStringLiteral("list_tools")) {
+        if (!args.isEmpty())
+            return remoteError("bad_arguments", "Listing selected tools takes no arguments.");
+        return Response::success(0, {{QStringLiteral("selected"), remoteTarget(row)},
+            {QStringLiteral("tools"), selectedRemoteDeviceTools(row)},
+            {QStringLiteral("invocation_tool"), remotePrefix + QStringLiteral("execute_tool")},
+            {QStringLiteral("guidance"), QStringLiteral("Select an authorized device environment, then use these exact schemas through remote__execute_tool. "
+                "For windows_real request local consent with real_desktop_begin, then bind the foreground window before input and end with real_desktop_end. "
+                "For windows_chrome use browser_lend_begin and browser_lend_end. Wait for completed Actions; never ask the user to approve a prompt you have not initiated.")}});
+    }
+    if (tool == QStringLiteral("execute_tool")) {
+        const auto name = args.take(QStringLiteral("tool"));
+        if (!name.isString() || name.toString().isEmpty() || isRemoteControlTool(name.toString()))
+            return remoteError("bad_arguments", "Choose an operation returned by remote__list_tools.");
+        return callRemoteDevice(row, name.toString(), args, execution);
+    }
     if (tool == QStringLiteral("list_devices")) {
         if (!args.isEmpty())
             return remoteError("bad_arguments", "Listing devices takes no arguments.");
@@ -901,6 +982,7 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         if (!row.providerDeviceId.isEmpty()) {
             if (!m_store.setRemoteTarget(row.id, {}, {}))
                 return remoteError("store_error", "Core could not return this conversation to its personal computer.");
+            releaseRemoteTarget(row);
             notifyGatewayToolsChanged(row.id);
         }
         return Response::success(0, {{QStringLiteral("environment"), QStringLiteral("personal_core")},
@@ -940,11 +1022,16 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
             return remoteError("bad_arguments", "Select a device ID and environment ID.");
         if (!m_store.setRemoteTarget(row.id, id, environmentId))
             return remoteError("store_error", "Core could not save this conversation's selected target.");
+        if (remoteTarget(row) != target)
+            releaseRemoteTarget(row);
         notifyGatewayToolsChanged(row.id);
         auto result = target;
         result.insert(QStringLiteral("state"), live.generation.isEmpty() ? QStringLiteral("offline") :
             live.report.isEmpty() ? QStringLiteral("connecting") : !pinned ? QStringLiteral("quarantined") :
             ready ? QStringLiteral("ready") : QStringLiteral("unavailable"));
+        result.insert(QStringLiteral("next_step"), QStringLiteral("Call remote__list_tools to obtain this environment's current schemas. "
+            "Use remote__execute_tool for every discovered operation even if it is absent from your callable catalog. "
+            "Begin local consent before controlling a real desktop or Chrome, and release control when finished."));
         return Response::success(0, result);
     }
     if (tool == QStringLiteral("wait_for_device")) {
@@ -988,7 +1075,7 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         (mode != QStringLiteral("wait") && mode != QStringLiteral("notify") && mode != QStringLiteral("silent")) ||
         QJsonDocument(args).toJson(QJsonDocument::Compact).size() > 64 * 1024)
         return remoteError("bad_arguments", "Supply the pinned schema, exact target, arguments and a unique operation key.");
-    if (!execution && remoteTarget(row) != target)
+    if (remoteTarget(row) != target)
         return remoteError("target_changed", "Select this exact remote target before continuing.");
     const auto descriptor = findTool(environment, tool);
     const auto pin = m_toolPins.value(pinKey(id)).toObject();
