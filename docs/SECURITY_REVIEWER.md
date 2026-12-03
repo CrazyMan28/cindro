@@ -29,8 +29,10 @@ require approval. The interface reports the actual activation and health state.
 An administrator can deactivate review without an additional approval because
 that direction removes automatic authority.
 
-New HTTP reviewer credentials have their own encrypted slot for the selected
-endpoint. Saving a reviewer key does not replace the keys used by acting bots.
+New HTTP reviewer credentials have their own slot for the selected endpoint in
+the existing settings secret store. It uses OS protection where available;
+headless systems without a Secret Service retain the existing plaintext file
+with mode 0600. Saving a reviewer key does not replace the keys used by acting bots.
 Upgraded profiles can retain their original shared provider key for the same
 endpoint; entering a new reviewer key switches that profile to its dedicated
 slot. Changing endpoints never forwards a legacy credential to the new service.
@@ -39,7 +41,7 @@ Supported providers use their real existing execution paths:
 
 | Provider | Execution and credentials |
 | --- | --- |
-| OpenAI, Anthropic, Gemini | One tool-less HTTP request from Core; encrypted settings credentials |
+| OpenAI, Anthropic, Gemini | One tool-less HTTP request from Core; existing settings secret store as described above |
 | OpenAI-compatible / local model | Chat-completions endpoint; HTTPS or literal loopback HTTP; endpoint-scoped secret |
 | Codex CLI | Core service user's CLI sign-in; isolated temporary directory, ignored user configuration, tools and web search disabled |
 | Claude CLI | Authenticated paired desktop with Claude Code installed; no tools, MCP configuration or session persistence; bounded timeout |

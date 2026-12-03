@@ -72,6 +72,13 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      - name: Verify checkout metadata for build tools
+        run: |
+          # checkout's safe.directory entry uses its temporary HOME. Later
+          # container steps need the same exact workspace in their own config.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" status --porcelain >/dev/null
+
       - name: Derive version
         id: ver
         run: |

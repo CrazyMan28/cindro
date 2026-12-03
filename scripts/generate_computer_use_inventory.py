@@ -46,6 +46,12 @@ NATIVE_REPLACEMENTS = {
     "session_search": "native__conversation_search within the current conversation",
     "history_expand": "native__conversation_search within the current conversation. Exact message sequence expansion needs a typed adapter.",
     "context_budget": "native__context_budget",
+    "enter_plan_mode": "native__enter_plan_mode restricts only the originating conversation",
+    "exit_plan_mode": "native__exit_plan_mode lifts only the caller's self-imposed restriction; inherited and user restrictions remain",
+    "present_plan": "native__present_plan binds signed approval to the exact current task, policy revision and complete proposal",
+    "todo_write": "native__todo_write persists an owned task checklist; presentation never grants authority",
+    "todo_read": "native__todo_read reads the originating conversation's current-task checklist",
+    "todo_clear": "native__todo_clear clears only the originating conversation's checklist",
     "session_context": "The model can use native__memory_search and native__workspace_list independently.",
     "calendar_suggest": "native__calendar_suggest",
     "connector_query": "Typed native__calendar_events, gmail_recent, drive_recent, github_pulls, github_pull, canvas_courses and canvas_assignments cover scoped reads.",
@@ -196,6 +202,7 @@ NATIVE_POLICIES = {
     "Actions": "Originating conversation and live action authorization",
     "Clock": "Authenticated conversation",
     "Permissions": "Authenticated bot with signed authorization for grant changes",
+    "Planning": "Own conversation and current signed task; inherited restrictions remain. Plan approval binds the exact task, proposal and policy revision. Checklists grant no authority.",
 }
 
 
@@ -431,7 +438,8 @@ def windows_rows(tools, shared, catalog):
 
 def native_rows(natives):
     for name, purpose, method, family in natives:
-        operating_system = "Unix Core" if name == "github_submit_changes" else "Linux/Windows Core"
+        operating_system = ("Linux Core" if family == "Coding" else
+                            "Unix Core" if name == "github_submit_changes" else "Linux/Windows Core")
         yield (item("native__" + name), concise(purpose), operating_system, item(method), "Supported by Core",
                NATIVE_POLICIES[family], "Authenticated MCP, actual Core/resource state and denied role")
 

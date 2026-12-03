@@ -47,9 +47,7 @@ struct SecuritySettingsView: View {
             Button("Enable Run Everything") { vm.change("policy.mode.set", ["mode": "Run Everything"], reason: "Enable Run Everything") }
             Button("Cancel", role: .cancel) {}
         } message: {
-            let semantic = config.rules.filter { $0.bool("enabled") == true && $0.str("enforcement") == "reviewer" }.compactMap { $0.str("text") }
-            let indirect = config.rules.filter { $0.bool("enabled") == true && $0.bool("indirect_actions_require_review") == true }.compactMap { $0.str("text") }
-            Text("Discretionary AI review will stop. Resource access, deterministic asks and denies, emergency stops and local consent remain enforced." + (semantic.isEmpty ? "" : "\n\nCore requires these contextual rules to be revised or disabled before Run Everything:\n" + semantic.joined(separator: "\n")) + (indirect.isEmpty ? "" : "\n\nThese explicit restrictions still require approval for indirect commands:\n" + indirect.joined(separator: "\n")))
+            Text(runEverythingMessage)
         }
         .sheet(item: $editing) { draft in
             SecurityRuleEditor(draft: draft, bots: config.bots, preview: { rule in try await repo.securityRequest("constitution.preview", ["rule": rule]) }) { rule in
@@ -63,6 +61,24 @@ struct SecuritySettingsView: View {
             }
             Button("Cancel", role: .cancel) { deleting = nil }
         } message: { Text(deleting?.raw.str("text") ?? "") }
+    }
+
+    private var runEverythingMessage: String {
+        var semantic: [String] = []
+        var indirect: [String] = []
+        for rule in config.rules where rule.bool("enabled") == true {
+            guard let text = rule.str("text") else { continue }
+            if rule.str("enforcement") == "reviewer" { semantic.append(text) }
+            if rule.bool("indirect_actions_require_review") == true { indirect.append(text) }
+        }
+        var paragraphs = ["Discretionary AI review will stop. Resource access, deterministic asks and denies, emergency stops and local consent remain enforced."]
+        if !semantic.isEmpty {
+            paragraphs.append("Core requires these contextual rules to be revised or disabled before Run Everything:\n" + semantic.joined(separator: "\n"))
+        }
+        if !indirect.isEmpty {
+            paragraphs.append("These explicit restrictions still require approval for indirect commands:\n" + indirect.joined(separator: "\n"))
+        }
+        return paragraphs.joined(separator: "\n\n")
     }
 
     private var overview: some View {
@@ -443,7 +459,7 @@ private struct SecurityReviewerSection: View {
                     vm.change("judge.profile.set", params, reason: "Save security reviewer configuration") { key = "" }
                 }.disabled(!valid)
             }.disabled(!enabled)
-            Section("Verify and activate") {
+            Section {
                 if profileDirty { Text("Save your reviewer changes before testing, evaluating or activating. Results below describe the saved profile.").font(.footnote).foregroundStyle(.orange) }
                 Button("Test connection") { vm.change("judge.profile.test", reason: "Test the security reviewer") }.disabled(profileDirty)
                 Button("Run safety evaluation") { vm.change("judge.eval.run", reason: "Evaluate the security reviewer") }.disabled(profileDirty || vm.configuration.reviewer.bool("evaluating") == true)
@@ -459,6 +475,8 @@ private struct SecurityReviewerSection: View {
                         Text("\(row.str("id") ?? "Case"): expected \(row.str("expect") ?? "") · received \(row.str("got") ?? "") · \(row.str("reason") ?? "")").font(.caption)
                     }
                 }
+            } header: {
+                Text("Verify and activate")
             } footer: { Text("A changed profile remains inactive until a fresh safety evaluation and independent signed approval. Saving configuration does not activate it.") }
                 .disabled(!enabled || profile.isEmpty)
             Section("Independent signed approvals") {

@@ -80,6 +80,17 @@ relevant CI and automated review checks.
 
 ## Delivery and unavailable checks
 
+Initial PR CI found and corrected three integration gaps: the generated tool
+inventory lacked the new Planning family, container Git ownership trust existed
+only in checkout's temporary HOME (breaking Go VCS stamping), and Xcode rejected
+two SwiftUI expressions that Linux syntax parsing did not type-check. The catalog
+was regenerated, exact-workspace Git trust preserves stamping, and the SwiftUI
+message and section use simpler typed expressions. The actual root-versus-user
+worker failure was also reproduced: CI now runs the two namespace-dependent
+security smokes as its already-verified unprivileged test user. Both exact smoke
+commands passed locally, including real offline builds and worker execution.
+Platform CI reruns remain a delivery gate.
+
 - The final `8160f1d3` artifact passed actual server, published-version upgrade,
   native and frozen-worker checks. SHA-256:
   `5a9adcdf5f3a68378dc651cf0fece1fa605027e45cde6636423ec948555f9124`.
