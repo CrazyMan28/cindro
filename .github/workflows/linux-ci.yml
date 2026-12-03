@@ -167,9 +167,9 @@ jobs:
           PYTHONPATH: ""
         run: |
           python3 -m pip install uv
-          python3 -m venv --system-site-packages /tmp/cindro-relay-engine
+          python3 -m venv --system-site-packages computer-use/.venv
           runuser -u cindro-test -- python3 scripts/desktop_relay_smoke.py \
-            --jarvisd "$GITHUB_WORKSPACE/build/daemon/jarvisd" --engine-venv /tmp/cindro-relay-engine
+            --jarvisd "$GITHUB_WORKSPACE/build/daemon/jarvisd" --engine-venv "$GITHUB_WORKSPACE/computer-use/.venv"
 
   # ---------------------------------------------------------------------------
   # Redesign gates (E01/E02). Small, independent jobs; the build-test job above is unchanged.
