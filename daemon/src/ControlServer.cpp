@@ -5182,12 +5182,18 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         return true;
     }
 
+    // Only a user turn that is actually starting rearms continuation. A
+    // queued or refused follow-up must not extend an in-flight task's budget.
+    if (turnSource == QStringLiteral("user"))
+        if (const auto row = m_store.get(sessionId); row && row->continuationCount > 0)
+            m_store.setContinuationCount(sessionId, 0);
+
     if (!turnZone.isEmpty())
         m_clientTimeZones.insert(sessionId, turnZone);
 
     // Assign the new intent only when its turn starts; a message arriving on
     // another device must not alter the permissions of the in-flight turn.
-    if ((canonical || managedWorker) && !turnSource.isEmpty()) {
+    if ((canonical || managedWorker || (!onboarding && turnSource == QStringLiteral("user"))) && !turnSource.isEmpty()) {
         m_sessionSchedule.remove(sessionId);
         if (structured) {
             const auto first = m_structuredTurnEvents.value(sessionId).first().toObject();
@@ -6630,10 +6636,6 @@ Response ControlServer::handleSessionSend(const Request &req)
     const QStringList images = decodeSendImages(
         req.params.value(QStringLiteral("images")).toArray(), sessionId);
 
-    // A REAL user turn re-arms the auto-continuation budget (jarvis#76 item 9):
-    // the cap bounds unattended runs, not conversations the user is driving.
-    if (auto r = m_store.get(sessionId); r && r->continuationCount > 0)
-        m_store.setContinuationCount(sessionId, 0);
     // sendToSession clears the Stop latch only after its admission checks pass.
 
     QString err;
@@ -6641,8 +6643,6 @@ Response ControlServer::handleSessionSend(const Request &req)
         return Response::failure(req.id, QStringLiteral("emergency_stop"),
                                  QStringLiteral("emergency stop is engaged; call "
                                                 "emergency.resume first"));
-    if (human && m_store.standingBot(sessionId).isEmpty())
-        noteIntent(sessionId, text, QStringLiteral("user"));
     QString disposition;
     if (!sendToSession(sessionId, text, images, &err, human ? QStringLiteral("user") :
                        workerParent ? QStringLiteral("worker") : QString(), {}, false, {},
