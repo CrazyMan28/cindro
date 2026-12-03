@@ -141,7 +141,7 @@ panels (`ui-settings.js` `SETS`, `LSettings`, `SetPane`). On Android the rows li
 | R1 | Appearance — Simple or detailed, motion, start-up | `SAppearance` | [ ] | [ ] | [ ] |
 | R2 | Bot Studio — Looks and personalities (live preview of every state; no animation picker) | `SBots` | [ ] | [ ] | [ ] |
 | R3 | Models — Who thinks with what, where | `SModels` | [ ] | [ ] | [ ] |
-| R4 | Permissions — Auto mode, your rules, the security judge | `SPerms` | [ ] | [ ] | [ ] |
+| R4 | Permissions — Auto mode, your rules, the security judge | `SPerms` | [x] | [ ] | [ ] |
 | R5 | Devices — Server, laptop, phone over Tailscale | `SDevices` | [ ] | [ ] | [ ] |
 | R6 | Bot desktops — Own desktop per bot, caps, profiles | `SDesks` | [ ] | [ ] | [ ] |
 | R7 | Files & sync — Folders each bot can use | `SFiles` | [ ] | [ ] | [ ] |
@@ -157,6 +157,13 @@ panels (`ui-settings.js` `SETS`, `LSettings`, `SetPane`). On Android the rows li
 | R17 | Server setup — The cindro-core VM | `SServer` | [ ] | [ ] | [ ] |
 
 ## Android only
+
+R4 Linux evidence: [security UI verification](../security-overhaul/UI_VERIFICATION.md)
+records the compiled desktop connected to an actual disposable Core, normal PIN
+unlock, configure/test/evaluate/signed activation, global inheritance, Ask and
+restart persistence. The independent UI review also reran 50 rendered QML tests.
+Windows native and Android app acceptance remain unchecked pending their platform
+jobs; shared QML checks and Android unit tests alone do not establish those passes.
 
 | # | Item | Prototype reference | A |
 |---|---|---|---|

@@ -1,36 +1,100 @@
 # Security overhaul verification
 
-Status: **in progress**. This is an evidence log, not a completion claim.
+Implementation and available local and packaged verification are complete.
+PR/CI delivery is tracked below; platform and hardware
+limits are explicit, rather than counted as passes.
 
-## Environments
+## Environments and checkpoints
 
-- Source base `main` at `9302957c`; implementation branch `feat/security-autonomy-overhaul`.
-- Cloud host: Debian 13, task-owned checkout, Python 3.12.
-- Disposable `cindro-build` container: Fedora 44, Qt 6.11, repository Linux CI dependencies.
-- Disposable `cindro-package` container: Fedora 42, Qt 6.10.2, glibc 2.41 release baseline.
-- No production Core, personal computer, phone or account configuration changed.
+- Base: `origin/main` at `9302957c`, including merged device fix #775. Fetched
+  again before delivery; the branch had no missing main commits.
+- Implementation: `feat/security-autonomy-overhaul`. Production source checkpoint
+  `8160f1d3` includes the final publication restriction, truthful opaque-operation
+  metadata, primary approval setup and normal local-project entry fixes.
+- Disposable Fedora 44 / Qt 6.11 build and Fedora 42 / Qt 6.10.2 release build.
+  Actual namespace/compositor tests run as UID 1000 in a disposable container
+  with the Linux CI outer permissions; production inner confinement stays on.
+- Debian trixie runs the extracted AppImage with its bundled libraries.
+- No production Core, personal computer, phone, account or published release was
+  modified. No merge is authorized.
 
-## Completed checks
+## Executed checks
 
-| Check | Result | Scope |
-| --- | --- | --- |
-| Focused engine policy/scanner/phone tests | 101 passed | Authoritative decisions, failure paths, explicit phone restriction and per-call mode isolation |
-| Full host engine suite, `env -u PYTHONPATH CC=gcc CXX=g++ uv run --with pytest python -m pytest -q` in computer-use | 1170 passed, 79 skipped | Host lacks Sway/grim; managed host Chromium cannot load test extension; browser and desktop acceptance run separately in disposable environment |
-| Design and acceptance harness unit tests | 27 passed | Existing design/trace harness regression |
-| `scripts/acceptance/trace.py` | TRACE OK, no unmapped criteria | Existing 90 plan items; does not claim pending product acceptance is complete |
-| `design/gen_tokens.py --check` | Up to date | Generated visual identity unchanged |
-| Desktop and engine capability inventories | Current | Generated catalog/schema consistency |
+| Check | Actual result and scope |
+| --- | --- |
+| Native Release build | Complete Core, daemon, sidebar and test targets built. Metadata/source-only increments were rebuilt coherently; early mixed-header artifacts were discarded. |
+| Full CTest, unprivileged with real namespace support | **79 passed, zero failures/skips**, 265.79 s. Includes actual workspace process tests, daemon token/scope gates and compiled desktop runtime. Log: `/workspace/scratch/cindro-ctest-isolated-final.log`. |
+| Affected CTests after final reviewer metadata correction | **6 passed**, 32.66 s: Judge, PolicyEngine, legacy trust policy, Engine gate, server worker workspace and desktop runtime. The new test rejects a false harmless-operation hint for opaque read-shaped MCP tools. |
+| Integrated mode/rule/reviewer/persistence smokes | Modes 23, rules 34, judge 49 and rule persistence 9 checks passed against real disposable Core. Guided HTTP evaluation and signed activation use deterministic provider fixtures. Rules smoke passed again after the metadata correction. |
+| Security settings and bound approvals | All pass: passive Engine socket receives no private broadcasts; retired raw authority RPCs refused; reviewer credentials do not configure acting provider pools; Plan diagnostics; paired-phone configuration; redaction; stale policy/task, substitution and replay refusals. |
+| Autonomy, independent proof, planning and Proxmox | All pass. Actual enrolled signed transport; reviewer Allow/Deny/Escalate; current-task/revision binding; exact one-use configuration proof; credential endpoint hard denials; parent-only contextual rules enforced for workers; worker completion retains original signed intent and stale results cannot resurrect it. |
+| Local coding | **32 checks passed**, all three Codex/Claude/API protocol adapters perform actual scoped reads/writes. Real unprivileged offline Make build/tests passed. Traversal, credentials, empty/unsigned scope, scope changes, replay, inode replacement and restart tested. |
+| Existing integrated runtime and GUI regression suites | **15 suites, 412 passing assertions**, including actual Core desktop relay with real engine/compositor, two authenticated viewers, separate bot audiences, native/phone frames and capacity handling. See [RUNTIME_VERIFICATION.md](RUNTIME_VERIFICATION.md) and retained result index/logs. |
+| Desktop UI | **50 production QML tests** pass with real mouse/keyboard input; size matrix 320×600 through 1440×900 and additional 1.5×/2× runs. Shared Windows QML checks: 6 pass. These are rendered fixtures, separately labeled. |
+| Actual compiled desktop and Core | Normal PIN setup/unlock, configure/test/evaluate/signed activate, inheritance, Ask and restart; fresh Archive → New project chat → real directory picker → exact scoped project → composer task/new task/resume; PIN change and restart persistence passed. Actual images were viewed, and locked initial captures were replaced. See [UI_VERIFICATION.md](UI_VERIFICATION.md) and native evidence JSON. |
+| Engine suite | Full host baseline **1170 passed / 79 environment skips**; focused policy/scanner/phone set **102 passed**. Host skips are not counted as platform passes. Real browser/desktop checks follow. |
+| Real Chromium and bundled extension | **58 passed / 4 intentional adapter skips**, unprivileged actual Chromium against fixture pages, not personal browsing. |
+| Real desktop confinement | **55 passed, zero skips**, actual namespaces/private procfs and Chromium sandbox protection. |
+| Real Sway capture, workspaces, personal controls and advanced input | **69 passed, zero skips**. Separate-namespace observation exercised 15 real MCP tools; signed LibreOffice workflows exercised 20 tools and actual output files. |
+| Packaging regression suite | **164 passed / 4 opt-in desktop skips**; those real desktop cases were separately enabled in the 55-test confinement run. Includes real watchdog restart and real PowerShell inventory verification. Focused installer/source/worker tests also pass; counts overlap, not additive. |
+| Actual AppImage and published upgrade | Fedora 42 artifact built, all 22 support assets and six peers checked. Debian Qt/server/private engine/frozen workers/Outpost authority and real npm Codex startup passed. Actual v0.12.168 → new packaged Core preserved restrictions, reviewer, identities, credentials and history; inheritance/deny persisted after restart. 688 ELFs: maximum glibc 2.39, below baseline 2.41. Final refresh after the last source fixes is recorded in [packaging evidence](../SECURITY_AUTONOMY_PACKAGING.md). |
+| Packaged native model/desktop pipeline | With bundled Qt, actual npm Codex against a local deterministic Responses endpoint: catalog isolation, signed setup changes, restart of the same provider thread, real desktop screenshot and durable attachment, specialist identity and separate computer all passed. Namespace confinement is independently verified above. |
+| Android | Production debug APK built; **82 unit tests** pass. The actual Core mobile stdio relay and authoritative mode read/write roundtrip pass. Local software emulator repeatedly hit Android framework watchdogs; native app acceptance is wired to accelerated CI and is not claimed locally. |
+| Web / extension / iOS | TypeScript, five Bun tests and production web build pass; production frontend fixture acceptance and 12 viewport images pass, including dirty-draft and fresh-preview guards. 47 Swift files parse; Xcode/typechecking and hardware remain platform checks. See [MOBILE_VERIFICATION.md](MOBILE_VERIFICATION.md). |
+| Design and traceability | 27 design/acceptance-harness tests pass, generated tokens/catalogs current, trace has no unmapped criteria. Structural trace success is not a substitute for the product evidence above. |
 
-## Running or outstanding
+## Controlled before/after interruption comparison
 
-- Integrated C++ Release build, full CTest, runtime smoke suites and fixes.
-- Rendered production UI interactions, viewport/scaling and real Bridge/Core changes.
-- Native reviewer/rule/mode/intent/gateway acceptance including independent verdicts.
-- Actual packaged Linux build and upgrade from verified published v0.12.168.
-- Windows/Android/iOS builds and available installer checks.
-- Independent complete-diff architecture, security, product and UI reviews.
-- PR checks and relevant automated review findings.
+The same three ordinary operations used a real Core and signed enrolled remote
+transport, explicit existing resource grants, pinned tool schemas and a
+working independent reviewer. Acting model, reviewer and OS are deterministic
+protocol fixtures.
 
-See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the full completion gates. Provider,
-device and model fixtures must remain clearly distinguished from real vendor
-inference, physical local consent, and installed-product verification.
+| Version | Reviewer calls | Manual approvals required | Operations completed without a supplied human signature |
+| --- | ---: | ---: | ---: |
+| Verified published v0.12.168 | 3 | 3 | 0 |
+| Overhaul | 3 | 0 | 3 |
+
+The old release still asked after an Allow verdict; the new pipeline executes
+that verdict inside established access. This is a representative controlled
+regression, not a general claim of zero unsafe decisions, zero latency, or live
+vendor-model accuracy. Sanitized [before](evidence/approval-before.json) and
+[after](evidence/approval-after.json) JSON include binary hashes and measured
+counters. Both batches stored three distinct verdicts; these are cache entries,
+not cache hits. Cache reuse/invalidation has separate 49-check reviewer coverage.
+Fixture mean reviewer latency was 9.67 ms before and 3.67 ms after, with only three
+samples each; these numbers do not measure vendor or production performance.
+The new Core accounted for three calls and 17,347 reserved/estimated tokens;
+the old release did not expose usage counters. The fixture has no configured
+token price, so its zero cost estimate is not an invoice or a free-inference
+claim. The broader suites retain denial, explicit Ask, revocation,
+local consent, substitution, stale-task and untrusted-metadata assertions.
+
+## Independent reviews
+
+Architecture/implementation, security/authorization, product/acceptance and
+UI/UX subagents inspected the complete change and followed up after corrections.
+All returned no remaining actionable findings. [REVIEW.md](REVIEW.md) records
+findings, corrections and executed verification. Final delivery still includes
+relevant CI and automated review checks.
+
+## Delivery and unavailable checks
+
+- The final `8160f1d3` artifact passed actual server, published-version upgrade,
+  native and frozen-worker checks. SHA-256:
+  `5a9adcdf5f3a68378dc651cf0fece1fa605027e45cde6636423ec948555f9124`.
+  [Artifact metadata and compact logs](evidence/packaging/final8160-artifact.json)
+  preserve its exact source identity and test scope.
+- Open/attach the PR targeting main; inspect and fix relevant CI and automated
+  findings. Windows native installation, accelerated Android application
+  acceptance and Xcode execution belong to those platform jobs.
+- Physical device-local consent, Secure Enclave/Keystore behavior and live vendor
+  inference were not tested on personal hardware or accounts. Debug same-key
+  reinstall is not published Android release-signing continuity.
+- Standalone Windows Core has no safe Unix project broker/Linux recipe sandbox;
+  local editing/builds require a connected Linux Core. This visible limitation
+  is not claimed as local-coding parity. Unisolated host execution stays closed.
+
+Record pending or externally unavailable results accurately. See
+[IMPLEMENTATION.md](IMPLEMENTATION.md) for delivery gates and preserved original
+requirements.

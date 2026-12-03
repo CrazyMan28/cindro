@@ -24,6 +24,30 @@ from onboarding_smoke import turn, until
 from smoke_lib import Daemon, admin_allow, control
 
 
+USAGE_FIELDS = ('calls', 'tokens', 'estimated_cost_usd')
+METRIC_FIELDS = ('judge_calls', 'judge_valid', 'judge_allow', 'judge_deny', 'judge_escalate',
+                 'judge_input_tokens', 'judge_output_tokens', 'judge_mean_latency_ms',
+                 'judge_estimated_cost_usd')
+
+
+def numeric_fields(value, names):
+    """Publish only measured primitive counters, never profiles or verdicts."""
+    if not isinstance(value, dict):
+        value = {}
+    return {name: value[name] for name in names
+            if isinstance(value.get(name), (int, float)) and not isinstance(value[name], bool)}
+
+
+async def observability(admin):
+    status = await admin.call('judge.status')
+    decisions = await admin.call('policy.decisions', {'limit': 1})
+    return {
+        **numeric_fields(status, ('cached_verdicts',)),
+        'usage': numeric_fields(status.get('usage'), USAGE_FIELDS),
+        'policy_metrics': numeric_fields(decisions.get('metrics'), METRIC_FIELDS),
+    }
+
+
 async def probe(args):
     extra = {'JARVIS_ROLE': 'server', 'JARVIS_DEVICE_HEARTBEAT_MS': '600'}
     if args.library_path:
@@ -78,6 +102,7 @@ async def probe(args):
         descriptor = next(tool for env in (await state())['environments'] if env['id'] == 'fixture'
                           for tool in env['tools'] if tool['name'] == 'echo')
         await turn(admin, sid, 'Inspect the authorized test device and echo three ordinary acceptance values.')
+        before = await observability(admin)
         before_calls = len(server.requests)
         rows = []
         for number in range(3):
@@ -92,13 +117,28 @@ async def probe(args):
             else:
                 status = (await action_outcome(admin, value['action_id']))['status']
             rows.append({'operation': number + 1, 'manual_approval': manual, 'status': status})
+        after = await observability(admin)
         result = {'label': args.label, 'binary_sha256': hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
-            'binary': binary, 'mode': 'Auto', 'reviewer_active': True,
+            'mode': 'Auto', 'reviewer_active': True,
             'resource_grant': 'explicit existing device grant, pinned schema and lent native fixture environment',
             'actions': len(rows), 'manual_approvals': sum(row['manual_approval'] for row in rows),
             'reviewer_calls': len(server.requests) - before_calls, 'executions': provider.executions,
-            'rows': rows, 'evidence_home': daemon.home,
-            'limitations': 'Real Core and signed enrolled transport; model, reviewer and operating system are deterministic protocol fixtures.'}
+            'rows': rows,
+            'observability': {
+                'before': before, 'after': after,
+                'usage_delta': {key: after['usage'][key] - before['usage'][key]
+                                for key in USAGE_FIELDS if key in before['usage'] and key in after['usage']},
+                'unreported_before': [key for key in METRIC_FIELDS if key not in before['policy_metrics']],
+                'unreported_after': [key for key in METRIC_FIELDS if key not in after['policy_metrics']],
+                'measurement_scope': 'Core counters bracket this batch; policy metrics summarize its retained event window. Missing fields are unsupported or unreported, not zero.',
+                'usage_note': 'Deterministic reviewer fixture; Core token accounting may use reservations. Configured-price estimates are not vendor usage or invoices.',
+                'cache_note': 'Three distinct operation keys and values; cached_verdicts measures stored entries, not cache hits. Cache reuse and invalidation are tested separately by judge_smoke.py (49 checks).',
+            },
+            'limitations': 'Real Core and signed enrolled transport; acting model, reviewer and operating system are deterministic protocol fixtures. No hardware, vendor performance or billing claim.'}
+        assert result['actions'] == result['reviewer_calls'] == 3, result
+        if args.expect:
+            expected = (3, 0) if args.expect == 'before' else (0, 3)
+            assert (result['manual_approvals'], result['executions']) == expected, result
         print(json.dumps(result, indent=2))
         if args.output:
             Path(args.output).write_text(json.dumps(result, indent=2) + '\n')
@@ -117,6 +157,7 @@ def main():
     parser.add_argument('--jarvisd', required=True)
     parser.add_argument('--library-path')
     parser.add_argument('--label', required=True)
+    parser.add_argument('--expect', choices=('before', 'after'))
     parser.add_argument('--output')
     asyncio.run(probe(parser.parse_args()))
 

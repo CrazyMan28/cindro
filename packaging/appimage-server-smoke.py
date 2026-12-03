@@ -292,7 +292,10 @@ async def server_checks(app, host_libs, codex, expected_version):
                 sockets.push_async_callback(ctl.close)
                 status = await ctl.call("status.get")
                 assert status.get("version") == expected_version, status
-                print("PASS packaged Core reports the AppImage release version", flush=True)
+                expected_sha = os.environ.get("CINDRO_TEST_EXPECTED_GIT_SHA")
+                if expected_sha:
+                    assert status.get("git_sha") == expected_sha, status
+                print(f"PASS packaged Core reports the AppImage release version and source {status.get('git_sha')}", flush=True)
                 schedules = await ctl.call("schedule.list")
                 assert {row["kind"] for row in schedules["schedules"]} == {"briefing", "recap", "prep"}, schedules
                 print("PASS bundled SQLite is available and briefing schedules are seeded at startup", flush=True)

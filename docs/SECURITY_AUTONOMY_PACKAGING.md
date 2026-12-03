@@ -126,3 +126,35 @@ installation requires a Windows runner; iOS compilation and simulator installati
 require Xcode on macOS. Physical consent, hardware takeover, DPI behavior on a
 personal laptop, and production upgrade acceptance remain distinct from protocol
 fixtures and disposable package checks.
+
+## Completed local package verification
+
+The development AppImage built from final production source milestone `8160f1d3` is
+`Cindro-0.12.169-dev-x86_64.AppImage`, SHA-256
+`5a9adcdf5f3a68378dc651cf0fece1fa605027e45cde6636423ec948555f9124`.
+This is a disposable verification artifact, not a published release.
+
+| Check | Observed result |
+| --- | --- |
+| Fedora 44 complete packaging suite | 164 passed; four real-desktop opt-in cases skipped in this run. Includes actual Core watchdog restart and the real PowerShell payload verifier. |
+| Fedora 42 release build | Both shipped C++ targets, both frozen Python services, all six cross-compiled Outpost peers, Qt deployment and AppImage creation passed. |
+| Actual AppImage glibc gate | 688 ELF files checked; highest requirement 2.39, below the 2.41 baseline. |
+| Actual AppImage on Debian trixie | Qt self-test, support manifest, authenticated private engine, frozen worker dispatch/lifecycle, browser assets, Outpost authority separation, Core version and exact `8160f1d3` source identity, SQLite/schedules, real npm Codex app-server startup and remote event/fixture turn passed. The model response is explicitly a fixture. |
+| Actual packaged native desktop | One fresh run as UID 1000 in the disposable isolation container, using bundled Qt and real npm Codex against a deterministic local Responses endpoint, passed discovery, signed native cards, executive restart/pixel/attachment continuity, signed specialist operations and specialist identity/catalog/desktop checks. Host-native and foreign MCP tools were absent. |
+| Actual published v0.12.168 to new packaged Core | Global mode, legacy bot restrictions, hard rule, reviewer profile, all four identity/credential files and standing conversation preserved; adopted inheritance and migrated deny survived restart; raw ENGINE session impersonation refused. |
+| Actual frozen background runner | A disposable `printf` job completed and persisted exit code zero. This verifies frozen dispatch and execution; it does not claim namespace confinement. |
+
+Small sanitized evidence is committed alongside this document:
+[artifact identity and scope](security-overhaul/evidence/packaging/final8160-artifact.json),
+[164-test result](security-overhaul/evidence/packaging/packaging-tests.txt),
+[Debian runtime](security-overhaul/evidence/packaging/final8160-debian-server.txt),
+[published-version upgrade](security-overhaul/evidence/packaging/final8160-upgrade.txt),
+[glibc baseline](security-overhaul/evidence/packaging/final8160-glibc.txt),
+[native desktop](security-overhaul/evidence/packaging/final8160-native.txt), and
+[frozen background execution](security-overhaul/evidence/packaging/final8160-background-runner.txt).
+
+The full package suite used a coherent immutable Fedora 44 Core checkpoint;
+the installation helpers are unchanged between `245f15cc` and `8160f1d3`.
+The AppImage and published-version migration checks used the final `8160f1d3`
+packaged binaries. Native desktop isolation, Windows installation and mobile
+platform evidence are recorded separately in the overhaul verification report.

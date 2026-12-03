@@ -94,13 +94,50 @@ captures load the original main-branch PolicyPage with equivalent fixture data.
 
 ![Independent configuration authorization remains pending until applied](evidence/ui-independent-authorization.png)
 
-## Verification boundary
+## Compiled desktop and real Core
 
-A compiled desktop connected to a disposable real Core is also required before
-calling the integration complete. Record that run separately from these
-fixture-rendering tests. No production Core or personal device is changed by
-this suite. Android and iOS share the server contracts and have separate build
-and UI evidence; these desktop captures do not establish their rendering.
+The compiled Linux desktop was launched against disposable real Core instances.
+The app lock remained enabled; every capture app was unlocked through its actual
+recovery PIN UI, including after Core restart. The capture driver exercised real
+reviewer configuration, connection check, server-owned evaluation, signed
+activation, global mode, fresh bot inheritance, natural-rule interpretation and
+persistence. Its independent reviewer is an explicitly deterministic HTTP fixture;
+these results verify the execution path, not the judgment of a production model.
+
+A separate fresh Core had **no conversation seeded**. Actual native interactions
+completed PIN setup/unlock, Archive → New project chat → Project modal → directory
+picker → Use project. Core verified that the writable scope exactly matched the
+selected disposable folder. A real composer send completed through the deterministic
+Codex app-server fixture and returned `reply 1`; this is transport/UI evidence,
+not a claim of production inference or file editing. The primary Security PIN
+manager also changed the PIN through the actual GUI, cleared its fields and
+reported the real successful Core response. Core verified the new PIN. The final
+Core and GUI snapshots restored the selected project and changed PIN across restart;
+normal UI unlock and automatic archive refresh on return also passed.
+
+Metadata and individually inspected screenshots are in
+[`evidence/native-desktop`](evidence/native-desktop), with binary/source hashes and
+explicit fixture boundaries. No production Core, account, personal device or file
+was changed. Android and iOS have separate build/UI evidence.
+
+The reviewer/mode/restart capture is reproducible with matching native Qt builds,
+Python smoke dependencies, Xvfb and xdotool:
+
+```sh
+Xvfb :97 -screen 0 1440x900x24 -nolisten tcp &
+env -u PYTHONPATH python desktop/tests/capture_security_core.py \
+  --core build/daemon/jarvisd --sidebar build/desktop/cindro-sidebar --display :97
+```
+
+![Compiled desktop, signed active reviewer](evidence/native-desktop/native-overview-active.png)
+
+![Global mode and reviewer survive Core restart](evidence/native-desktop/native-overview-after-restart.png)
+
+![Fresh local project conversation and explicit task scope](evidence/native-desktop/native-project-selected.png)
+
+![Real composer completion through the explicit model fixture](evidence/native-desktop/native-project-task-complete.png)
+
+![Primary Security PIN manager saved through Core](evidence/native-desktop/native-security-pin-saved.png)
 
 ## Independent UI review corrections
 
@@ -138,4 +175,6 @@ WebSocket fixtures: a proof-gated session start waits for its exact initiating
 approval, keeps the queued message/images/task-scope flag, ignores another
 client's result, cancels adoption after rejection or navigation, and recovers an
 applied-but-undelivered result from the safe ApprovalStore receipt after a real
-socket reconnect. It must be rebuilt and run with the final native artifacts.
+socket reconnect. The rebuilt test passed in the final **79-test CTest run
+(100% passed)** and again in the six-test check after the final metadata correction
+(100% passed); desktop runtime completed in 17.97s and 18.6s respectively.
