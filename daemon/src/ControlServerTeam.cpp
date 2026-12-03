@@ -50,7 +50,7 @@ void ControlServer::initTeam()
     if (!m_team.recoverDeliveries())
         qWarning("jarvisd: could not recover interrupted inbox deliveries");
     // Existing AGENT.md agents become specialists (they were already in use, so
-    // they keep the normal policy: trusted). Bots hired from now on start supervised.
+    // they keep normal policy: inherited global approval behavior).
     QSet<QString> templates;
     for (const auto &[slug, v] : m_team.held(QStringLiteral("worker_template")))
         templates.insert(slug);
@@ -65,7 +65,7 @@ void ControlServer::initTeam()
         b.parentId = QStringLiteral("exec");
         b.colour = a.fm.color.isEmpty() ? QStringLiteral("#9AA0A6") : a.fm.color;
         b.personality = a.fm.description.left(160);
-        b.stage = QStringLiteral("trusted");
+        b.stage = QStringLiteral("inherit");
         m_team.upsertBot(b);
     }
     // Adopt the newest surviving E13 standing session for each bot. Other
@@ -131,7 +131,8 @@ void ControlServer::bindSessionBot(const QString &sid, const QString &agentName,
         w.slug = AgentStore::slug(agentName);
         w.body = QStringLiteral("blob");
         w.colour = parent ? parent->colour : QStringLiteral("#9AA0A6");
-        w.stage = parent ? parent->stage : QStringLiteral("supervised"); // never higher than its parent
+        w.stage = parent ? parent->stage : QStringLiteral("inherit");
+        w.stageSource = parent ? parent->stageSource : QStringLiteral("global");
         w.trustDomain = parent ? parent->trustDomain : QStringLiteral("personal");
         w.memoryScope = parent ? parent->memoryScope : QStringLiteral("bot:exec"); // reads the parent's memory
         w.id = TeamStore::newBotId();
@@ -352,7 +353,10 @@ void ControlServer::syncHeldQueues()
                                {QStringLiteral("source"), it->source},
                                {QStringLiteral("schedule_id"), it->scheduleId},
                                {QStringLiteral("message_id"), it->messageId},
-                               {QStringLiteral("time_zone"), it->clientTimeZone}};
+                               {QStringLiteral("time_zone"), it->clientTimeZone},
+                               {QStringLiteral("actor"), it->actor},
+                               {QStringLiteral("replace_task_scope"), it->replaceTaskScope},
+                               {QStringLiteral("browser_context"), it->browserContext}};
         if (m_heldTurnData.value(it.key()) != data) {
             m_team.putHeld(QStringLiteral("pending_turn"), it.key(), data);
             m_heldTurnData.insert(it.key(), data);
@@ -394,8 +398,10 @@ void ControlServer::restoreHeldQueues()
             for (const QJsonValue &x : v.value(QStringLiteral("images")).toArray())
                 images << x.toString();
             QString err;
+            ActorScope sender(this, str(v, "actor").isEmpty() ? QStringLiteral("daemon") : str(v, "actor"));
             sendToSession(sid, str(v, "text"), images, &err, str(v, "source"), str(v, "schedule_id"),
-                          false, str(v, "message_id"), str(v, "time_zone"));
+                          false, str(v, "message_id"), str(v, "time_zone"), v.value(QStringLiteral("replace_task_scope")).toBool(),
+                          v.value(QStringLiteral("browser_context")).toObject());
         }
     });
 }
@@ -612,8 +618,9 @@ void ControlServer::applyTeamApproval(const QJsonObject &action, const QString &
         b.kind = QStringLiteral("specialist");
         b.parentId = QStringLiteral("exec");
         b.archived = false;
-        if (b.stage != QStringLiteral("observe"))
-            b.stage = QStringLiteral("supervised"); // new hires never start trusted
+        if (b.stage != QStringLiteral("observe") && b.stage != QStringLiteral("supervised"))
+            b.stage = QStringLiteral("inherit");
+        b.stageSource = b.stage == QStringLiteral("inherit") ? QStringLiteral("global") : QStringLiteral("user");
         const QJsonObject def = action.value(QStringLiteral("agent_def")).toObject();
         if (!def.isEmpty()) {
             if (m_agents.create(b.name, str(def, "description"), str(def, "when_to_use"), str(def, "system_prompt"),
@@ -647,8 +654,18 @@ void ControlServer::applyTeamApproval(const QJsonObject &action, const QString &
         broadcastAdminEvent(QStringLiteral("bots.changed"), {{QStringLiteral("id"), bot->id}});
     } else if (op == QStringLiteral("stage")) {
         if (auto b = m_team.bot(str(action, "id"))) {
+            QString policyError;
+            if (!m_policy.advanceRevision(&policyError)) {
+                m_audit.record(QStringLiteral("bots.stage"), false, QStringLiteral("high"), policyError);
+                return;
+            }
             b->stage = str(action, "stage");
-            m_team.upsertBot(*b);
+            b->stageSource = b->stage == QStringLiteral("inherit") ? QStringLiteral("global") : QStringLiteral("user");
+            if (!m_team.upsertBot(*b)) {
+                m_audit.record(QStringLiteral("bots.stage"), false, QStringLiteral("high"), m_team.lastError());
+                return;
+            }
+            onPolicyChanged(QStringLiteral("bots.stage.set"));
             m_audit.record(QStringLiteral("bots.stage"), true, QStringLiteral("high"),
                            QStringLiteral("%1 -> %2 (approval %3)").arg(b->name, b->stage, approvalId));
             broadcastAdminEvent(QStringLiteral("bots.changed"), QJsonObject{{QStringLiteral("id"), b->id}});
@@ -718,7 +735,7 @@ QJsonArray ControlServer::proposeSpecialists(const QString &answers)
                                                                         {QStringLiteral("personality"), QString::fromLatin1(r.personality)}}},
                                {QStringLiteral("why"), QStringLiteral("Because %1 (you said “%2”)")
                                                            .arg(QString::fromLatin1(r.why), m.captured(1))},
-                               {QStringLiteral("stage"), QStringLiteral("supervised")}});
+                               {QStringLiteral("stage"), QStringLiteral("inherit")}});
     }
     return out;
 }
@@ -918,8 +935,9 @@ Response ControlServer::dispatchTeam(const Request &req, bool fromNativeGateway)
             return fail(QStringLiteral("approval_required"),
                         QStringLiteral("hire the bot first, then use workspace.request_root to approve a folder"));
         b.id.clear();
-        b.stage = str(p.value(QStringLiteral("bot")).toObject(), "stage") == QStringLiteral("observe") ? QStringLiteral("observe")
-                                                                                                    : QStringLiteral("supervised");
+        if (b.stage != QStringLiteral("observe") && b.stage != QStringLiteral("supervised"))
+            b.stage = QStringLiteral("inherit");
+        b.stageSource = b.stage == QStringLiteral("inherit") ? QStringLiteral("global") : QStringLiteral("user");
         if (!human) {
             // A proposal can't pick another bot's memory, a workspace or a
             // model profile; its trust domain is shown on the card (bound).
@@ -1017,12 +1035,21 @@ Response ControlServer::dispatchTeam(const Request &req, bool fromNativeGateway)
         // Raising a stage needs a fingerprint; lowering is immediate.
         auto b = m_team.bot(str(p, "id"));
         const QString stage = str(p, "stage");
-        static const QStringList order = {QStringLiteral("observe"), QStringLiteral("supervised"), QStringLiteral("trusted")};
+        static const QStringList order = {QStringLiteral("observe"), QStringLiteral("supervised"), QStringLiteral("trusted"), QStringLiteral("inherit")};
         if (!b || !order.contains(stage))
-            return fail(QStringLiteral("bad_request"), QStringLiteral("stage must be observe, supervised or trusted"));
+            return fail(QStringLiteral("bad_request"), QStringLiteral("stage must be observe, supervised or inherit (trusted is a legacy alias)"));
         if (order.indexOf(stage) <= order.indexOf(b->stage)) {
             b->stage = stage;
-            m_team.upsertBot(*b);
+            b->stageSource = stage == QStringLiteral("inherit") ? QStringLiteral("global") : QStringLiteral("user");
+            if (!m_team.upsertBot(*b))
+                return fail(QStringLiteral("storage_error"), m_team.lastError());
+            QString policyError;
+            const bool persisted = m_policy.advanceRevision(&policyError);
+            onPolicyChanged(QStringLiteral("bots.stage.set"));
+            broadcastAdminEvent(QStringLiteral("bots.changed"), {{QStringLiteral("id"), b->id}});
+            if (!persisted)
+                return fail(QStringLiteral("storage_error"),
+                            QStringLiteral("Restriction saved, but the policy revision could not be persisted: %1").arg(policyError));
             return ok(QJsonObject{{QStringLiteral("stage"), stage}});
         }
         const QString aid = askTeamApproval(QString(), QStringLiteral("Raise %1 to %2?").arg(b->name, stage),

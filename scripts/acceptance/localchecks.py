@@ -45,6 +45,11 @@ async def _expect(ctx, rel: str, *prefixes: str) -> None:
             raise CheckFailed(f"{rel}: {hit}")
     summary = next((ln for ln in reversed(lines) if " passed, " in ln), f"exit {rc}")
     ctx.note(f"script {rel} summary", summary)
+    failure = next((ln for ln in lines if ln.startswith("FAIL")), None)
+    if rc != 0 or failure:
+        if failure:
+            ctx.note(f"script {rel} failure", failure)
+        raise CheckFailed(f"{rel} exited {rc}: {failure or summary}")
 
 
 INSTALLER = "scripts/installer_idempotency.sh"

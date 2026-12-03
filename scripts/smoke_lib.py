@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import signal
+import shlex
 import socket
 import subprocess
 import sys
@@ -29,10 +30,10 @@ from nacl.signing import SigningKey
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAILS: list[str] = []
 
-# A codex stand-in that answers every `codex exec` turn at once with a scripted
-# JSONL stream: thread.started, turn.started, one agent_message, turn.completed.
-# The reply text includes a per-HOME counter so every turn is distinguishable.
-FAKE_CODEX_ECHO = r"""#!/bin/sh
+# Keep the legacy exec fixture for parser-specific and released-version smokes.
+# The normal fixture below also speaks the current conversation-only app-server
+# protocol; both use the per-HOME counter so distinct turns remain observable.
+FAKE_CODEX_LEGACY_ECHO = r"""#!/bin/sh
 for a in "$@"; do
   if [ "$a" = "exec" ]; then
     n=$(cat "$HOME/.codex_turns" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$HOME/.codex_turns"
@@ -46,6 +47,109 @@ for a in "$@"; do
 done
 exit 0
 """
+
+
+FAKE_CODEX_APP_SERVER = r'''import fcntl
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+
+output_lock = threading.Lock()
+state_lock = threading.Lock()
+active = None
+thread_id = "fake-thread-1"
+
+def emit(**message):
+    with output_lock:
+        print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
+
+def next_turn():
+    # Multiple sandboxed provider processes can share the disposable HOME.
+    with (Path(os.environ["HOME"]) / ".codex_turns").open("a+") as counter:
+        fcntl.flock(counter, fcntl.LOCK_EX)
+        counter.seek(0)
+        number = int(counter.read().strip() or "0") + 1
+        counter.seek(0)
+        counter.truncate()
+        counter.write(str(number) + "\n")
+        counter.flush()
+        return number
+
+def complete(turn, number, stopped):
+    global active
+    if stopped.wait(float(os.environ.get("FAKE_CODEX_DELAY", "0.2"))):
+        return
+    with state_lock:
+        if active != (turn, stopped) or stopped.is_set():
+            return
+        text = f"reply {number}"
+        identity = {"threadId": thread_id, "turnId": turn}
+        emit(method="item/agentMessage/delta", params={**identity, "delta": text[:3]})
+        emit(method="item/agentMessage/delta", params={**identity, "delta": text[3:]})
+        emit(method="item/completed", params={**identity, "item": {
+            "id": f"m{number}", "type": "agentMessage", "text": text}})
+        usage = {"inputTokens": 1, "outputTokens": 1, "cachedInputTokens": 0,
+                 "reasoningOutputTokens": 0, "totalTokens": 2}
+        emit(method="thread/tokenUsage/updated", params={**identity,
+            "tokenUsage": {"last": usage, "total": usage}})
+        emit(method="turn/completed", params={"threadId": thread_id,
+            "turn": {"id": turn, "status": "completed"}})
+        active = None
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    rid = request.get("id")
+    params = request.get("params") or {}
+    if rid is None:
+        continue
+    if method == "initialize":
+        emit(id=rid, result={"userAgent": "cindro-smoke-fixture"})
+    elif method == "account/read":
+        emit(id=rid, result={"account": {"type": "apiKey"}})
+    elif method == "model/list":
+        emit(id=rid, result={"data": [{"model": model, "displayName": model,
+            "supportedReasoningEfforts": [{"reasoningEffort": effort}
+                for effort in ("low", "medium", "high", "xhigh")]}
+            for model in ("gpt-5.5", "gpt-5.4")]})
+    elif method in ("thread/start", "thread/resume"):
+        thread_id = params.get("threadId") or "fake-thread-1"
+        emit(id=rid, result={"thread": {"id": thread_id}})
+    elif method == "turn/start":
+        with state_lock:
+            if active:
+                emit(id=rid, error={"code": -32000, "message": "A fixture turn is already active"})
+                continue
+            number = next_turn()
+            turn = f"turn-{number}"
+            stopped = threading.Event()
+            active = (turn, stopped)
+            emit(id=rid, result={"turn": {"id": turn, "status": "inProgress"}})
+            emit(method="turn/started", params={"threadId": thread_id, "turn": {"id": turn}})
+        threading.Thread(target=complete, args=(turn, number, stopped), daemon=True).start()
+    elif method == "turn/interrupt":
+        with state_lock:
+            emit(id=rid, result={})
+            if active and params.get("turnId") == active[0]:
+                turn, stopped = active
+                active = None
+                stopped.set()
+                emit(method="turn/completed", params={"threadId": thread_id,
+                    "turn": {"id": turn, "status": "interrupted"}})
+    else:
+        # Includes config/mcpServer/reload and account metadata queries.
+        emit(id=rid, result={})
+'''
+
+# Preserve the exec branch's literal replacement hooks used by CLI spies. The
+# explicit LEGACY constant lets older-version fixtures supply their own server
+# without accidentally taking this app-server branch first.
+FAKE_CODEX_ECHO = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + (
+    'case " $* " in *" app-server "*) exec python3 -u -c '
+    + shlex.quote(FAKE_CODEX_APP_SERVER) + ';; esac\nexit 0\n'
+)
 
 
 def ok(cond: bool, what: str, detail: object = "") -> bool:

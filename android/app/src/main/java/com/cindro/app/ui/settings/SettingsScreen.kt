@@ -286,76 +286,18 @@ fun SettingsScreen(
                 )
             }
 
-            // --- Permissions (ask-before-risky policy) ---
             GlowCard(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    Text("Permissions", style = MaterialTheme.typography.titleMedium, color = JarvisPalette.TextPrimary)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "How cautious Cindro is before risky actions. Tools are auto-ranked: HIGH = irreversible / your real world (delete files, your real screen, ssh, installs, sending things out), MEDIUM = reversible / agent-scoped (edit files, memory), LOW = read-only.",
-                        style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    val levels = listOf(
-                        Triple("high", "Cautious", "Ask before HIGH + MEDIUM"),
-                        Triple("medium", "Balanced", "Ask before HIGH only"),
-                        Triple("low", "Autonomous", "Only confirm the worst"),
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        levels.forEach { (id, name, sub) ->
-                            val selected = state.permissionLevel == id
-                            Surface(
-                                onClick = {
-                                    scope.launch {
-                                        if (Biometric.authenticate(activity, "Set permission level", name)) {
-                                            viewModel.setPermissionLevel(id)
-                                        }
-                                    }
-                                },
-                                shape = MaterialTheme.shapes.medium,
-                                color = if (selected) JarvisPalette.AccentDim else JarvisPalette.SurfaceVariant,
-                                border = if (selected) BorderStroke(1.dp, JarvisPalette.Accent) else null,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = if (selected) JarvisPalette.TextPrimary else JarvisPalette.TextSecondary,
-                                        )
-                                        Text(
-                                            sub,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = JarvisPalette.TextSecondary,
-                                        )
-                                    }
-                                    if (selected) {
-                                        Icon(
-                                            Icons.Filled.Check,
-                                            contentDescription = "Selected",
-                                            tint = JarvisPalette.Accent,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Cindro calls ask_user (you approve here or on the laptop) before any action above your line. It's a policy, not the sandbox.",
-                        style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary,
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Security & Permissions", style = MaterialTheme.typography.titleMedium)
+                    Text("Global approval modes, rules, access, reviewer setup and decision history live in one place.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { onNavigate("set_auto_mode") }) { Text("Open Security & Permissions") }
                 }
             }
 
             // --- Mode + Autonomy (agent_mode/wake_notify parity + jarvis#76 8/9) ---
             GlowCard(modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    Text("Mode & autonomy", style = MaterialTheme.typography.titleMedium, color = JarvisPalette.TextPrimary)
+                    Text("Task behavior & notifications", style = MaterialTheme.typography.titleMedium, color = JarvisPalette.TextPrimary)
                     Spacer(Modifier.height(10.dp))
 
                     @Composable
@@ -400,11 +342,11 @@ fun SettingsScreen(
                     }
 
                     optionRows(
-                        "Agent mode",
+                        "Task style · approval mode still applies",
                         listOf(
                             Triple("plan", "Plan", "Research + plan only, no changes"),
-                            Triple("coworker", "Co-worker", "Balanced default"),
-                            Triple("build", "Build", "Execute autonomously"),
+                            Triple("coworker", "Co-worker", "General assistant, within the security mode"),
+                            Triple("build", "Build", "Focus on implementation, within the security mode"),
                         ),
                         state.agentMode, "Set agent mode",
                     ) { viewModel.setAgentMode(it) }
@@ -437,195 +379,6 @@ fun SettingsScreen(
                         ),
                         state.autoContinue, "Set auto-continue",
                     ) { viewModel.setAutoContinue(it) }
-                }
-            }
-
-            // --- Trust policies (jarvis#71): per-tool/per-app guardrails, ENFORCED ---
-            GlowCard(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "Trust policies",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = JarvisPalette.TextPrimary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            "ENFORCED",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = JarvisPalette.Success,
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Per-tool / per-app rules enforced on every tool call: DENY fails the call, ASK pops an approval. Most specific rule wins. Globs work: browser_* on app *bank* → ask. Tap a rule's action to cycle it.",
-                        style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary,
-                    )
-                    Spacer(Modifier.height(10.dp))
-
-                    @Composable fun actionColor(a: String) = when (a) {
-                        "deny" -> JarvisPalette.Error
-                        "ask" -> JarvisPalette.Warning
-                        else -> JarvisPalette.Success
-                    }
-
-                    // Default action for tools no rule matches.
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "DEFAULT",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = JarvisPalette.TextSecondary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        listOf("allow", "ask", "deny").forEach { a ->
-                            val sel = state.trustDefault == a
-                            Surface(
-                                onClick = {
-                                    scope.launch {
-                                        if (Biometric.authenticate(activity, "Set default policy", a)) {
-                                            viewModel.setPolicyDefault(a)
-                                        }
-                                    }
-                                },
-                                shape = MaterialTheme.shapes.small,
-                                color = if (sel) actionColor(a).copy(alpha = 0.18f) else JarvisPalette.SurfaceVariant,
-                                border = if (sel) BorderStroke(1.dp, actionColor(a)) else null,
-                                modifier = Modifier.padding(start = 6.dp),
-                            ) {
-                                Text(
-                                    a.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (sel) actionColor(a) else JarvisPalette.TextSecondary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-
-                    if (state.trustRules.isEmpty()) {
-                        Text(
-                            "No rules yet — everything falls through to the default.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = JarvisPalette.TextSecondary,
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        state.trustRules.forEach { rule ->
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = JarvisPalette.SurfaceVariant,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                ) {
-                                    Surface(
-                                        onClick = {
-                                            scope.launch {
-                                                if (Biometric.authenticate(activity, "Change rule", rule.tool)) {
-                                                    viewModel.cyclePolicy(rule)
-                                                }
-                                            }
-                                        },
-                                        shape = MaterialTheme.shapes.small,
-                                        color = actionColor(rule.action).copy(alpha = 0.16f),
-                                        border = BorderStroke(1.dp, actionColor(rule.action)),
-                                    ) {
-                                        Text(
-                                            rule.action.uppercase(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = actionColor(rule.action),
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            rule.tool + if (rule.app != "*") "  on ${rule.app}" else "",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = JarvisPalette.TextPrimary,
-                                        )
-                                        if (!rule.note.isNullOrBlank()) {
-                                            Text(
-                                                rule.note,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = JarvisPalette.TextSecondary,
-                                            )
-                                        }
-                                    }
-                                    IconButton(onClick = {
-                                        scope.launch {
-                                            if (Biometric.authenticate(activity, "Remove rule", rule.tool)) {
-                                                viewModel.removePolicy(rule.id)
-                                            }
-                                        }
-                                    }) {
-                                        Icon(
-                                            Icons.Filled.Close,
-                                            contentDescription = "Remove rule",
-                                            tint = JarvisPalette.TextSecondary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-
-                    // Add a rule.
-                    var newTool by remember { mutableStateOf("") }
-                    var newApp by remember { mutableStateOf("") }
-                    var newNote by remember { mutableStateOf("") }
-                    var newAction by remember { mutableStateOf("ask") }
-                    OutlinedTextField(
-                        value = newTool, onValueChange = { newTool = it },
-                        label = { Text("Tool glob (browser_*)") },
-                        singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = newApp, onValueChange = { newApp = it },
-                        label = { Text("App glob (* = any)") },
-                        singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = newNote, onValueChange = { newNote = it },
-                        label = { Text("Note (why)") },
-                        singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            onClick = {
-                                newAction = when (newAction) { "allow" -> "ask"; "ask" -> "deny"; else -> "allow" }
-                            },
-                            shape = MaterialTheme.shapes.small,
-                            color = actionColor(newAction).copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, actionColor(newAction)),
-                        ) {
-                            Text(
-                                newAction.uppercase(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = actionColor(newAction),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    if (newTool.isBlank() && newApp.isBlank()) return@launch
-                                    if (Biometric.authenticate(activity, "Add trust rule", newTool.ifBlank { "*" })) {
-                                        viewModel.addPolicy(newTool.trim(), newApp.trim(), newAction, newNote.trim())
-                                        newTool = ""; newApp = ""; newNote = ""
-                                    }
-                                }
-                            },
-                        ) { Text("Add rule") }
-                    }
                 }
             }
 

@@ -62,7 +62,9 @@ tell the two apart apart from the `name`/`hello` device label.
 | Sessions list (create/open/delete) | ✅ ported | `SessionsView` |
 | Memory / Skills / Agents / Queue / MCP / Plugins | ✅ ported | list + core CRUD each |
 | Phone permissions (capability map) | ✅ ported | `PhonePermissionsView` |
-| Settings (device name, gate, permission level, unpair) | ✅ partial | subset of Android settings |
+| Settings (device name, gate, unpair) | ✅ partial | voice/provider defaults remain a subset of Android settings |
+| Security & Permissions | implemented; requires Mac/device verification | Global approval modes, bot inheritance, natural-language rules, reviewer setup/evaluation/activation, decision activity; same Core RPCs as desktop |
+| Signed protected approvals | implemented; requires Secure Enclave verification | P-256 per-use Face ID keys, device-passcode fallback after unavailable biometrics; same action/revision/expiry/scope-bound message as Android and Core |
 | Cross-device 2FA unlock (auth.challenge → approve) | ✅ ported | `ApproveView` |
 | Files pushed to phone (share sheet) | ✅ ported | `FileReceiver`, `FilesView` |
 | Computer: live mirror + tap-to-click + take-over | 🟡 basic | `ComputerView`; keyboard/drag/scroll input is a follow-up |
@@ -72,6 +74,16 @@ tell the two apart apart from the `name`/`hello` device label.
 | Background socket + push notifications | ⛔ platform gap | see below |
 
 ### Known platform gaps (not laziness — iOS constraints)
+
+Security configuration is in **Settings → Security & Permissions**. The old prompt-only
+permission-level picker is removed. Saving a reviewer profile leaves it inactive until
+connection testing, a passing safety evaluation and an independent signed approval.
+The security page includes approval-key enrollment and pending approvals. Secure Enclave
+hardware, enrolled biometrics and a device passcode are required; Simulator has no signing
+fallback. First enrollment must satisfy Core's pairing/recovery authorization window.
+Chat's **Start a new task** option replaces the task scope using the next complete user
+request; it does not grant new resource access. Xcode and physical Secure Enclave tests
+remain separate from Linux-side source parsing and protocol fixtures.
 
 - **Background connection & notifications.** Android keeps the socket alive with a
   `dataSync` foreground service and posts *local* notifications with no Firebase. iOS does

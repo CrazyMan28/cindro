@@ -24,6 +24,10 @@ Item {
     readonly property var choices: c.choices || ["once", "deny"]
     readonly property string target: record.target_label || record.target || c.target || ""
     readonly property string reason: record.reason || c.why || ""
+    readonly property string effectiveMode: record.effective_mode || c.effective_mode || ""
+    readonly property string taskSummary: (record.task_scope || {}).objective || c.task_label || ""
+    readonly property bool reviewerCalled: record.reviewer_called === true || c.reviewer_called === true
+    readonly property var reviewerVerdict: record.reviewer_verdict || c.reviewer_verdict || ""
     readonly property string proposal: (record.changes || {}).text || (c.detail || {}).text || ""
     readonly property string outcome: (typeof record.error === "string" ? record.error
         : (record.error || {}).message) || record.result_summary || (!managed ? ask.actionError || "" : "")
@@ -89,10 +93,10 @@ Item {
             routine: qsTr("Routine authorization"),
             allow: qsTr("Policy rule"),
             standing_grant: qsTr("Standing permission"),
-            classifier: qsTr("Security judge"),
+            classifier: qsTr("Independent security reviewer"),
             hard_deny: qsTr("Security policy block"),
             mandatory_ask: qsTr("Required approval"),
-            fail_closed: qsTr("Approval required while judge is unavailable"),
+            fail_closed: qsTr("Approval required while reviewer is unavailable"),
             mode: qsTr("Current security mode")
         })[source] || ""
     }
@@ -178,10 +182,27 @@ Item {
         }
         Text {
             Layout.fillWidth: true
-            visible: !!card.reason && (card.managed || !card.compact || card.open)
+            visible: !!card.reason
             text: card.reason
             textFormat: Text.PlainText
             color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: !!card.taskSummary
+            text: qsTr("For your task: %1").arg(card.taskSummary)
+            textFormat: Text.PlainText
+            color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: !!card.effectiveMode
+            text: [qsTr("Mode: %1").arg(card.effectiveMode === "Auto" ? qsTr("Auto-review") : card.effectiveMode),
+                   card.reviewerCalled ? qsTr("Reviewer: %1").arg(typeof card.reviewerVerdict === "string"
+                        ? card.reviewerVerdict : card.reviewerVerdict.verdict || qsTr("Called")) : qsTr("Reviewer not called")]
+                  .join(" · ")
+            textFormat: Text.PlainText
+            color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
         }
         Text {
             Layout.fillWidth: true
@@ -226,6 +247,8 @@ Item {
                        card.record.target_label ? card.record.target : "",
                        card.record.action_id, card.record.task_id, card.ask.id || card.record.approval_id,
                        card.c.rule ? qsTr("Rule %1").arg(card.c.rule) : "",
+                       (card.c.rule_ids || []).length ? qsTr("Rules: %1").arg(card.c.rule_ids.join(", ")) : "",
+                       card.c.decision_layer ? qsTr("Decision layer: %1").arg(card.c.decision_layer) : "",
                        card.c.hash ? qsTr("Hash %1").arg(card.c.hash) : "",
                        (card.c.destinations || []).join(", "),
                        card.record.result ? JSON.stringify(card.record.result, null, 2).substring(0, 2400) : ""]
@@ -268,22 +291,26 @@ Item {
             Layout.fillWidth: true
             spacing: 8
             Btn {
+                objectName: "approvalOnce"
                 visible: card.canRespond
                 small: true; variant: "amber"; icon: "fingerprint"
-                text: card.waiting ? qsTr("Resend to phone") : qsTr("Approve on phone")
+                text: card.waiting ? qsTr("Resend to phone") : qsTr("Allow once")
                 onClicked: bridge.decideApproval(card.ask.id, "once")
             }
             Btn {
+                objectName: "approvalTask"
                 visible: card.canRespond && !card.waiting && card.risk !== "high" && card.choices.includes("task")
                 small: true; text: qsTr("For this task")
                 onClicked: bridge.decideApproval(card.ask.id, "task")
             }
             Btn {
+                objectName: "approvalReusable"
                 visible: card.canRespond && !card.waiting && card.risk !== "high" && card.choices.includes("standing")
-                small: true; text: qsTr("Always")
-                onClicked: bridge.decideApproval(card.ask.id, "standing")
+                small: true; text: qsTr("Reusable permission…")
+                onClicked: reusablePermission.open()
             }
             Btn {
+                objectName: "approvalDeny"
                 visible: card.canRespond
                 small: true; text: qsTr("Deny")
                 onClicked: bridge.decideApproval(card.ask.id, "deny")
@@ -303,6 +330,55 @@ Item {
                 visible: card.managed || !!card.c.what || !!card.c.detail
                 small: true; variant: "ghost"; text: card.open ? qsTr("Hide details") : qsTr("Details")
                 onClicked: card.open = !card.open
+            }
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: card.canRespond
+            text: qsTr("Approval is verified on your paired device. Allow once authorizes only this bound action.")
+            textFormat: Text.PlainText
+            color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; wrapMode: Text.Wrap
+        }
+    }
+
+    CindroDialog {
+        id: reusablePermission
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(480, parent ? parent.width - 32 : 480)
+        modal: true
+        title: qsTr("Create a reusable permission?")
+        contentItem: ColumnLayout {
+            spacing: 14
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Allow %1 to perform this action on %2 without asking again.")
+                    .arg(card.record.bot_name || card.bot.name || card.c.bot_id || qsTr("this bot"))
+                    .arg(card.target || qsTr("this exact resource"))
+                textFormat: Text.PlainText; wrapMode: Text.Wrap
+                color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14
+            }
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Applies to this action type and resource only. Hard restrictions, required consent and revocation remain effective. You can revoke it in Security & Permissions → Access.")
+                textFormat: Text.PlainText; wrapMode: Text.Wrap
+                color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12
+            }
+            Text {
+                Layout.fillWidth: true
+                text: card.record.tool || card.c.what || ""
+                textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                color: Tokens.faint; font.family: Theme.fontMono; font.pixelSize: 11
+            }
+            Flow {
+                Layout.fillWidth: true; spacing: 8
+                Btn { text: qsTr("Cancel"); onClicked: reusablePermission.close() }
+                Btn {
+                    objectName: "approveReusablePermission"
+                    text: qsTr("Approve reusable permission"); variant: "pri"
+                    enabledBtn: card.canRespond && !card.waiting && card.choices.includes("standing")
+                    onClicked: { reusablePermission.close(); bridge.decideApproval(card.ask.id, "standing") }
+                }
             }
         }
     }

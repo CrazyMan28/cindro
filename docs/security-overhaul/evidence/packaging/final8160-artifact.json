@@ -1,0 +1,29 @@
+{
+  "production_source_checkpoint": "8160f1d3",
+  "artifact": "Cindro-0.12.169-dev-x86_64.AppImage",
+  "artifact_sha256": "5a9adcdf5f3a68378dc651cf0fece1fa605027e45cde6636423ec948555f9124",
+  "published_release": false,
+  "build_platform": "Fedora 42, glibc 2.41",
+  "unit_result": {
+    "passed": 164,
+    "skipped": 4,
+    "skip_scope": "Four real-desktop opt-in cases; the fresh packaged native check is recorded separately.",
+    "installation_helpers": "Unchanged from 245f15cc through 8160f1d3.",
+    "immutable_test_daemon_sha256": "6cd0c1fe3660d48c438a6b8096c86548d514c685a0271cfc607ed8cfd43f5ab1"
+  },
+  "runtime_source_identity": "Actual packaged status.get RPC reported 8160f1d3.",
+  "upgrade_baseline": {
+    "release": "v0.12.168",
+    "appimage_sha256": "7bd9ca7489f5415cce2051f9ef862524568ce4513790c47cd92353ee566ed7e5"
+  },
+  "native_scope": "One fresh UID 1000:1000 isolation-container run, bundled Qt, real npm Codex, deterministic local Responses endpoint; no live-vendor inference claim.",
+  "platform_limits": "PowerShell verifier ran locally; native Windows installation and native mobile/Xcode acceptance are recorded separately.",
+  "logs": [
+    "packaging-tests.txt",
+    "final8160-debian-server.txt",
+    "final8160-upgrade.txt",
+    "final8160-glibc.txt",
+    "final8160-native.txt",
+    "final8160-background-runner.txt"
+  ]
+}

@@ -1,0 +1,2 @@
+checked 688 ELF files under build-package/final8160-extracted/squashfs-root; highest glibc needed: 2.39 (usr/bin/engine/jarvis-engine/_internal/libmvec.so.1); baseline 2.41
+OK: runs on glibc >= 2.41 (Debian trixie, Fedora 42+)

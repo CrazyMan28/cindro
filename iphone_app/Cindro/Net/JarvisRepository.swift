@@ -17,9 +17,11 @@ final class JarvisRepository: ObservableObject {
 
     let client: DeviceClient
     private let pairingStore: PairingStore
+    private let identity: DeviceIdentity
 
     init(identity: DeviceIdentity, pairingStore: PairingStore, onAuthFailure: @escaping () -> Void = {}) {
         self.pairingStore = pairingStore
+        self.identity = identity
         self.client = DeviceClient(identity: identity, pairingStore: pairingStore, onAuthFailure: onAuthFailure)
     }
 
@@ -72,8 +74,9 @@ final class JarvisRepository: ObservableObject {
         return r.str("session_id") ?? ""
     }
 
-    func send(_ sessionId: String, text: String, images: [PendingImage] = []) async throws {
+    func send(_ sessionId: String, text: String, images: [PendingImage] = [], replaceTaskScope: Bool = false) async throws {
         var params: JSONObject = ["session_id": sessionId, "text": text]
+        if replaceTaskScope { params["replace_task_scope"] = true }
         if !images.isEmpty {
             params["images"] = images.map { ["mime": $0.mime, "b64": $0.b64] as JSONObject }
         }
@@ -96,6 +99,15 @@ final class JarvisRepository: ObservableObject {
 
     // MARK: trust policies (jarvis#71)
 
+    /// Security surfaces use Core's existing authority; mutations clear Face ID in the view model.
+    func securityRequest(_ method: String, _ params: JSONObject = [:]) async throws -> JSONObject {
+        let methods: Set<String> = ["security.overview", "security.diagnostics", "security.activity", "policy.mode.get", "policy.mode.set", "policy.decisions", "policy.list", "policy.set_default", "grants.list", "grants.revoke", "intent.active", "constitution.list", "constitution.preview",
+            "constitution.set", "constitution.remove", "judge.status", "judge.profile.get", "judge.profile.set",
+            "judge.profile.test", "judge.eval.run", "judge.promote", "judge.demote"]
+        guard methods.contains(method) else { throw RepoError.daemon("Unsupported security operation") }
+        return try await result(method, params, timeoutMs: method == "judge.profile.test" ? 80_000 : 30_000)
+    }
+
     func listPolicies() async throws -> TrustPolicies { TrustPolicies.from(try await result("policy.list")) }
     func addPolicy(tool: String, app: String, action: String, note: String?) async throws {   // BIOMETRIC
         try await result("policy.add", Params.of(["tool": tool, "app": app, "action": action, "note": note]))
@@ -113,8 +125,44 @@ final class JarvisRepository: ObservableObject {
     // MARK: push / auth
 
     func registerPush(fcmToken: String) async throws { try await result("push.register", ["fcm_token": fcmToken]) }
-    func respondApproval(sessionId: String, approvalId: String, decision: String) async throws {   // BIOMETRIC
-        try await result("approval.respond", ["session_id": sessionId, "approval_id": approvalId, "decision": decision])
+    func respondApproval(sessionId: String, approvalId: String, decision: String, approvalMethod: String = "biometric") async throws {
+        if decision == "deny" {
+            try await result("approval.respond", ["session_id": sessionId, "approval_id": approvalId, "decision": "deny"])
+            return
+        }
+        let scope = ["once", "task", "standing"].contains(decision) ? decision : "once"
+        guard ["biometric", "device_pin"].contains(approvalMethod) else { throw RepoError.daemon("Unsupported approval method") }
+        let pending = try await result("approval.pending")
+        guard let row = pending.objArr("approvals")?.first(where: { $0.str("approval_id") == approvalId }),
+              let challenge = row.obj("challenge") else { throw RepoError.daemon("This approval is no longer pending. Refresh before approving.") }
+        let message = try ApprovalMessage.message(challenge, approvalID: approvalId, scope: scope, method: approvalMethod,
+            deviceID: identity.fingerprint, daemonFingerprint: pairingStore.daemonFingerprint ?? "")
+        let slot = approvalMethod == "device_pin" ? "cred" : "bio"
+        let signature = try await Task.detached { try ApprovalKeys.sign(message, slot: slot, reason: "Approve this exact Cindro action") }.value
+        try await result("approval.respond", ["session_id": sessionId, "approval_id": approvalId, "decision": "allow",
+            "proof": ["key": slot, "scope": scope, "sig": signature]])
+    }
+
+    func pendingSecurityApprovals() async throws -> [JSONObject] {
+        let response = try await result("approval.pending")
+        return response.objArr("approvals") ?? []
+    }
+
+    func enrollApprovalKeys() async throws {
+        let challenge = try await result("device.approval_key.challenge")
+        guard let nonce = challenge.str("nonce"), challenge.str("daemon_fp") == pairingStore.daemonFingerprint else { throw RepoError.daemon("Approval enrollment does not match the paired Core identity.") }
+        var params: JSONObject = [:]
+        let deviceID = identity.fingerprint
+        for slot in ["bio", "cred"] {
+            let (spki, signature) = try await Task.detached {
+                let spki = try ApprovalKeys.publicKey(slot)
+                let signature = try ApprovalKeys.sign(ApprovalMessage.enrollment(nonce: nonce, deviceID: deviceID, slot: slot), slot: slot, reason: slot == "bio" ? "Set up Cindro Face ID approvals" : "Set up Cindro passcode approval recovery")
+                return (spki, signature)
+            }.value
+            params[slot] = ["spki": spki, "sig": signature]
+            if slot == "bio" { params["prev_sig"] = signature } // proof when re-registering the same existing key
+        }
+        try await result("device.approval_key.register", params)
     }
     func authApprove(challengeId: String) async throws { try await result("auth.approve", ["challenge_id": challengeId]) }
     func authDeny(challengeId: String) async throws { try await result("auth.deny", ["challenge_id": challengeId]) }

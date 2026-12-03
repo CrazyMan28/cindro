@@ -16,7 +16,6 @@ var order = ["chatgpt", "codex", "server_claude", "claude", "api:openai", "api:a
 var groups = [
     { title: "Default model profiles", description: "Set the models for the executive, general workers, memory and voice.", roles: ["executive", "worker.default", "memory", "stt", "tts"] },
     { title: "Coding and review", description: "Choose profiles for coding and for reviewing completed work.", roles: ["coding", "review"] },
-    { title: "Classifier and escalation", description: "Choose which models classify work or handle escalations. Changes require fingerprint approval.", roles: ["classifier", "escalation"] },
     { title: "Fallback behavior", description: "A fallback must be explicitly added to a profile. Security decisions never use fallback models.", roles: ["fallback.default"] }
 ]
 

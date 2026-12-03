@@ -157,7 +157,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -183,7 +183,7 @@ jobs:
       - name: Enable accelerated Android emulator
         run: sudo chmod a+rw /dev/kvm
 
-      - name: Run calendar specialist flow in Android
+      - name: Run native onboarding and security acceptance
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -192,11 +192,9 @@ jobs:
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: >-
-            docker exec -e ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 cindro-android-test
-            python3 -u /src/scripts/android_onboarding_ui_smoke.py
-            --jarvisd /build/jarvisd --apk /src/ui-test-apk/app-debug.apk --adb /adb/adb
-            --captures /captures
+          script: |
+            docker exec -e ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 cindro-android-test python3 -u /src/scripts/android_onboarding_ui_smoke.py --jarvisd /build/jarvisd --apk /src/ui-test-apk/app-debug.apk --adb /adb/adb --captures /captures
+            docker exec -e ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 cindro-android-test python3 -u /src/scripts/android_security_ui_smoke.py --jarvisd /build/jarvisd --apk /src/ui-test-apk/app-debug.apk --adb /adb/adb --captures /captures/security --reset-app
 
       - name: Upload Android workflow captures
         if: always()

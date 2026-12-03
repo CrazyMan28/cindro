@@ -458,6 +458,7 @@ class DeviceClient(
                     }
                     publishApprovals(_pendingApprovals.value - id)
                     _approvalResolved.tryEmit(id)
+                    _policyGeneration.update { it + 1 }
                 }
                 return
             }
@@ -489,7 +490,7 @@ class DeviceClient(
                 _devicesChanged.tryEmit(Unit)
                 return
             }
-            if (obj.stringField("event") == "policy.changed") {
+            if (obj.stringField("event") in setOf("policy.changed", "security.configuration_applied")) {
                 _policyGeneration.update { it + 1 }
                 return
             }

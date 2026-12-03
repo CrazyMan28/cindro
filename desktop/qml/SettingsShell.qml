@@ -16,7 +16,7 @@ Item {
         ["connections", "link", "Connections", "Accounts and companion access"],
         ["bots", "spark", "Bot Studio", "Looks and personalities"],
         ["models", "brain", "Models", "Who thinks with what, where"],
-        ["permissions", "shield", "Permissions", "Auto mode, your rules, the security judge"],
+        ["permissions", "shield", "Security & Permissions", "Approval modes, rules, access and activity"],
         ["devices", "wifi", "Devices", "Server, laptop, phone over Tailscale"],
         ["desktops", "desk", "Bot desktops", "Own desktop per bot, caps, profiles"],
         ["files", "folder", "Files & sync", "Folders each bot can use"],
@@ -25,10 +25,9 @@ Item {
         ["skills", "layers", "Skill Studio", "Shared with Claude Code"],
         ["mcp", "grid", "Tools & MCP", "One gateway for every bot"],
         ["usage", "gauge", "Usage", "Limits, budgets, reserves"],
-        ["modes", "moon", "Modes", "Manage when Cindro interrupts you"],
+        ["modes", "moon", "Focus & quiet hours", "Notification timing and personal schedules"],
         ["automations", "flow", "Automations", "Triggers, rules, workflows"],
         ["phone", "phone", "Phone tools", "What the phone lets bots do"],
-        ["security", "lock", "Security center", "Stop status, activity history and access"],
         ["backups", "backup", "Backups & recovery", "Find saved file copies on your Core"],
         ["server", "server", "Server setup", "The cindro-core VM"]
     ]
@@ -47,7 +46,7 @@ Item {
         if (mp) return [id, "grid", mp.title || mp.id, mp.source === "custom" ? "A custom page from the server" : "From the server’s manifest"]
         return sets[0]
     }
-    function open(id) { if (id !== cur) { cur = id; paneT.t = 0; paneIn.restart() } }
+    function open(id) { if (id === "security") id = "permissions"; if (id !== cur) { cur = id; paneT.t = 0; paneIn.restart() } }
     function revealControl(viewport, control) {
         const top = control.mapToItem(viewport.contentItem, 0, 0).y
         if (top < viewport.contentY)
@@ -57,7 +56,7 @@ Item {
     }
     Component.onCompleted: {
         var a = Qt.application.arguments, i = a.indexOf("--settings")
-        if (i >= 0 && i + 1 < a.length) cur = a[i + 1]
+        if (i >= 0 && i + 1 < a.length) cur = a[i + 1] === "security" ? "permissions" : a[i + 1]
         if (bridge.connected && !(bridge.uiManifest || {}).pages) bridge.loadUiManifest()
     }
 
@@ -247,7 +246,7 @@ Item {
                     case "mcp": return mcpPage
                     case "automations": return schedulesPage
                     case "modes": return modesComp
-                    case "security": return securityComp
+                    case "security": return policyPage
                     case "backups": return backupsComp
                     case "phone": return phonePage
                     case "server": return serverPage
@@ -860,7 +859,7 @@ Item {
     Component { id: mcpPage; McpPage {} }
     Component { id: schedulesPage; SchedulesPage {} }
     Component { id: phonePage; PhonePage {} }
-    Component { id: serverPage; SettingsPage {} }
+    Component { id: serverPage; SettingsPage { onOpenSecurity: set.open("permissions") } }
 
     // ---- This computer (E22.02): what bots may use here, while it's on ----
     Component {

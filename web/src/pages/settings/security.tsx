@@ -10,10 +10,11 @@ import { createSignal, onMount, Show } from "solid-js"
 
 import { useApp } from "../../core/app-context"
 import type { SettingsSectionDef } from "./index"
+import { SecurityPermissionsSection } from "./security-permissions"
 
 const PIN_RE = /^\d{4,8}$/
 
-function SecuritySection() {
+function SecurityLockSection() {
   const app = useApp()
   const [loading, setLoading] = createSignal(true)
   const [saving, setSaving] = createSignal(false)
@@ -215,5 +216,6 @@ function SecuritySection() {
   )
 }
 
-const section: SettingsSectionDef = { key: "security", label: "Security", component: SecuritySection }
+function SecuritySection() { return <SecurityPermissionsSection><SecurityLockSection /></SecurityPermissionsSection> }
+const section: SettingsSectionDef = { key: "security", label: "Security & Permissions", component: SecuritySection }
 export default section

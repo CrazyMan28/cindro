@@ -187,6 +187,15 @@ class JarvisRepository(
         client.request("judge.profile.test", timeoutMs = 80_000).orThrow()
     }
 
+    /** Unified security UI; Core remains the sole authority and enforces the caller role. */
+    suspend fun securityRequest(method: String, params: JsonObject = JsonObject()): JsonObject {
+        require(method in setOf("security.overview", "security.diagnostics", "security.activity", "policy.mode.get", "policy.mode.set", "policy.decisions", "policy.list", "policy.set_default",
+            "constitution.list", "constitution.preview", "constitution.set", "constitution.remove", "judge.status",
+            "judge.profile.get", "judge.profile.set", "judge.profile.test", "judge.eval.run",
+            "judge.promote", "judge.demote", "grants.list", "grants.revoke", "intent.active"))
+        return client.request(method, params, timeoutMs = if (method == "judge.profile.test") 80_000 else 30_000).orThrow()
+    }
+
     /** E10.04: every pending approval with its challenge. */
     suspend fun approvalPending(): JsonObject = client.request("approval.pending").orThrow()
 
@@ -367,12 +376,14 @@ class JarvisRepository(
     suspend fun send(
         sessionId: String, text: String, images: List<Pair<String, String>> = emptyList(),
         messageId: String? = null,
+        replaceTaskScope: Boolean = false,
     ) {
         val params = Params.of(
             "session_id" to sessionId, "text" to text,
             "request_id" to messageId, "client_message_id" to messageId,
             "time_zone" to TimeZone.getDefault().id,
         )
+        if (replaceTaskScope) params.addProperty("replace_task_scope", true)
         if (images.isNotEmpty()) {
             val arr = JsonArray()
             images.forEach { (mime, b64) ->
@@ -1023,6 +1034,8 @@ class JarvisRepository(
 
             // Biometric: anything that changes config/secrets or seizes the screen.
             "approval.respond", "settings.set", "mcp.add",
+            "policy.mode.set", "constitution.set", "constitution.remove",
+            "judge.profile.set", "judge.promote", "judge.demote", "judge.eval.run",
             "profile.set", "profile.remove", "capacity.set",
             "auth.chatgpt.login", "auth.chatgpt.cancel", "auth.chatgpt.logout",
             "take_over.request", "file.push",

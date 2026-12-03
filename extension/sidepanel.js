@@ -302,6 +302,9 @@ function rpc(method, params, timeoutMs = 30000) {
 function onFrame(raw) {
   let msg;
   try { msg = JSON.parse(raw); } catch (e) { return; }
+  if (["policy.changed", "security.configuration_applied", "approval.resolved", "approval.withdrawn"].includes(msg.event)) {
+    window.dispatchEvent(new Event("cindro-security-configuration-changed"));
+  }
 
   // Unsolicited events. Scope STRICTLY to the panel's current session: with no
   // session yet (fresh panel), accept NOTHING — the daemon broadcasts every
@@ -1158,45 +1161,9 @@ async function refreshTabs() {
   }
 }
 
-function tabContextNote() {
-  const a = lastTabCtx.active;
-  const n = (lastTabCtx.tabs || []).length;
-  const title = a ? (a.title || "(untitled)") : "(none)";
-  const url = a ? (a.url || "") : "";
-  return `[Chrome context — active tab: ${title} ${url}; ${n} tabs open]`;
-}
-
-// ----------------------------------------------------------------- send
-let sessionPrimed = false;
-// One-time primer that makes Jarvis act as the CHROME co-worker: use the precise
-// browser_* tools (DOM-level) instead of janky real-screen coordinate clicks, and
-// don't ask which screen for in-page actions.
-const BROWSER_PRIMER =
-  "[You are the user's CHROME co-worker, talking to them from a side panel INSIDE their " +
-  "Chrome. You act ONLY inside Chrome. HARD RULES:\n" +
-  "1) Use ONLY the browser tools: browser_snapshot (read the page + element refs), " +
-  "browser_click, browser_type, browser_navigate, browser_scroll, browser_select, " +
-  "browser_tabs. They drive the real Chrome directly and PRECISELY via this extension.\n" +
-  "   GRAPHICAL pages — a VM / remote desktop in a tab (noVNC, Proxmox, Guacamole, " +
-  "SPICE, VMware consoles), a canvas app, or when browser_snapshot says graphical=true: " +
-  "look with browser_visual_inspect (screenshot + surfaces), then act with " +
-  "browser_click_xy / browser_drag_xy / browser_scroll_xy / browser_type_trusted / " +
-  "browser_key_press using x/y measured on that image (verify=true returns a fresh " +
-  "screenshot to confirm the change; re-inspect and retry if it didn't happen). Zoom " +
-  "with browser_visual_inspect(surface='s1') to read small console text. " +
-  "Drag-and-drop whose drop targets only appear WHILE the button is held (highlighted " +
-  "slots, blue circles): drag in steps — browser_mouse_down_xy on the item, " +
-  "browser_mouse_move_xy toward the target, browser_visual_inspect to see the targets, " +
-  "browser_mouse_move_xy onto one, browser_mouse_up_xy to drop. These are " +
-  "still browser tools, inside this Chrome.\n" +
-  "2) NEVER use real_screen / desktop_screenshot / mouse_click / mouse_move / key_press / " +
-  "type_text or ANY real-screen or full-desktop computer-use tool. Those take over the " +
-  "user's whole screen with a big cursor — that is FORBIDDEN here. This agent is " +
-  "Chrome-only.\n" +
-  "3) NEVER ask which screen to use — the answer is always THIS Chrome, via the browser " +
-  "tools.\n" +
-  "4) If something genuinely can't be done with the browser tools, say so plainly " +
-  "instead of falling back to real-screen control.]";
+// Browser metadata travels separately from the authoritative user's words.
+// Core labels browser_context as untrusted and injects browser-only developer
+// guidance without turning page titles or URLs into task authorization.
 
 // Declare which session(s) this panel wants live events for, so the daemon
 // scopes delivery to just that session instead of the unscoped legacy
@@ -1219,7 +1186,6 @@ async function ensureSession() {
   const res = await rpc("session.create", params, 65000);
   sessionId = res.session_id;
   if (!sessionId) throw new Error("session.create returned no session_id");
-  sessionPrimed = false;
   syncSessionSubscription();
   return sessionId;
 }
@@ -1351,7 +1317,7 @@ async function pickSession(s) {
   if (turnInFlight) doStop();        // don't adopt mid-turn
   closeSessions();
   sessionId = s.id;
-  sessionPrimed = true;              // existing convo — don't re-inject the primer
+  $("startNewTask").checked = false; $("newTaskScopeHelp").hidden = true;
   syncSessionSubscription();
   // Reflect the session's brain/model in the pickers (best-effort).
   if (s.brain && [...els.brain.options].some((o) => o.value === s.brain)) {
@@ -1407,7 +1373,7 @@ function newSession() {
   if (turnInFlight) doStop();
   closeSessions();
   sessionId = null;
-  sessionPrimed = false;
+  $("startNewTask").checked = false; $("newTaskScopeHelp").hidden = true;
   syncSessionSubscription();
   clearTranscript();
   addSys("New conversation — your next message starts a fresh session.");
@@ -1571,16 +1537,16 @@ async function doSend() {
 
   // Refresh tab context right before sending so Jarvis sees the live browser.
   await refreshTabs();
-  const firstMsg = `${tabContextNote()}\n\n${text}`;
+  const browserContext = { title: lastTabCtx.active?.title || "", url: lastTabCtx.active?.url || "", tab_count: (lastTabCtx.tabs || []).length };
+  const replaceTaskScope = $("startNewTask").checked;
+  $("startNewTask").checked = false;
+  $("newTaskScopeHelp").hidden = true;
 
   startTurn();
   try {
     const sid = await ensureSession();
-    // Lead a brand-new session with the Chrome-co-worker primer so it uses the
-    // browser tools (not real-screen clicking) and skips the screen question.
-    const payload = sessionPrimed ? firstMsg : `${BROWSER_PRIMER}\n\n${firstMsg}`;
-    sessionPrimed = true;
-    const sendParams = { session_id: sid, text: payload };
+    const sendParams = { session_id: sid, text, browser_context: browserContext, browser_co_worker: true };
+    if (replaceTaskScope) sendParams.replace_task_scope = true;
     if (sendImages.length) sendParams.images = sendImages;
     await rpc("session.send", sendParams);
     // The turn now runs; final/error events end it.
@@ -1604,6 +1570,7 @@ async function doStop() {
 // fresh one with the chosen brain.
 async function onBrainChange() {
   sessionId = null;
+  $("startNewTask").checked = false; $("newTaskScopeHelp").hidden = true;
   endLiveBubble();
   freezeThinking();
   endTurn();
@@ -3612,6 +3579,8 @@ function initPhonePanel() {
 
 // ----------------------------------------------------------------- boot
 async function init() {
+  window.CindroSecurity.mount(rpc, () => authUnlocked);
+  $("startNewTask").addEventListener("change", () => { $("newTaskScopeHelp").hidden = !$("startNewTask").checked; });
   initPhonePanel();
   addSys("Cindro co-worker ready. Type a request to drive this browser.");
   await refreshTabs();

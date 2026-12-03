@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QPainter>
 #include <QQmlApplicationEngine>
@@ -101,6 +102,11 @@ int main(int argc, char **argv)
     REQUIRE(token.open(QIODevice::WriteOnly)); token.write("fixture"); token.close();
     QPointer<QWebSocket> peer;
     int watches = 0, removes = 0, liveWatches = 0, cap = 1920;
+    bool proofCreate = false;
+    QString createProof;
+    int sessionSends = 0;
+    QJsonObject lastSessionSend;
+    QJsonObject createReceipt;
     QObject::connect(&server, &QWebSocketServer::newConnection, &server, [&] {
         auto *socket = server.nextPendingConnection();
         peer = socket;
@@ -128,6 +134,14 @@ int main(int argc, char **argv)
                 result.insert("removed", relay.unwatch(socket, params.value("watch_id").toString()));
             } else if (method == "agent_desktop.info") {
                 result = {{"up", true}, {"session_id", "fixture-session"}, {"width", 1600}, {"height", 1000}};
+            } else if (method == "session.create" && proofCreate) {
+                result = {{"pending_approval", true}, {"needs_approval", true},
+                          {"applied", false}, {"approval_id", createProof}};
+            } else if (method == "session.send") {
+                ++sessionSends;
+                lastSessionSend = params;
+            } else if (method == "approval.status") {
+                result = createReceipt;
             }
             const QJsonObject reply{{"v", 1}, {"id", req.value("id")}, {"ok", true}, {"result", result}};
             QTimer::singleShot(delay, socket, [socket, reply] {
@@ -245,6 +259,79 @@ int main(int argc, char **argv)
     REQUIRE(until([&] { return bridge.isConnected() && expanded->property("live").toBool(); }, 12000));
     big.reset(); thumb.reset();
     REQUIRE(until([&] { return removes == watches; }));
+
+    // The real Bridge must finish a locally proof-gated create only after the
+    // exact initiating approval applies. This also exercises the queued first
+    // message, images and task-scope replacement through the real socket/outbox.
+    int proofReplies = 0, appliedEvents = 0, startErrors = 0;
+    QObject::connect(&bridge, &Bridge::policyResult, &bridge,
+        [&](const QString &method, const QVariantMap &result, const QString &) {
+            if (method == "session.create" && result.value("pending_approval").toBool()) ++proofReplies;
+        });
+    QObject::connect(&bridge, &Bridge::securityConfigurationApplied, &bridge,
+        [&](const QString &, bool, const QString &) { ++appliedEvents; });
+    QObject::connect(&bridge, &Bridge::errorOccurred, &bridge, [&](const QString &) { ++startErrors; });
+    const auto event = [&](const QString &name, const QJsonObject &data) {
+        peer->sendTextMessage(QString::fromUtf8(QJsonDocument(QJsonObject{{"event", name}, {"data", data}})
+                                               .toJson(QJsonDocument::Compact)));
+    };
+    const auto applied = [&](const QString &approval, const QString &session) {
+        event("security.configuration_applied", {{"approval_id", approval}, {"method", "session.create"},
+            {"ok", true}, {"result", QJsonObject{{"session_id", session}}}});
+    };
+    proofCreate = true;
+    createProof = "create-proof-1";
+    bridge.newSession();
+    bridge.createSession("coder", "codex", "fixture-model");
+    bridge.sendMessageWithTaskScope("Fix this project's CI.",
+        QVariantList{QVariantMap{{"mime", "image/png"}, {"b64", "ZmFrZQ=="}}}, true);
+    REQUIRE(until([&] { return proofReplies == 1; }));
+    REQUIRE(bridge.sessionId().isEmpty() && sessionSends == 0);
+    applied("another-desktop-proof", "foreign-session");
+    REQUIRE(until([&] { return appliedEvents == 1; }));
+    REQUIRE(bridge.sessionId().isEmpty() && sessionSends == 0);
+    applied(createProof, "authorized-session");
+    REQUIRE(until([&] { return bridge.sessionId() == "authorized-session" && sessionSends == 1; }));
+    REQUIRE(lastSessionSend.value("session_id") == "authorized-session");
+    REQUIRE(lastSessionSend.value("text") == "Fix this project's CI.");
+    REQUIRE(lastSessionSend.value("replace_task_scope").toBool());
+    REQUIRE(lastSessionSend.value("images").toArray().size() == 1);
+
+    createProof = "create-proof-2";
+    bridge.newSession();
+    bridge.createSession("coder", "codex", "fixture-model");
+    bridge.sendMessage("This message must not be sent after rejection.");
+    REQUIRE(until([&] { return proofReplies == 2; }));
+    const int previousErrors = startErrors;
+    event("approval.resolved", {{"approval_id", createProof}, {"decision", "deny"}});
+    REQUIRE(until([&] { return startErrors > previousErrors; }));
+    const int previousEvents = appliedEvents;
+    applied(createProof, "rejected-session");
+    REQUIRE(until([&] { return appliedEvents > previousEvents; }));
+    REQUIRE(bridge.sessionId().isEmpty() && sessionSends == 1);
+
+    createProof = "create-proof-3";
+    bridge.createSession("coder", "codex", "fixture-model");
+    bridge.sendMessage("Do not send this to a different conversation.");
+    REQUIRE(until([&] { return proofReplies == 3; }));
+    bridge.openSession("user-selected-session");
+    const int switchedEvents = appliedEvents;
+    applied(createProof, "old-approved-session");
+    REQUIRE(until([&] { return appliedEvents > switchedEvents; }));
+    REQUIRE(bridge.sessionId() == "user-selected-session" && sessionSends == 1);
+
+    createProof = "create-proof-reconnect";
+    bridge.newSession();
+    bridge.createSession("coder", "codex", "fixture-model");
+    bridge.sendMessage("Recover this exact message after reconnect.");
+    REQUIRE(until([&] { return proofReplies == 4; }));
+    createReceipt = {{"state", "allow"}, {"action_state", "completed"},
+        {"action_result", QJsonObject{{"approval_id", createProof}, {"method", "session.create"},
+            {"ok", true}, {"result", QJsonObject{{"session_id", "recovered-session"}}}}}};
+    peer->close(); // the applied event is deliberately never delivered
+    REQUIRE(until([&] { return bridge.isConnected() && bridge.sessionId() == "recovered-session" && sessionSends == 2; }, 12000));
+    REQUIRE(proofReplies == 4); // reconnect did not create a duplicate session
+    REQUIRE(lastSessionSend.value("text") == "Recover this exact message after reconnect.");
     std::printf("desktop_runtime_test: PASS (%d watches, %d releases, %d captures, %d live watches)\n", watches, removes, captures, liveWatches);
     return 0;
 }

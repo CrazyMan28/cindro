@@ -196,21 +196,22 @@ jobs:
           $target = Join-Path $env:RUNNER_TEMP 'cindro-sharing-install'
           $result = Start-Process -FilePath $installer.FullName -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', ('/DIR="' + $target + '"'), '/TASKS=clientmode') -WindowStyle Hidden -Wait -PassThru
           if ($result.ExitCode -ne 0) { throw "Windows installation failed: $($result.ExitCode)" }
+          & .\windows\scripts\verify-dist-install.ps1 -Payload windows/dist/payload -Installed $target
           "CINDRO_TEST_INSTALL=$target" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "CINDRO_TEST_INSTALLER=$($installer.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Install the published v0.12.167 application for the paired upgrade regression
+      - name: Install the published v0.12.168 application for the paired upgrade regression
         if: github.event_name == 'pull_request'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $previous = Join-Path $env:RUNNER_TEMP 'cindro-0.12.167'
-          gh release download v0.12.167 --repo CrazyMan28/cindro --pattern Cindro-Setup-0.12.167.exe --dir $previous
+          $previous = Join-Path $env:RUNNER_TEMP 'cindro-0.12.168'
+          gh release download v0.12.168 --repo CrazyMan28/cindro --pattern Cindro-Setup-0.12.168.exe --dir $previous
           if ($LASTEXITCODE -ne 0) { throw "Could not download the published regression installer" }
-          $installer = Join-Path $previous 'Cindro-Setup-0.12.167.exe'
-          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9f8eded04ffc71b573f7f3cf8a5849abab10c238b8d88e45b9366ea585544b94') {
-            throw "The v0.12.167 release asset changed; review the regression input before using it"
+          $installer = Join-Path $previous 'Cindro-Setup-0.12.168.exe'
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd5c102f83108572cd2e915adf6d1af53a7f1adde4ac025304b8c273c4df619e8') {
+            throw "The v0.12.168 release asset changed; review the regression input before using it"
           }
           $target = Join-Path $env:RUNNER_TEMP 'cindro-previous-install'
           $result = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', ('/DIR="' + $target + '"'), '/TASKS=clientmode') -WindowStyle Hidden -Wait -PassThru
@@ -240,6 +241,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest desktop/tests/test_windows_sharing.py -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest desktop/tests/test_security_permissions.py -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest packaging/tests/test_windows_payload_verifier.py -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Synchronize workspace folders with the packaged Windows app
         if: github.event_name == 'pull_request'
@@ -259,6 +264,8 @@ jobs:
           python -m pip install "websockets>=15" pynacl "cryptography>=44" pywin32 uiautomation pillow
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/device_provider_smoke.py --jarvisd windows/dist/payload/jarvisd.exe --windows-engine "$env:CINDRO_TEST_INSTALL/engine/jarvis-engine.exe" --windows-real-desktop --windows-ui "$env:CINDRO_TEST_INSTALL/cindro-sidebar.exe" --windows-previous-ui "$env:CINDRO_TEST_PREVIOUS_INSTALL/cindro-sidebar.exe" --windows-installer "$env:CINDRO_TEST_INSTALLER" --ui-capture windows/dist/verify/device-lending.png
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\windows\scripts\verify-dist-install.ps1 -Payload windows/dist/payload -Installed $env:CINDRO_TEST_PREVIOUS_INSTALL
 
       - name: Render the onboarding cards in the Windows app
         if: github.event_name == 'pull_request'

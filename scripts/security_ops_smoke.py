@@ -39,20 +39,20 @@ async def smoke(d):
     # ---- 1) trust domains -----------------------------------------------------------------
     act = {"tool": "github.issue.create", "target": "repo:homework", "args": {"title": "x"}}
     await adm.call("domains.set", {"kind": "repo", "id": "homework", "domain": "school"})
-    r = await eng.call("policy.decide", {"action": act})
+    r = await adm.call("policy.decide", {"action": act})
     ok(r.get("decision") == "deny" and r.get("rule_ids") == ["H-3"],
        "a personal agent touching a school repo is denied by default", r)
     await adm.call("domains.set", {"kind": "agent", "id": "cindro", "domain": "school"})
-    r = await eng.call("policy.decide", {"action": act})
+    r = await adm.call("policy.decide", {"action": act})
     ok(r.get("decision") != "deny", "tagged into the school domain, the same action is no longer denied", r)
     await adm.call("domains.clear", {"kind": "agent", "id": "cindro"})
-    r = await eng.call("policy.decide", {"action": dict(act, actor_domain="executive")})
+    r = await adm.call("policy.decide", {"action": dict(act, actor_domain="executive")})
     ok(r.get("rule_ids") == ["H-3"], "an agent cannot claim the executive domain", r)
 
     # ---- 2) kill switches -----------------------------------------------------------------
     r = await adm.call("killswitch.set", {"scope": "tool", "id": "mail", "reason": "smoke"})
     ok(r.get("ok") and "reconciliation" in r, "stop the mail tool for everyone", r)
-    r = await eng.call("policy.decide", {"action": {"tool": "mail.send", "args": {"to": "a"}}})
+    r = await adm.call("policy.decide", {"action": {"tool": "mail.send", "args": {"to": "a"}}})
     ok(r.get("rule_ids") == ["KILL-TOOL"], "a stopped tool is denied first (platform layer)", r)
     await adm.call("killswitch.set", {"scope": "domain", "id": "school"})
     await adm.call("killswitch.set", {"scope": "agent", "id": "researcher"})
@@ -110,19 +110,21 @@ async def smoke(d):
     target = os.path.join(d.home, "notes.md")
     with open(target, "w") as f:
         f.write("original")
-    snap = await eng.call("snapshot.take", {"path": target, "reason": "before edit"})
+    blocked_snapshot = await eng.call("snapshot.take", {"path": target})
+    ok(err(blocked_snapshot) == "forbidden", "the shared engine cannot snapshot arbitrary HOME paths", blocked_snapshot)
+    snap = await adm.call("snapshot.take", {"path": target, "reason": "before edit"})
     sid = snap.get("snapshot_id", "")
-    ok(sid.startswith("S-"), "the engine can take a pre-change snapshot", snap)
+    ok(sid.startswith("S-"), "the authenticated user can take a pre-change snapshot", snap)
     with open(target, "w") as f:
         f.write("agent broke it")
     r = await eng.call("snapshot.restore", {"id": sid})
     ok(err(r) == "forbidden", "the engine cannot restore (the user's call)", r)
     r = await adm.call("snapshot.restore", {"id": sid})
     ok(r.get("ok") and open(target).read() == "original", "the user restores the snapshot", r)
-    r = await eng.call("snapshot.take", {"path": "/etc/passwd"})
+    r = await adm.call("snapshot.take", {"path": "/etc/passwd"})
     ok(err(r) == "bad_request", "snapshots only under the user's home", r)
 
-    # ---- 7) agents read, never write ----------------------------------------------------------
+    # ---- 7) unscoped agents cannot inspect or write global controls ----------------------------------------------------------
     for m, p in (("policy.rules.add", {"rule": {"id": "x", "layer": "allow", "match": {"tool": "mail.*"}}}),
                  ("grants.add", {"tool": "mail.send"}), ("policy.mode.set", {"mode": "Auto"}),
                  ("domains.set", {"kind": "agent", "id": "cindro", "domain": "production"}),
@@ -131,7 +133,7 @@ async def smoke(d):
         ok(err(r) == "forbidden", f"engine {m} -> forbidden", r)
     for m in ("domains.list", "killswitch.list", "policy.rules.list"):
         r = await eng.call(m, {})
-        ok("__error__" not in r, f"engine may read {m}", err(r))
+        ok(err(r) == "forbidden", f"unscoped engine cannot inspect {m}", err(r))
 
     # ---- switches persist; tamper detected ---------------------------------------------------
     d.stop()

@@ -367,9 +367,9 @@ Item {
                             }
                         }
                         Disclosure {
-                            title: "Security judge"; iconName: "shield"
-                            subtitle: "Manage independent security decisions and fingerprint-protected promotion."
-                            LineButton { title: "Open judge settings"; subtitle: "Security policy"; onClicked: page.openSecurity() }
+                            title: "Independent security reviewer"; iconName: "shield"
+                            subtitle: "Configure, test and activate the reviewer in Security & Permissions."
+                            LineButton { title: "Open Security & Permissions"; subtitle: "One reviewer for every bot"; onClicked: page.openSecurity() }
                         }
                         Disclosure {
                             title: "Worker capacity"; iconName: "sliders"

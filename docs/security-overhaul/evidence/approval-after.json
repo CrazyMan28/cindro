@@ -1,0 +1,81 @@
+{
+  "label": "overhaul-8160f1d3",
+  "binary_sha256": "e596a6f8750de13b09cbce0d6c283292652b4207fc7024d08a3403b96362e6a8",
+  "mode": "Auto",
+  "reviewer_active": true,
+  "resource_grant": "explicit existing device grant, pinned schema and lent native fixture environment",
+  "actions": 3,
+  "manual_approvals": 0,
+  "reviewer_calls": 3,
+  "executions": 3,
+  "rows": [
+    {
+      "operation": 1,
+      "manual_approval": false,
+      "status": "completed"
+    },
+    {
+      "operation": 2,
+      "manual_approval": false,
+      "status": "completed"
+    },
+    {
+      "operation": 3,
+      "manual_approval": false,
+      "status": "completed"
+    }
+  ],
+  "observability": {
+    "before": {
+      "cached_verdicts": 0,
+      "usage": {
+        "calls": 10,
+        "tokens": 49099,
+        "estimated_cost_usd": 0
+      },
+      "policy_metrics": {
+        "judge_calls": 0,
+        "judge_valid": 0,
+        "judge_allow": 0,
+        "judge_deny": 0,
+        "judge_escalate": 0,
+        "judge_input_tokens": 0,
+        "judge_output_tokens": 0
+      }
+    },
+    "after": {
+      "cached_verdicts": 3,
+      "usage": {
+        "calls": 13,
+        "tokens": 66446,
+        "estimated_cost_usd": 0
+      },
+      "policy_metrics": {
+        "judge_calls": 3,
+        "judge_valid": 3,
+        "judge_allow": 3,
+        "judge_deny": 0,
+        "judge_escalate": 0,
+        "judge_input_tokens": 0,
+        "judge_output_tokens": 0,
+        "judge_mean_latency_ms": 3.6666666666666665
+      }
+    },
+    "usage_delta": {
+      "calls": 3,
+      "tokens": 17347,
+      "estimated_cost_usd": 0
+    },
+    "unreported_before": [
+      "judge_mean_latency_ms",
+      "judge_estimated_cost_usd"
+    ],
+    "unreported_after": [
+      "judge_estimated_cost_usd"
+    ],
+    "measurement_scope": "Core counters bracket this batch; policy metrics summarize its retained event window. Missing fields are unsupported or unreported, not zero.",
+    "usage_note": "Deterministic reviewer fixture; Core token accounting may use reservations. Configured-price estimates are not vendor usage or invoices.",
+    "cache_note": "Three distinct operation keys and values; cached_verdicts measures stored entries, not cache hits. Cache reuse and invalidation are tested separately by judge_smoke.py (49 checks)."
+  },
+  "limitations": "Real Core and signed enrolled transport; acting model, reviewer and operating system are deterministic protocol fixtures. No hardware, vendor performance or billing claim."
+}

@@ -21,7 +21,12 @@ QString ControlServer::workspaceRecipeReadPolicyHash()
     for (const auto &rule : context.rules)
         if (rule.layer == QStringLiteral("deny") || rule.layer == QStringLiteral("ask"))
             rules.append(rule.toJson());
+    QJsonArray legacy;
+    for (const auto &rule : context.legacyRules)
+        legacy.append(rule.toJson());
     return ActionCanon::hash(QJsonObject{{QStringLiteral("rules"), rules},
+        {QStringLiteral("legacy_rules"), legacy}, {QStringLiteral("legacy_default"), context.legacyDefault},
+        {QStringLiteral("constitution"), m_constitution.allRules()},
         {QStringLiteral("trust_domains"), m_domains.toJson()},
         {QStringLiteral("policy_revision"), context.policyRev},
         {QStringLiteral("can_read"), !context.killedTools.contains(QStringLiteral("workspace")) &&
@@ -42,11 +47,12 @@ void ControlServer::captureWorkspaceRecipe(const WorkspaceRoot &workspace, const
     // filesystem worker never accesses Core's stores or sessions.
     const auto context = buildPolicyContext();
     auto read = action;
+    const auto constitution = m_constitution; // immutable policy snapshot for the filesystem worker
     read.tool = QStringLiteral("workspace.read");
     read.actorDomain = agentDesktopDomain(sid);
     if (read.actorDomain.isEmpty())
         read.actorDomain = QStringLiteral("personal");
-    auto *thread = QThread::create([captured, context, action, read, materialize] {
+    auto *thread = QThread::create([captured, context, constitution, action, read, materialize] {
         if (materialize) {
             captured->snapshot = std::make_shared<QTemporaryDir>();
             if (!captured->snapshot->isValid()) {
@@ -54,11 +60,18 @@ void ControlServer::captureWorkspaceRecipe(const WorkspaceRoot &workspace, const
                 return;
             }
         }
+        bool contextualReadBlocked = false;
         const auto mayRead = [&](const QString &path) {
             auto file = read;
             file.path = path;
             file.args = {{QStringLiteral("root_id"), captured->rootId}, {QStringLiteral("path"), path}};
-            if (PolicyEngine::decide(file, context).decision != QStringLiteral("allow"))
+            auto fileContext = context;
+            fileContext.semanticRulesApplicable = constitution.hasSemanticRules(&file, context.nowMs);
+            if (fileContext.semanticRulesApplicable) {
+                contextualReadBlocked = true;
+                return false; // snapshotting cannot silently bypass a contextual read restriction
+            }
+            if (PolicyEngine::decide(file, fileContext).decision != QStringLiteral("allow"))
                 return false;
             auto taskAction = action;
             taskAction.actorDomain = read.actorDomain;
@@ -67,7 +80,10 @@ void ControlServer::captureWorkspaceRecipe(const WorkspaceRoot &workspace, const
             return decision.decision != QStringLiteral("deny") && decision.layer != QStringLiteral("mandatory_ask");
         };
         captured->digest = WorkspaceRecipe::capture(captured->rootPath,
-            captured->snapshot ? captured->snapshot->path() : QString(), &captured->error, mayRead);
+            captured->snapshot ? captured->snapshot->path() : QString(), &captured->error, mayRead, false,
+            action.args.value(QStringLiteral("local_root_identity")).toString());
+        if (contextualReadBlocked)
+            captured->error = QStringLiteral("The project snapshot was blocked by a contextual file-access rule. Narrow the rule or authorize the required files explicitly before running a project recipe; no protected file was copied.");
     });
     ++m_workspaceRecipeCaptures;
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
@@ -96,22 +112,31 @@ Response ControlServer::runWorkspaceRecipe(const ActionRow &action, const QJsonO
         const auto workspace = m_workspaces.root(rootId);
         const auto bot = m_team.bot(action.botId);
         const auto owner = workspace ? m_team.bot(workspace->owner) : std::nullopt;
-        if (!(now < action.expiresAt && (taskScope.expiresAt == 0 || now < taskScope.expiresAt) &&
-            current && current->status == QStringLiteral("executing") && workspace && workspace->serverPath == root &&
-            bot && !bot->archived && owner && !owner->archived &&
+        const auto session = m_store.get(action.sessionId);
+        const bool local = session && localWorkspaceSession(*session);
+        const auto localRoot = local ? localWorkspaceRoot(*session, WorkspaceAccess::Write) : std::nullopt;
+        const bool localAccess = localRoot && localRoot->id == rootId && localRoot->serverPath == root &&
+            nativeCompanionId(*session) == action.botId &&
+            localWorkspaceRootIdentity(*session) == action.details.value(QStringLiteral("private_policy_action")).toObject()
+                .value(QStringLiteral("args")).toObject().value(QStringLiteral("local_root_identity")).toString();
+        const bool standingAccess = workspace && workspace->serverPath == root && bot && !bot->archived && owner && !owner->archived &&
             m_store.standingSession(action.botId) == action.sessionId &&
             (bot->kind == QStringLiteral("executive") || bot->trustDomain == owner->trustDomain) &&
-            m_workspaces.canAccess(rootId, action.botId, WorkspaceAccess::Write)))
+            m_workspaces.canAccess(rootId, action.botId, WorkspaceAccess::Write);
+        if (!(now < action.expiresAt && (taskScope.expiresAt == 0 || now < taskScope.expiresAt) &&
+            current && current->status == QStringLiteral("executing") && (localAccess || (!local && standingAccess))))
             return false;
         auto canonical = CanonicalAction::fromJson(action.details.value(QStringLiteral("private_policy_action")).toObject());
         canonical.verifiedBotId = action.botId;
         canonical.verifiedNativeScope = action.details.value(QStringLiteral("verified_routine")).toBool();
+        canonical.classifierMayAllow = true; // current executor checks above established the same resource scope
         canonical.root = root;
         canonical.source = action.details.value(QStringLiteral("origin")).toString();
         if (canonical.args.value(QStringLiteral("read_policy_binding")).toString() != workspaceRecipeReadPolicyHash())
             return false;
-        canonical.dataDomain = m_domains.domainOf(QStringLiteral("agent"), owner->id);
-        if (canonical.dataDomain.isEmpty())
+        canonical.dataDomain = local ? localWorkspaceDomain(*session)
+            : m_domains.domainOf(QStringLiteral("agent"), owner->id);
+        if (!local && canonical.dataDomain.isEmpty())
             canonical.dataDomain = owner->trustDomain;
         const auto d = decideAction(canonical, action.sessionId, /*dryRun=*/true);
         return d.decision == QStringLiteral("allow") ||

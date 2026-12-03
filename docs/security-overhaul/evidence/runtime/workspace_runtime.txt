@@ -1,0 +1,7 @@
+PASS  Default pairing command reproduces workspace.manifest unknown_method; hello cannot elevate phone role
+PASS  The same phone role rejects expanded desktop watches, explaining cached thumbnails followed by a blank view
+PASS  Explicit administrator-issued desktop code repairs the existing identity's RPC route
+PASS  Real manifest handler is available to a desktop client; engine authority remains blocked
+PASS  Production sidebar syncs both directions over signed device WebSocket and excludes credentials
+PASS  Edits, repeated application launches, conflict preservation and no-op sync work end to end
+ALL PASS

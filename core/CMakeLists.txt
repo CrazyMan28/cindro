@@ -224,9 +224,10 @@ target_compile_features(jarvis-core PUBLIC cxx_std_20)
 
 # --- version stamp --------------------------------------------------------
 # JARVIS_VERSION + JARVIS_GIT_SHA compile constants: the Updater compares the
-# running SHA/version to `main`. PUBLIC so jarvisd, the desktop, and the unit
-# tests all inherit the same identity. The SHA is resolved at configure time
-# (falls back to "unknown" outside a git checkout).
+# running SHA/version to `main`. All callers obtain this identity from Updater;
+# only Updater.cpp consumes these macros. Keeping them on that source avoids
+# recompiling every Core/daemon/test object when only the release stamp changes.
+# The SHA is resolved at configure time ("unknown" outside a git checkout).
 set(JARVIS_VERSION "0.12.0" CACHE STRING "Release version supplied by the packager")
 execute_process(
     COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --short HEAD
@@ -236,7 +237,7 @@ execute_process(
 if(NOT JARVIS_GIT_SHA)
     set(JARVIS_GIT_SHA "unknown")
 endif()
-target_compile_definitions(jarvis-core PUBLIC
+set_property(SOURCE src/Updater.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     JARVIS_VERSION="${JARVIS_VERSION}"
     JARVIS_GIT_SHA="${JARVIS_GIT_SHA}")
 

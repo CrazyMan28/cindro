@@ -10,6 +10,7 @@ import CindroSidebar
 // test/set_enabled.
 Item {
     id: page
+    property bool embedded: false
 
     ListModel { id: mcpModel }
     // CLI-side per-brain MCP servers (claude's ~/.claude.json, codex's config.toml).
@@ -24,6 +25,13 @@ Item {
     Connections {
         target: bridge
         function onConnectedChanged() { if (bridge.connected) page.refresh() }
+        function onPolicyResult(method, result, error) {
+            if (method.startsWith("mcp.") && result.pending_approval === true && result.applied === false)
+                addDialog.close()
+        }
+        function onSecurityConfigurationApplied(method, ok, error) {
+            if (method.startsWith("mcp.") && bridge.connected) page.refresh()
+        }
         function onMcpListed(servers) {
             mcpModel.clear()
             for (var i = 0; i < servers.length; i++) {
@@ -105,12 +113,14 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 18
+        anchors.margins: page.embedded ? 0 : 18
         spacing: 14
 
         RowLayout {
             Layout.fillWidth: true
+            Item { visible: page.embedded; Layout.fillWidth: true }
             PageHeader {
+                visible: !page.embedded
                 Layout.fillWidth: true
                 title: qsTr("Tool Studio")
                 subtitle: qsTr("See what companions can do and manage additional tool servers.")

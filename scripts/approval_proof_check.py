@@ -49,7 +49,11 @@ async def smoke(d):
     eng = await control(d, d.engine_token())
 
     # ---- 1) nobody can approve yet ------------------------------------------------------
-    a1 = await ask(eng)
+    ok(err(await eng.call("approval.request", {"kind": "tool", "question": "forged"})) == "forbidden",
+       "the shared engine cannot create approval cards without conversation authority")
+    # Authenticated fixture requests exercise the real approval registry; model
+    # requests are covered through the conversation-bound action gateway.
+    a1 = await ask(adm)
     r = await adm.call("approval.respond", {"approval_id": a1, "decision": "allow"})
     ok(err(r) == "no_approver", "no phone, no PIN: a desktop allow approves nothing", r)
     lock = await adm.call("auth.request", {"origin": "desktop"})
@@ -74,7 +78,7 @@ async def smoke(d):
     st = await adm.call("recovery_pin.status", {})
     ok(st.get("usable") is False and st.get("approval_phones"), "recovery PIN no longer usable for approvals", st)
 
-    a2 = await ask(eng, "bob")
+    a2 = await ask(adm, "bob")
     r = await adm.call("approval.respond", {"approval_id": a2, "decision": "allow", "recovery_pin": RECOVERY_PIN})
     ok(err(r) == "recovery_pin_unavailable", "desktop + PIN cannot approve once a phone has keys", r)
 
@@ -108,10 +112,10 @@ async def smoke(d):
     ok("__error__" not in r, "biometric-key proof approves", r)
     r = await phone.approve(a2)
     ok(err(r) in ("stale", "no_session", "no_challenge"), "a second answer is stale / replay refused", r)
-    a3 = await ask(eng, "carol")
+    a3 = await ask(adm, "carol")
     r = await phone.approve(a3, slot="cred")
     ok("__error__" not in r, "device-PIN-key proof approves (method device_pin)", r)
-    a4 = await ask(eng, "dave")
+    a4 = await ask(adm, "dave")
     r = await rpc.call("approval.respond", {"approval_id": a4, "decision": "deny"})
     ok("__error__" not in r, "deny needs no fingerprint", r)
     audit = await adm.call("audit.list", {"limit": 100})
@@ -120,7 +124,7 @@ async def smoke(d):
        "the method (biometric / device_pin) is in the audit", len(rows))
 
     # ---- 4) desktop allow forwards to the phone ------------------------------------------------
-    a5 = await ask(eng, "erin")
+    a5 = await ask(adm, "erin")
     n0 = len([e for e in rpc.events if e.get("event") == "approval.requested" and e["data"].get("approval_id") == a5])
     r = await adm.call("approval.respond", {"approval_id": a5, "decision": "allow"})
     ok(err(r) == "forwarded_to_phone", "desktop allow is forwarded, not executed", r)
@@ -128,13 +132,13 @@ async def smoke(d):
                                 and e["data"].get("approval_id") == a5]) > n0, 5)
     ok(len([e for e in rpc.events if e.get("event") == "approval.requested"
             and e["data"].get("approval_id") == a5]) > n0, "the phone got the card again")
-    st5 = await eng.call("approval.status", {"approval_id": a5})
+    st5 = await adm.call("approval.status", {"approval_id": a5})
     ok(st5.get("state") == "pending", "still pending until the phone signs", st5)
     await phone.approve(a5)
 
     # ---- 5) offline phone: exactly once on reconnect -------------------------------------------
     await rpc.close()
-    a6 = await ask(eng, "frank")
+    a6 = await ask(adm, "frank")
     rpc2, _, _, _ = await pair_device(d, adm, "Galaxy S25+", {"kind": "phone", "platform": "android"}, sk=sk)
     await wait_for(lambda: any(e.get("event") == "approval.pending" for e in rpc2.events), 5)
     pend = [e for e in rpc2.events if e.get("event") == "approval.pending"]

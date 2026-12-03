@@ -1,4 +1,5 @@
 #include "ControlServer.h"
+#include "DesktopToolCatalog.h"
 #include "jarvis/ActionCanon.h"
 #include "jarvis/DeviceProvider.h"
 #include "jarvis/InjectionGuard.h"
@@ -34,6 +35,17 @@ QJsonObject remoteTarget(const SessionRow &row)
     if (row.providerDeviceId.isEmpty() || row.providerEnvironment.isEmpty())
         return {};
     return {{QStringLiteral("device_id"), row.providerDeviceId}, {QStringLiteral("environment"), row.providerEnvironment}};
+}
+
+bool knownDesktopTool(const QString &name)
+{
+    static const QSet<QString> names = [] {
+        QSet<QString> result;
+        for (const auto &entry : QJsonDocument::fromJson(kDesktopToolCatalog).array())
+            result.insert(entry.toObject().value(QStringLiteral("name")).toString());
+        return result;
+    }();
+    return names.contains(name);
 }
 
 bool isRemoteControlTool(const QString &name)
@@ -449,11 +461,19 @@ Decision ControlServer::decideRemoteDeviceOperation(const CanonicalAction &trans
                                                      bool dryRun, bool *judgePending)
 {
     const auto transportDecision = decideAction(transport, sessionId, true);
-    if (transportDecision.decision == QStringLiteral("deny"))
-        return transportDecision;
+    if (transportDecision.decision == QStringLiteral("deny") ||
+        (transportDecision.decision == QStringLiteral("ask") &&
+         transportDecision.layer != QStringLiteral("classifier") &&
+         transportDecision.layer != QStringLiteral("fail_closed")))
+        return transportDecision; // explicit transport rules/consent cannot be discarded
+
     auto operation = transport;
     operation.tool = desktopPolicyName(transport.args.value(QStringLiteral("tool")).toString());
+    operation.opaqueOperation = !knownDesktopTool(transport.args.value(QStringLiteral("tool")).toString());
     operation.args = transport.args.value(QStringLiteral("arguments")).toObject();
+    // Bind semantic review to the exact enrolled identity, schema, permissions,
+    // task and requested bytes. A lease/catalog change invalidates the cache.
+    operation.args.insert(QStringLiteral("device_authorization_binding"), transport.hash());
     // Use the same operation identity as local desktop tools for policy cuts.
     // The separate device grant and signed transport approval still apply.
     const auto decision = decideAction(operation, sessionId, dryRun);
@@ -767,7 +787,7 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
         if (saved && enabled)
             for (const auto &bot : selected)
                 if (m_policy.grants().value(bot).value(group) == QStringLiteral("n") || !m_policy.grants().value(bot).contains(group))
-                    saved = m_policy.setAgentGrant(bot, group, QStringLiteral("a")) && saved;
+                    saved = m_policy.setAgentGrant(bot, group, QStringLiteral("y")) && saved;
         onPolicyChanged(QStringLiteral("mcp.provider.self.configure"));
         if (!saved)
             return fail("store_error", "Core could not save all permissions. Access is withheld; retry in This computer.");
@@ -926,8 +946,10 @@ QJsonArray ControlServer::selectedRemoteDeviceTools(const SessionRow &row)
     return tools;
 }
 
-Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &tool, QJsonObject args, const ActionRow *execution)
+Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &tool, QJsonObject args,
+    const ActionRow *execution, const std::function<void(const Response &)> &complete)
 {
+    const QJsonObject originalArgs = args;
     const auto bot = m_team.bot(row.standingBotId);
     if (!m_config.isServer() || !bot || bot->archived || bot->kind == QStringLiteral("worker") ||
         isManagedNativeWorker(row) || m_sessionProfile.value(row.id).chatOnly || m_emergency.isEngaged() || m_shuttingDown ||
@@ -950,7 +972,7 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         const auto name = args.take(QStringLiteral("tool"));
         if (!name.isString() || name.toString().isEmpty() || isRemoteControlTool(name.toString()))
             return remoteError("bad_arguments", "Choose an operation returned by remote__list_tools.");
-        return callRemoteDevice(row, name.toString(), args, execution);
+        return callRemoteDevice(row, name.toString(), args, execution, complete);
     }
     if (tool == QStringLiteral("list_devices")) {
         if (!args.isEmpty())
@@ -1037,7 +1059,7 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     if (tool == QStringLiteral("wait_for_device")) {
         if (args != target)
             return remoteError("bad_arguments", "Choose a device ID and environment ID.");
-        const QString task = m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
+        const QString task = m_actionTasks.value(row.id, effectiveIntent(row.id).intentId);
         if ((!execution && task.isEmpty()) || (execution && !task.isEmpty() && execution->taskId != task))
             return remoteError("authorization_changed", "This wait requires the original task to remain active.");
         const auto pin = m_toolPins.value(pinKey(id)).toObject();
@@ -1087,7 +1109,7 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     if (!live.report.isEmpty() && !descriptor.value(QStringLiteral("available")).toBool())
         return remoteError("unavailable", "The device reports that this tool is unavailable.");
 
-    const QString currentTask = m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
+    const QString currentTask = m_actionTasks.value(row.id, effectiveIntent(row.id).intentId);
     if ((!execution && currentTask.isEmpty()) || (execution && !currentTask.isEmpty() && execution->taskId != currentTask))
         return remoteError("authorization_changed", "This device operation requires the original task to remain active.");
     const auto supplied = QString::fromUtf8(QJsonDocument(args.value(QStringLiteral("arguments")).toObject()).toJson(QJsonDocument::Compact));
@@ -1108,26 +1130,45 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         action.args.insert(QStringLiteral("approved_directories"), QJsonArray::fromStringList(lend.approvedDirs));
     if (execution)
         action.source = execution->details.value(QStringLiteral("origin")).toString();
-    bool judgePending = false;
-    auto decision = decideRemoteDeviceOperation(action, row.id, false, &judgePending);
+    action.classifierMayAllow = true; // enrolled identity + explicit bot grant + current lending + schema pin
+    // Windows providers enforce task leases locally before desktop/Chrome tools
+    // run. This attests that boundary exists, never that consent was granted.
+    action.localConsentEnforced = report.value(QStringLiteral("provider")) == QStringLiteral("windows") &&
+        (environment.value(QStringLiteral("type")) != QStringLiteral("real") ||
+         environmentId == QStringLiteral("windows_real") || environmentId == QStringLiteral("windows_chrome"));
+    bool reviewPending = false;
+    const bool explicitDeviceAsk = grant == QStringLiteral("a");
+    auto decision = decideRemoteDeviceOperation(action, row.id, explicitDeviceAsk, &reviewPending);
+    if (explicitDeviceAsk && decision.decision != QStringLiteral("deny")) {
+        decision.decision = QStringLiteral("ask");
+        decision.layer = QStringLiteral("mandatory_ask");
+        decision.ruleIds = {QStringLiteral("GRANT-ASK")};
+        decision.reason = QStringLiteral("This bot's device permission explicitly requires approval for each operation. Choose global approval behavior for this device in Security & Permissions to remove that override.");
+    }
+    if (reviewPending && !execution) {
+        auto operation = action;
+        operation.tool = desktopPolicyName(tool);
+        operation.args = action.args.value(QStringLiteral("arguments")).toObject();
+        operation.args.insert(QStringLiteral("device_authorization_binding"), action.hash());
+        const QString reviewKey = judgeKey(operation.hash(), decision.policyRev, row.id);
+        return deferSecurityReview(reviewKey, row.id, complete, [this, row, tool, originalArgs, complete] {
+            return callRemoteDevice(row, tool, originalArgs, nullptr, complete);
+        });
+    }
     if (decision.decision == QStringLiteral("deny"))
         return Response::failure(0, QStringLiteral("policy_denied"), decision.reason);
     if (!execution) {
-        if (decision.decision == QStringLiteral("allow")) {
-            decision.decision = QStringLiteral("ask");
-            decision.reason = QStringLiteral("This operation runs on an enrolled remote device and needs signed authorization.");
-        }
         return requestNativeAction(row, remotePrefix + tool,
             QStringLiteral("Use %1 on %2 (%3)").arg(QString(tool).replace(QLatin1Char('_'), QLatin1Char(' ')),
-                Redactor::redact(device->name), environmentId), args, action, decision, mode, true,
+                Redactor::redact(device->name), environmentId), args, action, decision, mode, decision.decision == QStringLiteral("ask"),
             {{QStringLiteral("device"), id}, {QStringLiteral("environment"), environmentId},
              {QStringLiteral("tool"), tool}, {QStringLiteral("arguments"), redactNativeToolResult(args.value(QStringLiteral("arguments")).toObject())}},
             true, ActionCanon::hash(QJsonArray{remotePrefix + tool, id, environmentId, key}));
     }
     if (execution->hash != action.hash() || execution->policyRev != decision.policyRev ||
-        execution->approvalId.isEmpty())
+        (decision.decision == QStringLiteral("ask") && execution->approvalId.isEmpty() && !reviewPending))
         return remoteError("authorization_changed", "The device schema, permission or task changed before execution.");
-    if (judgePending || live.report.isEmpty() || std::any_of(m_remoteCalls.cbegin(), m_remoteCalls.cend(), [&id](const auto &call) {
+    if (reviewPending || live.report.isEmpty() || std::any_of(m_remoteCalls.cbegin(), m_remoteCalls.cend(), [&id](const auto &call) {
             return call.deviceId == id;
         }))
         return Response::deferredReply(0); // neither offline nor busy work holds a runner slot
@@ -1182,6 +1223,10 @@ bool ControlServer::remoteDeviceResultAllowed(const ActionRow &action)
     auto canonical = CanonicalAction::fromJson(saved);
     canonical.verifiedBotId = action.botId;
     canonical.source = action.details.value(QStringLiteral("origin")).toString();
+    canonical.classifierMayAllow = true;
+    canonical.localConsentEnforced = report.value(QStringLiteral("provider")) == QStringLiteral("windows") &&
+        (environment.value(QStringLiteral("type")) != QStringLiteral("real") ||
+         environmentId == QStringLiteral("windows_real") || environmentId == QStringLiteral("windows_chrome"));
     return row && nativeCompanionId(*row) == action.botId && !remoteDeviceGrant(*row, id).isEmpty() &&
         tool.value(QStringLiteral("available")).toBool() && lendsToolResources(lend, tool) &&
         lendAllows(lend, environment, m_settings.letJarvisUseComputer()) &&

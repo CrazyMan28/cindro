@@ -15,6 +15,8 @@ from PIL import Image, ImageStat
 from nacl.signing import SigningKey
 
 from remote_client_smoke import client_connect
+from onboarding_smoke import turn
+from native_capabilities_smoke import request as gateway_request
 from smoke_lib import Daemon, control, find_jarvisd, finish, ok, pair_device
 
 
@@ -78,15 +80,19 @@ async def verify(daemon):
     phone, _, ack, _ = await pair_device(daemon, admin, "Disposable phone",
                                          {"role": "phone", "kind": "phone"})
     call = await binary_rpc(client)
+    second_client = None
     try:
         # The shared daemon fixture starts with computer use disabled. Enable
         # the disposable lab through the same administrator setting as the UI.
         enabled = await admin.call("settings.set", {"patch": {"let_jarvis_use_computer": True}})
         assert "__error__" not in enabled, enabled
-        created = await admin.call("session.create", {"profile": "coworker", "target": "agent", "title": "Desktop relay lab"},
-                                   timeout=60)
+        # Open the executive's real permanent conversation, then request the
+        # desktop through the same explicit viewing path used by the UI.
+        created = await admin.call("bots.standing", {"id": "exec"}, timeout=60)
         assert "__error__" not in created, created
         session = created.get("id") or created["session_id"]
+        await turn(admin, session, "Show me the desktop of my Core computer.")
+        await admin.call("agent_desktop.info", {"session_id": session, "viewing": True})
         deadline = time.monotonic() + 75
         while time.monotonic() < deadline:
             ready = await admin.call("agent_desktop.info", {"session_id": session})
@@ -137,27 +143,32 @@ async def verify(daemon):
                 await call("desktop.unwatch", {"watch_id": reopened["watch_id"]})
         ok(True, "Real Core and capture survive repeated expanded/thumbnail subscription lifecycles")
 
-        second = await admin.call("session.create", {"profile": "coworker", "target": "agent",
-                                                   "title": "Second conversation on the same desktop"}, timeout=60)
-        second_session = second["session_id"]
-        first_desk, second_desk = await asyncio.gather(*(
-            admin.call("agent_desktop.info", {"session_id": sid}) for sid in (session, second_session)
-        ))
-        assert first_desk["desk_id"] == second_desk["desk_id"], "Expected one bot's conversations to share its compositor"
-        first_scope = await admin.call("mcp.gateway.token", {"session_id": session})
-        second_scope = await admin.call("mcp.gateway.token", {"session_id": second_session})
-        assert first_scope["url"] != second_scope["url"] and first_scope["token"] != second_scope["token"], (
-            "Conversations must have distinct scoped gateway identities")
-        watches = [(await call("desktop.watch", {"session_id": sid, "mode": "live"}))["watch_id"]
-                   for sid in (session, second_session)]
+        # Permanent bots have one canonical conversation. Two authenticated
+        # desktop clients can view that same resource without sharing watch
+        # ownership or granting another conversation model authority.
+        second_pair = await admin.call("devices.pair_start", {"role": "client"})
+        second_client, _ = await client_connect(daemon.device_url(), SigningKey.generate(), second_pair["code"],
+                                                 machine_id="relay-second-client")
+        second_call = await binary_rpc(second_client)
+        first_watch = await call("desktop.watch", {"session_id": session, "mode": "live"})
+        second_watch = await second_call("desktop.watch", {"session_id": session, "mode": "live"})
         try:
-            for watch_id in watches * 2:
-                width, height = await read_frame(client.ws, watch_id, timeout=6)
-                assert width == 960 and height > 0
-            ok(True, "Both conversation watches keep receiving frames from their shared compositor")
+            assert first_watch["desk_id"] == second_watch["desk_id"] == remote["desk_id"]
+            for _ in range(2):
+                for socket, watched in ((client.ws, first_watch), (second_client.ws, second_watch)):
+                    width, height = await read_frame(socket, watched["watch_id"], timeout=6)
+                    assert width == 960 and height > 0
+            foreign_release = await second_call("desktop.unwatch", {"watch_id": first_watch["watch_id"]})
+            assert foreign_release["removed"] is False
+            await call("desktop.unwatch", {"watch_id": first_watch["watch_id"]})
+            width, height = await read_frame(second_client.ws, second_watch["watch_id"], timeout=6)
+            assert width == 960 and height > 0
+            ok(True, "Two authenticated desktop clients share the bot's compositor with independent watch ownership and release")
         finally:
-            for watch_id in watches:
-                await call("desktop.unwatch", {"watch_id": watch_id})
+            await call("desktop.unwatch", {"watch_id": first_watch["watch_id"]})
+            await second_call("desktop.unwatch", {"watch_id": second_watch["watch_id"]})
+        await second_client.close()
+        second_client = None
 
         # Core keeps two desktops awake. Creating two other bot desktops
         # suspends the shared desktop without waiting for its idle timer.
@@ -166,14 +177,29 @@ async def verify(daemon):
             bot = (await admin.call("bots.hire", {"bot": {"name": name},
                                                  "agent_def": {"description": "Capacity test", "profile": "coworker"}}))["bot"]
             assert bot["slug"], "The specialist must have a named desktop owner"
-            created = await admin.call("session.create", {"profile": "coworker", "target": "agent",
-                                                         "agent": bot["slug"], "title": name}, timeout=60)
+            created = await admin.call("bots.standing", {"id": bot["id"]}, timeout=60)
             active_sessions.append(created["session_id"])
+            await turn(admin, created["session_id"], "Show me the desktop of this Core computer.")
+            await admin.call("agent_desktop.info", {"session_id": created["session_id"], "viewing": True})
+            deadline = time.monotonic() + 75
+            while time.monotonic() < deadline:
+                active = await admin.call("agent_desktop.info", {"session_id": created["session_id"]})
+                if active.get("up"):
+                    break
+                await asyncio.sleep(.1)
+            assert active.get("up"), active
+        first_scope, second_scope = await asyncio.gather(*(
+            admin.call("mcp.gateway.token", {"session_id": sid}) for sid in active_sessions))
+        assert first_scope["url"] != second_scope["url"] and first_scope["token"] != second_scope["token"]
+        valid, _ = await asyncio.to_thread(gateway_request, first_scope, "tools/list", {})
+        foreign, _ = await asyncio.to_thread(gateway_request,
+            {"url": first_scope["url"], "token": second_scope["token"]}, "tools/list", {})
+        ok(valid == 200 and foreign == 401, "Distinct standing bot desktops keep separate gateway audiences and reject cross-bot tokens")
         sleeping = await admin.call("agent_desktop.info", {"session_id": session})
         assert not sleeping.get("up"), "Expected the oldest desktop to be asleep"
         for active_session in active_sessions:
             active = await call("agent_desktop.info", {"session_id": active_session})
-            assert active["up"] and active["desk_id"] != first_desk["desk_id"], active
+            assert active["up"] and active["desk_id"] != remote["desk_id"], active
 
         watches = [(await call("desktop.watch", {"session_id": active_sessions[-1], "mode": "thumb"}))["watch_id"]
                    for _ in range(12)]
@@ -193,6 +219,8 @@ async def verify(daemon):
         assert resumed["up"]
         await call("desktop.unwatch", {"watch_id": resumed["watch_id"]})
     finally:
+        if second_client is not None:
+            await second_client.close()
         await client.close()
         await phone.close()
         await admin.close()
@@ -202,12 +230,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jarvisd")
     parser.add_argument("--engine-venv", required=True)
+    parser.add_argument("--engine-dir", help="Prepared source runtime tree; defaults to the repository computer-use directory")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
     binary = find_jarvisd(args.jarvisd)
     if not binary:
         parser.error("a built jarvisd is required")
-    engine = Path(__file__).resolve().parents[1] / "computer-use"
+    engine = Path(args.engine_dir).resolve() if args.engine_dir else Path(__file__).resolve().parents[1] / "computer-use"
     lab = Daemon(binary, "cdesk-", extra_env={
         "CINDRO_DESKTOP_ALLOW_UNMANAGED_LAB": "1", "JARVIS_ROLE": "server", "JARVIS_ENGINE_DIR": str(engine),
         "UV_PROJECT_ENVIRONMENT": str(Path(args.engine_venv).resolve()), "UV_NO_SYNC": "1",

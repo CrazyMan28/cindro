@@ -1,0 +1,1 @@
+PASS final8160 frozen background runner executes a disposable printf job and persists successful completion; this checks dispatch, not namespace confinement

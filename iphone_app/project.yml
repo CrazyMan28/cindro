@@ -20,8 +20,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "0.16.2"       # keep in lock-step with android/app/build.gradle.kts versionName
-    CURRENT_PROJECT_VERSION: "52"     # ... and versionCode
+    MARKETING_VERSION: "0.27.2"       # keep in lock-step with android/app/build.gradle.kts versionName
+    CURRENT_PROJECT_VERSION: "86"     # ... and versionCode
     SWIFT_VERSION: "5.9"
     CODE_SIGN_STYLE: Automatic
     # Signing is left unset so CI can build unsigned (`CODE_SIGNING_ALLOWED=NO`); a real

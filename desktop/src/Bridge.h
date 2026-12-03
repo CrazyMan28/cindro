@@ -218,6 +218,9 @@ public:
     // vision content array).
     Q_INVOKABLE void sendMessageWithImages(const QString &text,
                                            const QVariantList &images);
+    // Explicit human scope replacement is attached to this exact outbox item.
+    Q_INVOKABLE void sendMessageWithTaskScope(const QString &text, const QVariantList &images,
+                                             bool replaceTaskScope);
     // Client-side vision predicate so the composer can gate the paste with a
     // FRIENDLY notice instead of a silent drop. Mirrors the daemon's brains.
     Q_INVOKABLE bool supportsVision(const QString &brain, const QString &model) const;
@@ -893,6 +896,7 @@ public:
 signals:
     void windowsProviderSetupResult(const QVariantMap &status, const QString &error);
     void policyResult(const QString &method, const QVariantMap &result, const QString &error);
+    void securityConfigurationApplied(const QString &method, bool ok, const QString &error, const QString &approvalId);
     void teamResult(const QString &method, const QVariantMap &result, const QString &error);
     void desktopBudgetResult(const QString &method, const QVariantMap &result, const QString &error);
     void teamChanged();
@@ -1392,6 +1396,7 @@ private:
     // session.create response flushes it (no-buttons first-turn send).
     QString m_pendingText;
     QVariantList m_pendingImages; // attachments queued with m_pendingText
+    bool m_pendingReplaceTaskScope = false;
 
     // Maps request id -> the method that originated it, so responses can be routed.
     QHash<int, QString> m_pending;
@@ -1423,6 +1428,9 @@ private:
     // session.opened broadcast (which arrives BEFORE the reply) isn't mistaken for a
     // foreign session and doesn't hijack/navigate the active chat.
     bool m_creatingSession = false;
+    QString m_pendingSessionCreateApproval;
+    QString m_pendingSessionCreateContext;
+    quint64 m_sessionCreateReceiptGeneration = 0;
 
     // ---- COMPUTER page state ------------------------------------------------
     QString m_coworkerSessionId;
@@ -1618,7 +1626,8 @@ private:
     int m_ttsTmpSeq = 0;               // ping-pong temp-file index (avoid rewriting in-use path)
     // The dedicated voice session id (coworker/coder), so "what's on my screen"
     // works. Mirrors m_sessionId once created; we (re)use createSession.
-    void queueMessageFor(const QString &sessionId, const QString &text, const QVariantList &images);
+    void queueMessageFor(const QString &sessionId, const QString &text, const QVariantList &images,
+                         bool replaceTaskScope = false);
     QString m_voiceSessionId;
     QString m_pendingVoiceText;
     bool m_voiceOpening = false;

@@ -26,6 +26,7 @@ struct SettingsView: View {
             }
 
             Section("Security") {
+                NavigationLink("Security & Permissions") { SecuritySettingsView(repo: repo) }
                 Toggle("Require Face ID to open", isOn: Binding(
                     get: { app.gateEnabled }, set: { app.setGateEnabled($0) }))
                 Toggle("Notifications", isOn: Binding(
@@ -34,10 +35,6 @@ struct SettingsView: View {
             }
 
             Section("Assistant") {
-                Picker("Permission level", selection: Binding(
-                    get: { vm.permissionLevel }, set: { vm.setPermissionLevel($0) })) {
-                    ForEach(["high", "medium", "low"], id: \.self) { Text($0.capitalized).tag($0) }
-                }
                 if let brain = vm.defaultBrain { LabeledContent("Default brain", value: brain) }
                 if let model = vm.defaultModel { LabeledContent("Default model", value: model) }
             }

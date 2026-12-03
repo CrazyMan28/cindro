@@ -39,24 +39,24 @@ case "$PM" in
           qt6-qtwebsockets-devel qt6-qtmultimedia-devel layer-shell-qt-devel
           libsodium-devel qrencode-devel libsecret-devel openssl-devel
           python3 python3-pip nodejs npm
-          grim ydotool wl-clipboard pipewire-utils) ;;
+          grim ydotool wl-clipboard pipewire-utils bubblewrap sway) ;;
   apt-get)
     PKGS=(build-essential cmake ninja-build pkg-config
           qt6-base-dev qt6-declarative-dev qt6-quickcontrols2-dev
           qt6-websockets-dev qt6-multimedia-dev liblayershellqtinterface-dev
           libsodium-dev libqrencode-dev libsecret-1-dev libssl-dev
           python3 python3-venv python3-pip nodejs npm
-          grim ydotool wl-clipboard pipewire-bin) ;;
+          grim ydotool wl-clipboard pipewire-bin bubblewrap sway) ;;
   pacman)
     PKGS=(base-devel cmake ninja qt6-base qt6-declarative qt6-quickcontrols2
           qt6-websockets qt6-multimedia layer-shell-qt libsodium qrencode libsecret
-          python python-pip nodejs npm grim ydotool wl-clipboard pipewire) ;;
+          python python-pip nodejs npm grim ydotool wl-clipboard pipewire bubblewrap sway) ;;
   zypper)
     PKGS=(gcc-c++ cmake ninja pkgconf qt6-base-devel qt6-declarative-devel
           qt6-quickcontrols2-devel qt6-websockets-devel qt6-multimedia-devel
           layer-shell-qt-devel libsodium-devel qrencode-devel libsecret-devel openssl-devel
           python3 python3-pip
-          nodejs npm grim ydotool wl-clipboard pipewire) ;;
+          nodejs npm grim ydotool wl-clipboard pipewire bubblewrap sway) ;;
 esac
 
 say "Installing system dependencies (sudo may prompt)…"

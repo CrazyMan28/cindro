@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Effects
+import QtQuick.Dialogs
 import CindroSidebar
 import "WidgetState.js" as WidgetState
 
@@ -40,17 +41,156 @@ Item {
     // event and the turn's "final"/"error"). Drives the composer's Stop button.
     property bool busy: false
     property bool loadingConversation: false
+    // Bound to the next explicit composer send, never to another session or a
+    // later queued message. Core discards old task authorization only on send.
+    property bool replaceTaskScope: false
+    property var projectScope: ({})
+    property string projectNotice: ""
+    property bool projectSaving: false
+    property bool projectPickerRequested: false
+    property string projectApprovalId: ""
+    readonly property string projectSupportGuidance: Qt.platform.os === "windows" && !bridge.remoteConfigured
+        && panel.projectScope.supported === false
+        ? qsTr("Local project editing is unavailable on this Windows installation. Connect this app to a Linux Core to work on projects.") : ""
     property string pendingPartial: ""
     property var widgetDrafts: ({})
     property var widgetStates: ({})
     property string openConnectorCardId: ""
     property string pendingConnectorResizeId: ""
     onChatSessionIdChanged: {
+        replaceTaskScope = false
+        projectScope = ({})
+        projectNotice = ""
+        projectSaving = false
+        projectPickerRequested = false
+        projectApprovalId = ""
+        projectDialog.close()
+        panel.loadProjectScope()
         widgetDrafts = ({})
         widgetStates = ({})
         openConnectorCardId = ""
         pendingConnectorResizeId = ""
         pendingPartial = ""
+    }
+    function loadProjectScope() {
+        if (bridge.connected && bridge.sessionId && !bridge.remoteConfigured)
+            bridge.policyCall("session.workspace.get", {session_id:bridge.sessionId})
+    }
+    function openProjectSelection() {
+        if (!bridge.connected || bridge.remoteConfigured || panel.busy) return
+        if (panel.projectScope.supported === true) {
+            panel.projectPickerRequested = false
+            projectPath.text = panel.projectScope.cwd || ""
+            panel.projectNotice = ""
+            projectDialog.open()
+        } else {
+            panel.projectPickerRequested = true
+            panel.loadProjectScope()
+        }
+    }
+    FolderDialog {
+        id: projectFolderPicker
+        title: qsTr("Choose the project folder for this conversation")
+        currentFolder: bridge.folderUrl(projectPath.text || "")
+        onAccepted: projectPath.text = bridge.localPath(selectedFolder.toString())
+    }
+    CindroDialog {
+        id: projectDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(540, parent ? parent.width - 32 : 540)
+        height: Math.min(parent ? parent.height - 32 : 600,
+            projectBody.implicitHeight + topPadding + bottomPadding + implicitHeaderHeight + spacing * 2)
+        title: qsTr("Choose a project workspace")
+        modal: true
+        contentItem: ScrollView {
+            id: projectScroll
+            contentWidth: availableWidth
+            ColumnLayout {
+                id: projectBody
+                width: projectScroll.availableWidth
+                spacing: 14
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Choose the exact project folder on this computer. This conversation gains access only to that project. Home, credentials and Cindro state cannot be selected.")
+                    textFormat: Text.PlainText; wrapMode: Text.WordWrap
+                    color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
+                }
+                CindroTextField {
+                    id: projectPath
+                    objectName: "projectWorkspacePath"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Absolute project folder")
+                    Accessible.name: placeholderText
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Changing projects ends the previous task's authorization. After selecting it, restate the complete work you want done.")
+                    textFormat: Text.PlainText; wrapMode: Text.WordWrap
+                    color: Tokens.amber; font.family: Theme.fontSans; font.pixelSize: 12
+                }
+                Flow {
+                    Layout.fillWidth: true; spacing: 8
+                    Btn { text: qsTr("Browse this computer"); onClicked: projectFolderPicker.open() }
+                    Btn {
+                        objectName: "authorizeProjectWorkspace"
+                        text: panel.projectSaving ? qsTr("Requesting…") : qsTr("Use this project")
+                        variant: "pri"
+                        enabledBtn: bridge.connected && !panel.projectSaving && !panel.busy && !bridge.remoteConfigured && !!projectPath.text.trim()
+                        onClicked: {
+                            panel.projectSaving = true
+                            bridge.policyCall("session.workspace.set", {session_id:bridge.sessionId,cwd:bridge.localPath(projectPath.text.trim())})
+                        }
+                    }
+                    Btn { text: qsTr("Cancel"); enabledBtn: !panel.projectSaving; onClicked: projectDialog.close() }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!panel.projectNotice
+                    text: panel.projectNotice
+                    textFormat: Text.PlainText; wrapMode: Text.WordWrap
+                    color: Tokens.amber; font.family: Theme.fontSans; font.pixelSize: 12
+                }
+            }
+        }
+    }
+    Connections {
+        target: bridge
+        function onConnectedChanged() { if (bridge.connected) panel.loadProjectScope() }
+        function onPolicyResult(method, result, error) {
+            if (!method.startsWith("session.workspace.")) return
+            if (result.session_id && result.session_id !== bridge.sessionId) return
+            if (method === "session.workspace.set") panel.projectSaving = false
+            if (error) { panel.projectPickerRequested = false; panel.projectNotice = error; return }
+            if (result.pending_approval && result.applied === false) {
+                panel.projectApprovalId = result.approval_id || ""
+                panel.projectNotice = qsTr("Project access is waiting for your independent authorization. Current access has not changed.")
+                projectDialog.close()
+            } else {
+                panel.projectScope = result
+                if (method === "session.workspace.get" && panel.projectPickerRequested) {
+                    panel.projectPickerRequested = false
+                    if (result.supported === true) panel.openProjectSelection()
+                    else panel.projectNotice = qsTr("Project selection is unavailable for this conversation. Use registered folders in Security & Permissions.")
+                }
+                if (method === "session.workspace.set") {
+                    panel.projectNotice = qsTr("Project workspace selected. Describe the complete task to authorize work in this folder.")
+                    panel.replaceTaskScope = true
+                    projectDialog.close()
+                }
+            }
+        }
+        function onSecurityConfigurationApplied(method, ok, error, approvalId) {
+            if (method !== "session.workspace.set") return
+            if (!panel.projectApprovalId || approvalId !== panel.projectApprovalId) {
+                panel.loadProjectScope()
+                return
+            }
+            panel.projectApprovalId = ""
+            panel.projectSaving = false
+            panel.projectNotice = error || (ok ? qsTr("Project workspace authorized. Describe the complete new task.") : qsTr("Project access was not changed."))
+            if (ok) { panel.replaceTaskScope = true; panel.loadProjectScope() }
+        }
     }
     Timer {
         id: partialCommit
@@ -2015,6 +2155,65 @@ Item {
             }
         }
 
+        RowLayout {
+            visible: bridge.sessionId.length > 0 && panel.conversationReady
+            Layout.fillWidth: true
+            Text {
+                Layout.fillWidth: true
+                text: panel.replaceTaskScope ? qsTr("Next message starts a new task") : ""
+                color: Tokens.amber; font.family: Theme.fontSans; font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+            Btn {
+                objectName: "chooseProject"
+                small: true; variant: "ghost"; text: qsTr("Project…")
+                enabledBtn: bridge.connected && !panel.busy && !bridge.remoteConfigured && panel.projectScope.supported === true
+                Accessible.description: bridge.remoteConfigured
+                    ? qsTr("For Core conversations, manage registered folders in Security & Permissions, Access, Folders.")
+                    : panel.projectSupportGuidance || qsTr("Choose the exact local project folder this standalone coding conversation may use.")
+                HoverHandler { id: projectHover }
+                ToolTip.visible: projectHover.hovered
+                ToolTip.text: bridge.remoteConfigured
+                    ? qsTr("For Core conversations, use registered folders in Security & Permissions → Access → Folders.")
+                    : panel.projectSupportGuidance || (panel.projectScope.supported !== true ? qsTr("Project selection applies to standalone coding conversations. Permanent bots use registered workspaces.")
+                    : panel.projectScope.name || panel.projectScope.cwd || qsTr("Choose a project folder")
+                    )
+                onClicked: panel.openProjectSelection()
+            }
+            Btn {
+                objectName: "startNewTask"
+                small: true; variant: "ghost"
+                text: panel.replaceTaskScope ? qsTr("Cancel new task") : qsTr("Start a new task")
+                enabledBtn: bridge.connected && !panel.busy
+                onClicked: {
+                    panel.replaceTaskScope = !panel.replaceTaskScope
+                    slashPalette.hide()
+                    inputArea.forceActiveFocus()
+                }
+            }
+        }
+        Text {
+            visible: panel.replaceTaskScope
+            Layout.fillWidth: true
+            text: qsTr("Restate your full new request. Sending it replaces the previous task's authorization; resource access stays the same.")
+            textFormat: Text.PlainText; wrapMode: Text.WordWrap
+            color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12
+        }
+        Text {
+            visible: !!panel.projectNotice
+            Layout.fillWidth: true
+            text: panel.projectNotice
+            textFormat: Text.PlainText; wrapMode: Text.WordWrap
+            color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12
+        }
+        Text {
+            visible: !!panel.projectSupportGuidance
+            Layout.fillWidth: true
+            text: panel.projectSupportGuidance
+            textFormat: Text.PlainText; wrapMode: Text.WordWrap
+            color: Tokens.amber; font.family: Theme.fontSans; font.pixelSize: 12
+        }
+
         // ===== Composer ======================================================
         Rectangle {
             id: composer
@@ -2054,7 +2253,7 @@ Item {
 
                     CindroTextArea {
                         id: inputArea
-                        placeholderText: bridge.sessionId.length > 0
+                        placeholderText: panel.replaceTaskScope ? qsTr("Describe the complete new task…") : bridge.sessionId.length > 0
                                          ? "Message " + panel.botName
                                          : "Message " + panel.botName
                         placeholderTextColor: Tokens.faint
@@ -2067,7 +2266,10 @@ Item {
                         background: null
                         verticalAlignment: TextArea.AlignVCenter
 
-                        onTextChanged: panel.updateSlash()
+                        onTextChanged: {
+                            if (panel.replaceTaskScope) slashPalette.hide()
+                            else panel.updateSlash()
+                        }
 
                         // While the "/" palette is open, Up/Down move the selection,
                         // Tab/Enter accept it, Esc closes it — handled here so the
@@ -2096,7 +2298,7 @@ Item {
                         Keys.onReturnPressed: function(event) {
                             if (event.modifiers & Qt.ShiftModifier) {
                                 event.accepted = false  // newline
-                            } else if (slashPalette.open && slashPalette.resultList.length > 0) {
+                            } else if (!panel.replaceTaskScope && slashPalette.open && slashPalette.resultList.length > 0) {
                                 event.accepted = true
                                 slashPalette.accept()   // pick the highlighted entry
                             } else {
@@ -2845,7 +3047,7 @@ Item {
         }
 
         // Slash command? Consume it (run / navigate / invoke skill) and stop.
-        if (t.charAt(0) === "/" && panel.handleSlashSubmit(t)) {
+        if (!panel.replaceTaskScope && t.charAt(0) === "/" && panel.handleSlashSubmit(t)) {
             inputArea.text = ""
             slashPalette.open = false
             return
@@ -2873,7 +3075,11 @@ Item {
         // "final"/"error" event clears it.
         panel.busy = true
         panel.thinkingRowId = ""   // starting a fresh turn: any prior ref is stale
-        if (panel.pendingImages.length > 0) {
+        if (panel.replaceTaskScope) {
+            bridge.sendMessageWithTaskScope(t, panel.pendingImages, true)
+            panel.replaceTaskScope = false
+            panel.pendingImages = []
+        } else if (panel.pendingImages.length > 0) {
             bridge.sendMessageWithImages(t, panel.pendingImages)
             panel.pendingImages = []
         } else {

@@ -80,11 +80,11 @@ Status descend(Descriptor &parent, const QByteArray &name, bool create)
     return Status::Ok;
 }
 
-Status openParent(const QString &root, const QString &path, bool create, Descriptor &parent, QByteArray &leaf)
+Status openParent(const QString &root, const QString &path, bool create, Descriptor &parent, QByteArray &leaf, const QString &expectedRootIdentity = {})
 {
     if (!FileBroker::validPath(path))
         return Status::InvalidPath;
-    parent.reset(FileBroker::openDirectory(root));
+    parent.reset(FileBroker::openDirectory(root, expectedRootIdentity));
     if (parent.get() < 0)
         return openFailure();
     QStringList parts = path.split(QLatin1Char('/'));
@@ -158,7 +158,8 @@ Status precondition(const Result &previous, const QString *baseSha)
 
 } // namespace
 
-FileBroker::FileBroker(QString root, qint64 byteLimit) : m_root(std::move(root)), m_byteLimit(byteLimit) {}
+FileBroker::FileBroker(QString root, qint64 byteLimit, QString expectedRootIdentity)
+    : m_root(std::move(root)), m_byteLimit(byteLimit), m_expectedRootIdentity(std::move(expectedRootIdentity)) {}
 
 bool FileBroker::validPath(const QString &path)
 {
@@ -172,7 +173,7 @@ bool FileBroker::validPath(const QString &path)
     return true;
 }
 
-int FileBroker::openDirectory(const QString &absolutePath)
+int FileBroker::openDirectory(const QString &absolutePath, const QString &expectedIdentity)
 {
     if (!absolutePath.startsWith(QLatin1Char('/')) ||
         QDir::cleanPath(absolutePath) != absolutePath || absolutePath == QStringLiteral("/")) {
@@ -187,14 +188,25 @@ int FileBroker::openDirectory(const QString &absolutePath)
         if (status != Status::Ok)
             return -1;
     }
+    if (!expectedIdentity.isEmpty() && directoryIdentity(directory.get()) != expectedIdentity) {
+        errno = EACCES;
+        return -1;
+    }
     return directory.take();
+}
+
+QString FileBroker::directoryIdentity(int descriptor)
+{
+    struct stat info {};
+    if (descriptor < 0 || ::fstat(descriptor, &info) != 0 || !S_ISDIR(info.st_mode)) return {};
+    return QString::number(quint64(info.st_dev)) + QLatin1Char(':') + QString::number(quint64(info.st_ino));
 }
 
 FileBroker::Listing FileBroker::list(const QString &path, const QString &query, qsizetype resultLimit) const
 {
     if ((!path.isEmpty() && !validPath(path)) || resultLimit < 1 || resultLimit > 100)
         return {Status::InvalidPath};
-    Descriptor directory(openDirectory(m_root));
+    Descriptor directory(openDirectory(m_root, m_expectedRootIdentity));
     if (directory.get() < 0)
         return {openFailure()};
     if (!path.isEmpty()) {
@@ -245,7 +257,7 @@ FileBroker::Page FileBroker::listPage(const QString &directory, const QString &a
         pageSize < 1 || pageSize > 128 || scanLimit < 1)
         return {Status::InvalidPath};
 
-    Descriptor parent(openDirectory(m_root));
+    Descriptor parent(openDirectory(m_root, m_expectedRootIdentity));
     if (parent.get() < 0)
         return {openFailure()};
     for (const QString &part : directory.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
@@ -300,7 +312,7 @@ FileBroker::Result FileBroker::metadata(const QString &path) const
 {
     Descriptor parent;
     QByteArray leaf;
-    const Status status = openParent(m_root, path, false, parent, leaf);
+    const Status status = openParent(m_root, path, false, parent, leaf, m_expectedRootIdentity);
     return status == Status::Ok ? readAt(parent.get(), leaf, m_byteLimit, {}, {}, true) : Result{status};
 }
 
@@ -308,7 +320,7 @@ FileBroker::Result FileBroker::inspect(const QString &path, const QByteArray &kn
 {
     Descriptor parent;
     QByteArray leaf;
-    const Status status = openParent(m_root, path, false, parent, leaf);
+    const Status status = openParent(m_root, path, false, parent, leaf, m_expectedRootIdentity);
     return status == Status::Ok ? readAt(parent.get(), leaf, m_byteLimit, knownVersion, knownHash)
                                 : Result{status};
 }
@@ -320,9 +332,9 @@ FileBroker::Result FileBroker::write(const QString &path, const QByteArray &cont
         return {Status::TooLarge};
     Descriptor parent;
     QByteArray leaf;
-    Status status = openParent(m_root, path, false, parent, leaf);
+    Status status = openParent(m_root, path, false, parent, leaf, m_expectedRootIdentity);
     if (status == Status::Missing && (!baseSha || baseSha->isEmpty()))
-        status = openParent(m_root, path, true, parent, leaf);
+        status = openParent(m_root, path, true, parent, leaf, m_expectedRootIdentity);
     if (status == Status::Missing && baseSha && !baseSha->isEmpty())
         return {Status::Conflict};
     if (status != Status::Ok)
@@ -373,7 +385,7 @@ FileBroker::Result FileBroker::remove(const QString &path, const QString *baseSh
 {
     Descriptor parent;
     QByteArray leaf;
-    const Status status = openParent(m_root, path, false, parent, leaf);
+    const Status status = openParent(m_root, path, false, parent, leaf, m_expectedRootIdentity);
     if (status != Status::Ok)
         return {status};
     const auto previous = readAt(parent.get(), leaf, m_byteLimit);
@@ -408,7 +420,7 @@ FileBroker::Result FileBroker::remove(const QString &path, const QString *baseSh
         return {openFailure()};
     QString folder = path.section(QLatin1Char('/'), 0, -2);
     while (!folder.isEmpty()) {
-        if (openParent(m_root, folder, false, parent, leaf) != Status::Ok ||
+        if (openParent(m_root, folder, false, parent, leaf, m_expectedRootIdentity) != Status::Ok ||
             ::unlinkat(parent.get(), leaf.constData(), AT_REMOVEDIR) != 0)
             break;
         folder = folder.section(QLatin1Char('/'), 0, -2);

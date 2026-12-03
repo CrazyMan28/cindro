@@ -9,6 +9,7 @@ ColumnLayout {
     property var options: []
     property bool searchable: options.length > 7
     signal picked(string value)
+    function focusControl() { combo.forceActiveFocus() }
     Layout.fillWidth: true
     spacing: 6
 

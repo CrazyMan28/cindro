@@ -284,8 +284,11 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/ControlServerMemory.cpp
     ${DAEMON_DIR}/src/ControlServerNativeTools.cpp
     ${DAEMON_DIR}/src/ControlServerCoding.cpp
+    ${DAEMON_DIR}/src/ControlServerLocalWorkspace.cpp
     ${DAEMON_DIR}/src/ControlServerGitHubCoding.cpp
     ${DAEMON_DIR}/src/ControlServerActions.cpp
+    ${DAEMON_DIR}/src/ControlServerSecurity.cpp
+    ${DAEMON_DIR}/src/ControlServerSecurityApproval.cpp
     ${DAEMON_DIR}/src/ControlServerDeviceProvider.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h
@@ -296,6 +299,12 @@ target_link_libraries(jarvisd PRIVATE
     jarvis-core Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql Qt6::WebSockets ${SODIUM_TARGET})
 target_compile_features(jarvisd PRIVATE cxx_std_20)
 target_compile_options(jarvisd PRIVATE ${FORCE_INCLUDE_FLAGS})
+if(MSVC)
+    # The control router exceeds classic COFF's section limit at /O2 (C1128).
+    # Use extended COFF for this translation unit, retaining optimization.
+    set_property(SOURCE ${DAEMON_DIR}/src/ControlServer.cpp APPEND
+        PROPERTY COMPILE_OPTIONS /bigobj)
+endif()
 
 # ── jarvis-relay.exe (Windows v2 reverse tunnel) ────────────────────────────
 # Standalone reverse-tunnel CLI. The daemon runs ReverseTunnel IN-PROCESS (host

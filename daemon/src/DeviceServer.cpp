@@ -32,6 +32,26 @@ namespace jarvis {
 
 namespace {
 
+const QSet<QString> &securitySettingsReads()
+{
+    static const QSet<QString> methods{
+        QStringLiteral("security.overview"), QStringLiteral("security.diagnostics"),
+        QStringLiteral("security.activity"), QStringLiteral("constitution.list"),
+        QStringLiteral("constitution.preview"), QStringLiteral("judge.profile.get"),
+        QStringLiteral("judge.eval.get"), QStringLiteral("policy.rules.list")};
+    return methods;
+}
+
+const QSet<QString> &securitySettingsChanges()
+{
+    static const QSet<QString> methods{
+        QStringLiteral("policy.mode.set"), QStringLiteral("constitution.set"),
+        QStringLiteral("constitution.remove"), QStringLiteral("constitution.rollback"),
+        QStringLiteral("judge.profile.set"), QStringLiteral("judge.eval.run"),
+        QStringLiteral("judge.promote"), QStringLiteral("judge.demote")};
+    return methods;
+}
+
 QString genTaskId()
 {
     auto *rng = QRandomGenerator::system();
@@ -119,12 +139,13 @@ bool DeviceServer::start()
         // E09.07: the Claude CLI judge runs on the user's laptop (a client device).
         connect(m_control, &ControlServer::judgeToLaptop, this,
                 [this](const QString &device, const QString &rid, const QString &system, const QString &payload,
-                       const QString &model, const QString &effort) {
+                       const QString &model, const QString &effort, int timeoutMs) {
             QJsonObject frame{{QStringLiteral("v"), 1}, {QStringLiteral("event"), QStringLiteral("judge.request")},
                               {QStringLiteral("data"), QJsonObject{{QStringLiteral("request_id"), rid},
                                                                    {QStringLiteral("system"), system},
                                                                    {QStringLiteral("model"), model},
                                                                    {QStringLiteral("effort"), effort},
+                                                                   {QStringLiteral("timeout_ms"), timeoutMs},
                                                                    {QStringLiteral("payload"), payload}}}};
             const QString text = QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
             for (auto it = m_conns.cbegin(); it != m_conns.cend(); ++it) {
@@ -968,6 +989,10 @@ void DeviceServer::closeDeviceSockets(const QString &deviceId, const QString &wh
 
 QString DeviceServer::tierFor(const QString &method)
 {
+    if (securitySettingsReads().contains(method))
+        return QStringLiteral("read");
+    if (securitySettingsChanges().contains(method))
+        return QStringLiteral("biometric");
     if (method == QStringLiteral("workspace.mobile.roots") || method == QStringLiteral("workspace.mobile.entries") ||
         method == QStringLiteral("workspace.mobile.read"))
         return QStringLiteral("read");
@@ -1382,6 +1407,10 @@ QJsonObject DeviceServer::capabilityMap()
     QJsonObject map;
     for (const QString &m : methods)
         map.insert(m, tierFor(m));
+    for (const auto &m : securitySettingsReads())
+        map.insert(m, tierFor(m));
+    for (const auto &m : securitySettingsChanges())
+        map.insert(m, tierFor(m));
     return map;
 }
 
@@ -1560,7 +1589,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
     } else if (m == QStringLiteral("policy.mode.get") || m == QStringLiteral("judge.status") ||
                m == QStringLiteral("judge.profile.test") || m == QStringLiteral("policy.decisions") ||
                m == QStringLiteral("grants.list") || m == QStringLiteral("grants.revoke") ||
-               m == QStringLiteral("intent.active")) {
+               m == QStringLiteral("intent.active") || securitySettingsReads().contains(m) ||
+               securitySettingsChanges().contains(m)) {
         if (selfRow && selfRow->role == QStringLiteral("phone")) {
             m_control->setReplyCtx(client, req, actor);
             resp = m_control->dispatchRequest(client, req);

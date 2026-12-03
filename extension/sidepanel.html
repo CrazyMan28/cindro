@@ -71,6 +71,7 @@
     header {
       flex: none;
       display: flex; align-items: center; gap: 8px;
+      flex-wrap: wrap;
       padding: 10px 12px;
       background: linear-gradient(180deg, rgba(41,231,255,0.06), transparent);
       border-bottom: 1px solid var(--hairline);
@@ -706,6 +707,18 @@
     .settings-tile-arrow { color: var(--muted); font-size: 14px; flex: none; }
 
     /* ===================================================== HUD iframe */
+    .security-dialog { box-sizing:border-box;width:min(640px,calc(100vw - 24px));max-height:90vh;overflow:auto;color:var(--text);background:var(--bg);border:1px solid var(--hairline);border-radius:14px;padding:18px; }
+    .security-dialog::backdrop { background:#0009; }
+    .security-dialog-header,.security-dialog-actions { display:flex;gap:8px;align-items:center;flex-wrap:wrap; }
+    .security-dialog-header h2 { font-size:18px;flex:1; }
+    .security-dialog label { display:flex;flex-direction:column;gap:5px;margin:12px 0; }
+    .security-dialog input,.security-dialog select { box-sizing:border-box;width:100%;min-width:0;padding:10px;color:var(--text);background:var(--bg);border:1px solid var(--hairline);border-radius:7px;font:inherit; }
+    .security-dialog button { margin:4px 6px 4px 0;padding:9px 12px;color:var(--text);background:transparent;border:1px solid var(--hairline);border-radius:7px;cursor:pointer; }
+    .security-dialog button[aria-pressed=true] { border-color:var(--accent);background:rgba(41,231,255,.10); }
+    .security-dialog :is(button,input,select):focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
+    .security-dialog button:disabled { opacity:.4;cursor:default; }
+    .security-dialog-rule { border-bottom:1px solid var(--hairline);padding:10px 0; }
+    .security-dialog p,.security-dialog small,.security-dialog summary { overflow-wrap:anywhere;line-height:1.5; }
     .hud-frame-host {
       flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0;
       overflow: hidden;
@@ -723,6 +736,7 @@
     <span class="spacer"></span>
     <button class="hdrbtn" id="sessionsBtn" title="continue an existing conversation (desktop / phone / here)">☰ Sessions</button>
     <button class="hdrbtn" id="newBtn" title="start a fresh conversation">+ New</button>
+    <button class="hdrbtn" id="securityBtn" title="Security & Permissions">Security</button>
     <select class="brain" id="brain" title="brain">
       <option value="codex">codex</option>
       <option value="claude">claude</option>
@@ -1244,12 +1258,17 @@
     <button class="chip" data-cmd="slash">/ Commands</button>
   </div>
 
+  <div style="flex:none;padding:4px 12px;font-size:12px;line-height:1.5">
+    <label><input type="checkbox" id="startNewTask"> Start a new task</label>
+    <p id="newTaskScopeHelp" hidden>Restate the full task in your next message. This replaces the task scope without granting resource access.</p>
+  </div>
   <div class="composer">
     <textarea id="input" rows="1" placeholder="Ask Cindro — or type / for commands…"></textarea>
     <button class="sendbtn" id="sendBtn">Send</button>
     <button class="stopbtn hidden" id="stopBtn">Stop</button>
   </div>
 
+  <script src="security.js"></script>
   <script src="sidepanel.js"></script>
 </body>
 </html>

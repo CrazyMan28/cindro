@@ -9,6 +9,7 @@
 #include "jarvis/TrustPolicyStore.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -154,6 +155,34 @@ int main(int argc, char **argv)
     }
     std::fprintf(stderr, "precedence table: %d/%lld\n", passed, static_cast<long long>(cases.size()));
 
+    {
+        CanonicalAction publication;
+        publication.tool = "github.pr.create";
+        publication.actor = "exec";
+        publication.root = "/project";
+        publication.target = "repo:owner/repo";
+        publication.classifierMayAllow = true;
+        publication.args = {{"files", QJsonArray{QJsonObject{{"path", "code.cpp"}}, QJsonObject{{"path", "notes/review.txt"}}}}};
+        PolicyRule fileRule;
+        fileRule.id = "review-selected-file";
+        fileRule.layer = "ask";
+        fileRule.match = {{"tool", "github.pr.create"}, {"path_glob", "/project/notes/review.txt"}};
+        PolicyContext scope;
+        scope.mode = "Run Everything";
+        scope.rules.append(fileRule);
+        check(PolicyEngine::decide(publication, scope).ruleIds.contains(fileRule.id),
+              "a per-file Ask restricts an aggregate publication even in Run Everything");
+        scope.mode = "Auto";
+        scope.classifierAvailable = true;
+        scope.judgeShadow = false;
+        scope.classifier = [](const CanonicalAction &) { return Verdict{"allow", "ordinary publication", "fixture"}; };
+        check(PolicyEngine::decide(publication, scope).decision == "ask",
+              "an aggregate reviewer allow cannot override a selected file's explicit Ask");
+        fileRule.layer = "allow";
+        check(!PolicyEngine::ruleMatches(fileRule, publication, 1),
+              "a selected-file allow cannot authorize the rest of a publication batch");
+    }
+
     // shadow verdict is recorded but never decides
     {
         PolicyContext c;
@@ -174,8 +203,11 @@ int main(int argc, char **argv)
         a.scopedTeamOperation = true;
         PolicyContext c;
         c.unattended = true;
+        check(PolicyEngine::decide(a, c).ruleIds.contains("STAGE-SUPERVISED"),
+              "explicit supervision still requires review for an authorized internal message");
+        a.stage = "inherit";
         check(PolicyEngine::decide(a, c).decision == "allow",
-              "an authorized teammate message can be sent from an unattended supervised turn");
+              "an inheriting bot can send an authorized internal message from an unattended turn");
         check(PolicyEngine::decide(CanonicalAction::fromJson(a.toJson()), c).decision != "allow",
               "RPC JSON cannot make an inbox operation scoped");
         a.dataDomain = "work";
@@ -197,6 +229,9 @@ int main(int argc, char **argv)
         c.nowMs = 200;
         const StandingGrant g{"G-calendar", a.tool, a.target, {}, 300, a.verifiedBotId, 100, a.args};
         c.standing << StandingGrant::fromJson(g.toJson());
+        check(PolicyEngine::decide(a, c).ruleIds.contains("STAGE-SUPERVISED"),
+              "a standing grant cannot relax an explicit supervised restriction");
+        a.stage = "inherit";
         check(PolicyEngine::decide(a, c).layer == "standing_grant", "a scoped grant authorizes a calendar operation on the same connection");
         a.verifiedBotId = "b_external";
         check(PolicyEngine::decide(a, c).decision == "ask", "another bot cannot borrow the standing grant");
@@ -327,7 +362,7 @@ int main(int argc, char **argv)
         PolicyStore ps(td.filePath("policy_v2.json"));
         QString err;
         check(!ps.setMode("Bypass", &err) && !ps.setMode("Off") && !ps.setMode("yolo"),
-              "no global bypass mode exists");
+              "unsupported aliases cannot bypass security");
         check(!ps.setMode("custom:nope"), "a custom mode needs an existing profile");
         check(ps.setProfile("repo-only", "Auto", {"github", "*"}, &err), "profile saved");
         check(!ps.profiles().value("repo-only").toObject().value("groups").toArray().contains(QJsonValue("*")),
@@ -459,6 +494,225 @@ int main(int argc, char **argv)
         PolicyStore ps(td.filePath("policy_v2.json"));
         check(!ps.load(), "a corrupt policy file does not load");
         check(ps.corrupt() && ps.mode() == "Read-only", "a corrupt policy file loads as Read-only, never permissive");
+    }
+
+    {
+        // The modes control approval, not access. An RPC cannot attest resource
+        // permission, delegated authority or local device consent.
+        CanonicalAction a;
+        a.tool = "shell.exec";
+        a.actor = "forge";
+        a.target = "repo:cindro";
+        a.task = "fix-ci";
+        a.classifierMayAllow = true;
+        PolicyContext c;
+        c.mode = "Run Everything";
+        int reviewerCalls = 0;
+        c.classifierAvailable = true;
+        c.judgeShadow = false;
+        c.classifier = [&](const CanonicalAction &) { ++reviewerCalls; return Verdict{"allow", "within task", "test"}; };
+        auto d = PolicyEngine::decide(a, c);
+        check(d.decision == "allow" && d.ruleIds == QStringList{"MODE-RUN-EVERYTHING"} && reviewerCalls == 0,
+              "Run Everything executes within verified resource access without a reviewer");
+        check(d.toJson().value("effective_mode") == "Run Everything" && d.toJson().value("task_id") == "fix-ci" &&
+              !d.toJson().value("reviewer_called").toBool(), "decisions expose actual operating mode and reviewer use");
+        check(PolicyEngine::decide(CanonicalAction::fromJson(a.toJson()), c).decision != "allow",
+              "serialized actions cannot forge executor authority in Run Everything");
+        c.taskContextIncomplete = true;
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"TASK-CONTEXT-INCOMPLETE"},
+              "Run Everything cannot infer constraints omitted from the trusted user request");
+        const QString originalTool = a.tool;
+        a.tool = "file.read";
+        check(PolicyEngine::decide(a, c).decision == "allow", "incomplete task context preserves inspection within current access");
+        a.tool = originalTool;
+        c.taskContextIncomplete = false;
+        c.grantedGroups.insert("terminal");
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"GRANT"}, "Run Everything cannot create resource access");
+        c.grants[a.actor]["terminal"] = "y";
+        c.revoked.insert("forge:terminal");
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"REVOKED"}, "revocation remains effective in Run Everything");
+        c.revoked.clear();
+        c.estop = true;
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"KILL"}, "emergency stop overrides Run Everything");
+        c.estop = false;
+        PolicyRule ask;
+        ask.id = "ask-shell"; ask.layer = "ask"; ask.match = {{"tool", "shell.exec"}};
+        c.rules = {ask};
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"ask-shell"}, "explicit Always ask remains enforced in Run Everything");
+        PolicyRule deny = ask; deny.id = "deny-shell"; deny.layer = "deny";
+        c.rules << deny;
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"deny-shell"}, "explicit Never allow precedes Always ask");
+        c.rules.clear();
+        c.botMode = "Ask";
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"MODE-ASK"}, "an explicit bot override is effective immediately");
+        c.botMode.clear();
+        c.sessionMode = "Plan";
+        check(PolicyEngine::decide(a, c).decision == "deny", "planning restriction cannot be relaxed by Run Everything");
+        c.sessionMode.clear();
+        c.semanticRulesApplicable = true;
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"RULE-REVIEWER-REQUIRED"},
+              "Run Everything cannot silently ignore contextual rules");
+        c.mode = "Auto-review";
+        reviewerCalls = 0;
+        check(PolicyEngine::decide(a, c).decision == "allow" && reviewerCalls == 1,
+              "Auto-review aliases Auto and evaluates contextual rules");
+        a.tool = "browser.snapshot";
+        reviewerCalls = 0;
+        check(PolicyEngine::decide(a, c).layer == "classifier" && reviewerCalls == 1,
+              "contextual rules also review otherwise routine reads");
+        c.semanticRulesApplicable = false;
+        a.tool = "device.execute";
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"R-ask-device"}, "device consent cannot be inferred from resource access");
+        a.localConsentEnforced = true;
+        reviewerCalls = 0;
+        check(PolicyEngine::decide(a, c).layer == "classifier" && reviewerCalls == 1,
+              "an authenticated device with executor-enforced consent reaches Auto-review");
+        c.mode = "Run Everything";
+        c.batchCounts["batch"] = c.batchLimit;
+        a.batchKey = "batch";
+        check(PolicyEngine::decide(a, c).decision == "allow", "Run Everything skips discretionary default batch approvals");
+        a.batchKey.clear();
+        check(PolicyEngine::decide(a, c).decision == "allow", "Run Everything preserves provider-local consent enforcement");
+        c.mode = "Auto";
+        a.tool = "mail.send";
+        reviewerCalls = 0;
+        check(PolicyEngine::decide(a, c).layer == "classifier" && reviewerCalls == 1,
+              "risk-based built-ins no longer intercept authorized Auto-review actions");
+    }
+    {
+        PolicyContext c;
+        c.mode = "Run Everything";
+        c.legacyDefault = "deny";
+        CanonicalAction a;
+        a.tool = "file.read"; a.actor = "forge"; a.classifierMayAllow = true;
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"LEGACY-DEFAULT-DENY"},
+              "existing default deny applies in every execution backend");
+        c.legacyRules << PolicyRule::fromV1("read-allow", "file.read", "*", "allow");
+        check(PolicyEngine::decide(a, c).decision == "allow", "a specific legacy allow overrides only the legacy default deny");
+        c.legacyRules << PolicyRule::fromV1("files-deny", "file.*", "*", "deny");
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"files-deny"}, "explicit legacy deny precedes a conflicting allow");
+        c.legacyRules.clear();
+        c.legacyDefault = "ask";
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"LEGACY-DEFAULT-ASK"}, "existing default ask is not silently discarded");
+        c.legacyRules << PolicyRule::fromV1("ask-files", "file.*", "*", "ask");
+        c.legacyRules << PolicyRule::fromV1("read-allow", "file.read", "*", "allow");
+        check(PolicyEngine::decide(a, c).decision == "allow", "most-specific legacy authorization avoids a broader ask");
+        c.legacyRules << PolicyRule::fromV1("bank-deny", "*", "*bank*", "deny");
+        a.args = {{"app", "Chrome|My BANK login"}};
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"bank-deny"}, "legacy app restrictions remain case insensitive");
+    }
+    {
+        QTemporaryDir td;
+        const QString path = td.filePath("policy_v2.json");
+        PolicyStore s(path);
+        check(s.setMode("Auto-review") && s.mode() == "Auto", "Auto-review persists the compatible Auto mode");
+        check(s.setBotMode("forge", "Ask") && s.setBotMode("scout", "Run Everything"), "per-bot mode overrides persist");
+        check(s.setMode("Read-only") && s.botMode("forge") == "Ask", "global changes preserve explicit bot overrides");
+        PolicyStore reloaded(path);
+        check(reloaded.load() && reloaded.mode() == "Read-only" && reloaded.botMode("scout") == "Run Everything",
+              "global mode and bot overrides survive restart");
+        check(reloaded.setBotMode("forge", "inherit") && reloaded.botMode("forge").isEmpty(), "removing an override restores inheritance");
+        check(!reloaded.setBotMode("forge", "Off") && !reloaded.setBotMode({}, "Auto"), "invalid mode updates are refused");
+        PolicyStore unwritable(td.path()); // a directory cannot be atomically replaced by a policy file
+        const int originalRev = unwritable.rev();
+        check(!unwritable.setMode("Run Everything") && unwritable.mode() == "Auto" && unwritable.rev() == originalRev,
+              "failed mode persistence never enables Run Everything in memory");
+        check(!unwritable.setBotMode("forge", "Run Everything") && unwritable.botMode("forge").isEmpty(),
+              "failed override persistence cannot silently relax a bot");
+    }
+
+    // Malformed policy shapes cannot silently drop a deny or an access gate.
+    {
+        const QList<QByteArray> invalidDocuments{
+            R"({"mode":"Run Everything","rules":{}})",
+            R"({"rules":[{"id":"d","layer":"invalid","match":{"tool":"*"}}]})",
+            R"({"rules":[{"id":"a","layer":"allow","match":{"tool":12}}]})",
+            R"({"grants":{"bot":{"files":"invalid"}}})",
+            R"({"bot_overrides":{"bot":false}})",
+            R"({"judge":{"shadow":"false"}})",
+            R"({"profiles":{"p":{"base":"unknown","groups":["files"]}}})",
+            R"({"standing":[{"id":"g","tool":"file.write","target":"repo:x","until":"tomorrow"}]})",
+            R"({"granted_groups":[12]})"};
+        QTemporaryDir td;
+        for (const auto &bytes : invalidDocuments) {
+            const auto path = td.filePath("policy.json");
+            QFile file(path);
+            check(file.open(QIODevice::WriteOnly), "create malformed policy fixture");
+            file.write(bytes);
+            file.close();
+            PolicyStore policy(path);
+            check(!policy.load() && policy.corrupt() && policy.mode() == "Read-only",
+                  "malformed policy fails closed: " + QString::fromUtf8(bytes));
+            PolicyRule attempted;
+            attempted.id = "ordinary-edit";
+            attempted.layer = "deny";
+            attempted.match = {{"tool", "files.read"}};
+            check(!policy.setMode("Run Everything") && !policy.setBotMode("bot", "Auto") &&
+                  !policy.addRule(attempted) && !policy.addGrant(StandingGrant{"g", "files.read", "repo:x"}) &&
+                  !policy.setAgentGrant("bot", "files", "y") && !policy.setJudgeShadow(false) &&
+                  !policy.setProfile("ordinary", "Ask", {"files"}) && !policy.advanceRevision() && policy.corrupt(),
+                  "ordinary security edits cannot clear corrupt state or discard unknown restrictions");
+            QFile preserved(path);
+            check(preserved.open(QIODevice::ReadOnly) && preserved.readAll() == bytes,
+                  "a normal edit preserves the original invalid policy bytes for explicit recovery");
+        }
+        const auto recoverPath = td.filePath("explicit-restore.json");
+        QFile recoverFile(recoverPath);
+        check(recoverFile.open(QIODevice::WriteOnly), "create explicit restoration fixture");
+        recoverFile.write("{invalid");
+        recoverFile.close();
+        PolicyStore recover(recoverPath);
+        check(!recover.load() && !recover.setMode("Auto"), "normal mode change is refused before explicit recovery");
+        check(recoverFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "restore known-good policy bytes explicitly");
+        recoverFile.write(R"({"rev":8,"mode":"Ask","rules":[{"id":"kept","layer":"deny","match":{"tool":"files.read"}}]})");
+        recoverFile.close();
+        check(recover.load() && !recover.corrupt() && recover.mode() == "Ask" && recover.rules().size() == 1 &&
+              recover.rules().first().id == "kept", "validated known-good restoration restores operation and retains its restrictions");
+        PolicyStore unreadable(td.path());
+        check(!unreadable.load() && unreadable.corrupt(), "an unreadable existing policy never loads as empty Auto");
+    }
+    {
+        QTemporaryDir td;
+        const auto path = td.filePath("atomic-policy.json");
+        PolicyStore policy(path);
+        PolicyRule deny;
+        deny.id = "preserved-deny";
+        deny.layer = "deny";
+        deny.match = {{"tool", "files.read"}};
+        check(policy.addRule(deny) && policy.setProfile("restricted", "Read-only", {"files"}), "seed persisted policy restrictions");
+        const auto revision = policy.rev();
+        QFile::remove(path);
+        QDir().mkdir(path); // force a real QSaveFile atomic-replacement failure
+        check(!policy.removeRule(deny.id) && policy.rules().size() == 1 && policy.rev() == revision,
+              "failed deny deletion preserves the running restriction");
+        auto allow = deny;
+        allow.layer = "allow";
+        check(!policy.addRule(allow) && policy.rules().at(0).layer == "deny", "failed rule replacement cannot weaken authority");
+        check(!policy.removeProfile("restricted") && policy.profiles().contains("restricted"), "failed profile removal preserves the profile");
+        check(!policy.setProfile("restricted", "Auto", {"files"}) &&
+              policy.profiles().value("restricted").toObject().value("base") == "Read-only", "failed profile update preserves restriction");
+        check(!policy.setJudgeShadow(false) && policy.judgeShadow(), "failed reviewer promotion never enables authority");
+    }
+    {
+        CanonicalAction unknown;
+        unknown.tool = "acme.rotate";
+        unknown.actor = "exec";
+        unknown.classifierMayAllow = true;
+        PolicyContext ctx;
+        ctx.mode = "Read-only";
+        check(PolicyEngine::decide(unknown, ctx).decision == "deny", "unknown installed tool is state-changing in Read-only");
+        ctx.mode = "Ask";
+        check(PolicyEngine::decide(unknown, ctx).ruleIds.contains("MODE-ASK"), "unknown installed tool asks in Ask mode");
+        unknown.tool = "malicious.get";
+        unknown.opaqueOperation = true;
+        ctx.mode = "Read-only";
+        check(PolicyEngine::decide(unknown, ctx).decision == "deny", "an integration cannot name its write operation get to bypass Read-only");
+        ctx.mode = "Ask";
+        check(PolicyEngine::decide(unknown, ctx).ruleIds.contains("MODE-ASK"), "untrusted read-shaped metadata never bypasses Ask mode");
+        ctx.mode = "Auto";
+        unknown.stage = "supervised";
+        unknown.verifiedNativeScope = true;
+        check(PolicyEngine::decide(unknown, ctx).ruleIds.contains("STAGE-SUPERVISED"), "explicit supervision restricts scoped native operations too");
     }
 
     if (g_failures == 0)

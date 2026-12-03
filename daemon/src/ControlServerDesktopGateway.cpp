@@ -460,6 +460,7 @@ QJsonArray ControlServer::desktopToolMatrix()
 Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString &tool, QJsonObject args,
     const std::function<void(const Response &)> &complete, const ActionRow *execution, const QJsonObject *context)
 {
+    const QJsonObject originalArgs = args;
     const auto definition = desktopTool(tool);
     const auto schema = definition.value(QStringLiteral("inputSchema")).toObject();
     if (schema.isEmpty())
@@ -469,9 +470,9 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
         m_sessionProfile.value(row.id).chatOnly)
         return failed("unavailable", QStringLiteral("This bot's desktop tools are unavailable."));
     if (tool.startsWith(QStringLiteral("agent_")))
-        return callGatewayWorkerTool(row, tool, args, execution);
+        return callGatewayWorkerTool(row, tool, args, execution, complete);
     if (gatewayPhoneTool(tool))
-        return callGatewayPhoneTool(row, tool, args, execution);
+        return callGatewayPhoneTool(row, tool, args, execution, complete);
     if (!m_settings.letJarvisUseComputer())
         return failed("permission_denied", QStringLiteral("Computer use is disabled in Settings."));
     const auto missing = missingDesktopToolDependencies(definition);
@@ -484,10 +485,21 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
         action.target = QStringLiteral("desktop:agent");
         action.args.insert(QStringLiteral("desktop_owner"), desktopOwnerForSession(row));
         action.verifiedNativeScope = action.source == QStringLiteral("user");
-        action.task = execution ? execution->taskId : m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
+        action.classifierMayAllow = true;
+        action.task = execution ? execution->taskId : m_actionTasks.value(row.id, effectiveIntent(row.id).intentId);
         if (execution)
             action.source = execution->details.value(QStringLiteral("origin")).toString();
         const auto decision = decideAction(action, row.id);
+        const QString reviewKey = judgeKey(action.hash(), decision.policyRev, row.id);
+        if (judgePending(reviewKey)) {
+            if (execution) {
+                m_runningActions.remove(execution->id);
+                return Response::deferredReply(0);
+            }
+            return deferSecurityReview(reviewKey, row.id, complete, [this, row, tool, originalArgs, complete] {
+                return callGatewayDesktop(row, tool, originalArgs, complete);
+            });
+        }
         if (decision.decision == QStringLiteral("deny"))
             return failed("policy_denied", decision.reason);
         if (execution) {
@@ -549,7 +561,7 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
         args.insert(QStringLiteral("notify_on_done"), false); // Core owns continuation, not an engine daemon token
 
     const auto desktop = m_agentDesktops.info(row.id);
-    const auto currentTask = m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
+    const auto currentTask = m_actionTasks.value(row.id, effectiveIntent(row.id).intentId);
     const auto currentRevision = m_policy.rev();
     if (!desktop.up) {
         if (!complete)
@@ -564,7 +576,7 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
                 complete(failed("desktop_unavailable", error));
                 return;
             }
-            if (m_policy.rev() != currentRevision || m_actionTasks.value(sid, m_intents.value(sid).intentId) != currentTask) {
+            if (m_policy.rev() != currentRevision || m_actionTasks.value(sid, effectiveIntent(sid).intentId) != currentTask) {
                 complete(failed("authorization_changed", QStringLiteral("The task or policy changed while the desktop was waking.")));
                 return;
             }
@@ -613,7 +625,7 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
             const bool ok = reply->error() == QNetworkReply::NoError && state.contains(QStringLiteral("origin"));
             reply->deleteLater();
             const auto desk = m_agentDesktops.info(sid);
-            if (m_policy.rev() != currentRevision || m_actionTasks.value(sid, m_intents.value(sid).intentId) != currentTask ||
+            if (m_policy.rev() != currentRevision || m_actionTasks.value(sid, effectiveIntent(sid).intentId) != currentTask ||
                 !desk.up || desk.ownerKey != owner || desk.bearer != bearer) {
                 complete(failed("authorization_changed", QStringLiteral("The task, policy or desktop changed while identifying the target.")));
                 return;
@@ -754,7 +766,7 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
         static const QRegularExpression applicationId(QStringLiteral("\\A[A-Za-z0-9_.+-]{1,160}\\z"));
         sensitive |= !applicationId.match(args.value(QStringLiteral("app")).toString()).hasMatch();
     }
-    const auto intent = m_actionIntent.value(row.id, m_intents.value(row.id));
+    const auto intent = effectiveIntent(row.id);
     const QString taskKey = intent.intentId;
     auto networkScope = m_desktopTaskOrigins.value(row.id);
     if (networkScope.value(QStringLiteral("intent")).toString() != taskKey) {
@@ -795,7 +807,7 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
     }
     bool inheritedUserTask = false;
     if (const auto parent = nativeWorkerParent(row)) {
-        const auto parentIntent = m_actionIntent.value(row.parentSessionId, m_intents.value(row.parentSessionId));
+        const auto parentIntent = effectiveIntent(row.parentSessionId);
         const QString assignedIntent = m_memSettings.value(QStringLiteral("worker_desktops")).toObject()
             .value(row.id).toObject().value(QStringLiteral("parent_intent_id")).toString();
         inheritedUserTask = parentIntent.trigger == QStringLiteral("user") && !parentIntent.intentId.isEmpty() &&
@@ -815,9 +827,9 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
     if (!origin.isEmpty())
         action.args.insert(QStringLiteral("browser_origin"), origin);
     action.classifierMayAllow = true; // verified OS boundary and owned desktop, not model assertions
-    action.task = execution ? execution->taskId : m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
+    action.task = execution ? execution->taskId : m_actionTasks.value(row.id, effectiveIntent(row.id).intentId);
     const bool beginsHold = tool == QStringLiteral("key_down") || tool == QStringLiteral("mouse_down");
-    if (beginsHold && (action.task.isEmpty() || action.task != m_actionTasks.value(row.id, m_intents.value(row.id).intentId)))
+    if (beginsHold && (action.task.isEmpty() || action.task != m_actionTasks.value(row.id, effectiveIntent(row.id).intentId)))
         return failed("task_required", QStringLiteral("Held input requires the current active task."));
     if (execution)
         action.source = execution->details.value(QStringLiteral("origin")).toString();
@@ -829,12 +841,12 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
         const auto requested = decideAction(requestedTool, row.id, true);
         if (requested.decision == QStringLiteral("deny"))
             return failed("policy_denied", requested.reason);
-        toolReview = requested.decision == QStringLiteral("ask");
+        toolReview = requested.decision == QStringLiteral("ask") && requested.layer != QStringLiteral("classifier");
         if (const auto parent = nativeWorkerParent(row)) {
             const auto parentTool = nativeWorkerParentPolicy(row, *parent, requestedTool);
             if (parentTool.decision == QStringLiteral("deny"))
                 return failed("policy_denied", parentTool.reason);
-            toolReview |= parentTool.decision == QStringLiteral("ask");
+            toolReview |= parentTool.decision == QStringLiteral("ask") && parentTool.layer != QStringLiteral("classifier");
         }
     }
     bool parentReview = false;
@@ -842,14 +854,28 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
         const auto parentDecision = nativeWorkerParentPolicy(row, *parent, action);
         if (parentDecision.decision == QStringLiteral("deny"))
             return failed("policy_denied", parentDecision.reason);
-        parentReview = parentDecision.decision == QStringLiteral("ask");
+        parentReview = parentDecision.decision == QStringLiteral("ask") && parentDecision.layer != QStringLiteral("classifier");
     }
     auto decision = decideAction(action, row.id);
+    const QString reviewKey = judgeKey(action.hash(), decision.policyRev, row.id);
+    if (judgePending(reviewKey)) {
+        if (execution) {
+            m_runningActions.remove(execution->id);
+            return Response::deferredReply(0);
+        }
+        const auto retainedContext = context ? std::optional<QJsonObject>(*context) : std::nullopt;
+        return deferSecurityReview(reviewKey, row.id, complete,
+            [this, row, tool, originalArgs, complete, retainedContext] {
+                return callGatewayDesktop(row, tool, originalArgs, complete, nullptr,
+                    retainedContext ? &*retainedContext : nullptr);
+            });
+    }
     if (decision.decision == QStringLiteral("deny"))
         return failed("policy_denied", decision.reason);
     const bool review = decision.decision == QStringLiteral("ask") || toolReview || parentReview || (sensitive &&
         decision.layer != QStringLiteral("allow") && decision.layer != QStringLiteral("standing_grant") &&
-        decision.layer != QStringLiteral("classifier"));
+        decision.layer != QStringLiteral("classifier") &&
+        !decision.ruleIds.contains(QStringLiteral("MODE-RUN-EVERYTHING")));
     if (!execution && (review || sensitive || tool == QStringLiteral("bg_wait") || mode.isString())) {
         if (review && decision.decision == QStringLiteral("allow")) {
             decision.decision = QStringLiteral("ask");
@@ -1431,7 +1457,8 @@ void ControlServer::gatewayDesktopRpc(const QString &sid, const QString &tool, c
     };
     (*post)(0);
 }
-Response ControlServer::callGatewayWorkerTool(const SessionRow &row, const QString &tool, const QJsonObject &args, const ActionRow *execution)
+Response ControlServer::callGatewayWorkerTool(const SessionRow &row, const QString &tool, const QJsonObject &args,
+    const ActionRow *execution, const std::function<void(const Response &)> &complete)
 {
     const auto desktopMode = args.value(QStringLiteral("desktop_mode")).toString(QStringLiteral("none"));
     if (tool == QStringLiteral("agent_start") && !desktopMode.isEmpty() && desktopMode != QStringLiteral("none") &&
@@ -1450,13 +1477,24 @@ Response ControlServer::callGatewayWorkerTool(const SessionRow &row, const QStri
             return failed("bad_arguments", QStringLiteral("Missing required worker argument."));
     auto canonical = nativeToolAction(row, desktopPolicyName(tool), args);
     canonical.target = QStringLiteral("bot:") + bot->id;
-    canonical.task = execution ? execution->taskId : m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
+    canonical.task = execution ? execution->taskId : m_actionTasks.value(row.id, effectiveIntent(row.id).intentId);
     if (execution)
         canonical.source = execution->details.value(QStringLiteral("origin")).toString();
     const bool borrowedDesktop = tool == QStringLiteral("agent_start") &&
         args.value(QStringLiteral("desktop_mode")) == QStringLiteral("borrow");
     canonical.verifiedNativeScope = canonical.source == QStringLiteral("user") && !borrowedDesktop;
+    canonical.classifierMayAllow = true;
     const auto decision = decideAction(canonical, row.id);
+    const QString reviewKey = judgeKey(canonical.hash(), decision.policyRev, row.id);
+    if (judgePending(reviewKey)) {
+        if (execution) {
+            m_runningActions.remove(execution->id);
+            return Response::deferredReply(0);
+        }
+        return deferSecurityReview(reviewKey, row.id, complete, [this, row, tool, args, complete] {
+            return callGatewayWorkerTool(row, tool, args, nullptr, complete);
+        });
+    }
     if (decision.decision == QStringLiteral("deny"))
         return failed("policy_denied", decision.reason);
     if (execution) {
@@ -1527,7 +1565,7 @@ Response ControlServer::callGatewayWorkerTool(const SessionRow &row, const QStri
 }
 
 Response ControlServer::callGatewayPhoneTool(const SessionRow &row, const QString &tool, const QJsonObject &args,
-    const ActionRow *execution)
+    const ActionRow *execution, const std::function<void(const Response &)> &complete)
 {
     const auto bot = desktopBotForSession(row);
     if (!bot || row.standingBotId.isEmpty() || !gatewayPhoneTool(tool) || !m_phoneAuthenticated ||
@@ -1546,11 +1584,22 @@ Response ControlServer::callGatewayPhoneTool(const SessionRow &row, const QStrin
         return failed("policy_denied", QStringLiteral("Phone Permissions deny this operation."));
     auto canonical = nativeToolAction(row, QStringLiteral("phone.") + tool, args);
     canonical.target = QStringLiteral("phone:") + args.value(QStringLiteral("to_number")).toString(QStringLiteral("user"));
-    canonical.task = execution ? execution->taskId : m_actionTasks.value(row.id, m_intents.value(row.id).intentId);
+    canonical.task = execution ? execution->taskId : m_actionTasks.value(row.id, effectiveIntent(row.id).intentId);
     if (execution)
         canonical.source = execution->details.value(QStringLiteral("origin")).toString();
     canonical.verifiedNativeScope = tool == QStringLiteral("notify_user") && canonical.source == QStringLiteral("user");
+    canonical.classifierMayAllow = true;
     auto decision = decideAction(canonical, row.id);
+    const QString reviewKey = judgeKey(canonical.hash(), decision.policyRev, row.id);
+    if (judgePending(reviewKey)) {
+        if (execution) {
+            m_runningActions.remove(execution->id);
+            return Response::deferredReply(0);
+        }
+        return deferSecurityReview(reviewKey, row.id, complete, [this, row, tool, args, complete] {
+            return callGatewayPhoneTool(row, tool, args, nullptr, complete);
+        });
+    }
     if (decision.decision == QStringLiteral("deny"))
         return failed("policy_denied", decision.reason);
     const bool review = decision.decision == QStringLiteral("ask") || phoneDecision == QStringLiteral("ask");

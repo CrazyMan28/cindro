@@ -83,10 +83,17 @@ async def exercise_sharing_ui(daemon, sidebar, session_id, capture=None, install
 
     async def install_into(target):
         assert installer, "The upgrade regression requires the new installer"
+        retired = []
+        for subtree in ("engine", "isolation", "paired-chrome"):
+            marker = target / subtree / "retired-release-helper.fixture"
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("obsolete release support must not survive an upgrade")
+            retired.append(marker)
         result = await asyncio.to_thread(subprocess.run, [str(installer.resolve()), "/VERYSILENT", "/SUPPRESSMSGBOXES",
             "/NORESTART", "/SP-", "/CURRENTUSER", "/CLOSEAPPLICATIONS", "/TASKS=clientmode", "/DIR=" + str(target)],
             cwd=target, env=env, timeout=180, creationflags=subprocess.CREATE_NO_WINDOW)
         assert result.returncode == 0, f"Paired Windows installation upgrade failed: {result.returncode}"
+        assert not any(marker.exists() for marker in retired), "Upgrade left retired runtime helpers behind"
 
     try:
         if previous_sidebar:
@@ -99,7 +106,7 @@ async def exercise_sharing_ui(daemon, sidebar, session_id, capture=None, install
             await install_into(previous_sidebar.parent)
             assert all((client_config / name).read_bytes() == data for name, data in paired_files.items())
             sidebar = previous_sidebar  # this directory now contains the upgraded app/engine
-            ok(True, "the published v0.12.167 app authenticates with its normal pairing and upgrades in place with the same chat key and server pin")
+            ok(True, "the published application authenticates with its normal pairing and upgrades in place with the same chat key and server pin")
         process, window = launch()
         bot_name = next(bot["name"] for bot in (await admin.call("mcp.studio.devices"))["bots"] if bot["id"] == "exec")
         checkbox(window, bot_name)  # Core/local status loaded before editing

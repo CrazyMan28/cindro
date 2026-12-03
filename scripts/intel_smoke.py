@@ -26,6 +26,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from smoke_lib import control, ok, pair_device, run_main, wait_for  # noqa: E402
+from native_capabilities_smoke import call_raw  # noqa: E402
 
 FAKE_APP_SERVER = r"""
 import json, os, sys
@@ -103,7 +104,7 @@ async def smoke(d):
     r = await eng.call("profile.set", {"profile": {"role_key": "executive", "provider": "codex"}})
     ok(err(r) == "forbidden", "agents cannot write profiles", r)
     r = await eng.call("profile.list", {})
-    ok("profiles" in r and "efforts" in r, "…but may read them", list(r))
+    ok(err(r) == "forbidden", "the shared engine cannot inspect global model profiles", r)
     r = await adm.call("profile.set", {"profile": {"role_key": "classifier", "provider": "codex", "model": "gpt-5.5"}})
     ok(r.get("state") == "needs_approval", "the judge's profile change asks for a fingerprint", r)
 
@@ -177,7 +178,12 @@ async def smoke(d):
     ok(err(bad_proposal) == "forbidden", "a specialist cannot propose its own model change", bad_proposal)
     esid = (await adm.call("bots.standing", {"id": "exec"}))["session_id"]
     proposed = await eng.call("profile.propose", {"session_id": esid, "profile": {"role_key": f"agent:{fid}", "provider": "codex"}})
-    ok(proposed.get("state") == "needs_approval", "an executive proposal needs user approval", proposed)
+    ok(err(proposed) == "forbidden", "a caller-supplied executive session cannot authorize a model change", proposed)
+    executive_auth = await adm.call("mcp.gateway.token", {"session_id": esid})
+    scoped = await call_raw(executive_auth, "team__set_specialist_model",
+                            {"id": fid, "provider": "codex", "model": "gpt-5.5"})
+    ok(isinstance(scoped, dict) and scoped.get("state") == "needs_approval",
+       "the authenticated executive gateway can propose a model change for signed user review", scoped)
 
     # ---- 3) unsupported combinations ----------------------------------------------
     r = await adm.call("profile.set", {"profile": {"role_key": "review", "provider": "api:gemini"}})

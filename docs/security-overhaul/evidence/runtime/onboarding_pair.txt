@@ -1,0 +1,8 @@
+PASS  the desktop receives the editable specialist card
+PASS  the model requested a typed pairing card
+PASS  the native pairing API creates a real QR
+PASS  pairing keeps the same executive conversation open
+PASS  the desktop renders the setup overlay
+PASS  the rendered setup page instantiates the specialist and pairing cards
+PASS  setup QML reports no runtime errors
+ALL PASS

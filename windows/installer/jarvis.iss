@@ -97,6 +97,12 @@ Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubd
 Type: filesandordirs; Name: "{app}\web"
 Type: filesandordirs; Name: "{app}\bun"
 Type: files; Name: "{app}\cindro-tui.exe"
+; Frozen modules and isolation/browser helpers are release-managed payloads.
+; Replacing only existing names can leave a removed old policy/helper importable.
+; Their user configuration and paired identities live in AppData and are retained.
+Type: filesandordirs; Name: "{app}\engine"
+Type: filesandordirs; Name: "{app}\isolation"
+Type: filesandordirs; Name: "{app}\paired-chrome"
 
 [Icons]
 ; The shortcut launches the WHOLE stack (engine + phone + daemon + UI) via the
