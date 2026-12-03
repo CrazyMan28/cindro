@@ -20,6 +20,8 @@ import importlib.util
 import json
 import os
 import re
+import shlex
+import shutil
 import socket
 import sqlite3
 import stat
@@ -141,6 +143,158 @@ def test_installer_supports_restrictive_umask(box):
     assert stat.S_IMODE(marker.stat().st_mode) == 0o644
     rc, out = install(box)
     assert rc == 0 and "changed=0 failed=none" in out
+
+
+def runtime_image(box, *, damaged=False, version="0.12.169"):
+    """An extractable package fixture with REAL versioned Core support files."""
+    runtime = load("core_runtime_inventory", REPO / "packaging/core-runtime.py")
+    source = box["tmp"] / "release-source"
+    for relative in runtime.FILES:
+        target = source / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / relative, target)
+    # This valid release intentionally differs from the installer's checkout:
+    # updates must use the package's support files rather than that checkout.
+    guard = source / "packaging/cindro-core/claude-guard.sh"
+    guard.write_text(guard.read_text() + "\n# versioned-release-guard\n")
+    unit = source / "packaging/cindro-core/units/cindro-jarvisd.service"
+    unit.write_text(unit.read_text() + "\n# versioned-release-unit\n")
+    payload = box["tmp"] / "release-payload"
+    (payload / "usr/bin").mkdir(parents=True)
+    daemon = payload / "usr/bin/jarvisd"
+    daemon.write_text("#!/bin/sh\n# packaged-new-daemon\n")
+    daemon.chmod(0o755)
+    bundle = payload / "usr/share/cindro/runtime"
+    runtime.stage(source, bundle, version)
+    if damaged:
+        (bundle / "packaging/cindro-core/desktop-sandbox.py").unlink()
+    image = box["tmp"] / f"Cindro-{version}-x86_64.AppImage"
+    image.write_text("#!/usr/bin/env bash\n[ \"$1\" = --appimage-extract ] || exit 2\n"
+                     "mkdir -p squashfs-root\ncp -a " + shlex.quote(str(payload)) + "/. squashfs-root/\n")
+    image.chmod(0o755)
+    return image
+
+
+def test_update_refreshes_release_helpers_units_and_preserves_security_state(box):
+    rc, out = install(box)
+    assert rc == 0, out
+    app = box["root"] / "opt/cindro/app"
+    previous_app = app.resolve()
+    (previous_app / "obsolete-helper").write_text("old payload only")
+    config = box["root"] / "srv/cindro/state/config"
+    protected = {
+        "admin/admin_token": "independent-admin-token",
+        "secrets.json": '{"security_reviewer":"encrypted-fixture"}',
+        "policy_v2.json": '{"mode":"Ask","explicit_deny":"backups"}',
+        "judge.json": '{"profile":{"provider":"openai","model":"reviewer-fixture"}}',
+        "trust_policies.json": '{"explicit_restriction":"retain"}',
+        "constitution.json": '{"never_allow":"disclose credentials"}',
+        "device_identity": "paired-device-fixture",
+    }
+    for relative, content in protected.items():
+        path = config / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        path.chmod(0o600)
+    state = box["root"] / "srv/cindro/state/data"
+    state.mkdir(exist_ok=True)
+    database = state / "conversations.db"
+    database.write_bytes(b"existing conversations, permissions and audit fixture")
+    image = runtime_image(box)
+    (box["st"] / "calls.log").write_text("")
+    rc, out = install(box, "--update", "--appimage", str(image))
+    assert rc == 0 and "failed=none" in out, out
+    assert previous_app != app.resolve() and previous_app.exists()
+    assert not (app / "obsolete-helper").exists()
+    assert "packaged-new-daemon" in (app / "usr/bin/jarvisd").read_text()
+    assert "versioned-release-guard" in (box["root"] / "opt/cindro/bin/claude-guard").read_text()
+    assert "versioned-release-unit" in (box["root"] / "etc/systemd/system/cindro-jarvisd.service").read_text()
+    assert [c for c in changes(box) if " restart " in c] == [
+        "CHANGE systemctl restart cindro-jarvisd.service cindro-outpost.service"]
+    for relative, content in protected.items():
+        path = config / relative
+        assert path.read_text() == content
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert database.read_bytes() == b"existing conversations, permissions and audit fixture"
+    (box["st"] / "calls.log").write_text("")
+    rc, out = install(box, "--appimage", str(image))
+    assert rc == 0 and "changed=0 failed=none" in out and changes(box) == [], out
+
+
+def test_incomplete_release_is_refused_before_replacing_the_active_tree(box):
+    assert install(box)[0] == 0
+    app = box["root"] / "opt/cindro/app"
+    previous = app.resolve()
+    image = runtime_image(box, damaged=True)
+    (box["st"] / "calls.log").write_text("")
+    rc, out = install(box, "--update", "--appimage", str(image))
+    assert rc == 1 and "failed=app" in out, out
+    assert "Core runtime file missing or changed" in out
+    assert app.resolve() == previous
+    assert not any(" restart " in c for c in changes(box))
+
+
+def test_failed_runtime_restart_is_retried_on_resume(box):
+    assert install(box)[0] == 0
+    image = runtime_image(box)
+    rc, out = install(box, "--update", "--appimage", str(image), env_extra={"FAKE_RESTART_FAIL": "1"})
+    assert rc == 1 and "failed=services" in out, out
+    app = (box["root"] / "opt/cindro/app").resolve()
+    state = box["root"] / "var/lib/cindro/install.state"
+    assert "runtime.restart=pending" in state.read_text()
+    (box["st"] / "calls.log").write_text("")
+    rc, out = install(box, "--appimage", str(image))
+    assert rc == 0 and "failed=none" in out, out
+    assert (box["root"] / "opt/cindro/app").resolve() == app
+    assert "runtime.restart=done" in state.read_text()
+    assert "CHANGE systemctl restart cindro-jarvisd.service cindro-outpost.service" in changes(box)
+
+
+def test_upgrade_restarts_a_still_running_outpost_when_core_was_stopped(box):
+    assert install(box)[0] == 0
+    image = runtime_image(box)
+    (box["st"] / "active-cindro-jarvisd.service").unlink()
+    (box["st"] / "calls.log").write_text("")
+    rc, out = install(box, "--update", "--appimage", str(image),
+                      "--only", "app", "--only", "support-files", "--only", "units", "--only", "services")
+    assert rc == 0, out
+    assert [row for row in changes(box) if " restart " in row] == [
+        "CHANGE systemctl restart cindro-outpost.service"]
+    assert "runtime.restart=done" in (box["root"] / "var/lib/cindro/install.state").read_text()
+
+
+def test_source_upgrade_stages_support_from_the_compiled_checkout(box):
+    assert install(box)[0] == 0
+    runtime_image(box)
+    source = box["tmp"] / "release-source"
+    binary = source / "build/daemon/jarvisd"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\n# source-build-fixture\n")
+    binary.chmod(0o755)
+    cmake = box["fb"] / "cmake"
+    cmake.write_text("#!/bin/sh\nexit 0\n")
+    cmake.chmod(0o755)
+    rc, out = install(box, "--update", "--source", str(source))
+    assert rc == 0, out
+    assert "versioned-release-guard" in (box["root"] / "opt/cindro/bin/claude-guard").read_text()
+    app = box["root"] / "opt/cindro/app"
+    assert (app / "usr/share/cindro/runtime/runtime-manifest.json").is_file()
+
+
+@pytest.mark.parametrize("release", ["v0.12.169", "latest"])
+def test_manifest_version_survives_renamed_downloads_and_release_tag_prefix(box, release):
+    assert install(box)[0] == 0
+    image = runtime_image(box)
+    renamed = image.with_name("downloaded-app.AppImage")
+    image.rename(renamed)
+    options = ("--appimage", str(renamed), "--release", release,
+               "--only", "app", "--only", "support-files", "--only", "units", "--only", "services")
+    rc, out = install(box, "--update", *options)
+    assert rc == 0, out
+    assert (box["root"] / "opt/cindro/app/.cindro-version").read_text().strip() == "0.12.169"
+    (box["st"] / "calls.log").write_text("")
+    rc, out = install(box, *options)
+    assert rc == 0 and "changed=0 failed=none" in out and changes(box) == [], out
 
 
 def test_every_step_is_printed_before_it_runs(box):

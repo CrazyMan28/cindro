@@ -104,6 +104,11 @@ def selftest(image, home):
 
 
 def check_packaged_engine(app):
+    # A working daemon alone does not prove that Core upgrades refresh the
+    # security guard, sandbox helper, migration tool and system units.
+    runtime = app / "usr/share/cindro/runtime"
+    subprocess.run([sys.executable, str(runtime / "packaging/core-runtime.py"),
+                    "verify", str(runtime)], check=True)
     sandbox = app / "usr/bin/cindro-desktop-sandbox"
     assert sandbox.is_file() and os.access(sandbox, os.X_OK), "Missing executable personal-desktop sandbox helper"
     engine = app / "usr/bin/engine/jarvis-engine/jarvis-engine"

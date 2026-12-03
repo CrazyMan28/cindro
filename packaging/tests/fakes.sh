@@ -39,6 +39,9 @@ exec /usr/bin/getent "$@"'
   get-default) cat "$ST/default-target" 2>/dev/null || echo graphical.target ;;
   set-default) echo "CHANGE systemctl $*" >> "$ST/calls.log"; echo "$2" > "$ST/default-target" ;;
   daemon-reload) echo "CHANGE systemctl daemon-reload" >> "$ST/calls.log" ;;
+  restart) echo "CHANGE systemctl $*" >> "$ST/calls.log"
+           [ "${FAKE_RESTART_FAIL:-0}" = 1 ] && exit 1
+           shift; for u in "$@"; do touch "$ST/active-$u"; done ;;
   enable) echo "CHANGE systemctl $*" >> "$ST/calls.log"; shift; [ "$1" = "--now" ] && shift
           for u in "$@"; do touch "$ST/enabled-$u" "$ST/active-$u"; done ;;
   is-enabled) [ -e "$ST/enabled-$2" ] && echo enabled || { echo disabled; exit 1; } ;;

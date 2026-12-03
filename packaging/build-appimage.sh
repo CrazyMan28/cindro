@@ -12,7 +12,7 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VER="${1:-0.0.0}"
-BUILD="$REPO/build"
+BUILD="${CINDRO_PACKAGE_BUILD_DIR:-$REPO/build}"
 APPDIR="$BUILD/AppDir"
 DIST="$REPO/dist"
 TOOLS="$BUILD/appimage-tools"
@@ -24,7 +24,9 @@ mkdir -p "$DIST" "$TOOLS"
 # 1. Build the C++ superbuild --------------------------------------------------
 say "Building jarvisd + cindro-sidebar..."
 env -u PYTHONPATH cmake -S "$REPO" -B "$BUILD" -G Ninja -DJARVIS_VERSION="$VER" >/dev/null
-env -u PYTHONPATH cmake --build "$BUILD"   # not silenced: build errors must surface in CI logs
+# Compile the shipped runtime here. The independent linux-ci job still builds
+# and runs the full CTest suite, including its separate QML test applications.
+env -u PYTHONPATH cmake --build "$BUILD" --target jarvisd cindro-sidebar
 
 # 2. AppDir skeleton -----------------------------------------------------------
 say "Staging the AppDir..."
@@ -35,6 +37,10 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" \
 install -m755 "$BUILD/daemon/jarvisd"         "$APPDIR/usr/bin/jarvisd"
 install -m755 "$REPO/packaging/cindro-core/desktop-sandbox.py" "$APPDIR/usr/bin/cindro-desktop-sandbox"
 install -m755 "$BUILD/desktop/cindro-sidebar" "$APPDIR/usr/bin/cindro-sidebar"
+# The Core installer must refresh helpers and units from the SAME release as
+# jarvisd. Previously only the binary and desktop-sandbox helper were bundled.
+env -u PYTHONPATH python3 "$REPO/packaging/core-runtime.py" stage "$REPO" \
+  "$APPDIR/usr/share/cindro/runtime" --version "$VER"
 install -m644 "$REPO/packaging/cindro.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/cindro.svg"
 cp "$REPO/packaging/cindro.svg" "$APPDIR/cindro.svg"   # top-level icon AppImage wants
 
@@ -50,7 +56,7 @@ Terminal=false
 EOF
 cp "$APPDIR/usr/share/applications/cindro.desktop" "$APPDIR/cindro.desktop"
 
-# 3. Python computer-use engine (PyInstaller one-dir; optional/non-fatal) -------
+# 3. Python computer-use engine (PyInstaller one-dir; required) ----------------
 say "Bundling the computer-use engine (PyInstaller)..."
 if ( set -e
      ENV_VENV="$BUILD/appimg-venv"
@@ -85,10 +91,11 @@ if ( set -e
    ); then
   say "engine bundled."
 else
-  echo "!! engine bundling failed — shipping the app without a bundled engine (host computer-use-mcp still works)." >&2
+  echo "!! required computer-use engine bundling failed; refusing an incomplete release." >&2
+  exit 1
 fi
 
-# 3b. outpost-mcp (PyInstaller one-dir; optional/non-fatal) --------------------
+# 3b. outpost-mcp (PyInstaller one-dir; required by Core's service unit) --------
 # Without this the AppImage never listens on :8798 and the Outpost UI panel
 # fails every call with outpost_unreachable — outpost-mcp was previously only
 # ever started by hand-following docs/OUTPOST.md on the original dev box, so
@@ -118,7 +125,8 @@ if ( set -e
    ); then
   say "outpost-mcp bundled."
 else
-  echo "!! outpost-mcp bundling failed — shipping the app without Outpost (pair/exec/screenshot remote machines will be unavailable)." >&2
+  echo "!! required Outpost runtime bundling failed; refusing an incomplete Core release." >&2
+  exit 1
 fi
 
 # 4. AppRun --------------------------------------------------------------------
@@ -169,7 +177,7 @@ fetch(){ # name url
   echo "$out"
 }
 LD="$(fetch linuxdeploy "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${ARCH}.AppImage")"
-LDQT="$(fetch linuxdeploy-plugin-qt "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-${ARCH}.AppImage")"
+fetch linuxdeploy-plugin-qt "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-${ARCH}.AppImage" >/dev/null
 export OUTPUT="Cindro-${VER}-${ARCH}.AppImage"
 export QML_SOURCES_PATHS="$REPO/desktop/qml"
 export VERSION="$VER"
@@ -181,7 +189,10 @@ export VERSION="$VER"
 # distro /usr/lib*/qt6 locally) — ask qmake, don't hard-code a path.
 QMAKE_BIN="$(command -v qmake6 || command -v qmake || true)"
 [ -n "$QMAKE_BIN" ] && export QMAKE="$QMAKE_BIN"          # linuxdeploy-plugin-qt uses $QMAKE
-QTPLUGDIR="$("${QMAKE_BIN:-qmake6}" -query QT_INSTALL_PLUGINS 2>/dev/null || ls -d /usr/lib*/qt6/plugins 2>/dev/null | head -1)"
+QTPLUGDIR="$("${QMAKE_BIN:-qmake6}" -query QT_INSTALL_PLUGINS 2>/dev/null || true)"
+if [ -z "$QTPLUGDIR" ]; then
+  for p in /usr/lib*/qt6/plugins; do [ -d "$p" ] && { QTPLUGDIR="$p"; break; }; done
+fi
 _plats=""; for p in libqoffscreen.so libqwayland.so libqwayland-generic.so libqwayland-egl.so; do
   [ -e "$QTPLUGDIR/platforms/$p" ] && _plats="$_plats${_plats:+;}$p"; done
 _qtpl=""; for d in wayland-shell-integration wayland-graphics-integration-client wayland-decoration-client; do

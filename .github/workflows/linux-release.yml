@@ -203,4 +203,5 @@ jobs:
       - name: Run the AppImage on ${{ matrix.image }} (selftest + headless jarvisd)
         run: |
           chmod +x dist/Cindro-*.AppImage
-          bash packaging/appimage-distro-smoke.sh dist/Cindro-*.AppImage
+          CINDRO_TEST_PUBLISHED_UPGRADE=1 \
+            bash packaging/appimage-distro-smoke.sh dist/Cindro-*.AppImage
