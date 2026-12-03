@@ -103,6 +103,7 @@ async def verify(d, sidebar, expected_version=None):
                 assert "folder-sync: ok" in output, output[-6000:]
 
             await sync()
+            assert (local_home / "data/sync/exec.json").is_file(), "Sync history escaped the explicit client profile"
             assert (local / "server.txt").read_bytes() == b"Core file\n"
             assert (root / "laptop.txt").read_bytes() == b"Windows or Linux client file\n"
             assert not (local / ".env").exists()

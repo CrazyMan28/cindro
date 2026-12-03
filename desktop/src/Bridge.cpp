@@ -6771,6 +6771,8 @@ static FolderSync *ensureFolderSync(Bridge *b, FolderSync *&fs, QVariantMap &sta
     if (fs)
         return fs;
     fs = new FolderSync(b);
+    if (!qEnvironmentVariableIsEmpty("JARVIS_DATA_DIR"))
+        fs->setStateDir(jarvis::dataDir() + QStringLiteral("/sync"));
     fs->setRpc([call](const QString &m, const QVariantMap &p, FolderSync::Reply r) { call(m, p, std::move(r)); });
     QObject::connect(fs, &FolderSync::status, b, [b, &status](const QString &bot, const QString &text, bool ok) {
         status.insert(bot, QVariantMap{{QStringLiteral("text"), text}, {QStringLiteral("ok"), ok},
