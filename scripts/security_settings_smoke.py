@@ -35,10 +35,35 @@ async def smoke(d):
             result = await engine.call(method, {"mode": "Run Everything"})
             ok(error(result) == "forbidden", f"engine cannot invoke user security control {method}")
 
+        # New reviewer credentials are isolated from every acting provider pool.
+        for provider in ("openai", "anthropic", "gemini"):
+            await admin.call("judge.profile.set", {"profile": {"provider": provider, "model": "fixture-model"},
+                "api_key": "fixture-reviewer-only-credential"})
+            keys = (await admin.call("settings.get")).get("api_keys_set", {})
+            ok(keys.get(provider) is not True and any(k.startswith("judge_") and v for k, v in keys.items()),
+               f"saving a {provider} reviewer key never configures the acting provider credential pool")
+        await admin.call("judge.profile.set", {"clear": True})
+        bot = (await admin.call("bots.hire", {"bot": {"name": "Plan diagnostics fixture"}})).get("bot", {})
+        await admin.call("settings.set", {"patch": {"agent_mode": "plan"}})
+        modes = await admin.call("policy.mode.get")
+        plan_bot = next((x for x in modes.get("bots", []) if x.get("id") == bot.get("id")), {})
+        diagnostics = await admin.call("security.diagnostics")
+        ok(plan_bot.get("effective_mode") == "Plan" and plan_bot.get("restriction_reason") and
+           any(x.get("code") == "task_plan" for x in diagnostics.get("issues", [])),
+           "retained Plan task strategy is visible in actual effective modes and recovery diagnostics")
+        await admin.call("settings.set", {"patch": {"agent_mode": "coworker"}})
+
         await admin.call("policy.mode.set", {"mode": "Read-only"})
         for method in ("phone.mcp", "file.push", "file.get", "schedule.create", "schedule.update", "schedule.run_now",
                        "schedule.remove", "schedule.webhook_token", "checkin.create", "checkin.update",
-                       "checkin.remove", "queue.add"):
+                       "checkin.remove", "queue.add", "session.list", "session.history", "session.search", "session.create",
+                       "session.send", "memory.search", "history.expand", "context.budget", "agents.create", "agents.remove",
+                       "agents.dispatch", "mode.enter", "connector.query", "connector.action", "proxmox.send_directive",
+                       "proxmox.status", "vault.login", "vault.list", "browser.profile.acquire", "browser.profile.release",
+                       "skills.create", "command.create", "command.invoke", "tui.layout.add", "task.create", "task.list",
+                       "snapshot.take", "snapshot.list", "approval.request", "approval.status", "approval.cancel",
+                       "policy.decide", "policy.consume", "policy.explain", "policy.rev", "plan.enter", "plan.status",
+                       "events.ingest", "inbox.list", "ledger.reserve", "ui.manifest.get", "settings.get"):
             rejected = await engine.call(method, {"session_id": "forged", "bot_id": "exec"})
             ok(error(rejected) == "forbidden", f"raw engine {method} cannot bypass scoped execution")
         scripts = Path(d.home) / ".local/share/jarvis/commands/scripts"
@@ -46,9 +71,9 @@ async def smoke(d):
         marker = Path(d.home) / "shortcut-escaped-policy"
         script = scripts / "unsafe-shortcut.sh"
         script.write_text("#!/bin/sh\ntouch " + shlex.quote(str(marker)) + "\n")
-        await engine.call("command.create", {"name": "security-shortcut", "description": "Regression fixture",
+        await admin.call("command.create", {"name": "security-shortcut", "description": "Regression fixture",
             "action_kind": "shell", "action_target": script.name, "body": "No direct host execution"})
-        shortcut = await engine.call("command.invoke", {"name": "security-shortcut"})
+        shortcut = await admin.call("command.invoke", {"name": "security-shortcut"})
         ok(shortcut.get("executed") is False and shortcut.get("requires_scoped_execution") is True
            and shortcut.get("prompt") and not marker.exists(),
            "executable shortcuts produce a scoped task request and never execute host effects")
@@ -94,7 +119,7 @@ async def smoke(d):
 
         # A real decision, rather than inserted decorative history rows.
         for tool in ("file.read", "github.merge"):
-            await engine.call("policy.decide", {"action": {"tool": tool, "args": {}, "target": "repo:security-smoke"}})
+            await admin.call("policy.decide", {"action": {"tool": tool, "args": {}, "target": "repo:security-smoke"}})
         activity = await phone.call("security.activity", {"tool": "github.merge", "limit": 20})
         ok(not error(activity) and activity.get("window_limit") == 200 and activity.get("decisions")
            and all(x.get("tool") == "github.merge" for x in activity.get("decisions", [])),

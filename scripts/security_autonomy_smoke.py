@@ -238,7 +238,7 @@ async def main():
     finally:
         daemon.stop()
         print(f'Disposable test evidence: {daemon.home}')
-    return finish()
+    return finish(daemon, True)
 
 
 if __name__ == '__main__':

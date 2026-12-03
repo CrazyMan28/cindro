@@ -119,8 +119,11 @@ strengthening is shared by Core and the Python compatibility evaluator.
 Review conflicting old tool rules in Advanced when upgrading.
 
 Corrupt or unreadable security stores are visible failures, never empty allow
-policies. Bot overrides cannot relax that policy-down state. Explicit repairs
-preserve the corrupt file as evidence before replacing it. Failed mode/legacy
+policies. Bot overrides cannot relax that policy-down state. Ordinary mode,
+rule, grant or reviewer edits cannot overwrite an unreadable policy and erase
+unknown prior restrictions. Restore a known-good `policy_v2.json` from the
+installation's backup through administrator troubleshooting, preserve the damaged
+file as evidence, and restart Core to validate the restored state. Failed mode/legacy
 rule persistence does not silently enable a less restricted runtime mode.
 
 ## Verification
@@ -138,6 +141,36 @@ rule persistence does not silently enable a less restricted runtime mode.
 Protocol fixtures and disposable-Core tests do not establish live vendor-model
 inference, physical device consent, or production installation. Those results
 must be reported separately in the verification tracker.
+
+## Conversation authority and legacy Engine compatibility
+
+The shared `control_token` identifies an Engine process, not the bot or task
+named in its JSON. Its transport now permits only `ping`, ordinary status
+counters, cached model discovery and emergency status. It cannot read private
+conversations, memory, credentials, user configuration or approval state, and
+cannot execute, schedule or configure actions. Supplying another session ID
+does not establish authority. Custom integrations using the old self-management
+RPCs must upgrade to the conversation-bound gateway; substituting the user's
+administrative token is not a supported migration.
+
+Supported model providers use Core's existing native/MCP gateway. Core supplies
+the actual conversation identity and intersects current task, resource, bot and
+policy scope. Isolated desktop tools receive exact signed execution grants.
+User interfaces retain independently authenticated administration. The raw
+Engine transport is never a fallback when the gateway refuses an operation.
+
+Routine task shortcuts use a closed grammar over the complete bounded user
+request. Unrecognized conditions, quoted material, multiline text, long requests
+and retained prior-turn constraints proceed through ordinary review with the
+full signed context. A recognized opening sentence cannot grant authority while
+silently dropping a later restriction. Use **Start a new task** to replace an
+old scope explicitly and restate the complete request.
+
+Planning tools use that same conversation gateway. A model may enter and leave
+its own research restriction, but lifting user-selected Plan mode requires a
+signed approval for the exact presented plan, current task and policy revision.
+A new task, changed policy or stop invalidates that approval. Planning does not
+grant folders, accounts or tools that the bot does not already possess.
 
 ## Local coding conversations
 
@@ -176,6 +209,15 @@ same pinned broker and are revalidated during execution and result retrieval.
 The existing descriptor broker requires a Unix Core and fixed offline recipes
 require the Linux sandbox dependencies. Unsupported hosts report this state;
 Windows desktop clients can use the typed tools on their Linux Core.
+Snapshot capture also evaluates current file restrictions. A contextual file
+restriction that cannot be safely resolved during capture blocks the snapshot
+with an explanation; it does not copy the restricted file into a build process.
+Standalone Windows Core currently has no safe local project broker, so local
+project editing and offline builds are unavailable there. Retiring ungated
+provider-native host tools creates a standalone Windows coding regression;
+connecting the Windows desktop to Linux Core provides the supported project
+workflow. This limitation is not cross-platform local-coding parity and must
+remain visible in release and verification notes.
 
 `scripts/local_coding_policy_smoke.py` exercises the real Core with deterministic
 Codex app-server, Claude CLI and API provider fixtures. Each receives the actual

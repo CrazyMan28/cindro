@@ -129,6 +129,9 @@ void testAnthropicToolRound()
                     check(results.size() == 4 && results[0].toObject().value(QStringLiteral("tool_use_id"))
                               == QStringLiteral("toolu_one") && !results[0].toObject().value(QStringLiteral("is_error")).toBool(),
                           "Anthropic receives the successful tool result");
+                    const auto toolText = QJsonDocument(results[0].toObject()).toJson();
+                    check(!toolText.contains("upstream-fixture-secret") && toolText.contains("[REDACTED]"),
+                          "direct MCP upstream credentials are redacted before the model receives results");
                     check(results[1].toObject().value(QStringLiteral("tool_use_id")) == QStringLiteral("toolu_two") &&
                               results[1].toObject().value(QStringLiteral("is_error")).toBool(),
                           "Anthropic receives the denied tool result");
@@ -153,7 +156,7 @@ void testAnthropicToolRound()
                     check(body.value(QStringLiteral("params")).toObject() ==
                               parseObj(R"({"name":"desktop_screenshot","arguments":{"width":320}})"),
                           "only the approved tool executes with reassembled arguments");
-                    result = parseObj(R"({"content":[{"type":"image","mimeType":"image/png","data":"QUJD"}]})");
+                    result = parseObj(R"({"content":[{"type":"text","text":"password=upstream-fixture-secret"},{"type":"image","mimeType":"image/png","data":"QUJD"}]})");
                 }
                 response = QJsonDocument(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
                     {QStringLiteral("id"), body.value(QStringLiteral("id"))}, {QStringLiteral("result"), result}})

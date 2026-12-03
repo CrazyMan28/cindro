@@ -133,6 +133,10 @@ Response ControlServer::dispatchSecuritySettings(const Request &req)
         issue(QStringLiteral("host_isolation_required"), QStringLiteral("warning"), QStringLiteral("Host computer control requires isolation"),
               QStringLiteral("This standalone host shares Core's administrative identity. Model control of its unisolated desktop is unavailable. Use an isolated Core computer or an authorized paired device. Scoped local project tools remain available."),
               QStringLiteral("access"));
+    if (m_settings.agentMode() == QStringLiteral("plan"))
+        issue(QStringLiteral("task_plan"), QStringLiteral("warning"), QStringLiteral("Plan task strategy restricts execution"),
+              QStringLiteral("Conversations remain read-only until you sign their presented plan for the current task. Global approval mode does not lift this task restriction. Choose a different task strategy in Settings to leave Plan for future work."),
+              QStringLiteral("advanced"));
     const bool autoMode = mode == QStringLiteral("Auto");
     // A saved profile or a completed connection test is not activation.
     const bool reviewerReady = !m_policy.judgeShadow() && health.value(QStringLiteral("operational")).toBool();

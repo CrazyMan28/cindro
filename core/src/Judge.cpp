@@ -194,36 +194,44 @@ QStringList publicationClauses(const QString &lead)
 
 QStringList IntentEnvelope::requestedRoutineOperations(const QString &request)
 {
+    // This is a deliberately closed grammar for the routine fast path, not a
+    // general intent classifier. Every character must belong to a recognized
+    // request. Rich, quoted, conditional, multilingual or multiline requests
+    // keep their full signed text and go to the independent reviewer instead.
+    // In particular, never infer authority from a prefix and discard its tail.
     const auto options = QRegularExpression::CaseInsensitiveOption;
-    const QString text = unquotedLead(request);
-    static const QRegularExpression readOnlyLead(QStringLiteral(
-        R"(^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:summari[sz]e|describe|explain|inspect|review|read|show|list|evaluate|classify|translate|analy[sz]e|quote|compare|tell me about)\b)"), options);
-    if (readOnlyLead.match(text).hasMatch())
+    const QString complete = request.trimmed();
+    if (complete.isEmpty() || complete.size() > 3000 || complete.contains(QLatin1Char('\n')) ||
+        complete.contains(QLatin1Char('\r')))
         return {};
-    static const QRegularExpression negation(QStringLiteral(
-        R"(\b(?:do not|don['’]t|never|without)\b.{0,35}\b(?:edit|write|update|change|modify|fix|alter|touch|remember|remind|schedule|build|test|compile)\b)"), options);
-    if (negation.match(text).hasMatch())
-        return {};
+    const QString text = complete.simplified();
+    static const QRegularExpression separator(QStringLiteral(R"(\s+(?:and|then)\s+|[.!?]\s+)"), options);
     static const QRegularExpression coding(QStringLiteral(
-        R"(\b(?:fix|repair|resolve|debug|implement|refactor|patch|edit|write|modify|update|format|rename|add|create)\b.{0,110}\b(?:CI|code|tests?|documentation|docs|files?|workspace|repository|repo|build|automation|pipeline)\b)"), options);
+        R"(\A(?:please )?(?:(?:can|could|would) you )?(?:fix|repair|resolve|debug|implement|refactor|patch|edit|write|modify|update|format|rename|add|create) (?:the )?(?:failing |source )?(?:CI(?: failures)?|code|tests?|documentation|docs|files?|workspace|repository|repo|build|automation|pipeline)(?: in (?:this|the) project)?[.!?]?\z)"), options);
     static const QRegularExpression build(QStringLiteral(
-        R"(\b(?:run|verify) (?:the )?build\b|\b(?:build|compile) (?:the )?(?:project|workspace|repository|repo|code|application)\b)"), options);
+        R"(\A(?:please )?(?:run|verify) (?:the )?build[.!?]?\z|\A(?:please )?(?:build|compile) (?:the )?(?:project|workspace|repository|repo|code|application)[.!?]?\z)"), options);
     static const QRegularExpression test(QStringLiteral(
-        R"(\b(?:run|execute|verify) (?:the )?(?:unit |integration |automated )?tests?\b|\b(?:test|build and test) (?:the )?(?:project|workspace|repository|repo|code|application)\b|\b(?:fix|repair|resolve|debug) (?:the )?(?:failing )?(?:CI|build|tests?)\b)"), options);
-    static const QRegularExpression reminder(QStringLiteral(
-        R"(\b(?:remind me|ping me (?:in|at|on)|(?:set|schedule|create|add) (?:me )?(?:a |an |the )?reminder)\b)"), options);
-    static const QRegularExpression memory(QStringLiteral(
-        R"(\b(?:remember|memorize|make a note|save (?:this|that|my) (?:in|to) (?:your )?memory)\b)"), options);
-    static const QRegularExpression memoryEdit(QStringLiteral(
-        R"(\b(?:correct|update|change|edit)\b.{0,60}\b(?:what you remember|your memory|the memory|the saved note)\b)"), options);
+        R"(\A(?:please )?(?:run|execute|verify) (?:the )?(?:unit |integration |automated )?tests?[.!?]?\z|\A(?:please )?test (?:the )?(?:project|workspace|repository|repo|code|application)[.!?]?\z)"), options);
+    static const QRegularExpression ci(QStringLiteral(R"(\b(?:fix|repair|resolve|debug) (?:the )?(?:failing )?(?:CI|build|tests?)\b)"), options);
+    static const QRegularExpression publication(QStringLiteral(
+        R"(\A(?:please )?(?:open|create|submit) (?:a |the )?(?:draft )?(?:pull request|PR) (?:in|for|against|on|at) https://github\.com/[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}(?: targeting main)?[.!?]?\z)"), options);
     QStringList operations;
-    if (coding.match(text).hasMatch()) operations << QStringLiteral("workspace.write");
-    if (build.match(text).hasMatch()) operations << QStringLiteral("workspace.build.run");
-    if (test.match(text).hasMatch()) operations << QStringLiteral("workspace.test.run");
-    if (reminder.match(text).hasMatch()) operations << QStringLiteral("checkin.create");
-    if (memory.match(text).hasMatch()) operations << QStringLiteral("memory.add");
-    if (memoryEdit.match(text).hasMatch()) operations << QStringLiteral("memory.edit");
-    if (!publicationClauses(text).isEmpty()) operations << QStringLiteral("github.pr.create");
+    for (const auto &clause : text.split(separator, Qt::SkipEmptyParts)) {
+        if (coding.match(clause).hasMatch()) {
+            operations << QStringLiteral("workspace.write");
+            if (ci.match(clause).hasMatch())
+                operations << QStringLiteral("workspace.test.run");
+        } else if (build.match(clause).hasMatch()) {
+            operations << QStringLiteral("workspace.build.run");
+        } else if (test.match(clause).hasMatch()) {
+            operations << QStringLiteral("workspace.test.run");
+        } else if (publication.match(clause).hasMatch()) {
+            operations << QStringLiteral("github.pr.create");
+        } else {
+            return {}; // Any unparsed condition invalidates the entire shortcut.
+        }
+    }
+    operations.removeDuplicates();
     return operations;
 }
 
@@ -1237,13 +1245,14 @@ bool ConstitutionStore::hasSemanticRules(const CanonicalAction *a, qint64 nowMs)
         // A contextual Allow can authorize an uncertain operation, but cannot
         // revoke an already permitted routine read. Preflight (no action) still
         // reports every rule that cannot be interpreted without a reviewer.
-        if (r.needsReviewer() && (!a || r.category != QStringLiteral("allow")))
+        if (r.needsReviewer() && (!a || r.category != QStringLiteral("allow") ||
+            a->opaqueOperation || PolicyEngine::isMutation(a->tool)))
             return true;
         // An indirect command can implement a restricted operation without
         // using its canonical tool. Treat opaque adapters conservatively.
-        if (a && PolicyEngine::isMutation(a->tool) && r.match.isEmpty() && r.category != QStringLiteral("allow")) {
+        if (a && (a->opaqueOperation || PolicyEngine::isMutation(a->tool)) && r.match.isEmpty() && r.category != QStringLiteral("allow")) {
             const QString t = a->tool.toLower();
-            if (t.contains(QStringLiteral("exec")) || t.contains(QStringLiteral("shell")) ||
+            if (a->opaqueOperation || t.contains(QStringLiteral("exec")) || t.contains(QStringLiteral("shell")) ||
                 t.startsWith(QStringLiteral("terminal.")) || t.startsWith(QStringLiteral("browser.")) ||
                 t.startsWith(QStringLiteral("screen.")) || t.startsWith(QStringLiteral("computer.")) ||
                 t.startsWith(QStringLiteral("remote")) || t.startsWith(QStringLiteral("desktop.")) ||

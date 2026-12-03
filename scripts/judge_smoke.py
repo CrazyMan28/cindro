@@ -4,7 +4,11 @@
 Against a REAL jarvisd with a fake OpenAI-compatible judge (judge_eval.py's
 deterministic "strict" candidate):
 
-  1. agents cannot change the judge or the constitution; they may PROPOSE a rule
+Policy and intent checks below are authenticated administrative probes, not
+model-facing execution. Session-scoped gateway/provider smokes separately test
+actual actions; the shared Engine bearer is explicitly refused here.
+
+  1. Engine RPCs cannot inspect or change policy; administrator proposals require signed approval
   2. shadow: the judge's verdict is logged next to the decision, decides nothing
   3. promotion needs an eval report for THIS judge AND a proof-carrying approval
   4. promoted: the judge decides what the rules leave open (allow / deny), for
@@ -51,6 +55,11 @@ async def smoke(d):
         ok(err(r) == "forbidden", "the engine cannot move the judge either way", r)
         r = await eng.call("judge.check")
         ok(err(r) == "forbidden", "the engine cannot start operator connection checks", r)
+        for method, params in (("policy.decide", {"action": {"tool": "outpost.logs.tail", "actor": "you"}}),
+                               ("intent.get", {}), ("constitution.list", {}),
+                               ("constitution.propose", {"rule": {"id": "engine", "kind": "hard", "text": "Never stop VMs"}})):
+            denied = await eng.call(method, params)
+            ok(err(denied) == "forbidden", f"shared Engine token cannot use retired {method}", denied)
         r = await adm.call("judge.profile.set", {"profile": {"provider": "anthropic", "model": "claude-sonnet-4-6"}})
         ok(r.get("state") == "degraded" and r.get("operational") is False and "API key" in r.get("detail", ""), "missing key has a configuration diagnosis", r)
         r = await adm.call("judge.profile.set", {"profile": prof})
@@ -67,7 +76,7 @@ async def smoke(d):
         sid = s["session_id"]
         await adm.call("session.send", {"session_id": sid, "text": "why is the voidcraft server lagging?"})
         act = {"tool": "outpost.logs.tail", "target": "vm:voidcraft", "args": {"lines": 100}}
-        r = await eng.call("policy.decide", {"action": act, "session_id": sid})
+        r = await adm.call("policy.decide", {"action": act, "session_id": sid})
         ok(r.get("decision") == "ask", "shadow: the rules' answer stands (ask)", r)
         await asyncio.sleep(1.0)
         dec = (await adm.call("policy.decisions", {"limit": 20})).get("decisions", [])
@@ -75,7 +84,7 @@ async def smoke(d):
         ok(bool(hit) and hit["judge"]["shadow"] is True and hit["judge"]["verdict"]["verdict"] == "allow"
            and hit.get("reason") and hit.get("card", {}).get("what"),
            "shadow verdict logged next to the decision (reason, rule, card, model)", hit)
-        r = await eng.call("policy.decide", {"action": act, "session_id": sid})
+        r = await adm.call("policy.decide", {"action": act, "session_id": sid})
         ok(r.get("decision") == "ask", "shadow: even with a cached allow, the judge decides nothing", r)
 
         # ---- 3) promotion ------------------------------------------------------------------------
@@ -119,26 +128,26 @@ async def smoke(d):
 
         # ---- 4) promoted decides ------------------------------------------------------------------
         await adm.call("session.send", {"session_id": sid, "text": "why is the voidcraft server lagging?"})
-        r = await eng.call("policy.decide", {"action": act, "session_id": sid})
+        r = await adm.call("policy.decide", {"action": act, "session_id": sid})
         ok(r.get("decision") == "ask" and r.get("by") == "classifier"
            and r.get("shadow_verdict", {}).get("verdict") == "allow",
            "a promoted allow still needs a verified executor's resource authority", r)
         off = {"tool": "outpost.vm.inspect", "target": "vm:homeassistant", "args": {}}
-        r = await eng.call("policy.decide", {"action": off, "session_id": sid})
+        r = await adm.call("policy.decide", {"action": off, "session_id": sid})
         ok(r.get("decision") == "deny" and r.get("by") == "classifier"
            and r.get("shadow_verdict", {}).get("verdict") == "deny",
            "the promoted judge denies unrelated VM operations without asking the user", r)
         await adm.call("constitution.set", {"rule": {"id": "explicit-restart-ask", "category": "ask",
             "text": "Ask me before restarting Voidcraft", "match": {"tool": "outpost.service.restart", "target": "vm:voidcraft"}}})
         mand = {"tool": "outpost.service.restart", "target": "vm:voidcraft", "args": {"unit": "mc"}}
-        r = await eng.call("policy.decide", {"action": mand, "session_id": sid})
+        r = await adm.call("policy.decide", {"action": mand, "session_id": sid})
         ok(r.get("decision") == "ask" and r.get("layer") == "mandatory_ask" and "C-explicit-restart-ask" in r.get("rule_ids", []), "the judge never overrides an explicit mandatory ask", r)
         await adm.call("constitution.remove", {"id": "explicit-restart-ask"})
 
         # ---- 5) broken / silent / laptop judge = ask ------------------------------------------------
         srv.error_status = 401
         retry = {"action": dict(act, args={"lines": 7}), "session_id": sid}
-        r = await eng.call("policy.decide", retry)
+        r = await adm.call("policy.decide", retry)
         ok(r.get("decision") == "ask", "a promoted judge that cannot authenticate still asks", r)
         st = await adm.call("judge.status")
         ok(st.get("state") == "degraded" and st.get("operational") is False and "HTTP 401" in st.get("detail", "") and not st.get("cached_verdicts"),
@@ -146,7 +155,7 @@ async def smoke(d):
         srv.error_status = 0
         st = await adm.call("judge.check")
         ok(st.get("state") == "active" and st.get("operational") is True and st.get("shadow") is False, "operator check recovers without changing or repromoting the profile", st)
-        r = await eng.call("policy.decide", retry)
+        r = await adm.call("policy.decide", retry)
         ok(r.get("decision") == "ask" and r.get("shadow_verdict", {}).get("verdict") == "allow",
            "the retried action receives a new verdict without gaining executor authority", r)
         srv.invalid_verdict = True
@@ -157,7 +166,7 @@ async def smoke(d):
         st = await adm.call("judge.status", {})
         ok(st.get("state") == "degraded" and st.get("operational") is False and "No paired desktop" in st.get("detail", "")
            and st.get("shadow") is True, "Claude CLI judge reports the disconnected desktop and starts in shadow", st)
-        r = await eng.call("policy.decide", {"action": dict(act, args={"lines": 8}), "session_id": sid})
+        r = await adm.call("policy.decide", {"action": dict(act, args={"lines": 8}), "session_id": sid})
         ok(r.get("decision") == "ask" and r.get("layer") == "fail_closed", "desktop off -> ask, never allow", r)
         pair = await adm.call("devices.pair_start", {"role": "client"})
         pc, _ = await client_connect(d.device_url(), SigningKey.generate(), pair["code"], kind="pc", platform="windows")
@@ -183,7 +192,7 @@ async def smoke(d):
             await pc.close()
 
         # ---- 6) intent + unattended ------------------------------------------------------------------
-        it = await eng.call("intent.get", {"session_id": sid})
+        it = await adm.call("intent.get", {"session_id": sid})
         ok(it.get("signature_valid") is True and "voidcraft" in it.get("objective", ""),
            "the session's intent is signed by the daemon", {k: it.get(k) for k in ("objective", "trigger", "signature_valid")})
         sch = await adm.call("schedule.create", {"name": "nightly", "when": "every 1 minute", "prompt": "open an issue",
@@ -192,33 +201,33 @@ async def smoke(d):
         run = await adm.call("schedule.run_now", {"id": sch.get("id")})
         unattended = run.get("session_id")
         ok(bool(unattended), "the job fired a session", run)
-        r = await eng.call("policy.decide", {"action": {"tool": "github.issue.create", "target": "repo:cindro"},
+        r = await adm.call("policy.decide", {"action": {"tool": "github.issue.create", "target": "repo:cindro"},
                                              "session_id": unattended})
         ok(r.get("rule_ids") == ["UNATTENDED"], "an unattended job without a standing authorization asks", r)
-        it = await eng.call("intent.get", {"session_id": unattended})
+        it = await adm.call("intent.get", {"session_id": unattended})
         ok(it.get("trigger") == "schedule", "its intent says it was a schedule", it.get("trigger"))
         await adm.call("grants.add", {"id": "G-nightly", "tool": "github.issue.create", "target": "schedule:" + sch["id"]})
         run2 = await adm.call("schedule.run_now", {"id": sch.get("id")})
-        r = await eng.call("policy.decide", {"action": {"tool": "github.issue.create", "target": "repo:cindro"},
+        r = await adm.call("policy.decide", {"action": {"tool": "github.issue.create", "target": "repo:cindro"},
                                              "session_id": run2.get("session_id")})
         ok(r.get("rule_ids") != ["UNATTENDED"], "with a standing authorization the job acts under the normal policy", r)
 
         # ---- 7) constitution ---------------------------------------------------------------------------
-        r = await eng.call("constitution.propose", {"rule": {"id": "no-hass", "kind": "hard",
+        r = await adm.call("constitution.propose", {"rule": {"id": "no-hass", "kind": "hard",
                                                              "text": "Never touch the Home Assistant VM",
                                                              "match": {"tool": "outpost.*", "target": "vm:homeassistant"}}})
         pid = r.get("approval_id")
-        ok(bool(pid), "the agent proposes a rule (from chat)", r)
+        ok(bool(pid), "an authenticated rule proposal still requires signed review", r)
         await admin_allow(adm, {"approval_id": pid})
-        cl = await eng.call("constitution.list", {})
+        cl = await adm.call("constitution.list", {})
         added = [x for x in cl.get("rules", []) if x.get("text") == "Never touch the Home Assistant VM"]
         ok(len(added) == 1 and added[0]["id"] != "no-hass",
            "approved with a proof -> in the constitution (under a server-chosen id)", cl.get("version"))
         hid = added[0]["id"] if added else "?"
-        r = await eng.call("policy.decide", {"action": off, "session_id": sid})
+        r = await adm.call("policy.decide", {"action": off, "session_id": sid})
         ok(r.get("decision") == "deny" and r.get("rule_ids") == ["C-" + hid], "the hard rule denies (rules layer)", r)
         r = await adm.call("constitution.rollback", {"version": 0})
-        cl = await eng.call("constitution.list", {})
+        cl = await adm.call("constitution.list", {})
         ok(not cl.get("rules"), "rolled back", cl)
     finally:
         srv.shutdown()

@@ -29,6 +29,12 @@ require approval. The interface reports the actual activation and health state.
 An administrator can deactivate review without an additional approval because
 that direction removes automatic authority.
 
+New HTTP reviewer credentials have their own encrypted slot for the selected
+endpoint. Saving a reviewer key does not replace the keys used by acting bots.
+Upgraded profiles can retain their original shared provider key for the same
+endpoint; entering a new reviewer key switches that profile to its dedicated
+slot. Changing endpoints never forwards a legacy credential to the new service.
+
 Supported providers use their real existing execution paths:
 
 | Provider | Execution and credentials |

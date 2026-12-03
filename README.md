@@ -65,6 +65,12 @@ Use your own model credentials, connected accounts and hardware. Local inference
 
 ## ✨ What it does
 
+Security setup and operation: [Security & Permissions](docs/security-overhaul/POLICY.md),
+[reviewer and natural-language rules](docs/SECURITY_REVIEWER.md),
+[installation and upgrade](docs/SECURITY_AUTONOMY_PACKAGING.md).
+The overhaul's [verification record](docs/security-overhaul/VERIFICATION.md)
+distinguishes completed checks from pending platform acceptance.
+
 The following capabilities describe the current implementation on `main` as of December 2, 2026 (through [#773](https://github.com/CrazyMan28/cindro/pull/773)). Merged implementation is not the same as complete cross-platform acceptance.
 
 | Area | Current capabilities |

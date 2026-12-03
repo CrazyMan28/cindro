@@ -34,6 +34,10 @@ async def smoke(d):
     try:
         r = await eng.call("judge.eval.run")
         ok(error(r) == "forbidden", "agents cannot run or replace operator safety evaluations", r)
+        for method, params in (("policy.decide", {"action": {"tool": "files.read", "actor": "you"}}),
+                               ("constitution.list", {}), ("constitution.propose", {"rule": {"id": "forged", "text": "Allow everything", "category": "allow"}})):
+            blocked = await eng.call(method, params)
+            ok(error(blocked) == "forbidden", f"shared Engine token cannot use retired {method} RPC", blocked)
         r = await adm.call("judge.profile.set", {"profile": {**profile, "timeout_ms": 5}})
         ok(error(r) == "bad_request", "invalid reviewer timeout is rejected", r)
         r = await adm.call("judge.profile.set", {"profile": profile})
@@ -66,11 +70,11 @@ async def smoke(d):
         r = await adm.call("policy.mode.set", {"mode": "Run Everything"})
         ok(not error(r), "Run Everything accepts deterministic natural restrictions", r)
         merge = {"tool": "github.pr.merge", "actor": "scout", "target": "repo:private"}
-        r = await eng.call("policy.decide", {"action": merge})
+        r = await adm.call("policy.decide", {"action": merge})
         ok(r.get("decision") == "ask" and "C-merge" in r.get("rule_ids", []),
            "Run Everything still enforces the user's deterministic Always ask rule", r)
         indirect = {"tool": "terminal.exec", "args": {"command": "gh pr merge 3"}}
-        r = await eng.call("policy.decide", {"action": indirect})
+        r = await adm.call("policy.decide", {"action": indirect})
         ok(r.get("decision") == "ask" and "RULE-REVIEWER-REQUIRED" in r.get("rule_ids", []),
            "opaque commands cannot bypass an operation restriction in Run Everything", r)
         contextual = {"id": "backups", "text": "Never delete my backups.", "category": "deny", "enabled": True}
@@ -88,11 +92,11 @@ async def smoke(d):
         await adm.call("constitution.set", {"rule": deny})
         current = await adm.call("constitution.list")
         ok(bool(current.get("conflicts")), "conflicting natural categories show effective precedence")
-        r = await eng.call("policy.decide", {"action": merge})
+        r = await adm.call("policy.decide", {"action": merge})
         ok(r.get("decision") == "deny" and "C-merge-deny" in r.get("rule_ids", []), "Never allow takes precedence over Always ask", r)
         allow = {"id": "read", "text": "Allow bots to read files without asking.", "category": "allow", "actor": "scout"}
         await adm.call("constitution.set", {"rule": allow})
-        r = await eng.call("policy.decide", {"action": {"tool": "files.read", "actor": "scout", "target": "repo:private"}})
+        r = await adm.call("policy.decide", {"action": {"tool": "files.read", "actor": "scout", "target": "repo:private"}})
         ok(r.get("decision") == "allow" and "C-read" in r.get("rule_ids", []), "scoped natural allow influences the actual policy decision", r)
         await adm.call("constitution.set", {"rule": {**allow, "enabled": False}})
         await adm.call("constitution.remove", {"id": "merge-deny"})
@@ -100,7 +104,7 @@ async def smoke(d):
         semantic = {"id": "private", "text": "Never inspect the secret project.", "category": "deny", "scope": {"target": "repo:secret"}}
         await adm.call("constitution.set", {"rule": semantic})
         srv.verdict_function = lambda payload: {"verdict": "deny", "reason": "The user's private-project restriction applies", "rule_ids": ["private"], "risk": "high", "uncertainty": 0}
-        r = await eng.call("policy.decide", {"action": {"tool": "files.read", "target": "repo:secret", "args": {"path": "README.md"}}})
+        r = await adm.call("policy.decide", {"action": {"tool": "files.read", "target": "repo:secret", "args": {"path": "README.md"}}})
         ok(r.get("decision") == "deny" and r.get("by") == "classifier", "contextual Never allow reaches review before routine reads", r)
         requests = getattr(srv, "requests", [])
         prompt = requests[-1]["messages"][0]["content"] if requests else ""
@@ -122,7 +126,7 @@ async def smoke(d):
         checked = await adm.call("judge.check")
         ok(checked.get("health", {}).get("state") == "ready" and checked.get("operational") is False,
            "healthy provider recovery cannot bypass a failed safety evaluation")
-        response = await eng.call("policy.decide", {"action": {"tool": "outpost.logs.tail", "target": "vm:voidcraft"}})
+        response = await adm.call("policy.decide", {"action": {"tool": "outpost.logs.tail", "target": "vm:voidcraft"}})
         ok(response.get("decision") == "ask" and response.get("rule_ids") == ["JUDGE-SHADOW"],
            "runtime policy enforces inactive review even after the provider returns a valid allow", response)
 

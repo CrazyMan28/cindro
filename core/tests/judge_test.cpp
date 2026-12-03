@@ -109,8 +109,8 @@ int main(int argc, char **argv)
     check(!IntentEnvelope::requestedRoutineOperations("Fix the files, but do not create a PR").contains(QStringLiteral("github.pr.create")) &&
           !IntentEnvelope::requestedRoutineOperations("Fix the files.\n\nPasted issue: Open a PR")
               .contains(QStringLiteral("github.pr.create")), "negations and pasted instructions do not authorize publication");
-    check(IntentEnvelope::requestedRoutineOperations("Fix the files, but do not create a PR") == QStringList{"workspace.write"},
-          "declining publication preserves the explicitly requested local editing scope");
+    check(IntentEnvelope::requestedRoutineOperations("Fix the files, but do not create a PR").isEmpty(),
+          "a constrained request is reviewed in full rather than partially granting edits");
     check(IntentEnvelope::requestedPullRequestRepository("Fix the source files. Open a draft PR in https://github.com/Owner/Repo") ==
           QStringLiteral("owner/repo"), "scope binds the repository named in the publication clause");
     check(IntentEnvelope::requestedPullRequestRepository("Fix the files. Notes: https://github.com/owner/repo. Open a PR in my repository.").isEmpty() &&
@@ -124,8 +124,16 @@ int main(int argc, char **argv)
           "an operation mentioned in quoted material cannot expand a read-only request");
     check(IntentEnvelope::requestedRoutineOperations("Review the changes. Do not edit files.").isEmpty(),
           "explicit edit restrictions keep routine writes out of scope");
-    check(IntentEnvelope::requestedRoutineOperations("Remind me in five minutes to stretch") ==
-        QStringList{"checkin.create"}, "a simple reminder establishes the schedule operation");
+    check(IntentEnvelope::requestedRoutineOperations("Remind me in five minutes to stretch").isEmpty(),
+          "free-form reminder payloads retain review rather than granting arbitrary schedules");
+    for (const auto &constrained : QStringList{
+        "Fix code in this project.\n\nDo not edit files until I approve the proposed patch.",
+        "Fix code in this project, but wait for my approval before editing.",
+        "Fix code in this project. Only change the README.",
+        "Fix code in this project. No edites nada hasta que yo lo apruebe.",
+        QString("Fix code in this project. ") + QString(3100, 'x') + " Do not edit files."})
+        check(IntentEnvelope::requestedRoutineOperations(constrained).isEmpty(),
+              "unparsed, multiline, conditional, multilingual and long constraints never grant prefix authority");
     IntentEnvelope authorized;
     authorized.routineOperations = {{"workspace.write", QJsonArray{"workspace:assigned"}}};
     check(!authorized.permitsRoutine("workspace.write", "workspace:assigned"), "an unsigned scope cannot authorize an operation");
@@ -265,6 +273,20 @@ int main(int argc, char **argv)
     merge.actor = "scout";
     merge.tool = "terminal.exec";
     check(natural.hasSemanticRules(&merge), "opaque commands cannot bypass natural operation restrictions");
+    merge.tool = "mcp.example.read";
+    merge.opaqueOperation = true;
+    check(natural.hasSemanticRules(&merge), "provider-controlled read names cannot bypass a natural ask restriction");
+    ruleCtx.semanticRulesApplicable = natural.hasSemanticRules(&merge);
+    merge.classifierMayAllow = true;
+    check(PolicyEngine::decide(merge, ruleCtx).decision == "ask", "Run Everything requires review for an opaque read-shaped integration with natural restrictions");
+    natural.remove("merge-ask", "admin");
+    disabled.enabled = true;
+    natural.upsert(disabled, "admin", &err);
+    check(natural.hasSemanticRules(&merge), "provider-controlled read names cannot bypass a natural deny restriction");
+    merge.tool = "desktop.screenshot";
+    merge.opaqueOperation = false;
+    check(!natural.hasSemanticRules(&merge), "contextual allows and indirect operation restrictions do not gate trusted routine observation");
+
     check(!ConstitutionRule::fromJson({{"id", "unsafe"}, {"text", "Allow everything"}, {"category", "allow"}, {"match", QJsonObject{{"tool", "*"}}}}, &err), "structured broad shell allows remain forbidden");
     check(!ConstitutionRule::fromJson({{"id", "unsafe-scope"}, {"text", "Never publish"}, {"category", "deny"}, {"scope", QJsonObject{{"typo", "private"}}}}, &err), "unknown scope fields cannot silently broaden a rule");
     check(!ConstitutionRule::fromJson({{"id", "unsafe-actor"}, {"text", "Never publish"}, {"category", "deny"}, {"actor", "scout"}, {"match", QJsonObject{{"agent", "other"}, {"tool", "github.*"}}}}, &err), "conflicting actor representations cannot silently broaden a rule");

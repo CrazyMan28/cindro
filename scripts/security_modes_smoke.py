@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Real Core approval-mode inheritance, explicit restrictions and migration.
 
-Uses a disposable HOME and the real control + engine protocol. The scripted
-acting provider does not establish live model inference or physical consent.
+Uses a disposable HOME, authenticated administrative policy probes, and Engine
+RPC refusal checks. Real model-facing enforcement is covered separately by the
+gateway/provider smokes; these administrative probes do not execute actions.
 """
 from __future__ import annotations
 
@@ -37,12 +38,18 @@ async def smoke(d):
     ok(by_id(await admin.call("policy.mode.get", {}), sid).get("effective_mode") == "Auto", "future bots immediately inherit current global Auto-review")
     session = (await admin.call("bots.standing", {"id": fid})).get("session_id")
     action = {"tool": "github.issue.create", "target": "repo:cindro", "args": {"title": "test"}}
+    impersonation = await engine.call("policy.decide", {"session_id": session, "action": {**action,
+        "actor": "you", "actor_kind": "user", "classifier_may_allow": True}})
+    ok(code(impersonation) == "forbidden", "shared Engine bearer cannot impersonate another session for policy decisions", impersonation)
+    for method in ("policy.mode.get", "intent.get", "session.history"):
+        refused = await engine.call(method, {"session_id": session})
+        ok(code(refused) == "forbidden", f"retired Engine RPC cannot inspect another conversation through {method}", refused)
     await admin.call("policy.mode.set", {"mode": "Ask"})
-    decision = await engine.call("policy.decide", {"session_id": session, "action": action})
+    decision = await admin.call("policy.decide", {"session_id": session, "action": action})
     ok(decision.get("decision") == "ask" and decision.get("effective_mode") == "Ask", "global mode updates affect an existing conversation immediately", decision)
     await admin.call("policy.mode.set", {"bot_id": fid, "mode": "Read-only"})
-    decision = await engine.call("policy.decide", {"session_id": session, "action": action})
-    ok(decision.get("decision") == "deny" and decision.get("rule_ids") == ["MODE-RO"], "bot override is enforced by the actual model-facing decision path", decision)
+    decision = await admin.call("policy.decide", {"session_id": session, "action": action})
+    ok(decision.get("decision") == "deny" and decision.get("rule_ids") == ["MODE-RO"], "bot override is enforced by the authenticated Core decision pipeline", decision)
     await admin.call("policy.mode.set", {"mode": "Auto"})
     overridden = by_id(await admin.call("policy.mode.get", {}), fid)
     ok(overridden.get("override") == "Read-only" and not overridden.get("inherits_global"), "global changes preserve explicit bot restrictions", overridden)
@@ -62,7 +69,7 @@ async def smoke(d):
     ok(code(refused) == "bad_request", "adopting global settings cannot silently erase an observation restriction", refused)
     run = await admin.call("policy.mode.set", {"mode": "Run Everything"})
     ok(not code(run), "Run Everything is explicit and does not require a configured security model", run)
-    unknown = await engine.call("policy.decide", {"session_id": session, "action": action})
+    unknown = await admin.call("policy.decide", {"session_id": session, "action": action})
     ok(unknown.get("decision") == "deny", "Run Everything preserves explicit observation restrictions", unknown)
 
     # Exercise a real pre-overhaul TeamStore upgrade: remove only the new

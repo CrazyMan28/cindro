@@ -1171,119 +1171,23 @@ bool ControlServer::clientMayCall(const QString &method, QString *why)
 
 bool ControlServer::engineMayCall(const QString &m, const QJsonObject &params, QString *why)
 {
-    // Effectful scheduling and phone tools use the conversation-bound native
-    // gateway. The shared legacy ENGINE bearer cannot attest a bot, task or
-    // resource and must not be an alternate execution path around that gate.
-    static const QSet<QString> scopedOnly{
-        QStringLiteral("phone.mcp"), QStringLiteral("file.push"), QStringLiteral("file.get"),
-        QStringLiteral("schedule.create"), QStringLiteral("schedule.update"),
-        QStringLiteral("schedule.set_enabled"), QStringLiteral("schedule.remove"), QStringLiteral("schedule.run_now"),
-        QStringLiteral("schedule.webhook_token"), QStringLiteral("checkin.create"), QStringLiteral("checkin.update"),
-        QStringLiteral("checkin.remove"), QStringLiteral("queue.add"), QStringLiteral("queue.cancel"),
-        QStringLiteral("queue.remove"), QStringLiteral("queue.set_priority")};
-    if (scopedOnly.contains(m)) {
-        if (why) *why = QStringLiteral("This action requires the authenticated conversation gateway and its current task/resource authorization.");
-        return false;
-    }
-    // Fail-closed ALLOWLIST: exactly what the computer-use engine's tools (and
-    // the cindro-mcp bridge) need. Read-only views and the model's own
-    // self-management (memory/skills/agents/schedules/queue/slash commands/TUI
-    // pages) — never anything that grants authority or rewrites guardrails.
-    static const QSet<QString> exact = {
-        QStringLiteral("ping"), QStringLiteral("status.get"),
-        QStringLiteral("ui.manifest.get"), QStringLiteral("settings.get"),
-        QStringLiteral("model.list"),
-        QStringLiteral("session.create"), QStringLiteral("session.send"),
-        QStringLiteral("session.wake"), QStringLiteral("session.cancel"),
-        QStringLiteral("session.list"), QStringLiteral("session.history"),
-        QStringLiteral("session.search"), QStringLiteral("session.set_goals"),
-        QStringLiteral("session.subscribe"),
-        // E06 task fabric: a bot may create/read tasks and record its own
-        // checkpoints; hold/retry/reassign/cancel stay with people.
-        QStringLiteral("task.create"), QStringLiteral("task.list"), QStringLiteral("task.get"),
-        QStringLiteral("task.events"), QStringLiteral("task.checkpoint"),
-        QStringLiteral("task.deps"), QStringLiteral("task.route"),
-        // Plan Mode: the model may restrict itself / lift a SELF restriction;
-        // plan.approve (lifting the user's Settings plan mode) is admin-only —
-        // present_plan now asks through approval.request{kind:"plan"}.
-        QStringLiteral("plan.enter"), QStringLiteral("plan.exit"),
-        QStringLiteral("plan.status"),
-        // E44.03 approval registry: ask + poll + withdraw, never answer.
-        QStringLiteral("approval.request"), QStringLiteral("approval.status"),
-        QStringLiteral("approval.cancel"),
-        // E07 read-only views (the watchdog's liveness token may be the engine
-        // one). emergency.stop/resume and audit.export are admin-only.
-        QStringLiteral("emergency.status"), QStringLiteral("audit.verify"),
-        // Read-only guardrail views (policy.test == "decide").
-        QStringLiteral("policy.list"), QStringLiteral("policy.test"),
-        // E08/E11.06: the engine ASKS for decisions and may READ the policy;
-        // it never writes rules, grants or the mode.
-        QStringLiteral("policy.decide"), QStringLiteral("policy.explain"),
-        QStringLiteral("policy.rev"), QStringLiteral("policy.rules.list"),
-        QStringLiteral("policy.mode.get"), QStringLiteral("policy.consume"),
-        // E11: read-only security views + taking a pre-change snapshot.
-        QStringLiteral("domains.list"), QStringLiteral("killswitch.list"), QStringLiteral("snapshot.take"),
-        QStringLiteral("snapshot.list"),
-        // E09: read the judge / constitution / intent; PROPOSE a constitution rule.
-        QStringLiteral("judge.profile.get"), QStringLiteral("judge.status"), QStringLiteral("constitution.list"),
-        QStringLiteral("constitution.propose"), QStringLiteral("intent.get"),
-        // E12: the agent may ASK to be logged in (it never sees a password) and
-        // take / release a browser profile it is allowed to use.
-        QStringLiteral("vault.list"), QStringLiteral("vault.login"), QStringLiteral("browser.profile.acquire"),
-        QStringLiteral("browser.profile.release"), QStringLiteral("browser.profile.list"),
-        QStringLiteral("phone.policy.list"), QStringLiteral("phone.policy.test"),
-        // phone.mcp is hard-gated daemon-side by Phone Permissions.
-        QStringLiteral("phone.mcp"),
-        QStringLiteral("file.push"), QStringLiteral("file.get"),
-        QStringLiteral("widget.viewing"), QStringLiteral("widget.subscribe"),
-        QStringLiteral("phone.event.subscribe"),
-        // The Proxmox agent tools the engine exposes (tools_jarvis_ops.py).
-        QStringLiteral("proxmox.status"), QStringLiteral("proxmox.scout"),
-        QStringLiteral("proxmox.scout_status"), QStringLiteral("proxmox.report"),
-        QStringLiteral("proxmox.questions"), QStringLiteral("proxmox.answer"),
-        QStringLiteral("proxmox.ask_agent"), QStringLiteral("proxmox.agent_reply"),
-        QStringLiteral("proxmox.pinged_add"), QStringLiteral("proxmox.pinged_list"),
-        QStringLiteral("proxmox.pinged_remove"), QStringLiteral("proxmox.send_directive"),
-        QStringLiteral("proxmox.vm_profile"),
-    };
-    static const QStringList families = {
-        QStringLiteral("memory."), QStringLiteral("skills."), QStringLiteral("agents."),
-        QStringLiteral("schedule."), QStringLiteral("command."), QStringLiteral("queue."),
-        QStringLiteral("tui.layout."),
-        // E13: the team (dispatchTeam applies its own agent allowlist + ACLs).
-        QStringLiteral("bots."), QStringLiteral("inbox."), QStringLiteral("ledger."), QStringLiteral("team."),
-        // E14: reads only (dispatchIntel refuses writes from agents).
-        QStringLiteral("profile."), QStringLiteral("usage."), QStringLiteral("capacity."), QStringLiteral("admission."),
-        QStringLiteral("models.capabilities"), QStringLiteral("auth.health"),
-        // E15 / E45 / E17 (each dispatcher keeps its own agent allowlist).
-        QStringLiteral("briefing."), QStringLiteral("checkin."), QStringLiteral("events."), QStringLiteral("connector."),
-        QStringLiteral("mode."), QStringLiteral("command.center"), QStringLiteral("notify.list"), QStringLiteral("proactive.get"),
-        // E16: dispatchMemoryV2 limits agents to their own sessions + ACL'd rows.
-        QStringLiteral("history.expand"), QStringLiteral("context.budget"),
-    };
-    if (exact.contains(m))
+    // The legacy ENGINE bearer identifies a process, not a conversation, bot,
+    // authenticated user request or resource grant. Caller-supplied session IDs
+    // cannot establish any of those authorities. Model data and effects use
+    // the existing conversation-bound gateway; isolated desktop tools receive
+    // its exact signed execution grant rather than calling this transport.
+    // Keep this list explicit: prefix allowlists previously exposed other bots'
+    // memory, account grants, pending approvals and privileged remote agents.
+    if (m == QStringLiteral("ping") || m == QStringLiteral("emergency.status"))
         return true;
-    for (const QString &f : families)
-        if (m.startsWith(f))
-            return true;
-    if (m == QStringLiteral("settings.set")) {
-        // The engine's video_configure tool writes its own video_* prefs. Any
-        // other key (agent_mode, permission_level, hooks_allow_unsandboxed,
-        // api keys, ...) is admin-only.
-        const QJsonObject patch = params.value(QStringLiteral("patch")).toObject();
-        bool onlyVideo = !patch.isEmpty();
-        for (auto it = patch.constBegin(); it != patch.constEnd(); ++it)
-            if (!it.key().startsWith(QStringLiteral("video_")))
-                onlyVideo = false;
-        if (onlyVideo)
-            return true;
-        if (why)
-            *why = QStringLiteral("settings.set is admin-only (the engine may only "
-                                  "write video_* keys)");
-        return false;
-    }
+    if (m == QStringLiteral("model.list") && !params.value(QStringLiteral("force")).toBool())
+        return true;
+    // Ordinary counters support the process watchdog. The optional boot
+    // payload includes private device/bot identities and is user-only.
+    if (m == QStringLiteral("status.get") && !params.value(QStringLiteral("boot")).toBool())
+        return true;
     if (why)
-        *why = m + QStringLiteral(" is admin-only");
+        *why = QStringLiteral("This operation requires the authenticated conversation gateway or a user client; the legacy engine bearer does not authorize conversation data or actions.");
     return false;
 }
 
@@ -3376,9 +3280,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     }();
 
     // Provider sandboxing and Cindro tool policy both remain active in Plan Mode.
-    const bool planMode = !m_planApprovedSessions.contains(row.id) &&
-                          (m_settings.agentMode() == QStringLiteral("plan") ||
-                           m_selfPlanModeSessions.contains(row.id));
+    const bool planMode = m_selfPlanModeSessions.contains(row.id) ||
+        (!m_planApprovedSessions.contains(row.id) && m_settings.agentMode() == QStringLiteral("plan"));
 
     // E44.04: the GLOBAL :8794 engine drives the user's REAL screen. It used to
     // be injected for EVERY coworker session without a nested desk (incl. the
@@ -6008,6 +5911,15 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                         QStringLiteral("decision must be exactly allow, always or deny"));
         const bool allow = decision != QStringLiteral("deny");
         const bool automatic = it->payload.contains(QStringLiteral("action_execution"));
+        if (allow && it->kind == QStringLiteral("plan")) {
+            const auto binding = it->payload.value(QStringLiteral("binding")).toObject();
+            const auto intent = effectiveIntent(it->sessionId);
+            if (it->sessionId.isEmpty() || intent.intentId.isEmpty() ||
+                binding.value(QStringLiteral("intent_id")).toString() != intent.intentId ||
+                binding.value(QStringLiteral("policy_rev")).toInteger() != m_policy.rev() ||
+                m_userStopped.contains(it->sessionId) || m_emergency.isEngaged())
+                return fail(QStringLiteral("stale"), QStringLiteral("The task, policy or stop state changed. Review a new plan."));
+        }
         if (allow && it->payload.value(QStringLiteral("judge_promote")).toBool()) {
             const auto binding = it->payload.value(QStringLiteral("binding")).toObject();
             const auto approved = binding.value(QStringLiteral("action")).toObject().value(QStringLiteral("args")).toObject();
@@ -6641,18 +6553,17 @@ Response ControlServer::handlePlanStatus(const Request &req)
 {
     const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
     QJsonObject r;
-    // Codex review (PR #130): checked FIRST, ahead of the global setting — a
-    // session present_plan already approved must stay unrestricted even while
-    // OTHER sessions remain under the same global Settings PLAN mode.
-    if (!sessionId.isEmpty() && m_planApprovedSessions.contains(sessionId)) {
+    // A voluntary research restriction wins even within a signed plan. Leaving
+    // that self-restriction restores the reviewed task without a second ask.
+    if (!sessionId.isEmpty() && m_selfPlanModeSessions.contains(sessionId)) {
+        r.insert(QStringLiteral("restricted"), true);
+        r.insert(QStringLiteral("source"), QStringLiteral("self"));
+    } else if (!sessionId.isEmpty() && m_planApprovedSessions.contains(sessionId)) {
         r.insert(QStringLiteral("restricted"), false);
         r.insert(QStringLiteral("source"), QStringLiteral("approved"));
     } else if (m_settings.agentMode() == QStringLiteral("plan")) {
         r.insert(QStringLiteral("restricted"), true);
         r.insert(QStringLiteral("source"), QStringLiteral("settings"));
-    } else if (!sessionId.isEmpty() && m_selfPlanModeSessions.contains(sessionId)) {
-        r.insert(QStringLiteral("restricted"), true);
-        r.insert(QStringLiteral("source"), QStringLiteral("self"));
     } else {
         r.insert(QStringLiteral("restricted"), false);
         r.insert(QStringLiteral("source"), QString());
@@ -7625,6 +7536,16 @@ Response ControlServer::handleApprovalRequest(const Request &req)
                                       {QStringLiteral("reason"), d.reason}});
         askPayload.insert(QStringLiteral("card"),
                           PolicyEngine::approvalCard(a, d, p.value(QStringLiteral("risk")).toString()));
+    }
+    if (plan && !askPayload.contains(QStringLiteral("binding"))) {
+        CanonicalAction action;
+        action.tool = QStringLiteral("plan.approve");
+        action.actor = sessionBot(sessionId);
+        action.task = effectiveIntent(sessionId).intentId;
+        action.args = {{QStringLiteral("plan"), question}};
+        askPayload.insert(QStringLiteral("binding"), QJsonObject{
+            {QStringLiteral("action"), action.toJson()}, {QStringLiteral("action_hash"), action.hash()},
+            {QStringLiteral("policy_rev"), m_policy.rev()}});
     }
     const QString id = registerAsk(plan ? QStringLiteral("plan") : QStringLiteral("ask"),
                                    askKind, sessionId, question, options,
@@ -14119,6 +14040,22 @@ CanonicalAction ControlServer::operatorAction(const QString &sessionId, const QS
         else if (args.value(QStringLiteral("params")).toObject().value(QStringLiteral("command")) == QStringLiteral("reboot"))
             semantic = QStringLiteral("host.restart");
         else semantic = QStringLiteral("api.write");
+        // API passthrough must not turn a VM resource grant into authority to
+        // mint credentials or administer the host's access-control boundary.
+        // Decode and normalize before classifying, just as the upstream API
+        // resolves its path, so encoded token endpoints cannot evade H-1.
+        const auto securityPath = QStringLiteral("/") + QDir::cleanPath(QStringLiteral("/") +
+            QUrl::fromPercentEncoding(path.toUtf8())).split(QLatin1Char('/'), Qt::SkipEmptyParts).join(QLatin1Char('/')).toLower();
+        if (((securityPath == QStringLiteral("/access") || securityPath.startsWith(QStringLiteral("/access/"))) && !read) ||
+            securityPath == QStringLiteral("/access/ticket") ||
+            securityPath.contains(QStringLiteral("/token")) ||
+            securityPath.contains(QStringLiteral("/password")) ||
+            securityPath.contains(QStringLiteral("/secret")) ||
+            securityPath.endsWith(QStringLiteral("/termproxy")) ||
+            securityPath.endsWith(QStringLiteral("/vncshell")) ||
+            securityPath.endsWith(QStringLiteral("/vncproxy")) ||
+            securityPath.endsWith(QStringLiteral("/spiceproxy")))
+            semantic = QStringLiteral("credential.administration");
     }
     action.tool = QStringLiteral("proxmox.") + semantic;
     if (read && !PolicyEngine::isRoutine(action.tool)) action.tool += QStringLiteral(".read");
@@ -16642,8 +16579,26 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
     };
     // E08.05: a session in Plan mode (global agent_mode=plan, or the agent put
     // itself in plan) is Plan for the engine too, until Approve & Build.
-    if (!sessionId.isEmpty() && !m_planApprovedSessions.contains(sessionId)
-        && (m_settings.agentMode() == QStringLiteral("plan") || m_selfPlanModeSessions.contains(sessionId)))
+    bool planApproved = m_planApprovedSessions.contains(sessionId);
+    bool researchOnly = m_selfPlanModeSessions.contains(sessionId);
+    // A worker may inherit the current task's signed parent plan, but cannot
+    // escape a parent's voluntary research restriction. effectiveIntent has
+    // already verified every signature and current parent-intent link.
+    if (intent && !intent->parentIntent.isEmpty()) {
+        QString ancestor = sessionId;
+        QSet<QString> seen;
+        while (!ancestor.isEmpty() && !seen.contains(ancestor) && seen.size() < 32) {
+            seen.insert(ancestor);
+            const auto child = m_store.get(ancestor);
+            ancestor = child ? child->parentSessionId : QString();
+            if (ancestor.isEmpty())
+                break;
+            planApproved |= m_planApprovedSessions.contains(ancestor);
+            researchOnly |= m_selfPlanModeSessions.contains(ancestor);
+        }
+    }
+    if (!sessionId.isEmpty() && (researchOnly ||
+        (!planApproved && m_settings.agentMode() == QStringLiteral("plan"))))
         ctx.sessionMode = QStringLiteral("Plan");
     // E12.02 / E12.03: a session on a vault-bound profile (where logins happen)
     // can never read the page (eval / raw CDP / DOM snapshot / devtools), and no
@@ -16802,7 +16757,7 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
                                           {QStringLiteral("expires_at"), grant.until}});
         if (!grants.isEmpty())
             a.reviewContext.insert(QStringLiteral("applicable_authorizations"), grants);
-        runJudge(a, d, sessionId, [this, jkey, shadow, a, sessionId, generation, rev = d.policyRev](const JudgeVerdict &v) {
+        runJudge(a, d, sessionId, [this, jkey, shadow, a, sessionId, generation, taskId = d.taskId, rev = d.policyRev](const JudgeVerdict &v) {
             m_judgeInflight.remove(jkey);
             if (m_judgeCache.size() > 2000) {
                 m_judgeCache.clear();
@@ -16820,6 +16775,7 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
             if (m_eventLog.isOpen())
                 m_eventLog.append(QStringLiteral("judge.verdict"), sessionId, -1,
                                   QJsonObject{{QStringLiteral("action_hash"), a.hash()},
+                                              {QStringLiteral("task_id"), taskId},
                                               {QStringLiteral("tool"), a.tool},
                                               {QStringLiteral("policy_rev"), rev},
                                               {QStringLiteral("shadow"), shadow},
@@ -16938,6 +16894,7 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
         r.insert(QStringLiteral("rev"), m_policy.rev());
         r.insert(QStringLiteral("mode"), m_policy.mode());
         r.insert(QStringLiteral("global_mode"), m_policy.mode());
+        r.insert(QStringLiteral("task_strategy"), m_settings.agentMode());
         r.insert(QStringLiteral("bot_overrides"), m_policy.botOverrides());
         QJsonArray bots;
         for (const BotRow &bot : m_team.bots(false, false)) {
@@ -16955,6 +16912,16 @@ Response ControlServer::dispatchPolicyV2(const Request &req)
                 restrictions << (bot.stageSource == QStringLiteral("legacy")
                     ? QStringLiteral("An older supervised setting requires approval for changes. Review it and choose Use global settings to migrate.")
                     : QStringLiteral("You explicitly restricted this bot to supervised execution."));
+            }
+            const QString conversation = m_store.standingSession(bot.id);
+            const bool selfPlan = !conversation.isEmpty() && m_selfPlanModeSessions.contains(conversation);
+            const bool userPlan = m_settings.agentMode() == QStringLiteral("plan") &&
+                (conversation.isEmpty() || !m_planApprovedSessions.contains(conversation));
+            if (selfPlan || userPlan) {
+                actualMode = QStringLiteral("Plan");
+                restrictions << (selfPlan
+                    ? QStringLiteral("This conversation is researching in its own Plan restriction.")
+                    : QStringLiteral("Your Plan task strategy keeps this conversation read-only until you approve its presented plan. Change the task strategy to leave Plan for future work."));
             }
             QStringList askGroups;
             const auto access = m_policy.grants().value(bot.id);
@@ -17277,6 +17244,7 @@ Response ControlServer::handlePolicyConsume(const Request &req)
 
 void ControlServer::onPolicyChanged(const QString &reason)
 {
+    m_planApprovedSessions.clear();
     QSet<QString> operatorSessions;
     for (const auto &approval : std::as_const(m_operatorApprovals))
         operatorSessions.insert(approval.sessionId);
@@ -17989,6 +17957,8 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
     // user objective. A changed parent task invalidates it in effectiveIntent.
     if (trigger == QStringLiteral("worker"))
         return;
+    // A signed plan authorizes only the task and policy the user reviewed.
+    m_planApprovedSessions.remove(sessionId);
     IntentEnvelope e;
     QByteArray rnd(12, Qt::Uninitialized);
     for (char &c : rnd)
@@ -18056,7 +18026,7 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
         e.objective = Redactor::redact(request.simplified()).left(400);
         e.userTextHash = QString::fromLatin1(QCryptographicHash::hash(request.toUtf8(), QCryptographicHash::Sha256).toHex());
     }
-    const QStringList routine = e.trigger == QStringLiteral("user") && (human || trustedTask)
+    const QStringList routine = e.trigger == QStringLiteral("user") && (human || trustedTask) && e.trustedUserHistory.isEmpty()
         ? IntentEnvelope::requestedRoutineOperations(request) : QStringList();
     if (routine.contains(QStringLiteral("github.pr.create"))) {
         static const QRegularExpression repository(QStringLiteral(R"(\A[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}\z)"));
@@ -18279,7 +18249,7 @@ QString ControlServer::judgeUnavailable(QString *laptopDevice) const
     } else if (p.provider == QStringLiteral("codex_cli")) {
         if (QStandardPaths::findExecutable(QStringLiteral("codex")).isEmpty())
             return QStringLiteral("Codex CLI is missing from the Core service PATH. Install it and sign in as the Core service user");
-    } else if (p.provider != QStringLiteral("openai_compatible") && m_settings.apiKey(p.provider).isEmpty()) {
+    } else if (p.provider != QStringLiteral("openai_compatible") && m_settings.apiKey(judgeCredentialSlot()).isEmpty()) {
         return QStringLiteral("The %1 API key is missing on Core. Add it in Settings").arg(p.provider);
     }
     return {};
@@ -18287,10 +18257,13 @@ QString ControlServer::judgeUnavailable(QString *laptopDevice) const
 
 QString ControlServer::judgeCredentialSlot() const
 {
-    if (!m_judgeProfile || m_judgeProfile->provider != QStringLiteral("openai_compatible"))
-        return m_judgeProfile ? m_judgeProfile->provider : QString();
+    if (!m_judgeProfile)
+        return {};
     if (m_judgeLegacyCredential)
-        return QStringLiteral("judge");
+        return m_judgeProfile->provider == QStringLiteral("openai_compatible")
+            ? QStringLiteral("judge") : m_judgeProfile->provider;
+    // Reviewer credentials must never overwrite acting bots' provider pools.
+    // Each HTTP provider/endpoint has an independent encrypted settings slot.
     const QByteArray hash = QCryptographicHash::hash(SecurityJudge::endpointFor(*m_judgeProfile).toUtf8(),
                                                      QCryptographicHash::Sha256);
     return QStringLiteral("judge_") + QString::fromLatin1(hash.toHex());
@@ -18874,7 +18847,6 @@ Response ControlServer::dispatchJudge(const Request &req)
         // Legacy credentials keep working for the original endpoint only. A
         // profile change cannot send a token to a new endpoint, even on restart.
         m_judgeLegacyCredential = previousLegacy && !setKey && previousProfile && profile
-            && previousProfile->provider == QStringLiteral("openai_compatible")
             && profile->provider == previousProfile->provider
             && SecurityJudge::endpointFor(*profile) == SecurityJudge::endpointFor(*previousProfile);
         const QString slot = judgeCredentialSlot();
@@ -19162,7 +19134,8 @@ Response ControlServer::dispatchJudge(const Request &req)
             const auto rows = m_eventLog.since(qMax<qint64>(0, m_eventLog.lastGseq() - 4000), 4000);
             const auto keyOf = [](const LoggedEvent &e) {
                 return e.sessionId + QLatin1Char('|') + e.data.value(QStringLiteral("action_hash")).toString() +
-                       QLatin1Char('|') + QString::number(e.data.value(QStringLiteral("policy_rev")).toInteger());
+                       QLatin1Char('|') + QString::number(e.data.value(QStringLiteral("policy_rev")).toInteger()) +
+                       QLatin1Char('|') + e.data.value(QStringLiteral("task_id")).toString();
             };
             int calls = 0, valid = 0, allowed = 0, denied = 0, escalated = 0, countLatency = 0, priced = 0;
             qint64 latency = 0, inputTokens = 0, outputTokens = 0;

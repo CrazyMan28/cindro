@@ -1,5 +1,6 @@
 #include "jarvis/ApiBrain.h"
 #include "jarvis/ContextCompiler.h"
+#include "jarvis/Redactor.h"
 
 #include <QPointer>
 #include <memory>
@@ -1528,10 +1529,10 @@ bool ApiBrain::callMcpTool(const QString &name, const QJsonObject &args, QString
     }
     if (result->contains(QStringLiteral("error"))) {
         if (output)
-            *output = result->value(QStringLiteral("error"))
+            *output = Redactor::redact(result->value(QStringLiteral("error"))
                           .toObject()
                           .value(QStringLiteral("message"))
-                          .toString(QStringLiteral("tool error"));
+                          .toString(QStringLiteral("tool error")));
         return false;
     }
     const QJsonObject r = result->value(QStringLiteral("result")).toObject();
@@ -1544,7 +1545,7 @@ bool ApiBrain::callMcpTool(const QString &name, const QJsonObject &args, QString
             text += c.value(QStringLiteral("text")).toString();
     }
     if (output)
-        *output = text;
+        *output = Redactor::redact(text);
     if (images)
         *images = mcpImageParts(content);
     // MCP marks a tool-level failure with isError:true (result still 200/no error).

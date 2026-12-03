@@ -103,6 +103,7 @@ bool ControlServer::requiresHostSecurityProof(const Request &req) const
     // available to stop or recover from a hostile host process.
     static const QSet<QString> exempt{QStringLiteral("grants.revoke"), QStringLiteral("devices.revoke"),
         QStringLiteral("mcp.remove"), QStringLiteral("plugins.remove"), QStringLiteral("connectors.remove"),
+        QStringLiteral("connector.ungrant"), QStringLiteral("connector.revoke"),
         QStringLiteral("judge.demote"), QStringLiteral("judge.promote"), QStringLiteral("judge.eval.run"),
         QStringLiteral("judge.eval.record"), QStringLiteral("approval.respond"),
         QStringLiteral("take_over.request"), QStringLiteral("take_over.cancel"),

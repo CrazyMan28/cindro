@@ -177,13 +177,12 @@ QJsonObject PolicyStore::toJson() const
 bool PolicyStore::save()
 {
     if (m_corrupt) {
-        // The user's first explicit change repairs it: keep the bad file aside.
-        const QString backup = m_path + QStringLiteral(".corrupt-")
-                               + QString::number(QDateTime::currentMSecsSinceEpoch());
-        if (!QFile::copy(m_path, backup)) {
-            m_lastError = QStringLiteral("could not preserve corrupt policy before repair");
-            return false;
-        }
+        // An unreadable/invalid store may contain restrictions that could not
+        // be loaded. Normal settings edits cannot reconstruct those safely.
+        // Only an explicit known-good restoration followed by validated load()
+        // can clear policy-down; never replace unknown restrictions with defaults.
+        m_lastError = QStringLiteral("The security policy is corrupt or unreadable. Restore a known-good policy before changing settings; ordinary edits cannot discard unknown restrictions.");
+        return false;
     }
     QDir().mkpath(QFileInfo(m_path).absolutePath());
     QSaveFile f(m_path);

@@ -2,7 +2,6 @@
 
 #include "jarvis/ActionCanon.h"
 #include "jarvis/Redactor.h"
-#include "jarvis/ActionCanon.h"
 #include "jarvis/DataPaths.h"
 #include "jarvis/FileBroker.h"
 #include "jarvis/WorkspaceExcludes.h"
@@ -13,6 +12,8 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QDir>
 #include <QScopedValueRollback>
 #include <QStringDecoder>
 #include <QTemporaryDir>
@@ -24,8 +25,8 @@
 namespace jarvis {
 namespace {
 
-enum class Family { Memory, History, Team, Schedule, Briefing, Skill, Workspace, Connector, Desktop, Tasks, Actions, Clock, Permissions, Coding };
-enum class Kind { String, Integer, Boolean, WriteReceipts };
+enum class Family { Memory, History, Team, Schedule, Briefing, Skill, Workspace, Connector, Desktop, Tasks, Actions, Clock, Permissions, Coding, Planning };
+enum class Kind { String, Integer, Boolean, WriteReceipts, Todos };
 
 struct NativeField {
     const char *key;
@@ -77,6 +78,17 @@ const QList<NativeTool> &registry()
     static const auto repo = word("repo", "An authorized repository in owner/name form.", 180, true);
     static const auto pull = number("number", "Pull request number.", std::numeric_limits<int>::max(), true);
     static const QList<NativeTool> tools = {
+        {"enter_plan_mode", "Enter plan mode", "Restrict this conversation to research until you exit your own plan restriction. Never changes user restrictions.", "plan.enter", Family::Planning,
+         {word("reason", "Why research is needed.", 1000, true)}},
+        {"exit_plan_mode", "Exit your plan mode", "Lift only this conversation's self-imposed restriction. User Plan mode and inherited parent restrictions remain in force; inspect still_restricted.", "plan.exit", Family::Planning,
+         {word("summary", "Research summary.", 2000)}},
+        {"plan_status", "Inspect plan restrictions", "Read this conversation's actual plan restriction.", "plan.status", Family::Planning, {}},
+        {"present_plan", "Present a plan", "Publish a complete concrete plan and wait for signed user approval. Approval lifts Plan mode only for this task and conversation; all resource permissions and security policy still apply. Workers may research and self-restrict but cannot lift an inherited parent restriction.", "plan.present", Family::Planning,
+         {word("title", "Plan title.", 180, true), word("markdown", "Complete proposed plan.", 16000, true), NativeField{"todos", Kind::Todos, "Optional checklist steps.", 32}}},
+        {"todo_write", "Update your checklist", "Replace this conversation's checklist. Checklist text is presentation, never permission or user authorization.", "todo.write", Family::Planning,
+         {NativeField{"items", Kind::Todos, "Checklist steps, each with text and status pending, in_progress or done.", 32, true}}},
+        {"todo_read", "Read your checklist", "Read this conversation's persisted checklist.", "todo.read", Family::Planning, {}},
+        {"todo_clear", "Clear your checklist", "Clear this conversation's checklist.", "todo.clear", Family::Planning, {}},
         {"memory_search", "Search memory", "Find relevant memories you can access.", "memory.search", Family::Memory,
          {word("q", "Search terms.", 500, true), kinds, limit}},
         {"memory_list", "List memory", "List recent memories you can access.", "memory.list", Family::Memory, {kinds, limit}},
@@ -203,7 +215,7 @@ QString nameOf(const NativeTool &tool) { return QStringLiteral("native__") + QLa
 bool workerToolAllowed(const NativeTool &tool)
 {
     const QLatin1String method(tool.method);
-    return tool.family == Family::Actions || tool.family == Family::Clock ||
+    return tool.family == Family::Actions || tool.family == Family::Clock || tool.family == Family::Planning ||
         (tool.family == Family::Workspace &&
          (method == QLatin1String("workspace.list") || method == QLatin1String("workspace.files.list") ||
           method == QLatin1String("workspace.read") || method == QLatin1String("workspace.write")));
@@ -231,6 +243,7 @@ QString category(Family family)
     case Family::Clock: return QStringLiteral("Time");
     case Family::Permissions: return QStringLiteral("Permissions");
     case Family::Coding: return QStringLiteral("Coding");
+    case Family::Planning: return QStringLiteral("Planning");
     }
     return {};
 }
@@ -242,7 +255,7 @@ QJsonObject schemaFor(const NativeTool &tool)
     for (const auto &field : tool.fields) {
         const QLatin1String key(field.key);
         const char *type = field.type == Kind::String ? "string" : field.type == Kind::Integer ? "integer"
-                          : field.type == Kind::WriteReceipts ? "array" : "boolean";
+                          : (field.type == Kind::WriteReceipts || field.type == Kind::Todos) ? "array" : "boolean";
         QJsonObject property{{QStringLiteral("type"), QString::fromLatin1(type)},
                              {QStringLiteral("description"), QString::fromUtf8(field.description)}};
         if (field.type == Kind::String) {
@@ -261,11 +274,22 @@ QJsonObject schemaFor(const NativeTool &tool)
             property.insert(QStringLiteral("minItems"), 1);
             property.insert(QStringLiteral("maxItems"), field.bound);
         }
+        if (field.type == Kind::Todos) {
+            property.insert(QStringLiteral("maxItems"), field.bound);
+            const QJsonObject itemProperties{
+                {QStringLiteral("text"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("minLength"), 1}, {QStringLiteral("maxLength"), 500}}},
+                {QStringLiteral("id"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("maxLength"), 80}}},
+                {QStringLiteral("status"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("enum"), QJsonArray{QStringLiteral("pending"), QStringLiteral("in_progress"), QStringLiteral("done")}}}}
+            };
+            property.insert(QStringLiteral("items"), QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("object")}, {QStringLiteral("additionalProperties"), false},
+                {QStringLiteral("required"), QJsonArray{QStringLiteral("text")}}, {QStringLiteral("properties"), itemProperties}});
+        }
         properties.insert(key, property);
         if (field.required)
             required.append(QString::fromLatin1(field.key));
     }
-    if (tool.family != Family::Actions && tool.family != Family::Clock &&
+    if (tool.family != Family::Actions && tool.family != Family::Clock && tool.family != Family::Planning &&
         QLatin1String(tool.name) != QLatin1String("permissions_list"))
         properties.insert(QStringLiteral("continuation"), QJsonObject{
             {QStringLiteral("type"), QStringLiteral("string")},
@@ -310,6 +334,19 @@ bool validArgs(const NativeTool &tool, const QJsonObject &args)
             if (!value.isBool())
                 return false;
             break;
+        case Kind::Todos: {
+            if (!value.isArray() || value.toArray().size() > field.bound) return false;
+            for (const auto &entry : value.toArray()) {
+                if (!entry.isObject()) return false;
+                const auto item = entry.toObject();
+                for (auto it = item.begin(); it != item.end(); ++it)
+                    if (it.key() != QStringLiteral("text") && it.key() != QStringLiteral("status") && it.key() != QStringLiteral("id")) return false;
+                if (!item.value(QStringLiteral("text")).isString() || item.value(QStringLiteral("text")).toString().trimmed().isEmpty() || item.value(QStringLiteral("text")).toString().size() > 500) return false;
+                if (item.contains(QStringLiteral("id")) && (!item.value(QStringLiteral("id")).isString() || item.value(QStringLiteral("id")).toString().size() > 80)) return false;
+                if (item.contains(QStringLiteral("status")) && !QStringList{QStringLiteral("pending"), QStringLiteral("in_progress"), QStringLiteral("done")}.contains(item.value(QStringLiteral("status")).toString())) return false;
+            }
+            break;
+        }
         case Kind::WriteReceipts: {
             static const QRegularExpression id(QStringLiteral(R"(\Aact_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z)"));
             const auto selected = value.toArray();
@@ -679,10 +716,10 @@ QJsonArray ControlServer::nativeToolsForSession(const SessionRow &row)
         if (!nativeToolPrerequisite(row, category(tool.family), tool.executive, QLatin1String(tool.scope)).isEmpty())
             continue;
         const auto decision = decideAction(nativeToolAction(row, QLatin1String(tool.method), {}), row.id, true);
-        if (decision.decision == QStringLiteral("deny"))
+        if (tool.family != Family::Planning && decision.decision == QStringLiteral("deny"))
             continue;
         QString instructions = QString::fromUtf8(tool.description);
-        if (tool.family != Family::Actions && QLatin1String(tool.name) != QLatin1String("permissions_list"))
+        if (tool.family != Family::Actions && tool.family != Family::Planning && QLatin1String(tool.name) != QLatin1String("permissions_list"))
             instructions += QStringLiteral(" Core executes pending actions automatically after authorization. "
                 "Keep the action ID to inspect the result. End the turn if you chose wait and cannot make independent progress.");
         tools.append(QJsonObject{{QStringLiteral("name"), nameOf(tool)},
@@ -705,13 +742,18 @@ QJsonArray ControlServer::nativeToolMatrix()
                                  : QStringLiteral("Open this companion's first conversation to connect its tools.");
             if (row && reason.isEmpty()) {
                 const auto decision = decideAction(nativeToolAction(*row, QLatin1String(tool.method), {}), row->id, true);
-                const bool alwaysReview = QLatin1String(tool.name) == QLatin1String("skill_create")
+                const bool alwaysReview = QLatin1String(tool.name) == QLatin1String("present_plan")
                     || QLatin1String(tool.name) == QLatin1String("permissions_request")
                     || QLatin1String(tool.name) == QLatin1String("workspace_request");
                 status = decision.decision == QStringLiteral("deny") ? QStringLiteral("blocked")
                        : decision.decision == QStringLiteral("ask") || alwaysReview ? QStringLiteral("approval") : QStringLiteral("available");
                 reason = alwaysReview && decision.decision == QStringLiteral("allow")
                     ? QStringLiteral("Every change needs your approval.") : decision.reason;
+                if (tool.family == Family::Planning) {
+                    status = alwaysReview ? QStringLiteral("approval") : QStringLiteral("available");
+                    reason = alwaysReview ? QStringLiteral("A plan requires signed approval for this task.")
+                        : QStringLiteral("Research controls and checklists stay available during Plan mode.");
+                }
             } else if (row && *tool.scope && reason == m_broker.refusal(bot.id, QLatin1String(tool.scope))) {
                 const auto connection = m_broker.connection(ConnectorBroker::providerOfScope(QLatin1String(tool.scope)));
                 const bool connected = connection && connection->status == QStringLiteral("connected");
@@ -768,7 +810,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         ? args.take(QStringLiteral("reply_id")) : QJsonValue();
     const bool permissionRequest = QLatin1String(tool.name) == QLatin1String("permissions_request");
     const auto recordedExpiry = execution && permissionRequest ? args.take(QStringLiteral("resolved_until")) : QJsonValue();
-    const bool controlTool = tool.family == Family::Actions || tool.family == Family::Clock ||
+    const bool controlTool = tool.family == Family::Actions || tool.family == Family::Clock || tool.family == Family::Planning ||
         QLatin1String(tool.name) == QLatin1String("permissions_list");
     const auto mode = controlTool ? QJsonValue(QJsonValue::Undefined) : args.take(QStringLiteral("continuation"));
     if (!mode.isUndefined() && (!mode.isString() ||
@@ -776,6 +818,136 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         return fail("bad_arguments", QStringLiteral("Continuation must be wait, notify or silent."));
     if (!validArgs(tool, args))
         return fail("bad_arguments", QStringLiteral("Use only the arguments described in this tool's schema."));
+    if (tool.family == Family::Planning) {
+        const auto status = [this, &row] {
+            bool approved = m_planApprovedSessions.contains(row.id);
+            bool research = m_selfPlanModeSessions.contains(row.id);
+            bool inheritedResearch = false;
+            const auto envelope = effectiveIntent(row.id);
+            auto ancestor = !envelope.parentIntent.isEmpty() ? m_store.get(row.parentSessionId) : std::nullopt;
+            for (int depth = 0; ancestor && depth < 8; ++depth) {
+                approved |= m_planApprovedSessions.contains(ancestor->id);
+                inheritedResearch |= m_selfPlanModeSessions.contains(ancestor->id);
+                ancestor = m_store.get(ancestor->parentSessionId);
+            }
+            const bool restricted = research || inheritedResearch || (!approved && m_settings.agentMode() == QStringLiteral("plan"));
+            const QString source = research ? QStringLiteral("self") : inheritedResearch ? QStringLiteral("parent")
+                : approved ? QStringLiteral("approved") : restricted ? QStringLiteral("settings") : QString();
+            return QJsonObject{{QStringLiteral("restricted"), restricted}, {QStringLiteral("source"), source}};
+        };
+        const QString planningMethod = QLatin1String(tool.method);
+        if (planningMethod == QStringLiteral("plan.enter")) {
+            handlePlanEnter({0, planningMethod, {{QStringLiteral("session_id"), row.id}}});
+            return ok(status());
+        }
+        if (planningMethod == QStringLiteral("plan.exit")) {
+            handlePlanExit({0, planningMethod, {{QStringLiteral("session_id"), row.id}}});
+            const auto actual = status();
+            return ok({{QStringLiteral("ok"), !actual.value(QStringLiteral("restricted")).toBool()},
+                {QStringLiteral("still_restricted"), actual.value(QStringLiteral("restricted"))},
+                {QStringLiteral("restriction_source"), actual.value(QStringLiteral("source"))}});
+        }
+        if (planningMethod == QStringLiteral("plan.status")) return ok(status());
+        if (workerParent && planningMethod == QStringLiteral("plan.present"))
+            return fail("parent_plan_required", QStringLiteral("Report your plan to the parent conversation. A worker cannot lift its parent's restrictions."));
+        const auto intent = effectiveIntent(row.id);
+        if (intent.intentId.isEmpty())
+            return fail("task_required", QStringLiteral("A current authenticated task is required to publish a plan or checklist."));
+        const auto todoPath = dataDir() + QStringLiteral("/todos/") +
+            QString::fromLatin1(QCryptographicHash::hash(row.id.toUtf8(), QCryptographicHash::Sha256).toHex()) + QStringLiteral(".json");
+        if (planningMethod == QStringLiteral("todo.read")) {
+            QFile source(todoPath);
+            QJsonObject saved;
+            if (source.open(QIODevice::ReadOnly) && source.size() <= 65536)
+                saved = QJsonDocument::fromJson(source.readAll()).object();
+            const auto items = saved.value(QStringLiteral("task_id")).toString() == intent.intentId
+                ? saved.value(QStringLiteral("items")).toArray() : QJsonArray();
+            return ok({{QStringLiteral("items"), items}, {QStringLiteral("count"), items.size()}});
+        }
+        if (planningMethod.startsWith(QStringLiteral("todo.")) || args.contains(QStringLiteral("todos"))) {
+            QJsonArray items = planningMethod == QStringLiteral("todo.clear") ? QJsonArray() :
+                args.value(planningMethod == QStringLiteral("plan.present") ? QStringLiteral("todos") : QStringLiteral("items")).toArray();
+            QJsonArray normalized, children;
+            for (qsizetype index = 0; index < items.size(); ++index) {
+                auto item = items[index].toObject();
+                item.insert(QStringLiteral("text"), Redactor::redact(item.value(QStringLiteral("text")).toString()));
+                if (!item.contains(QStringLiteral("id"))) item.insert(QStringLiteral("id"), QStringLiteral("t%1").arg(index + 1));
+                if (!item.contains(QStringLiteral("status"))) item.insert(QStringLiteral("status"), QStringLiteral("pending"));
+                normalized.append(item);
+                const auto state = item.value(QStringLiteral("status")).toString();
+                children.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                    {QStringLiteral("text"), (state == QStringLiteral("done") ? QStringLiteral("✓ ") : state == QStringLiteral("in_progress") ? QStringLiteral("◐ ") : QStringLiteral("○ ")) + item.value(QStringLiteral("text")).toString()},
+                    {QStringLiteral("strike"), state == QStringLiteral("done")}});
+            }
+            QDir().mkpath(QFileInfo(todoPath).absolutePath());
+            QSaveFile saved(todoPath);
+            const auto bytes = QJsonDocument(QJsonObject{{QStringLiteral("task_id"), intent.intentId}, {QStringLiteral("items"), normalized}}).toJson(QJsonDocument::Compact);
+            if (!saved.open(QIODevice::WriteOnly) || !saved.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) || saved.write(bytes) != bytes.size() || !saved.commit())
+                return fail("save_failed", QStringLiteral("Core could not save this conversation's checklist."));
+            if (publishLifecycleEvent(row.id, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard,
+                {{QStringLiteral("card_id"), QStringLiteral("__todo__:") + row.id}, {QStringLiteral("card_type"), QStringLiteral("widget")},
+                 {QStringLiteral("title"), QStringLiteral("Plan")}, {QStringLiteral("spec"), QJsonObject{
+                    {QStringLiteral("type"), QStringLiteral("column")}, {QStringLiteral("gap"), 8}, {QStringLiteral("children"), children}}}})) < 0)
+                return fail("save_failed", QStringLiteral("Core could not publish the checklist."));
+            if (planningMethod != QStringLiteral("plan.present"))
+                return ok({{QStringLiteral("items"), normalized}, {QStringLiteral("count"), normalized.size()}});
+        }
+        if (planningMethod != QStringLiteral("plan.present")) return fail("unknown_tool", QStringLiteral("Unknown planning operation."));
+        if (!m_approvalStore.isOpen()) return fail("approval_unavailable", QStringLiteral("The approval store is unavailable."));
+        auto action = nativeToolAction(row, QStringLiteral("plan.approve"),
+            {{QStringLiteral("proposal_hash"), ActionCanon::hash(args)}});
+        action.task = intent.intentId;
+        action.target = QStringLiteral("session:") + row.id;
+        const QString question = QStringLiteral("# ") + Redactor::redact(args.value(QStringLiteral("title")).toString()) + QStringLiteral("\n\n") + Redactor::redact(args.value(QStringLiteral("markdown")).toString());
+        QJsonObject card{{QStringLiteral("title"), Redactor::redact(args.value(QStringLiteral("title")).toString())}, {QStringLiteral("why"), QStringLiteral("Approve this plan for this task only. Resource permissions and security rules still apply.")},
+            {QStringLiteral("what"), question}, {QStringLiteral("risk"), QStringLiteral("high")},
+            {QStringLiteral("choices"), QJsonArray{QStringLiteral("once"), QStringLiteral("deny")}},
+            {QStringLiteral("detail"), QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")}, {QStringLiteral("text"), question}}}};
+        const QJsonObject payload{{QStringLiteral("chat_transcript"), true}, {QStringLiteral("card"), card},
+            {QStringLiteral("binding"), QJsonObject{{QStringLiteral("action"), action.toJson()}, {QStringLiteral("action_hash"), action.hash()},
+                {QStringLiteral("actor"), action.actor}, {QStringLiteral("policy_rev"), m_policy.rev()}, {QStringLiteral("intent_id"), intent.intentId}}}};
+        reapResolvedApprovals();
+        QString approvalId;
+        for (auto pending = m_pendingApprovals.constBegin(); pending != m_pendingApprovals.constEnd(); ++pending) {
+            const auto binding = pending->payload.value(QStringLiteral("binding")).toObject();
+            if (pending->kind == QStringLiteral("plan") && pending->sessionId == row.id &&
+                binding.value(QStringLiteral("action_hash")).toString() == action.hash() &&
+                binding.value(QStringLiteral("intent_id")).toString() == intent.intentId &&
+                binding.value(QStringLiteral("policy_rev")).toInteger() == m_policy.rev()) {
+                approvalId = pending.key();
+                break;
+            }
+        }
+        if (approvalId.isEmpty()) {
+            if (m_pendingApprovals.size() >= 32) return fail("too_many_pending", QStringLiteral("Resolve existing approvals before publishing another plan."));
+            approvalId = registerAsk(QStringLiteral("plan"), QStringLiteral("plan"), row.id, question,
+                {QStringLiteral("Approve & Build"), QStringLiteral("Request Changes")}, QStringLiteral("high"), payload, 86400000);
+        }
+        if (approvalId.isEmpty()) return fail("save_failed", QStringLiteral("Core could not persist the plan approval."));
+        const QString waiter = QStringLiteral("native-plan-") + approvalId;
+        if (!complete || findChildren<QTimer *>(waiter, Qt::FindDirectChildrenOnly).size() >= 8)
+            return ok({{QStringLiteral("approval_id"), approvalId}, {QStringLiteral("decision"), QStringLiteral("pending")}, {QStringLiteral("card"), card}});
+        auto *poll = new QTimer(this);
+        poll->setObjectName(waiter);
+        poll->setInterval(100);
+        connect(poll, &QTimer::timeout, this, [this, poll, complete, approvalId, sid = row.id, task = intent.intentId, revision = m_policy.rev()] {
+            if (m_emergency.isEngaged() || m_userStopped.contains(sid) || effectiveIntent(sid).intentId != task || m_policy.rev() != revision) {
+                handleApprovalCancel({0, QStringLiteral("approval.cancel"), {{QStringLiteral("approval_id"), approvalId}}});
+                poll->stop(); poll->deleteLater();
+                complete(Response::failure(0, QStringLiteral("authorization_changed"), QStringLiteral("The task or security rules changed. Present a fresh plan.")));
+                return;
+            }
+            const auto result = handleApprovalStatus({0, QStringLiteral("approval.status"), {{QStringLiteral("approval_id"), approvalId}}}).result;
+            const auto state = result.value(QStringLiteral("state")).toString();
+            if (state == QStringLiteral("pending")) return;
+            poll->stop(); poll->deleteLater();
+            complete(Response::success(0, {{QStringLiteral("approval_id"), approvalId},
+                {QStringLiteral("decision"), state == QStringLiteral("allow") ? QStringLiteral("approve") : state == QStringLiteral("deny") ? QStringLiteral("revise") : QStringLiteral("timeout")},
+                {QStringLiteral("note"), result.value(QStringLiteral("note")).toString()}}));
+        });
+        poll->start();
+        return Response::deferredReply(0);
+    }
     QString requestHash = execution ? execution->requestHash : ActionCanon::hash(QJsonArray{name, args});
     if (!execution && QLatin1String(tool.name) == QLatin1String("schedule_create")) {
         const QString timezone = args.value(QStringLiteral("tz")).toString(preferredTimeZone(row.id));
@@ -1223,6 +1395,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     case Family::Coding:
         return runWorkspaceRecipe(*execution, args, action.root, capture->snapshot, complete);
     case Family::Actions: break;
+    case Family::Planning: break;
     case Family::Permissions: {
         const auto approval = execution ? m_approvalStore.get(execution->approvalId) : std::nullopt;
         if (!approval || !approval->consumed || approval->state != QStringLiteral("allow"))

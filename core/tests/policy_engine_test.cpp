@@ -609,7 +609,31 @@ int main(int argc, char **argv)
             PolicyStore policy(path);
             check(!policy.load() && policy.corrupt() && policy.mode() == "Read-only",
                   "malformed policy fails closed: " + QString::fromUtf8(bytes));
+            PolicyRule attempted;
+            attempted.id = "ordinary-edit";
+            attempted.layer = "deny";
+            attempted.match = {{"tool", "files.read"}};
+            check(!policy.setMode("Run Everything") && !policy.setBotMode("bot", "Auto") &&
+                  !policy.addRule(attempted) && !policy.addGrant(StandingGrant{"g", "files.read", "repo:x"}) &&
+                  !policy.setAgentGrant("bot", "files", "y") && !policy.setJudgeShadow(false) &&
+                  !policy.setProfile("ordinary", "Ask", {"files"}) && !policy.advanceRevision() && policy.corrupt(),
+                  "ordinary security edits cannot clear corrupt state or discard unknown restrictions");
+            QFile preserved(path);
+            check(preserved.open(QIODevice::ReadOnly) && preserved.readAll() == bytes,
+                  "a normal edit preserves the original invalid policy bytes for explicit recovery");
         }
+        const auto recoverPath = td.filePath("explicit-restore.json");
+        QFile recoverFile(recoverPath);
+        check(recoverFile.open(QIODevice::WriteOnly), "create explicit restoration fixture");
+        recoverFile.write("{invalid");
+        recoverFile.close();
+        PolicyStore recover(recoverPath);
+        check(!recover.load() && !recover.setMode("Auto"), "normal mode change is refused before explicit recovery");
+        check(recoverFile.open(QIODevice::WriteOnly | QIODevice::Truncate), "restore known-good policy bytes explicitly");
+        recoverFile.write(R"({"rev":8,"mode":"Ask","rules":[{"id":"kept","layer":"deny","match":{"tool":"files.read"}}]})");
+        recoverFile.close();
+        check(recover.load() && !recover.corrupt() && recover.mode() == "Ask" && recover.rules().size() == 1 &&
+              recover.rules().first().id == "kept", "validated known-good restoration restores operation and retains its restrictions");
         PolicyStore unreadable(td.path());
         check(!unreadable.load() && unreadable.corrupt(), "an unreadable existing policy never loads as empty Auto");
     }

@@ -60,6 +60,10 @@ async def run(daemon):
         await admin.call('approval.respond', {'approval_id': attempted['approval_id'], 'decision': 'deny'})
         restricted = await admin.call('policy.mode.set', {'mode': 'Read-only'})
         assert not restricted.get('pending_approval') and not error(restricted), restricted
+        for withdrawal in ('connector.ungrant', 'connector.revoke'):
+            response = await admin.call(withdrawal, {'connector_id': 'missing', 'bot_id': 'exec'})
+            assert not response.get('pending_approval'), (withdrawal, response)
+        ok(True, 'connector access withdrawal never waits for new host security proof')
         ok(True, 'withdrawal and Read-only remain immediate while learned host identity cannot change its own rules')
 
         await admin.close()
@@ -107,7 +111,7 @@ async def main():
     finally:
         daemon.stop()
         print(f'Disposable evidence: {daemon.home}')
-    return finish()
+    return finish(daemon, True)
 
 
 if __name__ == '__main__':

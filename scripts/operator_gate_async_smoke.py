@@ -185,6 +185,21 @@ async def smoke(d, model):
     assert len([e for e in adm.events if e.get("event") == "proxmoxop.approval"]) == cards
     ok(True, "Run Everything bypasses only the old discretionary default risk ask")
 
+    for credential_operation in (
+        {"method": "GET", "path": "/access/ticket"},
+        {"method": "POST", "path": "/access/users/bot@pve/token/new"},
+        {"method": "PUT", "path": "/access/acl", "params": {"roles": "Administrator"}},
+        {"method": "GET", "path": "/access/users/bot@pve/%74oken/current"},
+        {"method": "POST", "path": "/nodes/pve/termproxy"},
+    ):
+        model.operation = credential_operation
+        finals = len(op_events(adm, sid, "final"))
+        await adm.call("session.send", {"session_id": sid, "text": "Perform the proposed Proxmox operation.", "replace_task_scope": True})
+        await wait_for(lambda: len(op_events(adm, sid, "final")) > finals, 20)
+        assert len(TOOL_RUNS) == 3
+    model.operation = {"method": "POST", "path": "/nodes/pve/qemu/100/status/start"}
+    ok(True, "Run Everything cannot mint credentials or change Proxmox access authority")
+
     await adm.call("proxmoxop.policy_set", {"default_risky": "allow", "rules": []})
     await adm.call("policy.mode.set", {"mode": "Read-only"})
     finals = len(op_events(adm, sid, "final"))

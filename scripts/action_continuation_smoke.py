@@ -314,7 +314,8 @@ async def run(daemon):
     ok(await turns(admin, sid) == reminder_before, "silent registration and delivery use zero extra provider turns")
     engine = await control(daemon, daemon.engine_token())
     legacy = await engine.call("schedule.list")
-    ok(schedule_id not in json.dumps(legacy), "engine's generic schedule interface hides native schedules")
+    ok(legacy.get("__error__", {}).get("code") == "forbidden",
+       "the shared engine cannot inspect schedules outside its authenticated gateway")
     await engine.close()
 
     late = await call(auth, "schedule_create", {"name": "Late reminder", "kind": "reminder",

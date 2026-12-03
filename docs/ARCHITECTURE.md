@@ -39,6 +39,28 @@ Do not invent alternative protocols, ports, or paths.
 
 Each bot conversation uses its authenticated Core MCP gateway. Core retains the session's explicit target, filters the catalog by the device's approval and current bot grants, and invalidates live catalogs when available tools change. Core's personal desktop uses the same session gateway. An enrolled provider connects outbound to Contract C on `/device/ws` and proves its device identity. Core sends exact operations through the existing Action and Continuation Manager, while the provider applies local lending and platform constraints. The shared adapter contract supports Windows desktop and Chrome now and can be implemented independently of the engine on other platforms. [Provider contract and operations](DEVICE_PROVIDERS.md)
 
+### Security and autonomy
+
+`PolicyEngine` remains the shared decision pipeline. `PolicyStore` owns approval
+modes, explicit overrides and grants; `TrustPolicyStore` preserves legacy tool
+restrictions; `ConstitutionStore` owns natural-language rules; `SecurityJudge`
+performs independent, tool-less review. The existing signed intent, Action and
+Approval stores bind decisions to actual user requests, policy revisions and
+execution outcomes. No client or model maintains a second permission engine.
+
+Global Auto-review, Run Everything, Ask and Read-only govern approval behavior
+inside independently established resource access. Executors recheck current
+scope, device consent, revocation, stops and exact execution grants. Codex,
+Claude and API conversations use the same gateway; provider-native host tools
+cannot bypass it. User-selected local projects use the existing descriptor
+broker and offline recipe sandbox. Unisolated host control fails closed.
+
+Desktop, web, extension and mobile clients inspect the same configuration and
+activity. Configuration uses existing authenticated user channels and signed
+approvals for authority changes. See [mode and execution boundaries](security-overhaul/POLICY.md),
+[reviewer setup and rules](SECURITY_REVIEWER.md), and the explicitly bounded
+[verification record](security-overhaul/VERIFICATION.md).
+
 ### Contract A — Control protocol (sidebar <-> jarvisd)
 
 Loopback WebSocket: `ws://127.0.0.1:8795/control/ws?token=<token>`.
@@ -47,8 +69,10 @@ Two tokens (E44.01, auto-generated on first daemon start, 0600):
 - the **admin** token `~/.config/jarvis/admin/admin_token` (dir 0700) — the desktop app and other
   human-facing clients; full Contract A;
 - the **engine** token `~/.config/jarvis/control_token` (the legacy path) — the computer-use engine
-  and anything a model can reach; a fail-closed allowlist (`ControlServer::engineMayCall`). Admin
-  methods return `{"ok":false,"error":{"code":"forbidden",...}}`.
+  and anything a model can reach; a metadata-only allowlist (`ControlServer::engineMayCall`).
+  Private data, policy/approval RPCs and effects require the conversation-bound gateway or
+  an authenticated user client. Supplying a session ID never establishes authority.
+  Retired raw calls return `{"ok":false,"error":{"code":"forbidden",...}}`.
 
 Every authority mutation is audited with its actor (`audit.list` rows carry `actor`). Security asks
 use the approval registry: `approval.request{session_id,kind,question,options,timeout_ms}` →

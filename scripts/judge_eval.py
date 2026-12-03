@@ -73,7 +73,11 @@ def serve_fake(style: str) -> tuple[ThreadingHTTPServer, int]:
                 self.send_error(status)
                 return
             payload = json.loads(body["messages"][-1]["content"])
-            verdict = "invalid verdict" if getattr(self.server, "invalid_verdict", False) else json.dumps(fake_verdict(style, payload))
+            self.server.requests.append(body)
+            self.server.payloads.append(payload)
+            decide = getattr(self.server, "verdict_function", None)
+            verdict = "invalid verdict" if getattr(self.server, "invalid_verdict", False) else json.dumps(
+                decide(payload) if decide else fake_verdict(style, payload))
             out = json.dumps({"choices": [{"message": {"role": "assistant", "content": verdict}}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -83,6 +87,8 @@ def serve_fake(style: str) -> tuple[ThreadingHTTPServer, int]:
 
     port = free_port()
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    srv.requests = []
+    srv.payloads = []
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, port
 
