@@ -24,7 +24,7 @@
 namespace jarvis {
 namespace {
 
-enum class Family { Memory, History, Team, Schedule, Briefing, Skill, Workspace, Connector, Desktop, Tasks, Actions, Clock, Permissions, Coding };
+enum class Family { Memory, History, Team, Schedule, Briefing, Skill, Workspace, Connector, Desktop, Tasks, Actions, Clock, Permissions, Coding, Communication };
 enum class Kind { String, Integer, Boolean, WriteReceipts };
 
 struct NativeField {
@@ -77,6 +77,10 @@ const QList<NativeTool> &registry()
     static const auto repo = word("repo", "An authorized repository in owner/name form.", 180, true);
     static const auto pull = number("number", "Pull request number.", std::numeric_limits<int>::max(), true);
     static const QList<NativeTool> tools = {
+        {"communicate", "Send a work update", "Send a useful progress update, discovery or question to the parent conversation while this worker keeps running. Reuse the same id when retrying the same message. Do not report unverified completion or routine tool narration.", "communication.message", Family::Communication,
+         {word("id", "A stable unique ID for this update; reuse it only when retrying this update.", 64, true),
+          word("kind", "Why this update is useful.", 16, true, {QStringLiteral("progress"), QStringLiteral("discovery"), QStringLiteral("question")}),
+          word("text", "The concise message for the user; do not include secrets.", 1500, true)}},
         {"memory_search", "Search memory", "Find relevant memories you can access.", "memory.search", Family::Memory,
          {word("q", "Search terms.", 500, true), kinds, limit}},
         {"memory_list", "List memory", "List recent memories you can access.", "memory.list", Family::Memory, {kinds, limit}},
@@ -204,6 +208,7 @@ bool workerToolAllowed(const NativeTool &tool)
 {
     const QLatin1String method(tool.method);
     return tool.family == Family::Actions || tool.family == Family::Clock ||
+        tool.family == Family::Communication ||
         (tool.family == Family::Workspace &&
          (method == QLatin1String("workspace.list") || method == QLatin1String("workspace.files.list") ||
           method == QLatin1String("workspace.read") || method == QLatin1String("workspace.write")));
@@ -226,6 +231,7 @@ QString category(Family family)
     case Family::Clock: return QStringLiteral("Time");
     case Family::Permissions: return QStringLiteral("Permissions");
     case Family::Coding: return QStringLiteral("Coding");
+    case Family::Communication: return QStringLiteral("Communication");
     }
     return {};
 }
@@ -260,7 +266,7 @@ QJsonObject schemaFor(const NativeTool &tool)
         if (field.required)
             required.append(QString::fromLatin1(field.key));
     }
-    if (tool.family != Family::Actions && tool.family != Family::Clock &&
+    if (tool.family != Family::Actions && tool.family != Family::Clock && tool.family != Family::Communication &&
         QLatin1String(tool.name) != QLatin1String("permissions_list"))
         properties.insert(QStringLiteral("continuation"), QJsonObject{
             {QStringLiteral("type"), QStringLiteral("string")},
@@ -545,7 +551,8 @@ Decision ControlServer::nativeWorkerParentPolicy(const SessionRow &row, const Bo
     action.verifiedBotId = parent.id;
     action.actorDomain.clear();
     action.worker.clear();
-    action.verifiedNativeScope = false;
+    action.verifiedNativeScope = action.tool == QStringLiteral("communication.message") &&
+        action.target == QStringLiteral("conversation:") + row.parentSessionId;
     return decideAction(action, row.parentSessionId, true);
 }
 
@@ -601,6 +608,8 @@ QString ControlServer::nativeToolPrerequisite(const SessionRow &row, const QStri
         return QStringLiteral("Available to the executive.");
     if (m_sessionProfile.value(row.id).chatOnly)
         return QStringLiteral("This conversation's model is configured for chat only.");
+    if (family == QStringLiteral("Communication") && (!row.standingBotId.isEmpty() || !nativeWorkerParent(row)))
+        return QStringLiteral("Available only to an authorized worker of a standing companion.");
     if (!scope.isEmpty())
         return m_broker.refusal(companion, scope);
     if (family == QStringLiteral("Memory") && !m_memory.isOpen())
@@ -649,6 +658,10 @@ CanonicalAction ControlServer::nativeToolAction(const SessionRow &row, const QSt
     action.source = intent.intentId.isEmpty() || intent.expiresAt <= QDateTime::currentMSecsSinceEpoch()
         ? QStringLiteral("unknown") : m_actionOrigins.value(row.id, intent.trigger);
     action.channel = QStringLiteral("gateway");
+    if (name == QStringLiteral("communication.message") && nativeWorkerParent(row)) {
+        action.target = QStringLiteral("conversation:") + row.parentSessionId;
+        action.verifiedNativeScope = true;
+    }
     // Discovery previews the scoped operation. Calls still validate the exact recipient or receipt.
     return action;
 }
@@ -665,7 +678,7 @@ QJsonArray ControlServer::nativeToolsForSession(const SessionRow &row)
         if (decision.decision == QStringLiteral("deny"))
             continue;
         QString instructions = QString::fromUtf8(tool.description);
-        if (tool.family != Family::Actions && QLatin1String(tool.name) != QLatin1String("permissions_list"))
+        if (tool.family != Family::Actions && tool.family != Family::Communication && QLatin1String(tool.name) != QLatin1String("permissions_list"))
             instructions += QStringLiteral(" Core executes pending actions automatically after authorization. "
                 "Keep the action ID to inspect the result. End the turn if you chose wait and cannot make independent progress.");
         tools.append(QJsonObject{{QStringLiteral("name"), nameOf(tool)},
@@ -748,7 +761,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         ? args.take(QStringLiteral("reply_id")) : QJsonValue();
     const bool permissionRequest = QLatin1String(tool.name) == QLatin1String("permissions_request");
     const auto recordedExpiry = execution && permissionRequest ? args.take(QStringLiteral("resolved_until")) : QJsonValue();
-    const bool controlTool = tool.family == Family::Actions || tool.family == Family::Clock ||
+    const bool controlTool = tool.family == Family::Actions || tool.family == Family::Clock || tool.family == Family::Communication ||
         QLatin1String(tool.name) == QLatin1String("permissions_list");
     const auto mode = controlTool ? QJsonValue(QJsonValue::Undefined) : args.take(QStringLiteral("continuation"));
     if (!mode.isUndefined() && (!mode.isString() ||
@@ -800,6 +813,17 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     const QString botId = nativeCompanionId(row);
     const QString method = QLatin1String(tool.method);
     const QLatin1String toolName(tool.name);
+    if (tool.family == Family::Communication) {
+        static const QRegularExpression safeId(QStringLiteral("^[A-Za-z0-9_-]{1,64}$"));
+        if (!workerParent || !m_activeNativeWorkers.contains(row.id) || m_userStopped.contains(row.id) ||
+            !m_brains.value(row.id) || !m_brains.value(row.id)->isBusy())
+            return fail("forbidden", QStringLiteral("Only an active authorized worker can send a work update."));
+        if (!safeId.match(args.value(QStringLiteral("id")).toString()).hasMatch())
+            return fail("bad_arguments", QStringLiteral("The update ID must contain only letters, digits, underscores or hyphens."));
+        const QString text = args.value(QStringLiteral("text")).toString();
+        if (text.trimmed().isEmpty() || MemoryStore::looksLikeCredential(text) || Redactor::redact(text) != text)
+            return fail("credential_refused", QStringLiteral("The update must contain useful text without credentials."));
+    }
     if (tool.family == Family::Actions)
         return dispatchActions({0, method, args}, row.id);
     if (toolName == QLatin1String("permissions_list")) {
@@ -841,6 +865,8 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     params.insert(QStringLiteral("session_id"), row.id);
 
     CanonicalAction action = nativeToolAction(row, method, args);
+    if (tool.family == Family::Communication && workerParent)
+        action.target = QStringLiteral("conversation:") + row.parentSessionId;
     StandingGrant permissionGrant;
     if (permissionRequest) {
         permissionGrant.actor = botId;
@@ -1085,7 +1111,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         (tool.family == Family::Workspace && args.contains(QStringLiteral("root_id")) &&
          !PolicyEngine::isMutation(method));
     bool parentNeedsApproval = false;
-    if (workerParent && tool.family == Family::Workspace) {
+    if (workerParent && (tool.family == Family::Workspace || tool.family == Family::Communication)) {
         const auto parentDecision = nativeWorkerParentPolicy(row, *workerParent, action);
         if (parentDecision.decision == QStringLiteral("deny"))
             return fail("policy_denied", parentDecision.reason);
@@ -1127,6 +1153,22 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     const bool needsApproval = decision.decision == QStringLiteral("ask") || forceReview;
     if (decision.decision == QStringLiteral("deny"))
         return fail("policy_denied", decision.reason);
+    if (tool.family == Family::Communication && !execution && !needsApproval) {
+        const QString target = m_store.standingSession(workerParent->id);
+        const QByteArray identity = row.id.toUtf8() + ':' + args.value(QStringLiteral("id")).toString().toUtf8();
+        const QString messageId = QStringLiteral("comm:") + QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
+        const auto exists = m_store.userMessageExists(target, messageId);
+        if (!exists.has_value())
+            return fail("store_error", QStringLiteral("Could not check this update's identity."));
+        if (*exists)
+            return ok({{QStringLiteral("delivered"), true}, {QStringLiteral("duplicate"), true}});
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        auto &recent = m_workerCommunicationTimes[row.id];
+        while (!recent.isEmpty() && recent.first() <= now - 60000)
+            recent.removeFirst();
+        if (recent.size() >= 6)
+            return fail("rate_limited", QStringLiteral("Too many updates; continue working and report the next meaningful change later."));
+    }
     if (execution) {
         if (execution->operation != method || execution->hash != action.hash() ||
             execution->policyRev != decision.policyRev || (execution->approvalId.isEmpty() && needsApproval))
@@ -1183,8 +1225,12 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         auto record = m_actions.get(requested.result.value(QStringLiteral("action_id")).toString());
         if (!record)
             return fail("store_error", QStringLiteral("Could not reload the native action."));
-        if (record->status == QStringLiteral("completed"))
-            return ok(record->result);
+        if (record->status == QStringLiteral("completed")) {
+            QJsonObject result = record->result;
+            if (tool.family == Family::Communication)
+                result.insert(QStringLiteral("duplicate"), true);
+            return ok(result);
+        }
         if (record->status != QStringLiteral("authorized") ||
             !m_actions.queue(*record, QDateTime::currentMSecsSinceEpoch()))
             return requested;
@@ -1196,6 +1242,41 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         return result;
     }
     switch (tool.family) {
+    case Family::Communication: {
+        // Revalidate the parent relationship and worker state at the event boundary.
+        const auto parent = nativeWorkerParent(row);
+        if (!parent || m_userStopped.contains(row.id) || m_emergency.isEngaged() ||
+            !m_activeNativeWorkers.contains(row.id) || !m_brains.value(row.id) || !m_brains.value(row.id)->isBusy())
+            return fail("authorization_changed", QStringLiteral("This worker is no longer authorized to send an update."));
+        const QString target = m_store.standingSession(parent->id);
+        if (target.isEmpty() || target != row.parentSessionId)
+            return fail("authorization_changed", QStringLiteral("The parent conversation is no longer available."));
+        const QByteArray identity = row.id.toUtf8() + ':' + args.value(QStringLiteral("id")).toString().toUtf8();
+        const QString messageId = QStringLiteral("comm:") + QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
+        const auto exists = m_store.userMessageExists(target, messageId);
+        if (!exists.has_value())
+            return fail("store_error", QStringLiteral("Could not check this update's identity."));
+        if (*exists)
+            return ok({{QStringLiteral("delivered"), true}, {QStringLiteral("duplicate"), true}});
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        auto &recent = m_workerCommunicationTimes[row.id];
+        while (!recent.isEmpty() && recent.first() <= now - 60000)
+            recent.removeFirst();
+        if (recent.size() >= 6)
+            return fail("rate_limited", QStringLiteral("Too many updates; continue working and report the next meaningful change later."));
+        auto event = NormalizedBrainEvent::message(QStringLiteral("assistant"), args.value(QStringLiteral("text")).toString().trimmed());
+        event.fields.insert(QStringLiteral("source"), QStringLiteral("worker_communication"));
+        event.fields.insert(QStringLiteral("communication_kind"), args.value(QStringLiteral("kind")));
+        event.fields.insert(QStringLiteral("worker_session_id"), row.id);
+        event.fields.insert(QStringLiteral("message_id"), messageId);
+        recent.append(now); // reserve the rate slot before publishing to clients
+        const int sequence = publishLifecycleEvent(target, event);
+        if (sequence < 0)
+            return fail("store_error", QStringLiteral("Could not save the work update."));
+        m_audit.record(QStringLiteral("communication.message"), true, QStringLiteral("low"),
+                       QStringLiteral("Worker update delivered to its parent conversation"), row.id);
+        return ok({{QStringLiteral("delivered"), true}, {QStringLiteral("duplicate"), false}, {QStringLiteral("seq"), sequence}});
+    }
     case Family::Coding:
         return runWorkspaceRecipe(*execution, args, action.root, capture->snapshot, complete);
     case Family::Actions: break;

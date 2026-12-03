@@ -345,7 +345,9 @@ bool PolicyEngine::isMutation(const QString &tool)
         QStringLiteral("browser.snapshot"), QStringLiteral("browser.screenshot"), QStringLiteral("browser.console"),
         QStringLiteral("browser.downloads"), QStringLiteral("browser.visual_inspect"), QStringLiteral("bg.status"),
         QStringLiteral("bg.logs"), QStringLiteral("bg.list"), QStringLiteral("bg.wait"),
-        QStringLiteral("lsp.diagnostics"), QStringLiteral("lsp.server_status")};
+        QStringLiteral("lsp.diagnostics"), QStringLiteral("lsp.server_status"),
+        // A scoped bot-to-user update is not an action on the user's behalf.
+        QStringLiteral("communication.message")};
     if (desktopReads.contains(tool))
         return false;
     if (tool == QStringLiteral("type.text") || tool == QStringLiteral("phone.notify_user") ||
@@ -497,7 +499,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
          t == QStringLiteral("memory.add") || t == QStringLiteral("memory.edit") ||
          t == QStringLiteral("workspace.write") || t == QStringLiteral("workspace.build.run") ||
          t == QStringLiteral("workspace.test.run") || t == QStringLiteral("github.pr.create") || t == QStringLiteral("checkin.create") ||
-         t == QStringLiteral("reminder.create")));
+         t == QStringLiteral("reminder.create") || t == QStringLiteral("communication.message")));
 
     // ---- 1. platform -----------------------------------------------------
     if (ctx.policyDown)

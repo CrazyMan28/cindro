@@ -298,6 +298,12 @@ int main(int argc, char **argv)
         check(store.userMessageExists(a.id, QStringLiteral("queue:fixture")) == std::optional<bool>(true) &&
               store.userMessageExists(b.id, QStringLiteral("queue:fixture")) == std::optional<bool>(false),
               "queued request identity lookup is scoped to the session");
+        auto update = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral("A useful update"));
+        update.fields.insert(QStringLiteral("source"), QStringLiteral("worker_communication"));
+        update.fields.insert(QStringLiteral("message_id"), QStringLiteral("comm:fixture"));
+        check(store.appendEvent(a.id, update) >= 0 && store.appendEvent(a.id, update) < 0 &&
+              store.userMessageExists(a.id, QStringLiteral("comm:fixture")) == std::optional<bool>(true),
+              "worker communication identities are deduplicated per conversation");
     }
 
     // --- delete clears the FTS mirror ----------------------------------------

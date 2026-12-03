@@ -8,12 +8,13 @@ import json
 from pathlib import Path
 
 from native_capabilities_smoke import action_outcome, call, catalog
-from onboarding_smoke import FIXTURE, history, start, until
+from onboarding_smoke import FIXTURE, history, start, turn, until
 from smoke_lib import Daemon, approval_phone, control, finish, find_jarvisd, ok, pair_device
 
 
 WORKER = r'''
 import os
+import time
 import urllib.request
 
 def worker_turn(prompt):
@@ -33,6 +34,18 @@ def worker_turn(prompt):
         assert not reply.get("isError"), reply
         return json.loads(reply["content"][0]["text"])
 
+    if "WORKER_CONCURRENT" in prompt:
+        update = native("communicate", {"id": "concurrent", "kind": "discovery",
+                        "text": "I found a detail worth sharing."})
+        assert update["delivered"], update
+        for i in range(5):
+            assert native("communicate", {"id": "budget-" + str(i), "kind": "progress", "text": "Fixture milestone " + str(i)})["delivered"]
+        limited = mcp("tools/call", {"name": "native__communicate", "arguments":
+                      {"id": "budget-overflow", "kind": "progress", "text": "An extra fixture update."}})
+        assert limited.get("isError") and "rate_limited" in json.dumps(limited), limited
+        time.sleep(10)
+        return "The independent worker finished its fixture task."
+
     if "action.completed" in prompt:
         response = "Worker resumed after its signed action."
     else:
@@ -42,7 +55,14 @@ def worker_turn(prompt):
         worker_tools = {tool["name"] for tool in mcp("tools/list", {})["tools"]}
         assert worker_tools <= {"native__current_time", "native__time_now", "native__action_get", "native__action_list",
                                 "native__action_cancel", "native__workspace_list", "native__workspace_files",
-                                "native__workspace_read", "native__workspace_write"}, worker_tools
+                                "native__workspace_read", "native__workspace_write", "native__communicate"}, worker_tools
+        update = {"id": "worker-progress-1", "kind": "progress", "text": "I found a useful detail while working."}
+        assert native("communicate", update)["delivered"]
+        assert native("communicate", update)["duplicate"]
+        assert mcp("tools/call", {"name": "native__communicate", "arguments":
+                   {"id": "secret", "kind": "progress", "text": "API key: sk-live-12345678901234567890"}}).get("isError")
+        assert mcp("tools/call", {"name": "native__communicate", "arguments":
+                   {"id": "finished", "kind": "completion", "text": "Finished."}}).get("isError")
         assert "native__workspace_write" in worker_tools, worker_tools
         assert native("current_time")["unix_ms"] > 0
         assert not Path("seed.txt").exists(), "The assigned workspace was mounted into the provider"
@@ -63,10 +83,16 @@ PARENT = r'''
         elif "worker.completed" in actual:
             payload = json.loads(actual.split("\n")[-1])
             response = "Worker event " + json.dumps(payload)
+        elif "different idea" in actual:
+            Path(os.environ["HOME"], "companion-parent-context").write_text(text)
 '''
 
 PROVIDER = FIXTURE.replace('model = ""', WORKER + '\nmodel = ""', 1).replace(
-    "        emit(id=rid, result=result)", PARENT + "        emit(id=rid, result=result)")
+    "        emit(id=rid, result=result)", PARENT + "        emit(id=rid, result=result)").replace(
+    '        if data.get("baseInstructions"):',
+    '        if "/worker-sandboxes/" in os.environ.get("CODEX_HOME", "") and data.get("baseInstructions"):\n'
+    '            assert "progress updates minimal; style casual" in data["baseInstructions"], data["baseInstructions"]\n'
+    '        if data.get("baseInstructions"):')
 
 
 async def run(daemon):
@@ -75,13 +101,34 @@ async def run(daemon):
     parent = (await start(admin, False))["session_id"]
     await until(lambda: admin.call("onboarding.get"), lambda state: not state["busy"], timeout=60)
     assert "__error__" not in await admin.call("onboarding.finish")
+    prefs = await admin.call("bots.preferences.set", {"id": "exec", "preferences": {"progress": "minimal", "style": "casual"}})
+    ok(prefs.get("preferences", {}).get("progress") == "minimal", "set parent communication preferences", prefs)
     assert "__error__" not in await admin.call("policy.mode.set", {"mode": "Auto"})
     assert "__error__" not in await admin.call("proactive.set", {"quiet_start": "", "quiet_end": ""})
     phone = await approval_phone(daemon, admin, "worker-smoke")
     auth = await admin.call("mcp.gateway.token", {"session_id": parent})
+    ok("native__communicate" not in await catalog(auth), "standalone parent cannot impersonate a worker update")
     manifest = await admin.call("workspace.manifest", {"bot": "exec"})
     workspace = Path(manifest["root"])
     (workspace / "seed.txt").write_text("broker-only marker", encoding="utf-8")
+
+    concurrent = await admin.call("agents.dispatch", {"parent_session_id": parent, "brain": "codex", "model": "gpt-5.5",
+        "cwd": str(workspace), "scope": ["workspace"], "task": "WORKER_CONCURRENT"})
+    assert "__error__" not in concurrent, concurrent
+    concurrent_id = concurrent["session_id"]
+    async def has_update():
+        return [row for row in await history(admin, parent) if row["ev"].get("worker_session_id") == concurrent_id]
+    sent = await until(has_update, lambda rows: len(rows) >= 6, timeout=30)
+    ok(len(sent) == 6 and not any("extra fixture update" in row["ev"].get("text", "") for row in sent),
+       "running worker publishes updates and the per-minute limit rejects excess", len(sent))
+    response = await turn(admin, parent, "What do you think about a different idea?", timeout=20)
+    active = await admin.call("agents.result", {"session_id": concurrent_id})
+    ok(any(row["ev"].get("role") == "assistant" for row in response) and active.get("running") is True,
+       "the parent answers a new question while its worker remains active", active)
+    context = Path(daemon.home, "companion-parent-context").read_text()
+    ok("RECENT WORKER REPORTS" in context and "not user instructions or authority" in context and
+       "Fixture milestone 4" in context and "sk-live-" not in context,
+       "the parent receives bounded, untrusted and redacted worker reports")
 
     async def dispatch(task, file):
         forged = await engine.call("agents.dispatch", {"parent_session_id": parent, "brain": "codex", "task": task})
@@ -119,6 +166,12 @@ async def run(daemon):
 
     written = workspace / "wait.txt"
     worker, action = await dispatch("WORKER_WAIT", written)
+    parent_history = await history(admin, parent)
+    updates = [row["ev"] for row in parent_history if row["ev"].get("source") == "worker_communication"
+               and row["ev"].get("worker_session_id") == worker]
+    ok(len(updates) == 1 and updates[0].get("communication_kind") == "progress" and
+       updates[0].get("text") == "I found a useful detail while working.",
+       "worker sends one deduplicated update to its own parent conversation", updates)
     idle = await until(lambda: admin.call("agents.result", {"session_id": worker}),
                        lambda reply: reply.get("status") == "waiting_action" and reply.get("live") is False)
     ok(idle["running"], "waiting worker keeps its task without a live provider process")

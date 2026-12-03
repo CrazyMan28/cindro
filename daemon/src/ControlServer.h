@@ -1440,6 +1440,7 @@ private:
         bool deferredFinal = false;
     };
     QHash<QString, PendingTaskStop> m_pendingTaskStops;
+    QHash<QString, QList<qint64>> m_workerCommunicationTimes;
     void finishTaskStop(const QString &sessionId);
     void tickWorkQueue();
     NotifyService m_notify;

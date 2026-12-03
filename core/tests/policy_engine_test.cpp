@@ -122,6 +122,28 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
 
+    {
+        CanonicalAction update;
+        update.tool = QStringLiteral("communication.message");
+        update.actor = QStringLiteral("worker");
+        update.target = QStringLiteral("conversation:parent");
+        update.verifiedNativeScope = true;
+        PolicyContext ctx;
+        ctx.mode = QStringLiteral("Ask");
+        check(PolicyEngine::decide(update, ctx).decision == QStringLiteral("allow"), "verified worker update can reach its own conversation");
+        ctx.estop = true;
+        check(PolicyEngine::decide(update, ctx).decision == QStringLiteral("deny"), "emergency stop blocks worker updates");
+        ctx.estop = false;
+        PolicyRule denied;
+        denied.id = QStringLiteral("deny-updates"); denied.layer = QStringLiteral("deny");
+        denied.match = {{QStringLiteral("tool"), QStringLiteral("communication.message")}};
+        ctx.rules.append(denied);
+        check(PolicyEngine::decide(update, ctx).decision == QStringLiteral("deny"), "explicit policy denial overrides worker communication scope");
+        ctx.rules.clear();
+        update.verifiedNativeScope = false;
+        check(PolicyEngine::decide(update, ctx).decision != QStringLiteral("allow"), "unverified worker updates do not gain scoped permission");
+    }
+
     // ---- E08.02 ActionCanon shared vectors ------------------------------------
     const QJsonArray vecs = load("action_canon_vectors.json").value("vectors").toArray();
     check(vecs.size() >= 5, "canon vectors loaded");
