@@ -140,6 +140,30 @@ async def scroll_to_top(device):
         await device.run("shell", "input", "swipe", "350", "350", "350", "1300", "200")
 
 
+async def open_settings_after_relaunch(device, *, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        nodes = await device.screen()
+        labels = {device.label(node) for node in nodes}
+        # The existing permission introduction was deferred with Later. Android
+        # can show its notification permission prompt on the retained-data
+        # relaunch. Decline only this exact prompt on the disposable emulator.
+        if "Allow Cindro to send you notifications?" in labels:
+            decline = next((node for node in nodes if device.label(node) == "Don’t allow"
+                            and node.attrib.get("enabled") == "true"), None)
+            if decline is not None:
+                await device.tap_node(decline)
+                print("Declined the emulator notification prompt after reinstall", flush=True)
+        else:
+            settings = next((node for node in nodes if device.label(node) == "Settings"
+                             and node.attrib.get("enabled") == "true"), None)
+            if settings is not None:
+                await device.tap_node(settings)
+                return
+        await asyncio.sleep(0.25)
+    raise AssertionError(f"Missing Settings after Android relaunch. Visible labels: {device.last_labels}")
+
+
 async def section(device, current, selected):
     await scroll_to_top(device)
     await device.tap(current)
@@ -217,12 +241,15 @@ async def test(core, device, apk, captures, reset_app=False):
         await device.run("shell", "am", "force-stop", APP)
         await device.run("install", "-r", apk)  # same-key local reinstall; not a release-signing assertion
         await device.run("shell", "am", "start", "-W", "-n", f"{APP}/com.cindro.app.MainActivity")
-        await device.tap("Settings", timeout=120)
+        await open_settings_after_relaunch(device)
         await device.tap("Security & Permissions", scroll=True)
         await device.wait("Global mode · Read-only", scroll=True, timeout=120)
         await device.capture("android-persisted-after-core-and-app-restart")
         await device.run("shell", "settings", "put", "system", "font_scale", "1.5")
         await device.run("shell", "wm", "size", "540x1200")
+        # Display/font changes can recreate the Activity. Require the persisted
+        # Core state again instead of capturing a splash or intermediate frame.
+        await device.wait("Global mode · Read-only", scroll=True, timeout=120)
         await device.capture("android-narrow-large-text")
         result = {"result": "pass", "checks": ["APK installation", "real Core mode mutation", "truthful inactive reviewer diagnostics", "natural-language preview and persisted rule", "actual policy decision history", "Core restart persistence", "same-key app reinstall preserves pairing", "narrow window and large text rendering"], "limitations": ["No physical biometric/Secure Enclave hardware", "No vendor inference", "Same-key debug reinstall does not establish published-release signing continuity"]}
         (captures / "android-security-results.json").write_text(json.dumps(result, indent=2) + "\n")

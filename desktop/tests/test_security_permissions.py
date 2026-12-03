@@ -218,13 +218,13 @@ def view(app, tmp_path):
             continue
         shutil.copy(path, module / path.name)
         if path.suffix == ".qml":
-            singleton = "singleton " if "pragma Singleton" in path.read_text() else ""
+            singleton = "singleton " if "pragma Singleton" in path.read_text(encoding="utf-8") else ""
             entries.append(f"{singleton}{path.stem} 1.0 {path.name}")
-    (module / "qmldir").write_text("\n".join(entries))
+    (module / "qmldir").write_text("\n".join(entries), encoding="utf-8")
     # Theme resolves its bundled font URLs relative to the QML module.
     shutil.copytree(source.parent / "fonts", tmp_path / "fonts")
     harness = tmp_path / "Harness.qml"
-    harness.write_text("import QtQuick\nimport CindroSidebar\nPolicyPage {}\n")
+    harness.write_text("import QtQuick\nimport CindroSidebar\nPolicyPage {}\n", encoding="utf-8")
     bridge = Bridge()
     window = QQuickView()
     window.setColor(QColor("#08090b"))
@@ -688,7 +688,7 @@ Item {
         }
     }
 }
-""")
+""", encoding="utf-8")
     window.setSource(QUrl.fromLocalFile(str(harness)))
     assert window.status() == QQuickView.Ready
     window.resize(width, height)
@@ -813,7 +813,7 @@ def load_component(view, tmp_path, component):
     directory = tmp_path / (component + "-view")
     directory.mkdir()
     harness = directory / "Harness.qml"
-    harness.write_text("import QtQuick\nimport CindroSidebar\n" + component + " {}\n")
+    harness.write_text("import QtQuick\nimport CindroSidebar\n" + component + " {}\n", encoding="utf-8")
     window.setSource(QUrl.fromLocalFile(str(harness)))
     assert window.status() == QQuickView.Ready, [e.toString() for e in window.errors()]
     QTest.qWait(80)
