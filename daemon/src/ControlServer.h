@@ -1237,6 +1237,12 @@ private:
     void onGatewayConnection();
     void notifyGatewayToolsChanged(const QString &sessionId = {});
     QHash<QString, QList<QPointer<QTcpSocket>>> m_gatewaySubscribers;
+    struct GatewayHttpSession {
+        QString token;
+        qint64 lastSeen = 0;
+        QList<QPointer<QTcpSocket>> streams;
+    };
+    QHash<QString, GatewayHttpSession> m_gatewayHttpSessions;
     QJsonObject gatewayHandle(const QString &sessionId, const QJsonObject &rpc,
                               const std::function<void(const QJsonObject &)> &reply,
                               const ApprovalRow *continuation = nullptr);
@@ -1289,6 +1295,8 @@ private:
     QByteArray takeRemoteActionImage(const QString &sessionId, const QString &actionId);
     void revokeRemoteLeases(const QString &deviceId = {}, const QString &sessionId = {});
     QJsonArray remoteDeviceTools(const SessionRow &row);
+    QJsonArray selectedRemoteDeviceTools(const SessionRow &row);
+    void releaseRemoteTarget(const SessionRow &row);
     Decision decideRemoteDeviceOperation(const CanonicalAction &transport, const QString &sessionId,
                                          bool dryRun, bool *judgePending = nullptr);
     static QString desktopPolicyName(QString tool);

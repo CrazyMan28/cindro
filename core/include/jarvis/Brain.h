@@ -52,6 +52,10 @@ public:
     // these instructions through their system/developer channel.
     virtual void setBotInstructions(const QString &text) { m_botInstructions = text; }
 
+    // Catalog changes are independent of conversation lifetime. Adapters which
+    // retain an MCP client must refresh it without replacing the provider thread.
+    virtual void invalidateGatewayTools() {}
+
     // True while a turn is in flight.
     virtual bool isBusy() const = 0;
 

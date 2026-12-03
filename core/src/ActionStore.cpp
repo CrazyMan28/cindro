@@ -245,6 +245,11 @@ QVector<ActionRow> ActionStore::list(const QString &session, int limit)
     return query(QStringLiteral("WHERE session_id=? AND tool<>'core.event' ORDER BY created_at DESC,rowid DESC LIMIT ?"), {session, limit});
 }
 
+QVector<ActionRow> ActionStore::activeForSession(const QString &session)
+{
+    return query(QStringLiteral("WHERE session_id=? AND status IN ") + QLatin1String(active), {session});
+}
+
 QJsonObject ActionStore::counts(const QString &session)
 {
     if (!isOpen())

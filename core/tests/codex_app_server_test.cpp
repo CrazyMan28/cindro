@@ -41,6 +41,13 @@ int captureProtocol()
             const auto bytes = QJsonDocument(value).toJson(QJsonDocument::Compact) + '\n';
             std::fwrite(bytes.constData(), 1, bytes.size(), stdout); std::fflush(stdout);
         };
+        if (method == "config/mcpServer/reload") {
+            if (request.contains("params")) return 3;
+            if (qEnvironmentVariableIsSet("CINDRO_APP_SERVER_TEST_NO_RELOAD")) {
+                send({{"id", request.value("id")}, {"error", QJsonObject{{"code", -32601}, {"message", "unsupported fixture method"}}}});
+                continue;
+            }
+        }
         send({{"id", request.value("id")}, {"result", result}});
         if (method == "turn/start")
             send({{"method", "turn/completed"}, {"params", QJsonObject{{"turn", QJsonObject{{"id", "fixture-turn"}, {"status", "completed"}}}}}});
@@ -79,6 +86,45 @@ void checkEnvironmentAndImages(bool resume)
     check(initialized && thread && turn, "fresh and resumed turns remove host environment while retaining image input");
 }
 
+void checkCatalogRefresh(bool unsupported)
+{
+    QTemporaryDir temp;
+    CodexAppServerBrain::Options options;
+    options.program = QCoreApplication::applicationFilePath();
+    options.forceChatGptLogin = false;
+    options.resumeThreadId = "permanent-provider-thread";
+    options.extraEnv.insert("CINDRO_APP_SERVER_TEST_CAPTURE", temp.filePath("requests.jsonl"));
+    if (unsupported) options.extraEnv.insert("CINDRO_APP_SERVER_TEST_NO_RELOAD", "1");
+    CodexAppServerBrain brain(options);
+    QEventLoop loop;
+    QObject::connect(&brain, &Brain::turnFinished, &loop, &QEventLoop::quit);
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+    for (int turn = 0; turn < 3; ++turn) {
+        // Changes coalesce and never replace the permanent provider thread.
+        if (turn == 1) { brain.invalidateGatewayTools(); brain.invalidateGatewayTools(); }
+        timeout.start(5000);
+        brain.send(QStringLiteral("catalog turn %1").arg(turn));
+        loop.exec();
+        check(!brain.isBusy(), "catalog refresh preserves queued turn, including old CLIs");
+    }
+    QFile log(temp.filePath("requests.jsonl"));
+    check(log.open(QIODevice::ReadOnly), "capture catalog refresh protocol");
+    QStringList methods;
+    while (!log.atEnd()) {
+        const auto rpc = QJsonDocument::fromJson(log.readLine()).object();
+        methods.append(rpc.value("method").toString());
+        if (rpc.value("method") == "turn/start")
+            check(rpc.value("params").toObject().value("threadId") == "permanent-provider-thread", "refresh keeps provider thread");
+    }
+    check(methods.count("thread/resume") == 1 && methods.count("thread/start") == 0 && methods.count("turn/start") == 3,
+          "all existing conversation turns execute without process/thread replacement");
+    check(methods.count("config/mcpServer/reload") == (unsupported ? 2 : 1), "coalesced refresh and legacy retry");
+    const int refresh = methods.indexOf("config/mcpServer/reload");
+    check(refresh > methods.indexOf("turn/start") && methods.value(refresh + 1) == "turn/start", "refresh completes before next turn starts");
+}
+
 }
 
 int main(int argc, char **argv)
@@ -87,6 +133,8 @@ int main(int argc, char **argv)
     if (!qEnvironmentVariable("CINDRO_APP_SERVER_TEST_CAPTURE").isEmpty()) return captureProtocol();
     checkEnvironmentAndImages(false);
     checkEnvironmentAndImages(true);
+    checkCatalogRefresh(false);
+    checkCatalogRefresh(true);
     auto e = p(R"({"method":"turn/started","params":{"threadId":"t","turn":{"id":"u","items":[],"status":"inProgress"}}})");
     check(e.size() == 1 && e[0].kind == K::TurnStarted, "turn/started");
     e = p(R"({"method":"item/completed","params":{"threadId":"t","turnId":"u","completedAtMs":1,"item":{"type":"agentMessage","id":"m1","text":"hi there"}}})");

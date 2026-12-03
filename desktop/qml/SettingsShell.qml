@@ -894,7 +894,8 @@ Item {
                        text: bridge.remoteConfigured || set.demo
                              ? "Bots run on your server. While this computer is on, the server can borrow these, only as you allow. When it’s off, bots keep working."
                              : "This computer is the server: bots run here. Pair it with another server (Appearance › Connect this computer to a server) to make it a client that lends tools." }
-                Loader { Layout.fillWidth: true; active: tc.windowsLending; sourceComponent: Component { WindowsSharing {} } }
+                Loader { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.maximumWidth: tcCol.width
+                    active: tc.windowsLending; sourceComponent: Component { WindowsSharing {} } }
                 Rectangle {
                     visible: (bridge.remoteConfigured || set.demo) && !tc.windowsLending
                     Layout.fillWidth: true; implicitHeight: lc.implicitHeight + 12; radius: 16; color: Tokens.s1; border.width: 1; border.color: Tokens.line

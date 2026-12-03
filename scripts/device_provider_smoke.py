@@ -26,9 +26,50 @@ from computer_use_mcp.device_provider import (
 )
 
 from mcp_gateway_smoke import catalog_stream, next_catalog_update
-from native_capabilities_smoke import PROVIDER, action_outcome, call, call_raw, catalog, request as mcp_request
+from native_capabilities_smoke import PROVIDER as NATIVE_PROVIDER, action_outcome, call, call_raw, catalog, request as mcp_request
 from onboarding_smoke import start, turn, until
 from smoke_lib import Daemon, approval_phone, control, finish, ok, pair_device
+
+# A protocol fixture, NOT a real model. Deliberately freeze the callable catalog
+# before provider enrollment, as affected persistent CLI conversations do.
+FROZEN_CATALOG_CALL = r'''
+        if actual.startswith("REMOTE_CATALOG_"):
+            import os, urllib.request
+            url = next(arg.split("=", 1)[1].strip('"') for arg in sys.argv
+                       if arg.startswith("mcp_servers.cindro_gateway.url="))
+            def rpc(method, params):
+                req = urllib.request.Request(url, data=json.dumps({"jsonrpc":"2.0", "id":1,
+                    "method":method, "params":params}).encode(), headers={"Content-Type":"application/json",
+                    "Authorization":"Bearer " + os.environ["CINDRO_GATEWAY_TOKEN"]})
+                with urllib.request.urlopen(req, timeout=30) as reply:
+                    return json.load(reply)["result"]
+            cache = Path("fixture-frozen-remote-catalog.json")
+            if actual == "REMOTE_CATALOG_PRIME":
+                frozen = [t["name"] for t in rpc("tools/list", {})["tools"]]
+                assert "remote__execute_tool" in frozen and "remote__real_desktop_begin" in frozen
+                assert "remote__echo" not in frozen
+                cache.write_text(json.dumps(frozen))
+                response = "Frozen remote catalog primed before enrollment."
+            else:
+                frozen = json.loads(cache.read_text())
+                def invoke(name, arguments):
+                    assert name in frozen, ("not callable", name)
+                    result = rpc("tools/call", {"name":name, "arguments":arguments})
+                    assert not result.get("isError"), result
+                    return json.loads(result["content"][0]["text"])
+                supplied = json.loads(actual.split(" ", 1)[1])
+                devices = invoke("remote__list_devices", {})["devices"]
+                assert any(d["device_id"] == supplied["device_id"] for d in devices)
+                invoke("remote__select_target", {k:supplied[k] for k in ("device_id", "environment")})
+                discovered = invoke("remote__list_tools", {})
+                descriptor = next(t for t in discovered["tools"] if t["name"] == "remote__echo")
+                assert descriptor["name"] not in frozen
+                assert descriptor["inputSchema"]["properties"]["schema_hash"]["enum"] == [supplied["schema_hash"]]
+                action = invoke("remote__execute_tool", dict(supplied, tool="echo"))
+                response = "REMOTE_RESULT " + json.dumps(action)
+'''
+PROVIDER = NATIVE_PROVIDER.replace("        emit(id=rid, result=result)",
+                                  FROZEN_CATALOG_CALL + "        emit(id=rid, result=result)")
 
 
 def fixture_png():
@@ -46,6 +87,7 @@ class ReferenceProvider:
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
         self.executions = 0
+        self.revocations = []
 
     async def report(self):
         return {"provider": "windows", "version": "1", "environments": [{"id": "fixture", "type": "native", "tools": [
@@ -81,6 +123,9 @@ class ReferenceProvider:
     async def cancel(self, authorization):
         return True  # fixture only performs interruptible async work
 
+    async def revoked(self, session_id):
+        self.revocations.append(session_id)
+
 
 async def prepare_conversation(admin):
     sid = (await start(admin, False))["session_id"]
@@ -88,6 +133,54 @@ async def prepare_conversation(admin):
     assert "__error__" not in await admin.call("onboarding.finish")
     await turn(admin, sid, "Inspect my enrolled device when available.")
     return sid
+
+
+async def exercise_sdk_refresh(auth, target):
+    """Real MCP SDK transport; never manually open the notification GET."""
+    import httpx
+    from mcp import ClientSession, types
+    from mcp.client.streamable_http import streamable_http_client
+    changed = asyncio.Event()
+    async def on_message(message):
+        if isinstance(message, types.ServerNotification) and isinstance(message.root, types.ToolListChangedNotification):
+            changed.set()
+    async with httpx.AsyncClient(headers={"Authorization": "Bearer " + auth["token"]}) as client:
+        async with streamable_http_client(auth["url"], http_client=client) as (read, write, get_id):
+            async with ClientSession(read, write, message_handler=on_message) as sdk:
+                initialized = await sdk.initialize()
+                assert initialized.capabilities.tools.listChanged and get_id()
+                transport_id = get_id()
+                # The initial invalidation also closes the initialize/GET race.
+                await asyncio.wait_for(changed.wait(), 10)
+                await sdk.call_tool("remote__use_personal_core", {})
+                changed.clear()
+                assert not (await sdk.call_tool("remote__select_target", target)).isError
+                await asyncio.wait_for(changed.wait(), 10)
+                assert "remote__echo" in {tool.name for tool in (await sdk.list_tools()).tools}
+                invalid = await client.post(auth["url"], headers={"Mcp-Session-Id": "foreign-transport"},
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+                assert invalid.status_code == 404
+        stale = await client.post(auth["url"], headers={"Mcp-Session-Id": transport_id},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        assert stale.status_code == 404  # SDK terminates only its own HTTP session
+    ok(True, "official MCP SDK automatically subscribes, refreshes after selection, and terminates its bound transport session")
+
+
+async def exercise_transport_audience(auth, other):
+    import httpx
+    async with httpx.AsyncClient() as client:
+        headers = {"Authorization": "Bearer " + auth["token"]}
+        initialized = await client.post(auth["url"], headers=headers,
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        transport_id = initialized.headers["Mcp-Session-Id"]
+        own = headers | {"Mcp-Session-Id": transport_id}
+        foreign = {"Authorization": "Bearer " + other["token"], "Mcp-Session-Id": transport_id}
+        listing = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+        assert (await client.post(other["url"], headers=foreign, json=listing)).status_code == 404
+        assert (await client.delete(other["url"], headers=foreign)).status_code == 404
+        assert (await client.post(auth["url"], headers=own, json=listing)).status_code == 200
+        assert (await client.delete(auth["url"], headers=own)).status_code == 204
+    ok(True, "an existing MCP transport ID cannot cross conversation audiences or be terminated by a foreign bearer")
 
 
 async def exercise_windows_package(daemon, engine, allow_real_desktop):
@@ -353,6 +446,8 @@ async def exercise_one_pair_setup(daemon, admin, sid, phone):
 async def run(daemon):
     admin = await control(daemon)
     sid = await prepare_conversation(admin)
+    primed = await turn(admin, sid, "REMOTE_CATALOG_PRIME")
+    assert any("Frozen remote catalog primed" in e["ev"].get("text", "") for e in primed), primed
     phone = await approval_phone(daemon, admin, "device-provider-approval-fixture")
     desktop, _, _, _ = await pair_device(daemon, admin, "Windows Tool Studio fixture",
                                          {"platform": "windows", "kind": "laptop"}, role="client")
@@ -420,6 +515,7 @@ async def run(daemon):
         finally:
             writer.close()
             await writer.wait_closed()
+        await exercise_sdk_refresh(auth, target)
         real_target = target | {"environment": "real_fixture"}
         assert "not_lent" in await call_raw(auth, "remote__select_target", real_target)
         patch = {"provider_environments": {"fixture": "ask", "real_fixture": "ask"}, "real": "ask"}
@@ -435,6 +531,7 @@ async def run(daemon):
         second = (await admin.call("bots.hire", {"bot": {"name": "Device fixture specialist"}}))["bot"]["id"]
         second_session = (await admin.call("bots.standing", {"id": second}))["session_id"]
         second_auth = await admin.call("mcp.gateway.token", {"session_id": second_session})
+        await exercise_transport_audience(auth, second_auth)
         assert not (await call_raw(second_auth, "remote__list_devices"))["devices"]
         assert "permission_denied" in await call_raw(second_auth, "remote__select_target", target)
         assert "__error__" not in await admin.call("grants.set_agent", {
@@ -446,7 +543,10 @@ async def run(daemon):
         descriptor = (await studio())["environments"][0]["tools"][0]
         invocation = target | {"schema_hash": descriptor["schema_hash"], "operation_key": "smoke_operation_1",
                                "arguments": {"value": "verified echo"}, "continuation": "silent"}
-        action = await call_raw(auth, "remote__echo", invocation)
+        events = await turn(admin, sid, "REMOTE_CATALOG_EXECUTE " + json.dumps(invocation))
+        payloads = [e["ev"].get("text", "") for e in events if e["ev"].get("role") == "assistant"]
+        action = json.loads(next(text.split("REMOTE_RESULT ", 1)[1] for text in payloads if "REMOTE_RESULT " in text))
+        ok(action["status"] == "awaiting_approval", "Codex adapter invokes a newly enrolled tool through its frozen model-facing catalog (protocol fixture)")
         assert action["status"] == "awaiting_approval", action
         assert fixture.executions == 0
         response = await phone.approve(action["approval_id"], session_id=sid)
@@ -461,6 +561,29 @@ async def run(daemon):
            "a second bot with a device grant cannot read a different bot's action result")
         assert (await call_raw(auth, "remote__echo", invocation))["action_id"] == action["action_id"]
         assert "operation_key_conflict" in await call_raw(auth, "remote__echo", invocation | {"arguments": {"value": "other"}})
+        assert "bad_arguments" in await call_raw(auth, "remote__execute_tool", invocation | {"tool": "select_target"})
+        assert "catalog_changed" in await call_raw(auth, "remote__execute_tool", invocation | {"tool": "echo", "schema_hash": "stale"})
+        before_switch = len(fixture.revocations)
+        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+        await asyncio.sleep(0.1)
+        assert len(fixture.revocations) == before_switch  # reselection is idempotent
+        queued = await call_raw(auth, "remote__execute_tool", invocation | {"tool": "echo", "operation_key": "switch_pending_operation"})
+        assert queued["status"] == "awaiting_approval"
+        assert (await call_raw(auth, "remote__select_target", real_target))["state"] == "ready"
+        await until(lambda: admin.call("action.get", {"action_id": queued["action_id"]}),
+                    lambda value: value["action"]["status"] == "canceled")
+        await until(lambda: asyncio.sleep(0, result=len(fixture.revocations)), lambda n: n > before_switch)
+        assert fixture.revocations[-1] == sid
+        assert "target_changed" in await call_raw(auth, "remote__execute_tool", invocation | {"tool": "echo"})
+        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+        assert "__error__" in await phone.approve(queued["approval_id"], session_id=sid)
+        assert fixture.executions == 1
+        personal_pending = await call_raw(auth, "remote__execute_tool", invocation | {"tool": "echo", "operation_key": "personal_pending_operation"})
+        assert (await call_raw(auth, "remote__use_personal_core"))["environment"] == "personal_core"
+        assert (await admin.call("action.get", {"action_id": personal_pending["action_id"]}))["action"]["status"] == "canceled"
+        assert not (await call_raw(auth, "remote__list_tools"))["tools"]
+        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+        ok(True, "stable dispatcher preserves schema pins; target and personal-Core switches revoke provider authority and cancel queued approvals without revival")
 
         capture_spec = next(tool for tool in (await studio())["environments"][0]["tools"] if tool["name"] == "capture_fixture")
         capture = await call_raw(auth, "remote__capture_fixture", target | {"schema_hash": capture_spec["schema_hash"],

@@ -173,3 +173,15 @@ worker leases, hand-back, restart persistence and authorization revocation.
 Qt page builds/offscreen checks and Android APK/unit tests pass. Physical
 Windows/Linux/Android viewing, touch and MFA interaction still require device
 acceptance, so P6/V1 and related physical-surface cells remain unticked.
+
+## Windows sharing verification evidence (G12, R5, R10)
+
+`desktop/tests/test_windows_sharing.py` runs the production onboarding and sharing
+QML on Windows with a fixture daemon bridge. Six runtime checks cover 320/460/1000
+pixel layouts, wrapped capability labels, scrolling to Save, 32 allowed Chrome
+origins, required folders/origins for transfers, and preserving choices after a
+validation error. These are real Qt checks, independent of the simulated prototype.
+The provider and model-facing catalog checks are described in
+[Device providers](../DEVICE_PROVIDERS.md). Packaged Windows enrollment, browser
+permission confirmation and physical desktop consent/control still require device
+acceptance, so the broader G12/R5/R10 surface cells remain unticked.
