@@ -75,8 +75,8 @@ async def verify(d, sidebar, expected_version=None):
         manifest = await desktop.call("workspace.manifest", {"bot": "exec", "exclusion_policy": 1})
         assert "files" in manifest and "root" in manifest, manifest
         root = Path(manifest["root"])
-        (root / "server.txt").write_text("Core file\n", encoding="utf-8")
-        (root / ".env").write_text("excluded fixture\n", encoding="utf-8")
+        (root / "server.txt").write_bytes(b"Core file\n")
+        (root / ".env").write_bytes(b"excluded fixture\n")
         ok(True, "Real manifest handler is available to a desktop client; engine authority remains blocked")
 
         await admin.call("settings.set", {"patch": {"auth_lock_enabled": False, "setup_complete": True}})
@@ -90,7 +90,7 @@ async def verify(d, sidebar, expected_version=None):
                 "server_name": "Runtime Core fixture"}))
             local = local_home / "workspace"
             local.mkdir()
-            (local / "laptop.txt").write_text("Windows or Linux client file\n", encoding="utf-8")
+            (local / "laptop.txt").write_bytes(b"Windows or Linux client file\n")
             env = dict(os.environ, HOME=str(local_home), USERPROFILE=str(local_home),
                 JARVIS_CONFIG_DIR=str(config), JARVIS_DATA_DIR=str(local_home / "data"),
                 XDG_DATA_HOME=str(local_home / "data"), XDG_CONFIG_HOME=str(local_home / "settings"),
@@ -107,13 +107,13 @@ async def verify(d, sidebar, expected_version=None):
             assert (root / "laptop.txt").read_bytes() == b"Windows or Linux client file\n"
             assert not (local / ".env").exists()
             ok(True, "Production sidebar syncs both directions over signed device WebSocket and excludes credentials")
-            (root / "server.txt").write_text("Core edit\n", encoding="utf-8")
-            (local / "laptop.txt").write_text("Client edit\n", encoding="utf-8")
+            (root / "server.txt").write_bytes(b"Core edit\n")
+            (local / "laptop.txt").write_bytes(b"Client edit\n")
             await sync()
             assert (local / "server.txt").read_bytes() == b"Core edit\n"
             assert (root / "laptop.txt").read_bytes() == b"Client edit\n"
-            (root / "server.txt").write_text("Core conflict\n", encoding="utf-8")
-            (local / "server.txt").write_text("Client conflict\n", encoding="utf-8")
+            (root / "server.txt").write_bytes(b"Core conflict\n")
+            (local / "server.txt").write_bytes(b"Client conflict\n")
             await sync()
             assert (local / "server.txt").read_bytes() == b"Core conflict\n"
             assert (root / "server (laptop).txt").read_bytes() == b"Client conflict\n"
