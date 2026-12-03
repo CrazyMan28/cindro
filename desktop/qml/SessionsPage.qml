@@ -17,7 +17,10 @@ Item {
     property string projectError: ""
     property var projectApproval: ({})
     readonly property bool localProjectChats: !bridge.remoteConfigured && Qt.platform.os === "linux"
-    onVisibleChanged: if (!visible) creatingProject = false
+    onVisibleChanged: {
+        if (!visible) creatingProject = false
+        else if (bridge.connected) refresh()
+    }
 
     function newProjectChat() {
         if (!localProjectChats || !bridge.connected || creatingProject) return
