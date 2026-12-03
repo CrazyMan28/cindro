@@ -9,10 +9,36 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 #include <QUuid>
 
 namespace jarvis {
+
+namespace {
+bool validLegacyRules(const QJsonArray &rules)
+{
+    const QSet<QString> fields{QStringLiteral("id"), QStringLiteral("tool"), QStringLiteral("app"),
+        QStringLiteral("action"), QStringLiteral("note")};
+    QSet<QString> ids;
+    for (const auto &value : rules) {
+        if (!value.isObject()) return false;
+        const auto rule = value.toObject();
+        if (!rule.value(QStringLiteral("action")).isString() ||
+            !TrustPolicyStore::isAction(rule.value(QStringLiteral("action")).toString())) return false;
+        for (auto it = rule.constBegin(); it != rule.constEnd(); ++it)
+            if (!fields.contains(it.key()) || !it.value().isString()) return false;
+        // Legacy files may omit ID/tool/app; omitted or empty patterns retain
+        // their documented wildcard semantics. Present IDs must be unique.
+        if (rule.contains(QStringLiteral("id"))) {
+            const auto id = rule.value(QStringLiteral("id")).toString();
+            if (id.trimmed().isEmpty() || ids.contains(id)) return false;
+            ids.insert(id);
+        }
+    }
+    return true;
+}
+} // namespace
 
 TrustPolicyStore::TrustPolicyStore(const QString &root)
 {
@@ -66,10 +92,7 @@ void TrustPolicyStore::load()
     if (obj.value(QStringLiteral("rules")).isArray())
         m_rules = obj.value(QStringLiteral("rules")).toArray();
     else if (obj.contains(QStringLiteral("rules"))) m_corrupt = true;
-    for (const QJsonValue &value : m_rules) {
-        const QJsonObject rule = value.toObject();
-        if (!value.isObject() || !isAction(rule.value(QStringLiteral("action")).toString())) m_corrupt = true;
-    }
+    if (!validLegacyRules(m_rules)) m_corrupt = true;
     if (m_corrupt) m_lastError = QStringLiteral("Existing tool policy contains invalid restrictions.");
 }
 
@@ -85,17 +108,9 @@ QJsonObject TrustPolicyStore::toJson() const
 
 bool TrustPolicyStore::save() const
 {
-    for (const QJsonValue &value : m_rules)
-        if (!value.isObject() || !isAction(value.toObject().value(QStringLiteral("action")).toString())) {
-            m_lastError = QStringLiteral("Remove or repair invalid legacy tool rules before saving.");
-            return false;
-        }
-    if (m_corrupt && QFileInfo::exists(m_path)) {
-        const QString backup = m_path + QStringLiteral(".corrupt-") + QString::number(QDateTime::currentMSecsSinceEpoch());
-        if (!QFile::copy(m_path, backup)) {
-            m_lastError = QStringLiteral("Cannot preserve the invalid legacy tool policy before repair.");
-            return false;
-        }
+    if (m_corrupt || !validLegacyRules(m_rules)) {
+        m_lastError = QStringLiteral("Preserve the damaged legacy tool policy and restore a known-good copy before saving changes.");
+        return false;
     }
     QDir().mkpath(QFileInfo(m_path).absolutePath());
     QSaveFile f(m_path);

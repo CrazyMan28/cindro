@@ -903,6 +903,9 @@ bool ConstitutionRule::appliesTo(const CanonicalAction &a, qint64 nowMs) const
     if (!enabled || (effectiveAt > 0 && effectiveAt > nowMs) || (expiresAt > 0 && expiresAt <= nowMs))
         return false;
     PolicyRule filter;
+    // Applicability includes signed ancestor identities. This is only a
+    // selector; the rule's actual category determines its enforcement.
+    filter.layer = QStringLiteral("deny");
     filter.match = match;
     for (auto it = scope.begin(); it != scope.end(); ++it)
         filter.match.insert(it.key(), it.value());

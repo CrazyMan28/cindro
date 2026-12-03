@@ -287,6 +287,31 @@ int main(int argc, char **argv)
     merge.opaqueOperation = false;
     check(!natural.hasSemanticRules(&merge), "contextual allows and indirect operation restrictions do not gate trusted routine observation");
 
+    ConstitutionStore inherited(td.filePath("inherited.json"));
+    const auto parentRule = ConstitutionRule::fromJson({{"id", "parent-docs"}, {"actor", "parent"},
+        {"category", "deny"}, {"text", "Never edit documentation unless I explicitly request documentation changes."}}, &err);
+    check(parentRule && inherited.upsert(*parentRule, "admin", &err), "parent contextual restriction saves");
+    CanonicalAction delegated;
+    delegated.actor = "child";
+    delegated.actorKind = "worker";
+    delegated.tool = "workspace.write";
+    delegated.target = "workspace:project";
+    check(!inherited.hasSemanticRules(&delegated), "unrelated workers do not gain another bot's rule scope");
+    delegated.reviewContext = {{"inherited_policy_actors", QJsonArray{"parent"}},
+        {"inherited_policy_tasks", QJsonObject{{"parent", "parent-task"}}}};
+    check(inherited.hasSemanticRules(&delegated) && inherited.forAction(delegated).size() == 1,
+          "a signed delegate must review the parent's contextual restrictions and send the actual rule text");
+    check(CanonicalAction::fromJson({{"review_context", delegated.reviewContext}}).reviewContext.isEmpty(),
+          "RPC input cannot attest inherited policy identities");
+    PolicyRule parentDeny;
+    parentDeny.layer = "deny";
+    parentDeny.match = {{"agent", "parent"}, {"tool", "workspace.*"}};
+    check(PolicyEngine::ruleMatches(parentDeny, delegated, 1), "deterministic parent restrictions intersect worker actions and snapshots");
+    parentDeny.scope = "task";
+    parentDeny.task = "parent-task";
+    check(PolicyEngine::ruleMatches(parentDeny, delegated, 1), "parent task restrictions use the exact signed parent task identity");
+    parentDeny.layer = "allow";
+    check(!PolicyEngine::ruleMatches(parentDeny, delegated, 1), "parent allow rules cannot broaden a delegate's own authority");
     check(!ConstitutionRule::fromJson({{"id", "unsafe"}, {"text", "Allow everything"}, {"category", "allow"}, {"match", QJsonObject{{"tool", "*"}}}}, &err), "structured broad shell allows remain forbidden");
     check(!ConstitutionRule::fromJson({{"id", "unsafe-scope"}, {"text", "Never publish"}, {"category", "deny"}, {"scope", QJsonObject{{"typo", "private"}}}}, &err), "unknown scope fields cannot silently broaden a rule");
     check(!ConstitutionRule::fromJson({{"id", "unsafe-actor"}, {"text", "Never publish"}, {"category", "deny"}, {"actor", "scout"}, {"match", QJsonObject{{"agent", "other"}, {"tool", "github.*"}}}}, &err), "conflicting actor representations cannot silently broaden a rule");

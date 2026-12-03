@@ -7,6 +7,7 @@ No vendor inference, personal device or production deployment is involved.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 import shlex
@@ -34,6 +35,14 @@ async def smoke(d):
                        "policy.mode.set", "constitution.set", "judge.eval.run", "judge.promote"):
             result = await engine.call(method, {"mode": "Run Everything"})
             ok(error(result) == "forbidden", f"engine cannot invoke user security control {method}")
+
+        private_session = await admin.call("session.create", {"profile": "coder", "brain": "codex",
+            "title": "Private passive event regression"})
+        await admin.call("session.send", {"session_id": private_session.get("session_id"),
+            "text": "Private conversation text must never reach a shared Engine socket."})
+        await asyncio.sleep(0.2)
+        ok(not engine.events, "a connected metadata-only engine receives no private session, title or configuration broadcasts")
+        await admin.call("session.cancel", {"session_id": private_session.get("session_id")})
 
         # New reviewer credentials are isolated from every acting provider pool.
         for provider in ("openai", "anthropic", "gemini"):

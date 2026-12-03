@@ -618,9 +618,8 @@ std::optional<WorkspaceRoot> ControlServer::nativeWorkerWorkspace(const SessionR
     if (!scope.value(QStringLiteral("native_files")).toBool() || directory.isEmpty() ||
         QFileInfo(directory).canonicalFilePath() != directory)
         return std::nullopt;
-    if (access == WorkspaceAccess::Write &&
-        (m_selfPlanModeSessions.contains(row.id) || m_selfPlanModeSessions.contains(row.parentSessionId) ||
-         m_settings.agentMode() == QStringLiteral("plan")))
+    if (access == WorkspaceAccess::Write && handlePlanStatus({0, QStringLiteral("plan.status"),
+            {{QStringLiteral("session_id"), row.id}}}).result.value(QStringLiteral("restricted")).toBool())
         return std::nullopt;
     for (const auto &root : m_workspaces.rootsFor(parent->id)) {
         if (root.serverPath != directory || !m_workspaces.canAccess(root.id, parent->id, access))
@@ -698,10 +697,32 @@ CanonicalAction ControlServer::nativeToolAction(const SessionRow &row, const QSt
     action.verifiedBotId = nativeCompanionId(row);
     action.actor = localWorkspaceSession(row) ? botOf(row.id)
         : row.standingBotId.isEmpty() ? action.verifiedBotId : sessionBot(row.id);
+    if (const auto bot = botRowOf(row.id); bot && bot->kind == QStringLiteral("worker"))
+        action.actorKind = QStringLiteral("worker");
     const auto intent = effectiveIntent(row.id);
     action.source = intent.intentId.isEmpty() || (intent.expiresAt != 0 && intent.expiresAt <= QDateTime::currentMSecsSinceEpoch())
         ? QStringLiteral("unknown") : m_actionOrigins.value(row.id, intent.trigger);
     action.channel = QStringLiteral("gateway");
+    if (!intent.parentIntent.isEmpty()) {
+        QJsonArray inheritedActors;
+        QJsonObject inheritedTasks;
+        QString ancestor = row.parentSessionId;
+        QSet<QString> seen;
+        while (!ancestor.isEmpty() && !seen.contains(ancestor) && seen.size() < 8) {
+            seen.insert(ancestor);
+            const auto parent = m_store.get(ancestor);
+            if (!parent) break;
+            const auto bot = botRowOf(ancestor);
+            const QString actor = bot ? bot->id : sessionBot(ancestor);
+            if (!actor.isEmpty()) {
+                if (!inheritedActors.contains(actor)) inheritedActors.append(actor);
+                inheritedTasks.insert(actor, effectiveIntent(ancestor).intentId);
+            }
+            ancestor = parent->parentSessionId;
+        }
+        action.reviewContext.insert(QStringLiteral("inherited_policy_actors"), inheritedActors);
+        action.reviewContext.insert(QStringLiteral("inherited_policy_tasks"), inheritedTasks);
+    }
     // Discovery previews the scoped operation. Calls still validate the exact recipient or receipt.
     return action;
 }
@@ -820,20 +841,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         return fail("bad_arguments", QStringLiteral("Use only the arguments described in this tool's schema."));
     if (tool.family == Family::Planning) {
         const auto status = [this, &row] {
-            bool approved = m_planApprovedSessions.contains(row.id);
-            bool research = m_selfPlanModeSessions.contains(row.id);
-            bool inheritedResearch = false;
-            const auto envelope = effectiveIntent(row.id);
-            auto ancestor = !envelope.parentIntent.isEmpty() ? m_store.get(row.parentSessionId) : std::nullopt;
-            for (int depth = 0; ancestor && depth < 8; ++depth) {
-                approved |= m_planApprovedSessions.contains(ancestor->id);
-                inheritedResearch |= m_selfPlanModeSessions.contains(ancestor->id);
-                ancestor = m_store.get(ancestor->parentSessionId);
-            }
-            const bool restricted = research || inheritedResearch || (!approved && m_settings.agentMode() == QStringLiteral("plan"));
-            const QString source = research ? QStringLiteral("self") : inheritedResearch ? QStringLiteral("parent")
-                : approved ? QStringLiteral("approved") : restricted ? QStringLiteral("settings") : QString();
-            return QJsonObject{{QStringLiteral("restricted"), restricted}, {QStringLiteral("source"), source}};
+            return handlePlanStatus({0, QStringLiteral("plan.status"), {{QStringLiteral("session_id"), row.id}}}).result;
         };
         const QString planningMethod = QLatin1String(tool.method);
         if (planningMethod == QStringLiteral("plan.enter")) {

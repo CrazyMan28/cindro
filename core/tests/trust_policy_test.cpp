@@ -188,7 +188,37 @@ int main(int argc, char **argv)
         TrustPolicyStore store3(tmp2.path());
         check(store3.corrupt() && store3.evaluate("anything", "").action == "deny",
               "corrupt file is visible and fails closed");
-        check(store3.setDefaultAction("ask") && !store3.corrupt(), "an explicit repair restores operation");
+        check(!store3.setDefaultAction("allow") && store3.corrupt() &&
+              store3.addRule("file.read", "*", "allow").isEmpty() && !store3.save(),
+              "ordinary edits cannot clear corruption or erase unknown legacy restrictions");
+        check(f.open(QIODevice::ReadOnly) && f.readAll() == QByteArray("{not json"),
+              "failed legacy edits preserve the original damaged bytes");
+        f.close();
+        check(f.open(QIODevice::WriteOnly | QIODevice::Truncate), "known-good restore opens");
+        f.write(R"({"default":"deny","rules":[{"id":"restored","tool":"file.*","app":"*","action":"deny"}]})");
+        f.close();
+        store3.load();
+        check(!store3.corrupt() && store3.evaluate("file.read", "").ruleId == "restored",
+              "explicit known-good restoration retains restrictions and restores normal operation");
+        const QJsonArray malformed{
+            QJsonObject{{"id", "bad"}, {"tool", 42}, {"app", "*"}, {"action", "allow"}},
+            QJsonObject{{"id", "bad"}, {"tool", "file.*"}, {"app", QJsonArray{}}, {"action", "allow"}},
+            QJsonObject{{"id", "bad"}, {"tool", "file.*"}, {"action", "allow"}, {"scope", "private"}},
+            QJsonObject{{"id", 5}, {"tool", "file.*"}, {"action", "allow"}}};
+        for (const auto &rule : malformed) {
+            f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+            f.write(QJsonDocument(QJsonObject{{"default", "deny"}, {"rules", QJsonArray{rule}}}).toJson());
+            f.close();
+            store3.load();
+            check(store3.corrupt() && store3.evaluate("file.read", "").action == "deny",
+                  "malformed legacy constraints cannot suppress a restrictive default");
+        }
+        f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+        const auto duplicate = QJsonObject{{"id", "duplicate"}, {"tool", "*"}, {"app", "*"}, {"action", "deny"}};
+        f.write(QJsonDocument(QJsonObject{{"default", "deny"}, {"rules", QJsonArray{duplicate, duplicate}}}).toJson());
+        f.close();
+        store3.load();
+        check(store3.corrupt(), "duplicate legacy identities fail closed");
     }
     {
         QTemporaryDir isolated;

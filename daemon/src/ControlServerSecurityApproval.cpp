@@ -89,16 +89,8 @@ bool ControlServer::requiresHostSecurityProof(const Request &req) const
                           rule.value(QStringLiteral("layer")) == QStringLiteral("ask")))
             return false;
     }
-    if (method == QStringLiteral("constitution.set")) {
-        const auto rule = req.params.value(QStringLiteral("rule")).toObject();
-        bool replaces = false;
-        for (const auto &known : m_constitution.allRules())
-            replaces |= known.toObject().value(QStringLiteral("id")) == rule.value(QStringLiteral("id"));
-        if (!replaces && rule.value(QStringLiteral("enabled")).toBool(true) &&
-            (rule.value(QStringLiteral("category")) == QStringLiteral("deny") ||
-             rule.value(QStringLiteral("category")) == QStringLiteral("ask")))
-            return false;
-    }
+    // An NL rule's category is not proof that its arbitrary text only
+    // restricts behavior. All NL policy writes need independent authorization.
     // These are withdrawal/independently proof-gated paths. They must remain
     // available to stop or recover from a hostile host process.
     static const QSet<QString> exempt{QStringLiteral("grants.revoke"), QStringLiteral("devices.revoke"),

@@ -3280,8 +3280,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
     }();
 
     // Provider sandboxing and Cindro tool policy both remain active in Plan Mode.
-    const bool planMode = m_selfPlanModeSessions.contains(row.id) ||
-        (!m_planApprovedSessions.contains(row.id) && m_settings.agentMode() == QStringLiteral("plan"));
+    const bool planMode = handlePlanStatus({0, QStringLiteral("plan.status"),
+        {{QStringLiteral("session_id"), row.id}}}).result.value(QStringLiteral("restricted")).toBool();
 
     // E44.04: the GLOBAL :8794 engine drives the user's REAL screen. It used to
     // be injected for EVERY coworker session without a nested desk (incl. the
@@ -6552,23 +6552,26 @@ Response ControlServer::handlePlanExit(const Request &req)
 Response ControlServer::handlePlanStatus(const Request &req)
 {
     const QString sessionId = req.params.value(QStringLiteral("session_id")).toString();
-    QJsonObject r;
-    // A voluntary research restriction wins even within a signed plan. Leaving
-    // that self-restriction restores the reviewed task without a second ask.
-    if (!sessionId.isEmpty() && m_selfPlanModeSessions.contains(sessionId)) {
-        r.insert(QStringLiteral("restricted"), true);
-        r.insert(QStringLiteral("source"), QStringLiteral("self"));
-    } else if (!sessionId.isEmpty() && m_planApprovedSessions.contains(sessionId)) {
-        r.insert(QStringLiteral("restricted"), false);
-        r.insert(QStringLiteral("source"), QStringLiteral("approved"));
-    } else if (m_settings.agentMode() == QStringLiteral("plan")) {
-        r.insert(QStringLiteral("restricted"), true);
-        r.insert(QStringLiteral("source"), QStringLiteral("settings"));
-    } else {
-        r.insert(QStringLiteral("restricted"), false);
-        r.insert(QStringLiteral("source"), QString());
+    bool approved = m_planApprovedSessions.contains(sessionId);
+    const bool ownResearch = m_selfPlanModeSessions.contains(sessionId);
+    bool inheritedResearch = false;
+    const auto intent = effectiveIntent(sessionId);
+    // Only the verified current delegation chain can inherit a signed plan.
+    // An arbitrary caller-supplied parent/session identifier grants nothing.
+    if (!intent.intentId.isEmpty() && !intent.parentIntent.isEmpty()) {
+        const auto child = m_store.get(sessionId);
+        auto ancestor = child ? m_store.get(child->parentSessionId) : std::nullopt;
+        for (int depth = 0; ancestor && depth < 8; ++depth) {
+            approved |= m_planApprovedSessions.contains(ancestor->id);
+            inheritedResearch |= m_selfPlanModeSessions.contains(ancestor->id);
+            ancestor = m_store.get(ancestor->parentSessionId);
+        }
     }
-    return Response::success(req.id, r);
+    const bool settingsPlan = m_settings.agentMode() == QStringLiteral("plan");
+    const bool restricted = ownResearch || inheritedResearch || (!approved && settingsPlan);
+    const QString source = ownResearch ? QStringLiteral("self") : inheritedResearch ? QStringLiteral("parent") :
+        !approved && settingsPlan ? QStringLiteral("settings") : approved ? QStringLiteral("approved") : QString();
+    return Response::success(req.id, {{QStringLiteral("restricted"), restricted}, {QStringLiteral("source"), source}});
 }
 
 Response ControlServer::handlePlanApprove(const Request &req)
@@ -9376,7 +9379,7 @@ void ControlServer::broadcastAuthEvent(const QString &challengeId, const QString
     frame.insert(QStringLiteral("data"), data);
     const QString payload =
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
-    for (QWebSocket *client : std::as_const(m_clients))
+    for (QWebSocket *client : std::as_const(m_adminClients))
         client->sendTextMessage(payload);
     emit adminEvent(QStringLiteral("auth.event"), data); // E43: remote desktop clients too
 }
@@ -9394,7 +9397,7 @@ void ControlServer::broadcastSessionOpened(const QString &sessionId, const QStri
     frame.insert(QStringLiteral("data"), data);
     const QString payload =
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
-    for (QWebSocket *client : std::as_const(m_clients))
+    for (QWebSocket *client : std::as_const(m_adminClients))
         client->sendTextMessage(payload);
 }
 
@@ -12716,7 +12719,7 @@ void ControlServer::broadcastTuiLayoutChanged()
     frame.insert(QStringLiteral("data"), data);
     const QString payload =
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
-    for (QWebSocket *client : std::as_const(m_clients))
+    for (QWebSocket *client : std::as_const(m_adminClients))
         client->sendTextMessage(payload);
     // Custom pages are part of the merged surface manifest too.
     broadcastUiManifestChanged();
@@ -12741,7 +12744,7 @@ void ControlServer::broadcastUiManifestChanged()
     frame.insert(QStringLiteral("data"), QJsonObject{});
     const QString payload =
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
-    for (QWebSocket *client : std::as_const(m_clients))
+    for (QWebSocket *client : std::as_const(m_adminClients))
         client->sendTextMessage(payload);
 }
 
@@ -14246,7 +14249,7 @@ void ControlServer::broadcastProxmoxOpApproval(const QString &sessionId,
     frame.insert(QStringLiteral("data"), data);
     const QString payload =
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
-    for (QWebSocket *client : std::as_const(m_clients))
+    for (QWebSocket *client : std::as_const(m_adminClients))
         client->sendTextMessage(payload);
 }
 
@@ -14320,7 +14323,7 @@ Response ControlServer::handleProxmoxOpLayoutSet(const Request &req)
     frame.insert(QStringLiteral("data"), QJsonObject{});
     const QString payload =
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
-    for (QWebSocket *client : std::as_const(m_clients))
+    for (QWebSocket *client : std::as_const(m_adminClients))
         client->sendTextMessage(payload);
     return Response::success(req.id, out);
 }
@@ -16142,7 +16145,7 @@ void ControlServer::broadcastSessionEvent(const QString &sessionId, const Normal
     const bool setup = sessionId == m_onboarding.value(QStringLiteral("session_id")).toString();
     const bool managedWorker = m_memSettings.value(QStringLiteral("worker_workspaces")).toObject()
         .value(sessionId).toObject().value(QStringLiteral("native_actions")).toBool();
-    for (QWebSocket *client : std::as_const(m_clients)) {
+    for (QWebSocket *client : std::as_const(m_adminClients)) {
         if ((setup || managedWorker || ev.kind == NormalizedBrainEvent::Kind::WidgetState ||
              ev.kind == NormalizedBrainEvent::Kind::Attachment) && !m_adminClients.contains(client))
             continue;
@@ -16521,10 +16524,26 @@ PolicyContext ControlServer::buildPolicyContext()
 Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId, bool dryRun)
 {
     PolicyContext ctx = buildPolicyContext();
-    ctx.semanticRulesApplicable = m_constitution.hasSemanticRules(&a, ctx.nowMs);
     ctx.judgeShadow = ctx.judgeShadow || !judgeActivationValid();
     const IntentEnvelope envelope = effectiveIntent(sessionId);
     const IntentEnvelope *intent = envelope.intentId.isEmpty() ? nullptr : &envelope;
+    a.reviewContext.remove(QStringLiteral("inherited_policy_actors"));
+    a.reviewContext.remove(QStringLiteral("inherited_policy_tasks"));
+    if (intent && !intent->parentIntent.isEmpty()) {
+        QJsonArray identities;
+        QJsonObject tasks;
+        const auto child = m_store.get(sessionId);
+        auto ancestor = child ? m_store.get(child->parentSessionId) : std::nullopt;
+        for (int depth = 0; ancestor && depth < 8; ++depth) {
+            const auto bot = botRowOf(ancestor->id);
+            const QString actor = bot ? bot->id : sessionBot(ancestor->id);
+            identities.append(actor);
+            tasks.insert(actor, effectiveIntent(ancestor->id).intentId);
+            ancestor = m_store.get(ancestor->parentSessionId);
+        }
+        a.reviewContext.insert(QStringLiteral("inherited_policy_actors"), identities);
+        a.reviewContext.insert(QStringLiteral("inherited_policy_tasks"), tasks);
+    }
     if (!sessionId.isEmpty()) {
         ctx.unattended = !intent || intent->unattended();
         ctx.taskContextIncomplete = intent && !intent->unattended() &&
@@ -16579,26 +16598,8 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
     };
     // E08.05: a session in Plan mode (global agent_mode=plan, or the agent put
     // itself in plan) is Plan for the engine too, until Approve & Build.
-    bool planApproved = m_planApprovedSessions.contains(sessionId);
-    bool researchOnly = m_selfPlanModeSessions.contains(sessionId);
-    // A worker may inherit the current task's signed parent plan, but cannot
-    // escape a parent's voluntary research restriction. effectiveIntent has
-    // already verified every signature and current parent-intent link.
-    if (intent && !intent->parentIntent.isEmpty()) {
-        QString ancestor = sessionId;
-        QSet<QString> seen;
-        while (!ancestor.isEmpty() && !seen.contains(ancestor) && seen.size() < 32) {
-            seen.insert(ancestor);
-            const auto child = m_store.get(ancestor);
-            ancestor = child ? child->parentSessionId : QString();
-            if (ancestor.isEmpty())
-                break;
-            planApproved |= m_planApprovedSessions.contains(ancestor);
-            researchOnly |= m_selfPlanModeSessions.contains(ancestor);
-        }
-    }
-    if (!sessionId.isEmpty() && (researchOnly ||
-        (!planApproved && m_settings.agentMode() == QStringLiteral("plan"))))
+    if (!sessionId.isEmpty() && handlePlanStatus({0, QStringLiteral("plan.status"),
+        {{QStringLiteral("session_id"), sessionId}}}).result.value(QStringLiteral("restricted")).toBool())
         ctx.sessionMode = QStringLiteral("Plan");
     // E12.02 / E12.03: a session on a vault-bound profile (where logins happen)
     // can never read the page (eval / raw CDP / DOM snapshot / devtools), and no
@@ -16705,6 +16706,7 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
     }
     if (a.source == QStringLiteral("user") && ctx.unattended)
         a.source = intent ? intent->trigger : QStringLiteral("no_current_intent");
+    ctx.semanticRulesApplicable = m_constitution.hasSemanticRules(&a, ctx.nowMs);
     Decision d = PolicyEngine::decide(a, ctx);
     if (intent)
         d.taskId = intent->intentId;
@@ -16740,6 +16742,8 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
             recent.append(history.at(i));
         const auto bot = botRowOf(sessionId);
         const qint64 bucket = ctx.nowMs / 3600000;
+        const auto inheritedActors = a.reviewContext.value(QStringLiteral("inherited_policy_actors"));
+        const auto inheritedTasks = a.reviewContext.value(QStringLiteral("inherited_policy_tasks"));
         a.reviewContext = {{QStringLiteral("bot_role"), bot ? bot->kind : a.actorKind},
             {QStringLiteral("stage"), bot ? bot->stage : a.stage},
             {QStringLiteral("policy_mode"), PolicyEngine::effectiveMode(ctx)},
@@ -16749,6 +16753,10 @@ Decision ControlServer::decideAction(CanonicalAction a, const QString &sessionId
             {QStringLiteral("recent_policy_decisions"), recent},
             {QStringLiteral("hourly_consequential_operations"), ctx.cumulative.value(a.actor + QLatin1Char(':') + QString::number(bucket))},
             {QStringLiteral("hourly_limit"), ctx.cumulativeLimit}};
+        if (!inheritedActors.toArray().isEmpty()) {
+            a.reviewContext.insert(QStringLiteral("inherited_policy_actors"), inheritedActors);
+            a.reviewContext.insert(QStringLiteral("inherited_policy_tasks"), inheritedTasks);
+        }
         QJsonArray grants;
         for (const auto &grant : ctx.standing)
             if (grant.matches(a, ctx.nowMs) && grants.size() < 4)

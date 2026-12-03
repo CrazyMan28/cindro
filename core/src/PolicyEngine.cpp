@@ -466,6 +466,24 @@ bool PolicyEngine::globMatch(const QString &glob, const QString &s)
 
 bool PolicyEngine::ruleMatches(const PolicyRule &r, const CanonicalAction &a, qint64 nowMs)
 {
+    // Core attaches these identities only after validating the current signed
+    // delegation chain. fromJson never accepts reviewContext. Restrictions
+    // intersect the ancestors; their allow rules cannot widen a worker grant.
+    const auto ancestors = a.reviewContext.value(QStringLiteral("inherited_policy_actors")).toArray();
+    if (!ancestors.isEmpty() && r.layer != QStringLiteral("allow")) {
+        auto view = a;
+        view.reviewContext.remove(QStringLiteral("inherited_policy_actors"));
+        view.reviewContext.remove(QStringLiteral("inherited_policy_tasks"));
+        if (ruleMatches(r, view, nowMs)) return true;
+        const auto tasks = a.reviewContext.value(QStringLiteral("inherited_policy_tasks")).toObject();
+        for (const auto &entry : ancestors) {
+            view.actor = entry.toString();
+            view.actorKind = QStringLiteral("agent");
+            view.task = tasks.value(view.actor).toString();
+            if (!view.actor.isEmpty() && ruleMatches(r, view, nowMs)) return true;
+        }
+        return false;
+    }
     if (r.expiresAt > 0 && nowMs > r.expiresAt)
         return false;
     if (r.scope == QStringLiteral("task") && !r.task.isEmpty() && r.task != a.task)
