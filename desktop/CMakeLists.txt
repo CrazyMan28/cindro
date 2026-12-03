@@ -244,7 +244,7 @@ endif()
 qt_add_executable(frame_provider_test tests/frame_provider_test.cpp)
 target_link_libraries(frame_provider_test PRIVATE Qt6::Gui Qt6::Quick)
 add_test(NAME frame_provider_test COMMAND frame_provider_test)
-include(tests/runtime.cmake)
+add_subdirectory(tests)
 set_tests_properties(frame_provider_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
 
 # E18.14: every redesigned page loads offscreen with --demo with zero QML

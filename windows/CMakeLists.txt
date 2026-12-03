@@ -408,4 +408,4 @@ target_compile_options(cindro-sidebar PRIVATE ${FORCE_INCLUDE_FLAGS})
 set_target_properties(cindro-sidebar PROPERTIES WIN32_EXECUTABLE TRUE)
 
 enable_testing()
-include(${DESKTOP_DIR}/tests/runtime.cmake)
+add_subdirectory(${DESKTOP_DIR}/tests ${CMAKE_CURRENT_BINARY_DIR}/runtime-tests)

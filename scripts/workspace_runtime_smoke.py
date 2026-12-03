@@ -50,10 +50,13 @@ async def verify(d, sidebar):
         wrong_id = identity["device_id"]
         manifest = await wrong.call("workspace.manifest", {"bot": "exec"})
         assert manifest.get("__error__", {}).get("code") == "unknown_method", manifest
+        live = await wrong.call("desktop.watch", {"bot_id": "exec", "mode": "live", "width": 1600})
+        assert live.get("__error__", {}).get("code") == "forbidden", live
         row = next(row for row in (await admin.call("devices.overview"))["devices"] if row["id"] == wrong_id)
         assert row["role"] == "phone", row
         await wrong.close()
         ok(True, "Default pairing command reproduces workspace.manifest unknown_method; hello cannot elevate phone role")
+        ok(True, "The same phone role rejects expanded desktop watches, explaining cached thumbnails followed by a blank view")
 
         issued = json.loads(await process(sys.executable, pair_cli, "--config-dir", d.cfg, "--desktop", "--json"))
         assert issued["desktop"]["role"] == "client", issued

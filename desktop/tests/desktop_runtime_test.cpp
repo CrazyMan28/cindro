@@ -164,19 +164,24 @@ int main(int argc, char **argv)
     for (int cycle = 0; cycle < 8; ++cycle) {
         big->setProperty("open", true);
         REQUIRE(until([&] { return expanded->property("live").toBool() && expanded->property("imageWidth").toInt() >= 1400; }));
+        REQUIRE(until([&] {
+            const QImage rendered = window.grabWindow();
+            return !rendered.isNull() && qGray(rendered.pixel(rendered.width() / 2, rendered.height() / 2)) > 230;
+        }));
         REQUIRE(requestedQuality >= 80);
         const int before = captures;
         big->setProperty("open", false);
         REQUIRE(until([&] { return requestedWidth == 320 && captures > before; }));
         REQUIRE(thumb->property("live").toBool());
     }
-    thumb->setProperty("active", false);
     // Recreate the provider slot: image sequence URLs must not alias an old slot.
     const int oldSequence = bridge.botDesktopSeq("exec");
+    thumb->setProperty("active", false);
     big->setProperty("open", true);
     big->setProperty("open", false);
     big->setProperty("open", true);
-    REQUIRE(until([&] { return expanded->property("live").toBool() && bridge.botDesktopSeq("exec") > oldSequence; }));
+    REQUIRE(until([&] { return expanded->property("live").toBool(); }));
+    REQUIRE(bridge.botDesktopSeq("exec") > oldSequence);
     // A packaged client accepts an older Core's negotiated cap instead of
     // throwing every successful watch away and remaining blank forever.
     cap = 960;
