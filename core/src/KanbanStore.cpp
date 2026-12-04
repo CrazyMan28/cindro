@@ -344,6 +344,10 @@ bool KanbanStore::migrate()
                        "thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, state TEXT NOT NULL,"
                        "PRIMARY KEY(task_id,revision))"),
     });
+    mig.addStep(6, QStringLiteral("record applied revision authority"), [](QSqlDatabase &db, QString *err) {
+        return SchemaMigrator::addColumnIfMissing(db, QStringLiteral("task_revision_delivery"),
+            QStringLiteral("applied_intent"), QStringLiteral("TEXT NOT NULL DEFAULT ''"), err);
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -1093,15 +1097,37 @@ bool KanbanStore::recoverRevisionDeliveries()
     return isOpen() && QSqlQuery(m_db).exec(QStringLiteral("UPDATE task_revision_delivery SET state='unconfirmed' WHERE state='pending'"));
 }
 
+bool KanbanStore::applyRunningRevision(const QString &id, qint64 revision, const QString &sessionId,
+                                       const QString &threadId, const QString &turnId, const QString &signedIntentId)
+{
+    if (!isOpen() || signedIntentId.trimmed().isEmpty() || signedIntentId.size() > 256 || !m_db.transaction())
+        return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE task_revision_delivery SET state='applied',applied_intent=? "
+        "WHERE task_id=? AND revision=? AND session_id=? AND thread_id=? AND turn_id=? AND state='accepted' "
+        "AND EXISTS(SELECT 1 FROM work_queue WHERE id=task_revision_delivery.task_id "
+        "AND context_revision=task_revision_delivery.revision AND session_id=task_revision_delivery.session_id AND status='running')"));
+    q.addBindValue(signedIntentId); q.addBindValue(id); q.addBindValue(revision); q.addBindValue(sessionId);
+    q.addBindValue(threadId); q.addBindValue(turnId);
+    if (!q.exec() || q.numRowsAffected() != 1) { m_db.rollback(); return false; }
+    QSqlQuery audit(m_db);
+    audit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) VALUES(?,?,?,?,?)"));
+    audit.addBindValue(id); audit.addBindValue(QDateTime::currentMSecsSinceEpoch()); audit.addBindValue(QStringLiteral("daemon"));
+    audit.addBindValue(QStringLiteral("context_delivery_applied")); audit.addBindValue(QString::number(revision));
+    if (!audit.exec() || !m_db.commit()) { m_db.rollback(); return false; }
+    return true;
+}
+
 std::optional<QJsonObject> KanbanStore::revisionDelivery(const QString &id, qint64 revision)
 {
     if (!isOpen()) return std::nullopt;
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT session_id,thread_id,turn_id,state FROM task_revision_delivery WHERE task_id=? AND revision=?"));
+    q.prepare(QStringLiteral("SELECT session_id,thread_id,turn_id,state,applied_intent FROM task_revision_delivery WHERE task_id=? AND revision=?"));
     q.addBindValue(id); q.addBindValue(revision);
     if (!q.exec() || !q.next()) return std::nullopt;
     return QJsonObject{{QStringLiteral("session_id"), q.value(0).toString()}, {QStringLiteral("thread_id"), q.value(1).toString()},
-                       {QStringLiteral("turn_id"), q.value(2).toString()}, {QStringLiteral("state"), q.value(3).toString()}};
+                       {QStringLiteral("turn_id"), q.value(2).toString()}, {QStringLiteral("state"), q.value(3).toString()},
+                       {QStringLiteral("applied_intent"), q.value(4).toString()}};
 }
 
 std::optional<bool> KanbanStore::hasRevisionHold(const QString &sessionId)

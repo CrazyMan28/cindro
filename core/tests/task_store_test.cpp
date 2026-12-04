@@ -137,6 +137,19 @@ int main(int argc, char **argv)
           !st.stageRunningRevision(acceptedRevision, 1, QStringLiteral("worker-2"), QStringLiteral("thread-2"),
                                    QStringLiteral("turn-2"), QStringLiteral("another change"), QStringLiteral("admin")),
           "only an exact acknowledgment is recorded and accepted delivery remains held until safely applied");
+    check(!st.applyRunningRevision(acceptedRevision, 1, QStringLiteral("worker-2"), QStringLiteral("thread-2"),
+                                   QStringLiteral("wrong-turn"), QStringLiteral("signed-new-intent")) &&
+          !st.applyRunningRevision(acceptedRevision, 1, QStringLiteral("worker-2"), QStringLiteral("thread-2"),
+                                   QStringLiteral("turn-2"), QString()) &&
+          st.hasRevisionHold(QStringLiteral("worker-2")) == std::optional<bool>(true),
+          "wrong turn or missing authority cannot release an accepted correction");
+    check(st.applyRunningRevision(acceptedRevision, 1, QStringLiteral("worker-2"), QStringLiteral("thread-2"),
+                                  QStringLiteral("turn-2"), QStringLiteral("signed-new-intent")) &&
+          st.revisionDelivery(acceptedRevision, 1).value_or(QJsonObject()).value(QStringLiteral("applied_intent")) == QStringLiteral("signed-new-intent") &&
+          st.hasRevisionHold(QStringLiteral("worker-2")) == std::optional<bool>(false) &&
+          !st.applyRunningRevision(acceptedRevision, 1, QStringLiteral("worker-2"), QStringLiteral("thread-2"),
+                                   QStringLiteral("turn-2"), QStringLiteral("signed-new-intent")),
+          "a matching accepted correction records its new authority and releases exactly once");
     const QString stoppedRevision = st.create(spec("stopped revision fixture", "user"));
     st.updateStatus(stoppedRevision, QStringLiteral("running"));
     st.setSession(stoppedRevision, QStringLiteral("worker-3"));
@@ -145,6 +158,16 @@ int main(int argc, char **argv)
           st.cancel(stoppedRevision) &&
           !st.acknowledgeRunningRevision(stoppedRevision, 1, QStringLiteral("worker-3"), QStringLiteral("thread-3"), QStringLiteral("turn-3")),
           "a stopped task cannot accept a late provider acknowledgment");
+    const QString stoppedAfterAck = st.create(spec("stopped after acknowledgment", "user"));
+    st.updateStatus(stoppedAfterAck, QStringLiteral("running"));
+    st.setSession(stoppedAfterAck, QStringLiteral("worker-4"));
+    check(st.stageRunningRevision(stoppedAfterAck, 0, QStringLiteral("worker-4"), QStringLiteral("thread-4"),
+                                  QStringLiteral("turn-4"), QStringLiteral("new detail"), QStringLiteral("admin")) &&
+          st.acknowledgeRunningRevision(stoppedAfterAck, 1, QStringLiteral("worker-4"), QStringLiteral("thread-4"), QStringLiteral("turn-4")) &&
+          st.cancel(stoppedAfterAck) &&
+          !st.applyRunningRevision(stoppedAfterAck, 1, QStringLiteral("worker-4"), QStringLiteral("thread-4"),
+                                   QStringLiteral("turn-4"), QStringLiteral("signed-new-intent")),
+          "a stopped task cannot apply an earlier provider acknowledgment");
     {
         TaskStore second;
         check(second.open(db, QStringLiteral("delivery-reopen")) && second.recoverRevisionDeliveries() &&

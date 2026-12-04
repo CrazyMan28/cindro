@@ -170,6 +170,10 @@ public:
                               const QString &threadId, const QString &turnId, const QString &text, const QString &actor);
     bool acknowledgeRunningRevision(const QString &id, qint64 revision, const QString &sessionId,
                                     const QString &threadId, const QString &turnId);
+    // Caller must first validate and durably persist the new signed intent and
+    // settle all work under the old authority; this is only the final CAS.
+    bool applyRunningRevision(const QString &id, qint64 revision, const QString &sessionId,
+                              const QString &threadId, const QString &turnId, const QString &signedIntentId);
     bool recoverRevisionDeliveries();
     std::optional<QJsonObject> revisionDelivery(const QString &id, qint64 revision);
     std::optional<bool> hasRevisionHold(const QString &sessionId);
