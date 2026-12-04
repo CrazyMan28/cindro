@@ -12181,6 +12181,10 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
             }
             if (tree.size() > 512)
                 return Response::failure(req.id, QStringLiteral("still_running"), QStringLiteral("The task has too many linked workers to review safely."));
+            for (const QString &owner : std::as_const(m_gatewayCallsInFlight))
+                if (tree.contains(owner))
+                    return Response::failure(req.id, QStringLiteral("actions_unsettled"),
+                        QStringLiteral("Wait for the task's in-flight tool calls to finish before clearing its correction hold."));
             for (const QString &sid : std::as_const(tree)) {
                 const auto session = m_store.get(sid);
                 const auto childActions = m_actions.hasUnsettledWork(sid);
@@ -20382,7 +20386,23 @@ void ControlServer::onGatewayConnection()
                 m_gatewayHttpSessions.insert(id, {tok, now, {}});
                 sessionHeader = "Mcp-Session-Id: " + id.toLatin1() + "\r\n";
             }
-            const auto send = [reply, sessionHeader](const QJsonObject &out) {
+            const bool toolCall = rpc.value(QStringLiteral("method")) == QStringLiteral("tools/call");
+            quint64 callId = 0;
+            if (toolCall) {
+                int sessionCalls = 0;
+                for (const QString &owner : std::as_const(m_gatewayCallsInFlight))
+                    if (owner == sid) ++sessionCalls;
+                if (sessionCalls >= 32 || m_gatewayCallsInFlight.size() >= 512)
+                    return reply(400, R"({"error":"too_many_in_flight_calls"})");
+                do { ++m_nextGatewayCallId; } while (!m_nextGatewayCallId || m_gatewayCallsInFlight.contains(m_nextGatewayCallId));
+                callId = m_nextGatewayCallId;
+                m_gatewayCallsInFlight.insert(callId, sid);
+            }
+            const auto completed = std::make_shared<bool>(false);
+            const auto send = [this, reply, sessionHeader, callId, completed](const QJsonObject &out) {
+                if (*completed) return;
+                *completed = true;
+                if (callId) m_gatewayCallsInFlight.remove(callId);
                 reply(200, QJsonDocument(out).toJson(QJsonDocument::Compact), sessionHeader);
             };
             const QJsonObject out = gatewayHandle(sid, rpc, send);
@@ -21359,7 +21379,8 @@ Response ControlServer::dispatchGateway(const Request &req)
     const bool human = actor == QStringLiteral("admin") || actor.startsWith(QStringLiteral("device:"));
     if (m == QStringLiteral("mcp.gateway.status"))
         return Response::success(req.id, QJsonObject{{QStringLiteral("port"), m_gatewayPort},
-                                                     {QStringLiteral("sessions"), int(m_gatewayTokenBySession.size())}});
+                                                     {QStringLiteral("sessions"), int(m_gatewayTokenBySession.size())},
+                                                     {QStringLiteral("in_flight_calls"), int(m_gatewayCallsInFlight.size())}});
     if (!human)
         return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("forbidden: MCP Studio is the user's"));
     if (m == QStringLiteral("mcp.provider.self.configure") || m == QStringLiteral("mcp.provider.self.status") ||

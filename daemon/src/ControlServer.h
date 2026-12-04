@@ -1279,6 +1279,8 @@ private:
     int m_gatewayPort = 0;
     QHash<QString, QString> m_gatewayTokens;            // token -> session id (audience)
     QHash<QString, QString> m_gatewayTokenBySession;
+    QHash<quint64, QString> m_gatewayCallsInFlight; // retained until the operation callback completes
+    quint64 m_nextGatewayCallId = 0;
     QHash<QString, QJsonObject> m_sessionDiagnostics;
     Response handleSessionDiagnostics(const Request &req);
     QJsonObject m_toolPins;                             // "server/tool" -> {schema_hash, approved_at, state}

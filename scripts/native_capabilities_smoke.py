@@ -8,9 +8,12 @@ from datetime import datetime, timedelta, timezone
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import sqlite3
 import threading
+import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from onboarding_smoke import FIXTURE, history, start, turn, until
 from smoke_lib import Daemon, approval_phone, control, find_jarvisd, finish, ok, pair_device
@@ -346,6 +349,7 @@ async def run(daemon, server):
         thread = await call(specialist, "inbox_thread", {"thread": sent["thread"]})
         ok(any(item["id"] == sent["id"] for item in thread.get("messages", [])),
            "the inbox thread is visible to its recipient")
+        await turn(adm, associated["session_id"], "Please review and respond to the teammate's message.")
         ack = await call(specialist, "inbox_ack", {"id": sent["id"]})
         ok(isinstance(ack, dict) and not ack.get("approval_id"), "teammate acknowledgements run within existing permissions")
         response = await call(specialist, "inbox_send", {"to": "exec", "kind": "result",
@@ -420,9 +424,45 @@ async def run(daemon, server):
     server.block = True
     in_flight = asyncio.create_task(call(auth, "canvas_courses"))
     ok(await asyncio.to_thread(server.waiting.wait, 10), "connector request reached the test server")
+    active = await adm.call("mcp.gateway.status")
+    ok(active.get("in_flight_calls", 0) >= 1, "gateway tracks a connector call until its upstream operation completes", active)
+    url = urlsplit(auth["url"])
+    reader, writer = await asyncio.open_connection(url.hostname, url.port)
+    body = json.dumps({"jsonrpc":"2.0", "id":17, "method":"tools/call",
+                       "params":{"name":"native__canvas_courses", "arguments":{}}}).encode()
+    writer.write((f"POST {url.path} HTTP/1.1\r\nHost: {url.netloc}\r\nAuthorization: Bearer {auth['token']}\r\n"
+                  f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode() + body)
+    await writer.drain()
+    async def two_calls():
+        return await adm.call("mcp.gateway.status")
+    ok(bool(await until(two_calls, lambda value: value.get("in_flight_calls", 0) >= 2, 10)),
+       "a second connector call is tracked independently")
+    writer.close()
+    await writer.wait_closed()
+    active = await adm.call("mcp.gateway.status")
+    ok(active.get("in_flight_calls", 0) >= 2, "client disconnect does not declare an upstream call finished", active)
+    pending_task = await adm.call("task.create", {"title":"Gateway hold fixture", "prompt":"Inspect the pending connector call",
+        "spec":{"not_before":int(time.time() * 1000) + 120000}})
+    task_id = pending_task["id"]
+    database = Path(daemon.home, ".local/share/jarvis/jarvis.db")
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE work_queue SET status='execution_unconfirmed',session_id=? WHERE id=?", (sid, task_id))
+        db.execute("INSERT INTO task_revision_delivery(task_id,revision,session_id,thread_id,turn_id,state) VALUES(?,?,?,?,?,?)",
+                   (task_id, 1, sid, "fixture-thread", "fixture-turn", "unconfirmed"))
+    held_review = await adm.call("task.reconcile", {"id":task_id, "confirmed_stopped":True})
+    ok(held_review.get("__error__", {}).get("code") == "actions_unsettled" and
+       "in-flight tool calls" in held_review["__error__"].get("message", ""),
+       "a disconnected but unfinished connector call prevents releasing a revision hold", held_review)
     await adm.call("connector.ungrant", {"bot": "exec", "scope": "canvas.read"})
     server.release.set()
     ok(isinstance(await in_flight, str), "a revoked connector grant blocks an in-flight response")
+    async def no_calls():
+        return await adm.call("mcp.gateway.status")
+    settled = await until(no_calls, lambda value: value.get("in_flight_calls") == 0, 10)
+    ok(bool(settled), "completed gateway calls release their in-flight records", settled)
+    with sqlite3.connect(database) as db:
+        db.execute("DELETE FROM task_revision_delivery WHERE task_id=?", (task_id,))
+        db.execute("UPDATE work_queue SET status='cancelled' WHERE id=?", (task_id,))
     ok("native__canvas_courses" not in await catalog(auth) and isinstance(await call(auth, "canvas_courses"), str),
        "revocation updates both catalog and direct calls")
     await adm.call("onboarding.suspend")
