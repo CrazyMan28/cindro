@@ -1422,6 +1422,7 @@ private:
     QJsonObject actionForWorker(const ActionRow &action);
     bool claimNativeAction(const ActionRow &action, const QJsonObject &dispatchBinding = {});
     bool revisionAdmissionBlocked(const QString &sessionId);
+    bool revisionTreeQuiescent(const QString &root, bool allowRootBusy, QSet<QString> *tree, QString *reason);
     void cancelActionTask(const QString &sessionId);
     bool sendStructuredTurn(const QString &sessionId, const QJsonArray &events, QString *error = nullptr);
     bool enqueueStructuredEvent(const QString &sessionId, const QString &eventId, const QJsonObject &event);

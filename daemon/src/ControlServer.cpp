@@ -12165,42 +12165,10 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         if (!revisionHeld)
             return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Could not check task correction delivery."));
         if (*revisionHeld) {
-            const auto sessions = m_store.listChecked();
-            if (!sessions || sessions->size() > 4096)
-                return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Could not verify the task's worker tree."));
-            QSet<QString> tree{w->sessionId};
-            bool changed = true;
-            while (changed && tree.size() <= 512) {
-                changed = false;
-                for (const auto &session : *sessions) {
-                    if (!session.parentSessionId.isEmpty() && tree.contains(session.parentSessionId) && !tree.contains(session.id)) {
-                        tree.insert(session.id);
-                        changed = true;
-                    }
-                }
-            }
-            if (tree.size() > 512)
-                return Response::failure(req.id, QStringLiteral("still_running"), QStringLiteral("The task has too many linked workers to review safely."));
-            for (const QString &owner : std::as_const(m_gatewayCallsInFlight))
-                if (tree.contains(owner))
-                    return Response::failure(req.id, QStringLiteral("actions_unsettled"),
-                        QStringLiteral("Wait for the task's in-flight tool calls to finish before clearing its correction hold."));
-            for (const QString &sid : std::as_const(tree)) {
-                const auto session = m_store.get(sid);
-                const auto childActions = m_actions.hasUnsettledWork(sid);
-                const auto heldTurn = m_team.heldExists(QStringLiteral("pending_turn"), sid);
-                const Brain *worker = m_brains.value(sid, nullptr);
-                bool approval = false;
-                for (auto it = m_pendingApprovals.cbegin(); it != m_pendingApprovals.cend(); ++it)
-                    approval = approval || it->sessionId == sid;
-                if (!session || !childActions || *childActions || !heldTurn || *heldTurn || approval ||
-                    (worker && worker->isBusy()) || m_activeNativeWorkers.contains(sid) ||
-                    m_pendingTurns.contains(sid) || m_injectionHeld.contains(sid) ||
-                    session->state == QStringLiteral("worker_uncertain") || session->state == QStringLiteral("running") ||
-                    session->state == QStringLiteral("waiting_action"))
-                    return Response::failure(req.id, QStringLiteral("actions_unsettled"),
-                        QStringLiteral("Stop and review this task's linked workers and pending actions before clearing its correction hold."));
-            }
+            QSet<QString> tree;
+            QString reason;
+            if (!revisionTreeQuiescent(w->sessionId, false, &tree, &reason))
+                return Response::failure(req.id, QStringLiteral("actions_unsettled"), reason);
             // Invalidate old signed authority before releasing the database
             // hold. A delayed callback must never regain the prior intent.
             const auto previousIntents = m_intents;

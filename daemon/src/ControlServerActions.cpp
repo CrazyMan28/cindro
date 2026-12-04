@@ -497,6 +497,52 @@ bool ControlServer::revisionAdmissionBlocked(const QString &sessionId)
     return !current.isEmpty(); // cyclic or over-depth ancestry fails closed
 }
 
+bool ControlServer::revisionTreeQuiescent(const QString &root, bool allowRootBusy, QSet<QString> *tree, QString *reason)
+{
+    const auto refuse = [reason](const QString &message) { if (reason) *reason = message; return false; };
+    const auto sessions = m_store.listChecked();
+    if (root.isEmpty() || !sessions || sessions->size() > 4096)
+        return refuse(QStringLiteral("Could not verify the task's worker tree."));
+    QSet<QString> found{root};
+    bool changed = true;
+    while (changed && found.size() <= 512) {
+        changed = false;
+        for (const auto &session : *sessions) {
+            if (!session.parentSessionId.isEmpty() && found.contains(session.parentSessionId) && !found.contains(session.id)) {
+                found.insert(session.id);
+                changed = true;
+            }
+        }
+    }
+    if (found.size() > 512)
+        return refuse(QStringLiteral("The task has too many linked workers to review safely."));
+    const auto rootSession = m_store.get(root);
+    if (!rootSession || (!rootSession->parentSessionId.isEmpty() && found.contains(rootSession->parentSessionId)))
+        return refuse(QStringLiteral("Could not verify the task's worker tree."));
+    for (const QString &owner : std::as_const(m_gatewayCallsInFlight))
+        if (found.contains(owner))
+            return refuse(QStringLiteral("Wait for the task's in-flight tool calls to finish before clearing its correction hold."));
+    for (const QString &sid : std::as_const(found)) {
+        const auto session = m_store.get(sid);
+        const auto actions = m_actions.hasUnsettledWork(sid);
+        const auto continuation = allowRootBusy ? m_actions.continuationWorkExists(sid) : std::optional<bool>(false);
+        const auto held = m_team.heldExists(QStringLiteral("pending_turn"), sid);
+        const Brain *worker = m_brains.value(sid, nullptr);
+        bool approval = false;
+        for (auto it = m_pendingApprovals.cbegin(); it != m_pendingApprovals.cend(); ++it)
+            approval = approval || it->sessionId == sid;
+        const bool activeAllowed = allowRootBusy && sid == root;
+        if (!session || !actions || *actions || !continuation || *continuation || !held || *held || approval ||
+            (!activeAllowed && ((worker && worker->isBusy()) || m_activeNativeWorkers.contains(sid) ||
+                                session->state == QStringLiteral("running"))) ||
+            m_pendingTaskStops.contains(sid) || m_pendingTurns.contains(sid) || m_injectionHeld.contains(sid) ||
+            session->state == QStringLiteral("worker_uncertain") || session->state == QStringLiteral("waiting_action"))
+            return refuse(QStringLiteral("Stop and review this task's linked workers and pending actions before clearing its correction hold."));
+    }
+    if (tree) *tree = found;
+    return true;
+}
+
 bool ControlServer::claimNativeAction(const ActionRow &a, const QJsonObject &dispatchBinding)
 {
     const auto intent = effectiveIntent(a.sessionId);
