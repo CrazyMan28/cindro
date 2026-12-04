@@ -492,7 +492,7 @@ bool ControlServer::start()
     if (!m_kanban.open()) {
         qWarning("jarvisd: work queue unavailable: %s", qPrintable(m_kanban.lastError()));
     } else {
-        const bool recoveryReady = m_kanban.markInterruptedStops() && m_kanban.markInterruptedExecutions();
+        const bool recoveryReady = m_kanban.recoverRevisionDeliveries() && m_kanban.markInterruptedStops() && m_kanban.markInterruptedExecutions();
         if (!recoveryReady) {
             qWarning("jarvisd: task recovery unavailable: %s", qPrintable(m_kanban.lastError()));
             m_kanban.close(); // fail closed: neither actions nor the queue may resume
@@ -4366,6 +4366,7 @@ QString ControlServer::subagentSummary(const QString &sessionId)
 
 void ControlServer::wakeParentForSubagent(const QString &childSid)
 {
+    if (revisionAdmissionBlocked(childSid)) return;
     const auto row = m_store.get(childSid);
     if (row && row->state == QStringLiteral("worker_uncertain"))
         return;
@@ -4552,6 +4553,14 @@ void ControlServer::onTurnFinished(const QString &sessionId)
         m_toolLoopFollowups.remove(sessionId);
         m_pendingTurns.remove(sessionId);
         return;
+    }
+    if (revisionAdmissionBlocked(sessionId)) {
+        const QString item = m_queueItemBySession.value(sessionId);
+        if (!item.isEmpty() && m_kanban.markRevisionExecutionUnconfirmed(item, sessionId))
+            m_queueItemBySession.remove(sessionId);
+        if (const auto row = m_store.get(sessionId); row && isManagedNativeWorker(*row))
+            m_store.updateState(sessionId, QStringLiteral("worker_uncertain"));
+        return; // an unresolved correction must not be reported as task completion
     }
     // The safety follow-up precedes ordinary queued work without replacing it.
     // Do not resolve a worker or wake its parent until that follow-up finishes.
@@ -20842,6 +20851,8 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         return QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id},
                            {QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), -32601},
                                                                  {QStringLiteral("message"), QStringLiteral("method not found")}}}};
+    if (revisionAdmissionBlocked(sessionId))
+        return toolText(QStringLiteral("Task changes are awaiting safe delivery; work is held."), true);
     const QJsonObject params = rpc.value(QStringLiteral("params")).toObject();
     const QString full = params.value(QStringLiteral("name")).toString();
     const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
@@ -21234,7 +21245,7 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         const auto authorized = [&, this] {
             const auto currentBot = m_team.bot(a.actor);
             return currentBot && !currentBot->archived && botOf(sessionId) == a.actor &&
-                !m_shuttingDown && !m_emergency.isEngaged() && !m_userStopped.contains(sessionId) &&
+                !m_shuttingDown && !m_emergency.isEngaged() && !m_userStopped.contains(sessionId) && !revisionAdmissionBlocked(sessionId) &&
                 !m_kills.killed(QStringLiteral("device")).contains(machineId) &&
                 !m_kills.killed(QStringLiteral("agent")).contains(a.actor) &&
                 !m_kills.killed(QStringLiteral("tool")).contains(a.tool) &&
@@ -21282,7 +21293,7 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     const auto currentServer = m_mcp ? m_mcp->get(srv->id) : std::nullopt;
     const auto currentPin = m_toolPins.value(srv->id + QLatin1Char('/') + tool).toObject();
     if (!currentServer || !currentServer->enabled || currentPin != pin || m_policy.rev() != d.policyRev ||
-        effectiveIntent(sessionId).intentId != a.task || m_userStopped.contains(sessionId) || m_emergency.isEngaged())
+        effectiveIntent(sessionId).intentId != a.task || revisionAdmissionBlocked(sessionId) || m_userStopped.contains(sessionId) || m_emergency.isEngaged())
         return toolText(QStringLiteral("Integration or task authorization changed during execution. Inspect its outcome before retrying."), true);
     const QString text = Redactor::redact(r.ok ? r.content : r.error).left(200000);
     m_audit.record(QStringLiteral("mcp.gateway.call"), r.ok, d.decision == QStringLiteral("allow") ? QStringLiteral("low") : QStringLiteral("medium"),

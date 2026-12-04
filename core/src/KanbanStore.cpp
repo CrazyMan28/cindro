@@ -1095,6 +1095,34 @@ std::optional<QJsonObject> KanbanStore::revisionDelivery(const QString &id, qint
                        {QStringLiteral("turn_id"), q.value(2).toString()}, {QStringLiteral("state"), q.value(3).toString()}};
 }
 
+std::optional<bool> KanbanStore::hasRevisionHold(const QString &sessionId)
+{
+    if (!isOpen() || sessionId.isEmpty()) return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM task_revision_delivery WHERE session_id=? AND state!='applied' LIMIT 1"));
+    q.addBindValue(sessionId);
+    if (!q.exec()) return std::nullopt;
+    return q.next();
+}
+
+bool KanbanStore::markRevisionExecutionUnconfirmed(const QString &id, const QString &sessionId)
+{
+    if (!isOpen() || id.isEmpty() || sessionId.isEmpty() || !m_db.transaction()) return false;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE work_queue SET status='execution_unconfirmed',lease_owner='',lease_until=0,updated=? "
+                             "WHERE id=? AND session_id=? AND status='running'"));
+    q.addBindValue(now); q.addBindValue(id); q.addBindValue(sessionId);
+    if (!q.exec() || q.numRowsAffected() != 1) { m_db.rollback(); return false; }
+    QSqlQuery audit(m_db);
+    audit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) VALUES(?,?,?,?,?)"));
+    audit.addBindValue(id); audit.addBindValue(now); audit.addBindValue(QStringLiteral("daemon"));
+    audit.addBindValue(QStringLiteral("execution_unconfirmed"));
+    audit.addBindValue(QStringLiteral("provider turn ended while task correction was unresolved"));
+    if (!audit.exec() || !m_db.commit()) { m_db.rollback(); return false; }
+    return true;
+}
+
 std::optional<QVector<QJsonObject>> KanbanStore::contextRevisions(const QString &id)
 {
     if (!isOpen())

@@ -576,7 +576,7 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
                 complete(failed("desktop_unavailable", error));
                 return;
             }
-            if (m_policy.rev() != currentRevision || m_actionTasks.value(sid, effectiveIntent(sid).intentId) != currentTask) {
+            if (revisionAdmissionBlocked(sid) || m_policy.rev() != currentRevision || m_actionTasks.value(sid, effectiveIntent(sid).intentId) != currentTask) {
                 complete(failed("authorization_changed", QStringLiteral("The task or policy changed while the desktop was waking.")));
                 return;
             }
@@ -625,7 +625,7 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
             const bool ok = reply->error() == QNetworkReply::NoError && state.contains(QStringLiteral("origin"));
             reply->deleteLater();
             const auto desk = m_agentDesktops.info(sid);
-            if (m_policy.rev() != currentRevision || m_actionTasks.value(sid, effectiveIntent(sid).intentId) != currentTask ||
+            if (revisionAdmissionBlocked(sid) || m_policy.rev() != currentRevision || m_actionTasks.value(sid, effectiveIntent(sid).intentId) != currentTask ||
                 !desk.up || desk.ownerKey != owner || desk.bearer != bearer) {
                 complete(failed("authorization_changed", QStringLiteral("The task, policy or desktop changed while identifying the target.")));
                 return;
@@ -1278,6 +1278,8 @@ void ControlServer::gatewayDesktopRpc(const QString &sid, const QString &tool, c
             if (!m_agentDesktops.stopOwner(call->session))
                 outcome = failed("uncertain", QStringLiteral("Core could not confirm computer cancellation. Inspect the computer before retrying."));
         }
+        if (!response.ok && call->phase == 3 && revisionAdmissionBlocked(call->session))
+            outcome = failed("uncertain", QStringLiteral("The computer operation was already dispatched when task changes arrived. Inspect its outcome before retrying."));
         complete(outcome);
     };
     call->watch = new QTimer(this);
@@ -1287,7 +1289,7 @@ void ControlServer::gatewayDesktopRpc(const QString &sid, const QString &tool, c
         const auto bot = row ? desktopBotForSession(*row) : std::nullopt;
         const auto current = m_agentDesktops.info(call->session);
         const auto task = browserContext.value(QStringLiteral("task_id")).toString();
-        return !(!row || !bot || bot->archived || !m_settings.letJarvisUseComputer() || m_emergency.isEngaged() || m_userStopped.contains(call->session) ||
+        return !(!row || !bot || bot->archived || !m_settings.letJarvisUseComputer() || m_emergency.isEngaged() || m_userStopped.contains(call->session) || revisionAdmissionBlocked(call->session) ||
             desktopUserControlled(call->session) || (tool != QStringLiteral("bg_list") && !desktopControlRefusal(*row).isEmpty()) || !current.up || !current.isolated ||
             current.bearer != call->desktop.bearer || current.ownerKey != call->desktop.ownerKey ||
             m_policy.rev() != call->revision || (browserContext.contains(QStringLiteral("task_id")) &&

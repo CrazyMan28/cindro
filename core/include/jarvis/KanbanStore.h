@@ -172,6 +172,8 @@ public:
                                     const QString &threadId, const QString &turnId);
     bool recoverRevisionDeliveries();
     std::optional<QJsonObject> revisionDelivery(const QString &id, qint64 revision);
+    std::optional<bool> hasRevisionHold(const QString &sessionId);
+    bool markRevisionExecutionUnconfirmed(const QString &id, const QString &sessionId);
     std::optional<QVector<QJsonObject>> contextRevisions(const QString &id);
     bool setThread(const QString &id, const QString &threadId);
     bool setSession(const QString &id, const QString &sessionId);

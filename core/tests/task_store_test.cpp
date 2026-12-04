@@ -60,6 +60,7 @@ int main(int argc, char **argv)
     TaskStore st;
     check(!st.hasOpenTaskForOwner(QStringLiteral("bot-a")).has_value(), "closed task store cannot prove the owner has no active task");
     check(!st.hasUnconfirmedStop(QStringLiteral("sess-1")).has_value(), "closed store cannot prove stop state");
+    check(!st.hasRevisionHold(QStringLiteral("sess-1")).has_value(), "closed store cannot prove revision admission is safe");
     check(st.open(db, QStringLiteral("t1")), "TaskStore opens and migrates a v1 work_queue");
     {
         auto old = st.get(QStringLiteral("work_old"));
@@ -120,6 +121,8 @@ int main(int argc, char **argv)
                                   QStringLiteral("change scope"), QStringLiteral("admin")),
           "running revision and its pending delivery are recorded atomically");
     check(st.revisionDelivery(runningRevision, 1).value_or(QJsonObject()).value(QStringLiteral("state")) == QStringLiteral("pending") &&
+          st.hasRevisionHold(QStringLiteral("revision-worker")) == std::optional<bool>(true) &&
+          st.hasRevisionHold(QStringLiteral("unrelated-worker")) == std::optional<bool>(false) &&
           !st.stageRunningRevision(runningRevision, 1, QStringLiteral("revision-worker"), QStringLiteral("thread-1"), QStringLiteral("turn-1"),
                                    QStringLiteral("another change"), QStringLiteral("admin")),
           "pending delivery survives and blocks overlapping corrections");
@@ -150,6 +153,11 @@ int main(int argc, char **argv)
     }
     check(!st.acknowledgeRunningRevision(runningRevision, 1, QStringLiteral("revision-worker"), QStringLiteral("thread-1"), QStringLiteral("turn-1")),
           "a late acknowledgment cannot resolve an unconfirmed delivery");
+    check(!st.markRevisionExecutionUnconfirmed(runningRevision, QStringLiteral("wrong-worker")) &&
+          st.markRevisionExecutionUnconfirmed(runningRevision, QStringLiteral("revision-worker")) &&
+          !st.markRevisionExecutionUnconfirmed(runningRevision, QStringLiteral("revision-worker")) &&
+          st.get(runningRevision)->status == QStringLiteral("execution_unconfirmed"),
+          "only the matching running task becomes unconfirmed, once, when its provider finishes");
     st.cancel(runningRevision);
 
     TaskSpec own = spec("private title", "user");

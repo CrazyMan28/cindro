@@ -70,7 +70,7 @@ Response ControlServer::deferSecurityReview(const QString &key, const QString &s
     const int revision = m_policy.rev(), generation = m_judgeGeneration;
     m_judgeReplies[key].append([this, sessionId, intent, revision, generation, complete, retry] {
         ActorScope actor(this, QStringLiteral("engine"));
-        if (!m_store.get(sessionId) || m_userStopped.contains(sessionId) || m_emergency.isEngaged() ||
+        if (!m_store.get(sessionId) || revisionAdmissionBlocked(sessionId) || m_userStopped.contains(sessionId) || m_emergency.isEngaged() ||
             effectiveIntent(sessionId).intentId != intent || m_policy.rev() != revision ||
             m_judgeGeneration != generation) {
             complete(Response::failure(0, QStringLiteral("authorization_changed"),
@@ -95,6 +95,8 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
     };
     if (!m_actions.isOpen())
         return fail("action_unavailable", QStringLiteral("The action service is unavailable."));
+    if (revisionAdmissionBlocked(row.id))
+        return fail("revision_pending", QStringLiteral("Task changes are awaiting safe delivery; work is held."));
     const auto unconfirmedTask = m_kanban.hasUnconfirmedStop(row.id);
     if (!unconfirmedTask || *unconfirmedTask || row.state == QStringLiteral("worker_uncertain"))
         return fail("unconfirmed", QStringLiteral("The previous work outcome is unconfirmed; check it before starting another action."));
@@ -480,10 +482,25 @@ QJsonObject ControlServer::actionForWorker(const ActionRow &a)
     return result;
 }
 
+bool ControlServer::revisionAdmissionBlocked(const QString &sessionId)
+{
+    if (sessionId.isEmpty()) return true;
+    QString current = sessionId;
+    QSet<QString> visited;
+    for (int depth = 0; depth < 8 && !current.isEmpty() && !visited.contains(current); ++depth) {
+        visited.insert(current);
+        const auto held = m_kanban.hasRevisionHold(current);
+        const auto row = m_store.get(current);
+        if (!held || *held || !row) return true;
+        current = row->parentSessionId;
+    }
+    return !current.isEmpty(); // cyclic or over-depth ancestry fails closed
+}
+
 bool ControlServer::claimNativeAction(const ActionRow &a, const QJsonObject &dispatchBinding)
 {
     const auto intent = effectiveIntent(a.sessionId);
-    if (m_emergency.isEngaged() || m_userStopped.contains(a.sessionId) || intent.intentId.isEmpty() ||
+    if (revisionAdmissionBlocked(a.sessionId) || m_emergency.isEngaged() || m_userStopped.contains(a.sessionId) || intent.intentId.isEmpty() ||
         a.taskId != intent.intentId || !m_actions.claim(a, QDateTime::currentMSecsSinceEpoch(), dispatchBinding))
         return false;
     if (const auto action = m_actions.get(a.id))
@@ -690,7 +707,7 @@ void ControlServer::pumpActions()
     for (const auto &runnable : m_actions.runnable(128)) {
         const auto runnableSession = m_store.get(runnable.sessionId);
         const auto blockedTask = m_kanban.hasUnconfirmedStop(runnable.sessionId);
-        if (!blockedTask || *blockedTask || (runnableSession && runnableSession->state == QStringLiteral("worker_uncertain")))
+        if (revisionAdmissionBlocked(runnable.sessionId) || !blockedTask || *blockedTask || (runnableSession && runnableSession->state == QStringLiteral("worker_uncertain")))
             continue; // never continue work whose interrupted provider outcome is unknown
         int foreground = 0, background = 0;
         for (const auto &id : std::as_const(m_runningActions)) {

@@ -821,6 +821,8 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     const auto ok = [](const QJsonObject &result) { return Response::success(0, result); };
     if (m_userStopped.contains(row.id))
         return fail("stopped", QStringLiteral("This conversation was stopped. Send a fresh user instruction before using its tools."));
+    if (revisionAdmissionBlocked(row.id))
+        return fail("revision_pending", QStringLiteral("Task changes are awaiting safe delivery; work is held."));
     const auto &tools = registry();
     const auto found = std::find_if(tools.cbegin(), tools.cend(), [&](const auto &tool) { return name == nameOf(tool); });
     if (found == tools.cend())
