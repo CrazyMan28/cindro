@@ -158,6 +158,12 @@ int main(int argc, char **argv)
           !st.markRevisionExecutionUnconfirmed(runningRevision, QStringLiteral("revision-worker")) &&
           st.get(runningRevision)->status == QStringLiteral("execution_unconfirmed"),
           "only the matching running task becomes unconfirmed, once, when its provider finishes");
+    check(st.reconcileInterrupted(runningRevision, QStringLiteral("execution_unconfirmed"), QStringLiteral("admin")) &&
+          st.get(runningRevision)->status == QStringLiteral("held") &&
+          st.revisionDelivery(runningRevision, 1).value_or(QJsonObject()).value(QStringLiteral("state")) == QStringLiteral("reviewed") &&
+          st.hasRevisionHold(QStringLiteral("revision-worker")) == std::optional<bool>(false) &&
+          st.contextRevisions(runningRevision)->at(0).value(QStringLiteral("text")) == QStringLiteral("change scope"),
+          "explicit review preserves the correction and releases its hold without resuming the task");
     st.cancel(runningRevision);
 
     TaskSpec own = spec("private title", "user");

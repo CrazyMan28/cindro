@@ -1255,7 +1255,7 @@ private:
     QString m_judgeLastDevice;
     QString m_judgeLastError;
     bool m_judgeLegacyCredential = false;
-    void saveIntents();
+    bool saveIntents();
     void loadIntents();
     QHash<QString, IntentEnvelope> m_intents;           // session -> envelope
     QHash<QString, QString> m_sessionSchedule;          // session -> schedule id (unattended)

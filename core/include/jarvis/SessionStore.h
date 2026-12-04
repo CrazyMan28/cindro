@@ -157,6 +157,7 @@ public:
     bool restoreStandingExecutiveSession(const QString &setupId, const QString &standingId);
     std::optional<SessionRow> get(const QString &id);
     QVector<SessionRow> list();
+    std::optional<QVector<SessionRow>> listChecked();
     bool updateState(const QString &id, const QString &state);
     bool updateTitle(const QString &id, const QString &title);
     bool updateThreadId(const QString &id, const QString &threadId);

@@ -40,6 +40,7 @@ int main(int argc, char **argv)
         SessionStore closed;
         check(!closed.userMessageExists(QStringLiteral("missing"), QStringLiteral("id")).has_value(),
               "a failed message lookup is not treated as an absent message");
+        check(!closed.listChecked().has_value(), "a closed session store cannot prove that there are no descendants");
     }
 
     // --- two sessions with searchable event streams -------------------------
@@ -53,6 +54,7 @@ int main(int argc, char **argv)
     b.id = QStringLiteral("sess-beta");
     b.title = QStringLiteral("Weather widget");
     check(store.create(b), "session beta created");
+    check(store.listChecked() && store.listChecked()->size() == 2, "checked session enumeration returns all persisted sessions");
 
     check(store.appendEvent(a.id, NormalizedBrainEvent::message(
               QStringLiteral("user"),

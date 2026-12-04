@@ -460,15 +460,25 @@ std::optional<SessionRow> SessionStore::get(const QString &id)
 
 QVector<SessionRow> SessionStore::list()
 {
+    return listChecked().value_or(QVector<SessionRow>{});
+}
+
+std::optional<QVector<SessionRow>> SessionStore::listChecked()
+{
+    if (!isOpen()) return std::nullopt;
     QVector<SessionRow> out;
     QSqlQuery q(m_db);
     if (!q.exec(QStringLiteral("SELECT %1 FROM sessions ORDER BY created DESC")
                     .arg(QLatin1String(kSessionCols)))) {
         m_lastError = q.lastError().text();
-        return out;
+        return std::nullopt;
     }
     while (q.next())
         out.push_back(sessionRowFromQuery(q));
+    if (q.lastError().isValid()) {
+        m_lastError = q.lastError().text();
+        return std::nullopt;
+    }
     return out;
 }
 

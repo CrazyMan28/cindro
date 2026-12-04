@@ -596,6 +596,15 @@ bool KanbanStore::reconcileInterrupted(const QString &id, const QString &expecte
         m_db.rollback();
         return false;
     }
+    QSqlQuery revisionAudit(m_db);
+    revisionAudit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) "
+        "SELECT task_id,?,?,'revision_delivery_reviewed',printf('revision %d: %s',revision,state) "
+        "FROM task_revision_delivery WHERE task_id=? AND state NOT IN ('applied','reviewed')"));
+    revisionAudit.addBindValue(now); revisionAudit.addBindValue(actor); revisionAudit.addBindValue(id);
+    QSqlQuery review(m_db);
+    review.prepare(QStringLiteral("UPDATE task_revision_delivery SET state='reviewed' WHERE task_id=? AND state NOT IN ('applied','reviewed')"));
+    review.addBindValue(id);
+    if (!revisionAudit.exec() || !review.exec()) { m_db.rollback(); return false; }
     QSqlQuery audit(m_db);
     audit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) VALUES(?,?,?,'reconciled',?)"));
     audit.addBindValue(id);
@@ -1039,7 +1048,7 @@ bool KanbanStore::stageRunningRevision(const QString &id, qint64 expectedRevisio
     update.prepare(QStringLiteral("UPDATE work_queue SET context_revision=context_revision+1,updated=? "
         "WHERE id=? AND context_revision=? AND status='running' AND session_id=? "
         "AND COALESCE((SELECT SUM(LENGTH(text)) FROM task_context_revisions WHERE task_id=work_queue.id),0)+?<=16000 "
-        "AND NOT EXISTS(SELECT 1 FROM task_revision_delivery WHERE task_id=work_queue.id AND state!='applied')"));
+        "AND NOT EXISTS(SELECT 1 FROM task_revision_delivery WHERE task_id=work_queue.id AND state NOT IN ('applied','reviewed'))"));
     update.addBindValue(now); update.addBindValue(id); update.addBindValue(expectedRevision);
     update.addBindValue(sessionId); update.addBindValue(text.size());
     if (!update.exec() || update.numRowsAffected() != 1) { m_db.rollback(); return false; }
@@ -1099,7 +1108,7 @@ std::optional<bool> KanbanStore::hasRevisionHold(const QString &sessionId)
 {
     if (!isOpen() || sessionId.isEmpty()) return std::nullopt;
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT 1 FROM task_revision_delivery WHERE session_id=? AND state!='applied' LIMIT 1"));
+    q.prepare(QStringLiteral("SELECT 1 FROM task_revision_delivery WHERE session_id=? AND state NOT IN ('applied','reviewed') LIMIT 1"));
     q.addBindValue(sessionId);
     if (!q.exec()) return std::nullopt;
     return q.next();
