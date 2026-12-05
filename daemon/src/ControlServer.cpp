@@ -5226,6 +5226,48 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     if (disposition)
         *disposition = QStringLiteral("started");
     if (m_shuttingDown) { if (err) *err = QStringLiteral("Core is shutting down"); return false; }
+    // This exact user request is a global stop, not a provider prompt. Handle
+    // it before per-task admission checks so an unconfirmed task cannot block
+    // stopping other work. It never permits resume or accepts compound text.
+    static const QRegularExpression stopEverything(QStringLiteral("\\A\\s*stop everything[.!]?\\s*\\z"),
+                                                    QRegularExpression::CaseInsensitiveOption);
+    const QString stopActor = currentActor();
+    const auto stopDevice = stopActor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(stopActor.mid(7)) : std::nullopt;
+    const bool stopHuman = stopActor == QStringLiteral("admin") ||
+        (stopDevice && (stopDevice->role == QStringLiteral("phone") || stopDevice->role == QStringLiteral("client")));
+    if (!heldDispatch && !setupRetry && turnSource == QStringLiteral("user") && stopHuman && images.isEmpty() &&
+        browserContext.isEmpty() && !replaceTaskScope && stopEverything.match(text).hasMatch() &&
+        m_store.get(sessionId) && !m_store.standingBot(sessionId).isEmpty()) {
+        if (!messageId.isEmpty()) {
+            const auto recorded = m_store.userMessageExists(sessionId, messageId);
+            if (!recorded) { if (err) *err = QStringLiteral("Could not check whether this message was already recorded."); return false; }
+            if (*recorded) { if (disposition) *disposition = QStringLiteral("already_recorded"); return true; }
+        }
+        const Response stopped = dispatchEmergencyMethod({0, QStringLiteral("emergency.stop"),
+            {{QStringLiteral("reason"), QStringLiteral("User requested stop everything in conversation")}}},
+            stopActor == QStringLiteral("admin") ? QStringLiteral("control") : QStringLiteral("device"));
+        if (!stopped.ok) { if (err) *err = stopped.errorMessage; return false; }
+        auto question = NormalizedBrainEvent::message(QStringLiteral("user"), text);
+        if (!messageId.isEmpty()) question.fields.insert(QStringLiteral("message_id"), messageId);
+        const bool retirementFailed = !stopped.result.value(QStringLiteral("report")).toObject()
+                                            .value(QStringLiteral("durable_queued_turns_retired")).toBool();
+        const bool persistenceFailed = !stopped.result.value(QStringLiteral("persist_error")).toString().isEmpty();
+        const QString confirmation = retirementFailed || persistenceFailed
+            ? QStringLiteral("Stop requested, but Core could not save part of the stop safely. Check emergency status immediately.")
+            : QStringLiteral("Stop requested. Automation is paused. Check emergency status for work that still needs verification.");
+        auto answer = NormalizedBrainEvent::message(QStringLiteral("assistant"), confirmation);
+        answer.fields.insert(QStringLiteral("source"), QStringLiteral("progress_status"));
+        if (!m_store.appendEventPair(sessionId, &question, &answer)) {
+            if (err) *err = QStringLiteral("Stop was requested, but the conversation record could not be saved. Check emergency status.");
+            return false;
+        }
+        for (const auto &event : {question, answer}) {
+            noteFaceEvent(sessionId, event); noteGlobalEvent(sessionId, event);
+            broadcastSessionEvent(sessionId, event); emit sessionEvent(sessionId, event);
+        }
+        if (disposition) *disposition = QStringLiteral("answered");
+        return true;
+    }
     const auto stoppedTask = m_kanban.hasUnconfirmedStop(sessionId);
     if (!stoppedTask.has_value()) {
         if (err) *err = QStringLiteral("Could not check whether this task is stopping.");
