@@ -734,7 +734,7 @@ bool SessionStore::appendEventPair(const QString &sessionId, NormalizedBrainEven
 bool SessionStore::beginCompanionTurn(const QString &sessionId, const QString &requestId,
                                       const QString &author, const QString &proof, NormalizedBrainEvent *user)
 {
-    if (!isOpen() || sessionId.isEmpty() || requestId.isEmpty() || requestId.size() > 128 ||
+    if (!isOpen() || sessionId.isEmpty() || sessionId.size() > 256 || requestId.isEmpty() || requestId.size() > 128 ||
         author.isEmpty() || author.size() > 256 || proof.isEmpty() || proof.size() > 256 || !user ||
         user->kind != NormalizedBrainEvent::Kind::Message ||
         user->fields.value(QStringLiteral("role")) != QStringLiteral("user") ||
@@ -771,7 +771,7 @@ bool SessionStore::beginCompanionTurn(const QString &sessionId, const QString &r
 bool SessionStore::finishCompanionTurn(const QString &sessionId, const QString &requestId,
                                        const QString &state, NormalizedBrainEvent *reply)
 {
-    if (!isOpen() || sessionId.isEmpty() || requestId.isEmpty() || !reply ||
+    if (!isOpen() || sessionId.isEmpty() || sessionId.size() > 256 || requestId.isEmpty() || requestId.size() > 128 || !reply ||
         (state != QStringLiteral("completed") && state != QStringLiteral("failed") && state != QStringLiteral("interrupted")) ||
         reply->kind != NormalizedBrainEvent::Kind::Message ||
         reply->fields.value(QStringLiteral("role")) != QStringLiteral("assistant") ||
@@ -797,15 +797,26 @@ std::optional<QVector<CompanionTurn>> SessionStore::runningCompanionTurns()
 {
     if (!isOpen()) return std::nullopt;
     QSqlQuery q(m_db);
-    if (!q.exec(QStringLiteral("SELECT session_id,request_id,author,proof,state,user_seq,created "
-                               "FROM companion_turns WHERE state='running' ORDER BY created,session_id LIMIT 33"))) {
+    if (!q.exec(QStringLiteral("SELECT c.session_id,c.request_id,c.author,c.proof,c.state,c.user_seq,c.created, "
+                               "EXISTS(SELECT 1 FROM sessions s WHERE s.id=c.session_id), "
+                               "EXISTS(SELECT 1 FROM events e WHERE e.session_id=c.session_id AND e.seq=c.user_seq "
+                               "AND e.message_id=c.request_id) FROM companion_turns c WHERE c.state='running' "
+                               "ORDER BY c.created,c.session_id LIMIT 33"))) {
         m_lastError = q.lastError().text();
         return std::nullopt;
     }
     QVector<CompanionTurn> out;
-    while (q.next())
-        out.push_back({q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(),
-                       q.value(4).toString(), q.value(5).toInt(), q.value(6).toLongLong()});
+    while (q.next()) {
+        CompanionTurn turn{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(),
+                           q.value(4).toString(), q.value(5).toInt(), q.value(6).toLongLong()};
+        if (turn.sessionId.isEmpty() || turn.sessionId.size() > 256 || turn.requestId.isEmpty() || turn.requestId.size() > 128 ||
+            turn.author.isEmpty() || turn.author.size() > 256 || turn.proof.isEmpty() || turn.proof.size() > 256 ||
+            turn.userSeq < 0 || !q.value(7).toBool() || !q.value(8).toBool()) {
+            m_lastError = QStringLiteral("invalid in-flight companion turn");
+            return std::nullopt;
+        }
+        out.push_back(turn);
+    }
     if (out.size() > 32) {
         m_lastError = QStringLiteral("too many in-flight companion turns");
         return std::nullopt;

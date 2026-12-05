@@ -397,6 +397,28 @@ bool ControlServer::start()
     // Reviewer activation binds persisted paired-device/account identity before
     // any desktop reconnects; temporary availability must not erase consent.
     m_deviceReg.load();
+    // A conversation-only provider might have produced an answer just before
+    // shutdown. Do not replay the request or guess its outcome after restart.
+    const auto interruptedCompanionTurns = m_store.runningCompanionTurns();
+    if (!interruptedCompanionTurns) {
+        m_lastError = QStringLiteral("Could not recover interrupted companion conversations.");
+        return false;
+    }
+    for (const auto &turn : *interruptedCompanionTurns) {
+        auto notice = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral(
+            "Core restarted before this conversation reply was confirmed. Please send the question again if you still need an answer."));
+        notice.fields.insert(QStringLiteral("source"), QStringLiteral("companion_conversation"));
+        notice.fields.insert(QStringLiteral("message_id"), QStringLiteral("companion-response:") + turn.requestId);
+        notice.fields.insert(QStringLiteral("recovery_state"), QStringLiteral("interrupted"));
+        if (!m_store.finishCompanionTurn(turn.sessionId, turn.requestId, QStringLiteral("interrupted"), &notice)) {
+            m_lastError = QStringLiteral("Could not save an interrupted companion conversation notice.");
+            return false;
+        }
+        noteFaceEvent(turn.sessionId, notice);
+        noteGlobalEvent(turn.sessionId, notice);
+        broadcastSessionEvent(turn.sessionId, notice);
+        emit sessionEvent(turn.sessionId, notice);
+    }
     loadJudgeState();
     initTeam();
     initIntel();

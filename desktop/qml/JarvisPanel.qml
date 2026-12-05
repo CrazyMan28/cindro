@@ -520,7 +520,7 @@ Item {
         }
         case "message":
             var msgRole = ev.role !== undefined ? ev.role : "assistant"
-            var standaloneMessage = msgRole === "teammate" || ev.source === "reminder" || ev.source === "worker_communication" || ev.source === "queue_recovery" || ev.source === "proactive_recovery"
+            var standaloneMessage = msgRole === "teammate" || ev.source === "reminder" || ev.source === "worker_communication" || ev.source === "queue_recovery" || ev.source === "proactive_recovery" || ev.source === "progress_status" || ev.source === "companion_conversation"
             if (!standaloneMessage) {
                 panel.freezeThinkingRow()
                 panel.thinking = false
@@ -734,7 +734,7 @@ Item {
                 break
             }
             case "message":
-                if (ev.role !== "teammate" && ev.source !== "reminder" && ev.source !== "worker_communication" && ev.source !== "queue_recovery" && ev.source !== "proactive_recovery") closeThink(ts)
+                if (ev.role !== "teammate" && ev.source !== "reminder" && ev.source !== "worker_communication" && ev.source !== "queue_recovery" && ev.source !== "proactive_recovery" && ev.source !== "progress_status" && ev.source !== "companion_conversation") closeThink(ts)
                 rows.push(mk("message", ev.role !== undefined ? "" + ev.role : "assistant",
                              cut(ev, ev.text !== undefined ? "" + ev.text : ""),
                              { toolName: ev.role === "teammate" ? (ev.sender_name || "") : "" }))
