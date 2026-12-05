@@ -107,10 +107,24 @@ async def run(binary):
         temporary = Path(sidecar_thread.get('params', {}).get('cwd', '/nonexistent-sidecar'))
         ok(bool(await wait_for(lambda: not temporary.exists(), 10)),
            'temporary provider state is removed after the sidecar exits', str(temporary))
+        general_id = str(uuid.uuid4())
+        general = await phone.call('session.send', {'session_id':sid, 'text':'What is a black hole?',
+            'request_id':general_id, 'client_message_id':general_id})
+        async def general_reply():
+            history = (await admin.call('session.history', {'session_id':sid, 'since_seq':-1})).get('events', [])
+            return [row.get('ev', {}) for row in history if row.get('ev', {}).get('message_id') == 'companion-response:' + general_id]
+        ordinary = await wait_for(general_reply, 15)
+        after_general = await admin.call('intent.get', {'session_id':sid})
+        pending_general = await admin.call('session.pending.get', {'session_id':sid})
+        ok(general.get('disposition') == 'conversing' and len(ordinary or []) == 1 and
+           ordinary[0].get('text', '').startswith('reply ') and after_general.get('intent_id') == before.get('intent_id') and
+           pending_general.get('token') == pending.get('token'),
+           'an unrelated information question receives an independent reply while work continues', (general, ordinary))
         ambiguous = await admin.call('session.send', {'session_id':sid, 'text':'What do you think about the ship? Also stop the task?'})
         mixed = await admin.call('session.send', {'session_id':sid, 'text':'What do you think about the ship and cancel the task?'})
-        ok('__error__' in ambiguous and '__error__' in mixed,
-           'mixed opinion and action instructions are not silently treated as casual chat', (ambiguous, mixed))
+        mixed_general = await admin.call('session.send', {'session_id':sid, 'text':'What is a ship and delete the task?'})
+        ok('__error__' in ambiguous and '__error__' in mixed and '__error__' in mixed_general,
+           'mixed questions and action instructions are not silently treated as casual chat', (ambiguous, mixed, mixed_general))
 
         phone2, phone_id, _, _ = await pair_device(daemon, admin, 'opinion-revoked-phone')
         req2 = str(uuid.uuid4())
