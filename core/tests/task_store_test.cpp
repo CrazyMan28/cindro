@@ -150,6 +150,10 @@ int main(int argc, char **argv)
           !st.applyRunningRevision(acceptedRevision, 1, QStringLiteral("worker-2"), QStringLiteral("thread-2"),
                                    QStringLiteral("turn-2"), QStringLiteral("signed-new-intent")),
           "a matching accepted correction records its new authority and releases exactly once");
+    check(st.hold(acceptedRevision) && st.reconcileInterrupted(acceptedRevision, QStringLiteral("held"), QStringLiteral("admin")) &&
+          st.get(acceptedRevision)->status == QStringLiteral("held") &&
+          st.revisionDelivery(acceptedRevision, 1)->value(QStringLiteral("state")) == QStringLiteral("applied"),
+          "review after a stopped applied correction preserves the held task and recorded delivery");
     const QString stoppedRevision = st.create(spec("stopped revision fixture", "user"));
     st.updateStatus(stoppedRevision, QStringLiteral("running"));
     st.setSession(stoppedRevision, QStringLiteral("worker-3"));
@@ -168,6 +172,30 @@ int main(int argc, char **argv)
           !st.applyRunningRevision(stoppedAfterAck, 1, QStringLiteral("worker-4"), QStringLiteral("thread-4"),
                                    QStringLiteral("turn-4"), QStringLiteral("signed-new-intent")),
           "a stopped task cannot apply an earlier provider acknowledgment");
+    check(!st.retry(stoppedAfterAck) && !st.remove(stoppedAfterAck),
+          "a cancelled task with unresolved correction cannot be retried or deleted");
+    check(st.reconcileInterrupted(stoppedAfterAck, QStringLiteral("cancelled"), QStringLiteral("admin")) &&
+          st.get(stoppedAfterAck)->status == QStringLiteral("cancelled") &&
+          st.revisionDelivery(stoppedAfterAck, 1)->value(QStringLiteral("state")) == QStringLiteral("reviewed") &&
+          st.hasRevisionHold(QStringLiteral("worker-4")) == std::optional<bool>(false),
+          "explicit review clears an unresolved correction without restarting a cancelled task");
+    const QString heldRevision = st.create(spec("held revision fixture", "user"));
+    st.updateStatus(heldRevision, QStringLiteral("running"));
+    st.setSession(heldRevision, QStringLiteral("worker-held"));
+    check(st.stageRunningRevision(heldRevision, 0, QStringLiteral("worker-held"), QStringLiteral("thread-held"),
+                                  QStringLiteral("turn-held"), QStringLiteral("new detail"), QStringLiteral("admin")) &&
+          st.hold(heldRevision) && !st.resume(heldRevision),
+          "a held task cannot resume before its correction is reviewed");
+    const QString lostRevision = st.create(spec("lost revision fixture", "user"));
+    st.updateStatus(lostRevision, QStringLiteral("running"));
+    st.setSession(lostRevision, QStringLiteral("worker-5"));
+    check(st.stageRunningRevision(lostRevision, 0, QStringLiteral("worker-5"), QStringLiteral("thread-5"),
+                                  QStringLiteral("turn-5"), QStringLiteral("new detail"), QStringLiteral("admin")) &&
+          !st.markRevisionDeliveryUnconfirmed(lostRevision, 1, QStringLiteral("worker-5"), QStringLiteral("thread-5"), QStringLiteral("wrong")) &&
+          st.markRevisionDeliveryUnconfirmed(lostRevision, 1, QStringLiteral("worker-5"), QStringLiteral("thread-5"), QStringLiteral("turn-5")) &&
+          !st.acknowledgeRunningRevision(lostRevision, 1, QStringLiteral("worker-5"), QStringLiteral("thread-5"), QStringLiteral("turn-5")) &&
+          st.hasRevisionHold(QStringLiteral("worker-5")) == std::optional<bool>(true),
+          "a lost or rejected delivery remains held and cannot accept a late reply");
     {
         TaskStore second;
         check(second.open(db, QStringLiteral("delivery-reopen")) && second.recoverRevisionDeliveries() &&

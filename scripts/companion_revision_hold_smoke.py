@@ -32,7 +32,7 @@ async def run(binary):
                        ('fixture-task', 1, parent, 'fixture-thread', 'fixture-turn', 'pending'))
         for sid, label in ((parent, 'worker'), (child, 'descendant')):
             result = await call(sid)
-            ok(result.get('isError') and 'awaiting safe delivery' in str(result), f'pending revision holds the {label}', result)
+            ok(result.get('isError') and 'needs review' in str(result), f'pending revision holds the {label}', result)
         unrelated = await call(other)
         ok(not unrelated.get('isError'), 'an unrelated conversation remains usable', unrelated)
         daemon.stop()
@@ -42,7 +42,7 @@ async def run(binary):
         result = await call(parent)
         with sqlite3.connect(db_path) as db:
             state = db.execute("SELECT state FROM task_revision_delivery WHERE task_id='fixture-task'").fetchone()[0]
-        ok(state == 'unconfirmed' and result.get('isError') and 'awaiting safe delivery' in str(result),
+        ok(state == 'unconfirmed' and result.get('isError') and 'needs review' in str(result),
            'restart keeps an ambiguous delivery held without replay', (state, result))
         task_id = (await admin.call('task.create', {'title':'Revision completion fixture', 'prompt':'Do the fixture work', 'profile':'coder'}))['id']
         async def running():
@@ -53,6 +53,10 @@ async def run(binary):
             return finish(daemon, False)
         old_intent = await admin.call('intent.get', {'session_id':task['session_id']})
         ok(old_intent.get('authorization_active') is True, 'the running task has an active signed intent before revision', old_intent)
+        await asyncio.sleep(3)
+        child_of_task = (await admin.call('session.create', {'title':'Linked worker', 'profile':'coder',
+                         'parent_session_id':task['session_id']}))['session_id']
+        started = await admin.call('session.send', {'session_id':child_of_task, 'text':'Finish the fixture'})
         with sqlite3.connect(db_path) as db:
             db.execute('UPDATE work_queue SET context_revision=1 WHERE id=?', (task_id,))
             db.execute('INSERT INTO task_context_revisions(task_id,revision,text,actor,created) VALUES(?,?,?,?,?)',
@@ -65,9 +69,6 @@ async def run(binary):
         final = await wait_for(stopped, 20)
         ok(final and final.get('status') == 'execution_unconfirmed',
            'provider completion cannot mark a task done while revision delivery is unresolved', final)
-        child_of_task = (await admin.call('session.create', {'title':'Linked worker', 'profile':'coder',
-                         'parent_session_id':task['session_id']}))['session_id']
-        started = await admin.call('session.send', {'session_id':child_of_task, 'text':'Finish the fixture'})
         review = await admin.call('task.reconcile', {'id':task_id, 'confirmed_stopped':True})
         ok('__error__' not in started and review.get('__error__', {}).get('code') == 'actions_unsettled',
            'review cannot clear the hold while a linked worker is still active', (started, review))

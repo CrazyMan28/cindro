@@ -578,7 +578,8 @@ bool KanbanStore::markInterruptedExecutions(qint64 expiredBefore)
 
 bool KanbanStore::reconcileInterrupted(const QString &id, const QString &expectedStatus, const QString &actor)
 {
-    if (expectedStatus != QStringLiteral("execution_unconfirmed") &&
+    const bool alreadyStopped = expectedStatus == QStringLiteral("held") || expectedStatus == QStringLiteral("cancelled");
+    if (!alreadyStopped && expectedStatus != QStringLiteral("execution_unconfirmed") &&
         expectedStatus != QStringLiteral("stop_unconfirmed_hold") &&
         expectedStatus != QStringLiteral("stop_unconfirmed_cancel"))
         return false;
@@ -587,9 +588,10 @@ bool KanbanStore::reconcileInterrupted(const QString &id, const QString &expecte
         return false;
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const bool canceled = expectedStatus == QStringLiteral("stop_unconfirmed_cancel");
+    const bool canceled = expectedStatus == QStringLiteral("stop_unconfirmed_cancel") || expectedStatus == QStringLiteral("cancelled");
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("UPDATE work_queue SET status=?,lease_owner='',lease_until=0,heartbeat_at=0,updated=?,ended=? WHERE id=? AND status=?"));
+    q.prepare(QStringLiteral("UPDATE work_queue SET status=?,lease_owner='',lease_until=0,heartbeat_at=0,updated=?,ended=? WHERE id=? AND status=?") +
+        (alreadyStopped ? QStringLiteral(" AND EXISTS(SELECT 1 FROM task_revision_delivery WHERE task_id=work_queue.id AND state!='reviewed')") : QString()));
     q.addBindValue(canceled ? QStringLiteral("cancelled") : QStringLiteral("held"));
     q.addBindValue(now);
     q.addBindValue(canceled ? now : 0);
@@ -673,7 +675,8 @@ bool KanbanStore::remove(const QString &id)
 {
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
-        "DELETE FROM work_queue WHERE id=? AND status IN ('done','error','cancelled')"));
+        "DELETE FROM work_queue WHERE id=? AND status IN ('done','error','cancelled') "
+        "AND NOT EXISTS(SELECT 1 FROM task_revision_delivery WHERE task_id=work_queue.id AND state NOT IN ('applied','reviewed'))"));
     q.addBindValue(id);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
@@ -1097,6 +1100,23 @@ bool KanbanStore::recoverRevisionDeliveries()
     return isOpen() && QSqlQuery(m_db).exec(QStringLiteral("UPDATE task_revision_delivery SET state='unconfirmed' WHERE state='pending'"));
 }
 
+bool KanbanStore::markRevisionDeliveryUnconfirmed(const QString &id, qint64 revision, const QString &sessionId,
+                                                   const QString &threadId, const QString &turnId)
+{
+    if (!isOpen() || !m_db.transaction()) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE task_revision_delivery SET state='unconfirmed' WHERE task_id=? AND revision=? "
+                             "AND session_id=? AND thread_id=? AND turn_id=? AND state IN ('pending','accepted')"));
+    q.addBindValue(id); q.addBindValue(revision); q.addBindValue(sessionId); q.addBindValue(threadId); q.addBindValue(turnId);
+    if (!q.exec() || q.numRowsAffected() != 1) { m_db.rollback(); return false; }
+    QSqlQuery audit(m_db);
+    audit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) VALUES(?,?,?,?,?)"));
+    audit.addBindValue(id); audit.addBindValue(QDateTime::currentMSecsSinceEpoch()); audit.addBindValue(QStringLiteral("daemon"));
+    audit.addBindValue(QStringLiteral("context_delivery_unconfirmed")); audit.addBindValue(QString::number(revision));
+    if (!audit.exec() || !m_db.commit()) { m_db.rollback(); return false; }
+    return true;
+}
+
 bool KanbanStore::applyRunningRevision(const QString &id, qint64 revision, const QString &sessionId,
                                        const QString &threadId, const QString &turnId, const QString &signedIntentId)
 {
@@ -1231,7 +1251,8 @@ bool KanbanStore::hold(const QString &id)
 
 bool KanbanStore::resume(const QString &id)
 {
-    const bool ok = setCol(m_db, id, "status", QStringLiteral("pending"), " AND status='held'");
+    const bool ok = setCol(m_db, id, "status", QStringLiteral("pending"),
+        " AND status='held' AND NOT EXISTS(SELECT 1 FROM task_revision_delivery WHERE task_id=work_queue.id AND state NOT IN ('applied','reviewed'))");
     if (ok)
         logEvent(id, QString(), QStringLiteral("resumed"));
     return ok;
@@ -1243,7 +1264,8 @@ bool KanbanStore::retry(const QString &id)
     // A retry is a deliberate fresh run: new session, cleared lease.
     q.prepare(QStringLiteral("UPDATE work_queue SET status='pending', session_id='', thread_id='',"
                              " lease_owner='', lease_until=0, heartbeat_at=0, ended=0, updated=?"
-                             " WHERE id=? AND status IN ('error','cancelled','blocked')"));
+                             " WHERE id=? AND status IN ('error','cancelled','blocked')"
+                             " AND NOT EXISTS(SELECT 1 FROM task_revision_delivery WHERE task_id=work_queue.id AND state NOT IN ('applied','reviewed'))"));
     q.addBindValue(QDateTime::currentMSecsSinceEpoch());
     q.addBindValue(id);
     const bool ok = q.exec() && q.numRowsAffected() > 0;

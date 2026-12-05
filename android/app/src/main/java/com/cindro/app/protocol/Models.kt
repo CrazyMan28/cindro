@@ -86,6 +86,8 @@ data class QueuedTask(
     val affinity: String = "",
     val sessionId: String = "",
     val contextRevision: Int = 0,
+    val revisionDelivery: String = "",
+    val revisionAuthorRevoked: Boolean = false,
 ) {
     val isOpen: Boolean get() = (status.ifEmpty { state ?: "" }) !in setOf("done", "cancelled")
 
@@ -110,6 +112,8 @@ data class QueuedTask(
                 affinity = o.str("device_affinity"),
                 sessionId = o.str("session_id"),
                 contextRevision = o.get("context_revision")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
+                revisionDelivery = o.str("revision_delivery"),
+                revisionAuthorRevoked = o.get("revision_author_revoked")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
             )
         }
     }

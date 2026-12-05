@@ -1422,7 +1422,17 @@ private:
     QJsonObject actionForWorker(const ActionRow &action);
     bool claimNativeAction(const ActionRow &action, const QJsonObject &dispatchBinding = {});
     bool revisionAdmissionBlocked(const QString &sessionId);
+    bool taskRevisionAuthorsValid(const WorkItem &task);
     bool revisionTreeQuiescent(const QString &root, bool allowRootBusy, QSet<QString> *tree, QString *reason);
+    struct LiveRevision {
+        QString taskId, sessionId, threadId, turnId, token;
+        qint64 revision = 0;
+    };
+    QHash<QString, LiveRevision> m_liveRevisions; // session -> one pending provider acknowledgment
+    QSet<QString> m_revisionRetryScheduled;
+    void onRevisionSteerResult(const QString &sessionId, const QString &token, const QString &status);
+    void tryApplyLiveRevision(const QString &sessionId, const QString &token, int attempts = 0);
+    void retryLiveRevisions();
     void cancelActionTask(const QString &sessionId);
     bool sendStructuredTurn(const QString &sessionId, const QJsonArray &events, QString *error = nullptr);
     bool enqueueStructuredEvent(const QString &sessionId, const QString &eventId, const QJsonObject &event);

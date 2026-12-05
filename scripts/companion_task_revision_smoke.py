@@ -59,11 +59,16 @@ async def run(binary):
         ok('Fix the first bug' in prompt and 'Also test the second bug' in prompt and
            'Preserve the original behavior' in prompt and 'Stale change' not in prompt and 'Forged change' not in prompt,
            'the task worker receives the original task and accepted corrections once', prompt[-1500:])
-        running = await admin.call('task.revise', {'id':tid, 'expected_revision':2, 'text':'Change active work'})
-        state = await admin.call('task.get', {'id':tid})
-        ok(running.get('__error__', {}).get('code') == 'not_available' and
-           state.get('task', {}).get('context_revision') == 2,
-           'running work rejects corrections until live authority can be revised safely', (running, state))
+        async def revise_running():
+            response = await admin.call('task.revise', {'id':tid, 'expected_revision':2, 'text':'Change active work'})
+            return None if response.get('__error__', {}).get('code') == 'not_available' else response
+        running = await wait_for(revise_running, 3)
+        async def delivery_unconfirmed():
+            result = await admin.call('task.get', {'id':tid})
+            return result if result.get('task', {}).get('revision_delivery') == 'unconfirmed' else None
+        state = await wait_for(delivery_unconfirmed, 5)
+        ok(running and '__error__' not in running and state and state.get('task', {}).get('context_revision') == 3,
+           'an unsupported provider acknowledgment leaves the running correction unconfirmed', (running, state))
         intent = await admin.call('intent.get', {'session_id':state.get('task', {}).get('session_id', '')})
         request = intent.get('trusted_user_request', '')
         ok('Also test the second bug' in request and 'Preserve the original behavior' in request,

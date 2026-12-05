@@ -205,14 +205,27 @@ private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
                 style = MaterialTheme.typography.bodySmall,
                 color = JarvisPalette.TextSecondary,
             )
+            val revisionStatus = when (task.revisionDelivery) {
+                "pending" -> "Correction sent; waiting for confirmation."
+                "accepted" -> "Correction received; waiting for earlier work to settle."
+                "unconfirmed" -> "Correction could not be safely applied; stop and review the work."
+                "applied" -> "Correction applied."
+                "reviewed" -> "Correction saved for the next resume."
+                else -> ""
+            }
+            if (revisionStatus.isNotEmpty()) Text(revisionStatus, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+            if (task.revisionAuthorRevoked) Text("A correction author is no longer authorized; this task cannot resume.",
+                style = MaterialTheme.typography.bodySmall, color = JarvisPalette.Warning)
             if (task.result.isNotEmpty()) {
                 Text(task.result, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary, maxLines = 3)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (st == "pending" && task.sessionId.isEmpty()) TextButton(onClick = {
+                val unresolved = task.revisionDelivery in setOf("pending", "accepted", "unconfirmed")
+                if (!task.revisionAuthorRevoked && ((st == "pending" && task.sessionId.isEmpty()) || (st == "running" && task.type == "user" && !unresolved))) TextButton(onClick = {
                     revisionText = ""; revisionVersion = task.contextRevision; revising = true
                 }) { Text("Add requirement") }
-                if (st.startsWith("stop_unconfirmed_") || st == "execution_unconfirmed") TextButton(onClick = { reviewing = true }) { Text("Review") }
+                if (st.startsWith("stop_unconfirmed_") || st == "execution_unconfirmed" ||
+                    (st in setOf("held", "cancelled") && (unresolved || (task.revisionAuthorRevoked && task.revisionDelivery.isNotEmpty())))) TextButton(onClick = { reviewing = true }) { Text("Review") }
                 if (st in setOf("pending", "queued", "running", "waiting")) TextButton(onClick = { vm.action("hold", task.id) }) { Text("Hold") }
                 if (st == "held") TextButton(onClick = { vm.action("resume", task.id) }) { Text("Resume") }
                 if (st in setOf("error", "cancelled", "blocked")) TextButton(onClick = { vm.action("retry", task.id) }) { Text("Retry") }

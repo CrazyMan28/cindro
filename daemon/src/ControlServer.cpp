@@ -3420,6 +3420,9 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             ao.codexHome = opts.codexHome;
             auto *ab = new CodexAppServerBrain(ao, this);
             ab->setSessionId(row.id);
+            connect(ab, &CodexAppServerBrain::steerResult, this, [this, sid = row.id](const QString &token, const QString &status) {
+                onRevisionSteerResult(sid, token, status);
+            });
             m_sessionDiagnostics[row.id].insert(QStringLiteral("adapter"), QStringLiteral("codex-app-server"));
             connect(ab, &CodexAppServerBrain::providerThreadOpened, this, [this, sid = row.id](bool resumed) {
                 m_sessionDiagnostics[sid].insert(QStringLiteral("provider_thread"),
@@ -4520,6 +4523,7 @@ void ControlServer::finishTaskStop(const QString &sessionId)
 
 void ControlServer::onTurnFinished(const QString &sessionId)
 {
+    QTimer::singleShot(0, this, [this] { retryLiveRevisions(); });
 #ifdef Q_OS_LINUX
     if (!m_actions.hasWaiting(sessionId)) {
         releaseDesktopTaskInput(sessionId);
@@ -4895,6 +4899,10 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     }
     if (m_pendingTaskStops.contains(sessionId) || *stoppedTask) {
         if (err) *err = QStringLiteral("This task's work or stop has not been confirmed; its worker cannot accept another turn.");
+        return false;
+    }
+    if (revisionAdmissionBlocked(sessionId)) {
+        if (err) *err = QStringLiteral("Task authorization or correction delivery needs review; work is held.");
         return false;
     }
     if (!heldDispatch && m_flushingPendingTurns.contains(sessionId)) {
@@ -6106,8 +6114,8 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
 bool ControlServer::deleteSession(const QString &sessionId, QString *err)
 {
     const auto stopping = m_kanban.hasUnconfirmedStop(sessionId);
-    if (!stopping.has_value() || *stopping || m_pendingTaskStops.contains(sessionId)) {
-        if (err) *err = QStringLiteral("The worker stop is not confirmed; its session cannot be deleted yet.");
+    if (!stopping.has_value() || *stopping || m_pendingTaskStops.contains(sessionId) || revisionAdmissionBlocked(sessionId)) {
+        if (err) *err = QStringLiteral("The worker stop or task correction needs review; its session cannot be deleted yet.");
         return false;
     }
     revokeRemoteCalls({}, sessionId);
@@ -12027,7 +12035,14 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
     const QString actor = currentActor();
     auto taskJson = [this](const QString &tid) {
         auto w = m_kanban.get(tid);
-        return w ? w->toJson() : QJsonObject();
+        if (!w) return QJsonObject();
+        QJsonObject out = w->toJson();
+        if (w->contextRevision > 0) {
+            if (!taskRevisionAuthorsValid(*w)) out.insert(QStringLiteral("revision_author_revoked"), true);
+            if (const auto delivery = m_kanban.revisionDelivery(w->id, w->contextRevision))
+                out.insert(QStringLiteral("revision_delivery"), delivery->value(QStringLiteral("state")));
+        }
+        return out;
     };
     auto okTask = [&](const QString &tid) {
         QJsonObject r;
@@ -12096,6 +12111,11 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
             if (!type.isEmpty() && w.type != type)
                 continue;
             QJsonObject o = w.toJson();
+            if (w.contextRevision > 0) {
+                if (!taskRevisionAuthorsValid(w)) o.insert(QStringLiteral("revision_author_revoked"), true);
+                if (const auto delivery = m_kanban.revisionDelivery(w.id, w.contextRevision))
+                    o.insert(QStringLiteral("revision_delivery"), delivery->value(QStringLiteral("state")));
+            }
             o.insert(QStringLiteral("deps"), QJsonArray::fromStringList(m_kanban.depsOf(w.id)));
             arr.append(o);
         }
@@ -12136,8 +12156,39 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
             expected.toDouble() != double(expected.toInteger()) || !text.isString() ||
             text.toString().trimmed().isEmpty() || text.toString().size() > 4000)
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("A current revision and a nonempty correction of at most 4000 characters are required."));
+        if (w->status == QStringLiteral("running") && !w->sessionId.isEmpty()) {
+            auto *brain = qobject_cast<CodexAppServerBrain *>(m_brains.value(w->sessionId));
+            const auto prior = effectiveIntent(w->sessionId);
+            bool creatorVerified = false;
+            for (const auto &event : m_kanban.events(id)) {
+                const auto author = event.actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(event.actor.mid(7)) : std::nullopt;
+                if ((event.action == QStringLiteral("created_by") || event.action == QStringLiteral("queued_from_phone")) &&
+                    (event.actor == QStringLiteral("admin") || (author && (author->role == QStringLiteral("phone") || author->role == QStringLiteral("client")))))
+                    creatorVerified = true;
+            }
+            if (w->type != QStringLiteral("user") || !creatorVerified || prior.trigger != QStringLiteral("user") ||
+                !authenticIntent(prior) || prior.trustedRequestTruncated || m_queueItemBySession.value(w->sessionId) != id ||
+                !brain || !brain->isBusy() || brain->threadId().isEmpty() || brain->activeTurnId().isEmpty() ||
+                m_liveRevisions.contains(w->sessionId) || revisionAdmissionBlocked(w->sessionId) || m_userStopped.contains(w->sessionId) || m_emergency.isEngaged())
+                return Response::failure(req.id, QStringLiteral("not_available"),
+                    QStringLiteral("This task cannot safely accept a live correction right now."));
+            LiveRevision delivery{id, w->sessionId, brain->threadId(), brain->activeTurnId(),
+                                  QUuid::createUuid().toString(QUuid::WithoutBraces), expected.toInteger() + 1};
+            if (!m_kanban.stageRunningRevision(id, expected.toInteger(), delivery.sessionId, delivery.threadId,
+                                               delivery.turnId, text.toString(), actor))
+                return Response::failure(req.id, QStringLiteral("stale_or_unavailable"),
+                    QStringLiteral("The task changed or has a correction awaiting review. Refresh before retrying."));
+            m_liveRevisions.insert(delivery.sessionId, delivery);
+            const bool sent = brain->steer(delivery.token, delivery.turnId,
+                QStringLiteral("Authenticated user correction for the current task:\n") + text.toString());
+            if (!sent) onRevisionSteerResult(delivery.sessionId, delivery.token, QStringLiteral("unconfirmed"));
+            m_audit.record(m, true, QStringLiteral("low"), QStringLiteral("Staged live task correction ") + id);
+            broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), id}});
+            return Response::success(req.id, {{QStringLiteral("task"), taskJson(id)},
+                {QStringLiteral("delivery"), sent ? QStringLiteral("pending") : QStringLiteral("unconfirmed")}});
+        }
         if (w->status != QStringLiteral("pending") || !w->sessionId.isEmpty())
-            return Response::failure(req.id, QStringLiteral("not_available"), QStringLiteral("This task has started; live corrections are not yet available."));
+            return Response::failure(req.id, QStringLiteral("not_available"), QStringLiteral("This task cannot accept a correction in its current state."));
         if (!m_kanban.appendContextRevision(id, expected.toInteger(), text.toString(), actor))
             return Response::failure(req.id, QStringLiteral("stale_or_unavailable"), QStringLiteral("The task changed, started, or reached its correction limit. Refresh before retrying."));
         m_audit.record(m, true, QStringLiteral("low"), QStringLiteral("Revised pending task ") + id);
@@ -12152,7 +12203,12 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
             return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Only the user can confirm the outcome of interrupted work."));
         if (!p.value(QStringLiteral("confirmed_stopped")).isBool() || !p.value(QStringLiteral("confirmed_stopped")).toBool())
             return Response::failure(req.id, QStringLiteral("confirmation_required"), QStringLiteral("Check that the external work has stopped and review any effects first."));
-        if (w->status != QStringLiteral("execution_unconfirmed") && w->status != QStringLiteral("stop_unconfirmed_hold") &&
+        const auto revisionHeld = m_kanban.hasRevisionHold(w->sessionId);
+        if (!revisionHeld)
+            return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Could not check task correction delivery."));
+        const bool invalidAuthors = !taskRevisionAuthorsValid(*w);
+        const bool stoppedWithRevision = (*revisionHeld || invalidAuthors) && (w->status == QStringLiteral("held") || w->status == QStringLiteral("cancelled"));
+        if (!stoppedWithRevision && w->status != QStringLiteral("execution_unconfirmed") && w->status != QStringLiteral("stop_unconfirmed_hold") &&
             w->status != QStringLiteral("stop_unconfirmed_cancel"))
             return Response::failure(req.id, QStringLiteral("bad_state"), QStringLiteral("This task has no interrupted outcome to reconcile."));
         const Brain *brain = m_brains.value(w->sessionId, nullptr);
@@ -12161,10 +12217,7 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         const auto unsettled = m_actions.hasUnsettledWork(w->sessionId);
         if (!unsettled.has_value() || *unsettled)
             return Response::failure(req.id, QStringLiteral("actions_unsettled"), QStringLiteral("Review and settle the task's pending or uncertain actions first."));
-        const auto revisionHeld = m_kanban.hasRevisionHold(w->sessionId);
-        if (!revisionHeld)
-            return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Could not check task correction delivery."));
-        if (*revisionHeld) {
+        if (*revisionHeld || invalidAuthors) {
             QSet<QString> tree;
             QString reason;
             if (!revisionTreeQuiescent(w->sessionId, false, &tree, &reason))
@@ -20372,6 +20425,7 @@ void ControlServer::onGatewayConnection()
                 *completed = true;
                 if (callId) m_gatewayCallsInFlight.remove(callId);
                 reply(200, QJsonDocument(out).toJson(QJsonDocument::Compact), sessionHeader);
+                if (callId) QTimer::singleShot(0, this, [this] { retryLiveRevisions(); });
             };
             const QJsonObject out = gatewayHandle(sid, rpc, send);
             if (!out.isEmpty())
@@ -20890,7 +20944,7 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
                            {QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), -32601},
                                                                  {QStringLiteral("message"), QStringLiteral("method not found")}}}};
     if (revisionAdmissionBlocked(sessionId))
-        return toolText(QStringLiteral("Task changes are awaiting safe delivery; work is held."), true);
+        return toolText(QStringLiteral("Task authorization or correction delivery needs review; work is held."), true);
     const QJsonObject params = rpc.value(QStringLiteral("params")).toObject();
     const QString full = params.value(QStringLiteral("name")).toString();
     const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();

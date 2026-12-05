@@ -2,7 +2,9 @@
 #include "jarvis/ActionCanon.h"
 #include "jarvis/Redactor.h"
 #include "jarvis/InjectionGuard.h"
+#include "jarvis/CodexAppServerBrain.h"
 
+#include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QScopedValueRollback>
 #include <QUuid>
@@ -96,7 +98,7 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
     if (!m_actions.isOpen())
         return fail("action_unavailable", QStringLiteral("The action service is unavailable."));
     if (revisionAdmissionBlocked(row.id))
-        return fail("revision_pending", QStringLiteral("Task changes are awaiting safe delivery; work is held."));
+        return fail("revision_pending", QStringLiteral("Task authorization or correction delivery needs review; work is held."));
     const auto unconfirmedTask = m_kanban.hasUnconfirmedStop(row.id);
     if (!unconfirmedTask || *unconfirmedTask || row.state == QStringLiteral("worker_uncertain"))
         return fail("unconfirmed", QStringLiteral("The previous work outcome is unconfirmed; check it before starting another action."));
@@ -482,6 +484,25 @@ QJsonObject ControlServer::actionForWorker(const ActionRow &a)
     return result;
 }
 
+bool ControlServer::taskRevisionAuthorsValid(const WorkItem &task)
+{
+    if (task.type != QStringLiteral("user") || task.contextRevision == 0) return true;
+    const auto human = [this](const QString &actor) {
+        const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
+        return actor == QStringLiteral("admin") || (device && (device->role == QStringLiteral("phone") || device->role == QStringLiteral("client")));
+    };
+    bool creator = false;
+    for (const auto &event : m_kanban.events(task.id))
+        if ((event.action == QStringLiteral("created_by") || event.action == QStringLiteral("queued_from_phone")) && human(event.actor))
+            creator = true;
+    const auto revisions = m_kanban.contextRevisions(task.id);
+    if (!creator || !revisions || revisions->size() != task.contextRevision) return false;
+    for (qsizetype i = 0; i < revisions->size(); ++i)
+        if (revisions->at(i).value(QStringLiteral("revision")).toInteger() != i + 1 ||
+            !human(revisions->at(i).value(QStringLiteral("actor")).toString())) return false;
+    return true;
+}
+
 bool ControlServer::revisionAdmissionBlocked(const QString &sessionId)
 {
     if (sessionId.isEmpty()) return true;
@@ -490,8 +511,14 @@ bool ControlServer::revisionAdmissionBlocked(const QString &sessionId)
     for (int depth = 0; depth < 8 && !current.isEmpty() && !visited.contains(current); ++depth) {
         visited.insert(current);
         const auto held = m_kanban.hasRevisionHold(current);
+        const auto stopped = m_kanban.hasUnconfirmedStop(current);
         const auto row = m_store.get(current);
-        if (!held || *held || !row) return true;
+        if (!held || *held || !stopped || *stopped || !row) return true;
+        const QString taskId = m_queueItemBySession.value(current);
+        if (!taskId.isEmpty()) {
+            const auto task = m_kanban.get(taskId);
+            if (!task || !taskRevisionAuthorsValid(*task)) return true;
+        }
         current = row->parentSessionId;
     }
     return !current.isEmpty(); // cyclic or over-depth ancestry fails closed
@@ -541,6 +568,122 @@ bool ControlServer::revisionTreeQuiescent(const QString &root, bool allowRootBus
     }
     if (tree) *tree = found;
     return true;
+}
+
+void ControlServer::onRevisionSteerResult(const QString &sessionId, const QString &token, const QString &status)
+{
+    const auto it = m_liveRevisions.constFind(sessionId);
+    if (it == m_liveRevisions.constEnd() || it->token != token) return;
+    const LiveRevision delivery = *it;
+    if (status != QStringLiteral("accepted") ||
+        !m_kanban.acknowledgeRunningRevision(delivery.taskId, delivery.revision, sessionId, delivery.threadId, delivery.turnId)) {
+        m_kanban.markRevisionDeliveryUnconfirmed(delivery.taskId, delivery.revision, sessionId, delivery.threadId, delivery.turnId);
+        m_liveRevisions.remove(sessionId);
+        broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), delivery.taskId}});
+        return;
+    }
+    broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), delivery.taskId}});
+    tryApplyLiveRevision(sessionId, token);
+}
+
+void ControlServer::tryApplyLiveRevision(const QString &sessionId, const QString &token, int attempts)
+{
+    const auto pending = m_liveRevisions.constFind(sessionId);
+    if (pending == m_liveRevisions.constEnd() || pending->token != token) return;
+    const LiveRevision delivery = *pending;
+    const auto leaveUnconfirmed = [this, &delivery, &sessionId] {
+        m_kanban.markRevisionDeliveryUnconfirmed(delivery.taskId, delivery.revision, sessionId, delivery.threadId, delivery.turnId);
+        m_liveRevisions.remove(sessionId);
+        broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), delivery.taskId}});
+    };
+    auto *brain = qobject_cast<CodexAppServerBrain *>(m_brains.value(sessionId));
+    const auto task = m_kanban.get(delivery.taskId);
+    const auto record = m_kanban.revisionDelivery(delivery.taskId, delivery.revision);
+    if (record && record->value(QStringLiteral("state")) == QStringLiteral("pending")) return; // await the provider, not unrelated events
+    if (m_shuttingDown || m_emergency.isEngaged() || m_userStopped.contains(sessionId) || !brain || !brain->isBusy() ||
+        brain->threadId() != delivery.threadId || brain->activeTurnId() != delivery.turnId || !task ||
+        task->status != QStringLiteral("running") || task->sessionId != sessionId || task->type != QStringLiteral("user") ||
+        task->contextRevision != delivery.revision || !record || record->value(QStringLiteral("state")) != QStringLiteral("accepted")) {
+        leaveUnconfirmed(); // durable hold remains for explicit review
+        return;
+    }
+    const auto human = [this](const QString &actor) {
+        const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
+        return actor == QStringLiteral("admin") || (device && (device->role == QStringLiteral("phone") || device->role == QStringLiteral("client")));
+    };
+    bool creatorVerified = false;
+    for (const auto &event : m_kanban.events(task->id))
+        if ((event.action == QStringLiteral("created_by") || event.action == QStringLiteral("queued_from_phone")) && human(event.actor))
+            creatorVerified = true;
+    const auto revisions = m_kanban.contextRevisions(task->id);
+    bool valid = creatorVerified && revisions && revisions->size() == task->contextRevision;
+    QStringList corrections;
+    for (qsizetype i = 0; revisions && i < revisions->size(); ++i) {
+        const auto &revision = revisions->at(i);
+        valid = valid && revision.value(QStringLiteral("revision")).toInteger() == i + 1 &&
+            revision.value(QStringLiteral("text")).isString() && human(revision.value(QStringLiteral("actor")).toString());
+        corrections.append(revision.value(QStringLiteral("text")).toString());
+    }
+    const auto oldIntent = effectiveIntent(sessionId);
+    if (!valid || oldIntent.intentId.isEmpty() || !authenticIntent(oldIntent) || oldIntent.trigger != QStringLiteral("user") ||
+        oldIntent.trustedRequestTruncated || m_queueItemBySession.value(sessionId) != delivery.taskId) {
+        leaveUnconfirmed();
+        return;
+    }
+    QSet<QString> tree;
+    QString reason;
+    if (!revisionTreeQuiescent(sessionId, true, &tree, &reason)) {
+        if (attempts < 120 && !m_revisionRetryScheduled.contains(sessionId)) {
+            m_revisionRetryScheduled.insert(sessionId);
+            QTimer::singleShot(500, this, [this, sessionId, token, attempts] {
+                m_revisionRetryScheduled.remove(sessionId);
+                tryApplyLiveRevision(sessionId, token, attempts + 1);
+            });
+        }
+        return; // never release while earlier work can still execute
+    }
+    const QString request = task->title + QLatin1Char(' ') + task->prompt + QLatin1Char('\n') + corrections.join(QLatin1Char('\n'));
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(request.toUtf8(), QCryptographicHash::Sha256).toHex());
+    const auto previous = m_intents;
+    noteIntent(sessionId, task->prompt, QStringLiteral("user"));
+    const auto fresh = effectiveIntent(sessionId);
+    if (fresh.intentId.isEmpty() || fresh.intentId == oldIntent.intentId || !authenticIntent(fresh) ||
+        fresh.trigger != QStringLiteral("user") || fresh.userTextHash != hash || fresh.trustedRequestTruncated) {
+        m_intents = previous;
+        saveIntents();
+        leaveUnconfirmed();
+        return;
+    }
+    for (const QString &sid : std::as_const(tree)) if (sid != sessionId) m_intents.remove(sid);
+    if (!saveIntents()) {
+        m_intents = previous;
+        leaveUnconfirmed();
+        return;
+    }
+    const bool hadTask = m_actionTasks.contains(sessionId);
+    const bool hadIntent = m_actionIntent.contains(sessionId);
+    const auto previousTask = m_actionTasks.value(sessionId);
+    const auto previousActionIntent = m_actionIntent.value(sessionId);
+    if (hadTask) m_actionTasks.insert(sessionId, fresh.intentId);
+    if (hadIntent) m_actionIntent.insert(sessionId, fresh);
+    if (!m_kanban.applyRunningRevision(delivery.taskId, delivery.revision, sessionId, delivery.threadId, delivery.turnId, fresh.intentId)) {
+        m_intents = previous;
+        saveIntents();
+        if (hadTask) m_actionTasks.insert(sessionId, previousTask);
+        if (hadIntent) m_actionIntent.insert(sessionId, previousActionIntent);
+        leaveUnconfirmed();
+        return;
+    }
+    m_liveRevisions.remove(sessionId);
+    broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), delivery.taskId}});
+    scheduleActionPump();
+}
+
+void ControlServer::retryLiveRevisions()
+{
+    const auto deliveries = m_liveRevisions;
+    for (auto it = deliveries.cbegin(); it != deliveries.cend(); ++it)
+        tryApplyLiveRevision(it.key(), it->token);
 }
 
 bool ControlServer::claimNativeAction(const ActionRow &a, const QJsonObject &dispatchBinding)
@@ -593,6 +736,7 @@ void ControlServer::finishAction(const QString &id, const Response &response, in
     if (const auto completed = m_actions.get(id))
         publishAction(*completed);
     scheduleActionPump();
+    QTimer::singleShot(0, this, [this] { retryLiveRevisions(); });
 }
 
 bool ControlServer::structuredTurnReady(const QString &sid)
