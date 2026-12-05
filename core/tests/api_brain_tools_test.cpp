@@ -284,6 +284,70 @@ void testOpenAiRemoteCatalogRound()
     check(!brain.isBusy() && samples == 3 && calls == 2, "existing API conversation observes remote permission revocation");
 }
 
+void testRestrictedConversation(const QString &provider, bool oversized, bool incomplete = false, bool valid = false)
+{
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost)) { check(false, "restricted API fixture listens"); return; }
+    bool advertised = false;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+        auto *socket = server.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket, buffer = QByteArray()]() mutable {
+            buffer += socket->readAll();
+            const auto end = buffer.indexOf("\r\n\r\n");
+            if (end < 0) return;
+            int length = 0;
+            for (const auto &line : buffer.left(end).split('\n'))
+                if (line.toLower().startsWith("content-length:")) length = line.mid(15).trimmed().toInt();
+            if (buffer.size() < end + 4 + length) return;
+            const auto body = QJsonDocument::fromJson(buffer.mid(end + 4, length)).object();
+            advertised = body.contains(QStringLiteral("tools"));
+            QByteArray response;
+            if (valid) {
+                response = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+            } else if (incomplete) {
+                response = provider == QStringLiteral("anthropic")
+                    ? QByteArray("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+                    : QByteArray("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n");
+            } else if (oversized) {
+                response = "data: {\"choices\":[{\"delta\":{\"content\":\"012345678901234567890123456789\"}}]}\n\ndata: [DONE]\n\n";
+            } else if (provider == QStringLiteral("anthropic")) {
+                response = "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"bad\",\"name\":\"fixture\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+            } else {
+                response = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"bad\",\"type\":\"function\",\"function\":{\"name\":\"fixture\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+            }
+            socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nContent-Length: " +
+                          QByteArray::number(response.size()) + "\r\n\r\n" + response);
+            socket->disconnectFromHost();
+        });
+    });
+    ApiBrain::Options options;
+    options.provider = provider; options.model = QStringLiteral("fixture");
+    options.apiKey = QStringLiteral("fixture-key");
+    options.baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+    options.failOnUnexpectedTools = true;
+    options.maxResponseChars = 16;
+    options.requireStreamCompletion = true;
+    ApiBrain brain(options);
+    bool rejected = false;
+    QString answer;
+    QEventLoop loop;
+    QObject::connect(&brain, &ApiBrain::event, &loop, [&](const QString &, const NormalizedBrainEvent &ev) {
+        if ((!oversized && !incomplete && ev.kind == NormalizedBrainEvent::Kind::ToolCall) ||
+            ((oversized || incomplete) && ev.kind == NormalizedBrainEvent::Kind::Error)) rejected = true;
+        if (ev.kind == NormalizedBrainEvent::Kind::Message) answer += ev.fields.value(QStringLiteral("text")).toString();
+        if (valid && ev.kind == NormalizedBrainEvent::Kind::Error) rejected = true;
+    });
+    QObject::connect(&brain, &ApiBrain::turnFinished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    brain.send(QStringLiteral("Answer without tools."));
+    loop.exec();
+    check(!advertised && (valid ? !rejected && answer == QStringLiteral("Hello") : rejected),
+          valid ? "restricted Anthropic accepts a complete text stream" : incomplete ? "restricted API rejects incomplete streams" : oversized ? "restricted API rejects oversized text" :
+          provider == QStringLiteral("anthropic") ? "restricted Anthropic reports an unexpected tool request" :
+                                                     "restricted OpenAI-compatible API reports an unexpected tool request");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -291,6 +355,12 @@ int main(int argc, char **argv)
     // ApiBrain owns a QNetworkAccessManager, which wants a QCoreApplication.
     QCoreApplication app(argc, argv);
     testOpenAiRemoteCatalogRound();
+    testRestrictedConversation(QStringLiteral("openai"), false);
+    testRestrictedConversation(QStringLiteral("anthropic"), false);
+    testRestrictedConversation(QStringLiteral("openai"), true);
+    testRestrictedConversation(QStringLiteral("openai"), false, true);
+    testRestrictedConversation(QStringLiteral("anthropic"), false, true);
+    testRestrictedConversation(QStringLiteral("anthropic"), false, false, true);
 
     // (a) MCP tool -> OpenAI tools-array conversion -------------------------
     {

@@ -80,6 +80,12 @@ public:
         QString mcpEndpoint; // e.g. http://127.0.0.1:8794/mcp (or a nested engine)
         QString mcpBearer;   // Bearer for the MCP endpoint (may be empty)
         bool coreNativeGateway = false;  // trust native suspension responses only from Core
+        // Restricted conversation contexts fail closed if a provider emits a
+        // tool request despite receiving no tool catalog.
+        bool failOnUnexpectedTools = false;
+        // Zero keeps existing behavior; restricted sidecars cap buffered text.
+        int maxResponseChars = 0;
+        bool requireStreamCompletion = false;
         // Optional per-tool permission gate (daemon-owned). Consulted
         // SYNCHRONOUSLY before each tool is executed: return 0 to allow,
         // non-zero to deny. A deny short-circuits the call — the model gets a
@@ -289,6 +295,8 @@ private:
     QMap<int, StreamedToolCall> m_toolAccum;
     QMap<int, QJsonObject> m_anthropicBlocks;
     bool m_anthropicMessageStopped = false;
+    bool m_streamCompleted = false;
+    bool m_streamTerminalSuccess = false;
     QString m_finishReason;
     int m_toolIterations = 0;    // tool-loop iterations this turn (cap 12)
     bool m_toolImages = false;   // forward tool-result images (off after a rejection)

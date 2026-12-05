@@ -1426,7 +1426,7 @@ private:
     QString signTaskRevision(const WorkItem &task, qint64 revision, const QString &text, const QString &actor) const;
     bool verifyTaskRevision(const WorkItem &task, const QJsonObject &revision) const;
     struct CompanionConversation {
-        QString requestId, author, proof, text, botId, identityHash, model, provider, authRef, reply;
+        QString requestId, author, proof, text, botId, identityHash, brainType, model, provider, authRef, reply;
         QPointer<Brain> brain;
         bool failed = false;
     };
