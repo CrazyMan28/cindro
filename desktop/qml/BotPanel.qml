@@ -198,6 +198,16 @@ Rectangle {
                         onActivated: bp.setCommunication("github_events", currentValue)
                     }
                     Text { Layout.fillWidth: true; text: "Uses existing GitHub access and respects quiet hours and wake limits."; color: Tokens.faint; wrapMode: Text.Wrap }
+                    Text { Layout.fillWidth: true; text: "Conversation while working"; color: Tokens.faint }
+                    ComboBox {
+                        objectName: "companionConversationWhileWorking"
+                        Layout.fillWidth: true
+                        enabled: !!bp.communication.conversation_while_working && !bp.savingCommunication
+                        textRole: "label"; valueRole: "value"
+                        model: [{label: "On", value: "on"}, {label: "Queue messages", value: "off"}]
+                        currentIndex: Math.max(0, indexOfValue(bp.communication.conversation_while_working || "on"))
+                        onActivated: bp.setCommunication("conversation_while_working", currentValue)
+                    }
                     Text { Layout.fillWidth: true; text: "Progress updates"; color: Tokens.faint }
                     ComboBox {
                         objectName: "companionProgress"

@@ -5591,7 +5591,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             if (disposition) *disposition = QStringLiteral("answered");
             return true;
         }
-        if (canonical && setupRow &&
+        const auto conversationPrefs = canonical ? m_team.companionPreferencesChecked(m_store.standingBot(sessionId)) : std::nullopt;
+        if (canonical && conversationPrefs && conversationPrefs->value(QStringLiteral("conversation_while_working")).toString() == QStringLiteral("on") && setupRow &&
             ((setupRow->brain == QStringLiteral("codex") && qobject_cast<CodexAppServerBrain *>(brain)) ||
              (setupRow->brain == QStringLiteral("api") && qobject_cast<ApiBrain *>(brain)) ||
              (setupRow->brain == QStringLiteral("claude") && qobject_cast<ClaudeBrain *>(brain))) && !onboarding && !heldDispatch &&

@@ -57,6 +57,13 @@ async def run(binary):
         await admin.call('capacity.set', {'provider_caps':{'codex':4, 'chatgpt':4}, 'reserved_interactive':1})
         ok(limited.get('disposition') == 'queued' and '__error__' not in removed,
            'when the provider is at capacity the question remains in the ordinary queue', (limited, removed))
+        await admin.call('bots.preferences.set', {'id':bot, 'preferences':{'conversation_while_working':'off'}})
+        disabled = await phone.call('session.send', {'session_id':sid, 'text':'What is a ship?'})
+        disabled_pending = await admin.call('session.pending.get', {'session_id':sid})
+        disabled_removed = await admin.call('session.pending.cancel', {'session_id':sid, 'token':disabled_pending.get('token', '')})
+        await admin.call('bots.preferences.set', {'id':bot, 'preferences':{'conversation_while_working':'on'}})
+        ok(disabled.get('disposition') == 'queued' and '__error__' not in disabled_removed,
+           'disabling conversation while working queues the question', (disabled, disabled_removed))
         queued = await admin.call('session.send', {'session_id':sid, 'text':'Also check the other issue'})
         pending = await admin.call('session.pending.get', {'session_id':sid})
         before = await admin.call('intent.get', {'session_id':sid})

@@ -67,6 +67,11 @@ int main(int argc, char **argv)
               defaults.value("style").toString() == "natural", "companion preferences have natural defaults");
         check(defaults.value("github_events") == "off" && t.companionPreferences("exec").value("github_events") == "on",
               "the executive can receive relevant GitHub signals by default while other bots opt in");
+        check(defaults.value("conversation_while_working") == "on" &&
+              t.setCompanionPreferences(sc->id, {{"conversation_while_working", "off"}}) &&
+              !t.setCompanionPreferences(sc->id, {{"conversation_while_working", "sometimes"}}) &&
+              t.companionPreferences("exec").value("conversation_while_working") == "on",
+              "concurrent conversation defaults on and can be disabled per bot");
         {
             QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "corrupt-preferences-fixture");
             raw.setDatabaseName(db);
@@ -179,7 +184,8 @@ int main(int argc, char **argv)
         check(t.queued().size() == 1, "queued inbox message survives a restart");
         check(t.bot("scout")->voiceId == "en_paul_neutral" && t.ensureExecutive().voiceId.isEmpty(),
               "the specialist’s voice survives restart independently of the executive");
-        check(t.companionPreferences(t.bot("scout")->id).value("progress") == "minimal",
+        check(t.companionPreferences(t.bot("scout")->id).value("progress") == "minimal" &&
+              t.companionPreferences(t.bot("scout")->id).value("conversation_while_working") == "off",
               "companion preferences survive restart");
     }
 
