@@ -207,6 +207,7 @@ private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
             )
             val revisionStatus = when (task.revisionDelivery) {
                 "pending" -> "Correction sent; waiting for confirmation."
+                "queued_boundary" -> "Correction saved but not sent. Further tool calls are paused; stop and review the work before resuming."
                 "accepted" -> "Correction received; waiting for earlier work to settle."
                 "unconfirmed" -> "Correction could not be safely applied; stop and review the work."
                 "applied" -> "Correction applied."
@@ -220,7 +221,7 @@ private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
                 Text(task.result, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary, maxLines = 3)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                val unresolved = task.revisionDelivery in setOf("pending", "accepted", "unconfirmed")
+                val unresolved = task.revisionDelivery in setOf("pending", "accepted", "unconfirmed", "queued_boundary")
                 if (!task.revisionAuthorRevoked && ((st == "pending" && task.sessionId.isEmpty()) || (st == "running" && task.type == "user" && !unresolved))) TextButton(onClick = {
                     revisionText = ""; revisionVersion = task.contextRevision; revising = true
                 }) { Text("Add requirement") }

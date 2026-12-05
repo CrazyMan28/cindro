@@ -127,6 +127,23 @@ int main(int argc, char **argv)
           !st.stageRunningRevision(runningRevision, 1, QStringLiteral("revision-worker"), QStringLiteral("thread-1"), QStringLiteral("turn-1"),
                                    QStringLiteral("another change"), QStringLiteral("admin")),
           "pending delivery survives and blocks overlapping corrections");
+    const QString boundaryRevision = st.create(spec("boundary revision fixture", "user"));
+    st.updateStatus(boundaryRevision, QStringLiteral("running"));
+    st.setSession(boundaryRevision, QStringLiteral("boundary-worker"));
+    check(st.stageRunningRevision(boundaryRevision, 0, QStringLiteral("boundary-worker"), QStringLiteral("boundary"),
+                                  QStringLiteral("turn-marker"), QStringLiteral("new detail"), QStringLiteral("admin"),
+                                  QStringLiteral("proof"), true) &&
+          st.revisionDelivery(boundaryRevision, 1)->value(QStringLiteral("state")) == QStringLiteral("queued_boundary") &&
+          st.hasRevisionHold(QStringLiteral("boundary-worker")) == std::optional<bool>(true) &&
+          !st.acknowledgeRunningRevision(boundaryRevision, 1, QStringLiteral("boundary-worker"), QStringLiteral("boundary"),
+                                         QStringLiteral("turn-marker")) &&
+          !st.applyRunningRevision(boundaryRevision, 1, QStringLiteral("boundary-worker"), QStringLiteral("boundary"),
+                                   QStringLiteral("turn-marker"), QStringLiteral("intent")),
+          "an unsent boundary correction holds work and cannot be acknowledged or applied as a live steer");
+    check(st.hold(boundaryRevision) && st.reconcileInterrupted(boundaryRevision, QStringLiteral("held"), QStringLiteral("admin")) &&
+          st.revisionDelivery(boundaryRevision, 1)->value(QStringLiteral("state")) == QStringLiteral("reviewed"),
+          "review releases an unsent correction without claiming provider delivery");
+    st.cancel(boundaryRevision);
     const QString acceptedRevision = st.create(spec("accepted revision fixture", "user"));
     st.updateStatus(acceptedRevision, QStringLiteral("running"));
     st.setSession(acceptedRevision, QStringLiteral("worker-2"));

@@ -85,7 +85,7 @@ Item {
             for (var i = 0; i < tasks.length; i++) {
                 var t = tasks[i]
                 var st = "" + t.status
-                var unresolvedCancellation = st === "cancelled" && (["pending", "accepted", "unconfirmed"].indexOf(t.revision_delivery || "") >= 0 ||
+                var unresolvedCancellation = st === "cancelled" && (["pending", "accepted", "unconfirmed", "queued_boundary"].indexOf(t.revision_delivery || "") >= 0 ||
                     ((t.revision_author_revoked === true || t.revision_unverified === true) && !!t.revision_delivery))
                 if (page.filter === "open" && !page.isOpen(st) && !unresolvedCancellation) continue
                 if (page.filter === "done" && (page.isOpen(st) || unresolvedCancellation)) continue
@@ -246,6 +246,7 @@ Item {
                         Layout.fillWidth: true
                         visible: row.revisionDelivery.length > 0
                         text: ({ pending: "Correction sent; waiting for confirmation.",
+                                 queued_boundary: "Correction saved but not sent. Further tool calls are paused; stop and review the work before resuming.",
                                  accepted: "Correction received; waiting for earlier work to settle.",
                                  unconfirmed: "Correction could not be safely applied; stop and review the work.",
                                  applied: "Correction applied.", reviewed: "Correction saved for the next resume." })[row.revisionDelivery] || ""
@@ -271,12 +272,12 @@ Item {
                         visible: page.isOpen(row.status) || row.status === "error" || row.status === "cancelled"
                         Widgets.PillButton {
                             label: "Add requirement"; visible: !row.revisionAuthorRevoked && ((row.status === "pending" && row.sessionId.length === 0) ||
-                                (row.status === "running" && row.type === "user" && ["pending", "accepted", "unconfirmed"].indexOf(row.revisionDelivery) < 0))
+                                (row.status === "running" && row.type === "user" && ["pending", "accepted", "unconfirmed", "queued_boundary"].indexOf(row.revisionDelivery) < 0))
                             onClicked: { page.reviseTaskId = row.tid; page.reviseVersion = row.revision; revisionText.text = ""; reviseDialog.open() }
                         }
                         Widgets.PillButton {
                             label: "Review"; visible: row.status.indexOf("stop_unconfirmed_") === 0 || row.status === "execution_unconfirmed" ||
-                                (["held", "cancelled"].indexOf(row.status) >= 0 && (["pending", "accepted", "unconfirmed"].indexOf(row.revisionDelivery) >= 0 ||
+                                (["held", "cancelled"].indexOf(row.status) >= 0 && (["pending", "accepted", "unconfirmed", "queued_boundary"].indexOf(row.revisionDelivery) >= 0 ||
                                  (row.revisionAuthorRevoked && row.revisionDelivery.length > 0)))
                             onClicked: { page.reviewTaskId = row.tid; reviewDialog.open() }
                         }

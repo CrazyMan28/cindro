@@ -12164,7 +12164,9 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         if (proof.isEmpty())
             return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Could not verify the correction's author."));
         if (w->status == QStringLiteral("running") && !w->sessionId.isEmpty()) {
-            auto *brain = qobject_cast<CodexAppServerBrain *>(m_brains.value(w->sessionId));
+            Brain *activeBrain = m_brains.value(w->sessionId);
+            auto *brain = qobject_cast<CodexAppServerBrain *>(activeBrain);
+            const bool boundaryFallback = qobject_cast<ClaudeBrain *>(activeBrain) || qobject_cast<ApiBrain *>(activeBrain);
             const auto prior = effectiveIntent(w->sessionId);
             bool creatorVerified = false;
             for (const auto &event : m_kanban.events(id)) {
@@ -12175,16 +12177,24 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
             }
             if (w->type != QStringLiteral("user") || !creatorVerified || prior.trigger != QStringLiteral("user") ||
                 !authenticIntent(prior) || prior.trustedRequestTruncated || m_queueItemBySession.value(w->sessionId) != id ||
-                !brain || !brain->isBusy() || brain->threadId().isEmpty() || brain->activeTurnId().isEmpty() ||
+                !activeBrain || !activeBrain->isBusy() || (!brain && !boundaryFallback) ||
+                (brain && (brain->threadId().isEmpty() || brain->activeTurnId().isEmpty())) ||
                 m_liveRevisions.contains(w->sessionId) || revisionAdmissionBlocked(w->sessionId) || m_userStopped.contains(w->sessionId) || m_emergency.isEngaged())
                 return Response::failure(req.id, QStringLiteral("not_available"),
                     QStringLiteral("This task cannot safely accept a live correction right now."));
-            LiveRevision delivery{id, w->sessionId, brain->threadId(), brain->activeTurnId(),
+            LiveRevision delivery{id, w->sessionId, brain ? brain->threadId() : QStringLiteral("boundary"),
+                                  brain ? brain->activeTurnId() : QUuid::createUuid().toString(QUuid::WithoutBraces),
                                   QUuid::createUuid().toString(QUuid::WithoutBraces), expected.toInteger() + 1};
             if (!m_kanban.stageRunningRevision(id, expected.toInteger(), delivery.sessionId, delivery.threadId,
-                                               delivery.turnId, text.toString(), actor, proof))
+                                               delivery.turnId, text.toString(), actor, proof, boundaryFallback))
                 return Response::failure(req.id, QStringLiteral("stale_or_unavailable"),
                     QStringLiteral("The task changed or has a correction awaiting review. Refresh before retrying."));
+            if (boundaryFallback) {
+                m_audit.record(m, true, QStringLiteral("low"), QStringLiteral("Queued task correction for review ") + id);
+                broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), id}});
+                return Response::success(req.id, {{QStringLiteral("task"), taskJson(id)},
+                    {QStringLiteral("delivery"), QStringLiteral("queued_boundary")}});
+            }
             m_liveRevisions.insert(delivery.sessionId, delivery);
             const bool sent = brain->steer(delivery.token, delivery.turnId,
                 QStringLiteral("Authenticated user correction for the current task:\n") + text.toString());

@@ -1049,7 +1049,7 @@ bool KanbanStore::appendContextRevision(const QString &id, qint64 expectedRevisi
 
 bool KanbanStore::stageRunningRevision(const QString &id, qint64 expectedRevision, const QString &sessionId,
                                        const QString &threadId, const QString &turnId, const QString &text, const QString &actor,
-                                       const QString &proof)
+                                       const QString &proof, bool queuedBoundary)
 {
     if (!isOpen() || expectedRevision < 0 || expectedRevision >= 16 || sessionId.isEmpty() || sessionId.size() > 256 ||
         threadId.isEmpty() || threadId.size() > 256 || turnId.isEmpty() || turnId.size() > 256 ||
@@ -1070,13 +1070,15 @@ bool KanbanStore::stageRunningRevision(const QString &id, qint64 expectedRevisio
     revision.addBindValue(id); revision.addBindValue(expectedRevision + 1); revision.addBindValue(text);
     revision.addBindValue(actor); revision.addBindValue(now); revision.addBindValue(nn(proof));
     QSqlQuery delivery(m_db);
-    delivery.prepare(QStringLiteral("INSERT INTO task_revision_delivery(task_id,revision,session_id,thread_id,turn_id,state) VALUES(?,?,?,?,?,'pending')"));
+    delivery.prepare(QStringLiteral("INSERT INTO task_revision_delivery(task_id,revision,session_id,thread_id,turn_id,state) VALUES(?,?,?,?,?,?)"));
     delivery.addBindValue(id); delivery.addBindValue(expectedRevision + 1); delivery.addBindValue(sessionId);
     delivery.addBindValue(threadId); delivery.addBindValue(turnId);
+    delivery.addBindValue(queuedBoundary ? QStringLiteral("queued_boundary") : QStringLiteral("pending"));
     QSqlQuery audit(m_db);
     audit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) VALUES(?,?,?,?,?)"));
     audit.addBindValue(id); audit.addBindValue(now); audit.addBindValue(actor);
-    audit.addBindValue(QStringLiteral("context_delivery_pending")); audit.addBindValue(QString::number(expectedRevision + 1));
+    audit.addBindValue(queuedBoundary ? QStringLiteral("context_delivery_queued") : QStringLiteral("context_delivery_pending"));
+    audit.addBindValue(QString::number(expectedRevision + 1));
     if (!revision.exec() || !delivery.exec() || !audit.exec() || !m_db.commit()) { m_db.rollback(); return false; }
     return true;
 }
