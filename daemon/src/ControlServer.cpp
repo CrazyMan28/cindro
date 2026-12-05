@@ -6360,7 +6360,7 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
         cancelActionTask(sessionId);
     m_pendingTurns.remove(sessionId);
     const bool savedTurnRemoved = savedTurnState.has_value() &&
-        (!savedTurn || m_team.dropHeld(QStringLiteral("pending_turn"), sessionId));
+        (!savedTurn || (!m_emergency.isEngaged() && m_team.dropHeld(QStringLiteral("pending_turn"), sessionId)));
     if (savedTurnRemoved)
         m_recoveryHeldSessions.remove(sessionId);
     if (savedTurnRemoved) {
@@ -17370,6 +17370,9 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     // subagent wake, queue dispatch) all go through sendToSession, which now
     // refuses. The scheduler is paused before anything else can tick.
     m_emergency.engage(reason, origin, QJsonObject{});
+    // Retire saved turns before cancellation callbacks can discard their
+    // evidence. If storage is unavailable, resume retries before unlatching.
+    const bool retiredQueuedTurns = m_team.quarantinePendingTurns();
     revokeRemoteCalls();
     for (const auto &id : m_deviceProviders.keys()) {
         const auto provider = m_deviceProviders.value(id);
@@ -17478,6 +17481,7 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     report.insert(QStringLiteral("stopped_queue_items"), stoppedItems);
     report.insert(QStringLiteral("held_queue_items"), pending);
     report.insert(QStringLiteral("dropped_held_turns"), heldTurns);
+    report.insert(QStringLiteral("durable_queued_turns_retired"), retiredQueuedTurns);
     report.insert(QStringLiteral("released_approvals"), approvals);
     report.insert(QStringLiteral("voided_approvals"), voided);
     report.insert(QStringLiteral("schedules_paused"), m_scheduler.isPaused());
@@ -17510,8 +17514,12 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
             ++revokedGrants;
     report.insert(QStringLiteral("agent_desktops_stopped"), desktops);
     report.insert(QStringLiteral("temporary_grants_revoked"), revokedGrants);
-    report.insert(QStringLiteral("remaining"), stopReconciliation());
+    QJsonObject remaining = stopReconciliation();
+    remaining.insert(QStringLiteral("queued_turn_retirement_confirmed"), retiredQueuedTurns);
+    if (!retiredQueuedTurns) remaining.insert(QStringLiteral("clean"), false);
+    report.insert(QStringLiteral("remaining"), remaining);
     m_emergency.engage(reason, origin, report);
+    reportStoppedPendingTurns();
     return report;
 }
 
@@ -17566,6 +17574,16 @@ Response ControlServer::dispatchEmergencyMethod(const Request &req, const QStrin
     }
 
     if (m == QStringLiteral("emergency.resume")) {
+        if (m_emergency.isEngaged()) {
+            if (!m_team.quarantinePendingTurns())
+                return Response::failure(req.id, QStringLiteral("store_error"),
+                    QStringLiteral("Could not retire queued work; emergency stop remains engaged."));
+            m_pendingTurns.clear();
+            m_heldSyncedTurns.clear();
+            m_heldTurnData.clear();
+            m_recoveryHeldSessions.clear();
+            reportStoppedPendingTurns();
+        }
         const bool was = m_emergency.isEngaged();
         m_emergency.clear(origin);
         const int skipped = m_scheduler.setPaused(false);

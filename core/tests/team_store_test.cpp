@@ -31,6 +31,7 @@ int main(int argc, char **argv)
         check(!closed.companionPreferencesChecked("exec").has_value(), "unavailable preference storage cannot authorize proactive work");
         check(!closed.heldExists("pending_turn", "s").has_value(),
               "an unavailable store is not mistaken for an empty queue");
+        check(!closed.quarantinePendingTurns(), "an unavailable store cannot retire queued work");
         check(!closed.putHeld("pending_turn", "s", QJsonObject{{"text", "x"}}),
               "a queued turn cannot be acknowledged when its store is unavailable");
     }
@@ -193,6 +194,12 @@ int main(int argc, char **argv)
               t.companionPreferences(t.bot("scout")->id).value("conversation_while_working") == "off" &&
               t.companionPreferences(t.bot("scout")->id).value("investigation_budget") == "low",
               "companion preferences survive restart");
+        check(t.quarantinePendingTurns() && t.held("pending_turn").isEmpty(),
+              "emergency stop atomically retires saved turns");
+        const auto stopped = t.unreportedStoppedTurns();
+        check(stopped && stopped->size() == 1 && stopped->first().second == "sess_a" &&
+              t.markStoppedTurnReported(stopped->first().first) && t.unreportedStoppedTurns()->isEmpty(),
+              "retired turns remain available for one durable recovery notice");
     }
 
     // Both branches previously used migration version 4 for different schema

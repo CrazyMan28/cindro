@@ -151,6 +151,10 @@ public:
     // ---- held daemon queues --------------------------------------------------------
     bool putHeld(const QString &kind, const QString &key, const QJsonObject &value);
     bool dropHeld(const QString &kind, const QString &key);
+    // Atomically retire every queued user turn without discarding its evidence.
+    bool quarantinePendingTurns();
+    std::optional<QVector<QPair<qint64, QString>>> unreportedStoppedTurns();
+    bool markStoppedTurnReported(qint64 id);
     std::optional<bool> heldExists(const QString &kind, const QString &key);
     bool heldEquals(const QString &kind, const QString &key, const QJsonObject &expected);
     bool readHeldRaw(const QString &kind, const QString &key, QString *value, bool *found);

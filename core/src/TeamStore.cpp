@@ -240,6 +240,9 @@ bool TeamStore::migrate()
                    QStringLiteral("TEXT NOT NULL DEFAULT 'legacy'"), err)
             && SchemaMigrator::exec(db, QStringLiteral("CREATE TABLE IF NOT EXISTS companion_preferences (bot_id TEXT PRIMARY KEY, preferences TEXT NOT NULL)"), err);
     });
+    mig.addStep(6, QStringLiteral("retain emergency-stopped queued turns"), QStringList{
+        QStringLiteral("CREATE TABLE IF NOT EXISTS stopped_pending_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, value TEXT NOT NULL, reported INTEGER NOT NULL DEFAULT 0)")
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -838,6 +841,38 @@ bool TeamStore::dropHeld(const QString &kind, const QString &key)
     q.addBindValue(kind);
     q.addBindValue(key);
     return q.exec();
+}
+
+bool TeamStore::quarantinePendingTurns()
+{
+    if (!isOpen() || !QSqlQuery(m_db).exec(QStringLiteral("BEGIN IMMEDIATE"))) return false;
+    QSqlQuery q(m_db);
+    if (!q.exec(QStringLiteral("INSERT INTO stopped_pending_turns(session_id,value) SELECT key,value FROM held WHERE kind='pending_turn'")) ||
+        !q.exec(QStringLiteral("DELETE FROM held WHERE kind='pending_turn'")) || !m_db.commit()) {
+        m_db.rollback();
+        return false;
+    }
+    return true;
+}
+
+std::optional<QVector<QPair<qint64, QString>>> TeamStore::unreportedStoppedTurns()
+{
+    if (!isOpen()) return std::nullopt;
+    QSqlQuery q(m_db);
+    if (!q.exec(QStringLiteral("SELECT id,session_id FROM stopped_pending_turns WHERE reported=0 ORDER BY id")))
+        return std::nullopt;
+    QVector<QPair<qint64, QString>> result;
+    while (q.next()) result.append(qMakePair(q.value(0).toLongLong(), q.value(1).toString()));
+    return result;
+}
+
+bool TeamStore::markStoppedTurnReported(qint64 id)
+{
+    if (!isOpen() || id <= 0) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE stopped_pending_turns SET reported=1 WHERE id=? AND reported=0"));
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() == 1;
 }
 
 std::optional<bool> TeamStore::heldExists(const QString &kind, const QString &key)

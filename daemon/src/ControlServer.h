@@ -1943,6 +1943,7 @@ private:
     QString pendingTurnToken(const QString &sessionId, const QString &raw) const;
     void notifyPendingTurnChanged(const QString &sessionId);
     void restoreHeldQueues();
+    void reportStoppedPendingTurns();
     void applyTeamApproval(const QJsonObject &action, const QString &approvalId);
     QString askTeamApproval(const QString &sid, const QString &question, const QJsonObject &action, const QString &tool);
     QJsonArray proposeSpecialists(const QString &answers);

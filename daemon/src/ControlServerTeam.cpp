@@ -111,10 +111,12 @@ void ControlServer::initTeam()
         for (const QJsonValue &x : v.value(QStringLiteral("ids")).toArray())
             m_hiddenSuggestions[bot] << x.toString();
     restoreHeldQueues();
+    reportStoppedPendingTurns();
     auto *t = new QTimer(this);
     t->setInterval(2000);
     connect(t, &QTimer::timeout, this, [this] {
         syncHeldQueues();
+        reportStoppedPendingTurns();
         deliverInbox();
         reapResolvedApprovals();
     });
@@ -490,7 +492,7 @@ bool ControlServer::persistPendingTurn(const QString &sessionId)
 
 void ControlServer::syncHeldQueues()
 {
-    if (!m_team.isOpen())
+    if (!m_team.isOpen() || m_emergency.isEngaged())
         return;
     // Held follow-up turns + subagent wakes survive a restart (E13.03).
     QSet<QString> turns, wakes;
@@ -525,6 +527,26 @@ void ControlServer::syncHeldQueues()
             wakes.insert(k);
     m_heldSyncedTurns = turns;
     m_heldSyncedWakes = wakes;
+}
+
+void ControlServer::reportStoppedPendingTurns()
+{
+    const auto stopped = m_team.unreportedStoppedTurns();
+    if (!stopped) return;
+    for (const auto &[id, sid] : *stopped) {
+        if (!m_store.get(sid)) continue;
+        const QString messageId = QStringLiteral("emergency-queued:") + QString::number(id);
+        const auto exists = m_store.userMessageExists(sid, messageId);
+        if (!exists) continue;
+        if (!*exists) {
+            auto notice = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral(
+                "Emergency stop retired a queued message. If it may already have started, check its work before retrying."));
+            notice.fields.insert(QStringLiteral("source"), QStringLiteral("queue_recovery"));
+            notice.fields.insert(QStringLiteral("message_id"), messageId);
+            if (publishLifecycleEvent(sid, notice) < 0) continue;
+        }
+        if (m_team.markStoppedTurnReported(id)) notifyPendingTurnChanged(sid);
+    }
 }
 
 void ControlServer::restoreHeldQueues()
