@@ -1422,7 +1422,9 @@ private:
     QJsonObject actionForWorker(const ActionRow &action);
     bool claimNativeAction(const ActionRow &action, const QJsonObject &dispatchBinding = {});
     bool revisionAdmissionBlocked(const QString &sessionId);
-    bool taskRevisionAuthorsValid(const WorkItem &task);
+    bool taskRevisionAuthorsValid(const WorkItem &task, bool verifyProof = true);
+    QString signTaskRevision(const WorkItem &task, qint64 revision, const QString &text, const QString &actor) const;
+    bool verifyTaskRevision(const WorkItem &task, const QJsonObject &revision) const;
     bool revisionTreeQuiescent(const QString &root, bool allowRootBusy, QSet<QString> *tree, QString *reason);
     struct LiveRevision {
         QString taskId, sessionId, threadId, turnId, token;

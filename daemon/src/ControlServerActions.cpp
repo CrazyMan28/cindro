@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QScopedValueRollback>
 #include <QUuid>
+#include <sodium.h>
 #include <utility>
 
 namespace jarvis {
@@ -484,7 +485,37 @@ QJsonObject ControlServer::actionForWorker(const ActionRow &a)
     return result;
 }
 
-bool ControlServer::taskRevisionAuthorsValid(const WorkItem &task)
+namespace {
+QByteArray taskRevisionPayload(const WorkItem &task, qint64 revision, const QString &text, const QString &actor)
+{
+    return QJsonDocument(QJsonObject{{QStringLiteral("domain"), QStringLiteral("cindro.task-correction.v1")},
+        {QStringLiteral("task_id"), task.id}, {QStringLiteral("title"), task.title},
+        {QStringLiteral("prompt"), task.prompt}, {QStringLiteral("revision"), revision},
+        {QStringLiteral("text"), text}, {QStringLiteral("actor"), actor}}).toJson(QJsonDocument::Compact);
+}
+}
+
+QString ControlServer::signTaskRevision(const WorkItem &task, qint64 revision, const QString &text, const QString &actor) const
+{
+    return QString::fromLatin1(m_deviceReg.signWithIdentity(taskRevisionPayload(task, revision, text, actor)).toBase64());
+}
+
+bool ControlServer::verifyTaskRevision(const WorkItem &task, const QJsonObject &revision) const
+{
+    if (!revision.value(QStringLiteral("revision")).isDouble() || !revision.value(QStringLiteral("text")).isString() ||
+        !revision.value(QStringLiteral("actor")).isString() || !revision.value(QStringLiteral("proof")).isString())
+        return false;
+    const auto bytes = taskRevisionPayload(task, revision.value(QStringLiteral("revision")).toInteger(),
+        revision.value(QStringLiteral("text")).toString(), revision.value(QStringLiteral("actor")).toString());
+    const QByteArray signature = QByteArray::fromBase64(revision.value(QStringLiteral("proof")).toString().toLatin1());
+    const QByteArray key = m_deviceReg.identityPublicKey();
+    return signature.size() == crypto_sign_BYTES && key.size() == crypto_sign_PUBLICKEYBYTES &&
+        crypto_sign_verify_detached(reinterpret_cast<const unsigned char *>(signature.constData()),
+            reinterpret_cast<const unsigned char *>(bytes.constData()), static_cast<unsigned long long>(bytes.size()),
+            reinterpret_cast<const unsigned char *>(key.constData())) == 0;
+}
+
+bool ControlServer::taskRevisionAuthorsValid(const WorkItem &task, bool verifyProof)
 {
     if (task.type != QStringLiteral("user") || task.contextRevision == 0) return true;
     const auto human = [this](const QString &actor) {
@@ -499,7 +530,8 @@ bool ControlServer::taskRevisionAuthorsValid(const WorkItem &task)
     if (!creator || !revisions || revisions->size() != task.contextRevision) return false;
     for (qsizetype i = 0; i < revisions->size(); ++i)
         if (revisions->at(i).value(QStringLiteral("revision")).toInteger() != i + 1 ||
-            !human(revisions->at(i).value(QStringLiteral("actor")).toString())) return false;
+            !human(revisions->at(i).value(QStringLiteral("actor")).toString()) ||
+            (verifyProof && !verifyTaskRevision(task, revisions->at(i)))) return false;
     return true;
 }
 
@@ -621,7 +653,8 @@ void ControlServer::tryApplyLiveRevision(const QString &sessionId, const QString
     for (qsizetype i = 0; revisions && i < revisions->size(); ++i) {
         const auto &revision = revisions->at(i);
         valid = valid && revision.value(QStringLiteral("revision")).toInteger() == i + 1 &&
-            revision.value(QStringLiteral("text")).isString() && human(revision.value(QStringLiteral("actor")).toString());
+            revision.value(QStringLiteral("text")).isString() && human(revision.value(QStringLiteral("actor")).toString()) &&
+            verifyTaskRevision(*task, revision);
         corrections.append(revision.value(QStringLiteral("text")).toString());
     }
     const auto oldIntent = effectiveIntent(sessionId);

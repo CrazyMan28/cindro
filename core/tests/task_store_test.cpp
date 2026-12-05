@@ -89,7 +89,7 @@ int main(int argc, char **argv)
     // newer update when a second client submits a stale version.
     const QString revisedId = st.create(spec("revision fixture", "user"));
     check(st.get(revisedId)->contextRevision == 0, "new task starts at context revision zero");
-    check(st.appendContextRevision(revisedId, 0, QStringLiteral("Check the second bug too"), QStringLiteral("admin")),
+    check(st.appendContextRevision(revisedId, 0, QStringLiteral("Check the second bug too"), QStringLiteral("admin"), QStringLiteral("proof-fixture")),
           "first task context revision is saved");
     check(!st.appendContextRevision(revisedId, 0, QStringLiteral("stale correction"), QStringLiteral("admin")),
           "stale task context revision is rejected");
@@ -101,6 +101,7 @@ int main(int argc, char **argv)
     const auto revisions = st.contextRevisions(revisedId);
     check(st.get(revisedId)->contextRevision == 2 && revisions && revisions->size() == 2 &&
           revisions->at(0).value(QStringLiteral("text")) == QStringLiteral("Check the second bug too") &&
+          revisions->at(0).value(QStringLiteral("proof")) == QStringLiteral("proof-fixture") &&
           revisions->at(1).value(QStringLiteral("actor")) == QStringLiteral("device:phone"),
           "task revisions preserve ordering and authors without accepting the stale update");
     {

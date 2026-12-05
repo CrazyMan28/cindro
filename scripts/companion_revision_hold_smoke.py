@@ -5,6 +5,7 @@ import asyncio
 from pathlib import Path
 import sqlite3
 import sys
+import time
 
 from chat_widgets_smoke import mcp
 from companion_task_revision_smoke import FAKE
@@ -44,7 +45,12 @@ async def run(binary):
             state = db.execute("SELECT state FROM task_revision_delivery WHERE task_id='fixture-task'").fetchone()[0]
         ok(state == 'unconfirmed' and result.get('isError') and 'needs review' in str(result),
            'restart keeps an ambiguous delivery held without replay', (state, result))
-        task_id = (await admin.call('task.create', {'title':'Revision completion fixture', 'prompt':'Do the fixture work', 'profile':'coder'}))['id']
+        task_id = (await admin.call('task.create', {'title':'Revision completion fixture', 'prompt':'Do the fixture work', 'profile':'coder',
+            'spec': {'not_before': int(time.time() * 1000) + 5000}}))['id']
+        correction = await admin.call('task.revise', {'id':task_id, 'expected_revision':0,
+            'text':'Also verify the regression fixture'})
+        if not ok(correction.get('task', {}).get('context_revision') == 1, 'fixture correction is authenticated', correction):
+            return finish(daemon, False)
         async def running():
             task = (await admin.call('task.get', {'id':task_id})).get('task', {})
             return task if task.get('status') == 'running' and task.get('session_id') else None
@@ -58,9 +64,6 @@ async def run(binary):
                          'parent_session_id':task['session_id']}))['session_id']
         started = await admin.call('session.send', {'session_id':child_of_task, 'text':'Finish the fixture'})
         with sqlite3.connect(db_path) as db:
-            db.execute('UPDATE work_queue SET context_revision=1 WHERE id=?', (task_id,))
-            db.execute('INSERT INTO task_context_revisions(task_id,revision,text,actor,created) VALUES(?,?,?,?,?)',
-                       (task_id, 1, 'Also verify the regression fixture', 'admin', 1))
             db.execute("INSERT INTO task_revision_delivery(task_id,revision,session_id,thread_id,turn_id,state) VALUES(?,?,?,?,?,?)",
                        (task_id, 1, task['session_id'], 'fixture-thread', 'fixture-turn', 'pending'))
         async def stopped():

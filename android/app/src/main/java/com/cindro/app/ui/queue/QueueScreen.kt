@@ -214,7 +214,7 @@ private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
                 else -> ""
             }
             if (revisionStatus.isNotEmpty()) Text(revisionStatus, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
-            if (task.revisionAuthorRevoked) Text("A correction author is no longer authorized; this task cannot resume.",
+            if (task.revisionAuthorRevoked) Text("A correction or its author could not be verified; this task cannot resume.",
                 style = MaterialTheme.typography.bodySmall, color = JarvisPalette.Warning)
             if (task.result.isNotEmpty()) {
                 Text(task.result, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary, maxLines = 3)

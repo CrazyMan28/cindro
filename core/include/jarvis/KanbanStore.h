@@ -165,9 +165,10 @@ public:
     bool setCheckpoint(const QString &id, const QJsonObject &checkpoint);
     // Compare-and-swap revision and its audit entry in one transaction.
     bool appendContextRevision(const QString &id, qint64 expectedRevision,
-                               const QString &text, const QString &actor);
+                               const QString &text, const QString &actor, const QString &proof = {});
     bool stageRunningRevision(const QString &id, qint64 expectedRevision, const QString &sessionId,
-                              const QString &threadId, const QString &turnId, const QString &text, const QString &actor);
+                              const QString &threadId, const QString &turnId, const QString &text, const QString &actor,
+                              const QString &proof = {});
     bool acknowledgeRunningRevision(const QString &id, qint64 revision, const QString &sessionId,
                                     const QString &threadId, const QString &turnId);
     bool markRevisionDeliveryUnconfirmed(const QString &id, qint64 revision, const QString &sessionId,

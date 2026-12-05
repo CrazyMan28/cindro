@@ -348,6 +348,10 @@ bool KanbanStore::migrate()
         return SchemaMigrator::addColumnIfMissing(db, QStringLiteral("task_revision_delivery"),
             QStringLiteral("applied_intent"), QStringLiteral("TEXT NOT NULL DEFAULT ''"), err);
     });
+    mig.addStep(7, QStringLiteral("record task correction proof"), [](QSqlDatabase &db, QString *err) {
+        return SchemaMigrator::addColumnIfMissing(db, QStringLiteral("task_context_revisions"),
+            QStringLiteral("proof"), QStringLiteral("TEXT NOT NULL DEFAULT ''"), err);
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -992,10 +996,10 @@ bool setCol(QSqlDatabase &db, const QString &id, const char *col, const QVariant
 } // namespace
 
 bool KanbanStore::appendContextRevision(const QString &id, qint64 expectedRevision,
-                                        const QString &text, const QString &actor)
+                                        const QString &text, const QString &actor, const QString &proof)
 {
     if (!isOpen() || expectedRevision < 0 || expectedRevision >= 16 ||
-        text.trimmed().isEmpty() || text.size() > 4000 || actor.trimmed().isEmpty() || actor.size() > 256)
+        text.trimmed().isEmpty() || text.size() > 4000 || actor.trimmed().isEmpty() || actor.size() > 256 || proof.size() > 256)
         return false;
     if (!m_db.transaction()) {
         m_lastError = m_db.lastError().text();
@@ -1016,12 +1020,13 @@ bool KanbanStore::appendContextRevision(const QString &id, qint64 expectedRevisi
         return false;
     }
     QSqlQuery insert(m_db);
-    insert.prepare(QStringLiteral("INSERT INTO task_context_revisions(task_id,revision,text,actor,created) VALUES(?,?,?,?,?)"));
+    insert.prepare(QStringLiteral("INSERT INTO task_context_revisions(task_id,revision,text,actor,created,proof) VALUES(?,?,?,?,?,?)"));
     insert.addBindValue(id);
     insert.addBindValue(expectedRevision + 1);
     insert.addBindValue(text);
     insert.addBindValue(actor);
     insert.addBindValue(now);
+    insert.addBindValue(nn(proof));
     QSqlQuery audit(m_db);
     audit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) VALUES(?,?,?,?,?)"));
     audit.addBindValue(id);
@@ -1043,11 +1048,12 @@ bool KanbanStore::appendContextRevision(const QString &id, qint64 expectedRevisi
 }
 
 bool KanbanStore::stageRunningRevision(const QString &id, qint64 expectedRevision, const QString &sessionId,
-                                       const QString &threadId, const QString &turnId, const QString &text, const QString &actor)
+                                       const QString &threadId, const QString &turnId, const QString &text, const QString &actor,
+                                       const QString &proof)
 {
     if (!isOpen() || expectedRevision < 0 || expectedRevision >= 16 || sessionId.isEmpty() || sessionId.size() > 256 ||
         threadId.isEmpty() || threadId.size() > 256 || turnId.isEmpty() || turnId.size() > 256 ||
-        text.trimmed().isEmpty() || text.size() > 4000 || actor.trimmed().isEmpty() || actor.size() > 256)
+        text.trimmed().isEmpty() || text.size() > 4000 || actor.trimmed().isEmpty() || actor.size() > 256 || proof.size() > 256)
         return false;
     if (!m_db.transaction()) return false;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -1060,9 +1066,9 @@ bool KanbanStore::stageRunningRevision(const QString &id, qint64 expectedRevisio
     update.addBindValue(sessionId); update.addBindValue(text.size());
     if (!update.exec() || update.numRowsAffected() != 1) { m_db.rollback(); return false; }
     QSqlQuery revision(m_db);
-    revision.prepare(QStringLiteral("INSERT INTO task_context_revisions(task_id,revision,text,actor,created) VALUES(?,?,?,?,?)"));
+    revision.prepare(QStringLiteral("INSERT INTO task_context_revisions(task_id,revision,text,actor,created,proof) VALUES(?,?,?,?,?,?)"));
     revision.addBindValue(id); revision.addBindValue(expectedRevision + 1); revision.addBindValue(text);
-    revision.addBindValue(actor); revision.addBindValue(now);
+    revision.addBindValue(actor); revision.addBindValue(now); revision.addBindValue(nn(proof));
     QSqlQuery delivery(m_db);
     delivery.prepare(QStringLiteral("INSERT INTO task_revision_delivery(task_id,revision,session_id,thread_id,turn_id,state) VALUES(?,?,?,?,?,'pending')"));
     delivery.addBindValue(id); delivery.addBindValue(expectedRevision + 1); delivery.addBindValue(sessionId);
@@ -1184,7 +1190,7 @@ std::optional<QVector<QJsonObject>> KanbanStore::contextRevisions(const QString 
         return std::nullopt;
     QVector<QJsonObject> result;
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("SELECT revision,text,actor,created FROM task_context_revisions WHERE task_id=? ORDER BY revision"));
+    q.prepare(QStringLiteral("SELECT revision,text,actor,created,proof FROM task_context_revisions WHERE task_id=? ORDER BY revision"));
     q.addBindValue(id);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
@@ -1194,7 +1200,8 @@ std::optional<QVector<QJsonObject>> KanbanStore::contextRevisions(const QString 
         result.append(QJsonObject{{QStringLiteral("revision"), q.value(0).toLongLong()},
                                   {QStringLiteral("text"), q.value(1).toString()},
                                   {QStringLiteral("actor"), q.value(2).toString()},
-                                  {QStringLiteral("created"), q.value(3).toLongLong()}});
+                                  {QStringLiteral("created"), q.value(3).toLongLong()},
+                                  {QStringLiteral("proof"), q.value(4).toString()}});
     return result;
 }
 

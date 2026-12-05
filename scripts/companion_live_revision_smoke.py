@@ -67,6 +67,18 @@ async def run(binary):
            'the acknowledged exact turn receives the correction and updated signed authority while work continues', (record, fresh, state))
         stale = await admin.call('task.revise', {'id':task_id, 'expected_revision':0, 'text':'stale change'})
         ok('__error__' in stale, 'a stale client cannot replace the active correction', stale)
+        with sqlite3.connect(db_path) as db:
+            db.execute('UPDATE task_context_revisions SET text=? WHERE task_id=? AND revision=1',
+                       ('Changed after acceptance', task_id))
+        auth = await admin.call('mcp.gateway.token', {'session_id':task['session_id']})
+        tampered = (await mcp(auth, 'tools/call', {'name':'native__current_time', 'arguments':{}}))[1].get('result', {})
+        flagged = (await admin.call('task.get', {'id':task_id})).get('task', {})
+        ok(tampered.get('isError') and flagged.get('revision_unverified') is True and
+           not flagged.get('revision_author_revoked'),
+           'changing an applied correction blocks further tool calls without falsely reporting a revoked author', (tampered, flagged))
+        with sqlite3.connect(db_path) as db:
+            db.execute('UPDATE task_context_revisions SET text=? WHERE task_id=? AND revision=1',
+                       ('Also check the second bug', task_id))
         revoked = await admin.call('devices.revoke', {'id':phone_id})
         auth = await admin.call('mcp.gateway.token', {'session_id':task['session_id']})
         blocked = (await mcp(auth, 'tools/call', {'name':'native__current_time', 'arguments':{}}))[1].get('result', {})

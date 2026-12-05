@@ -86,7 +86,7 @@ Item {
                 var t = tasks[i]
                 var st = "" + t.status
                 var unresolvedCancellation = st === "cancelled" && (["pending", "accepted", "unconfirmed"].indexOf(t.revision_delivery || "") >= 0 ||
-                    (t.revision_author_revoked === true && !!t.revision_delivery))
+                    ((t.revision_author_revoked === true || t.revision_unverified === true) && !!t.revision_delivery))
                 if (page.filter === "open" && !page.isOpen(st) && !unresolvedCancellation) continue
                 if (page.filter === "done" && (page.isOpen(st) || unresolvedCancellation)) continue
                 taskModel.append({
@@ -99,7 +99,7 @@ Item {
                     "affinity": "" + (t.device_affinity || ""),
                     "sessionId": "" + (t.session_id || ""),
                     "revision": t.context_revision || 0,
-                    "revisionDelivery": "" + (t.revision_delivery || ""), "revisionAuthorRevoked": t.revision_author_revoked === true
+                    "revisionDelivery": "" + (t.revision_delivery || ""), "revisionAuthorRevoked": t.revision_author_revoked === true || t.revision_unverified === true
                 })
             }
         }
@@ -255,7 +255,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         visible: row.revisionAuthorRevoked
-                        text: "A correction author is no longer authorized; this task cannot resume."
+                        text: "A correction or its author could not be verified; this task cannot resume."
                         color: Theme.amber; wrapMode: Text.WordWrap
                         font.family: Theme.fontSans; font.pixelSize: 12
                     }

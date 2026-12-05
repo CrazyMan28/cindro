@@ -5,6 +5,7 @@ import asyncio
 import os
 from pathlib import Path
 import shlex
+import sqlite3
 import sys
 import time
 
@@ -47,12 +48,31 @@ async def run(binary):
         revoked = await admin.call('devices.revoke', {'id':revoked_id})
         ok(added.get('task', {}).get('context_revision') == 1 and revoked.get('ok') is True,
            'a correction author can be revoked before work starts', (added, revoked))
+        tampered = []
+        for name in ('text', 'task', 'copy', 'missing'):
+            item = await admin.call('task.create', {'title':'Proof ' + name, 'prompt':'Original ' + name, 'profile':'coder',
+                'spec': {'not_before': int(time.time() * 1000) + 14000}})
+            revised = await admin.call('task.revise', {'id':item['id'], 'expected_revision':0, 'text':'Authorized correction'})
+            ok(revised.get('task', {}).get('context_revision') == 1, 'saved signed correction for ' + name, revised)
+            tampered.append(item['id'])
         daemon.stop()
+        with sqlite3.connect(Path(daemon.home, '.local/share/jarvis/jarvis.db')) as db:
+            db.execute('UPDATE task_context_revisions SET text=? WHERE task_id=?', ('Changed correction', tampered[0]))
+            db.execute('UPDATE work_queue SET prompt=? WHERE id=?', ('Changed original task', tampered[1]))
+            proof = db.execute('SELECT proof FROM task_context_revisions WHERE task_id=?', (tampered[0],)).fetchone()[0]
+            db.execute('UPDATE task_context_revisions SET proof=? WHERE task_id=?', (proof, tampered[2]))
+            db.execute("UPDATE task_context_revisions SET proof='' WHERE task_id=?", (tampered[3],))
         daemon.start()
         await daemon.wait_ready()
         admin = await control(daemon)
         saved = await admin.call('task.get', {'id':tid})
         ok(saved.get('task', {}).get('context_revision') == 2, 'revision survives daemon restart', saved)
+        for tampered_id in tampered:
+            checked = await admin.call('task.get', {'id':tampered_id})
+            further = await admin.call('task.revise', {'id':tampered_id, 'expected_revision':1, 'text':'Additional correction'})
+            ok(checked.get('task', {}).get('revision_unverified') is True and
+               not checked.get('task', {}).get('revision_author_revoked') and '__error__' in further,
+               'changed correction, original task, copied proof, or missing proof cannot be used as user authority', (checked, further))
         path = Path(daemon.home, 'task-input.txt')
         ready = await wait_for(lambda: path.exists(), 30)
         prompt = path.read_text() if ready else ''
@@ -79,6 +99,13 @@ async def run(binary):
         blocked_state = await wait_for(blocked_after_revocation, 20)
         ok(bool(blocked_state) and not blocked_state.get('session_id'),
            'a revoked correction author blocks work before a provider is started', blocked_state)
+        for tampered_id in tampered:
+            async def rejected_tampering():
+                item = (await admin.call('task.get', {'id':tampered_id})).get('task', {})
+                return item if item.get('status') == 'blocked' else None
+            blocked_tampered = await wait_for(rejected_tampering, 20)
+            ok(bool(blocked_tampered) and not blocked_tampered.get('session_id'),
+               'tampered task corrections remain blocked before provider startup', blocked_tampered)
     except Exception as exc:
         import traceback
         traceback.print_exc()

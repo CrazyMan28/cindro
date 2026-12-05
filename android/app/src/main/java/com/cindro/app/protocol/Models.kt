@@ -113,7 +113,8 @@ data class QueuedTask(
                 sessionId = o.str("session_id"),
                 contextRevision = o.get("context_revision")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
                 revisionDelivery = o.str("revision_delivery"),
-                revisionAuthorRevoked = o.get("revision_author_revoked")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
+                revisionAuthorRevoked = (o.get("revision_author_revoked")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false) ||
+                    (o.get("revision_unverified")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false),
             )
         }
     }

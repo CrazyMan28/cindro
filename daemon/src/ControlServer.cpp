@@ -12038,7 +12038,8 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         if (!w) return QJsonObject();
         QJsonObject out = w->toJson();
         if (w->contextRevision > 0) {
-            if (!taskRevisionAuthorsValid(*w)) out.insert(QStringLiteral("revision_author_revoked"), true);
+            if (!taskRevisionAuthorsValid(*w, false)) out.insert(QStringLiteral("revision_author_revoked"), true);
+            if (!taskRevisionAuthorsValid(*w)) out.insert(QStringLiteral("revision_unverified"), true);
             if (const auto delivery = m_kanban.revisionDelivery(w->id, w->contextRevision))
                 out.insert(QStringLiteral("revision_delivery"), delivery->value(QStringLiteral("state")));
         }
@@ -12112,7 +12113,8 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
                 continue;
             QJsonObject o = w.toJson();
             if (w.contextRevision > 0) {
-                if (!taskRevisionAuthorsValid(w)) o.insert(QStringLiteral("revision_author_revoked"), true);
+                if (!taskRevisionAuthorsValid(w, false)) o.insert(QStringLiteral("revision_author_revoked"), true);
+                if (!taskRevisionAuthorsValid(w)) o.insert(QStringLiteral("revision_unverified"), true);
                 if (const auto delivery = m_kanban.revisionDelivery(w.id, w.contextRevision))
                     o.insert(QStringLiteral("revision_delivery"), delivery->value(QStringLiteral("state")));
             }
@@ -12156,6 +12158,11 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
             expected.toDouble() != double(expected.toInteger()) || !text.isString() ||
             text.toString().trimmed().isEmpty() || text.toString().size() > 4000)
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("A current revision and a nonempty correction of at most 4000 characters are required."));
+        if (w->contextRevision > 0 && !taskRevisionAuthorsValid(*w))
+            return Response::failure(req.id, QStringLiteral("unverified"), QStringLiteral("Existing task corrections or their authors could not be verified."));
+        const QString proof = signTaskRevision(*w, expected.toInteger() + 1, text.toString(), actor);
+        if (proof.isEmpty())
+            return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Could not verify the correction's author."));
         if (w->status == QStringLiteral("running") && !w->sessionId.isEmpty()) {
             auto *brain = qobject_cast<CodexAppServerBrain *>(m_brains.value(w->sessionId));
             const auto prior = effectiveIntent(w->sessionId);
@@ -12175,7 +12182,7 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
             LiveRevision delivery{id, w->sessionId, brain->threadId(), brain->activeTurnId(),
                                   QUuid::createUuid().toString(QUuid::WithoutBraces), expected.toInteger() + 1};
             if (!m_kanban.stageRunningRevision(id, expected.toInteger(), delivery.sessionId, delivery.threadId,
-                                               delivery.turnId, text.toString(), actor))
+                                               delivery.turnId, text.toString(), actor, proof))
                 return Response::failure(req.id, QStringLiteral("stale_or_unavailable"),
                     QStringLiteral("The task changed or has a correction awaiting review. Refresh before retrying."));
             m_liveRevisions.insert(delivery.sessionId, delivery);
@@ -12189,7 +12196,7 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         }
         if (w->status != QStringLiteral("pending") || !w->sessionId.isEmpty())
             return Response::failure(req.id, QStringLiteral("not_available"), QStringLiteral("This task cannot accept a correction in its current state."));
-        if (!m_kanban.appendContextRevision(id, expected.toInteger(), text.toString(), actor))
+        if (!m_kanban.appendContextRevision(id, expected.toInteger(), text.toString(), actor, proof))
             return Response::failure(req.id, QStringLiteral("stale_or_unavailable"), QStringLiteral("The task changed, started, or reached its correction limit. Refresh before retrying."));
         m_audit.record(m, true, QStringLiteral("low"), QStringLiteral("Revised pending task ") + id);
         broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), id}});
@@ -12720,7 +12727,7 @@ void ControlServer::startOrResumeTask(const WorkItem &item)
         const bool human = actor == QStringLiteral("admin") ||
             (device && (device->role == QStringLiteral("phone") || device->role == QStringLiteral("client")));
         complete = complete && revision.value(QStringLiteral("revision")).toInteger() == i + 1 &&
-                   revision.value(QStringLiteral("text")).isString() && human;
+                   revision.value(QStringLiteral("text")).isString() && human && verifyTaskRevision(*current, revision);
         additions.append(revision.value(QStringLiteral("text")));
     }
     if (!complete) {
@@ -12811,7 +12818,7 @@ void ControlServer::startOrResumeTask(const WorkItem &item)
     for (const auto &revision : revisions.value_or(QVector<QJsonObject>{})) {
         const QString actor = revision.value(QStringLiteral("actor")).toString();
         const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
-        stillValid = stillValid && (actor == QStringLiteral("admin") ||
+        stillValid = stillValid && latestTask && verifyTaskRevision(*latestTask, revision) && (actor == QStringLiteral("admin") ||
             (device && (device->role == QStringLiteral("phone") || device->role == QStringLiteral("client"))));
     }
     if (!stillValid) {
@@ -18793,7 +18800,8 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
         for (qsizetype i = 0; revisions && i < revisions->size(); ++i) {
             const auto &revision = revisions->at(i);
             valid = valid && revision.value(QStringLiteral("revision")).toInteger() == i + 1 &&
-                revision.value(QStringLiteral("text")).isString() && userActor(revision.value(QStringLiteral("actor")).toString());
+                revision.value(QStringLiteral("text")).isString() && userActor(revision.value(QStringLiteral("actor")).toString()) &&
+                verifyTaskRevision(*task, revision);
             corrections.append(revision.value(QStringLiteral("text")).toString());
         }
         if (!valid) {
