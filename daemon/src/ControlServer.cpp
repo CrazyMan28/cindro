@@ -5152,6 +5152,16 @@ bool ControlServer::startCompanionConversation(const SessionRow &row, const QStr
     return true;
 }
 
+void ControlServer::retireCompanionBrain(Brain *brain)
+{
+    if (!brain) return;
+    brain->disconnect(this);
+    m_retiringCompanionBrains.insert(brain);
+    connect(brain, &QObject::destroyed, this, [this, brain] { m_retiringCompanionBrains.remove(brain); });
+    if (brain->isBusy()) brain->cancel();
+    brain->deleteLater();
+}
+
 void ControlServer::finishCompanionConversation(const QString &sessionId, bool cancelled)
 {
     auto it = m_companionConversations.find(sessionId);
@@ -5160,9 +5170,7 @@ void ControlServer::finishCompanionConversation(const QString &sessionId, bool c
     if (turn.brain) {
         Brain *brain = turn.brain;
         turn.brain = nullptr;
-        brain->disconnect(this);
-        if (brain->isBusy()) brain->cancel();
-        brain->deleteLater();
+        retireCompanionBrain(brain);
     }
     const auto device = turn.author.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(turn.author.mid(7)) : std::nullopt;
     const auto bot = botRowOf(sessionId);
@@ -6549,9 +6557,7 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     }
     if (auto sidecar = m_companionConversations.find(sessionId); sidecar != m_companionConversations.end()) {
         if (Brain *brain = sidecar->brain) {
-            brain->disconnect(this);
-            if (brain->isBusy()) brain->cancel();
-            brain->deleteLater();
+            retireCompanionBrain(brain);
         }
         m_companionConversations.erase(sidecar);
     }
@@ -17416,6 +17422,10 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
     // evidence. If storage is unavailable, resume retries before unlatching.
     const bool retiredQueuedTurns = m_team.quarantinePendingTurns();
     revokeRemoteCalls();
+    // A separate reply can outlive its main turn, so it must not depend on
+    // the busy-main-session loop below for cancellation.
+    const auto separateSessions = m_companionConversations.keys();
+    for (const QString &sid : separateSessions) finishCompanionConversation(sid, true);
     for (const auto &id : m_deviceProviders.keys()) {
         const auto provider = m_deviceProviders.value(id);
         disconnectDeviceProvider(id, provider.generation);
@@ -18876,11 +18886,13 @@ QJsonObject ControlServer::stopReconciliation()
     r.insert(QStringLiteral("agent_desktops"), desks);
     r.insert(QStringLiteral("running_queue_items"), int(m_queueItemBySession.size()));
     r.insert(QStringLiteral("pending_approvals"), int(m_pendingApprovals.size()));
+    const int separateReplies = int(m_companionConversations.size() + m_retiringCompanionBrains.size());
+    r.insert(QStringLiteral("separate_replies_stopping"), separateReplies);
     const auto unsettled = m_actions.hasAnyUnsettledWork();
     r.insert(QStringLiteral("unsettled_actions"), unsettled ? QJsonValue(*unsettled) : QJsonValue(QJsonValue::Null));
     r.insert(QStringLiteral("clean"), busy == 0 && desks == 0
                                           && m_queueItemBySession.isEmpty() && m_pendingApprovals.isEmpty()
-                                          && unsettled.has_value() && !*unsettled);
+                                          && separateReplies == 0 && unsettled.has_value() && !*unsettled);
     return r;
 }
 

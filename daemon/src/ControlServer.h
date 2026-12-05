@@ -1431,6 +1431,8 @@ private:
         bool failed = false;
     };
     QHash<QString, CompanionConversation> m_companionConversations;
+    QSet<Brain *> m_retiringCompanionBrains;
+    void retireCompanionBrain(Brain *brain);
     bool startCompanionConversation(const SessionRow &row, const QString &text, const QString &messageId, QString *error);
     void finishCompanionConversation(const QString &sessionId, bool cancelled = false);
     bool revisionTreeQuiescent(const QString &root, bool allowRootBusy, QSet<QString> *tree, QString *reason);
