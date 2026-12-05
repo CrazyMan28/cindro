@@ -55,6 +55,14 @@ struct StoredEvent {
     qint64 ts = 0; // unix ms
 };
 
+// Delivery bookkeeping for a bounded, independent conversational turn. The
+// canonical transcript remains in events; this record must never authorize work.
+struct CompanionTurn {
+    QString sessionId, requestId, author, proof, state;
+    int userSeq = -1;
+    qint64 created = 0;
+};
+
 // One cross-session full-text search hit (jarvis#76 item 1): the matched event
 // plus a small window of surrounding events so callers can read the exchange
 // around the match without a second round-trip.
@@ -181,6 +189,14 @@ public:
     // after both inserts commit. A failure leaves neither event in history.
     bool appendEventPair(const QString &sessionId, NormalizedBrainEvent *first,
                          NormalizedBrainEvent *second);
+    // The caller must authenticate and sign the author and exact user message
+    // before admission. A running record and its canonical message commit as
+    // one transaction. No provider call is safe until this succeeds.
+    bool beginCompanionTurn(const QString &sessionId, const QString &requestId,
+                            const QString &author, const QString &proof, NormalizedBrainEvent *user);
+    bool finishCompanionTurn(const QString &sessionId, const QString &requestId,
+                             const QString &state, NormalizedBrainEvent *reply);
+    std::optional<QVector<CompanionTurn>> runningCompanionTurns();
     // Events for a session ordered by seq ascending. limit<=0 => all.
     QVector<StoredEvent> listEvents(const QString &sessionId, int limit = 0);
     // E05.01 resume: events with seq > sinceSeq, ascending, at most `limit`

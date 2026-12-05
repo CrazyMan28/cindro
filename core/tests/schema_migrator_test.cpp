@@ -118,7 +118,7 @@ void expectCurrentSchema(Probe &p, const char *label)
         std::snprintf(buf, sizeof buf, "%s: %s", label, what);
         check(cond, buf);
     };
-    c(p.version("sessions") == 6, "sessions at v6 (selected device provider environment)");
+    c(p.version("sessions") == 7, "sessions at v7 (companion turn correlation)");
     c(p.version("memory") == 2, "memory at v2");
     c(p.version("scheduler") == 4, "scheduler at v4");
     c(p.version("work_queue") == 7, "work_queue at v7 (revision proofs)");
@@ -136,6 +136,9 @@ void expectCurrentSchema(Probe &p, const char *label)
       "schedules workflow columns");
     c(p.col("events", "message_id"), "user messages have a stable ID column");
     c(p.col("events", "inbox_message_id"), "teammate messages have a separate stable ID column");
+    c(p.count(QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE name IN "
+                             "('companion_turns','idx_companion_one_running')")) == 2,
+      "companion turn correlation and one-running constraint exist");
     c(p.col("events", "widget_id") && p.col("events", "widget_live") && p.col("events", "attachment_id"),
       "widgets and attachments have scoped event index columns");
     c(p.col("audit", "prev_hash") && p.col("audit", "hash") && p.col("audit", "actor"),
@@ -161,8 +164,8 @@ int main(int argc, char **argv)
         expectCurrentSchema(p, "fresh");
         check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_version")) == 5,
               "fresh: one schema_version row per component");
-        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 22,
-              "fresh: twenty-two schema steps logged");
+        check(p.count(QStringLiteral("SELECT COUNT(*) FROM schema_migrations")) == 23,
+              "fresh: twenty-three schema steps logged");
         check(p.str(QStringLiteral("SELECT description FROM schema_migrations WHERE component='sessions' AND version=1"))
                   .indexOf(QStringLiteral("adopted")) < 0,
               "fresh: baseline not marked as adopted");

@@ -279,6 +279,12 @@ bool SessionStore::migrate()
             M::addColumnIfMissing(db, QStringLiteral("sessions"), QStringLiteral("provider_environment"),
                    QStringLiteral("TEXT NOT NULL DEFAULT ''"), err);
     });
+    mig.addStep(7, QStringLiteral("durable companion turn correlation"), QStringList{
+        QStringLiteral("CREATE TABLE IF NOT EXISTS companion_turns (session_id TEXT NOT NULL, request_id TEXT NOT NULL, "
+                       "author TEXT NOT NULL, proof TEXT NOT NULL, state TEXT NOT NULL, user_seq INTEGER NOT NULL, "
+                       "created INTEGER NOT NULL, PRIMARY KEY(session_id,request_id))"),
+        QStringLiteral("CREATE UNIQUE INDEX IF NOT EXISTS idx_companion_one_running ON companion_turns(session_id) WHERE state='running'"),
+    });
     const SchemaMigrator::Result mr = mig.run();
     if (!mr.ok) {
         m_lastError = mr.error;
@@ -603,6 +609,15 @@ bool SessionStore::deleteSession(const QString &id)
         return false;
     }
 
+    QSqlQuery delTurns(m_db);
+    delTurns.prepare(QStringLiteral("DELETE FROM companion_turns WHERE session_id=?"));
+    delTurns.addBindValue(id);
+    if (!delTurns.exec()) {
+        m_lastError = delTurns.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+
     QSqlQuery delSession(m_db);
     delSession.prepare(QStringLiteral("DELETE FROM sessions WHERE id=?"));
     delSession.addBindValue(id);
@@ -657,7 +672,8 @@ int SessionStore::appendEvent(const QString &sessionId, const NormalizedBrainEve
           (ev.fields.value(QStringLiteral("source")) == QStringLiteral("reminder") ||
            ev.fields.value(QStringLiteral("source")) == QStringLiteral("worker_communication") ||
            ev.fields.value(QStringLiteral("source")) == QStringLiteral("queue_recovery") ||
-           ev.fields.value(QStringLiteral("source")) == QStringLiteral("proactive_recovery"))));
+           ev.fields.value(QStringLiteral("source")) == QStringLiteral("proactive_recovery") ||
+           ev.fields.value(QStringLiteral("source")) == QStringLiteral("companion_conversation"))));
     const QString messageId = trackedMessage ? ev.fields.value(QStringLiteral("message_id")).toString() : QString();
     q.addBindValue(messageId.isEmpty() ? QString() : messageId);
     const bool widget = ev.kind == NormalizedBrainEvent::Kind::ChatCard &&
@@ -713,6 +729,88 @@ bool SessionStore::appendEventPair(const QString &sessionId, NormalizedBrainEven
     second->seq = secondSeq;
     second->ts = secondTime;
     return true;
+}
+
+bool SessionStore::beginCompanionTurn(const QString &sessionId, const QString &requestId,
+                                      const QString &author, const QString &proof, NormalizedBrainEvent *user)
+{
+    if (!isOpen() || sessionId.isEmpty() || requestId.isEmpty() || requestId.size() > 128 ||
+        author.isEmpty() || author.size() > 256 || proof.isEmpty() || proof.size() > 256 || !user ||
+        user->kind != NormalizedBrainEvent::Kind::Message ||
+        user->fields.value(QStringLiteral("role")) != QStringLiteral("user") ||
+        user->fields.value(QStringLiteral("message_id")) != requestId ||
+        !user->fields.value(QStringLiteral("text")).isString() ||
+        user->fields.value(QStringLiteral("text")).toString().trimmed().isEmpty() ||
+        user->fields.value(QStringLiteral("text")).toString().size() > 32000 || !m_db.transaction())
+        return false;
+    QSqlQuery admission(m_db);
+    admission.prepare(QStringLiteral("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?), "
+                                     "(SELECT COUNT(*) FROM companion_turns WHERE state='running')"));
+    admission.addBindValue(sessionId);
+    if (!admission.exec() || !admission.next() || !admission.value(0).toBool() || admission.value(1).toInt() >= 32) {
+        m_db.rollback();
+        return false;
+    }
+    qint64 timestamp = 0;
+    const int seq = appendEvent(sessionId, *user, &timestamp);
+    QSqlQuery insert(m_db);
+    insert.prepare(QStringLiteral("INSERT INTO companion_turns(session_id,request_id,author,proof,state,user_seq,created) "
+                                  "VALUES(?,?,?,?,'running',?,?)"));
+    insert.addBindValue(sessionId); insert.addBindValue(requestId); insert.addBindValue(author);
+    insert.addBindValue(proof); insert.addBindValue(seq); insert.addBindValue(timestamp);
+    if (seq < 0 || !insert.exec() || !m_db.commit()) {
+        if (seq >= 0) m_lastError = insert.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    user->seq = seq;
+    user->ts = timestamp;
+    return true;
+}
+
+bool SessionStore::finishCompanionTurn(const QString &sessionId, const QString &requestId,
+                                       const QString &state, NormalizedBrainEvent *reply)
+{
+    if (!isOpen() || sessionId.isEmpty() || requestId.isEmpty() || !reply ||
+        (state != QStringLiteral("completed") && state != QStringLiteral("failed") && state != QStringLiteral("interrupted")) ||
+        reply->kind != NormalizedBrainEvent::Kind::Message ||
+        reply->fields.value(QStringLiteral("role")) != QStringLiteral("assistant") ||
+        reply->fields.value(QStringLiteral("source")) != QStringLiteral("companion_conversation") ||
+        reply->fields.value(QStringLiteral("message_id")) != QStringLiteral("companion-response:") + requestId ||
+        !reply->fields.value(QStringLiteral("text")).isString() ||
+        reply->fields.value(QStringLiteral("text")).toString().trimmed().isEmpty() ||
+        reply->fields.value(QStringLiteral("text")).toString().size() > 16000 || !m_db.transaction())
+        return false;
+    QSqlQuery update(m_db);
+    update.prepare(QStringLiteral("UPDATE companion_turns SET state=? WHERE session_id=? AND request_id=? AND state='running'"));
+    update.addBindValue(state); update.addBindValue(sessionId); update.addBindValue(requestId);
+    if (!update.exec() || update.numRowsAffected() != 1) { m_db.rollback(); return false; }
+    qint64 timestamp = 0;
+    const int seq = appendEvent(sessionId, *reply, &timestamp);
+    if (seq < 0 || !m_db.commit()) { m_db.rollback(); return false; }
+    reply->seq = seq;
+    reply->ts = timestamp;
+    return true;
+}
+
+std::optional<QVector<CompanionTurn>> SessionStore::runningCompanionTurns()
+{
+    if (!isOpen()) return std::nullopt;
+    QSqlQuery q(m_db);
+    if (!q.exec(QStringLiteral("SELECT session_id,request_id,author,proof,state,user_seq,created "
+                               "FROM companion_turns WHERE state='running' ORDER BY created,session_id LIMIT 33"))) {
+        m_lastError = q.lastError().text();
+        return std::nullopt;
+    }
+    QVector<CompanionTurn> out;
+    while (q.next())
+        out.push_back({q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(),
+                       q.value(4).toString(), q.value(5).toInt(), q.value(6).toLongLong()});
+    if (out.size() > 32) {
+        m_lastError = QStringLiteral("too many in-flight companion turns");
+        return std::nullopt;
+    }
+    return out;
 }
 
 std::optional<SessionStore::WidgetHistory> SessionStore::widgetHistory(const QString &sessionId, const QString &widgetId)
