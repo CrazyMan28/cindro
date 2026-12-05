@@ -5225,8 +5225,24 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         if (!onboarding && !heldDispatch && !wasUserStopped && human && turnSource == QStringLiteral("user") &&
             images.isEmpty() && browserContext.isEmpty() && !replaceTaskScope && isSimpleProgressInquiry(text)) {
             auto question = makeUserEvent(text);
-            auto answer = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral(
-                "This work is still active. Check the activity for the latest recorded steps or any approval it needs."));
+            QString status = QStringLiteral(
+                "This work is still active. Check the activity for the latest recorded steps or any approval it needs.");
+            if (canonical && m_kanban.isOpen()) {
+                const auto states = m_kanban.companionTaskStates(m_store.standingBot(sessionId));
+                int running = 0, waiting = 0, pending = 0, held = 0, uncertain = 0;
+                for (const auto &entry : states) {
+                    const QString state = entry.toObject().value(QStringLiteral("status")).toString();
+                    if (state == QStringLiteral("running")) ++running;
+                    else if (state == QStringLiteral("waiting")) ++waiting;
+                    else if (state == QStringLiteral("pending")) ++pending;
+                    else if (state == QStringLiteral("held") || state == QStringLiteral("blocked")) ++held;
+                    else if (state == QStringLiteral("execution_unconfirmed") || state.startsWith(QStringLiteral("stop_unconfirmed_"))) ++uncertain;
+                }
+                if (running || waiting || pending || held || uncertain)
+                    status += QStringLiteral(" Among up to 12 recent tasks assigned to me: %1 running, %2 waiting, %3 pending, %4 held or blocked, %5 needing review.")
+                        .arg(running).arg(waiting).arg(pending).arg(held).arg(uncertain);
+            }
+            auto answer = NormalizedBrainEvent::message(QStringLiteral("assistant"), status);
             answer.fields.insert(QStringLiteral("source"), QStringLiteral("progress_status"));
             if (!m_store.appendEventPair(sessionId, &question, &answer)) {
                 if (err) *err = QStringLiteral("Could not save the progress answer. Please try again.");

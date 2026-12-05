@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import os
 import sys
+import time
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -47,6 +48,24 @@ async def run(binary):
         ok(desktop.get('disposition') == 'answered' and len(responses) == 2 and
            all('work' in event.get('text', '').lower() for event in responses),
            'desktop inquiry also gets a truthful status in the shared conversation', (desktop, responses))
+        bot = (await admin.call('bots.hire', {'bot': {'name':'Status owner'}}))['bot']['id']
+        standing = (await admin.call('bots.standing', {'id':bot}))['session_id']
+        owned = await admin.call('task.create', {'title':'Private own title', 'prompt':'Private own prompt',
+            'owner_agent':bot, 'spec':{'not_before':int(time.time() * 1000) + 60000}})
+        other = await admin.call('task.create', {'title':'Private other title', 'prompt':'Private other prompt',
+            'owner_agent':'different-bot', 'spec':{'not_before':int(time.time() * 1000) + 60000}})
+        await admin.call('session.send', {'session_id':standing, 'text':'Investigate my work'})
+        own_before = await admin.call('intent.get', {'session_id':standing})
+        snapshot = await admin.call('session.send', {'session_id':standing, 'text':'Any updates?'})
+        own_after = await admin.call('intent.get', {'session_id':standing})
+        history = (await admin.call('session.history', {'session_id':standing, 'since_seq':-1})).get('events', [])
+        answers = [row.get('ev', {}).get('text', '') for row in history if row.get('ev', {}).get('source') == 'progress_status']
+        answer_text = answers[-1] if answers else ''
+        ok(bool(owned.get('id') and other.get('id')) and snapshot.get('disposition') == 'answered' and
+           '1 pending' in answer_text and '12 recent tasks' in answer_text and
+           'Private' not in answer_text and other['id'] not in answer_text and
+           own_before.get('intent_id') == own_after.get('intent_id'),
+           'busy standing bot reports only its own bounded task-state snapshot without altering work', (snapshot, answers))
         await admin.call('session.cancel', {'session_id':sid})
         after_stop = await admin.call('session.send', {'session_id':sid, 'text':"How's it going?"})
         ok('__error__' in after_stop,
