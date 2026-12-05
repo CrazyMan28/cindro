@@ -56,6 +56,7 @@ public:
     int outstanding(const QString &session);
     // Includes uncertain outcomes, which must not be treated as confirmed stops.
     std::optional<bool> hasUnsettledWork(const QString &session);
+    std::optional<bool> hasAnyUnsettledWork();
     bool hasWaiting(const QString &session, const QString &task = {});
     bool hasContinuationWork(const QString &session);
     std::optional<bool> continuationWorkExists(const QString &session);

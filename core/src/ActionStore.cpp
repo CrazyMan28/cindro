@@ -307,6 +307,16 @@ std::optional<bool> ActionStore::hasUnsettledWork(const QString &session)
     return q.next();
 }
 
+std::optional<bool> ActionStore::hasAnyUnsettledWork()
+{
+    if (!isOpen()) return std::nullopt;
+    QSqlQuery q(m_approvals.m_db);
+    const QString sql = QStringLiteral("SELECT 1 FROM actions WHERE status IN ") +
+        QLatin1String(active) + QStringLiteral(" OR status='uncertain' LIMIT 1");
+    if (!execute(q, sql, {})) return std::nullopt;
+    return q.next();
+}
+
 bool ActionStore::hasWaiting(const QString &session, const QString &task)
 {
     if (!isOpen())

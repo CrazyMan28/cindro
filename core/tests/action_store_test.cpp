@@ -18,6 +18,7 @@ int main(int argc, char **argv)
     ActionStore actions(approvals);
     CHECK(!actions.continuationWorkExists(QStringLiteral("standing")).has_value());
     CHECK(!actions.hasUnsettledWork(QStringLiteral("standing")).has_value());
+    CHECK(!actions.hasAnyUnsettledWork().has_value());
     CHECK(approvals.open(file));
     CHECK(actions.migrate());
     ActionRow a;
@@ -49,6 +50,7 @@ int main(int argc, char **argv)
                                                 {QStringLiteral("policy_rev"), 7}}}};
     CHECK(actions.insert(a, &approval));
     CHECK(actions.hasUnsettledWork(a.sessionId) == std::optional<bool>(true));
+    CHECK(actions.hasAnyUnsettledWork() == std::optional<bool>(true));
     CHECK(actions.hasUnsettledWork(QStringLiteral("another")) == std::optional<bool>(false));
     CHECK(actions.hasWaiting(a.sessionId, a.taskId));
     CHECK(!actions.counts(a.sessionId).contains(QStringLiteral("automatic_resolution_rate")));
@@ -86,6 +88,7 @@ int main(int argc, char **argv)
     const auto recovered = actions.get(a.id);
     CHECK(recovered->status == QStringLiteral("uncertain"));
     CHECK(actions.hasUnsettledWork(a.sessionId) == std::optional<bool>(true));
+    CHECK(actions.hasAnyUnsettledWork() == std::optional<bool>(true));
     CHECK(recovered->result.value(QStringLiteral("progress")).toObject().value(QStringLiteral("job_id")) == QStringLiteral("actual-job"));
     CHECK(!actions.recordProgress(a.id, {{QStringLiteral("progress"), QJsonObject()}}, 27));
     CHECK(recovered->arguments.isEmpty());
@@ -104,6 +107,7 @@ int main(int argc, char **argv)
     const auto reviewed = actions.get(a.id);
     CHECK(reviewed && reviewed->status == QStringLiteral("reviewed_uncertain") && reviewed->terminal() && reviewed->acknowledged);
     CHECK(actions.hasUnsettledWork(a.sessionId) == std::optional<bool>(false));
+    CHECK(actions.hasAnyUnsettledWork() == std::optional<bool>(false));
     CHECK(!actions.reviewUncertain(*recovered, 31002));
     CHECK(actions.deliverable(61000, 10).isEmpty());
 

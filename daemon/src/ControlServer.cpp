@@ -18816,8 +18816,11 @@ QJsonObject ControlServer::stopReconciliation()
     r.insert(QStringLiteral("agent_desktops"), desks);
     r.insert(QStringLiteral("running_queue_items"), int(m_queueItemBySession.size()));
     r.insert(QStringLiteral("pending_approvals"), int(m_pendingApprovals.size()));
+    const auto unsettled = m_actions.hasAnyUnsettledWork();
+    r.insert(QStringLiteral("unsettled_actions"), unsettled ? QJsonValue(*unsettled) : QJsonValue(QJsonValue::Null));
     r.insert(QStringLiteral("clean"), busy == 0 && desks == 0
-                                          && m_queueItemBySession.isEmpty() && m_pendingApprovals.isEmpty());
+                                          && m_queueItemBySession.isEmpty() && m_pendingApprovals.isEmpty()
+                                          && unsettled.has_value() && !*unsettled);
     return r;
 }
 
