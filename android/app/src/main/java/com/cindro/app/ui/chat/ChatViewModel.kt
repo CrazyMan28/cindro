@@ -511,6 +511,7 @@ class ChatViewModel(
                 val notice = when (disposition) {
                     "queued" -> "Your message was queued."
                     "awaiting_approval" -> "Your message is awaiting approval."
+                    "conversing" -> "Replying while work continues."
                     else -> null
                 }
                 if (notice != null) {

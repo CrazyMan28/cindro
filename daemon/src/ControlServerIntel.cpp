@@ -432,6 +432,12 @@ AdmissionState ControlServer::admissionState()
         if (!b.isEmpty())
             ++s.runningByAgent[b];
     }
+    for (auto it = m_companionConversations.cbegin(); it != m_companionConversations.cend(); ++it) {
+        if (!it->brain) continue;
+        ++s.runningByProvider[providerOf(it.key())];
+        const QString b = botOf(it.key());
+        if (!b.isEmpty()) ++s.runningByAgent[b];
+    }
     for (const ModelProfile &p : m_modelProfiles.all())
         if (p.roleKey.startsWith(QStringLiteral("agent:")) && p.concurrency > 0)
             s.agentCap.insert(p.roleKey.mid(6), p.concurrency);

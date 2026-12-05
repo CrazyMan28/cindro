@@ -1295,6 +1295,7 @@ Item {
             if (error) panel.sendNotice = error
             else if (disposition === "queued") panel.sendNotice = qsTr("Your message was queued.")
             else if (disposition === "awaiting_approval") panel.sendNotice = qsTr("Your message is awaiting approval.")
+            else if (disposition === "conversing") panel.sendNotice = qsTr("Replying while work continues.")
             else return
             sendNoticeTimer.restart()
         }

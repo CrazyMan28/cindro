@@ -1425,6 +1425,14 @@ private:
     bool taskRevisionAuthorsValid(const WorkItem &task, bool verifyProof = true);
     QString signTaskRevision(const WorkItem &task, qint64 revision, const QString &text, const QString &actor) const;
     bool verifyTaskRevision(const WorkItem &task, const QJsonObject &revision) const;
+    struct CompanionConversation {
+        QString requestId, author, proof, text, botId, identityHash, model, provider, authRef, reply;
+        QPointer<Brain> brain;
+        bool failed = false;
+    };
+    QHash<QString, CompanionConversation> m_companionConversations;
+    bool startCompanionConversation(const SessionRow &row, const QString &text, const QString &messageId, QString *error);
+    void finishCompanionConversation(const QString &sessionId, bool cancelled = false);
     bool revisionTreeQuiescent(const QString &root, bool allowRootBusy, QSet<QString> *tree, QString *reason);
     struct LiveRevision {
         QString taskId, sessionId, threadId, turnId, token;
