@@ -198,6 +198,16 @@ Rectangle {
                         onActivated: bp.setCommunication("github_events", currentValue)
                     }
                     Text { Layout.fillWidth: true; text: "Uses existing GitHub access and respects quiet hours and wake limits."; color: Tokens.faint; wrapMode: Text.Wrap }
+                    Text { Layout.fillWidth: true; text: "Investigation budget"; color: Tokens.faint }
+                    ComboBox {
+                        objectName: "companionInvestigationBudget"
+                        Layout.fillWidth: true
+                        enabled: !!bp.communication.investigation_budget && !bp.savingCommunication
+                        textRole: "label"; valueRole: "value"
+                        model: [{label: "Low (one wake per day)", value: "low"}, {label: "Standard", value: "standard"}]
+                        currentIndex: Math.max(0, indexOfValue(bp.communication.investigation_budget || "standard"))
+                        onActivated: bp.setCommunication("investigation_budget", currentValue)
+                    }
                     Text { Layout.fillWidth: true; text: "Conversation while working"; color: Tokens.faint }
                     ComboBox {
                         objectName: "companionConversationWhileWorking"

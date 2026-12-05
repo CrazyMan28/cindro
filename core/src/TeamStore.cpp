@@ -268,6 +268,7 @@ std::optional<QJsonObject> TeamStore::companionPreferencesChecked(const QString 
                        {QStringLiteral("progress"), QStringLiteral("milestones")},
                        {QStringLiteral("style"), QStringLiteral("natural")},
                        {QStringLiteral("conversation_while_working"), QStringLiteral("on")},
+                       {QStringLiteral("investigation_budget"), QStringLiteral("standard")},
                        {QStringLiteral("github_events"), owner->kind == QStringLiteral("executive")
                            ? QStringLiteral("on") : QStringLiteral("off")}};
     QSqlQuery q(m_db);
@@ -299,6 +300,8 @@ bool TeamStore::setCompanionPreferences(const QString &botId, const QJsonObject 
             ? QStringList{QStringLiteral("natural"), QStringLiteral("concise"), QStringLiteral("technical"), QStringLiteral("casual")}
             : (it.key() == QStringLiteral("github_events") || it.key() == QStringLiteral("conversation_while_working"))
             ? QStringList{QStringLiteral("on"), QStringLiteral("off")}
+            : it.key() == QStringLiteral("investigation_budget")
+            ? QStringList{QStringLiteral("low"), QStringLiteral("standard")}
             : QStringList{};
         if (!allowed.contains(value))
             return false;

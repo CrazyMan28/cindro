@@ -619,7 +619,10 @@ void ControlServer::processCompanionInvestigations()
                 continue;
             }
             const bool highly = prefs.value(QStringLiteral("proactivity")).toString() == QStringLiteral("highly_proactive");
-            const auto claim = m_proactive.claimInvestigation(bot.id, sequence, now, highly ? 8 : 3,
+            const QString budget = prefs.value(QStringLiteral("investigation_budget")).toString();
+            if (budget != QStringLiteral("low") && budget != QStringLiteral("standard")) break;
+            const int dailyLimit = budget == QStringLiteral("low") ? 1 : (highly ? 8 : 3);
+            const auto claim = m_proactive.claimInvestigation(bot.id, sequence, now, dailyLimit,
                 highly ? 15LL * 60 * 1000 : 60LL * 60 * 1000);
             if (claim != ProactiveStore::WakeClaim::Claimed) break;
             // Claim is durable before the provider call. A crash or ambiguous
@@ -631,6 +634,8 @@ void ControlServer::processCompanionInvestigations()
             const auto liveContinuations = m_actions.continuationWorkExists(sid);
             const auto liveSession = m_store.get(sid);
             if (!freshBot || freshBot->archived || !freshPrefs || !allowedEvent(*freshBot, *freshPrefs, *event) ||
+                freshPrefs->value(QStringLiteral("investigation_budget")) != prefs.value(QStringLiteral("investigation_budget")) ||
+                freshPrefs->value(QStringLiteral("proactivity")) != prefs.value(QStringLiteral("proactivity")) ||
                 !liveSession || liveSession->standingBotId != bot.id || liveSession->state != QStringLiteral("idle") ||
                 !liveWorkers || *liveWorkers || !liveTasks || *liveTasks || !liveContinuations || *liveContinuations ||
                 ProactiveStore::quietUntil(deliveryPolicy(), QDateTime::currentMSecsSinceEpoch()) > QDateTime::currentMSecsSinceEpoch() ||

@@ -95,7 +95,17 @@ async def run(binary):
         await admin.call('bots.preferences.set', {'id':bot, 'preferences':{'github_events':'on'}})
         await asyncio.sleep(1)
         ok(await turn_count() == 0, 'turning off the subscription discards its queued signal')
+        await admin.call('bots.preferences.set', {'id':bot, 'preferences':{'investigation_budget':'low'}})
+        # Seed a completed wake inside the rolling 24-hour budget but outside cooldown.
+        with sqlite3.connect(Path(d.home, '.local/share/jarvis/proactive.db')) as db:
+            past = int(time.time() * 1000) - 2 * 3600000
+            db.execute("INSERT INTO companion_investigations(bot_id,event_seq,state,reserved_at,claimed_at) VALUES(?,?,'done',?,?)",
+                       (bot, 987654321, past, past))
         first = await emit(104)
+        await asyncio.sleep(1)
+        ok(first.get('accepted') is True and await turn_count() == 0,
+           'the low daily budget defers a second investigation')
+        await admin.call('bots.preferences.set', {'id':bot, 'preferences':{'investigation_budget':'standard'}})
         async def first_turn(): return await turn_count() == 1
         ok(first.get('accepted') is True and bool(await wait_for(first_turn, 20)),
            'a signed watched event wakes the subscribed authorized bot', first)

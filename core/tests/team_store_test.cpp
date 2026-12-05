@@ -72,6 +72,11 @@ int main(int argc, char **argv)
               !t.setCompanionPreferences(sc->id, {{"conversation_while_working", "sometimes"}}) &&
               t.companionPreferences("exec").value("conversation_while_working") == "on",
               "concurrent conversation defaults on and can be disabled per bot");
+        check(defaults.value("investigation_budget") == "standard" &&
+              t.setCompanionPreferences(sc->id, {{"investigation_budget", "low"}}) &&
+              !t.setCompanionPreferences(sc->id, {{"investigation_budget", "unlimited"}}) &&
+              t.companionPreferences("exec").value("investigation_budget") == "standard",
+              "investigation budget is bounded and isolated by bot");
         {
             QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "corrupt-preferences-fixture");
             raw.setDatabaseName(db);
@@ -185,7 +190,8 @@ int main(int argc, char **argv)
         check(t.bot("scout")->voiceId == "en_paul_neutral" && t.ensureExecutive().voiceId.isEmpty(),
               "the specialist’s voice survives restart independently of the executive");
         check(t.companionPreferences(t.bot("scout")->id).value("progress") == "minimal" &&
-              t.companionPreferences(t.bot("scout")->id).value("conversation_while_working") == "off",
+              t.companionPreferences(t.bot("scout")->id).value("conversation_while_working") == "off" &&
+              t.companionPreferences(t.bot("scout")->id).value("investigation_budget") == "low",
               "companion preferences survive restart");
     }
 

@@ -344,6 +344,8 @@ private fun CompanionCommunication(repo: JarvisRepository, botId: String) {
         CommunicationChoices("GitHub signals", current.s("github_events"),
             listOf("off" to "Off", "on" to "Watched repositories"), saving) { setPreference("github_events", it) }
         Text("Uses existing GitHub access and respects quiet hours and wake limits.", color = JarvisPalette.TextSecondary, fontSize = 12.sp)
+        CommunicationChoices("Investigation budget", current.s("investigation_budget"),
+            listOf("low" to "One wake per day", "standard" to "Standard"), saving) { setPreference("investigation_budget", it) }
         CommunicationChoices("Conversation while working", current.s("conversation_while_working"),
             listOf("on" to "On", "off" to "Queue messages"), saving) { setPreference("conversation_while_working", it) }
         CommunicationChoices("Progress updates", current.s("progress"),
