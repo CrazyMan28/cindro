@@ -120,6 +120,15 @@ async def run(binary):
            ordinary[0].get('text', '').startswith('reply ') and after_general.get('intent_id') == before.get('intent_id') and
            pending_general.get('token') == pending.get('token'),
            'an unrelated information question receives an independent reply while work continues', (general, ordinary))
+        greeting_id = str(uuid.uuid4())
+        greeting = await phone.call('session.send', {'session_id':sid, 'text':'Hello!',
+            'request_id':greeting_id, 'client_message_id':greeting_id})
+        async def greeting_reply():
+            history = (await admin.call('session.history', {'session_id':sid, 'since_seq':-1})).get('events', [])
+            return [row.get('ev', {}) for row in history if row.get('ev', {}).get('message_id') == 'companion-response:' + greeting_id]
+        greeted = await wait_for(greeting_reply, 15)
+        ok(greeting.get('disposition') == 'conversing' and len(greeted or []) == 1 and
+           greeted[0].get('text', '').startswith('reply '), 'a casual greeting can be answered while work continues', (greeting, greeted))
         ambiguous = await admin.call('session.send', {'session_id':sid, 'text':'What do you think about the ship? Also stop the task?'})
         mixed = await admin.call('session.send', {'session_id':sid, 'text':'What do you think about the ship and cancel the task?'})
         mixed_general = await admin.call('session.send', {'session_id':sid, 'text':'What is a ship and delete the task?'})

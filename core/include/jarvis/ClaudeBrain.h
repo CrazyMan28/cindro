@@ -88,6 +88,12 @@ public:
         // Claude treat it as genuine. Set via setSystemPromptAppend(); callers
         // should NOT write this field directly after construction.
         QString systemPromptAppend;
+        // Restricted sidecars require an explicit successful CLI result and
+        // keep their prompt file within their private scratch directory.
+        bool requireSuccessfulResult = false;
+        bool noSessionPersistence = false;
+        qint64 maxOutputBytes = 0;
+        QString promptDir;
     };
 
     explicit ClaudeBrain(Options opts, QObject *parent = nullptr);
@@ -140,6 +146,8 @@ private:
     QByteArray m_stdoutBuf;
     bool m_busy = false;
     bool m_sawFinal = false; // saw the terminal result -> final
+    qint64 m_outputBytes = 0;
+    bool m_outputLimitHit = false;
     QString m_mcpConfigPath;  // temp file holding mcpConfigJson (cleaned per turn)
     QString m_sysPromptPath;  // temp file holding systemPromptAppend (cleaned per turn)
     // Conversation continuity: a fixed session UUID set on the first turn via
