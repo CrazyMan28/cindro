@@ -1346,7 +1346,7 @@ Response ControlServer::handleBotDefaultTarget(const Request &req)
         m_botTargets.remove(bot->id);
     } else {
         const auto device = m_deviceReg.get(id);
-        static const QRegularExpression environmentId(QStringLiteral("\A[a-z][a-z0-9_]{1,63}\z"));
+        static const QRegularExpression environmentId(QStringLiteral("\\A[a-z][a-z0-9_]{1,63}\\z"));
         if (!device || device->role != QStringLiteral("provider") || !environmentId.match(environment).hasMatch())
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Choose an enrolled device environment."));
         m_botTargets.insert(bot->id, QJsonObject{{QStringLiteral("device_id"), id}, {QStringLiteral("environment"), environment},
