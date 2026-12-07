@@ -1348,7 +1348,7 @@ Response ControlServer::handleBotDefaultTarget(const Request &req)
     const auto p = req.params;
     if (req.method == QStringLiteral("mcp.provider.default_targets"))
         return Response::success(req.id, {{QStringLiteral("targets"), m_botTargets}});
-    if (!isHuman(currentActor()))
+    if (!(currentActor() == QStringLiteral("admin") || currentActor().startsWith(QStringLiteral("device:"))))
         return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Only the user assigns a bot's default computer."));
     const auto bot = m_team.bot(p.value(QStringLiteral("bot_id")).toString());
     if (!bot || bot->archived || bot->kind == QStringLiteral("worker"))

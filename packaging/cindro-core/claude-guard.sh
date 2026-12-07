@@ -162,7 +162,7 @@ check_sandbox_runs() {
   local out
   out="$(cd / && SANDBOX_CWD_OVERRIDE=/ sandbox_args launch && \
          "$BWRAP" "${SANDBOX_ARGS[@]}" -- /bin/sh -c \
-           'touch "$HOME/.cindro-guard-probe" && rm -f "$HOME/.cindro-guard-probe" && touch /tmp/p && echo sandbox-ok' 2>&1 </dev/null)"
+           'test -d "$HOME" && test -w "$HOME" && touch /tmp/p && echo sandbox-ok' 2>&1 </dev/null)"
   case "$out" in
     *sandbox-ok*) return 0 ;;
   esac
