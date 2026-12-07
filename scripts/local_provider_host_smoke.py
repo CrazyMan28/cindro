@@ -52,13 +52,15 @@ async def standalone(daemon: Daemon) -> None:
         data = await base_report()
         data["environments"][0]["id"] = "windows_inventory"
         data["environments"][1]["id"] = "windows_real"
+        data["environments"] += [{"id": name, "type": kind, "tools": []} for name, kind in
+            (("windows_chrome", "real"), ("windows_workspace", "native"))]
         return data
     fixture.report = report
     registration = {"device_id": identity.device_id, "public_key": base64.b64encode(pub).decode(),
         "proof": base64.b64encode(key.sign(b"cindro-provider-owner-v1\0" + owner["client_id"].encode() + b"\0" +
                                            identity.device_id.encode())).decode(),
         "report": await report(), "setup_revision": 1, "sync_only": False, "enabled": True, "bots": ["exec"],
-        "environments": {"windows_inventory": "ask", "windows_real": "off"}, "directories": []}
+        "environments": {"windows_inventory": "ask", "windows_real": "off", "windows_chrome": "off", "windows_workspace": "off"}, "directories": []}
 
     other, _, _, _ = await pair_device(daemon, admin, "Some laptop", {"platform": "windows", "kind": "laptop"}, role="client")
     assert "__error__" in await other.call("mcp.provider.local_owner")

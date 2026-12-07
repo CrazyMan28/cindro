@@ -906,8 +906,8 @@ QString Bridge::switchInstallMode(const QString &mode)
     if (mode == QStringLiteral("client"))
         script += QStringLiteral("Stop-Process -Name jarvisd,jarvis-engine,outpost-mcp -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; ");
     script += QStringLiteral("Start-Process -FilePath '%1' -WorkingDirectory '%2'")
-                  .arg(QDir::toNativeSeparators(app + QStringLiteral("/jarvis-start.cmd")).replace(QLatin1Char('''), QStringLiteral("''")),
-                       QDir::toNativeSeparators(app).replace(QLatin1Char('''), QStringLiteral("''")));
+                  .arg(QDir::toNativeSeparators(app + QStringLiteral("/jarvis-start.cmd")).replace(QLatin1Char('\''), QStringLiteral("''")),
+                       QDir::toNativeSeparators(app).replace(QLatin1Char('\''), QStringLiteral("''")));
     if (!QProcess::startDetached(QStringLiteral("powershell.exe"), {QStringLiteral("-NoProfile"), QStringLiteral("-WindowStyle"),
                                 QStringLiteral("Hidden"), QStringLiteral("-Command"), script}))
         return tr("Saved. Restart Cindro to switch.");
