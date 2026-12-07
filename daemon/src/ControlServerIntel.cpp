@@ -18,6 +18,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QPointer>
 #include <QProcess>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -125,7 +126,12 @@ Response ControlServer::handleClaudeAuth(const Request &req, bool human)
             return fail(QStringLiteral("no_login"), QStringLiteral("Start Claude sign-in again."));
         if (!shape.match(code).hasMatch())
             return fail(QStringLiteral("bad_code"), QStringLiteral("Paste the code shown after you authorize in the browser."));
-        m_claudeLogin->write(code.toUtf8() + "\r");
+        // Claude Code's prompt reads one burst as a paste: "code\r" in a single
+        // write lands in the field but never submits (verified on a real Core).
+        // Type the code, then press Enter separately.
+        m_claudeLogin->write(code.toUtf8());
+        QPointer<QProcess> login = m_claudeLogin;
+        QTimer::singleShot(400, this, [login] { if (login) login->write("\r"); });
         return Response::success(req.id, claudeLoginState());
     }
     if (m != QStringLiteral("auth.claude.login"))
