@@ -426,7 +426,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
                     set(settings) - fields - optional):
                 raise ValueError("Choose what to share and which bots may use it.")
             if (any(type(settings[k]) is not bool for k in fields - {"origins", "directories", "bots"}) or
-                    any(k in settings and type(settings[k]) is not bool for k in optional)):
+                    any(k in settings and type(settings[k]) is not bool for k in optional - {"chrome_access"})):
                 raise ValueError("Invalid sharing switch.")
             terminal = settings.get("terminal", config.get("lend_terminal") is True if config else False)
             elevation = terminal and settings.get("terminal_elevation", config.get("terminal_elevation") is True if config else False)
