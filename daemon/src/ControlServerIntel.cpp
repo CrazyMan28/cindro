@@ -23,6 +23,8 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QRegularExpression>
+#include <QUuid>
 #include <memory>
 
 namespace jarvis {
@@ -49,7 +51,149 @@ bool ControlServer::isIntelMethod(const QString &m)
     return m.startsWith(QStringLiteral("profile.")) || m.startsWith(QStringLiteral("usage."))
            || m.startsWith(QStringLiteral("capacity.")) || m.startsWith(QStringLiteral("admission."))
            || m == QStringLiteral("models.overview") || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health")
-           || m.startsWith(QStringLiteral("auth.chatgpt."));
+           || m.startsWith(QStringLiteral("auth.chatgpt.")) || m.startsWith(QStringLiteral("auth.claude."));
+}
+
+// ---- In-app Claude Code sign-in on cindro-core ------------------------------------
+// The server's Claude login is `claude setup-token` run through the guard. It is
+// interactive and jarvisd has no TTY, so the guard drives it on a PTY
+// (--login-session); we surface the sign-in URL, forward the code the user
+// pastes, and hand the printed token straight back to the guard (--store-token)
+// which validates and stores it 0600. Nothing here persists the token.
+namespace {
+QString stripTerminal(QString text)
+{
+    static const QRegularExpression osc(QStringLiteral("\\x1b\\][^\\x07\\x1b]*(\\x07|\\x1b\\\\)"));
+    static const QRegularExpression csi(QStringLiteral("\\x1b\\[[0-9;?]*[ -/]*[@-~]"));
+    static const QRegularExpression other(QStringLiteral("\\x1b[@-Z\\\\-_]"));
+    text.remove(osc);
+    text.remove(csi);
+    text.remove(other);
+    return text;
+}
+}
+
+QJsonObject ControlServer::claudeLoginState() const
+{
+    return {{QStringLiteral("login_id"), m_claudeLoginId},
+            {QStringLiteral("running"), m_claudeLogin != nullptr},
+            {QStringLiteral("url"), m_claudeLoginUrl},
+            {QStringLiteral("awaiting_code"), m_claudeLogin != nullptr && !m_claudeLoginUrl.isEmpty()}};
+}
+
+void ControlServer::finishClaudeLogin(bool ok, const QString &detail)
+{
+    QJsonObject event = claudeLoginState();
+    event.insert(QStringLiteral("running"), false);
+    event.insert(QStringLiteral("done"), true);
+    event.insert(QStringLiteral("success"), ok);
+    event.insert(QStringLiteral("detail"), detail);
+    m_audit.record(QStringLiteral("auth.claude.login"), ok, QStringLiteral("medium"), detail);
+    broadcastAdminEvent(QStringLiteral("auth.claude.login"), event);
+    if (ok)
+        notifyUser(QStringLiteral("exec"), QStringLiteral("event"), QStringLiteral("normal"), QStringLiteral("Claude Code connected"),
+                   QStringLiteral("Claude-subscription bots can run on this Core now."), QJsonObject(),
+                   QStringLiteral("claude-login:%1").arg(m_claudeLoginId));
+    m_claudeLoginUrl.clear();
+    m_claudeLoginOutput.clear();
+}
+
+Response ControlServer::handleClaudeAuth(const Request &req, bool human)
+{
+    const QString &m = req.method;
+    const QJsonObject p = req.params;
+    auto fail = [&](const QString &c, const QString &w) { return Response::failure(req.id, c, w); };
+    if (!human)
+        return fail(QStringLiteral("forbidden"), QStringLiteral("only the user signs in"));
+    if (m == QStringLiteral("auth.claude.status"))
+        return Response::success(req.id, claudeLoginState());
+    if (!m_config.isServer())
+        return fail(QStringLiteral("unsupported"), QStringLiteral("In-app Claude sign-in runs on a Cindro Core server. On this computer, sign in with `claude` in a terminal."));
+    const auto launch = resolveServerClaudeLaunch(m_config, QStringLiteral("claude"));
+    if (!launch.allowed)
+        return fail(QStringLiteral("unavailable"), launch.reason);
+    if (m == QStringLiteral("auth.claude.cancel")) {
+        if (m_claudeLogin) {
+            m_claudeLogin->kill();
+        }
+        return Response::success(req.id, claudeLoginState());
+    }
+    if (m == QStringLiteral("auth.claude.code")) {
+        const QString code = p.value(QStringLiteral("code")).toString().trimmed();
+        static const QRegularExpression shape(QStringLiteral("\\A[A-Za-z0-9_#\\-]{8,512}\\z"));
+        if (!m_claudeLogin || p.value(QStringLiteral("login_id")).toString() != m_claudeLoginId)
+            return fail(QStringLiteral("no_login"), QStringLiteral("Start Claude sign-in again."));
+        if (!shape.match(code).hasMatch())
+            return fail(QStringLiteral("bad_code"), QStringLiteral("Paste the code shown after you authorize in the browser."));
+        m_claudeLogin->write(code.toUtf8() + "\r");
+        return Response::success(req.id, claudeLoginState());
+    }
+    if (m != QStringLiteral("auth.claude.login"))
+        return fail(QStringLiteral("unknown_method"), m);
+    if (m_claudeLogin)
+        return Response::success(req.id, claudeLoginState());
+    m_claudeLoginId = QUuid::createUuid().toString(QUuid::WithoutBraces).left(12);
+    m_claudeLoginOutput.clear();
+    m_claudeLoginUrl.clear();
+    m_claudeLoginStored = false;
+    auto *proc = new QProcess(this);
+    m_claudeLogin = proc;
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    // A neutral working directory the service account owns (never a home dir).
+    proc->setWorkingDirectory(QDir::tempPath());
+    auto *timer = new QTimer(proc);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
+    connect(proc, &QProcess::readyRead, this, [this, proc] {
+        if (proc != m_claudeLogin)
+            return;
+        m_claudeLoginOutput += QString::fromUtf8(proc->readAll());
+        if (m_claudeLoginOutput.size() > 256 * 1024)
+            m_claudeLoginOutput = m_claudeLoginOutput.right(128 * 1024);
+        const QString clean = stripTerminal(m_claudeLoginOutput);
+        static const QRegularExpression url(QStringLiteral("https://(?:claude\\.ai|claude\\.com|console\\.anthropic\\.com|platform\\.claude\\.com)/[^\\s\"'<>]*oauth[^\\s\"'<>]*"));
+        static const QRegularExpression token(QStringLiteral("sk-ant-oat[0-9]{2}-[A-Za-z0-9_\\-]{20,}"));
+        if (m_claudeLoginUrl.isEmpty()) {
+            const auto match = url.match(clean);
+            if (match.hasMatch()) {
+                m_claudeLoginUrl = match.captured(0);
+                broadcastAdminEvent(QStringLiteral("auth.claude.login"), claudeLoginState());
+            }
+        }
+        const auto tok = token.match(clean);
+        if (tok.hasMatch() && !m_claudeLoginStored) {
+            m_claudeLoginStored = true;
+            const QString value = tok.captured(0);
+            Redactor::registerSecret(value);
+            const auto launch = resolveServerClaudeLaunch(m_config, QStringLiteral("claude"));
+            QProcess store;
+            store.setWorkingDirectory(QDir::tempPath());
+            store.start(launch.program, {QStringLiteral("--store-token")});
+            store.waitForStarted(10000);
+            store.write(value.toUtf8() + "\n");
+            store.closeWriteChannel();
+            const bool stored = store.waitForFinished(30000) && store.exitStatus() == QProcess::NormalExit && store.exitCode() == 0;
+            m_claudeLoginOutput.replace(value, QStringLiteral("[stored]"));
+            finishClaudeLogin(stored, stored ? QStringLiteral("signed in (setup token)")
+                                             : QStringLiteral("Claude printed a token but the guard refused to store it: ") +
+                                                   QString::fromUtf8(store.readAll()).trimmed().left(300));
+            proc->kill();
+        }
+    });
+    connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this, proc](int code, QProcess::ExitStatus) {
+        if (proc == m_claudeLogin) {
+            m_claudeLogin = nullptr;
+            if (!m_claudeLoginStored) {
+                QString tail = stripTerminal(m_claudeLoginOutput).simplified().right(300);
+                finishClaudeLogin(false, code == 0 ? QStringLiteral("Claude sign-in ended without a token.")
+                                                   : QStringLiteral("Claude sign-in stopped: ") + tail);
+            }
+        }
+        proc->deleteLater();
+    });
+    proc->start(launch.program, {QStringLiteral("--login-session")});
+    timer->start(15 * 60 * 1000);
+    return Response::success(req.id, claudeLoginState());
 }
 
 // ---- E14.14: Sign in with ChatGPT, inside Cindro --------------------------------
@@ -554,7 +698,7 @@ void ControlServer::refreshAuthHealth()
         h.insert(QStringLiteral("server_claude"),
                  QJsonObject{{QStringLiteral("ok"), ok},
                              {QStringLiteral("detail"), !launch.allowed ? launch.reason
-                                                        : !fi.isReadable() || fi.size() <= 0 ? QStringLiteral("Run the installer's claude-login step")
+                                                        : !fi.isReadable() || fi.size() <= 0 ? QStringLiteral("Not signed in: use Sign in to Claude in Models")
                                                         : !ok ? QStringLiteral("the setup token is over a year old — sign in again")
                                                         : age > 335LL * 86400 * 1000 ? QStringLiteral("expires within a month")
                                                                                     : QStringLiteral("signed in (setup token)")},
@@ -761,6 +905,8 @@ Response ControlServer::dispatchIntel(const Request &req)
     if (!human && !propose && !reads.contains(m))
         return fail(QStringLiteral("forbidden"), QStringLiteral("forbidden: only the user changes model profiles and limits"));
 
+    if (m.startsWith(QStringLiteral("auth.claude.")))
+        return handleClaudeAuth(req, human);
     if (m.startsWith(QStringLiteral("auth.chatgpt."))) {
         if (!human)
             return fail(QStringLiteral("forbidden"), QStringLiteral("only the user signs in"));

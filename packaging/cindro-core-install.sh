@@ -266,10 +266,13 @@ helper_env() {
 
 as_cindro() { # run a command as the service account with its own HOME (+ helper_env)
   local he; mapfile -d '' he < <(helper_env)
+  # Always from the service account's own HOME, never the caller's cwd: the
+  # installer usually runs from an admin's 0700 /home/<user>, which the
+  # service account cannot enter (the claude guard would try to bind it).
   if [ "$(id -un)" = "$CUSER" ]; then
-    env HOME="$(p "$HOME_DIR")" "${he[@]}" "$@"
+    ( cd "$(p "$HOME_DIR")" 2>/dev/null || cd /; env HOME="$(p "$HOME_DIR")" "${he[@]}" "$@" )
   else
-    runuser -u "$CUSER" -- env HOME="$(p "$HOME_DIR")" "${he[@]}" "$@"
+    ( cd "$(p "$HOME_DIR")" 2>/dev/null || cd /; runuser -u "$CUSER" -- env HOME="$(p "$HOME_DIR")" "${he[@]}" "$@" )
   fi
 }
 

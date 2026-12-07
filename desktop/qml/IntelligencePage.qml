@@ -10,6 +10,7 @@ Item {
     property var account: ({})
     property var chatgptLimits: ({})
     property var login: ({})
+    property var claudeLogin: ({})
     property string accountError: ""
     property string error: ""
     property string tab: "overview"
@@ -104,6 +105,16 @@ Item {
                 else {
                     page.error = error || result.error || ""
                     if (!error) page.refreshAccount()
+                }
+            } else if (method === "auth.claude.login" || method === "auth.claude.status" || method === "auth.claude.code"
+                       || method === "auth.claude.cancel") {
+                if (error) page.error = error
+                else {
+                    page.claudeLogin = result.done ? ({}) : result
+                    if (result.done) {
+                        page.error = result.success ? "" : (result.detail || "Claude sign-in failed")
+                        page.refreshAll()
+                    }
                 }
             } else if (method === "auth.chatgpt.logout" || method === "auth.chatgpt.cancel") {
                 page.error = error
@@ -516,6 +527,26 @@ Item {
                     visible: page.providerId === "chatgpt" && !page.account.signed_in
                     text: "Enable device-code sign-in in ChatGPT → Settings → Security."
                 }
+                Copy {
+                    visible: page.providerId === "server_claude" && !!page.claudeLogin.running
+                    text: page.claudeLogin.url ? "Open the sign-in page, approve access with your Claude account, then paste the code it shows here."
+                                               : "Starting Claude sign-in on Core…"
+                }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 8
+                    visible: page.providerId === "server_claude" && !!page.claudeLogin.awaiting_code
+                    CindroTextField {
+                        id: claudeCode
+                        Layout.fillWidth: true
+                        echoMode: TextInput.Password
+                        placeholderText: "Code from the Claude sign-in page"
+                        Accessible.name: "Claude sign-in code"
+                    }
+                    Btn {
+                        text: "Finish sign-in"; variant: "pri"; enabledBtn: !!claudeCode.text.trim()
+                        onClicked: { bridge.intelCall("auth.claude.code", { login_id: page.claudeLogin.login_id, code: claudeCode.text.trim() }); claudeCode.text = "" }
+                    }
+                }
                 Copy { visible: !!page.error; text: page.error; color: Tokens.amber }
                 CindroTextField {
                     id: apiKey
@@ -544,6 +575,20 @@ Item {
                     Btn {
                         visible: page.providerId === "chatgpt" && page.account.signed_in === true
                         text: "Sign out"; onClicked: bridge.intelCall("auth.chatgpt.logout", {})
+                    }
+                    Btn {
+                        visible: page.providerId === "server_claude" && !page.claudeLogin.running
+                        text: Models.status("server_claude", page.snapshot, page.account, page.accountError).tone === "good" ? "Sign in again" : "Sign in to Claude"; variant: "pri"
+                        onClicked: { page.error = ""; bridge.intelCall("auth.claude.login", {}) }
+                    }
+                    Btn {
+                        visible: page.providerId === "server_claude" && !!page.claudeLogin.url
+                        text: "Open sign-in"; variant: "pri"
+                        onClicked: { if (/^https:\/\//.test(page.claudeLogin.url)) Qt.openUrlExternally(page.claudeLogin.url) }
+                    }
+                    Btn {
+                        visible: page.providerId === "server_claude" && !!page.claudeLogin.running
+                        text: "Cancel"; onClicked: bridge.intelCall("auth.claude.cancel", {})
                     }
                     Btn {
                         visible: apiKey.visible

@@ -2505,7 +2505,7 @@ static bool isIntelMethodName(const QString &m)
     return m.startsWith(QStringLiteral("profile.")) || m.startsWith(QStringLiteral("usage."))
            || m.startsWith(QStringLiteral("capacity.")) || m.startsWith(QStringLiteral("admission."))
            || m == QStringLiteral("models.overview") || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health")
-           || m.startsWith(QStringLiteral("auth.chatgpt."))
+           || m.startsWith(QStringLiteral("auth.chatgpt.")) || m.startsWith(QStringLiteral("auth.claude."))
            // E15 / E17 / E45
            || m.startsWith(QStringLiteral("briefing.")) || m.startsWith(QStringLiteral("checkin."))
            || m.startsWith(QStringLiteral("notify.")) || m.startsWith(QStringLiteral("proactive."))
@@ -2662,6 +2662,7 @@ void Bridge::policyCall(const QString &method, const QVariantMap &params)
         QStringLiteral("mcp.studio.matrix"), QStringLiteral("mcp.studio.native"),
         QStringLiteral("mcp.studio.devices"), QStringLiteral("mcp.provider.approve"), QStringLiteral("mcp.provider.rotate_start"),
         QStringLiteral("mcp.provider.pair_start"), QStringLiteral("mcp.provider.self.status"),
+        QStringLiteral("mcp.provider.default_target"), QStringLiteral("mcp.provider.default_targets"),
         QStringLiteral("mcp.pins.approve"), QStringLiteral("mcp.pins.list")};
     if (!allowed.contains(method)) {
         emit policyResult(method, {}, QStringLiteral("not a policy method"));
@@ -5548,9 +5549,9 @@ void Bridge::onTextMessageReceived(const QString &message)
         }
         if (evn == QStringLiteral("auth.health") || evn == QStringLiteral("profile.changed")
             || evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("mode.changed")
-            || evn == QStringLiteral("auth.chatgpt.login")
+            || evn == QStringLiteral("auth.chatgpt.login") || evn == QStringLiteral("auth.claude.login")
             || evn == QStringLiteral("models.changed") || evn == QStringLiteral("usage.chatgpt.limits")) {
-            if (evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("auth.chatgpt.login")
+            if (evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("auth.chatgpt.login") || evn == QStringLiteral("auth.claude.login")
                 || evn == QStringLiteral("usage.chatgpt.limits"))
                 emit intelResult(evn, obj.value(QStringLiteral("data")).toObject().toVariantMap(), QString());
             emit intelChanged();

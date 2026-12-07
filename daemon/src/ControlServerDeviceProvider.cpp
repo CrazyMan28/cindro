@@ -1,12 +1,15 @@
 #include "ControlServer.h"
 #include "DesktopToolCatalog.h"
 #include "jarvis/ActionCanon.h"
+#include "jarvis/Config.h"
 #include "jarvis/DeviceProvider.h"
 #include "jarvis/InjectionGuard.h"
 #include "jarvis/Redactor.h"
 #include "jarvis/WidgetSpec.h"
 
+#include <QFile>
 #include <QImage>
+#include <QSaveFile>
 
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -30,6 +33,8 @@ QString deviceGroup(const QString &deviceId)
     return QStringLiteral("device.") + deviceId;
 }
 
+const QString personalCoreMarker = QStringLiteral("personal_core");
+
 QJsonObject remoteTarget(const SessionRow &row)
 {
     if (row.providerDeviceId.isEmpty() || row.providerEnvironment.isEmpty())
@@ -46,6 +51,24 @@ bool knownDesktopTool(const QString &name)
         return result;
     }();
     return names.contains(name);
+}
+
+// What a model and the user should call each execution environment. Keeps
+// "where did this run" unambiguous in tool descriptions, inventory and the
+// activity log (e.g. "Run shell run on PC-01 — PowerShell/CMD on your Windows PC").
+QString environmentLabel(const QString &environmentId)
+{
+    if (environmentId == QStringLiteral("windows_real"))
+        return QStringLiteral("your physical Windows PC desktop");
+    if (environmentId == QStringLiteral("windows_chrome"))
+        return QStringLiteral("your personal Chrome on your Windows PC");
+    if (environmentId == QStringLiteral("windows_terminal"))
+        return QStringLiteral("PowerShell/CMD on your Windows PC");
+    if (environmentId == QStringLiteral("windows_workspace"))
+        return QStringLiteral("shared folders on your Windows PC");
+    if (environmentId == QStringLiteral("windows_inventory"))
+        return QStringLiteral("app and Office inventory of your Windows PC");
+    return environmentId;
 }
 
 bool isRemoteControlTool(const QString &name)
@@ -568,6 +591,7 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
                     environment.insert(QStringLiteral("consent_tool"), remotePrefix + QStringLiteral("browser_lend_begin"));
             }
             environment.insert(QStringLiteral("ready_tools"), environmentReady);
+            environment.insert(QStringLiteral("label"), environmentLabel(environmentId));
             readyTools += environmentReady;
             environments.append(environment);
         }
@@ -948,8 +972,9 @@ QJsonArray ControlServer::selectedRemoteDeviceTools(const SessionRow &row)
             return QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("enum"), QJsonArray{value}}};
         };
         tools.append(gatewaySchema(remotePrefix + name,
-            QStringLiteral("Run %1 on the selected device environment. Keep the returned Action ID. Use a new operation_key for each intentional invocation and reuse it only for a retry.")
-                .arg(QString(name).replace(QLatin1Char('_'), QLatin1Char(' '))),
+            QStringLiteral("Run %1 on %2 (device \"%3\"), NOT on Core or your own AI computer. Keep the returned Action ID. Use a new operation_key for each intentional invocation and reuse it only for a retry.")
+                .arg(QString(name).replace(QLatin1Char('_'), QLatin1Char(' ')), environmentLabel(environmentId),
+                     Redactor::redact(m_deviceReg.get(id) ? m_deviceReg.get(id)->name : id)),
             {{QStringLiteral("device_id"), bind(id)}, {QStringLiteral("environment"), bind(environmentId)},
              {QStringLiteral("schema_hash"), bind(deviceProviderToolHash(tool))}, {QStringLiteral("arguments"), input},
              {QStringLiteral("operation_key"), field("string")}, {QStringLiteral("continuation"), QJsonObject{
@@ -1006,6 +1031,7 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         }
         QJsonObject result{{QStringLiteral("devices"), devices},
             {QStringLiteral("selected"), visibleSelection},
+            {QStringLiteral("bot_default_target"), m_botTargets.value(row.standingBotId).toObject()},
             {QStringLiteral("personal_core"), QJsonObject{{QStringLiteral("tools"), QStringLiteral("computer_use")},
              {QStringLiteral("state"), personal}}}};
         if (devices.isEmpty())
@@ -1016,8 +1042,10 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     if (tool == QStringLiteral("use_personal_core")) {
         if (!args.isEmpty())
             return remoteError("bad_arguments", "Returning to the personal Core computer takes no arguments.");
-        if (!row.providerDeviceId.isEmpty()) {
-            if (!m_store.setRemoteTarget(row.id, {}, {}))
+        if (row.providerEnvironment != personalCoreMarker) {
+            // Remember the explicit choice so a bot's default device target is
+            // not re-applied behind the model's back in this conversation.
+            if (!m_store.setRemoteTarget(row.id, {}, personalCoreMarker))
                 return remoteError("store_error", "Core could not return this conversation to its personal computer.");
             releaseRemoteTarget(row);
             notifyGatewayToolsChanged(row.id);
@@ -1174,9 +1202,10 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         return Response::failure(0, QStringLiteral("policy_denied"), decision.reason);
     if (!execution) {
         return requestNativeAction(row, remotePrefix + tool,
-            QStringLiteral("Use %1 on %2 (%3)").arg(QString(tool).replace(QLatin1Char('_'), QLatin1Char(' ')),
-                Redactor::redact(device->name), environmentId), args, action, decision, mode, decision.decision == QStringLiteral("ask"),
+            QStringLiteral("Use %1 on %2 — %3").arg(QString(tool).replace(QLatin1Char('_'), QLatin1Char(' ')),
+                Redactor::redact(device->name), environmentLabel(environmentId)), args, action, decision, mode, decision.decision == QStringLiteral("ask"),
             {{QStringLiteral("device"), id}, {QStringLiteral("environment"), environmentId},
+             {QStringLiteral("where"), environmentLabel(environmentId)},
              {QStringLiteral("tool"), tool}, {QStringLiteral("arguments"), redactNativeToolResult(args.value(QStringLiteral("arguments")).toObject())}},
             true, ActionCanon::hash(QJsonArray{remotePrefix + tool, id, environmentId, key}));
     }
@@ -1250,6 +1279,78 @@ bool ControlServer::remoteDeviceResultAllowed(const ActionRow &action)
         pin.value(QStringLiteral("schema_hash")) == deviceProviderManifestHash(report) && args.value(QStringLiteral("manifest_hash")) == pin.value(QStringLiteral("schema_hash")) &&
         args.value(QStringLiteral("pin_revision")) == pin.value(QStringLiteral("approved_at")) && action.policyRev == m_policy.rev() &&
         decideRemoteDeviceOperation(canonical, row->id, true).decision != QStringLiteral("deny");
+}
+
+
+// ---- Per-bot default execution target -------------------------------------------------
+// A bot can be assigned to a device environment (e.g. the user's Windows PC
+// terminal) so ordinary tasks need no discovery calls. The default only
+// pre-selects the target; every invocation still goes through the grant,
+// lending, schema pin, policy, signed Action and local consent gates. It is
+// never applied after the conversation explicitly chose its personal Core
+// computer, and it never falls back to another computer.
+void ControlServer::loadBotTargets()
+{
+    QFile f(Config::configDir() + QStringLiteral("/bot_default_targets.json"));
+    if (f.open(QIODevice::ReadOnly))
+        m_botTargets = QJsonDocument::fromJson(f.readAll()).object();
+}
+
+bool ControlServer::saveBotTargets()
+{
+    QSaveFile f(Config::configDir() + QStringLiteral("/bot_default_targets.json"));
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    const auto data = QJsonDocument(m_botTargets).toJson(QJsonDocument::Indented);
+    return f.write(data) == data.size() && f.commit();
+}
+
+void ControlServer::applyDefaultRemoteTarget(const SessionRow &row)
+{
+    if (!m_config.isServer() || !row.providerDeviceId.isEmpty() || row.providerEnvironment == personalCoreMarker)
+        return;
+    const auto target = m_botTargets.value(row.standingBotId).toObject();
+    const auto id = target.value(QStringLiteral("device_id")).toString();
+    const auto environment = target.value(QStringLiteral("environment")).toString();
+    if (id.isEmpty() || environment.isEmpty() || remoteDeviceGrant(row, id).isEmpty())
+        return;
+    if (m_store.setRemoteTarget(row.id, id, environment))
+        m_audit.record(QStringLiteral("device.target.default"), true, QStringLiteral("low"),
+                       row.id + QLatin1Char(' ') + id + QLatin1Char('/') + environment);
+}
+
+Response ControlServer::handleBotDefaultTarget(const Request &req)
+{
+    const auto p = req.params;
+    if (req.method == QStringLiteral("mcp.provider.default_targets"))
+        return Response::success(req.id, {{QStringLiteral("targets"), m_botTargets}});
+    if (!isHuman(currentActor()))
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Only the user assigns a bot's default computer."));
+    const auto bot = m_team.bot(p.value(QStringLiteral("bot_id")).toString());
+    if (!bot || bot->archived || bot->kind == QStringLiteral("worker"))
+        return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Choose an existing active bot."));
+    const auto id = p.value(QStringLiteral("device_id")).toString();
+    const auto environment = p.value(QStringLiteral("environment")).toString();
+    const auto previous = m_botTargets.value(bot->id);
+    if (id.isEmpty()) {
+        m_botTargets.remove(bot->id);
+    } else {
+        const auto device = m_deviceReg.get(id);
+        static const QRegularExpression environmentId(QStringLiteral("\A[a-z][a-z0-9_]{1,63}\z"));
+        if (!device || device->role != QStringLiteral("provider") || !environmentId.match(environment).hasMatch())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Choose an enrolled device environment."));
+        m_botTargets.insert(bot->id, QJsonObject{{QStringLiteral("device_id"), id}, {QStringLiteral("environment"), environment},
+                                                 {QStringLiteral("label"), environmentLabel(environment)}});
+    }
+    if (!saveBotTargets()) {
+        if (previous.isUndefined()) m_botTargets.remove(bot->id); else m_botTargets.insert(bot->id, previous);
+        return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Core could not save the default computer."));
+    }
+    m_audit.record(QStringLiteral("device.target.default.set"), true, QStringLiteral("medium"),
+                   bot->id + QLatin1Char(' ') + (id.isEmpty() ? QStringLiteral("personal_core") : id + QLatin1Char('/') + environment));
+    notifyGatewayToolsChanged();
+    return Response::success(req.id, {{QStringLiteral("targets"), m_botTargets}});
 }
 
 } // namespace jarvis

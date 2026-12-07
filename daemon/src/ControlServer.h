@@ -1279,6 +1279,11 @@ private:
     QHash<QString, QString> m_gatewayTokenBySession;
     QHash<QString, QJsonObject> m_sessionDiagnostics;
     Response handleSessionDiagnostics(const Request &req);
+    QJsonObject m_botTargets;                           // bot id -> {device_id, environment, label}
+    void loadBotTargets();
+    bool saveBotTargets();
+    void applyDefaultRemoteTarget(const SessionRow &row);
+    Response handleBotDefaultTarget(const Request &req);
     QJsonObject m_toolPins;                             // "server/tool" -> {schema_hash, approved_at, state}
     void startGateway();
     void onGatewayConnection();
@@ -2093,6 +2098,17 @@ private:
     CodexAppServerBrain *chatgptAccount();
     CodexAppServerBrain *m_chatgptAccount = nullptr;
     QHash<QString, QList<ReplyCtx>> m_chatgptPending;
+    // In-app Claude Code sign-in on a Core server: claude-guard --login-session
+    // runs `claude setup-token` on a PTY; the URL and the resulting token are
+    // read from its output (the token is stored by the guard, never kept).
+    QProcess *m_claudeLogin = nullptr;
+    QString m_claudeLoginId;
+    QString m_claudeLoginOutput;
+    QString m_claudeLoginUrl;
+    bool m_claudeLoginStored = false;
+    QJsonObject claudeLoginState() const;
+    void finishClaudeLogin(bool ok, const QString &detail);
+    Response handleClaudeAuth(const Request &req, bool human);
     bool m_applyingReview = false; // review.approve replaying a proposal (never a param)
     QHash<QString, qint64> m_modeSignals; // signal -> until ms
     void initModes();

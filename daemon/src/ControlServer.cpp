@@ -401,6 +401,7 @@ bool ControlServer::start()
     // Outside $HOME on purpose: the sandbox masks the whole home directory.
     McpRegistry::setStdioSandboxDir(QDir::tempPath() + QStringLiteral("/cindro-mcp-") + QString::number(cindroSandboxUid()));
     loadToolPins();
+    loadBotTargets();
     startGateway();
     // E12: the vault (key via SecretCipher) and the browser profile store.
     m_vault.setDir(Config::configDir() + QStringLiteral("/vault"));
@@ -19893,7 +19894,11 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
     // schema changed since it was approved is quarantined (hidden + incident);
     // a tool the policy hard-denies for this session is not even listed.
     QJsonArray out;
-    const auto row = m_store.get(sessionId);
+    auto row = m_store.get(sessionId);
+    if (row && row->providerDeviceId.isEmpty() && !m_botTargets.isEmpty()) {
+        applyDefaultRemoteTarget(*row);
+        row = m_store.get(sessionId);
+    }
     if (!row || (isExecutiveConversation(*row) && row->standingBotId != QStringLiteral("exec")) ||
         m_emergency.isEngaged())
         return out;
@@ -20645,6 +20650,8 @@ Response ControlServer::dispatchGateway(const Request &req)
     }
     if (m == QStringLiteral("mcp.provider.approve"))
         return approveDeviceProvider(req);
+    if (m == QStringLiteral("mcp.provider.default_target") || m == QStringLiteral("mcp.provider.default_targets"))
+        return handleBotDefaultTarget(req);
     if (m == QStringLiteral("mcp.provider.pair_start")) {
         if (!m_config.isServer() || !p.isEmpty())
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Generate a Windows tool code on Core."));
