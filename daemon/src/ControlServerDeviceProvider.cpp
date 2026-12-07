@@ -7,6 +7,7 @@
 #include "jarvis/Redactor.h"
 #include "jarvis/WidgetSpec.h"
 
+#include <QCryptographicHash>
 #include <QFile>
 #include <QImage>
 #include <QSaveFile>
@@ -183,13 +184,15 @@ bool ControlServer::providerOwnerAvailable(const QString &deviceId) const
 {
     const auto owner = m_toolPins.value(pinKey(deviceId)).toObject().value(QStringLiteral("owner_client")).toString();
     if (owner.isEmpty()) return true; // legacy administrator-enrolled provider
+    if (localProviderHost() && owner == localProviderOwnerId())
+        return true; // standalone: this computer's own desktop app owns its provider
     const auto row = m_deviceReg.get(owner);
     return row && row->role == QStringLiteral("client") && allowsLauncherPreview(owner);
 }
 
 bool ControlServer::consumeProviderPairCode(const QString &code)
 {
-    if (!m_config.isServer() || m_emergency.isEngaged() ||
+    if (!hostsDeviceProviders() || m_emergency.isEngaged() ||
         !m_pairing.consume(code, providerPairCode(code) && !m_pairing.context(code).contains(QStringLiteral("device_id"))))
         return false;
     m_pairCodeRole.remove(code);
@@ -199,7 +202,7 @@ bool ControlServer::consumeProviderPairCode(const QString &code)
 bool ControlServer::rotateDeviceProvider(const QString &id, const QString &code, const QByteArray &key)
 {
     const auto scope = m_pairing.context(code);
-    if (m_shuttingDown || !m_config.isServer() ||
+    if (m_shuttingDown || !hostsDeviceProviders() ||
         !m_pairing.consume(code, scope.value(QStringLiteral("role")) == QStringLiteral("provider") &&
                                 scope.value(QStringLiteral("device_id")) == id))
         return false;
@@ -218,7 +221,7 @@ QString ControlServer::connectDeviceProvider(const QString &deviceId, std::funct
                                              std::function<void()> close)
 {
     const auto device = m_deviceReg.get(deviceId);
-    if (!m_config.isServer() || m_emergency.isEngaged() || m_shuttingDown ||
+    if (!hostsDeviceProviders() || m_emergency.isEngaged() || m_shuttingDown ||
         !device || device->role != QStringLiteral("provider") || !providerOwnerAvailable(deviceId) || !allowsLauncherPreview(deviceId))
         return {};
     const QString generation = QUuid::createUuid().toString(QUuid::Id128);
@@ -457,7 +460,7 @@ QString ControlServer::remoteDeviceGrant(const SessionRow &row, const QString &d
 {
     const auto bot = m_team.bot(row.standingBotId);
     if (!bot || bot->archived || bot->kind == QStringLiteral("worker") || isManagedNativeWorker(row) ||
-        !m_config.isServer() || m_policy.corrupt() || m_emergency.isEngaged() || m_shuttingDown ||
+        !hostsDeviceProviders() || m_policy.corrupt() || m_emergency.isEngaged() || m_shuttingDown ||
         m_userStopped.contains(row.id) || !providerOwnerAvailable(deviceId) || !allowsLauncherPreview(deviceId) || !m_deviceReg.get(deviceId) ||
         m_sessionProfile.value(row.id).chatOnly)
         return {};
@@ -642,12 +645,18 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
 Response ControlServer::configureOwnDeviceProvider(const Request &req)
 {
     const auto actor = currentActor();
-    const auto clientId = actor.startsWith(QStringLiteral("device:")) ? actor.mid(7) : QString();
+    // Standalone Windows: the local desktop app (the administrator on this
+    // computer's own control socket) owns the provider this daemon hosts over
+    // loopback. On Core the owner is the authenticated paired Windows app.
+    const bool localOwner = localProviderHost() && actor == QStringLiteral("admin");
+    const auto clientId = localOwner ? localProviderOwnerId()
+                                     : actor.startsWith(QStringLiteral("device:")) ? actor.mid(7) : QString();
     const auto client = m_deviceReg.get(clientId);
+    const QString ownerName = localOwner ? QStringLiteral("This computer") : client ? client->name : QString();
     const auto fail = [&req](const char *code, const char *message) {
         return Response::failure(req.id, QLatin1String(code), QLatin1String(message));
     };
-    if (!m_config.isServer() || !client || client->role != QStringLiteral("client") || client->platform != QStringLiteral("windows"))
+    if (!localOwner && (!m_config.isServer() || !client || client->role != QStringLiteral("client") || client->platform != QStringLiteral("windows")))
         return fail("forbidden", "Configure this computer from its paired Windows app.");
     QJsonArray bots;
     for (const auto &bot : m_team.bots(false, false))
@@ -806,7 +815,7 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
         remoteDeviceChanged(id);
         if (!saveToolPins())
             return fail("store_error", "Core could not save sharing. Access is withheld; retry in This computer.");
-        if (!device && !m_deviceReg.pairProvider(key, client->name, QStringLiteral("laptop"), QStringLiteral("windows")))
+        if (!device && !m_deviceReg.pairProvider(key, ownerName, QStringLiteral("laptop"), QStringLiteral("windows")))
             return fail("store_error", "Core could not register this computer. Retry sharing with the same identity.");
         // Keep the owner's validated installed catalog visible if first startup
         // is interrupted. Execution still requires a live provider-signed report.
@@ -884,7 +893,7 @@ Response ControlServer::approveDeviceProvider(const Request &req)
 QJsonArray ControlServer::remoteDeviceTools(const SessionRow &row)
 {
     const auto bot = m_team.bot(row.standingBotId);
-    if (!m_config.isServer() || !bot || bot->archived || bot->kind == QStringLiteral("worker") ||
+    if (!hostsDeviceProviders() || !bot || bot->archived || bot->kind == QStringLiteral("worker") ||
         isManagedNativeWorker(row) || m_sessionProfile.value(row.id).chatOnly || m_emergency.isEngaged() || m_userStopped.contains(row.id))
         return {};
     QJsonArray tools{
@@ -991,7 +1000,7 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
 {
     const QJsonObject originalArgs = args;
     const auto bot = m_team.bot(row.standingBotId);
-    if (!m_config.isServer() || !bot || bot->archived || bot->kind == QStringLiteral("worker") ||
+    if (!hostsDeviceProviders() || !bot || bot->archived || bot->kind == QStringLiteral("worker") ||
         isManagedNativeWorker(row) || m_sessionProfile.value(row.id).chatOnly || m_emergency.isEngaged() || m_shuttingDown ||
         m_userStopped.contains(row.id))
         return remoteError("forbidden", "Remote devices are unavailable for this conversation.");
@@ -1308,7 +1317,7 @@ bool ControlServer::saveBotTargets()
 
 void ControlServer::applyDefaultRemoteTarget(const SessionRow &row)
 {
-    if (!m_config.isServer() || !row.providerDeviceId.isEmpty() || row.providerEnvironment == personalCoreMarker)
+    if (!hostsDeviceProviders() || !row.providerDeviceId.isEmpty() || row.providerEnvironment == personalCoreMarker)
         return;
     const auto target = m_botTargets.value(row.standingBotId).toObject();
     const auto id = target.value(QStringLiteral("device_id")).toString();
@@ -1351,6 +1360,66 @@ Response ControlServer::handleBotDefaultTarget(const Request &req)
                    bot->id + QLatin1Char(' ') + (id.isEmpty() ? QStringLiteral("personal_core") : id + QLatin1Char('/') + environment));
     notifyGatewayToolsChanged();
     return Response::success(req.id, {{QStringLiteral("targets"), m_botTargets}});
+}
+
+
+// ---- Standalone: this daemon hosts its own Windows provider --------------------------
+// A Windows install without a remote Core runs jarvisd locally (role client).
+// Rather than a second tool path, the same signed device-provider protocol,
+// consent leases, schema pins, lending and policy apply: the local provider
+// enrolls to this daemon's DeviceServer over loopback and the desktop app on
+// this computer is its owner. CINDRO_LOCAL_PROVIDER_HOST=1 enables the same on
+// other platforms for tests.
+bool ControlServer::localProviderHost() const
+{
+    if (m_config.isServer())
+        return false;
+#ifdef Q_OS_WIN
+    return qEnvironmentVariable("CINDRO_LOCAL_PROVIDER_HOST") != QStringLiteral("0");
+#else
+    return qEnvironmentVariable("CINDRO_LOCAL_PROVIDER_HOST") == QStringLiteral("1");
+#endif
+}
+
+bool ControlServer::hostsDeviceProviders() const
+{
+    return m_config.isServer() || localProviderHost();
+}
+
+QString ControlServer::localProviderOwnerId() const
+{
+    if (!m_localProviderOwner.isEmpty())
+        return m_localProviderOwner;
+    const QString path = Config::configDir() + QStringLiteral("/local_provider_owner");
+    QFile f(path);
+    static const QRegularExpression pattern(QStringLiteral("\\A[0-9a-f]{16}\\z"));
+    if (f.open(QIODevice::ReadOnly)) {
+        const auto value = QString::fromLatin1(f.readAll()).trimmed();
+        if (pattern.match(value).hasMatch())
+            return m_localProviderOwner = value;
+    }
+    const auto value = QString::fromLatin1(QUuid::createUuid().toRfc4122().toHex()).left(16);
+    QSaveFile out(path);
+    if (out.open(QIODevice::WriteOnly)) {
+        out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        out.write(value.toLatin1());
+        if (out.commit())
+            m_localProviderOwner = value;
+    }
+    return m_localProviderOwner;
+}
+
+Response ControlServer::localProviderOwner(const Request &req)
+{
+    if (!localProviderHost() || currentActor() != QStringLiteral("admin"))
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("This computer is connected to a Cindro Core."));
+    const auto owner = localProviderOwnerId();
+    if (owner.isEmpty())
+        return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Cindro could not save this computer's sharing owner."));
+    const auto key = m_deviceReg.identityPublicKey();
+    return Response::success(req.id, {{QStringLiteral("core_url"), QStringLiteral("ws://127.0.0.1:%1").arg(m_config.devicePort)},
+        {QStringLiteral("fingerprint"), QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex())},
+        {QStringLiteral("client_id"), owner}});
 }
 
 } // namespace jarvis

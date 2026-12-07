@@ -908,7 +908,9 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             property var lend: set.demo ? { files: true, desktop: true, claude: true, real: "ask" } : ({})
             property string msg: ""
-            readonly property bool windowsLending: Qt.platform.os === "windows" && bridge.remoteConfigured && !set.demo
+            // Windows shares its tools the same way in both modes: with a Core it
+            // lends them to Core; standalone, this computer's own Cindro hosts them.
+            readonly property bool windowsLending: Qt.platform.os === "windows" && !set.demo
             Component.onCompleted: if (bridge.remoteConfigured && !tc.windowsLending) bridge.loadThisLend()
             Connections {
                 target: bridge
@@ -929,7 +931,41 @@ Item {
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
                        text: bridge.remoteConfigured || set.demo
                              ? "Bots run on your server. While this computer is on, the server can borrow these, only as you allow. When it’s off, bots keep working."
-                             : "This computer is the server: bots run here. Pair it with another server (Appearance › Connect this computer to a server) to make it a client that lends tools." }
+                             : tc.windowsLending
+                               ? "Cindro runs locally on this computer. Choose what your bots may use here: desktop, Chrome, PowerShell and files. Every action still follows Security & Permissions."
+                               : "This computer is the server: bots run here. Pair it with another server (Appearance › Connect this computer to a server) to make it a client that lends tools." }
+                // Where Cindro runs (Windows): locally, or on a Cindro Core.
+                Rectangle {
+                    visible: Qt.platform.os === "windows" && !set.demo
+                    Layout.fillWidth: true; implicitHeight: modeRow.implicitHeight + 24; radius: 16; color: Tokens.s1; border.width: 1; border.color: Tokens.line
+                    property bool confirm: false
+                    property string modeErr: ""
+                    id: modeCard
+                    RowLayout {
+                        id: modeRow
+                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 14 }
+                        spacing: 10
+                        ColumnLayout { Layout.fillWidth: true; spacing: 2
+                            Text { Layout.fillWidth: true; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14
+                                   text: bridge.remoteConfigured ? "Cindro runs on your Core" : "Cindro runs on this computer" }
+                            Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: modeCard.modeErr ? Tokens.amber : Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12
+                                   text: modeCard.modeErr ? modeCard.modeErr
+                                         : modeCard.confirm ? "Cindro will restart. Conversations, settings and your Core pairing are kept on this computer."
+                                         : bridge.remoteConfigured ? "Bots, conversations and models live on the Core; this PC lends its tools."
+                                         : "Bots, conversations and models live here." } }
+                        Btn { small: true; visible: modeCard.confirm; text: "Cancel"; onClicked: modeCard.confirm = false }
+                        Btn { small: true; variant: modeCard.confirm ? "pri" : ""
+                              text: modeCard.confirm ? "Restart and switch"
+                                    : bridge.remoteConfigured ? "Run on this computer instead"
+                                    : (bridge.hasParkedCore() ? "Reconnect to Core" : "Connect to a Core")
+                              onClicked: {
+                                  if (!modeCard.confirm) { modeCard.confirm = true; modeCard.modeErr = ""; return }
+                                  modeCard.confirm = false
+                                  if (!bridge.remoteConfigured && !bridge.hasParkedCore()) { Theme.connectReplays++; return }
+                                  modeCard.modeErr = bridge.switchInstallMode(bridge.remoteConfigured ? "standalone" : "client")
+                              } }
+                    }
+                }
                 Loader { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.maximumWidth: tcCol.width
                     active: tc.windowsLending; sourceComponent: Component { WindowsSharing {} } }
                 Rectangle {

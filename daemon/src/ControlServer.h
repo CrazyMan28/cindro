@@ -1279,6 +1279,11 @@ private:
     QHash<QString, QString> m_gatewayTokenBySession;
     QHash<QString, QJsonObject> m_sessionDiagnostics;
     Response handleSessionDiagnostics(const Request &req);
+    bool localProviderHost() const;
+    bool hostsDeviceProviders() const;
+    QString localProviderOwnerId() const;
+    mutable QString m_localProviderOwner;
+    Response localProviderOwner(const Request &req);
     QJsonObject m_botTargets;                           // bot id -> {device_id, environment, label}
     void loadBotTargets();
     bool saveBotTargets();

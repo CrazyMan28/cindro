@@ -230,6 +230,8 @@ Bridge::Bridge(QObject *parent)
     , m_outbox(jarvis::dataDir() + QStringLiteral("/desktop_outbox.json"))
     , m_remote(jarvisConfigDir())
 {
+    // Decide "existing install" before this run's first connection is recorded.
+    (void)setupModeChosen();
     // E05.05: anything typed while the server was unreachable survives an app
     // restart and is sent once on the next connection.
     m_outbox.load();
@@ -744,58 +746,94 @@ void Bridge::windowsProviderSetup(const QVariantMap &settings)
 #ifdef Q_OS_WIN
     if (m_windowsProviderBusy)
         return;
+    if (!m_remote.configured()) {
+        // Standalone: this computer's own jarvisd hosts the provider over
+        // loopback; it tells us the owner identity to use (no Core pairing).
+        if (!m_connected) {
+            emit windowsProviderSetupResult({}, tr("Cindro is starting. Try again in a moment."));
+            return;
+        }
+        m_windowsProviderBusy = true;
+        callWith(QStringLiteral("mcp.provider.local_owner"), {}, [this, settings](bool ok, const QVariantMap &owner, const QString &why) {
+            m_windowsProviderBusy = false;
+            if (!ok) {
+                emit windowsProviderSetupResult({}, why.isEmpty() ? tr("This computer could not prepare sharing.") : why);
+                return;
+            }
+            runWindowsProviderSetup(settings, owner.value(QStringLiteral("core_url")).toString(),
+                                    owner.value(QStringLiteral("fingerprint")).toString(),
+                                    owner.value(QStringLiteral("client_id")).toString(), true);
+        });
+        return;
+    }
     const auto key = QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-    const auto clientId = m_remote.deviceId();
-    if (!m_remote.configured() || key.size() != 32) {
+    if (key.size() != 32) {
         emit windowsProviderSetupResult({}, tr("Pair this Windows app with Core before sharing."));
         return;
     }
+    runWindowsProviderSetup(settings, m_remote.url(), QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex()),
+                            m_remote.deviceId(), false);
+#else
+    Q_UNUSED(settings)
+    emit windowsProviderSetupResult({}, tr("Windows sharing runs on the Windows computer."));
+#endif
+}
+
+#ifdef Q_OS_WIN
+void Bridge::runWindowsProviderSetup(const QVariantMap &settings, const QString &coreUrl, const QString &fingerprint,
+                                     const QString &clientId, bool local)
+{
+    if (m_windowsProviderBusy)
+        return;
     m_windowsProviderBusy = true;
     const auto finish = [this](const QVariantMap &status, const QString &error) {
         m_windowsProviderBusy = false;
         emit windowsProviderSetupResult(status, error);
     };
-    QJsonObject input{{QStringLiteral("core_url"), m_remote.url()}, {QStringLiteral("client_id"), clientId},
-        {QStringLiteral("fingerprint"), QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex())}};
+    // The pairing this setup was started under must still be the current one
+    // (remote mode); a local setup is bound to this computer's own daemon.
+    const auto unchanged = [this, coreUrl, fingerprint, clientId, local]() {
+        if (local)
+            return !m_remote.configured();
+        return clientId == m_remote.deviceId() && coreUrl == m_remote.url() &&
+            fingerprint == QString::fromLatin1(QCryptographicHash::hash(
+                QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1()), QCryptographicHash::Sha256).toHex());
+    };
+    QJsonObject input{{QStringLiteral("core_url"), coreUrl}, {QStringLiteral("client_id"), clientId},
+        {QStringLiteral("fingerprint"), fingerprint}};
     if (settings.value(QStringLiteral("reset")).toBool())
         input.insert(QStringLiteral("reset"), true);
     else if (!settings.isEmpty())
         input.insert(QStringLiteral("settings"), QJsonObject::fromVariantMap(settings));
-    runWindowsSharingEngine(this, input, [this, input, clientId, finish](QJsonObject local, QString error) {
+    runWindowsSharingEngine(this, input, [this, input, unchanged, local, finish](QJsonObject local_, QString error) {
         if (!error.isEmpty()) { finish({}, error); return; }
-        if (clientId != m_remote.deviceId() || input.value(QStringLiteral("core_url")).toString() != m_remote.url() ||
-            input.value(QStringLiteral("fingerprint")).toString() != QString::fromLatin1(QCryptographicHash::hash(
-                QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1()), QCryptographicHash::Sha256).toHex())) {
-            finish({}, tr("Core pairing changed. Reopen This computer.")); return;
-        }
-        const auto registration = local.take(QStringLiteral("registration")).toObject();
-        const auto method = local.value(QStringLiteral("reset_requested")).toBool() ? QStringLiteral("mcp.provider.self.reset")
+        if (!unchanged()) { finish({}, tr("Core pairing changed. Reopen This computer.")); return; }
+        const auto registration = local_.take(QStringLiteral("registration")).toObject();
+        const auto method = local_.value(QStringLiteral("reset_requested")).toBool() ? QStringLiteral("mcp.provider.self.reset")
             : registration.isEmpty() ? QStringLiteral("mcp.provider.self.status")
             : QStringLiteral("mcp.provider.self.configure");
         const int rpc = callWith(method, registration.toVariantMap(),
-            [this, input, local, registration, clientId, finish](bool ok, const QVariantMap &result, const QString &why) {
-                if (!ok) { finish(local.toVariantMap(), why + tr(" Retry in Settings → This computer; update Core if it does not support sharing.")); return; }
-                if (clientId != m_remote.deviceId() || input.value(QStringLiteral("core_url")).toString() != m_remote.url() ||
-            input.value(QStringLiteral("fingerprint")).toString() != QString::fromLatin1(QCryptographicHash::hash(
-                QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1()), QCryptographicHash::Sha256).toHex())) {
-            finish({}, tr("Core pairing changed. Reopen This computer.")); return;
-        }
-                auto complete = [local, result, finish](QJsonObject committed, const QString &error) {
-                    auto status = committed.isEmpty() ? local.toVariantMap() : committed.toVariantMap();
+            [this, input, local_, registration, unchanged, local, finish](bool ok, const QVariantMap &result, const QString &why) {
+                if (!ok) { finish(local_.toVariantMap(), why + (local ? tr(" Retry in Settings → This computer.")
+                                                                     : tr(" Retry in Settings → This computer; update Core if it does not support sharing."))); return; }
+                if (!unchanged()) { finish({}, tr("Core pairing changed. Reopen This computer.")); return; }
+                auto complete = [local_, result, local, finish](QJsonObject committed, const QString &error) {
+                    auto status = committed.isEmpty() ? local_.toVariantMap() : committed.toVariantMap();
                     status.insert(QStringLiteral("core"), result);
+                    status.insert(QStringLiteral("standalone"), local);
                     finish(status, error);
                 };
-                if (local.value(QStringLiteral("reset_requested")).toBool() || !registration.isEmpty()) {
+                if (local_.value(QStringLiteral("reset_requested")).toBool() || !registration.isEmpty()) {
                     auto ack = input;
                     ack.remove(QStringLiteral("settings"));
                     ack.remove(QStringLiteral("reset"));
-                    if (local.value(QStringLiteral("reset_requested")).toBool())
+                    if (local_.value(QStringLiteral("reset_requested")).toBool())
                         ack.insert(QStringLiteral("forget"), true);
                     else {
-                        ack.insert(QStringLiteral("ack_revision"), local.value(QStringLiteral("revision")));
+                        ack.insert(QStringLiteral("ack_revision"), local_.value(QStringLiteral("revision")));
                         for (const auto &entry : result.value(QStringLiteral("devices")).toList()) {
                             const auto device = entry.toMap();
-                            if (device.value(QStringLiteral("device_id")).toString() == local.value(QStringLiteral("device_id")).toString())
+                            if (device.value(QStringLiteral("device_id")).toString() == local_.value(QStringLiteral("device_id")).toString())
                                 ack.insert(QStringLiteral("minimum_revision"), QJsonValue::fromVariant(device.value(QStringLiteral("setup_revision"))));
                         }
                     }
@@ -810,9 +848,72 @@ void Bridge::windowsProviderSetup(const QVariantMap &settings)
                     reply(false, {}, tr("Core did not respond. Your local sharing choices are saved."));
             });
     });
+}
+#endif
+
+QString Bridge::installMode() const
+{
+    if (m_remote.configured())
+        return QStringLiteral("client");
+#ifdef Q_OS_WIN
+    QSettings ini(qEnvironmentVariable("APPDATA") + QStringLiteral("/Cindro/client-mode.ini"), QSettings::IniFormat);
+    if (ini.value(QStringLiteral("cindro/mode")).toString() == QStringLiteral("client"))
+        return QStringLiteral("client");
+#endif
+    return QStringLiteral("standalone");
+}
+
+bool Bridge::setupModeChosen() const
+{
+    static const bool existingInstall = QSettings().value(QStringLiteral("everConnectedLocal")).toBool();
+    return existingInstall || m_remote.configured() || QSettings().value(QStringLiteral("setupModeChosen")).toBool();
+}
+
+void Bridge::markSetupModeChosen()
+{
+    QSettings().setValue(QStringLiteral("setupModeChosen"), true);
+}
+
+bool Bridge::hasParkedCore() const
+{
+    return m_remote.hasParked();
+}
+
+QString Bridge::switchInstallMode(const QString &mode)
+{
+#ifdef Q_OS_WIN
+    if (mode != QStringLiteral("standalone") && mode != QStringLiteral("client"))
+        return tr("Unknown mode.");
+    if (mode == QStringLiteral("standalone") && !m_remote.park())
+        return tr("Could not set the Core pairing aside. Nothing changed.");
+    if (mode == QStringLiteral("client") && m_remote.hasParked() && !m_remote.unpark())
+        return tr("Could not restore the earlier Core pairing.");
+    const QString dir = qEnvironmentVariable("APPDATA") + QStringLiteral("/Cindro");
+    QDir().mkpath(dir);
+    {
+        QSettings ini(dir + QStringLiteral("/client-mode.ini"), QSettings::IniFormat);
+        ini.setValue(QStringLiteral("cindro/mode"), mode);
+        ini.sync();
+        if (ini.status() != QSettings::NoError)
+            return tr("Could not save the mode.");
+    }
+    // Restart through the launcher so the right services start: standalone
+    // runs the local daemon and engine; client stops them (local data stays).
+    const QString app = QCoreApplication::applicationDirPath();
+    QString script = QStringLiteral("Start-Sleep -Seconds 2; ");
+    if (mode == QStringLiteral("client"))
+        script += QStringLiteral("Stop-Process -Name jarvisd,jarvis-engine,outpost-mcp -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; ");
+    script += QStringLiteral("Start-Process -FilePath '%1' -WorkingDirectory '%2'")
+                  .arg(QDir::toNativeSeparators(app + QStringLiteral("/jarvis-start.cmd")).replace(QLatin1Char('''), QStringLiteral("''")),
+                       QDir::toNativeSeparators(app).replace(QLatin1Char('''), QStringLiteral("''")));
+    if (!QProcess::startDetached(QStringLiteral("powershell.exe"), {QStringLiteral("-NoProfile"), QStringLiteral("-WindowStyle"),
+                                QStringLiteral("Hidden"), QStringLiteral("-Command"), script}))
+        return tr("Saved. Restart Cindro to switch.");
+    QTimer::singleShot(300, qApp, &QCoreApplication::quit);
+    return QString();
 #else
-    Q_UNUSED(settings)
-    emit windowsProviderSetupResult({}, tr("Windows sharing runs on the Windows computer."));
+    Q_UNUSED(mode)
+    return tr("Switching modes is available in the Windows app.");
 #endif
 }
 

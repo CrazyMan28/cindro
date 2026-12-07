@@ -253,9 +253,15 @@ Window {
                 running: !bridge.everConnected && !bridge.remoteConfigured && !(typeof shotMode !== "undefined" && shotMode === true)
                 onTriggered: if (!bridge.everConnected && !bridge.remoteConfigured) connectLoader.open = true
             }
+            // Windows first run: always offer "run here" vs "connect to Core".
+            Timer {
+                interval: 1500
+                running: Qt.platform.os === "windows" && !bridge.setupModeChosen() && !(typeof shotMode !== "undefined" && shotMode === true)
+                onTriggered: connectLoader.open = true
+            }
             Connections { target: Theme; function onConnectReplaysChanged() { connectLoader.replay = true; connectLoader.open = true } }
             // the local daemon came up after all: this IS the server, close it
-            Connections { target: bridge; function onConnectedChanged() { if (bridge.connected && !bridge.remoteConfigured && !connectLoader.replay) connectLoader.open = false } }
+            Connections { target: bridge; function onConnectedChanged() { if (bridge.connected && !bridge.remoteConfigured && !connectLoader.replay && (Qt.platform.os !== "windows" || bridge.setupModeChosen())) connectLoader.open = false } }
         }
 
     }

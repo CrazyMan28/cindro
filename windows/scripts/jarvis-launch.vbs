@@ -105,5 +105,12 @@ If fso.FileExists(p) Then sh.Run """" & p & """", 0, False
 ' let the daemon bind its control socket before the UI connects
 WScript.Sleep 1500
 
+' 3b. standalone sharing: the enrolled local tool provider connects to this
+' computer's own daemon over loopback.
+p = dir & "\engine\jarvis-engine.exe"
+If fso.FileExists(p) And fso.FileExists(sh.ExpandEnvironmentStrings("%LOCALAPPDATA%\Cindro\device-provider\provider.json")) Then
+    sh.Run """" & p & """ --device-provider", 0, False
+End If
+
 ' 4. the UI (normal window)
 If fso.FileExists(sidebar) Then sh.Run """" & sidebar & """", 1, False

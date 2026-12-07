@@ -12,15 +12,33 @@ Rectangle {
     signal finished()
     color: Tokens.bg
     property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
-    property string step: "search"            // search | found | pair | lend | connected
+    // Windows starts with the choice between running locally and a Core.
+    property string step: Qt.platform.os === "windows" && !bridge.setupModeChosen() ? "mode" : "search"   // mode | search | found | pair | lend | connected
+    property bool standalone: false
     property var servers: []
     property string err: ""
     property var pick: ({})
     property string busyMsg: ""
     property var lend: bridge.lendDefaults()
-    readonly property var steps: [["search", "Find your server on Tailscale"], ["found", "Pick cindro-core"],
-                                  ["pair", "Enter the pairing code"], ["lend", "Choose what bots may use here"],
-                                  ["connected", "Connected · chat setup starts"]]
+    readonly property var steps: cs.standalone
+        ? [["mode", "Choose where Cindro runs"], ["lend", "Choose what bots may use here"], ["connected", "Ready · chat setup starts"]]
+        : (Qt.platform.os === "windows" ? [["mode", "Choose where Cindro runs"]] : []).concat(
+          [["search", "Find your server on Tailscale"], ["found", "Pick cindro-core"],
+           ["pair", "Enter the pairing code"], ["lend", "Choose what bots may use here"],
+           ["connected", "Connected · chat setup starts"]])
+    function chooseLocal() {
+        cs.err = ""; cs.standalone = true
+        if (cs.demo) { cs.step = "lend"; return }
+        bridge.markSetupModeChosen()
+        if (bridge.installMode() === "standalone" && bridge.connected && !bridge.remoteConfigured) { cs.step = "lend"; return }
+        var e = bridge.switchInstallMode("standalone")   // restarts Cindro with its local services
+        if (e) cs.err = e
+    }
+    function chooseCore() {
+        cs.standalone = false
+        if (!cs.demo) bridge.markSetupModeChosen()
+        cs.search()
+    }
     function stepIndex() { for (var i = 0; i < steps.length; ++i) if (steps[i][0] === step) return i; return 0 }
     function search() {
         err = ""; servers = []; step = "search"
@@ -36,7 +54,7 @@ Rectangle {
             servers = [{ name: "cindro-core", dns: "cindro-core.tail1234.ts.net", ip: "100.86.12.4", os: "linux", online: true, reachable: true, url: "cindro-core.tail1234.ts.net:8796" }]
             pick = servers[0]; step = a[k + 1]; return
         }
-        search()
+        if (step !== "mode") search()
     }
     Connections {
         target: bridge
@@ -74,22 +92,50 @@ Rectangle {
 
                 BotFace {
                     Layout.alignment: Qt.AlignHCenter
-                    visible: cs.step === "search" || cs.step === "connected"
+                    visible: cs.step === "mode" || cs.step === "search" || cs.step === "connected"
                     size: cs.step === "connected" ? 84 : 76
                     state: cs.step === "connected" ? "happy" : "listening"
                 }
                 Text { Layout.alignment: Qt.AlignHCenter; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 22; font.weight: Font.DemiBold
                        horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true; wrapMode: Text.Wrap
-                       text: ({ search: "Looking for your Cindro server…", found: cs.servers.length ? "Found it" : "Pick your server",
+                       text: ({ mode: "Where should Cindro run?", search: "Looking for your Cindro server…", found: cs.servers.length ? "Found it" : "Pick your server",
                                 pair: "Enter the code from the server", lend: "What can bots use on this computer?",
                                 connected: "Connected to " + (cs.pick.name || "cindro-core") })[cs.step] }
                 Text { Layout.alignment: Qt.AlignHCenter; Layout.fillWidth: true; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter
                        color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 13
-                       text: ({ search: "Searching your tailnet",
+                       text: ({ mode: "You can change this later in Settings › This computer. Your conversations and pairing are kept when you switch.",
+                                search: "Searching your tailnet",
                                 found: "Bots always run on your server. This computer connects to it.",
                                 pair: "On the server: Settings › Devices › Pair a desktop app shows a 6-digit code. This computer lends files and Claude Code to bots only while it’s connected.",
-                                lend: "Bots run on " + (cs.pick.name || "cindro-core") + ". When this computer is on, the server can borrow these, only as you allow. When it’s off, bots keep working.",
+                                lend: cs.standalone ? "Cindro runs on this computer. Choose what your bots may use here — you can change it any time."
+                                                    : "Bots run on " + (cs.pick.name || "cindro-core") + ". When this computer is on, the server can borrow these, only as you allow. When it’s off, bots keep working.",
                                 connected: "Next: the setup chat with your bot." })[cs.step] }
+
+                // mode: run here, or connect to a Core
+                ColumnLayout {
+                    visible: cs.step === "mode"
+                    Layout.fillWidth: true; spacing: 10
+                    Repeater {
+                        model: [["local", "Run Cindro on this computer", "Bots, conversations and models run here. Uses this PC's desktop, Chrome and PowerShell as you allow. No server needed."],
+                                ["core", "Connect to my Cindro Core", "Bots run on your Core server. This PC lends its desktop, Chrome and PowerShell while it's on."]]
+                        delegate: Rectangle {
+                            required property var modelData
+                            Layout.fillWidth: true; implicitHeight: modeCol.implicitHeight + 28; radius: 14
+                            color: modeHov.hovered ? Tokens.s2 : Tokens.s1; border.width: 1; border.color: Tokens.line
+                            HoverHandler { id: modeHov; cursorShape: Qt.PointingHandCursor }
+                            TapHandler { onTapped: modelData[0] === "local" ? cs.chooseLocal() : cs.chooseCore() }
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData[1]
+                            ColumnLayout {
+                                id: modeCol
+                                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 16 }
+                                spacing: 3
+                                Text { Layout.fillWidth: true; text: modelData[1]; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; font.weight: Font.DemiBold }
+                                Text { Layout.fillWidth: true; text: modelData[2]; wrapMode: Text.Wrap; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                            }
+                        }
+                    }
+                }
 
                 // found: the servers on your tailnet
                 ColumnLayout {
@@ -206,8 +252,9 @@ Rectangle {
                 Text { visible: cs.err.length > 0; text: cs.err; color: Tokens.red; font.family: Theme.fontSans; font.pixelSize: 12
                        Layout.fillWidth: true; wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter }
                 Text { visible: cs.step === "search" || cs.step === "found"; Layout.alignment: Qt.AlignHCenter
-                       text: "This computer is the server"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; font.underline: true
-                       MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: cs.finished() } }
+                       text: Qt.platform.os === "windows" ? "Back" : "This computer is the server"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; font.underline: true
+                       MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                   onClicked: Qt.platform.os === "windows" ? cs.step = "mode" : cs.finished() } }
             }
         }
 

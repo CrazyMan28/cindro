@@ -159,6 +159,16 @@ public:
     Q_INVOKABLE void discoverServers();
     Q_INVOKABLE void setThisLend(const QVariantMap &patch);
     Q_INVOKABLE void windowsProviderSetup(const QVariantMap &settings);
+    // Windows install mode: "standalone" (Cindro runs locally) or "client"
+    // (connects to a Cindro Core). Switching keeps conversations, the Core
+    // pairing and local data; it restarts Cindro through its launcher.
+    Q_INVOKABLE QString installMode() const;
+    // First-run choice between running locally and connecting to a Core. An
+    // install that already connected (upgrade) counts as chosen.
+    Q_INVOKABLE bool setupModeChosen() const;
+    Q_INVOKABLE void markSetupModeChosen();
+    Q_INVOKABLE bool hasParkedCore() const;
+    Q_INVOKABLE QString switchInstallMode(const QString &mode);
     Q_INVOKABLE void loadThisLend();   // -> thisLendLoaded(lend) (E22.02 Settings › This computer)
     Q_INVOKABLE QVariantMap lendDefaults() const;
     bool historyHasMore() const { return m_historyHasMore; }
@@ -1403,6 +1413,10 @@ private:
     // E21.09: request -> callback (FolderSync's workspace.* calls)
     QHash<int, FolderSync::Reply> m_callbacks;
     bool m_windowsProviderBusy = false;
+#ifdef Q_OS_WIN
+    void runWindowsProviderSetup(const QVariantMap &settings, const QString &coreUrl, const QString &fingerprint,
+                                 const QString &clientId, bool local);
+#endif
     QTimer *m_windowsProviderWatchdog = nullptr;
     int callWith(const QString &method, const QVariantMap &params, FolderSync::Reply reply);
     FolderSync *m_folderSync = nullptr;

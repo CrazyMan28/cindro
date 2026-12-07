@@ -20650,6 +20650,8 @@ Response ControlServer::dispatchGateway(const Request &req)
     }
     if (m == QStringLiteral("mcp.provider.approve"))
         return approveDeviceProvider(req);
+    if (m == QStringLiteral("mcp.provider.local_owner"))
+        return localProviderOwner(req);
     if (m == QStringLiteral("mcp.provider.default_target") || m == QStringLiteral("mcp.provider.default_targets"))
         return handleBotDefaultTarget(req);
     if (m == QStringLiteral("mcp.provider.pair_start")) {
