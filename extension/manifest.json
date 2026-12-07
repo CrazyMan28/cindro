@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Computer Use Bridge",
+  "name": "Cindro Sidepanel",
   "version": "0.6.2",
   "action": {
     "default_title": "CINDRO — Chrome co-worker"

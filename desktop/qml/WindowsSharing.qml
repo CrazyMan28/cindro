@@ -18,13 +18,30 @@ ColumnLayout {
     property string message: ""
     readonly property var device: (core.devices || []).filter(row => row.device_id === local.device_id)[0] || ({})
     readonly property var authorizedBots: Object.keys(device.grants || {}).filter(id => device.grants[id] === "a" || device.grants[id] === "y")
-    readonly property bool chromeConnected: online && (device.environments || []).some(env => env.id === "windows_chrome" && env.ready_tools > 0)
     readonly property bool online: bridge.connected && device.online === true
+    // Three separate Chrome facts: the extension's verified local connection,
+    // Core availability to bots, and why it is not available.
+    property string chromeAccess: "sites"
+    readonly property bool chromeExtensionConnected: chromeCard.polled ? chromeCard.connected : local.chrome_connected === true
+    readonly property bool chromeAvailableToBots: online && (device.environments || []).some(env => env.id === "windows_chrome" && env.ready_tools > 0)
+    readonly property string chromeUnavailableReason: {
+        if (chromeAvailableToBots) return ""
+        if (!chromeExtensionConnected) return qsTr("Connect the extension below.")
+        if (!online) return qsTr("This computer is offline from Core.")
+        if (device.stopped) return qsTr("Core security controls stopped this computer.")
+        if (local.pending) return qsTr("Sharing changes are still saving.")
+        if (!device.pinned) return qsTr("Needs approval: the Chrome tools changed. Choose Retry connection, then approve them in Core.")
+        if (!authorizedBots.length) return qsTr("No bot is granted this computer yet.")
+        if (chromeCard.status.desktop_unlocked === false) return qsTr("This PC is locked.")
+        return qsTr("Core has not made Chrome available yet.")
+    }
     spacing: 8
     Layout.minimumWidth: 0
     readonly property string validationError: {
         if (!enabledSharing.checked) return ""
-        if ((uploads.checked || downloads.checked) && !origins.text.trim().length)
+        if ((uploads.checked || downloads.checked) && chromeAccess === "read")
+            return qsTr("Read-only Chrome access cannot upload or download files.")
+        if ((uploads.checked || downloads.checked) && chromeAccess === "sites" && !origins.text.trim().length)
             return qsTr("Add at least one allowed Chrome origin before enabling uploads or downloads.")
         if ((files.checked || office.checked || uploads.checked) && !folders.length)
             return qsTr("Choose a folder before enabling files, Office or Chrome uploads.")
@@ -43,7 +60,8 @@ ColumnLayout {
         bridge.windowsProviderSetup({enabled: enabledSharing.checked, inventory: inventory.checked,
             real: real.checked, origins: urls.length ? urls.split(/\s+/) : [],
             files: files.checked, office: office.checked, uploads: uploads.checked,
-            downloads: downloads.checked, directories: folders, bots: selectedBots, rotate_key: rotateKey === true})
+            downloads: downloads.checked, directories: folders, bots: selectedBots, rotate_key: rotateKey === true,
+            chrome_access: chromeAccess})
     }
     Component.onCompleted: if (bridge.connected) refresh()
     Connections {
@@ -62,6 +80,7 @@ ColumnLayout {
             inventory.checked = status.inventory === true
             real.checked = status.real === true
             origins.text = (status.origins || []).join(" ")
+            sharing.chromeAccess = status.chrome_access || "sites"
             files.checked = status.files === true
             office.checked = status.office === true
             uploads.checked = status.uploads === true
@@ -107,17 +126,37 @@ ColumnLayout {
         Layout.fillWidth: true; enabled: enabledSharing.checked && !sharing.busy && !sharing.local.other_core
         CindroCheckBox { id: inventory; objectName: "sharing_inventory"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapText: true; text: qsTr("Installed applications and Office availability"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
         CindroCheckBox { id: real; objectName: "sharing_real"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapText: true; text: qsTr("Desktop, screenshots, keyboard, mouse and UI Automation (ask me locally)"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
-        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("Allowed Chrome origins"); color: Tokens.fg; font.bold: true }
-        CindroTextArea { id: origins; objectName: "sharingOrigins"; Layout.fillWidth: true; Layout.minimumWidth: 0
+        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("Chrome access"); color: Tokens.fg; font.bold: true }
+        Flow {
+            objectName: "sharingChromeAccess"; Layout.fillWidth: true; spacing: 6
+            Repeater {
+                model: [["sites", qsTr("Specific sites")], ["full", qsTr("Full browser access")], ["read", qsTr("Read-only")]]
+                delegate: Btn {
+                    required property var modelData
+                    objectName: "chromeAccess_" + modelData[0]
+                    small: true; text: modelData[1]
+                    variant: sharing.chromeAccess === modelData[0] ? "pri" : ""
+                    onClicked: if (sharing.chromeAccess !== modelData[0]) { sharing.chromeAccess = modelData[0]; sharing.edited = true }
+                }
+            }
+        }
+        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.amber; visible: sharing.chromeAccess === "full"
+            text: qsTr("Full access lets approved bots use any website in that Chrome profile, including signed-in accounts.") }
+        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; visible: sharing.chromeAccess === "read"
+            text: qsTr("Read-only: bots can open pages, read and capture them, but cannot click, type, run scripts or transfer files.") }
+        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("Allowed Chrome origins"); color: Tokens.fg; font.bold: true; visible: sharing.chromeAccess === "sites" }
+        CindroTextArea { id: origins; objectName: "sharingOrigins"; Layout.fillWidth: true; Layout.minimumWidth: 0; visible: sharing.chromeAccess === "sites"
             Layout.preferredHeight: Math.max(90, implicitHeight); wrapMode: TextEdit.Wrap
             placeholderText: qsTr("https://example.com\nhttps://another.example.com")
             onTextChanged: if (!sharing.applyingState) sharing.edited = true }
-        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut
-            text: qsTr("One HTTP(S) origin per line or separated by spaces. Include only scheme, host and optional port, without paths or wildcards. These restrictions apply to Chrome control, uploads and downloads. Chrome’s own extension permissions are also required.") }
+        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; visible: sharing.chromeAccess === "sites"
+            text: qsTr("One HTTP(S) origin per line or separated by spaces. Include only scheme, host and optional port, without paths or wildcards. These restrictions apply to Chrome control, uploads and downloads. Leave the list empty to keep Chrome off.") }
         Text {
+            objectName: "chromeFacts"
             Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Tokens.mut
-            text: sharing.chromeConnected ? qsTr("Chrome profile connected")
-                : qsTr("Chrome needs its extension and permission in the profile you choose. Save, then follow Connect Chrome below.")
+            text: (sharing.chromeExtensionConnected ? qsTr("Extension connected: yes") : qsTr("Extension connected: no"))
+                + " · " + (sharing.chromeAvailableToBots ? qsTr("Available to bots: yes") : qsTr("Available to bots: no"))
+                + (sharing.chromeUnavailableReason.length ? " · " + sharing.chromeUnavailableReason : "")
         }
         CindroCheckBox { id: files; objectName: "sharing_files"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapText: true; text: qsTr("Read files in the folders below"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
         CindroCheckBox { id: office; objectName: "sharing_office"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapText: true; text: qsTr("Use installed Excel, Word and PowerPoint in the folders below (desktop consent required)"); onCheckedChanged: { if (!sharing.applyingState) { sharing.edited = true; if (checked) real.checked = true } } }
@@ -172,15 +211,12 @@ ColumnLayout {
         Btn { text: qsTr("Retry connection"); enabled: !sharing.busy; onClicked: sharing.refresh() }
         Btn { text: qsTr("Reset sharing"); visible: !!sharing.local.device_id || sharing.local.damaged === true; enabled: !sharing.busy && bridge.connected
               onClicked: { sharing.busy = true; bridge.windowsProviderSetup({reset: true}) } }
-        Btn { text: qsTr("Connect Chrome"); visible: !!sharing.local.extension_path
-              onClicked: { bridge.copyToClipboard(sharing.local.extension_path); Qt.openUrlExternally("https://support.google.com/chrome_webstore/answer/2664769") } }
-        Btn { text: qsTr("Open extension folder"); visible: !!sharing.local.extension_path
-              onClicked: Qt.openUrlExternally(bridge.folderUrl(sharing.local.extension_path)) }
     }
-    Text {
-        visible: !!sharing.local.extension_path
-        Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Tokens.mut
-        text: qsTr("In your chosen Chrome profile, open chrome://extensions, enable Developer mode, choose Load unpacked and paste the copied extension folder. Open Cindro Paired Chrome from the toolbar and choose Connect this profile. Reload the extension there after an upgrade. Chrome requires you to confirm its permissions.")
+    ChromeConnectCard {
+        id: chromeCard
+        Layout.fillWidth: true
+        visible: !!sharing.local.extension_path && sharing.local.chrome !== false
+        extensionPath: sharing.local.extension_path || ""
     }
     Text { visible: sharing.message.length > 0; Layout.fillWidth: true; text: sharing.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: Tokens.mut }
     Text { visible: sharing.validationError.length > 0; Layout.fillWidth: true; text: sharing.validationError; wrapMode: Text.Wrap; color: Tokens.amber }

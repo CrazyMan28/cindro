@@ -205,3 +205,87 @@ def test_restored_setup_revision_does_not_change_local_permission_or_key_age(set
     assert provider._read_config(path)["credential_created"] == age
     next_save = provider._desktop_setup(path, pending, None, request | {"settings": settings})
     assert next_save["registration"]["setup_revision"] == 11
+
+
+def _chrome_catalog(reply):
+    environment = next(env for env in reply["registration"]["report"]["environments"] if env["id"] == "windows_chrome")
+    return environment, {tool["name"]: tool for tool in environment["tools"]}
+
+
+def test_older_settings_without_chrome_access_keep_listed_sites(setup):
+    path, pending, request, settings = setup
+    assert "chrome_access" not in settings  # the shape an older desktop app sends
+    off = provider._desktop_setup(path, pending, None, request | {"settings": settings})
+    assert off["chrome_access"] == "sites" and off["chrome"] is False and off["origins"] == []
+    assert off["registration"]["environments"]["windows_chrome"] == "off"
+    assert not (path.parent / "chrome-extension" / "manifest.json").exists()
+    listed = provider._desktop_setup(path, pending, None, request | {"settings": settings | {"origins": ["https://example.com"]}})
+    assert listed["chrome"] and listed["chrome_access"] == "sites" and listed["origins"] == ["https://example.com"]
+    assert listed["registration"]["environments"]["windows_chrome"] == "ask"
+    assert listed["extension_path"] and provider._read_config(path)["chrome_access"] == "sites"
+    environment, tools = _chrome_catalog(listed)
+    assert environment["access"] == "sites" and "trusted" not in tools["browser_click"]["inputSchema"]["properties"]
+
+
+@pytest.mark.parametrize("access", ["full", "read"])
+def test_full_and_read_access_lend_chrome_without_an_origin_list(setup, access):
+    path, pending, request, settings = setup
+    reply = provider._desktop_setup(path, pending, None, request | {"settings": settings | {"chrome_access": access}})
+    assert reply["chrome"] and reply["chrome_access"] == access and reply["origins"] == []
+    assert reply["registration"]["environments"]["windows_chrome"] == "ask"
+    assert reply["extension_path"]  # staged whenever Chrome lending is on
+    staged = json.loads((path.parent / "chrome-extension" / "manifest.json").read_text(encoding="utf-8"))
+    assert staged["name"] == "Cindro — Personal Browser"
+    environment, tools = _chrome_catalog(reply)
+    assert environment["access"] == access
+    assert ("trusted" in tools["browser_click"]["inputSchema"]["properties"]) is (access == "full")
+    if access == "full":
+        transfers = settings | {"chrome_access": access, "downloads": True}
+        assert provider._desktop_setup(path, pending, None, request | {"settings": transfers})["downloads"]
+    else:
+        with pytest.raises(ValueError, match="Read-only"):
+            provider._desktop_setup(path, pending, None, request | {"settings": settings | {
+                "chrome_access": access, "downloads": True}})
+
+
+def test_invalid_chrome_access_is_refused(setup):
+    path, pending, request, settings = setup
+    for value in ("admin", "", None, True):
+        with pytest.raises(ValueError):
+            provider._desktop_setup(path, pending, None, request | {"settings": settings | {"chrome_access": value}})
+    assert not path.exists()
+
+
+def test_chrome_profile_reset_and_forget_remove_the_pin(setup):
+    path, pending, request, settings = setup
+    pin = path.parent / "chrome-profile.json"
+    staged = provider._desktop_setup(path, pending, None, request | {"settings": settings | {"chrome_access": "full"}})
+    provider._desktop_setup(path, pending, None, request | {"ack_revision": staged["revision"]})
+    pin.write_text(json.dumps("9cf17bb2-35a0-4c07-9feb-37a05278f35b"))
+    assert provider._desktop_setup(path, pending, None, request)["chrome_profile_pinned"]
+    before = provider._read_config(path)["permission_revision"]
+    reset = provider._desktop_setup(path, pending, None, request | {"chrome_reset_profile": True})
+    assert not pin.exists() and not reset["chrome_profile_pinned"]
+    assert reset["revision"] == before + 1 == provider._read_config(path)["permission_revision"]
+    assert reset["enabled"] and reset["chrome_access"] == "full"  # choices and grants are untouched
+    with pytest.raises(ValueError):
+        provider._desktop_setup(path, pending, None, request | {"chrome_reset_profile": "yes"})
+    pin.write_text(json.dumps("9cf17bb2-35a0-4c07-9feb-37a05278f35b"))
+    provider._desktop_setup(path, pending, None, request | {"forget": True})
+    assert not pin.exists() and not path.exists()
+
+
+def test_local_chrome_status_is_reported_from_the_running_provider(setup):
+    path, pending, request, settings = setup
+    provider._desktop_setup(path, pending, None, request | {"settings": settings | {"chrome_access": "read"}})
+    status = provider._desktop_setup(path, pending, None, request)
+    assert status["chrome_connected"] is False and status["chrome_state"] == "provider_offline"
+    provider._save_config(path.parent / "status.json", {"updated": provider.time.time(), "chrome_connected": False,
+                                                        "chrome_state": "profile_mismatch"})
+    status = provider._desktop_setup(path, pending, None, request)
+    assert status["chrome_state"] == "profile_mismatch" and not status["chrome_connected"]
+    provider._save_config(path.parent / "status.json", {"updated": provider.time.time(), "chrome_connected": True,
+                                                        "chrome_state": "connected"})
+    assert provider._desktop_setup(path, pending, None, request)["chrome_connected"] is True
+    provider._save_config(path.parent / "status.json", {"updated": 0, "chrome_connected": True})
+    assert provider._desktop_setup(path, pending, None, request)["chrome_connected"] is False

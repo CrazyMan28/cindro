@@ -36,7 +36,7 @@ def validate_cdp_method(method: str) -> None:
     # Navigation, history and file uploads have scoped operations. Cookies,
     # browser targets and browser-wide configuration stay outside this escape hatch.
     if managed_browser.enabled() and method not in MANAGED_CDP_METHODS:
-        raise PermissionError("This CDP method is unavailable in a personal browser; use the scoped browser tools")
+        raise PermissionError("This CDP method is unavailable in the AI browser; use the scoped browser tools")
 
 
 def _err(exc: Exception) -> str:
@@ -328,13 +328,14 @@ def register(mcp: FastMCP) -> None:
         try:
             if not bridge.connected and not managed_browser.enabled():
                 return json.dumps({
-                    "connected": False,
+                    "connected": False, "browser_identity": bridge.browser_identity,
                     "hint": "Open Chrome with the computer-use extension loaded "
                             "(chrome://extensions, Developer mode, Load unpacked -> "
                             "extension/ dir; set token+port in its Options page).",
                 })
             info = await bridge.send_command("ping")
-            return json.dumps({"connected": True, "hello": bridge.hello, "ping": info})
+            return json.dumps({"connected": True, "browser_identity": bridge.browser_identity,
+                               "hello": bridge.hello, "ping": info})
         except Exception as exc:
             return _err(exc)
 

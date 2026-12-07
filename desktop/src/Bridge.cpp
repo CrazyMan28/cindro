@@ -803,6 +803,8 @@ void Bridge::runWindowsProviderSetup(const QVariantMap &settings, const QString 
         {QStringLiteral("fingerprint"), fingerprint}};
     if (settings.value(QStringLiteral("reset")).toBool())
         input.insert(QStringLiteral("reset"), true);
+    else if (settings.value(QStringLiteral("chrome_reset_profile")).toBool())
+        input.insert(QStringLiteral("chrome_reset_profile"), true);
     else if (!settings.isEmpty())
         input.insert(QStringLiteral("settings"), QJsonObject::fromVariantMap(settings));
     runWindowsSharingEngine(this, input, [this, input, unchanged, local, finish](QJsonObject local_, QString error) {
@@ -915,6 +917,59 @@ QString Bridge::switchInstallMode(const QString &mode)
     Q_UNUSED(mode)
     return tr("Switching modes is available in the Windows app.");
 #endif
+}
+
+QVariantMap Bridge::windowsChromeStatus() const
+{
+    QVariantMap out;
+#ifdef Q_OS_WIN
+    const QDir root(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Cindro/device-provider"));
+    QFile file(root.filePath(QStringLiteral("status.json")));
+    if (file.open(QIODevice::ReadOnly) && file.size() < 65536) {
+        const auto status = QJsonDocument::fromJson(file.readAll()).object();
+        // Same freshness rule as the engine's _desktop_setup: a stopped provider is not "connected".
+        const bool fresh = QDateTime::currentMSecsSinceEpoch() / 1000.0 - status.value(QStringLiteral("updated")).toDouble() < 30;
+        out.insert(QStringLiteral("fresh"), fresh);
+        out.insert(QStringLiteral("chrome_connected"), fresh && status.value(QStringLiteral("chrome_connected")).toBool());
+        out.insert(QStringLiteral("chrome_state"), fresh ? status.value(QStringLiteral("chrome_state")).toString(QStringLiteral("waiting"))
+                                                         : QStringLiteral("provider_offline"));
+        out.insert(QStringLiteral("chrome_access"), status.value(QStringLiteral("chrome_access")).toString());
+        if (fresh && status.contains(QStringLiteral("desktop_unlocked")))
+            out.insert(QStringLiteral("desktop_unlocked"), status.value(QStringLiteral("desktop_unlocked")).toBool());
+    } else {
+        out.insert(QStringLiteral("fresh"), false);
+        out.insert(QStringLiteral("chrome_connected"), false);
+        out.insert(QStringLiteral("chrome_state"), QStringLiteral("provider_offline"));
+    }
+    out.insert(QStringLiteral("chrome_profile_pinned"), QFileInfo::exists(root.filePath(QStringLiteral("chrome-profile.json"))));
+    const auto extension = root.filePath(QStringLiteral("chrome-extension"));
+    if (QFileInfo::exists(extension + QStringLiteral("/manifest.json")))
+        out.insert(QStringLiteral("extension_path"), QDir::toNativeSeparators(extension));
+#endif
+    return out;
+}
+
+bool Bridge::openChromeExtensions()
+{
+    // chrome:// has no URL handler and Chrome ignores chrome:// command-line URLs
+    // (it opens a new tab instead), so copy the address and bring Chrome up.
+    copyToClipboard(QStringLiteral("chrome://extensions"));
+#ifdef Q_OS_WIN
+    QStringList candidates;
+    for (const auto &hive : {QStringLiteral("HKEY_CURRENT_USER"), QStringLiteral("HKEY_LOCAL_MACHINE")}) {
+        QSettings appPath(hive + QStringLiteral("\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe"),
+                          QSettings::NativeFormat);
+        candidates << appPath.value(QStringLiteral("Default")).toString();
+    }
+    for (const auto &base : {qEnvironmentVariable("PROGRAMFILES"), qEnvironmentVariable("PROGRAMFILES(X86)"),
+                             qEnvironmentVariable("LOCALAPPDATA")})
+        if (!base.isEmpty())
+            candidates << base + QStringLiteral("/Google/Chrome/Application/chrome.exe");
+    for (const auto &program : candidates)
+        if (!program.isEmpty() && QFileInfo(program).isFile())
+            return QProcess::startDetached(program, {});
+#endif
+    return false;
 }
 
 void Bridge::forgetServer()

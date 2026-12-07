@@ -169,6 +169,11 @@ public:
     Q_INVOKABLE void markSetupModeChosen();
     Q_INVOKABLE bool hasParkedCore() const;
     Q_INVOKABLE QString switchInstallMode(const QString &mode);
+    // Cheap local read of the running Windows provider's status.json (no engine
+    // process, no Core call) so the Connect Chrome card can poll it.
+    Q_INVOKABLE QVariantMap windowsChromeStatus() const;
+    // Copies "chrome://extensions" and starts the installed Chrome; false when Chrome is not found.
+    Q_INVOKABLE bool openChromeExtensions();
     Q_INVOKABLE void loadThisLend();   // -> thisLendLoaded(lend) (E22.02 Settings › This computer)
     Q_INVOKABLE QVariantMap lendDefaults() const;
     bool historyHasMore() const { return m_historyHasMore; }

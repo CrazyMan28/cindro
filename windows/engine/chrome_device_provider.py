@@ -44,6 +44,19 @@ browser_screenshot browser_accessibility_snapshot browser_dialog_status browser_
 _ELEMENT_ACTIONS = {"browser_click", "browser_type", "browser_select", "browser_upload"}
 _TRANSFER_ACTIONS = {"browser_download", "browser_downloads", "browser_upload", "browser_upload_file"}
 _READ_CDP = {"Page.getLayoutMetrics", "Page.getFrameTree"}
+# "full" access reuses the AI browser's CDP allowlist plus network inspection.
+_FULL_CDP = set(tools_browser.MANAGED_CDP_METHODS) | {
+    "Network.enable", "Network.disable", "Network.getResponseBody", "Runtime.disable", "DOM.enable"}
+ACCESS_LEVELS = ("sites", "full", "read")
+# "read" lends observation, navigation and tab management, never page input.
+_READ_ACTIONS = _ACCOUNT_ACTIONS | {
+    "browser_tab_new", "browser_tab_activate", "browser_tab_close", "browser_navigate", "browser_reload",
+    "browser_wait", "browser_history", "browser_snapshot", "browser_scroll", "browser_screenshot",
+    "browser_accessibility_snapshot", "browser_dialog_status", "browser_console", "browser_visual_inspect",
+    "browser_lend_begin", "browser_lend_end", "browser_bind_tab"}
+_EVAL_LIMIT = {"sites": 600, "read": 600, "full": 20000}
+PERSONAL_BROWSER_NAME = "Cindro \u2014 Personal Browser"
+BROWSER_IDENTITY = "personal_chrome"
 _SCOPE = {"type": "object", "additionalProperties": False,
           "properties": {key: {"type": kind} for key, kind in {
               "instance": "string", "tab_id": "integer", "window_id": "integer", "origin": "string",
@@ -72,24 +85,52 @@ def _write(path: Path, value) -> None:
     temporary.replace(path)
 
 
-def stage_extension(source: Path, target: Path) -> None:
+_STAGED_FILES = ("content.js", "managed.js", "page_tools.js", "paired.html", "paired.js", "sw.js", "visual.js")
+
+
+def access_level(value) -> str:
+    return value if value in ACCESS_LEVELS else "sites"
+
+
+def extension_version(source: Path) -> str:
+    """A Chrome manifest version derived from the bundled extension contents.
+
+    It changes whenever Cindro ships different extension code, so the bridge
+    can tell a profile still running the previous code to reload itself.
+    """
+    digest = hashlib.sha256(_EXTENSION_KEY.encode())
+    for name in ("manifest.json", *_STAGED_FILES):
+        digest.update(name.encode() + b"\0" + (source / name).read_bytes() + b"\0")
+    value = digest.hexdigest()
+    # Chrome accepts up to four dot-separated integers in 0..65535.
+    return "1." + ".".join(str(int(value[start:start + 4], 16)) for start in (0, 4, 8))
+
+
+def stage_extension(source: Path, target: Path) -> str:
     manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
-    for name in ("content.js", "managed.js", "page_tools.js", "paired.html", "paired.js", "sw.js", "visual.js"):
+    version = extension_version(source)
+    for name in _STAGED_FILES:
         shutil.copyfile(source / name, target / name)
-    manifest.update(name="Cindro Paired Chrome", version="0.3.4", key=_EXTENSION_KEY)
+    manifest.update(name=PERSONAL_BROWSER_NAME, version=version, key=_EXTENSION_KEY)
     manifest.pop("options_page", None)
     manifest["permissions"].append("declarativeNetRequestWithHostAccess")
     for script in manifest["content_scripts"]:
         script["all_frames"] = True
     manifest["action"]["default_popup"] = "paired.html"
+    manifest["action"]["default_title"] = PERSONAL_BROWSER_NAME
     _write(target / "manifest.json", manifest)
+    return version
 
 
 class ChromeChannel:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, version: str = ""):
         self.root = root
         self.token = secrets.token_hex(32)
         self.instance = ""
+        self.version = version
+        # Why the last hello was refused, for the extension close reason and the app status.
+        self.rejection = ""
+        self.rejected_at = 0.0
 
     def extension_origin(self) -> str:
         digest = hashlib.sha256(base64.b64decode(_EXTENSION_KEY)).hexdigest()[:32]
@@ -103,25 +144,39 @@ class ChromeChannel:
             return False
         profile = hello.get("profileId")
         if hello.get("pairedSecurity") != 1 or not isinstance(profile, str) or not re.fullmatch(r"[a-f0-9-]{36}", profile):
-            return False
+            return self._reject("invalid_hello")
+        # Older code must reload before it may pin or keep a profile.
+        if self.version and hello.get("extVersion") != self.version:
+            return self._reject("version_mismatch")
         pin = self.root / "chrome-profile.json"
         if pin.exists():
             if json.loads(pin.read_text(encoding="utf-8")) != profile:
-                return False
+                return self._reject("profile_mismatch")
         else:
             _write(pin, profile)
         self.instance = secrets.token_hex(16)
+        self.rejection = ""
         return True
+
+    def _reject(self, reason: str) -> bool:
+        self.rejection = reason
+        self.rejected_at = time.time()
+        return False
+
+    def profile_pinned(self) -> bool:
+        return (self.root / "chrome-profile.json").is_file()
 
 
 class WindowsChrome:
     def __init__(self, root: Path, source: Path, policy, allowed_origins, *, desktop=None,
-                 uploads=None, downloads=None):
+                 uploads=None, downloads=None, access=None):
         self.root = root
         self.target = root / "chrome-extension"
         self.source = source
         self.policy = policy
         self.origins = allowed_origins
+        self.access = lambda: access_level(access() if access else "sites")
+        self.lease_access = "sites"
         self.uploads = uploads or (lambda: ())
         self.downloads = downloads or (lambda: False)
         self.authority = WindowsRealDesktop(policy, desktop=desktop, label="the enrolled Chrome profile", external_handoff=True)
@@ -141,7 +196,7 @@ class WindowsChrome:
         if self.server_task is not None:
             return
         self.target.mkdir(exist_ok=True, parents=True)
-        stage_extension(self.source, self.target)
+        self.channel.version = stage_extension(self.source, self.target)
         app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
         app.websocket("/ws/extension")(bridge.handle)
         bridge.paired_channel = self.channel
@@ -150,7 +205,8 @@ class WindowsChrome:
         sock = socket.socket()
         try:
             sock.bind(("127.0.0.1", 0))
-            _write(self.target / "sessions.json", [{"port": sock.getsockname()[1], "token": self.channel.token}])
+            _write(self.target / "sessions.json", [{"port": sock.getsockname()[1], "token": self.channel.token,
+                                                    "version": self.channel.version}])
         except BaseException:
             sock.close()
             raise
@@ -177,8 +233,17 @@ class WindowsChrome:
             self.channel = ChromeChannel(self.root)
             (self.target / "sessions.json").unlink(missing_ok=True)
 
+    def state(self) -> str:
+        """The local connection fact the desktop app shows: verified hello + ready, or why not."""
+        if bridge.ready:
+            return "connected"
+        if self.channel.rejection and time.time() - self.channel.rejected_at < 10:
+            return self.channel.rejection
+        return "handshake" if bridge.connected else "waiting"
+
     async def report(self, *, start_bridge: bool = True) -> dict:
         enabled, revision = self.policy()
+        access = self.access()
         installed = (self.source / "manifest.json").is_file()
         async with self.server_lock:
             try:
@@ -190,6 +255,7 @@ class WindowsChrome:
                 installed = False
         available = enabled and installed and bridge.ready and self.authority.desktop.available()
         names = _ACCOUNT_ACTIONS | _DOCUMENT_ACTIONS
+        usable = (lambda name: name in _READ_ACTIONS) if access == "read" else (lambda name: True)
         tools = []
         for handler in await self.registry.list_tools():
             if handler.name not in names:
@@ -202,9 +268,9 @@ class WindowsChrome:
                 required = [name for name in required if name != "tab_id"]
                 properties["scope"] = _SCOPE
                 required.append("scope")
-            if handler.name == "browser_click":
+            if handler.name == "browser_click" and access != "full":
                 properties.pop("trusted", None)
-            if handler.name == "browser_type":
+            if handler.name == "browser_type" and access != "full":
                 properties.pop("submit", None)
             if handler.name in {"browser_tab_new", "browser_window_new"}:
                 properties["url"] = {"type": "string", "maxLength": 4000}
@@ -213,31 +279,34 @@ class WindowsChrome:
                 properties["instance"] = {"type": "string"}
                 required.append("instance")
             if handler.name == "browser_cdp":
-                properties["method"] = {"type": "string", "enum": sorted(_READ_CDP)}
-                properties.pop("params_json", None)
+                properties["method"] = {"type": "string", "enum": sorted(_FULL_CDP if access == "full" else _READ_CDP)}
+                if access != "full":
+                    properties.pop("params_json", None)
             description = handler.description
             if handler.name == "browser_eval":
-                properties["js"] = {"type": "string", "maxLength": 600}
-                description = ("Read document.title, document.readyState, document.documentElement.lang, "
-                               "window.innerWidth, window.innerHeight, or document.querySelectorAll(\"selector\").length. "
-                               "The paired browser does not run arbitrary scripts.")
+                properties["js"] = {"type": "string", "maxLength": _EVAL_LIMIT[access]}
+                if access != "full":
+                    description = ("Read document.title, document.readyState, document.documentElement.lang, "
+                                   "window.innerWidth, window.innerHeight, or document.querySelectorAll(\"selector\").length. "
+                                   "The paired browser does not run arbitrary scripts.")
             schema.update(properties=properties, required=required, additionalProperties=False)
-            tools.append(self._describe(handler.name, description, schema, available))
+            tools.append(self._describe(handler.name, description, schema, available and usable(handler.name), access))
         for name, description, properties in [
             ("browser_lend_begin", "Request local consent to use the enrolled Windows Chrome profile.", {}),
             ("browser_lend_end", "Return the Chrome profile to the user and release browser input.", {}),
             ("browser_bind_tab", "Identify the exact Chrome document for a subsequent signed operation.",
+             {"tab_id": {"type": "integer"}} if access == "read" else
              {"tab_id": {"type": "integer"}, "tool": {"type": "string", "enum": sorted(_ELEMENT_ACTIONS)},
               "ref": {"type": "string"}, "selector": {"type": "string"}}),
         ]:
             schema = {"type": "object", "properties": properties, "additionalProperties": False}
             if properties:
                 schema["required"] = ["tab_id"]
-            tools.append(self._describe(name, description, schema, available))
-        tools.extend(self._transfer_catalog(available))
-        return {"id": ENVIRONMENT, "type": "real", "permission_revision": revision, "tools": tools}
+            tools.append(self._describe(name, description, schema, available, access))
+        tools.extend(self._transfer_catalog(available and access != "read", access))
+        return {"id": ENVIRONMENT, "type": "real", "permission_revision": revision, "access": access, "tools": tools}
 
-    def _transfer_catalog(self, available):
+    def _transfer_catalog(self, available, access="sites"):
         text = {"type": "string"}
         file = {"type": "object", "additionalProperties": False, "required": ["path", "sha256", "bytes"],
                 "properties": {"path": text, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
@@ -255,24 +324,31 @@ class WindowsChrome:
             enabled = bool(self.uploads()) if upload else self.downloads()
             descriptor = self._describe(name, description,
                 {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False},
-                available and enabled)
+                available and enabled, access)
             if upload:
                 descriptor["permissions"] = ["workspace.files"]
             tools.append(descriptor)
         return tools
 
-    @staticmethod
-    def _describe(name, description, schema, available):
+    _CONSTRAINTS = {"sites": "Laptop consent and locally approved origins",
+                    "full": "Laptop consent; full browser access to any web origin",
+                    "read": "Laptop consent; read-only access to any web origin"}
+
+    @classmethod
+    def _describe(cls, name, description, schema, available, access="sites"):
         return {"name": name, "description": description or name, "schemaVersion": 1, "inputSchema": schema,
                 "outputSchema": {"type": "object"}, "available": available,
-                "dependencies": ["Connected Cindro Paired Chrome extension"],
-                "constraints": ["Paired Chrome profile", "Laptop consent and locally approved origins"]}
+                "dependencies": [f"Connected {PERSONAL_BROWSER_NAME} extension"],
+                "constraints": ["Paired Chrome profile", cls._CONSTRAINTS[access]]}
 
     def _allowed(self, url: str) -> bool:
         try:
-            return origin(url) in self.origins()
+            value = origin(url)
         except (ValueError, UnicodeError):
             return False
+        # Full and read-only access lend any HTTP(S) origin; origin() already
+        # refuses browser-internal, file, extension and credential-bearing URLs.
+        return self.access() != "sites" or value in self.origins()
 
     async def _watch(self, lease):
         try:
@@ -302,8 +378,9 @@ class WindowsChrome:
         self.watcher.add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
 
     @staticmethod
-    async def _control(held: bool) -> None:
-        result = await bridge.send_command("control.user", {"held": held}, timeout=3, bind_context=False)
+    async def _control(held: bool, access: str = "sites") -> None:
+        params = {"held": held} if held else {"held": held, "access": access}
+        result = await bridge.send_command("control.user", params, timeout=3, bind_context=False)
         if result != {"user_control": held, "quiescent": True}:
             raise RuntimeError("Chrome did not confirm control")
 
@@ -317,12 +394,13 @@ class WindowsChrome:
             if self.watcher and not self.watcher.done():
                 raise PermissionError("The previous browser authorization is still finalizing")
             instance = self.channel.instance
+            self.lease_access = self.access()
             result = await self.authority._begin(auth)
             lease = self.authority.lease
             try:
                 if instance != self.channel.instance or not bridge.ready or not self.authority._valid(lease):
                     raise PermissionError("The enrolled Chrome connection changed during consent")
-                await self._control(False)
+                await self._control(False, self.lease_access)
                 if instance != self.channel.instance or not self.authority._valid(lease):
                     raise PermissionError("Chrome lending expired during consent")
                 self.owner_instance = instance
@@ -344,10 +422,13 @@ class WindowsChrome:
 
         def permit():
             if (not self.authority._valid(lease) or not bridge.ready or self.owner_instance != self.channel.instance or
-                    int(time.time() * 1000) >= auth["operation_expires"]):
+                    int(time.time() * 1000) >= auth["operation_expires"] or self.access() != self.lease_access):
                 raise PermissionError("Chrome consent, connection or authorization expired")
 
         permit()
+        access = self.lease_access
+        if access == "read" and (name not in _READ_ACTIONS or (name == "browser_bind_tab" and args.keys() - {"tab_id"})):
+            raise PermissionError("Chrome is shared read-only on this computer")
         if name == "browser_bind_tab":
             return await self._bind(args, permit)
         if name in _TRANSFER_ACTIONS:
@@ -355,7 +436,8 @@ class WindowsChrome:
         if name not in _ACCOUNT_ACTIONS | _DOCUMENT_ACTIONS:
             raise ValueError("The enrolled Chrome profile does not provide this operation")
         if name == "browser_status" and not args:
-            return {"state": "ready", "instance": self.owner_instance}
+            return {"state": "ready", "instance": self.owner_instance, "browser_identity": BROWSER_IDENTITY,
+                    "access": access}
         if name in {"browser_tabs", "browser_windows"} and not args:
             return await self._inventory(name, permit)
         if name == "browser_window_new" and args.pop("instance", None) != self.owner_instance:
@@ -363,20 +445,22 @@ class WindowsChrome:
         scope = args.pop("scope", None)
         if name in _DOCUMENT_ACTIONS:
             self._check_scope(scope, name)
-            scope = dict(scope, same_origin_frames=name in _VISUAL_ACTIONS | {
+            scope = dict(scope, same_origin_frames=access == "sites" and name in _VISUAL_ACTIONS | {
                 "browser_screenshot", "browser_accessibility_snapshot", "browser_snapshot", "browser_console", "browser_cdp"})
             if "tab_id" in args:
                 raise ValueError("Use the signed tab scope")
             if name != "browser_tab_new":
                 args["tab_id"] = scope["tab_id"]
-            if name == "browser_click" and "trusted" in args:
+            if name == "browser_click" and "trusted" in args and access != "full":
                 raise PermissionError("Use a semantic click in the paired profile")
-            if name == "browser_type" and "submit" in args:
+            if name == "browser_type" and "submit" in args and access != "full":
                 raise PermissionError("Use a separately authorized semantic click to submit a form")
-            if name == "browser_cdp" and (args.get("method") not in _READ_CDP or "params_json" in args):
-                raise PermissionError("The paired Chrome profile allows only the listed read-only CDP methods")
-            if name == "browser_eval" and (not isinstance(args.get("js"), str) or len(args["js"]) > 600):
-                raise ValueError("Supply a supported read-only expression")
+            if name == "browser_cdp" and (
+                    args.get("method") not in (_FULL_CDP if access == "full" else _READ_CDP) or
+                    ("params_json" in args and access != "full")):
+                raise PermissionError("The paired Chrome profile does not allow this CDP method")
+            if name == "browser_eval" and (not isinstance(args.get("js"), str) or len(args["js"]) > _EVAL_LIMIT[access]):
+                raise ValueError("Supply a supported expression")
             if name in _VISUAL_ACTIONS:
                 self._check_visual(name, args, scope)
         if name in {"browser_navigate", "browser_window_new", "browser_tab_new"} and not self._allowed(args.get("url", "")):

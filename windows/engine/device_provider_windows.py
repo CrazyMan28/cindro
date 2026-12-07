@@ -22,7 +22,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from computer_use_mcp.device_provider import ExecutionJournal, Identity, enroll, rotate_identity, serve, verify_identity
 
-from chrome_device_provider import ENVIRONMENT as CHROME_ENVIRONMENT, WindowsChrome, origin, stage_extension
+from chrome_device_provider import (ACCESS_LEVELS as CHROME_ACCESS_LEVELS, ENVIRONMENT as CHROME_ENVIRONMENT,
+                                    WindowsChrome, access_level, origin, stage_extension)
 import office_device_tools as office
 import win_office
 import win_platform
@@ -175,7 +176,8 @@ class WindowsProvider(WindowsInventory):
                                    lambda: self._config().get("chrome_origins", []),
                                    uploads=lambda: office.roots(self._config().get("chrome_upload_directories"))
                                    if self._policy("lend_chrome_uploads")[0] else (),
-                                   downloads=lambda: self._policy("lend_chrome_downloads")[0])
+                                   downloads=lambda: self._policy("lend_chrome_downloads")[0],
+                                   access=lambda: self._config().get("chrome_access"))
         self.workspace = WindowsWorkspace(lambda: self._policy("lend_workspace"),
                                           lambda: office.roots(self._config().get("workspace_directories")))
 
@@ -183,7 +185,9 @@ class WindowsProvider(WindowsInventory):
         report = await super().report()
         report["environments"].extend([await self.real.report(), await self.chrome.report(), self.workspace.report()])
         from computer_use_mcp.browser_bridge import bridge
-        _save_config(self.config_path.parent / "status.json", {"updated": time.time(), "pid": os.getpid(), "chrome_connected": bridge.ready})
+        _save_config(self.config_path.parent / "status.json", {"updated": time.time(), "pid": os.getpid(), "chrome_connected": bridge.ready,
+                     "chrome_state": self.chrome.state(), "chrome_profile_pinned": self.chrome.channel.profile_pinned(),
+                     "chrome_access": self.chrome.access(), "desktop_unlocked": self.chrome.authority.desktop.available()})
         return report
 
     async def invoke(self, authorization: dict, progress) -> dict:
@@ -334,7 +338,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
     The DPAPI identity and pending choices survive lost responses and upgrades.
     No client key or Core administrator credential enters the provider process.
     """
-    if not isinstance(request, dict) or not set(request) <= {"core_url", "fingerprint", "client_id", "settings", "ack_revision", "reset", "forget", "supervise", "minimum_revision"}:
+    if not isinstance(request, dict) or not set(request) <= {"core_url", "fingerprint", "client_id", "settings", "ack_revision", "reset", "forget", "supervise", "minimum_revision", "chrome_reset_profile"}:
         raise ValueError("Invalid Windows sharing input.")
     url, fingerprint, client_id = (request.get(k, "") for k in ("core_url", "fingerprint", "client_id"))
     if (not isinstance(url, str) or urlsplit(url).scheme not in {"ws", "wss"} or not urlsplit(url).hostname or
@@ -342,14 +346,28 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
             not isinstance(client_id, str) or (client_id and not re.fullmatch(r"[0-9a-f]{16}", client_id))):
         raise ValueError("Connect this Windows app to Core before sharing.")
     target = path.parent / "chrome-extension"
+    chrome_pin = path.parent / "chrome-profile.json"
     settings = request.get("settings")
     rotating = path.with_name("provider-rotation.json")
+    if "chrome_reset_profile" in request and request["chrome_reset_profile"] is not True:
+        raise ValueError("Invalid Chrome profile reset.")
     with _config_lock(path):
         if request.get("forget") is True:
             path.unlink(missing_ok=True)
             pending.unlink(missing_ok=True)
             rotating.unlink(missing_ok=True)
+            chrome_pin.unlink(missing_ok=True)
             return {"enrolled": False, "enabled": False}
+        if request.get("chrome_reset_profile") is True:
+            # The next Chrome profile that connects becomes the enrolled one.
+            chrome_pin.unlink(missing_ok=True)
+            try:
+                current = _read_config(path)
+            except ValueError:
+                current = {}  # damaged state keeps its own recovery path below
+            if current:
+                current["permission_revision"] = current.get("permission_revision", 0) + 1
+                _save_config(path, current)
         try:
             config = _read_config(path) or _read_config(pending)
         except (ValueError, KeyError):
@@ -383,7 +401,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
         if settings is not None:
             fields = {"enabled", "inventory", "real", "origins", "files", "office", "uploads", "downloads", "directories", "bots"}
             if (not client_id or not isinstance(settings, dict) or not fields <= set(settings) or
-                    set(settings) - fields - {"rotate_key"}):
+                    set(settings) - fields - {"rotate_key", "chrome_access"}):
                 raise ValueError("Choose what to share and which bots may use it.")
             if (any(type(settings[k]) is not bool for k in fields - {"origins", "directories", "bots"}) or
                     ("rotate_key" in settings and type(settings["rotate_key"]) is not bool)):
@@ -404,8 +422,15 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
                 raise ValueError("Choose folders before sharing files, Office documents or Chrome uploads.")
             if settings["office"] and not settings["real"]:
                 raise ValueError("Office automation needs desktop control with local consent. Enable desktop control before sharing Office.")
-            if (settings["uploads"] or settings["downloads"]) and not origins:
+            # Optional so older desktop apps still validate; "sites" is the original behavior.
+            chrome_access = settings.get("chrome_access", "sites")
+            if chrome_access not in CHROME_ACCESS_LEVELS:
+                raise ValueError("Choose specific sites, full browser access or read-only Chrome access.")
+            lend_chrome = bool(origins) or chrome_access != "sites"
+            if (settings["uploads"] or settings["downloads"]) and not lend_chrome:
                 raise ValueError("Choose Chrome origins before sharing uploads or downloads.")
+            if (settings["uploads"] or settings["downloads"]) and chrome_access == "read":
+                raise ValueError("Read-only Chrome access cannot upload or download files.")
             if not config:
                 if not settings["enabled"]:
                     return {"enrolled": False, "enabled": False}
@@ -415,7 +440,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
                 config = {"identity": base64.b64encode(protected).decode("ascii"),
                           "device_id": hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()[:16],
                           "core_fingerprint": fingerprint, "permission_revision": 0}
-            if origins:
+            if lend_chrome:
                 target.mkdir(exist_ok=True)
                 # Refresh bundled code on upgrades while retaining profile credentials.
                 stage_extension(_extension_assets(engine), target)
@@ -423,7 +448,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
             directories = sorted({str(folder) for folder in paths})
             config.update(core_url=url, owner_client=client_id, paused=not enabled,
                           lend_inventory=settings["inventory"], lend_real=settings["real"],
-                          lend_chrome=bool(origins), chrome_origins=origins,
+                          lend_chrome=lend_chrome, chrome_origins=origins, chrome_access=chrome_access,
                           lend_workspace=settings["files"], workspace_directories=directories,
                           lend_office=settings["office"], office_directories=directories,
                           lend_chrome_uploads=settings["uploads"], chrome_upload_directories=directories,
@@ -471,6 +496,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
               "reset_requested": request.get("reset") is True, "inventory": config.get("lend_inventory") is True,
               "real": config.get("lend_real") is True,
               "origins": config.get("chrome_origins", []) if config.get("lend_chrome") else [],
+              "chrome": config.get("lend_chrome") is True, "chrome_access": access_level(config.get("chrome_access")),
               "files": config.get("lend_workspace") is True, "office": config.get("lend_office") is True,
               "uploads": config.get("lend_chrome_uploads") is True, "downloads": config.get("lend_chrome_downloads") is True,
               "directories": sorted(set(config.get("workspace_directories", []) + config.get("office_directories", []) +
@@ -479,7 +505,10 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
               "revision": config.get("permission_revision", 0), "setup_revision": config.get("setup_revision", config.get("permission_revision", 0)), "pending": config.get("setup_pending", False) or rotation_pending,
               "extension_path": str(target) if (target / "manifest.json").is_file() else ""}
     runtime = _read_config(path.parent / "status.json")
-    result["chrome_connected"] = (time.time() - runtime.get("updated", 0) < 30 and runtime.get("chrome_connected") is True)
+    fresh = time.time() - runtime.get("updated", 0) < 30
+    result["chrome_connected"] = fresh and runtime.get("chrome_connected") is True
+    result["chrome_state"] = runtime.get("chrome_state", "waiting") if fresh else "provider_offline"
+    result["chrome_profile_pinned"] = chrome_pin.is_file()
     if request.get("reset") is True:
         if not other_core:
             result["registration"] = {"device_id": config["device_id"]}
@@ -502,7 +531,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
             return report
         environments = {"windows_inventory": "ask" if result["inventory"] else "off",
                         "windows_real": "ask" if result["real"] else "off",
-                        "windows_chrome": "ask" if result["origins"] else "off",
+                        "windows_chrome": "ask" if result["chrome"] else "off",
                         "windows_workspace": "ask" if result["files"] else "off"}
         result["registration"] = {"device_id": identity.device_id,
             "public_key": base64.b64encode(identity.private_key.public_key().public_bytes_raw()).decode(),
@@ -594,6 +623,7 @@ def main(argv: list[str]) -> None:
             path.unlink(missing_ok=True)
             pending.unlink(missing_ok=True)
             enrolling.unlink(missing_ok=True)
+            (root / "chrome-profile.json").unlink(missing_ok=True)
         return
     if not path.is_file():
         return
@@ -661,7 +691,7 @@ def main(argv: list[str]) -> None:
             target = root / "chrome-extension"
             target.mkdir(exist_ok=True)
             stage_extension(_extension_assets(engine), target)
-            print(f"Load Cindro Paired Chrome into one profile from {target}, then open its toolbar menu and select Connect this profile.")
+            print(f"Load Cindro \u2014 Personal Browser into one profile from {target}, then open its toolbar menu and select Connect this profile.")
         with _config_lock(path):
             config = _read_config(path)
             if config and any(config.get(key) != value for key, value in changes.items()):

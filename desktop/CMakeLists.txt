@@ -136,6 +136,7 @@ qt_add_qml_module(cindro-sidebar
         qml/BotDeskThumb.qml
         qml/SettingsShell.qml
         qml/WindowsSharing.qml
+        qml/ChromeConnectCard.qml
         qml/CoreSettings.qml
         qml/InboxPage.qml
         qml/PlansPage.qml
