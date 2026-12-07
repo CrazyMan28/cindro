@@ -78,10 +78,21 @@ async def standalone(daemon: Daemon) -> None:
         async def live():
             return (await admin.call("mcp.provider.self.status"))["devices"][0]
         state = await until(live, lambda row: row["ready_tools"] > 0, timeout=20)
+        bad = await admin.call("mcp.provider.default_target", {"bot_id": "exec", "device_id": "0123456789abcdef",
+                                                               "environment": "windows_inventory"})
+        assert "__error__" in bad
+        assert "__error__" not in await admin.call("mcp.provider.default_target",
+            {"bot_id": "exec", "device_id": identity.device_id, "environment": "windows_inventory"})
+        targets = await admin.call("mcp.provider.default_targets")
+        assert targets["targets"]["exec"]["device_id"] == identity.device_id, targets
         auth = await admin.call("mcp.gateway.token", {"session_id": sid})
         target = {"device_id": identity.device_id, "environment": "windows_inventory"}
-        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+        # No select_target: the bot's default computer already targets its conversation.
         assert "remote__echo" in await catalog(auth)
+        devices = await call_raw(auth, "remote__list_devices")
+        assert isinstance(devices, dict), devices
+        assert devices["bot_default_target"]["device_id"] == identity.device_id, devices
+        ok(True, "a bot's default computer targets its existing conversation without select_target")
         spec = next(t for env in state["environments"] if env["id"] == "windows_inventory"
                     for t in env["tools"] if t["name"] == "echo")
         action = await call_raw(auth, "remote__echo", target | {"schema_hash": spec["schema_hash"],
@@ -93,20 +104,9 @@ async def standalone(daemon: Daemon) -> None:
         assert outcome["status"] == "completed", outcome
         assert fixture.executions == 1
         ok(True, "an existing conversation executes a signed tool on the locally hosted provider")
-
-        bad = await admin.call("mcp.provider.default_target", {"bot_id": "exec", "device_id": "0123456789abcdef",
-                                                               "environment": "windows_inventory"})
-        assert "__error__" in bad
-        assert "__error__" not in await admin.call("mcp.provider.default_target",
-            {"bot_id": "exec", "device_id": identity.device_id, "environment": "windows_inventory"})
-        targets = await admin.call("mcp.provider.default_targets")
-        assert targets["targets"]["exec"]["device_id"] == identity.device_id, targets
-        sid2 = (await admin.call("session.create", {"agent": "exec"})).get("session_id") or sid
-        auth2 = await admin.call("mcp.gateway.token", {"session_id": sid2})
-        devices = await call_raw(auth2, "remote__list_devices")
-        assert devices.get("bot_default_target", {}).get("device_id") == identity.device_id, devices
         assert "__error__" not in await admin.call("mcp.provider.default_target", {"bot_id": "exec", "device_id": ""})
-        ok(True, "a bot's default computer targets its conversations without select_target and can be cleared")
+        assert "exec" not in (await admin.call("mcp.provider.default_targets"))["targets"]
+        ok(True, "the default computer can be cleared")
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
