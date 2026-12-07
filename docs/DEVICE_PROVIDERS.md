@@ -4,7 +4,7 @@ Cindro Core exposes one authenticated MCP gateway per bot conversation. The prov
 
 The same bot inventory includes eligible legacy Outpost fleet devices. It uses their existing fleet grants and trust domains and keeps authorized offline devices visible. Legacy fleet rows carry the `fleet__route` selector. On Core, legacy Outpost shell and capture remain available to the operator. Bot execution uses registered providers with signed invocations and device-local resource enforcement.
 
-The Windows adapter offers installed application and Office dependency inventory, direct control of the user's Windows desktop, and a lent Chrome profile. The provider starts without an inbound MCP listener. [Windows availability matrix](WINDOWS_PROVIDER_TOOL_MATRIX.tsv) · [Acceptance report](DEVICE_PROVIDER_ACCEPTANCE.md)
+The Windows adapter offers installed application and Office dependency inventory, direct control of the user's Windows desktop, a lent Chrome profile, and an optional structured terminal (`windows_terminal`). The provider starts without an inbound MCP listener. [Windows availability matrix](WINDOWS_PROVIDER_TOOL_MATRIX.tsv) · [Acceptance report](DEVICE_PROVIDER_ACCEPTANCE.md)
 
 ## Share a Windows computer (new installs and upgrades)
 
@@ -49,7 +49,27 @@ To lend Office COM automation, select **Excel, Word and PowerPoint** and choose 
 
 ## Lend Windows documents
 
-Select **Read files**, choose the folders and authorize the bots in **This computer**. It can inspect an exact document, read UTF-8 text or view a bounded image. Both the device and Core must grant the folder. Use the existing synchronized workspace tools for replicated edits and the Office tools to edit supported native documents. Operators can use the existing Outpost terminal controls. Bot terminal execution requires a signed provider with device-local command and resource enforcement.
+Select **Read files**, choose the folders and authorize the bots in **This computer**. It can inspect an exact document, read UTF-8 text or view a bounded image. Both the device and Core must grant the folder. Use the existing synchronized workspace tools for replicated edits and the Office tools to edit supported native documents. Operators can use the existing Outpost terminal controls. Bot shell execution on Windows uses the separate `windows_terminal` environment below.
+
+## Lend a Windows terminal
+
+`windows_terminal` is a native environment for PowerShell/CMD/Git Bash/WSL on the user's physical Windows PC. It is off until the user selects **Terminal — PowerShell, CMD and installed shells** in **This computer** (or runs `jarvis-engine --device-provider --enable-terminal`) and saves sharing; `--disable-terminal`, deselecting it, **Stop sharing** and pausing all withdraw it. An older Windows app that does not send the terminal fields keeps the saved choice, and Core treats the environment as optional, so older apps still register their four required environments.
+
+| Tool | Behavior |
+| --- | --- |
+| `shell_list` | Installed shells (`powershell` 5.1, `pwsh` 7, `cmd`, Git Bash as `bash` — never WSL's System32 launcher — and `wsl` when a distribution is installed) and the calling bot's jobs. |
+| `shell_run` | One command, waiting 1–900 s (default 120). Returns `exit_code`, `stdout`/`stderr` tails (64 KiB each, with truncation flags), `duration_ms`, `timed_out`, `shell`, `cwd` and `job_id`. A timeout ends the whole process tree and reports `exit_code: null`. |
+| `shell_start` | A background command, or with `interactive: true` a persistent shell session that reads `shell_input`. Returns `job_id` and `pid`. |
+| `shell_status` | `running`, `exited`, `cancelled` or `interrupted`, the exit code and runtime; optionally waits up to 60 s. |
+| `shell_logs` | Combined output from an absolute byte `offset` (≤ 64 KiB per read) with `next_offset` and `eof`, for incremental streaming. |
+| `shell_input` | Writes UTF-8 text to a running job's standard input and can close it. |
+| `shell_cancel` | Ends the job's whole process tree and confirms it is gone. |
+
+Each process is created suspended, assigned to a kill-on-close Windows Job Object and only then resumed, so a timeout, cancellation, Core cancellation of an in-flight `shell_run`, lending withdrawal, session revocation and provider exit all end descendants; `taskkill /T /F` is the fallback if a job cannot be assigned. When a shell exits by itself, programs it deliberately left running (for example a launched app) are released rather than killed. Commands are limited to 32 KiB, `cwd` must be an existing absolute directory (default: the user profile), `env` takes at most 32 string variables, and at most 8 jobs run at once; the last 50 finished jobs are kept. Background output is written to `%LOCALAPPDATA%\Cindro\device-provider\terminal\<job_id>.log` (capped at 8 MiB, keeping the tail) with a `jobs.json` index. PowerShell runs with `-NoProfile -NonInteractive -ExecutionPolicy Bypass` and UTF-8 output; CMD with `/d /s /c`; Git Bash and WSL with `bash -lc`. Jobs are visible only to the bot that started them.
+
+After a provider restart, a job recorded as running whose process no longer exists becomes `interrupted` with `exit_code: null` and the note "provider restarted; outcome unknown — inspect before retrying". Nothing is ever re-run automatically.
+
+Policy classifies `shell.list`, `shell.status` and `shell.logs` as routine reads; `shell.run`, `shell.start`, `shell.input` and `shell.cancel` are high-risk terminal operations that require the normal signed Action approval. Administrator commands (`elevated: true`) additionally require the local **Allow administrator (UAC) requests** opt-in and a real Windows UAC prompt that the user approves on that PC; the provider never runs elevated itself and never bypasses UAC. A declined prompt fails with `local_consent_denied`. Elevated commands take no standard input, are limited to 8 KiB and write one combined output stream.
 
 ## Lend a Chrome profile on Windows
 

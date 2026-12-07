@@ -29,6 +29,7 @@ import win_office
 import win_platform
 from real_desktop_provider import ENVIRONMENT as REAL_ENVIRONMENT, WindowsRealDesktop
 from windows_workspace_files import ENVIRONMENT as WORKSPACE_ENVIRONMENT, WindowsWorkspace
+from windows_terminal_provider import ENVIRONMENT as TERMINAL_ENVIRONMENT, WindowsTerminal
 
 _ENVIRONMENT = "windows_inventory"
 
@@ -168,8 +169,11 @@ class WindowsInventory:
 
 
 class WindowsProvider(WindowsInventory):
-    def __init__(self, config_path: Path, engine: Path | None):
+    def __init__(self, config_path: Path, engine: Path | None, terminal: WindowsTerminal | None = None):
         super().__init__(config_path)
+        # The long-running provider passes one reconciled terminal that outlives
+        # reconnects; catalog-only instances get an inert one (no disk changes).
+        self.terminal = terminal or _terminal(config_path)
         self.real = WindowsRealDesktop(lambda: self._policy("lend_real"),
             office_paths=lambda: office.roots(self._config().get("office_directories")) if self._policy("lend_office")[0] else ())
         self.chrome = WindowsChrome(config_path.parent, _extension_assets(engine), lambda: self._policy("lend_chrome"),
@@ -183,7 +187,8 @@ class WindowsProvider(WindowsInventory):
 
     async def report(self) -> dict:
         report = await super().report()
-        report["environments"].extend([await self.real.report(), await self.chrome.report(), self.workspace.report()])
+        report["environments"].extend([await self.real.report(), await self.chrome.report(), self.workspace.report(),
+                                       self.terminal.report()])
         from computer_use_mcp.browser_bridge import bridge
         _save_config(self.config_path.parent / "status.json", {"updated": time.time(), "pid": os.getpid(), "chrome_connected": bridge.ready,
                      "chrome_state": self.chrome.state(), "chrome_profile_pinned": self.chrome.channel.profile_pinned(),
@@ -199,6 +204,8 @@ class WindowsProvider(WindowsInventory):
             return await self.chrome.invoke(authorization, progress)
         if authorization["args"]["environment"] == WORKSPACE_ENVIRONMENT:
             return await self.workspace.invoke(authorization, progress)
+        if authorization["args"]["environment"] == TERMINAL_ENVIRONMENT:
+            return await self.terminal.invoke(authorization, progress)
         raise ValueError("Unknown Windows provider environment")
 
     async def cancel(self, authorization: dict) -> bool:
@@ -206,6 +213,8 @@ class WindowsProvider(WindowsInventory):
             return await self.real.cancel(authorization)
         if authorization["args"]["environment"] == CHROME_ENVIRONMENT:
             return await self.chrome.cancel(authorization)
+        if authorization["args"]["environment"] == TERMINAL_ENVIRONMENT:
+            return await self.terminal.cancel(authorization)
         return False
 
     async def disconnected(self) -> None:
@@ -215,6 +224,17 @@ class WindowsProvider(WindowsInventory):
     async def revoked(self, session_id: str) -> None:
         await self.real.revoked(session_id)
         await self.chrome.revoked(session_id)
+        await self.terminal.revoked(session_id)
+
+
+def _terminal(config_path: Path, reconcile: bool = False) -> WindowsTerminal:
+    def policy() -> tuple[bool, int]:
+        return WindowsInventory(config_path)._policy("lend_terminal")
+
+    def elevation() -> bool:
+        return WindowsInventory(config_path)._config().get("terminal_elevation") is True
+
+    return WindowsTerminal(policy, elevation, config_path.parent / "terminal", reconcile=reconcile)
 
 
 def _save_config(path: Path, config: dict) -> None:
@@ -259,7 +279,7 @@ async def _test_inventory() -> None:
         engine = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
         full = WindowsProvider(config_path, engine)
         reported = {item["id"]: item for item in (await full.report())["environments"]}
-        if reported.keys() != {_ENVIRONMENT, REAL_ENVIRONMENT, CHROME_ENVIRONMENT, WORKSPACE_ENVIRONMENT}:
+        if reported.keys() != {_ENVIRONMENT, REAL_ENVIRONMENT, CHROME_ENVIRONMENT, WORKSPACE_ENVIRONMENT, TERMINAL_ENVIRONMENT}:
             raise RuntimeError("The packaged provider did not register its execution environments.")
         if any(tool["available"] for item in reported.values() for tool in item["tools"]):
             raise RuntimeError("The packaged provider enabled execution without local lending.")
@@ -400,12 +420,16 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
             raise ValueError("This computer's tools belong to another Core. Turn off sharing there before switching Core.")
         if settings is not None:
             fields = {"enabled", "inventory", "real", "origins", "files", "office", "uploads", "downloads", "directories", "bots"}
+            # Optional so an older paired app's settings (without them) still validate.
+            optional = {"rotate_key", "chrome_access", "terminal", "terminal_elevation"}
             if (not client_id or not isinstance(settings, dict) or not fields <= set(settings) or
-                    set(settings) - fields - {"rotate_key", "chrome_access"}):
+                    set(settings) - fields - optional):
                 raise ValueError("Choose what to share and which bots may use it.")
             if (any(type(settings[k]) is not bool for k in fields - {"origins", "directories", "bots"}) or
-                    ("rotate_key" in settings and type(settings["rotate_key"]) is not bool)):
+                    any(k in settings and type(settings[k]) is not bool for k in optional)):
                 raise ValueError("Invalid sharing switch.")
+            terminal = settings.get("terminal", config.get("lend_terminal") is True if config else False)
+            elevation = terminal and settings.get("terminal_elevation", config.get("terminal_elevation") is True if config else False)
             for key, limit in (("origins", 256), ("directories", 1024), ("bots", 120)):
                 values = settings[key]
                 if (not isinstance(values, list) or len(values) > 32 or
@@ -453,6 +477,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
                           lend_office=settings["office"], office_directories=directories,
                           lend_chrome_uploads=settings["uploads"], chrome_upload_directories=directories,
                           lend_chrome_downloads=settings["downloads"], bots=sorted(set(settings["bots"])),
+                          lend_terminal=terminal, terminal_elevation=elevation,
                           setup_pending=True, setup_revision=config.get("setup_revision", config.get("permission_revision", 0)) + 1,
                           permission_revision=config.get("permission_revision", 0) + 1)
             _save_config(path, config)
@@ -499,6 +524,8 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
               "chrome": config.get("lend_chrome") is True, "chrome_access": access_level(config.get("chrome_access")),
               "files": config.get("lend_workspace") is True, "office": config.get("lend_office") is True,
               "uploads": config.get("lend_chrome_uploads") is True, "downloads": config.get("lend_chrome_downloads") is True,
+              "terminal": config.get("lend_terminal") is True,
+              "terminal_elevation": config.get("lend_terminal") is True and config.get("terminal_elevation") is True,
               "directories": sorted(set(config.get("workspace_directories", []) + config.get("office_directories", []) +
                                         config.get("chrome_upload_directories", []))),
               "bots": config.get("bots", []), "device_id": config["device_id"],
@@ -527,12 +554,14 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
         async def catalog():
             provider = WindowsProvider(path, engine)
             report = await WindowsInventory.report(provider)
-            report["environments"].extend([await provider.real.report(), await provider.chrome.report(start_bridge=False), provider.workspace.report()])
+            report["environments"].extend([await provider.real.report(), await provider.chrome.report(start_bridge=False),
+                                           provider.workspace.report(), provider.terminal.report()])
             return report
         environments = {"windows_inventory": "ask" if result["inventory"] else "off",
                         "windows_real": "ask" if result["real"] else "off",
                         "windows_chrome": "ask" if result["chrome"] else "off",
-                        "windows_workspace": "ask" if result["files"] else "off"}
+                        "windows_workspace": "ask" if result["files"] else "off",
+                        "windows_terminal": "ask" if result["terminal"] else "off"}
         result["registration"] = {"device_id": identity.device_id,
             "public_key": base64.b64encode(identity.private_key.public_key().public_bytes_raw()).decode(),
             "proof": base64.b64encode(identity.private_key.sign(b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode())).decode(),
@@ -570,6 +599,8 @@ def main(argv: list[str]) -> None:
     mode.add_argument("--disable-files", action="store_true")
     mode.add_argument("--enable-office", nargs="+", metavar="FOLDER", help="Lend local directories for desktop Office automation")
     mode.add_argument("--disable-office", action="store_true", help="Stop Windows Office automation lending")
+    mode.add_argument("--enable-terminal", action="store_true", help="Lend PowerShell, CMD and installed shells")
+    mode.add_argument("--disable-terminal", action="store_true", help="Stop Windows terminal lending")
     mode.add_argument("--forget", action="store_true")
     mode.add_argument("--self-test", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
@@ -659,7 +690,7 @@ def main(argv: list[str]) -> None:
     if (options.pause or options.resume or options.enable_real or
             options.disable_real or options.enable_chrome or options.disable_chrome or options.enable_office or options.disable_office or
             options.enable_chrome_uploads or options.disable_chrome_uploads or options.enable_chrome_downloads or options.disable_chrome_downloads or
-            options.enable_files or options.disable_files):
+            options.enable_files or options.disable_files or options.enable_terminal or options.disable_terminal):
         if options.pause or options.resume:
             category, enabled = "paused", options.pause
         elif options.enable_real or options.disable_real:
@@ -672,6 +703,8 @@ def main(argv: list[str]) -> None:
             category, enabled = "lend_chrome_downloads", options.enable_chrome_downloads
         elif options.enable_files or options.disable_files:
             category, enabled = "lend_workspace", bool(options.enable_files)
+        elif options.enable_terminal or options.disable_terminal:
+            category, enabled = "lend_terminal", options.enable_terminal
         else:
             category, enabled = "lend_office", bool(options.enable_office)
         changes = {category: enabled}
@@ -716,9 +749,11 @@ def main(argv: list[str]) -> None:
                 await _recover_rotation(path, pending, current)
                 await asyncio.sleep(5)
 
+        terminal = _terminal(path, reconcile=True)
+
         async def run_connection(current: dict) -> bool:
             identity = _load_identity(current)
-            device = WindowsProvider(path, engine)
+            device = WindowsProvider(path, engine, terminal)
             runner = asyncio.create_task(serve(current["core_url"], identity, device, journal))
             try:
                 while not runner.done():
@@ -748,4 +783,5 @@ def main(argv: list[str]) -> None:
         try:
             asyncio.run(run())
         finally:
+            terminal.close()
             journal.close()

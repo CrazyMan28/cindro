@@ -2393,6 +2393,35 @@ User doc: the Chrome paragraphs in [`docs/DEVICE_PROVIDERS.md`](docs/DEVICE_PROV
   `CINDRO_TEST_CHROMIUM` points at Chrome for Testing (branded Chrome ignores `--load-extension`). On Windows run it
   with `--basetemp` outside `AppData`, or the upload fixture is refused as a protected path.
 
+## New subsystems (2026-12-07) — `windows_terminal` device-provider environment
+
+Doc: [`docs/DEVICE_PROVIDERS.md`](docs/DEVICE_PROVIDERS.md) "Lend a Windows terminal". Code:
+`windows/engine/windows_terminal_provider.py` (tests: `windows/engine/tests/test_windows_terminal_provider.py`, real
+processes, Windows only).
+
+- **Optional environment, both directions.** Core (`configureOwnDeviceProvider`) requires the four original Windows
+  environments and *allows* `windows_terminal`; an older Windows app omits it and still registers. `_desktop_setup`
+  treats `terminal`/`terminal_elevation` as optional settings fields and keeps the saved choice when an older GUI
+  omits them. A *new* Windows app against an *old* Core fails with `bad_catalog` (old Core required an exact set) —
+  update Core first.
+- **Job Object, not taskkill.** Shells are spawned `CREATE_SUSPENDED`, assigned to a kill-on-close Job Object, then
+  resumed with `NtResumeProcess` (Popen exposes no thread handle). Timeout/cancel/withdrawal use
+  `TerminateJobObject` and confirm `ActiveProcesses == 0`; `taskkill /T /F` is only the fallback. A shell that exits
+  normally has kill-on-close *cleared* before its handle closes, so launched apps survive.
+- **One terminal instance per provider process.** `main()` builds it once (`_terminal(path, reconcile=True)`) and
+  passes it to every `WindowsProvider` across reconnects; a fresh instance per connection would drop the job handles
+  (kill-on-close) and lose the jobs. Catalog-only instances (`_desktop_setup`, `--self-test`) never reconcile or
+  write `jobs.json`.
+- **The command travels in `CINDRO_SHELL_COMMAND`** (PowerShell `Invoke-Expression`, bash `eval`, WSL via `WSLENV`),
+  never re-quoted on a command line; CMD gets it verbatim after `/d /s /c`. Interactive PowerShell does NOT use
+  `-Command -` (it decodes stdin with the startup OEM code page); it runs an encoded UTF-8 read/parse loop.
+- **Elevation** = ShellExecuteEx `runas` of the same engine with `--terminal-elevated-runner <base64 spec>`
+  (dispatched in `server_windows.main`). The runner creates its log/exit files with `CREATE_NEW` and checks the final
+  path (no pre-placed links/junctions), and stops on a `<job>.cancel` file because the unelevated provider cannot
+  terminate an elevated tree. UAC decline → `OperationRefused("local_consent_denied")`.
+- **Withdrawal kills running jobs** on the next `report()` heartbeat (lending off, paused or `setup_pending`), so
+  saving any sharing change ends terminal jobs, matching "Changing capabilities or bots ends active control sessions".
+
 ## Conventions
 
 - C++: match surrounding Qt style; logic in `core` with a `core/tests` ctest; daemon/desktop stay thin.

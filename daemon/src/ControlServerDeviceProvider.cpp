@@ -49,6 +49,10 @@ bool knownDesktopTool(const QString &name)
         QSet<QString> result;
         for (const auto &entry : QJsonDocument::fromJson(kDesktopToolCatalog).array())
             result.insert(entry.toObject().value(QStringLiteral("name")).toString());
+        // windows_terminal: shell.list/status/logs classify as routine reads;
+        // run/start/input/cancel stay terminal-group mutations (PolicyEngine).
+        for (const auto *shell : {"shell_list", "shell_run", "shell_start", "shell_status", "shell_logs", "shell_input", "shell_cancel"})
+            result.insert(QLatin1String(shell));
         return result;
     }();
     return names.contains(name);
@@ -593,6 +597,11 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
                 else if (environmentId == QStringLiteral("windows_chrome"))
                     environment.insert(QStringLiteral("consent_tool"), remotePrefix + QStringLiteral("browser_lend_begin"));
             }
+            if (report.value(QStringLiteral("provider")) == QStringLiteral("windows") &&
+                environmentId == QStringLiteral("windows_terminal"))
+                environment.insert(QStringLiteral("description"), QStringLiteral(
+                    "PowerShell/CMD/Git Bash/WSL on the user's physical Windows PC (shell_run, shell_start, shell_logs). "
+                    "Commands run with the user's rights; administrator elevation needs the user's local opt-in and a UAC approval."));
             environment.insert(QStringLiteral("ready_tools"), environmentReady);
             environment.insert(QStringLiteral("label"), environmentLabel(environmentId));
             readyTools += environmentReady;
@@ -743,8 +752,10 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
     const auto report = deviceProviderReport(p.value(QStringLiteral("report")).toObject());
     if (!report || report->value(QStringLiteral("provider")) != QStringLiteral("windows"))
         return fail("bad_catalog", "The installed Windows engine returned an invalid capability catalog.");
-    static const QSet<QString> known{QStringLiteral("windows_inventory"), QStringLiteral("windows_real"),
+    static const QSet<QString> required{QStringLiteral("windows_inventory"), QStringLiteral("windows_real"),
         QStringLiteral("windows_chrome"), QStringLiteral("windows_workspace")};
+    // Optional native environments: older Windows apps omit them, newer ones add them.
+    static const QSet<QString> known = required + QSet<QString>{QStringLiteral("windows_terminal")};
     QSet<QString> reported;
     for (const auto &value : report->value(QStringLiteral("environments")).toArray()) {
         const auto environment = value.toObject();
@@ -755,7 +766,7 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
             return fail("bad_catalog", "Windows desktop and Chrome environments must preserve their local consent boundary.");
         reported.insert(id);
     }
-    if (reported != known)
+    if (!reported.contains(required) || !known.contains(reported))
         return fail("bad_catalog", "Update the Windows app to provide its complete supported capability catalog.");
     const auto hash = deviceProviderManifestHash(*report);
     const auto choiceHash = ActionCanon::hash(QJsonObject{{QStringLiteral("enabled"), p.value(QStringLiteral("enabled"))},
@@ -1015,7 +1026,10 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
             {QStringLiteral("invocation_tool"), remotePrefix + QStringLiteral("execute_tool")},
             {QStringLiteral("guidance"), QStringLiteral("Select an authorized device environment, then use these exact schemas through remote__execute_tool. "
                 "For windows_real request local consent with real_desktop_begin, then bind the foreground window before input and end with real_desktop_end. "
-                "For windows_chrome use browser_lend_begin and browser_lend_end. Wait for completed Actions; never ask the user to approve a prompt you have not initiated.")}});
+                "For windows_chrome use browser_lend_begin and browser_lend_end. "
+                "windows_terminal is PowerShell/CMD/Git Bash/WSL on the user's physical Windows PC: use shell_list to see installed shells, "
+                "shell_run for one command, or shell_start with shell_logs/shell_status/shell_input/shell_cancel for long or interactive jobs. "
+                "Wait for completed Actions; never ask the user to approve a prompt you have not initiated.")}});
     }
     if (tool == QStringLiteral("execute_tool")) {
         const auto name = args.take(QStringLiteral("tool"));

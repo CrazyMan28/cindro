@@ -60,7 +60,8 @@ ColumnLayout {
         bridge.windowsProviderSetup({enabled: enabledSharing.checked, inventory: inventory.checked,
             real: real.checked, origins: urls.length ? urls.split(/\s+/) : [],
             files: files.checked, office: office.checked, uploads: uploads.checked,
-            downloads: downloads.checked, directories: folders, bots: selectedBots, rotate_key: rotateKey === true,
+            downloads: downloads.checked, terminal: terminal.checked, terminal_elevation: terminal.checked && terminalElevation.checked,
+            directories: folders, bots: selectedBots, rotate_key: rotateKey === true,
             chrome_access: chromeAccess})
     }
     Component.onCompleted: if (bridge.connected) refresh()
@@ -85,6 +86,8 @@ ColumnLayout {
             office.checked = status.office === true
             uploads.checked = status.uploads === true
             downloads.checked = status.downloads === true
+            terminal.checked = status.terminal === true
+            terminalElevation.checked = status.terminal_elevation === true
             sharing.folders = status.directories || []
             // Current Core grants are authoritative after a remote revocation.
             const device = sharing.device
@@ -126,6 +129,10 @@ ColumnLayout {
         Layout.fillWidth: true; enabled: enabledSharing.checked && !sharing.busy && !sharing.local.other_core
         CindroCheckBox { id: inventory; objectName: "sharing_inventory"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapText: true; text: qsTr("Installed applications and Office availability"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
         CindroCheckBox { id: real; objectName: "sharing_real"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapText: true; text: qsTr("Desktop, screenshots, keyboard, mouse and UI Automation (ask me locally)"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
+        CindroCheckBox { id: terminal; objectName: "sharing_terminal"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapText: true; text: qsTr("Terminal — PowerShell, CMD and installed shells"); onCheckedChanged: { if (!sharing.applyingState) { sharing.edited = true; if (!checked) terminalElevation.checked = false } } }
+        CindroCheckBox { id: terminalElevation; objectName: "sharing_terminal_elevation"; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.leftMargin: 24; wrapText: true; enabled: terminal.checked; text: qsTr("Allow administrator (UAC) requests"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
+        Text { Layout.fillWidth: true; Layout.leftMargin: 24; wrapMode: Text.WordWrap; color: Tokens.mut; visible: terminal.checked
+            text: qsTr("Commands run with your Windows account’s rights. Administrator commands still show a Windows UAC prompt here that you must approve.") }
         Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("Chrome access"); color: Tokens.fg; font.bold: true }
         Flow {
             objectName: "sharingChromeAccess"; Layout.fillWidth: true; spacing: 6

@@ -180,7 +180,7 @@ def test_onboarding_content_fits_and_scrolls(view, width, height):
         window.rootObject().width(),
         sharing.width(),
     )
-    for name in ("inventory", "real", "office", "uploads", "downloads"):
+    for name in ("inventory", "real", "terminal", "terminal_elevation", "office", "uploads", "downloads"):
         checkbox = sharing.findChild(QQuickItem, "sharing_" + name)
         assert checkbox and checkbox.property("wrapText")
         assert checkbox.width() <= sharing.width() + 1
@@ -339,3 +339,25 @@ def test_connect_chrome_card_shows_local_connection_separately(view):
     # Locally connected is not the same as usable by bots: Core still has to make it available.
     assert "Extension connected: yes" in text and "Available to bots: no" in text
     assert sharing.property("chromeUnavailableReason")
+
+
+def test_terminal_and_elevation_toggles_reach_save(view):
+    _, sharing, bridge = view
+    terminal = sharing.findChild(QObject, "sharing_terminal")
+    elevation = sharing.findChild(QObject, "sharing_terminal_elevation")
+    assert terminal.property("checked") is False and elevation.property("enabled") is False
+    terminal.setProperty("checked", True)
+    QTest.qWait(20)
+    assert elevation.property("enabled") is True
+    elevation.setProperty("checked", True)
+    assert QMetaObject.invokeMethod(sharing, "save", Q_ARG("QVariant", False))
+    assert bridge.calls[-1]["terminal"] is True and bridge.calls[-1]["terminal_elevation"] is True
+    bridge.windowsProviderSetupResult.emit({"enabled": True, "terminal": True, "terminal_elevation": True}, "")
+    QTest.qWait(20)
+    assert sharing.property("busy") is False
+    assert terminal.property("checked") is True and elevation.property("checked") is True
+    terminal.setProperty("checked", False)  # elevation never outlives terminal sharing
+    QTest.qWait(20)
+    assert elevation.property("checked") is False
+    assert QMetaObject.invokeMethod(sharing, "save", Q_ARG("QVariant", False))
+    assert bridge.calls[-1]["terminal"] is False and bridge.calls[-1]["terminal_elevation"] is False

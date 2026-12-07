@@ -97,7 +97,7 @@ def test_entire_windows_catalog_is_preserved(setup):
     path, pending, request, settings = setup
     reply = provider._desktop_setup(path, pending, None, request | {"settings": settings})
     catalog = {env["id"]: {tool["name"] for tool in env["tools"]} for env in reply["registration"]["report"]["environments"]}
-    assert set(catalog) == {"windows_inventory", "windows_real", "windows_chrome", "windows_workspace"}
+    assert set(catalog) == {"windows_inventory", "windows_real", "windows_chrome", "windows_workspace", "windows_terminal"}
     assert {"desktop_screenshot", "mouse_click", "key_press", "ui_tree", "screen_ocr", "sheet_read_range", "word_insert", "excel_read_range"} <= catalog["windows_real"]
     assert {"browser_lend_begin", "browser_click", "browser_screenshot", "browser_upload", "browser_download"} <= catalog["windows_chrome"]
     assert sum(map(len, catalog.values())) >= 118
@@ -289,3 +289,30 @@ def test_local_chrome_status_is_reported_from_the_running_provider(setup):
     assert provider._desktop_setup(path, pending, None, request)["chrome_connected"] is True
     provider._save_config(path.parent / "status.json", {"updated": 0, "chrome_connected": True})
     assert provider._desktop_setup(path, pending, None, request)["chrome_connected"] is False
+
+
+def test_terminal_sharing_is_optional_and_gated(setup):
+    path, pending, request, settings = setup
+    # An older paired app sends no terminal fields; that still validates and lends nothing.
+    staged = provider._desktop_setup(path, pending, None, request | {"settings": settings})
+    assert staged["terminal"] is False and staged["terminal_elevation"] is False
+    assert staged["registration"]["environments"]["windows_terminal"] == "off"
+    terminal = {env["id"]: env for env in staged["registration"]["report"]["environments"]}["windows_terminal"]
+    assert terminal["type"] == "native" and not any(tool["available"] for tool in terminal["tools"])
+    provider._desktop_setup(path, pending, None, request | {"ack_revision": staged["revision"]})
+    enabled = provider._desktop_setup(path, pending, None, request | {"settings": settings | {"terminal": True, "terminal_elevation": True}})
+    assert enabled["terminal"] and enabled["terminal_elevation"]
+    assert enabled["registration"]["environments"]["windows_terminal"] == "ask"
+    config = provider._read_config(path)
+    assert config["lend_terminal"] is True and config["terminal_elevation"] is True
+    provider._desktop_setup(path, pending, None, request | {"ack_revision": enabled["revision"]})
+    # Omitting the fields (older app) keeps the saved choice rather than silently changing it.
+    kept = provider._desktop_setup(path, pending, None, request | {"settings": settings})
+    assert kept["terminal"] and kept["terminal_elevation"]
+    # Elevation is never kept without terminal lending.
+    off = provider._desktop_setup(path, pending, None, request | {"settings": settings | {"terminal": False, "terminal_elevation": True}})
+    assert not off["terminal"] and not off["terminal_elevation"]
+    assert provider._read_config(path)["terminal_elevation"] is False
+    for patch in ({"terminal": "yes"}, {"terminal_elevation": 1}):
+        with pytest.raises(ValueError):
+            provider._desktop_setup(path, pending, None, request | {"settings": settings | patch})
