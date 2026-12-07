@@ -39,6 +39,15 @@ PINNED="2.1.112"
 PIN_DIR="${CINDRO_GUARD_PIN_DIR:-/opt/cindro/claude-code-${PINNED}}"
 PKG_DIR="${CINDRO_GUARD_PKG_DIR:-$PIN_DIR/node_modules/@anthropic-ai/claude-code}"
 REAL="${CINDRO_GUARD_REAL:-$PIN_DIR/node_modules/.bin/claude}"
+# Fedora 44's default Node 22 (nodejs22 22.23) segfaults in Claude Code 2.1.112's
+# interactive screens (setup-token, doctor, the TUI): sign-in could never finish.
+# Run the pinned CLI on Node 24 when it is installed (the installer adds nodejs24).
+NODE="${CINDRO_GUARD_NODE-}"
+if [ -z "${CINDRO_GUARD_NODE+x}" ] && [ -x /usr/bin/node-24 ]; then NODE=/usr/bin/node-24; fi
+real_cmd() { # the pinned CLI, on the chosen Node
+  if [ -n "$NODE" ]; then RUN_REAL=("$NODE" "$(readlink -f "$REAL")"); else RUN_REAL=("$REAL"); fi
+}
+real_cmd
 CLAUDE_DIR="${CINDRO_GUARD_CLAUDE_DIR:-/srv/cindro/state/claude}"
 SECRETS_DIR="${CINDRO_GUARD_SECRETS_DIR:-/srv/cindro/state/config}"
 AUDIT_LOG="${CINDRO_GUARD_AUDIT_LOG:-/srv/cindro/state/audit/claude-guard.jsonl}"
@@ -80,7 +89,7 @@ refuse() { # refuse <reason> [version]
 # --- rule 1: the pinned binary, and nothing else ---------------------------------
 read_real_version() { # sets RAW_VERSION, VERSION_RC, PARSED_VERSION
   PARSED_VERSION=""
-  RAW_VERSION="$(DISABLE_AUTOUPDATER=1 CLAUDE_CONFIG_DIR="$CLAUDE_DIR" timeout "$VERSION_TIMEOUT" "$REAL" --version 2>&1 </dev/null)"
+  RAW_VERSION="$(DISABLE_AUTOUPDATER=1 CLAUDE_CONFIG_DIR="$CLAUDE_DIR" timeout "$VERSION_TIMEOUT" "${RUN_REAL[@]}" --version 2>&1 </dev/null)"
   VERSION_RC=$?
   RAW_VERSION="${RAW_VERSION%%$'\n'*}"
   [ "$VERSION_RC" -eq 0 ] || return 1
@@ -268,7 +277,7 @@ login() { # the one interactive flow: claude setup-token, then store the token 0
   echo "claude-guard: running 'claude setup-token' for the SERVER's own login." >&2
   echo "claude-guard: never copy a laptop ~/.claude here; this login belongs to cindro-core only." >&2
   sandbox_args login
-  "$BWRAP" "${SANDBOX_ARGS[@]}" -- "$REAL" setup-token || { echo "claude-guard: setup-token failed" >&2; return 1; }
+  "$BWRAP" "${SANDBOX_ARGS[@]}" -- "${RUN_REAL[@]}" setup-token || { echo "claude-guard: setup-token failed" >&2; return 1; }
   local tok=""
   printf 'Paste the token that setup-token printed (input hidden): ' >&2
   IFS= read -rs tok </dev/tty || true
@@ -323,7 +332,7 @@ login_session() { # the in-app sign-in: setup-token on a PTY, stdio piped to jar
   command -v python3 >/dev/null 2>&1 || { echo "claude-guard: python3 is required for in-app sign-in" >&2; return 1; }
   audit "claude.login" "setup-token-session" "$1"
   sandbox_args login
-  "$BWRAP" "${SANDBOX_ARGS[@]}" -- python3 -c "$PTY_HELPER" "$REAL" setup-token
+  "$BWRAP" "${SANDBOX_ARGS[@]}" -- python3 -c "$PTY_HELPER" "${RUN_REAL[@]}" setup-token
 }
 
 # store_token TOKEN VERSION: validate shape, store 0600 atomically.
@@ -376,7 +385,7 @@ main() {
   export CLAUDE_CODE_OAUTH_TOKEN
   audit "claude.launch" "ok" "$version"
   sandbox_args launch
-  exec "$BWRAP" "${SANDBOX_ARGS[@]}" -- "$REAL" "$@"
+  exec "$BWRAP" "${SANDBOX_ARGS[@]}" -- "${RUN_REAL[@]}" "$@"
 }
 
 main "$@"

@@ -62,7 +62,7 @@ guard() { # guard <args...>; sets RC, ERR
     CINDRO_GUARD_PIN_DIR="$T/pin" CINDRO_GUARD_CLAUDE_DIR="$T/claude" \
     CINDRO_GUARD_SECRETS_DIR="$T/nonexistent" CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" \
     CINDRO_GUARD_BWRAP="$T/bin/bwrap" CINDRO_GUARD_SYSLOG=0 CINDRO_GUARD_VERSION_TIMEOUT=5 \
-    CINDRO_FAKE_BWRAP_LOG="$T/bwrap.args" ANTHROPIC_API_KEY="must-be-dropped" \
+    CINDRO_FAKE_BWRAP_LOG="$T/bwrap.args" ANTHROPIC_API_KEY="must-be-dropped" CINDRO_GUARD_NODE="${FAKE_NODE-}" \
     bash "$GUARD" "$@" 2>&1 >/dev/null)"
   RC=$?
   [ $VERBOSE -eq 1 ] && [ -n "$ERR" ] && printf '        guard: %s\n' "$ERR"
@@ -134,21 +134,21 @@ guard -p hi; expect_refused "config dir is a symlink" "config_dir_is_symlink"; r
 setup "2.1.112 (Claude Code)"
 ERR="$(env PATH="/usr/bin:/bin" CINDRO_GUARD_PIN_DIR="$T/pin" CINDRO_GUARD_CLAUDE_DIR="$T/claude" \
   CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" CINDRO_GUARD_BWRAP="$T/no-such-bwrap" CINDRO_GUARD_SYSLOG=0 \
-  bash "$GUARD" -p hi 2>&1 >/dev/null)"; RC=$?
+  CINDRO_GUARD_NODE= bash "$GUARD" -p hi 2>&1 >/dev/null)"; RC=$?
 expect_refused "no bubblewrap" "no_sandbox:bwrap_missing"
 
 # --- self-test reports, launches nothing -------------------------------------------------
 setup "2.1.113 (Claude Code)"
 OUT="$(env PATH="$T/bin:/usr/bin:/bin" CINDRO_GUARD_PIN_DIR="$T/pin" CINDRO_GUARD_CLAUDE_DIR="$T/claude" \
   CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" CINDRO_GUARD_BWRAP="$T/bin/bwrap" CINDRO_GUARD_SYSLOG=0 \
-  bash "$GUARD" --self-test 2>/dev/null)"; RC=$?
+  CINDRO_GUARD_NODE= bash "$GUARD" --self-test 2>/dev/null)"; RC=$?
 if [ $RC -ne 0 ] && [[ "$OUT" == *'"binary":"version_mismatch:2.1.113"'* ]] && [[ "$OUT" == *'"ok":false'* ]] && [ ! -e "$T/ran" ]; then
   ok "--self-test flags 2.1.113 and runs nothing"
 else bad "--self-test flags 2.1.113" "rc=$RC out=$OUT"; fi
 setup "2.1.112 (Claude Code)"
 OUT="$(env PATH="$T/bin:/usr/bin:/bin" CINDRO_GUARD_PIN_DIR="$T/pin" CINDRO_GUARD_CLAUDE_DIR="$T/claude" \
   CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" CINDRO_GUARD_BWRAP="$T/bin/bwrap" CINDRO_GUARD_SYSLOG=0 \
-  bash "$GUARD" --self-test 2>/dev/null)"; RC=$?
+  CINDRO_GUARD_NODE= bash "$GUARD" --self-test 2>/dev/null)"; RC=$?
 if [ $RC -eq 0 ] && [[ "$OUT" == *'"ok":true'* ]] && [ ! -e "$T/ran" ]; then
   ok "--self-test passes for the pinned install"
 else bad "--self-test passes for the pinned install" "rc=$RC out=$OUT"; fi
@@ -197,13 +197,13 @@ else bad "--login without a terminal" "rc=$RC err=$ERR"; fi
 setup "2.1.112 (Claude Code)"; rm -f "$T/claude/oauth_token"
 ERR="$(printf 'sk-ant-oat01-NEWTOKENvalue_0123456789abcdef\n' | env PATH="$T/bin:/usr/bin:/bin" CINDRO_GUARD_PIN_DIR="$T/pin" \
   CINDRO_GUARD_CLAUDE_DIR="$T/claude" CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" CINDRO_GUARD_BWRAP="$T/bin/bwrap" \
-  CINDRO_GUARD_SYSLOG=0 bash "$GUARD" --store-token 2>&1 >/dev/null)"; RC=$?
+  CINDRO_GUARD_SYSLOG=0 CINDRO_GUARD_NODE= bash "$GUARD" --store-token 2>&1 >/dev/null)"; RC=$?
 if [ "$RC" -eq 0 ] && [ "$(cat "$T/claude/oauth_token")" = "sk-ant-oat01-NEWTOKENvalue_0123456789abcdef" ] \
    && [ "$(stat -c %a "$T/claude/oauth_token")" = 600 ]; then ok "--store-token stores a setup token 0600"
 else bad "--store-token stores a setup token" "rc=$RC err=$ERR"; fi
 ERR="$(printf 'not-a-token\n' | env PATH="$T/bin:/usr/bin:/bin" CINDRO_GUARD_PIN_DIR="$T/pin" \
   CINDRO_GUARD_CLAUDE_DIR="$T/claude" CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" CINDRO_GUARD_BWRAP="$T/bin/bwrap" \
-  CINDRO_GUARD_SYSLOG=0 bash "$GUARD" --store-token 2>&1 >/dev/null)"; RC=$?
+  CINDRO_GUARD_SYSLOG=0 CINDRO_GUARD_NODE= bash "$GUARD" --store-token 2>&1 >/dev/null)"; RC=$?
 if [ "$RC" -ne 0 ] && [ "$(cat "$T/claude/oauth_token")" = "sk-ant-oat01-NEWTOKENvalue_0123456789abcdef" ]; then
   ok "--store-token refuses something that is not a setup token"
 else bad "--store-token refuses a non-token" "rc=$RC"; fi
@@ -212,9 +212,21 @@ else bad "--store-token refuses a non-token" "rc=$RC"; fi
 setup "2.1.112 (Claude Code)"; printf '#!/usr/bin/env bash\necho "bwrap: Can'"'"'t find source path /home/x: Permission denied" >&2; exit 1\n' > "$T/bin/badbwrap"; chmod +x "$T/bin/badbwrap"
 OUT="$(env PATH="$T/bin:/usr/bin:/bin" CINDRO_GUARD_PIN_DIR="$T/pin" CINDRO_GUARD_CLAUDE_DIR="$T/claude" \
   CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" CINDRO_GUARD_BWRAP="$T/bin/badbwrap" CINDRO_GUARD_SYSLOG=0 \
-  bash "$GUARD" --self-test 2>/dev/null)"; RC=$?
+  CINDRO_GUARD_NODE= bash "$GUARD" --self-test 2>/dev/null)"; RC=$?
 if [ $RC -ne 0 ] && [[ "$OUT" == *'"sandbox":"sandbox_probe_failed:'* ]]; then ok "--self-test catches a sandbox that cannot start"
 else bad "--self-test catches a broken sandbox" "rc=$RC out=$OUT"; fi
+
+# --- the pinned CLI runs on the configured Node (Fedora's Node 22 segfaults in setup-token) ----
+setup "2.1.112 (Claude Code)"
+printf '#!/usr/bin/env bash
+echo "NODE $*" >> "%s/node.log"
+exec bash "$@"
+' "$T" > "$T/bin/node24"; chmod +x "$T/bin/node24"
+rm -f "$T/node.log"; FAKE_NODE="$T/bin/node24" guard -p hi
+if [ "$RC" -eq 0 ] && grep -q '^RAN -p hi ' "$T/ran" 2>/dev/null && grep -q "^NODE $T/pin/node_modules/@anthropic-ai/claude-code/cli.js --version" "$T/node.log"    && grep -q "^NODE $T/pin/node_modules/@anthropic-ai/claude-code/cli.js -p hi" "$T/node.log"; then
+  ok "the pinned CLI is version-checked and launched through the configured Node"
+else bad "pinned CLI runs on the configured Node" "rc=$RC log=$(cat "$T/node.log" 2>/dev/null | tr '
+' '|') err=$ERR"; fi
 
 echo "server Claude guard: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

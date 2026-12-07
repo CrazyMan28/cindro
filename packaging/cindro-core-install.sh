@@ -522,6 +522,9 @@ PKGS=(
   # runtime for jarvisd / cindro (Qt from the AppImage; these are host-provided libs)
   qt6-qtbase qt6-qtwebsockets libsodium qrencode qrencode-libs libsecret sqlite openssl
   python3 python3-pip nodejs npm git curl jq tar xz bubblewrap socat qemu-guest-agent syncthing
+  # Node 24 runs the pinned Claude Code: Fedora 44's default Node 22 segfaults in its
+  # interactive screens (claude setup-token), so the server could never sign in.
+  nodejs24
   dbus-daemon   # dbus-run-session: KDE apps in a bot desktop get their own session bus
   # bubblewrap (above) also sandboxes hooks (E44.05); age encrypts backups (E07.04);
   # polkit lets the cindro watchdog restart exactly cindro-jarvisd.service
