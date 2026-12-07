@@ -127,6 +127,10 @@ async def run(daemon, server):
     adm = await control(daemon)
     eng = await control(daemon, daemon.engine_token())
     await adm.call("policy.mode.set", {"mode": "Auto"})
+    # Default quiet hours (22:00-07:00) defer teammate wakes, so a woken bot would
+    # have no active task and its tool calls are refused: run time-independently.
+    quiet = await adm.call("proactive.set", {"quiet_start": "", "quiet_end": ""})
+    assert quiet.get("quiet_start") == quiet.get("quiet_end") == "", quiet
     state = await start(adm, False)
     sid = state["session_id"]
     phone = await approval_phone(daemon, adm, "native-capabilities-phone")
