@@ -921,13 +921,17 @@ apply_services() {
   for service in cindro-jarvisd.service cindro-outpost.service; do
     systemctl is-active --quiet "$service" 2>/dev/null && running+=("$service")
   done
-  run systemctl enable --now "${SERVICES[@]}" || return 1
+  local started=0
+  run systemctl enable --now "${SERVICES[@]}" || started=1
   if [ "${#running[@]}" -gt 0 ] && [ "$(state_get runtime.restart)" = pending ]; then
     # A still-running old daemon does not become updated merely because the
-    # symlink changed. Restart only these Core services, after helpers/units.
+    # symlink changed. Restart only these Core services, after helpers/units --
+    # even when another service failed to start, or an upgrade would leave the
+    # old jarvisd running while reporting only the unrelated failure.
     run systemctl restart "${running[@]}" || return 1
   fi
   state_set runtime.restart "done"
+  return "$started"
 }
 
 desc_pairing() { echo "print the laptop Outpost one-liner and the phone pairing QR (devices.pair_start)"; }
