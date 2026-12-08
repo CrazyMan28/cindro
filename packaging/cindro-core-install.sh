@@ -539,6 +539,7 @@ PKGS=(
   dolphin konsole kate okular gwenview ark breeze-icon-theme plasma-breeze kde-cli-tools
   chromium google-noto-sans-fonts dejavu-sans-fonts
   at-spi2-core tesseract tesseract-langpack-eng
+  ffmpeg-free   # video_* tools: frames and audio for watching videos (yt-dlp ships with the engine)
   libreoffice-calc libreoffice-writer libreoffice-impress libreoffice-pyuno libreoffice-gtk3
 )
 desc_packages() { echo "Fedora packages: runtime, headless Sway, desktop applications, OCR, accessibility, and office automation"; }

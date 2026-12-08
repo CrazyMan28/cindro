@@ -591,7 +591,12 @@ bool ControlServer::enqueueStructuredEvent(const QString &sid, const QString &ke
     a.taskId = id;
     a.tool = QStringLiteral("core.event");
     a.status = QStringLiteral("completed");
-    a.continuation = QStringLiteral("notify");
+    // An event that resumes the bot's own task (a helper it started finished)
+    // continues the conversation like any awaited result; other events notify.
+    // Hard-coding notify left worker.completed parked behind background
+    // admission and quiet hours, so the parent never heard back.
+    a.continuation = event.value(QStringLiteral("continuation")).toString() == QStringLiteral("wait")
+        ? QStringLiteral("wait") : QStringLiteral("notify");
     a.createdAt = QDateTime::currentMSecsSinceEpoch();
     a.updatedAt = a.createdAt;
     a.result = redactNativeToolResult(event);

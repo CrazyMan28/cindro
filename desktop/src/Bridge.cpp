@@ -4175,6 +4175,10 @@ QVariantList Bridge::buildSubAgentTree(const QVariantList &sessions) const
         row.insert(QStringLiteral("status"), s.value(QStringLiteral("state")));
         row.insert(QStringLiteral("depth"), depth);
         row.insert(QStringLiteral("parent"), s.value(QStringLiteral("parent_session_id")));
+        row.insert(QStringLiteral("updated"), s.value(QStringLiteral("updated")));
+        row.insert(QStringLiteral("standing_bot_id"), s.value(QStringLiteral("standing_bot_id")));
+        row.insert(QStringLiteral("parent_bot"), byId.value(s.value(QStringLiteral("parent_session_id")).toString())
+                                                     .value(QStringLiteral("standing_bot_id")));
         rows << row;
         const QStringList kids = children.value(id);
         for (int i = kids.size() - 1; i >= 0; --i)

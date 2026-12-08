@@ -918,11 +918,15 @@ Item {
                 // fresh chat (sessionId "") matched every root session ("" == "")
                 // and listed ALL chats as subagents (jarvis#72).
                 if (rparent.length > 0 && rparent === ("" + bridge.sessionId)) {
-                    var rstatus = "" + (r.status !== undefined ? r.status : "")
-                    // Subagents DISAPPEAR when done: only live (or failed) children
-                    // stay in the pop-out. A finished run already reported back into
-                    // this transcript as a [SUBAGENT DONE] summary turn (jarvis#72).
-                    if (rstatus === "running" || rstatus === "starting" || rstatus === "error")
+                    var raw = "" + (r.status !== undefined ? r.status : "")
+                    // Core helpers report worker_* states: map them so a running,
+                    // failed or finished helper shows instead of vanishing.
+                    var rstatus = raw === "waiting_action" ? "running" : raw === "worker_failed" ? "error"
+                                : raw === "worker_complete" ? "done" : raw
+                    var updated = Number(r.updated || 0)
+                    if (updated > 0 && updated < 1e12) updated *= 1000
+                    var recent = updated > 0 && Date.now() - updated < 30 * 60000
+                    if (rstatus === "running" || rstatus === "starting" || rstatus === "error" || recent)
                         kids.push({
                             "id": rid,
                             "title": "" + (r.title !== undefined ? r.title : ""),

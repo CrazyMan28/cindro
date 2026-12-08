@@ -63,6 +63,13 @@ Item {
         else
             openError = "Connect to cindro-core to open this conversation."
     }
+    // Session tree for the Helpers list; refreshed while this page is open.
+    property var helperRows: []
+    Timer {
+        interval: 3000; repeat: true; triggeredOnStart: true
+        running: page.active && bridge.connected && !page.demo
+        onTriggered: bridge.loadSubAgentTree()
+    }
     function togglePin(id) {
         var p = pins.slice(); var i = p.indexOf(id)
         if (i >= 0) p.splice(i, 1); else p.push(id)
@@ -86,6 +93,7 @@ Item {
             }
         }
         function onTeamChanged() { bridge.teamCall("bots.list", {}) }
+        function onSubAgentTree(rows) { page.helperRows = rows }
         function onTeamResult(method, result, error) {
             if (method === "bots.list" && !error) {
                 page.bots = result.bots || []
@@ -190,6 +198,13 @@ Item {
                             MouseArea { id: rowMa; anchors.fill: parent; anchors.rightMargin: 30; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                         onClicked: page.pick(modelData.id) }
                         }
+                    }
+                    // Helpers (temporary workers) bots started, live.
+                    HelpersList {
+                        Layout.fillWidth: true
+                        bots: page.bots
+                        rows: page.helperRows
+                        onOpenHelper: function (sid) { bridge.openSession(sid) }
                     }
                 }
             }
