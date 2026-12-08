@@ -1167,9 +1167,22 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         return remoteError("target_changed", "Select this exact remote target before continuing.");
     const auto descriptor = findTool(environment, tool);
     const auto pin = m_toolPins.value(pinKey(id)).toObject();
-    if (descriptor.isEmpty() || pin.value(QStringLiteral("schema_hash")) != deviceProviderManifestHash(report) ||
-        args.value(QStringLiteral("schema_hash")) != deviceProviderToolHash(descriptor))
+    if (descriptor.isEmpty() || pin.value(QStringLiteral("schema_hash")) != deviceProviderManifestHash(report))
         return remoteError("catalog_changed", "The tool does not match the current approved device catalog.");
+    if (args.value(QStringLiteral("schema_hash")) != deviceProviderToolHash(descriptor)) {
+        // The approved catalog is current but the caller holds an older schema
+        // for this tool, e.g. the user changed Chrome access mid-conversation and
+        // the model's provider cached its tool list. Nothing runs on a stale
+        // schema; say exactly how to retry instead of leaving the model to guess.
+        notifyGatewayToolsChanged(row.id);
+        return Response::failure(0, QStringLiteral("catalog_changed"),
+            QStringLiteral("This tool's definition changed since your tool list was loaded (the user changed what this "
+                "device shares). Nothing ran. Retry once with remote__execute_tool using tool \"%1\" and schema_hash "
+                "\"%2\", after checking the arguments still fit this schema: %3")
+                .arg(tool, deviceProviderToolHash(descriptor),
+                     QString::fromUtf8(QJsonDocument(descriptor.value(QStringLiteral("inputSchema")).toObject())
+                                           .toJson(QJsonDocument::Compact)).left(4000)));
+    }
     if (!lendsToolResources(lend, descriptor))
         return remoteError("not_lent", "This tool requires approved device workspace directories.");
     if (!live.report.isEmpty() && !descriptor.value(QStringLiteral("available")).toBool())
