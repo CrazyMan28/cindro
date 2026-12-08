@@ -608,12 +608,15 @@ async def run(daemon):
         assert (await call_raw(auth, "remote__echo", invocation))["action_id"] == action["action_id"]
         assert "operation_key_conflict" in await call_raw(auth, "remote__echo", invocation | {"arguments": {"value": "other"}})
         assert "bad_arguments" in await call_raw(auth, "remote__execute_tool", invocation | {"tool": "select_target"})
-        runs_before = fixture.executions
-        stale = await call_raw(auth, "remote__execute_tool", invocation | {"tool": "echo", "schema_hash": "stale",
-                                                                           "operation_key": "stale_schema_retry_probe"})
-        ok("catalog_changed" in stale and invocation["schema_hash"] in stale and "Nothing ran" in stale
-           and fixture.executions == runs_before,
-           "a stale tool schema runs nothing and the error names the current schema_hash to retry with", stale)
+        # Cindro owns the call plumbing for every device tool: a model that sends only
+        # the tool's own inputs (no target, a stale/missing schema_hash, no or a
+        # malformed operation_key) still gets a governed Action on the selected target.
+        minimal = await call_raw(auth, "remote__execute_tool", {"tool": "echo", "schema_hash": "stale",
+                                                                "operation_key": 7, "arguments": {"value": "minimal"}})
+        ok(isinstance(minimal, dict) and minimal.get("action_id") and minimal.get("status") in {"awaiting_approval", "running", "completed"},
+           "a device tool call with only its arguments is filled in by Cindro instead of failing bad_arguments/catalog_changed", minimal)
+        flat = await call_raw(auth, "remote__echo", {"value": "top level inputs"})
+        ok(isinstance(flat, dict) and flat.get("action_id"), "a direct device tool accepts its inputs at the top level", flat)
         before_switch = len(fixture.revocations)
         assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
         await asyncio.sleep(0.1)

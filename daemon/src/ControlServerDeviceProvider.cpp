@@ -934,8 +934,10 @@ QJsonArray ControlServer::remoteDeviceTools(const SessionRow &row)
         {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}}},
         {QStringLiteral("continuation"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
             {QStringLiteral("enum"), QJsonArray{QStringLiteral("wait"), QStringLiteral("notify"), QStringLiteral("silent")}}}}};
-    const QStringList required{QStringLiteral("device_id"), QStringLiteral("environment"), QStringLiteral("schema_hash"),
-        QStringLiteral("operation_key"), QStringLiteral("arguments")};
+    // Cindro owns the call plumbing: device/environment default to the selected
+    // target, schema_hash to the current approved catalog and operation_key to a
+    // fresh one. A model only has to supply the tool's own arguments.
+    const QStringList required{QStringLiteral("arguments")};
     for (const auto &name : {QStringLiteral("real_desktop_begin"), QStringLiteral("real_desktop_end"),
                             QStringLiteral("browser_lend_begin"), QStringLiteral("browser_lend_end")}) {
         auto lifecycle = invocation;
@@ -943,9 +945,9 @@ QJsonArray ControlServer::remoteDeviceTools(const SessionRow &row)
             {QStringLiteral("properties"), QJsonObject{}}, {QStringLiteral("additionalProperties"), false}});
         tools.append(gatewaySchema(remotePrefix + name,
             name.endsWith(QStringLiteral("begin"))
-                ? QStringLiteral("Request legitimate local consent for the selected remote task. Use the target and schema_hash from remote__list_tools. "
+                ? QStringLiteral("Request legitimate local consent for the selected remote task. "
                                  "Selection or verbal consent does not start a lease. Wait for this Action's completed result before controlling the device.")
-                : QStringLiteral("Release the selected remote task's local control lease. Use the target and schema_hash from remote__list_tools."),
+                : QStringLiteral("Release the selected remote task's local control lease."),
             lifecycle, required));
     }
     invocation.insert(QStringLiteral("tool"), field("string"));
@@ -953,8 +955,9 @@ QJsonArray ControlServer::remoteDeviceTools(const SessionRow &row)
     executeRequired.append(QStringLiteral("tool"));
     tools.append(gatewaySchema(remotePrefix + QStringLiteral("execute_tool"),
         QStringLiteral("Execute any tool discovered by remote__list_tools on the exact selected environment. "
-                       "Set tool to its returned name without remote__, copy its schema_hash and supply arguments matching its schema. "
-                       "Use a fresh operation_key per intentional call, reuse it only for retries. Keep the Action ID and wait for completion. "
+                       "Set tool to its returned name without remote__ and put its inputs in arguments. device_id, environment, "
+                       "schema_hash and operation_key are optional: Cindro fills them in. Reuse an operation_key only to retry the same call. "
+                       "Keep the Action ID and wait for completion. "
                        "Desktop and Chrome require the local consent begin tool first and the end tool when finished."), invocation, executeRequired));
     for (const auto &entry : selectedRemoteDeviceTools(row)) {
         const auto tool = entry.toObject();
@@ -992,7 +995,7 @@ QJsonArray ControlServer::selectedRemoteDeviceTools(const SessionRow &row)
             return QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("enum"), QJsonArray{value}}};
         };
         tools.append(gatewaySchema(remotePrefix + name,
-            QStringLiteral("Run %1 on %2 (device \"%3\"), NOT on Core or your own AI computer. Keep the returned Action ID. Use a new operation_key for each intentional invocation and reuse it only for a retry.")
+            QStringLiteral("Run %1 on %2 (device \"%3\"), NOT on Core or your own AI computer. Put the inputs in arguments; Cindro fills in the rest. Keep the returned Action ID.")
                 .arg(QString(name).replace(QLatin1Char('_'), QLatin1Char(' ')), environmentLabel(environmentId),
                      Redactor::redact(m_deviceReg.get(id) ? m_deviceReg.get(id)->name : id)),
             {{QStringLiteral("device_id"), bind(id)}, {QStringLiteral("environment"), bind(environmentId)},
@@ -1000,8 +1003,7 @@ QJsonArray ControlServer::selectedRemoteDeviceTools(const SessionRow &row)
              {QStringLiteral("operation_key"), field("string")}, {QStringLiteral("continuation"), QJsonObject{
                  {QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("enum"), QJsonArray{QStringLiteral("wait"),
                      QStringLiteral("notify"), QStringLiteral("silent")}}}}},
-            {QStringLiteral("device_id"), QStringLiteral("environment"), QStringLiteral("schema_hash"),
-             QStringLiteral("operation_key"), QStringLiteral("arguments")}));
+            {QStringLiteral("arguments")}));
     }
     return tools;
 }
@@ -1009,7 +1011,7 @@ QJsonArray ControlServer::selectedRemoteDeviceTools(const SessionRow &row)
 Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &tool, QJsonObject args,
     const ActionRow *execution, const std::function<void(const Response &)> &complete)
 {
-    const QJsonObject originalArgs = args;
+    QJsonObject originalArgs = args;
     const auto bot = m_team.bot(row.standingBotId);
     if (!hostsDeviceProviders() || !bot || bot->archived || bot->kind == QStringLiteral("worker") ||
         isManagedNativeWorker(row) || m_sessionProfile.value(row.id).chatOnly || m_emergency.isEngaged() || m_shuttingDown ||
@@ -1036,6 +1038,49 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         if (!name.isString() || name.toString().isEmpty() || isRemoteControlTool(name.toString()))
             return remoteError("bad_arguments", "Choose an operation returned by remote__list_tools.");
         return callRemoteDevice(row, name.toString(), args, execution, complete);
+    }
+    if (!isRemoteControlTool(tool) && !execution) {
+        // Cindro owns the call plumbing for EVERY device tool (built-in, future or
+        // custom): a model supplies only the tool's arguments. Missing target ->
+        // this conversation's selected target; missing/odd operation_key -> a
+        // valid one (deterministic when the model gave one, so its retries still
+        // de-duplicate). schema_hash is bound to the current approved catalog
+        // below. Authority is unchanged: the target, catalog pin, policy, signed
+        // Action and device consent gates all still apply.
+        const QJsonObject selected = remoteTarget(row);
+        QJsonObject normalized;
+        for (const auto *field : {"device_id", "environment"}) {
+            const QString name = QLatin1String(field);
+            const auto value = args.take(name);
+            normalized.insert(name, value.isString() && !value.toString().isEmpty() ? value : selected.value(name));
+        }
+        if (normalized.value(QStringLiteral("device_id")).toString().isEmpty() ||
+            normalized.value(QStringLiteral("environment")).toString().isEmpty())
+            return remoteError("target_required", "No device is selected in this conversation. Call remote__list_devices, then "
+                                                  "remote__select_target with the device and environment you mean.");
+        const auto key = args.take(QStringLiteral("operation_key"));
+        const auto hash = args.take(QStringLiteral("schema_hash"));
+        const auto cont = args.take(QStringLiteral("continuation"));
+        auto arguments = args.take(QStringLiteral("arguments"));
+        if (arguments.isUndefined() || arguments.isNull())
+            arguments = args;                 // inputs given at the top level
+        else if (!args.isEmpty())
+            return remoteError("bad_arguments", "Put the tool's own inputs inside arguments.");
+        if (!arguments.isObject())
+            return remoteError("bad_arguments", "arguments must be an object of the tool's inputs.");
+        normalized.insert(QStringLiteral("arguments"), arguments);
+        static const QRegularExpression validKey(QStringLiteral("\\A[A-Za-z0-9_-]{12,96}\\z"));
+        const QString given = key.isString() ? key.toString() : key.isDouble() ? QString::number(key.toDouble(), 'g', 17) : QString();
+        normalized.insert(QStringLiteral("operation_key"), validKey.match(given).hasMatch() ? given
+            : !given.isEmpty() ? QStringLiteral("k_") + QString::fromLatin1(QCryptographicHash::hash(
+                  (row.id + QLatin1Char('\n') + tool + QLatin1Char('\n') + given).toUtf8(), QCryptographicHash::Sha256).toHex().left(40))
+            : QStringLiteral("auto_") + QUuid::createUuid().toString(QUuid::Id128));
+        if (!hash.isUndefined())
+            normalized.insert(QStringLiteral("schema_hash"), hash);
+        if (!cont.isUndefined())
+            normalized.insert(QStringLiteral("continuation"), cont);
+        args = normalized;
+        originalArgs = normalized;            // a deferred review re-enters with the same key
     }
     if (tool == QStringLiteral("list_devices")) {
         if (!args.isEmpty())
@@ -1154,6 +1199,16 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
             return remoteError("authorization_changed", "Core could not claim this wait action.");
         return Response::success(0, {{QStringLiteral("state"), QStringLiteral("ready")}, {QStringLiteral("target"), target}});
     }
+    if (!execution) {
+        // The approved catalog, not the model's cached copy, defines the schema:
+        // a stale or missing schema_hash (e.g. Chrome access changed mid-chat)
+        // binds to the current approved tool. Approval still binds the catalog pin,
+        // so an action approved under an older catalog cannot execute under a newer one.
+        const auto current = findTool(environment, tool);
+        if (current.isEmpty())
+            return remoteError("catalog_changed", "This device does not offer that tool now. Call remote__list_tools for its current tools.");
+        args.insert(QStringLiteral("schema_hash"), deviceProviderToolHash(current));
+    }
     const auto continuation = args.take(QStringLiteral("continuation"));
     const QString mode = continuation.toString(QStringLiteral("wait"));
     const auto key = args.value(QStringLiteral("operation_key")).toString();
@@ -1162,7 +1217,9 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         (!continuation.isUndefined() && !continuation.isString()) ||
         (mode != QStringLiteral("wait") && mode != QStringLiteral("notify") && mode != QStringLiteral("silent")) ||
         QJsonDocument(args).toJson(QJsonDocument::Compact).size() > 64 * 1024)
-        return remoteError("bad_arguments", "Supply the pinned schema, exact target, arguments and a unique operation key.");
+        return Response::failure(0, QStringLiteral("bad_arguments"),
+            QStringLiteral("Put this tool's inputs in arguments (an object, at most 64 KB); continuation is wait, notify or silent. "
+                           "Got fields: %1").arg(QStringList(args.keys()).join(QStringLiteral(", "))));
     if (remoteTarget(row) != target)
         return remoteError("target_changed", "Select this exact remote target before continuing.");
     const auto descriptor = findTool(environment, tool);
