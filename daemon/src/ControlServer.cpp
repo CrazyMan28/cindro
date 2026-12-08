@@ -19910,8 +19910,16 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
     const auto standingBot = m_team.bot(row->standingBotId);
     const bool standing = standingBot && !standingBot->archived && standingBot->kind != QStringLiteral("worker");
     const bool personalComputer = standing || desktopBotForSession(*row).has_value();
-    if (standing)
+    if (standing) {
         out.append(WidgetSpec::renderTool());
+        out.append(gatewayTool(QStringLiteral("setup__computer_card"),
+            QStringLiteral("Show the user, in this chat, the card that sets up what their Windows PC shares with you: "
+                "Connect Chrome (Cindro's own extension, loaded unpacked from the card; never the Chrome Web Store), "
+                "PowerShell/terminal access and the other sharing switches. Use it when a Windows tool is denied or "
+                "Chrome is not connected, instead of describing settings. focus is chrome, terminal or sharing; "
+                "purpose is one short sentence shown on the card."),
+            {QStringLiteral("focus"), QStringLiteral("purpose")}));
+    }
     if (gatewayTeamAllowed(*row)) {
         const bool setup = isExecutiveSetup(*row);
         out.append(gatewayTool(QStringLiteral("team__configure_connectors"),
@@ -20163,7 +20171,7 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
             const QString name = tool.toObject().value(QStringLiteral("name")).toString();
             if (name == QStringLiteral("render_widget") || name.startsWith(QStringLiteral("team__")) || name.startsWith(QStringLiteral("computer_use__")) ||
                 name.startsWith(QStringLiteral("real_screen__")) || name.startsWith(QStringLiteral("native__")) ||
-                name.startsWith(QStringLiteral("remote__")))
+                name.startsWith(QStringLiteral("remote__")) || name.startsWith(QStringLiteral("setup__")))
                 native.append(name);
         }
         auto &diagnostics = m_sessionDiagnostics[sessionId];
@@ -20255,6 +20263,25 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     }
     const QString serverKey = full.section(QStringLiteral("__"), 0, 0);
     const QString tool = full.section(QStringLiteral("__"), 1);
+    if (serverKey == QStringLiteral("setup") && tool == QStringLiteral("computer_card")) {
+        const auto standingBot = m_team.bot(row->standingBotId);
+        if (!standingBot || standingBot->archived || standingBot->kind == QStringLiteral("worker"))
+            return toolText(QStringLiteral("Only a standing bot's conversation can show setup cards."), true);
+        const QString focus = args.value(QStringLiteral("focus")).toString(QStringLiteral("sharing"));
+        const QString purpose = args.value(QStringLiteral("purpose")).toString().simplified().left(200);
+        if (!QStringList{QStringLiteral("chrome"), QStringLiteral("terminal"), QStringLiteral("sharing")}.contains(focus) ||
+            Redactor::redact(purpose) != purpose || MemoryStore::looksLikeCredential(purpose))
+            return toolText(QStringLiteral("Use focus chrome, terminal or sharing and a short purpose."), true);
+        const QString cardId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const int seq = publishLifecycleEvent(sessionId, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard,
+            {{QStringLiteral("card_id"), cardId}, {QStringLiteral("card_type"), QStringLiteral("computer_setup")},
+             {QStringLiteral("card"), QJsonObject{{QStringLiteral("focus"), focus}, {QStringLiteral("purpose"), purpose}}}}));
+        if (seq < 0)
+            return toolText(QStringLiteral("Cindro could not show the setup card."), true);
+        m_cardPresentedThisTurn.insert(sessionId);
+        return toolText(QStringLiteral("The computer setup card is shown in this chat. The user opens it there; "
+                                       "it lists the steps itself, so do not repeat them."), false);
+    }
     if (serverKey == QStringLiteral("team")) {
         if (!gatewayTeamAllowed(*row))
             return toolText(QStringLiteral("Only the standing executive can manage the team."), true);

@@ -124,6 +124,14 @@ ColumnLayout {
             : sharing.online ? qsTr("Connected · %1 tools ready. Selected bots can discover them in existing conversations; their security policy still applies.").arg(sharing.device.ready_tools || 0)
             : qsTr("Computer is offline or reconnecting. Retry to check sharing; your conversations are preserved.")
     }
+    // Connecting Chrome's extension is local and independent of what is shared,
+    // so it stays usable while sharing is off: connect, then choose access below.
+    ChromeConnectCard {
+        id: chromeCard
+        Layout.fillWidth: true
+        visible: !!sharing.local.extension_path
+        extensionPath: sharing.local.extension_path || ""
+    }
     CindroCheckBox { id: enabledSharing; objectName: "sharing_enabledSharing"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapText: true; enabled: !sharing.busy && !sharing.local.other_core && !sharing.local.damaged; text: qsTr("Share with the bots I select below"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
     ColumnLayout {
         Layout.fillWidth: true; enabled: enabledSharing.checked && !sharing.busy && !sharing.local.other_core
@@ -218,12 +226,6 @@ ColumnLayout {
         Btn { text: qsTr("Retry connection"); enabled: !sharing.busy; onClicked: sharing.refresh() }
         Btn { text: qsTr("Reset sharing"); visible: !!sharing.local.device_id || sharing.local.damaged === true; enabled: !sharing.busy && bridge.connected
               onClicked: { sharing.busy = true; bridge.windowsProviderSetup({reset: true}) } }
-    }
-    ChromeConnectCard {
-        id: chromeCard
-        Layout.fillWidth: true
-        visible: !!sharing.local.extension_path && sharing.local.chrome !== false
-        extensionPath: sharing.local.extension_path || ""
     }
     Text { visible: sharing.message.length > 0; Layout.fillWidth: true; text: sharing.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: Tokens.mut }
     Text { visible: sharing.validationError.length > 0; Layout.fillWidth: true; text: sharing.validationError; wrapMode: Text.Wrap; color: Tokens.amber }
