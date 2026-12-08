@@ -39,11 +39,15 @@ PINNED="2.1.112"
 PIN_DIR="${CINDRO_GUARD_PIN_DIR:-/opt/cindro/claude-code-${PINNED}}"
 PKG_DIR="${CINDRO_GUARD_PKG_DIR:-$PIN_DIR/node_modules/@anthropic-ai/claude-code}"
 REAL="${CINDRO_GUARD_REAL:-$PIN_DIR/node_modules/.bin/claude}"
-# Fedora 44's default Node 22 (nodejs22 22.23) segfaults in Claude Code 2.1.112's
-# interactive screens (setup-token, doctor, the TUI): sign-in could never finish.
-# Run the pinned CLI on Node 24 when it is installed (the installer adds nodejs24).
+# Fedora 44's Node builds (nodejs22, nodejs24) segfault in Intl.Segmenter on CPUs
+# without AVX, which Claude Code's screens (setup-token, the TUI) call: sign-in could
+# never finish. Run the pinned CLI on the official Node.js the installer puts in
+# /opt/cindro/node; Fedora's Node 24, then the shebang's node, are fallbacks.
 NODE="${CINDRO_GUARD_NODE-}"
-if [ -z "${CINDRO_GUARD_NODE+x}" ] && [ -x /usr/bin/node-24 ]; then NODE=/usr/bin/node-24; fi
+if [ -z "${CINDRO_GUARD_NODE+x}" ]; then
+  if [ -x /opt/cindro/node/bin/node ]; then NODE=/opt/cindro/node/bin/node
+  elif [ -x /usr/bin/node-24 ]; then NODE=/usr/bin/node-24; fi
+fi
 real_cmd() { # the pinned CLI, on the chosen Node
   if [ -n "$NODE" ]; then RUN_REAL=("$NODE" "$(readlink -f "$REAL")"); else RUN_REAL=("$REAL"); fi
 }
