@@ -4310,8 +4310,16 @@ QString ControlServer::subagentSummary(const QString &sessionId)
 {
     // The child's LAST assistant message — which (per the dispatch instruction) is a
     // concise summary of what it did + the result.
-    QString last;
+    // When the child produced no answer (it failed before replying), report its
+    // last error instead, so the parent learns why rather than getting nothing.
+    QString last, lastError;
     for (const StoredEvent &e : m_store.listEvents(sessionId)) {
+        if (e.ev.kind == NormalizedBrainEvent::Kind::Error) {
+            const QString m = e.ev.toJson().value(QStringLiteral("message")).toString().trimmed();
+            if (!m.isEmpty())
+                lastError = m;
+            continue;
+        }
         const QJsonObject o = e.ev.toJson();
         if (o.value(QStringLiteral("kind")).toString() == QStringLiteral("message") &&
             o.value(QStringLiteral("role")).toString() == QStringLiteral("assistant")) {
@@ -4320,7 +4328,7 @@ QString ControlServer::subagentSummary(const QString &sessionId)
                 last = t;
         }
     }
-    return last;
+    return !last.isEmpty() ? last : lastError.isEmpty() ? QString() : QStringLiteral("The helper failed: ") + lastError.left(1000);
 }
 
 void ControlServer::wakeParentForSubagent(const QString &childSid)
@@ -15973,8 +15981,12 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
             m_store.updateThreadId(sessionId, threadId);
     } else if (ev.kind == NormalizedBrainEvent::Kind::Final) {
         if (!onboarding || setupRow->state != QStringLiteral("error"))
+            // A worker whose turn errored stays failed: its trailing Final must not
+            // report the failure to the parent as a completed task.
             m_store.updateState(sessionId, suspended ? QStringLiteral("waiting_action") :
-                managedWorker ? QStringLiteral("worker_complete") : QStringLiteral("idle"));
+                managedWorker ? (setupRow->state == QStringLiteral("worker_failed") ? QStringLiteral("worker_failed")
+                                                                                   : QStringLiteral("worker_complete"))
+                              : QStringLiteral("idle"));
         if (!onboarding && !suspended)
             noteTurnDone(sessionId, ev); // E15.01: only user chats notify, through the router
         // PRIMARY subagent-done trigger: a subagent's turn just completed (its
@@ -19995,8 +20007,20 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
                 m_agentDesktops.requiresResourceControl() && !DesktopResources::supported())
                 availability = QStringLiteral("Currently unavailable: Core needs delegated cgroup v2 CPU and RAM controls. ");
 #endif
-            tool.insert(QStringLiteral("description"), availability + tool.value(QStringLiteral("description")).toString() +
-                QStringLiteral(" Operates only your own Core computer; wakes it automatically. Sensitive operations use Core actions with wait, notify or silent continuation."));
+            // Engine docstrings name sibling tools bare ("pass it to agent_stop"); on
+            // the gateway they are computer_use__agent_*. Name them as callable here,
+            // or the bot calls a tool that does not exist. agent_wait/agent_create are
+            // not offered on Core: point at the ones that are.
+            QString description = tool.value(QStringLiteral("description")).toString();
+            static const QRegularExpression bareWorker(QStringLiteral("(?<![A-Za-z_])agent_(start|status|result|send|stop)\b"));
+            description.replace(bareWorker, QStringLiteral("computer_use__agent_\1"));
+            static const QRegularExpression absentWorker(QStringLiteral("(?<![A-Za-z_])agent_(wait|create|list|get)\b"));
+            description.replace(absentWorker, QStringLiteral("computer_use__agent_status"));
+            const bool worker = name.startsWith(QStringLiteral("agent_"));
+            tool.insert(QStringLiteral("description"), availability + description + (worker
+                ? QStringLiteral(" The helper runs on Core in its own session; you are told when it finishes, and can check it with "
+                                 "computer_use__agent_status or read its answer with computer_use__agent_result.")
+                : QStringLiteral(" Operates only your own Core computer; wakes it automatically. Sensitive operations use Core actions with wait, notify or silent continuation.")));
             out.append(tool);
         }
     }

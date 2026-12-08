@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULES = (
     "tools_desktop", "tools_browser", "tools_browser_visual", "tools_bg",
     "tools_lsp", "tools_jarvis_ops", "tools_phone", "tools_advanced_input",
-    "tools_screen_linux", "tools_accessibility_linux", "tools_office",
+    "tools_screen_linux", "tools_accessibility_linux", "tools_office", "tools_video",
 )
 EXCLUDED = {"ask_user", "monitor", "watch", "wake_me_in"}
 CORE_WORKERS = {"agent_start", "agent_status", "agent_result", "agent_send", "agent_stop"}
@@ -34,6 +34,8 @@ def core_dependencies(module: str, name: str) -> list[str]:
         return ["/usr/libexec/at-spi-bus-launcher"]
     if module == "tools_office":
         return ["libreoffice", "libreoffice-pyuno"]
+    if module == "tools_video" and name not in {"video_setup", "video_configure"}:
+        return ["ffmpeg", "ffprobe"]
     return []
 
 

@@ -132,6 +132,7 @@ qt_add_qml_module(cindro-sidebar
         qml/BootSequence.qml
         qml/BotPanel.qml
         qml/BotsPage.qml
+        qml/HelpersList.qml
         qml/BigView.qml
         qml/BotDeskThumb.qml
         qml/SettingsShell.qml

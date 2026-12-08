@@ -241,6 +241,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest desktop/tests/test_windows_sharing.py -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest desktop/tests/test_helpers_list.py -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest desktop/tests/test_security_permissions.py -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest packaging/tests/test_windows_payload_verifier.py -q
