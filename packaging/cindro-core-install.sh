@@ -883,7 +883,9 @@ install_official_node() {
   tar -C "$tmp" -xJf "$tmp/$name.tar.xz" || { rm -rf "$tmp"; return 1; }
   printf '%s\n' "$NODE_VERSION" > "$tmp/$name/.cindro-node-version"
   chmod -R u+rwX,go+rX,go-w "$tmp/$name" || { rm -rf "$tmp"; return 1; }
-  mkdir -p "$(p "$OPT")" && rm -rf "$(p "$OPT/node.new")" && mv "$tmp/$name" "$(p "$OPT/node.new")" || { rm -rf "$tmp"; return 1; }
+  if ! { mkdir -p "$(p "$OPT")" && rm -rf "$(p "$OPT/node.new")" && mv "$tmp/$name" "$(p "$OPT/node.new")"; }; then
+    rm -rf "$tmp"; return 1
+  fi
   rm -rf "$tmp" "$(p "$OPT/node.old")"
   [ ! -e "$(p "$OPT/node")" ] || mv "$(p "$OPT/node")" "$(p "$OPT/node.old")" || return 1
   mv "$(p "$OPT/node.new")" "$(p "$OPT/node")" || return 1
