@@ -51,6 +51,11 @@ IMAGE_SHA256=""
 FEDORA_RELEASE=44
 MIN_FEDORA=43
 PINNED="2.1.112"   # DECISIONS.md E00.04: the last pure-JS Claude Code (no AVX needed)
+# The pinned Claude Code runs on the official Node.js build. Fedora 44's nodejs22 and
+# nodejs24 both segfault in Intl.Segmenter on CPUs without AVX (seen on a Xeon X5690
+# Core), which Claude Code's screens call, so sign-in could never finish there.
+NODE_VERSION="v24.23.0"
+NODE_SHA256="2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369"  # node-v24.23.0-linux-x64.tar.xz
 CODEX_VERSION="latest"
 TS_TAG="tag:cindro-core"
 TS_HOSTNAME="cindro-core"
@@ -852,15 +857,43 @@ managed_settings() {
 }
 EOF
 }
-desc_claude-pinned() { echo "pinned Claude Code $PINNED (npm, auto-update off) for Claude-subscription bots"; }
+desc_claude-pinned() { echo "pinned Claude Code $PINNED on Node.js $NODE_VERSION (official build, checksum-pinned; auto-update off)"; }
 check_claude-pinned() {
   [ "$WITH_CLAUDE" -eq 1 ] || return 0
+  [ "$(cat "$(p "$OPT/node/.cindro-node-version")" 2>/dev/null)" = "$NODE_VERSION" ] \
+    && [ -x "$(p "$OPT/node/bin/node")" ] || return 1
   local pj; pj="$(p "$CLAUDE_PIN_DIR/node_modules/@anthropic-ai/claude-code/package.json")"
   [ -f "$pj" ] && grep -qE "\"version\"[[:space:]]*:[[:space:]]*\"$PINNED\"" "$pj" || return 1
   [ -f "$(p /etc/claude-code/managed-settings.json)" ] \
     && [ "$(managed_settings | sha256sum)" = "$(sha256sum < "$(p /etc/claude-code/managed-settings.json)")" ]
 }
+install_official_node() {
+  # A local tarball (CINDRO_NODE_TARBALL) is used instead of the download when given;
+  # it must still match the pinned checksum.
+  local sum="${CINDRO_NODE_SHA256:-$NODE_SHA256}" name="node-$NODE_VERSION-linux-x64" tmp
+  [ "$DRY_RUN" -eq 1 ] && { run curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/$name.tar.xz"; return 0; }
+  tmp="$(mktemp -d)" || return 1
+  if [ -n "${CINDRO_NODE_TARBALL:-}" ]; then cp "$CINDRO_NODE_TARBALL" "$tmp/$name.tar.xz" || { rm -rf "$tmp"; return 1; }
+  else run curl -fsSL -o "$tmp/$name.tar.xz" "https://nodejs.org/dist/$NODE_VERSION/$name.tar.xz" || { rm -rf "$tmp"; return 1; }
+  fi
+  if [ "$(sha256sum < "$tmp/$name.tar.xz" | cut -d" " -f1)" != "$sum" ]; then
+    warn "Node.js $NODE_VERSION download does not match its pinned checksum; keeping the previous runtime"
+    rm -rf "$tmp"; return 1
+  fi
+  tar -C "$tmp" -xJf "$tmp/$name.tar.xz" || { rm -rf "$tmp"; return 1; }
+  printf '%s\n' "$NODE_VERSION" > "$tmp/$name/.cindro-node-version"
+  chmod -R u+rwX,go+rX,go-w "$tmp/$name" || { rm -rf "$tmp"; return 1; }
+  mkdir -p "$(p "$OPT")" && rm -rf "$(p "$OPT/node.new")" && mv "$tmp/$name" "$(p "$OPT/node.new")" || { rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp" "$(p "$OPT/node.old")"
+  [ ! -e "$(p "$OPT/node")" ] || mv "$(p "$OPT/node")" "$(p "$OPT/node.old")" || return 1
+  mv "$(p "$OPT/node.new")" "$(p "$OPT/node")" || return 1
+  rm -rf "$(p "$OPT/node.old")"
+  if [ -z "$ROOT" ] && command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled && command -v restorecon >/dev/null 2>&1; then
+    run restorecon -R "$OPT/node" || return 1
+  fi
+}
 apply_claude-pinned() {
+  install_official_node || return 1
   run npm install --prefix "$(p "$CLAUDE_PIN_DIR")" --no-fund --no-audit --loglevel=error \
     --save-exact "@anthropic-ai/claude-code@$PINNED" || return 1
   managed_settings | install_text /etc/claude-code/managed-settings.json 0644 ""

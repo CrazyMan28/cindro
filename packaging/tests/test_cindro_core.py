@@ -72,7 +72,16 @@ def box(tmp_path):
                    'mkdir -p squashfs-root/usr/bin; printf "#!/bin/sh\\n" > squashfs-root/usr/bin/jarvisd; '
                    'chmod +x squashfs-root/usr/bin/jarvisd\n')
     img.chmod(0o755)
-    return {"tmp": tmp_path, "root": root, "fb": fb, "st": st, "img": img}
+    # The official Node.js tarball the installer pins, as a local fixture (no network).
+    node_src = tmp_path / "node-src" / "node-v24.23.0-linux-x64" / "bin"
+    node_src.mkdir(parents=True)
+    (node_src / "node").write_text('#!/bin/sh\n[ "$1" = --version ] && echo v24.23.0\n')
+    (node_src / "node").chmod(0o755)
+    node_tar = tmp_path / "node-v24.23.0-linux-x64.tar.xz"
+    subprocess.run(["tar", "-C", str(tmp_path / "node-src"), "-cJf", str(node_tar), "node-v24.23.0-linux-x64"], check=True)
+    node_sum = hashlib.sha256(node_tar.read_bytes()).hexdigest()
+    return {"tmp": tmp_path, "root": root, "fb": fb, "st": st, "img": img,
+            "node_tar": node_tar, "node_sum": node_sum}
 
 
 def install(box, *args, answer="n", env_extra=None, role="vm"):
@@ -81,7 +90,10 @@ def install(box, *args, answer="n", env_extra=None, role="vm"):
     env = {"HOME": str(box["tmp"]), "PATH": f"{box['fb']}:/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
            "CINDRO_ROOT": str(box["root"]), "CINDRO_TTY": str(tty),
            "CINDRO_USER": os.environ.get("USER") or subprocess.check_output(["id", "-un"], text=True).strip(),
-           "CINDRO_GROUP": subprocess.check_output(["id", "-gn"], text=True).strip()}
+           "CINDRO_GROUP": subprocess.check_output(["id", "-gn"], text=True).strip(),
+           "CINDRO_NODE_TARBALL": str(box["node_tar"]), "CINDRO_NODE_SHA256": box["node_sum"],
+           # the guard must run the fake CLI directly, never a Node.js on the test host
+           "CINDRO_GUARD_NODE": ""}
     env.update(env_extra or {})
     cmd = ["bash", str(INSTALLER)]
     if role:
@@ -992,3 +1004,20 @@ def test_standalone_script_fetches_a_public_repo_without_a_token():
     prompt = body.index("GitHub token with read access")
     assert anonymous < prompt, "try the public tarball before asking for a token"
     assert "Authorization: Bearer" in body and "if [ -n \"$tok\" ]" in body
+
+
+def test_claude_runs_on_the_checksum_pinned_official_node(box):
+    # Fedora's nodejs22/nodejs24 segfault in Intl.Segmenter without AVX; the pinned
+    # Claude Code gets the official Node.js build, verified before it is installed.
+    rc, out = install(box)
+    assert rc == 0, out
+    node = box["root"] / "opt/cindro/node"
+    assert (node / "bin/node").exists() and (node / ".cindro-node-version").read_text().strip() == "v24.23.0"
+    guard = (CORE / "claude-guard.sh").read_text()
+    assert guard.index("/opt/cindro/node/bin/node") < guard.index("/usr/bin/node-24")
+
+
+def test_a_node_tarball_with_the_wrong_checksum_is_refused(box):
+    rc, out = install(box, env_extra={"CINDRO_NODE_SHA256": "0" * 64})
+    assert rc != 0 and "does not match its pinned checksum" in out
+    assert not (box["root"] / "opt/cindro/node").exists()
