@@ -326,6 +326,11 @@ def main() -> None:
         from device_provider_windows import main as run_provider
         run_provider(sys.argv[2:])
         return
+    # UAC-approved runner for an elevated windows_terminal command. Only the
+    # provider launches this (ShellExecuteEx "runas" with a real consent prompt).
+    if len(sys.argv) == 3 and sys.argv[1] == "--terminal-elevated-runner":
+        from windows_terminal_provider import elevated_runner
+        sys.exit(elevated_runner(sys.argv[2]))
     # Windows supervisor mode: _win_ensure_supervisor() (above) relaunches THIS
     # exe with "--supervise"; run the live-widget supervisor loop, not the server.
     if "--supervise" in sys.argv[1:]:

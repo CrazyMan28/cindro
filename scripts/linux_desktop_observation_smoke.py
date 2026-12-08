@@ -308,6 +308,9 @@ def _verify(engine, other_engine):
     assert engine.tool("ui_toggle", {"name": "Toggle fixture"}, bound=True)["performed"] == "toggle"
     assert "checked" in engine.tool("ui_find", {"name": "Toggle fixture"})["elements"][0]["states"]
     assert engine.tool("ui_expand", {"name": "Fixture details"}, bound=True)["performed"] == "expand"
+    # Expanding re-lays out the window; let it settle so the collapse is authorized
+    # against the control's final position rather than a mid-layout one.
+    assert engine.tool("wait_for_screen_idle", {"quiet_s": .3, "timeout_s": 3})["idle"] is True
     assert engine.tool("ui_expand", {"name": "Fixture details", "expand": False}, bound=True)["performed"] == "collapse"
     # GTK can finish its layout after reporting the collapsed accessibility state.
     assert engine.tool("wait_for_screen_idle", {"quiet_s": .3, "timeout_s": 3})["idle"] is True

@@ -46,6 +46,11 @@ public:
                     const QString &serverName, const QString &serverPkB64);
     // Forget the server (back to the local daemon). The key is kept.
     void forget();
+    // Switching to standalone keeps the Core pairing aside (not deleted) so a
+    // later switch back reconnects without pairing again.
+    bool park();
+    bool unpark();
+    bool hasParked() const;
     // Validate a server URL (ws:// or wss:// with a host); normalizes the path.
     static QString normalizeUrl(const QString &raw);
 

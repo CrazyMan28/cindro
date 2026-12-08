@@ -172,6 +172,36 @@ void RemoteServer::forget()
     m_serverPk.clear();
 }
 
+bool RemoteServer::park()
+{
+    const QString live = m_dir + QStringLiteral("/remote_server.json");
+    const QString parked = m_dir + QStringLiteral("/remote_server.parked.json");
+    if (!QFile::exists(live))
+        return true;
+    QFile::remove(parked);
+    if (!QFile::rename(live, parked))
+        return false;
+    m_url.clear();
+    m_deviceId.clear();
+    m_fp.clear();
+    m_serverPk.clear();
+    return true;
+}
+
+bool RemoteServer::unpark()
+{
+    const QString live = m_dir + QStringLiteral("/remote_server.json");
+    const QString parked = m_dir + QStringLiteral("/remote_server.parked.json");
+    if (!QFile::exists(parked) || QFile::exists(live))
+        return load();
+    return QFile::rename(parked, live) && load();
+}
+
+bool RemoteServer::hasParked() const
+{
+    return QFile::exists(m_dir + QStringLiteral("/remote_server.parked.json"));
+}
+
 QString RemoteServer::normalizeUrl(const QString &raw)
 {
     QString s = raw.trimmed();

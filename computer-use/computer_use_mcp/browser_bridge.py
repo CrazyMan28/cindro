@@ -96,6 +96,13 @@ class ExtensionBridge:
     def managed(self) -> bool:
         return self.paired_channel is not None or managed_browser.enabled()
 
+    @property
+    def browser_identity(self) -> str:
+        """Which browser this bridge drives: the user's paired Chrome or Core's AI browser."""
+        if self.paired_channel is not None:
+            return "personal_chrome"
+        return "ai_browser" if managed_browser.enabled() else "chrome"
+
     async def disconnect(self) -> None:
         ws, self._ws = self._ws, None
         self._ready.clear()
@@ -135,7 +142,13 @@ class ExtensionBridge:
                     raise ValueError("unexpected paired browser profile")
                 paired_hello = first["params"]
             except (ValueError, AttributeError, OSError, WebSocketDisconnect, TimeoutError):
-                await ws.close(code=4401)
+                # A structured reason lets the extension show why it was refused:
+                # 4426 = stale extension code (reload), 4401 = wrong/unknown profile.
+                reason = getattr(self.paired_channel, "rejection", "") or "invalid_hello"
+                try:
+                    await ws.close(code=4426 if reason == "version_mismatch" else 4401, reason=reason)
+                except (RuntimeError, OSError, WebSocketDisconnect):
+                    pass
                 return
 
         old, self._ws = self._ws, ws

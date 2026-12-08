@@ -398,15 +398,21 @@ async def exercise_one_pair_setup(daemon, admin, sid, phone):
         data["environments"][0]["id"] = "windows_inventory"
         data["environments"][1]["id"] = "windows_real"
         data["environments"] += [{"id": name, "type": kind, "tools": []} for name, kind in
-            (("windows_chrome", "real"), ("windows_workspace", "native"))]
+            (("windows_chrome", "real"), ("windows_workspace", "native"), ("windows_terminal", "native"))]
         return data
     fixture.report = report
     registration = {"device_id": identity.device_id,
         "public_key": base64.b64encode(identity.private_key.public_key().public_bytes_raw()).decode(),
         "proof": base64.b64encode(identity.private_key.sign(b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode())).decode(),
         "report": await report(), "setup_revision": 1, "sync_only": False, "enabled": True, "bots": ["exec"],
-        "environments": {"windows_inventory": "ask", "windows_real": "off", "windows_chrome": "off", "windows_workspace": "off"},
+        "environments": {"windows_inventory": "ask", "windows_real": "off", "windows_chrome": "off", "windows_workspace": "off",
+                         "windows_terminal": "off"},
         "directories": []}
+    # windows_terminal is optional: an older Windows app omits it, unknown environments stay rejected.
+    legacy = await report()
+    legacy["environments"] = [env for env in legacy["environments"] if env["id"] != "windows_terminal"]
+    bogus = await report()
+    bogus["environments"].append({"id": "windows_bogus", "type": "native", "tools": []})
     method = "mcp.provider.self.configure"
     journal = ExecutionJournal(Path(daemon.home, "one-pair.sqlite"))
     task = None
@@ -416,12 +422,17 @@ async def exercise_one_pair_setup(daemon, admin, sid, phone):
         assert "__error__" in await phone.rpc.call(method, registration)
         assert "__error__" in await other.call(method, registration)
         assert "__error__" in await desktop.call(method, registration | {"proof": "invalid"})
+        assert "__error__" in await desktop.call(method, registration | {"report": bogus})
+        assert "__error__" in await desktop.call(method, registration | {"environments": registration["environments"] | {"windows_bogus": "ask"}})
         configured = await desktop.call(method, registration)
         assert "__error__" not in configured, configured
         assert len(configured["devices"]) == 1 and configured["devices"][0]["pinned"]
         real_environment = next(env for env in configured["devices"][0]["environments"] if env["id"] == "windows_real")
         assert real_environment["local_consent_required"] and real_environment["consent_scope"] == "task_lease"
         assert real_environment["consent_tool"] == "remote__real_desktop_begin"
+        terminal_environment = next(env for env in configured["devices"][0]["environments"] if env["id"] == "windows_terminal")
+        assert "physical Windows PC" in terminal_environment["description"] and not terminal_environment["local_consent_required"]
+        assert "__error__" not in await desktop.call(method, registration | {"report": legacy})  # older app catalog still validates
         assert "__error__" not in await desktop.call(method, registration)  # lost acknowledgment replay
         assert len((await desktop.call("mcp.provider.self.status"))["devices"]) == 1
         stolen = registration | {"proof": base64.b64encode(identity.private_key.sign(

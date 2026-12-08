@@ -83,7 +83,7 @@ def _stage_extension() -> Path:
                 shutil.copyfile(path, target / path.name)
         manifest = target / "manifest.json.new"
         settings = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
-        settings["name"] = "Cindro Desktop Browser"
+        settings["name"] = "Cindro — AI Browser"
         settings.pop("options_page", None)
         settings["action"].pop("default_popup", None)
         manifest.write_text(json.dumps(settings), encoding="utf-8")

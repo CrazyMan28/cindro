@@ -266,10 +266,13 @@ helper_env() {
 
 as_cindro() { # run a command as the service account with its own HOME (+ helper_env)
   local he; mapfile -d '' he < <(helper_env)
+  # Always from the service account's own HOME, never the caller's cwd: the
+  # installer usually runs from an admin's 0700 /home/<user>, which the
+  # service account cannot enter (the claude guard would try to bind it).
   if [ "$(id -un)" = "$CUSER" ]; then
-    env HOME="$(p "$HOME_DIR")" "${he[@]}" "$@"
+    ( cd "$(p "$HOME_DIR")" 2>/dev/null || cd /; env HOME="$(p "$HOME_DIR")" "${he[@]}" "$@" )
   else
-    runuser -u "$CUSER" -- env HOME="$(p "$HOME_DIR")" "${he[@]}" "$@"
+    ( cd "$(p "$HOME_DIR")" 2>/dev/null || cd /; runuser -u "$CUSER" -- env HOME="$(p "$HOME_DIR")" "${he[@]}" "$@" )
   fi
 }
 
@@ -519,6 +522,9 @@ PKGS=(
   # runtime for jarvisd / cindro (Qt from the AppImage; these are host-provided libs)
   qt6-qtbase qt6-qtwebsockets libsodium qrencode qrencode-libs libsecret sqlite openssl
   python3 python3-pip nodejs npm git curl jq tar xz bubblewrap socat qemu-guest-agent syncthing
+  # Node 24 runs the pinned Claude Code: Fedora 44's default Node 22 segfaults in its
+  # interactive screens (claude setup-token), so the server could never sign in.
+  nodejs24
   dbus-daemon   # dbus-run-session: KDE apps in a bot desktop get their own session bus
   # bubblewrap (above) also sandboxes hooks (E44.05); age encrypts backups (E07.04);
   # polkit lets the cindro watchdog restart exactly cindro-jarvisd.service
@@ -915,13 +921,17 @@ apply_services() {
   for service in cindro-jarvisd.service cindro-outpost.service; do
     systemctl is-active --quiet "$service" 2>/dev/null && running+=("$service")
   done
-  run systemctl enable --now "${SERVICES[@]}" || return 1
+  local started=0
+  run systemctl enable --now "${SERVICES[@]}" || started=1
   if [ "${#running[@]}" -gt 0 ] && [ "$(state_get runtime.restart)" = pending ]; then
     # A still-running old daemon does not become updated merely because the
-    # symlink changed. Restart only these Core services, after helpers/units.
+    # symlink changed. Restart only these Core services, after helpers/units --
+    # even when another service failed to start, or an upgrade would leave the
+    # old jarvisd running while reporting only the unrelated failure.
     run systemctl restart "${running[@]}" || return 1
   fi
   state_set runtime.restart "done"
+  return "$started"
 }
 
 desc_pairing() { echo "print the laptop Outpost one-liner and the phone pairing QR (devices.pair_start)"; }

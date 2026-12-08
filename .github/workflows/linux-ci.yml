@@ -130,6 +130,7 @@ jobs:
           python3 scripts/connector_actions_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/mcp_gateway_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/device_provider_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/local_provider_host_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/reminder_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/video_review_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/judge_smoke.py --jarvisd build/daemon/jarvisd
@@ -174,6 +175,8 @@ jobs:
           PYTHONPATH: ""
           CINDRO_TEST_JARVISD: build/daemon/jarvisd
         run: python3 -m pytest packaging/tests -q -p no:cacheprovider
+      - name: Server Claude Code guard (sandbox, login, token store)
+        run: bash scripts/server_claude_guard_check.sh
 
       # Require the real Chromium/extension regression against fixture pages.
       # This browser-only lab is separate from OS-isolation acceptance.

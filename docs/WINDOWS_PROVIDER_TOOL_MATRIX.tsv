@@ -211,6 +211,13 @@ sheet_read_range	tools_windows	windows_real	Signed approval and the environment'
 sheet_read_selection	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
 sheet_set_cell	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
 sheet_shortcut	tools_windows	windows_real	Signed approval and the environment's local lending and lease checks apply.
+shell_cancel	Windows provider	windows_terminal	Ends a terminal job's whole process tree through its Job Object.
+shell_input	Windows provider	windows_terminal	Writes to the standard input of a running terminal job or interactive session.
+shell_list	Windows provider	windows_terminal	Lists installed shells (PowerShell, CMD, Git Bash, WSL) and the calling bot's terminal jobs.
+shell_logs	Windows provider	windows_terminal	Reads a terminal job's combined output incrementally by byte offset.
+shell_run	Windows provider	windows_terminal	Runs one command and waits; timeouts end the whole tree. UAC elevation only with the local opt-in.
+shell_start	Windows provider	windows_terminal	Starts a background command or interactive shell session. UAC elevation only with the local opt-in.
+shell_status	Windows provider	windows_terminal	Reports a terminal job's state and exit code, optionally waiting for it.
 skill_load	tools_jarvis_ops	unavailable	Core or service proxy; no laptop execution is needed.
 start_group_chat	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
 store_memory	tools_phone	unavailable	Phone service proxy; route via the appropriate phone provider.
