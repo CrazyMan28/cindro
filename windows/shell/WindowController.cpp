@@ -40,10 +40,11 @@ HWND hwndOf(QQuickWindow *win)
 WindowController::WindowController(QObject *parent, bool persistPlacement)
     : QObject(parent), m_persistPlacement(persistPlacement)
 {
-    if (m_persistPlacement)
-        m_initialMode = QSettings().value(QStringLiteral("window/mode")).toString();
-    if (m_initialMode != QStringLiteral("dock"))
-        m_initialMode = QStringLiteral("float");
+    // Cindro always opens as a normal window. Docking to the screen edge is a
+    // choice for the current session only: a remembered dock made every launch
+    // open stuck to the side after one click of "Dock to edge". The normal
+    // window's own size, screen and maximized state are still remembered.
+    m_initialMode = QStringLiteral("float");
     m_mode = m_resumeMode = m_initialMode;
 
     m_placementTimer.setSingleShot(true);
@@ -204,6 +205,7 @@ bool WindowController::needsPresentation() const
 
 void WindowController::applyMode(const QString &mode, bool persist)
 {
+    Q_UNUSED(persist) // the mode is per session; see the constructor
     if (mode == QStringLiteral("hidden")) {
         if (auto *win = activeWindow())
             win->hide();
@@ -228,8 +230,7 @@ void WindowController::applyMode(const QString &mode, bool persist)
     }
 
     m_mode = m_resumeMode = mode;
-    if (persist && m_persistPlacement)
-        QSettings().setValue(QStringLiteral("window/mode"), mode);
+
     emit modeChanged();
     present();
 }
