@@ -608,7 +608,12 @@ async def run(daemon):
         assert (await call_raw(auth, "remote__echo", invocation))["action_id"] == action["action_id"]
         assert "operation_key_conflict" in await call_raw(auth, "remote__echo", invocation | {"arguments": {"value": "other"}})
         assert "bad_arguments" in await call_raw(auth, "remote__execute_tool", invocation | {"tool": "select_target"})
-        assert "catalog_changed" in await call_raw(auth, "remote__execute_tool", invocation | {"tool": "echo", "schema_hash": "stale"})
+        runs_before = fixture.executions
+        stale = await call_raw(auth, "remote__execute_tool", invocation | {"tool": "echo", "schema_hash": "stale",
+                                                                           "operation_key": "stale_schema_retry_probe"})
+        ok("catalog_changed" in stale and invocation["schema_hash"] in stale and "Nothing ran" in stale
+           and fixture.executions == runs_before,
+           "a stale tool schema runs nothing and the error names the current schema_hash to retry with", stale)
         before_switch = len(fixture.revocations)
         assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
         await asyncio.sleep(0.1)
