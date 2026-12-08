@@ -371,3 +371,16 @@ def test_paired_install_is_not_sent_back_through_first_run_setup():
     body = body[:body.index("\n}\n")]
     assert '"/remote_server.json"' in body and '"/remote_server.parked.json"' in body
     assert "QFile::exists" in body
+
+
+def test_connect_chrome_card_is_reachable_while_chrome_and_sharing_are_off(view):
+    # Connecting the extension comes first; it must not wait for Chrome sharing.
+    _, sharing, bridge = view
+    card = sharing.findChild(QQuickItem, "chromeConnectCard")
+    bridge.windowsProviderSetupResult.emit({"enabled": False, "chrome": False, "chrome_access": "sites", "origins": [],
+        "extension_path": "C:/Users/me/AppData/Local/Cindro/device-provider/chrome-extension",
+        "core": {"bots": []}}, "")
+    QTest.qWait(80)
+    assert card.isVisible() and card.isEnabled()
+    _click(card.findChild(QQuickItem, "openChromeExtensions"))
+    assert bridge.clipboard == "chrome://extensions"
