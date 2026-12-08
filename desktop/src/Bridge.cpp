@@ -867,7 +867,12 @@ QString Bridge::installMode() const
 
 bool Bridge::setupModeChosen() const
 {
-    static const bool existingInstall = QSettings().value(QStringLiteral("everConnectedLocal")).toBool();
+    // An install that already ran, or is already paired with a Core, made its
+    // choice. Look at the files: QML asks before the first connection attempt
+    // has loaded the Core pairing into m_remote.
+    static const bool existingInstall = QSettings().value(QStringLiteral("everConnectedLocal")).toBool() ||
+        QFile::exists(jarvisConfigDir() + QStringLiteral("/remote_server.json")) ||
+        QFile::exists(jarvisConfigDir() + QStringLiteral("/remote_server.parked.json"));
     return existingInstall || m_remote.configured() || QSettings().value(QStringLiteral("setupModeChosen")).toBool();
 }
 

@@ -361,3 +361,13 @@ def test_terminal_and_elevation_toggles_reach_save(view):
     assert elevation.property("checked") is False
     assert QMetaObject.invokeMethod(sharing, "save", Q_ARG("QVariant", False))
     assert bridge.calls[-1]["terminal"] is False and bridge.calls[-1]["terminal_elevation"] is False
+
+
+def test_paired_install_is_not_sent_back_through_first_run_setup():
+    # Upgrading a Core-connected Windows install reopened the setup flow: QML asks
+    # setupModeChosen() before the first connection has loaded the pairing.
+    source = (Path(__file__).resolve().parents[1] / "src" / "Bridge.cpp").read_text(encoding="utf-8")
+    body = source[source.index("bool Bridge::setupModeChosen() const"):]
+    body = body[:body.index("\n}\n")]
+    assert '"/remote_server.json"' in body and '"/remote_server.parked.json"' in body
+    assert "QFile::exists" in body
