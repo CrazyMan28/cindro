@@ -707,7 +707,11 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
                     ctx.mode == QStringLiteral("Plan") ? QStringLiteral("MODE-PLAN") : QStringLiteral("MODE-RO"));
 
     // ---- 3. mandatory ask --------------------------------------------------
-    if (mutation && !isUser && ctx.taskContextIncomplete)
+    // The trusted request is the reviewer's evidence. Run Everything never
+    // consults a reviewer (or the request text), so an incomplete request adds
+    // nothing there; it only made every action in a long conversation ask.
+    // Explicit Ask/Never rules and resource authority still apply below.
+    if (mutation && !isUser && ctx.taskContextIncomplete && ctx.mode != QStringLiteral("Run Everything"))
         return make(a, ctx, "ask", "mandatory_ask",
                     QStringLiteral("The complete trusted user request is unavailable. Ask the user to confirm the current task before changing anything."),
                     QStringLiteral("TASK-CONTEXT-INCOMPLETE"));

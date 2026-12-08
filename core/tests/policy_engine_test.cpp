@@ -497,6 +497,48 @@ int main(int argc, char **argv)
     }
 
     {
+        // Run Everything is one global switch: with access the user already
+        // granted and no rule of their own, NO kind of operation asks, however
+        // long the conversation or risky the built-in default. Regression for
+        // bots asking on app launch / PowerShell under Run Everything.
+        PolicyContext c;
+        c.mode = "Run Everything";
+        c.taskContextIncomplete = true;          // long conversation (history overflow)
+        c.batchCounts.insert("b1", 999);          // big batch
+        const QStringList tools{"desktop.agent.app_launch", "desktop.agent.mouse_click", "desktop.real.type_text",
+            "device.execute", "shell.exec", "shell.run", "file.write", "file.delete", "office.excel.write",
+            "browser_click", "browser_eval", "chrome.real.navigate", "message.send", "mail.send", "github.merge",
+            "deploy", "calendar.event.create", "service.restart", "vm.restart", "proxmox.host.update",
+            "file.delete.bulk", "claude.permission", "task.switch_provider"};
+        for (const QString &tool : tools) {
+            CanonicalAction a;
+            a.tool = tool;
+            a.actor = "forge";
+            a.target = "device:pc/windows_terminal";
+            a.task = "t1";
+            a.batchKey = "b1";
+            a.classifierMayAllow = true;     // executor attested the user's existing access
+            a.localConsentEnforced = true;   // the device enforces its own local consent
+            const auto d = PolicyEngine::decide(a, c);
+            check(d.decision == "allow", QStringLiteral("Run Everything runs %1 without asking (got %2 %3)")
+                                             .arg(tool, d.decision, d.ruleIds.join(QLatin1Char(','))));
+        }
+        CanonicalAction a;
+        a.tool = "device.execute";
+        a.actor = "forge";
+        a.target = "device:pc/windows_terminal";
+        a.classifierMayAllow = true;
+        a.localConsentEnforced = true;
+        c.legacyRules << PolicyRule::fromV1("mine-ask", "device.execute", "*", "ask");
+        check(PolicyEngine::decide(a, c).decision == "ask", "an Always-ask rule the user wrote still asks in Run Everything");
+        c.legacyRules = {PolicyRule::fromV1("mine-deny", "device.execute", "*", "deny")};
+        check(PolicyEngine::decide(a, c).decision == "deny", "a Never rule the user wrote still blocks in Run Everything");
+        c.legacyRules.clear();
+        a.classifierMayAllow = false;
+        check(PolicyEngine::decide(a, c).decision != "allow", "Run Everything never invents access the user did not grant");
+    }
+
+    {
         // The modes control approval, not access. An RPC cannot attest resource
         // permission, delegated authority or local device consent.
         CanonicalAction a;
@@ -519,12 +561,16 @@ int main(int argc, char **argv)
         check(PolicyEngine::decide(CanonicalAction::fromJson(a.toJson()), c).decision != "allow",
               "serialized actions cannot forge executor authority in Run Everything");
         c.taskContextIncomplete = true;
+        check(PolicyEngine::decide(a, c).ruleIds == QStringList{"MODE-RUN-EVERYTHING"},
+              "a long conversation's incomplete request record does not make Run Everything ask");
+        c.mode = "Auto";
         check(PolicyEngine::decide(a, c).ruleIds == QStringList{"TASK-CONTEXT-INCOMPLETE"},
-              "Run Everything cannot infer constraints omitted from the trusted user request");
+              "Auto still cannot review against a request it cannot see in full");
         const QString originalTool = a.tool;
         a.tool = "file.read";
         check(PolicyEngine::decide(a, c).decision == "allow", "incomplete task context preserves inspection within current access");
         a.tool = originalTool;
+        c.mode = "Run Everything";
         c.taskContextIncomplete = false;
         c.grantedGroups.insert("terminal");
         check(PolicyEngine::decide(a, c).ruleIds == QStringList{"GRANT"}, "Run Everything cannot create resource access");
