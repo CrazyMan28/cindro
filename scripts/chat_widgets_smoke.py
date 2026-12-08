@@ -134,18 +134,6 @@ async def run(daemon):
         ok(not any("widget_live" in name for name in names), "shell-backed live widgets are unavailable")
         foreign = {**auth, "url": other_auth["url"]}
         ok((await mcp(foreign, "tools/list"))[0] == 401, "foreign conversation cannot reuse a gateway bearer")
-        ok("setup__computer_card" in names, "standing bot can show the computer setup card")
-        status, bad = await mcp(auth, "tools/call", {"name": "setup__computer_card", "arguments": {"focus": "registry"}})
-        ok(status == 200 and bad["result"].get("isError") and not events(desktop, sid, "chat_card"),
-           "an unknown setup focus is refused and shows nothing")
-        status, shown = await mcp(auth, "tools/call", {"name": "setup__computer_card",
-                                                       "arguments": {"focus": "chrome", "purpose": "Connect Chrome so I can browse for you."}})
-        cards_now = await wait_for(lambda: [e for e in events(desktop, sid, "chat_card") if e["ev"].get("card_type") == "computer_setup"], 3)
-        ok(status == 200 and not shown["result"].get("isError") and cards_now
-           and cards_now[0]["ev"]["card"] == {"focus": "chrome", "purpose": "Connect Chrome so I can browse for you."},
-           "the computer setup card is published in the chat", shown)
-        status, foreign_card = await mcp(other_auth, "tools/call", {"name": "setup__computer_card", "arguments": {"focus": "chrome"}})
-        ok(foreign_card["result"].get("isError"), "an ordinary conversation cannot show setup cards", foreign_card)
 
         malformed = await publish(auth, {"type": "button", "text": "Approve", "action": {"approval_id": "forged"}})
         ok("error" in malformed and not events(desktop, sid, "chat_card"), "forged approval does not become a chat card")
@@ -266,6 +254,22 @@ async def run(daemon):
            latest[0]["ev"]["card_id"] == first["card_id"] and latest[0]["ev"]["spec"] == revised_spec and
            latest[0]["seq"] > earlier[0]["seq"],
            "voice replay returns the most recently revised widget with its actual sequence")
+        # Computer setup card (last: it is a chat card, and the checks above count them).
+        await desktop.call("session.subscribe", {"session_ids": [sid]})
+        other_auth = await desktop.call("mcp.gateway.token", {"session_id": other})
+        names = [tool["name"] for tool in (await mcp(auth, "tools/list"))[1]["result"]["tools"]]
+        ok("setup__computer_card" in names, "standing bot can show the computer setup card")
+        status, bad = await mcp(auth, "tools/call", {"name": "setup__computer_card", "arguments": {"focus": "registry"}})
+        ok(status == 200 and bad["result"].get("isError") and not [e for e in events(desktop, sid, "chat_card") if e["ev"].get("card_type") == "computer_setup"],
+           "an unknown setup focus is refused and shows nothing")
+        status, shown = await mcp(auth, "tools/call", {"name": "setup__computer_card",
+                                                       "arguments": {"focus": "chrome", "purpose": "Connect Chrome so I can browse for you."}})
+        cards_now = await wait_for(lambda: [e for e in events(desktop, sid, "chat_card") if e["ev"].get("card_type") == "computer_setup"], 3)
+        ok(status == 200 and not shown["result"].get("isError") and cards_now
+           and cards_now[0]["ev"]["card"] == {"focus": "chrome", "purpose": "Connect Chrome so I can browse for you."},
+           "the computer setup card is published in the chat", shown)
+        status, foreign_card = await mcp(other_auth, "tools/call", {"name": "setup__computer_card", "arguments": {"focus": "chrome"}})
+        ok(foreign_card["result"].get("isError"), "an ordinary conversation cannot show setup cards", foreign_card)
     finally:
         await desktop.close()
         await engine.close()
