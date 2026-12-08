@@ -505,6 +505,7 @@ int main(int argc, char **argv)
         c.mode = "Run Everything";
         c.taskContextIncomplete = true;          // long conversation (history overflow)
         c.batchCounts.insert("b1", 999);          // big batch
+        c.lendReal = "ask";                       // the user lent the real screen (access granted)
         const QStringList tools{"desktop.agent.app_launch", "desktop.agent.mouse_click", "desktop.real.type_text",
             "device.execute", "shell.exec", "shell.run", "file.write", "file.delete", "office.excel.write",
             "browser_click", "browser_eval", "chrome.real.navigate", "message.send", "mail.send", "github.merge",
