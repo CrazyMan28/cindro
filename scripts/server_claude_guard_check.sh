@@ -161,7 +161,7 @@ else bad "--self-test passes for the pinned install" "rc=$RC out=$OUT"; fi
 setup "2.1.112 (Claude Code)"; mkdir -p "$T/locked"; chmod 000 "$T/locked"
 ( cd "$T/locked" 2>/dev/null || true
   [ "$(id -u)" = 0 ] && exit 0  # root ignores modes: nothing to prove
-  cd / ; mkdir -p "$T/locked2"; cd "$T/locked2"; chmod 000 "$T/locked2"
+  cd / ; mkdir -p "$T/locked2"; cd "$T/locked2" || exit 1; chmod 000 "$T/locked2"
   guard -p hi
   if [ "$RC" -eq 0 ] && grep -q "HOME=$T/claude/home" "$T/ran.env" && grep -q "PWD=$T/claude/home" "$T/ran.env" \
      && ! grep -q -- "--bind $T/locked2" "$T/bwrap.args"; then ok "unusable caller cwd is never bound; HOME is the sandbox home"
@@ -171,7 +171,7 @@ setup "2.1.112 (Claude Code)"; mkdir -p "$T/locked"; chmod 000 "$T/locked"
 chmod 700 "$T/locked" "$T/locked2" 2>/dev/null
 
 setup "2.1.112 (Claude Code)"; mkdir -p "$T/work"
-( cd "$T/work"; guard -p hi
+( cd "$T/work" || exit 1; guard -p hi
   if [ "$RC" -eq 0 ] && grep -q "PWD=$T/work" "$T/ran.env" && grep -q -- "--bind $T/work $T/work" "$T/bwrap.args" \
      && grep -q -- "--setenv HOME $T/claude/home" "$T/bwrap.args" && grep -q -- "--new-session" "$T/bwrap.args"; then
     ok "bot working dir stays writable; headless turns keep --new-session"

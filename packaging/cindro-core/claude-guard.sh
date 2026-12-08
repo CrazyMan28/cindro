@@ -169,6 +169,7 @@ check_sandbox() {
 check_sandbox_runs() {
   check_sandbox || return 1
   local out
+  # shellcheck disable=SC2016 # $HOME must expand inside the sandbox, not here
   out="$(cd / && SANDBOX_CWD_OVERRIDE=/ sandbox_args launch && \
          "$BWRAP" "${SANDBOX_ARGS[@]}" -- /bin/sh -c \
            'test -d "$HOME" && test -w "$HOME" && touch /tmp/p && echo sandbox-ok' 2>&1 </dev/null)"
