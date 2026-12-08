@@ -330,12 +330,19 @@ void ControlServer::seedCapabilities()
             m_caps.upsert(ModelCapability{v.toString(), QStringLiteral("claude"), claudeEff,
                                           true, true, QStringLiteral("bundled"), now});
     // E14.12: on cindro-core the pinned Claude Code 2.1.112 resolves its OWN
-    // aliases to the newest models it supports; explicit ids appear only once a
-    // profile.test proved them on this server (no silent model failures).
+    // aliases to the newest models it supports.
     for (const char *alias : {"sonnet", "opus", "haiku"})
         m_caps.upsert(ModelCapability{QString::fromLatin1(alias), QStringLiteral("server_claude"), claudeEff, true, true,
                                       QStringLiteral("pinned-2.1.112"), now, QStringLiteral("verified"),
                                       QStringLiteral("an alias the pinned CLI resolves itself")});
+    // Exact model ids too, so a bot can be pinned to one model rather than whatever
+    // an alias resolves to. They stay "unverified" until Test connection runs them
+    // through the pinned CLI on this server; a failed test hides them again.
+    for (const QJsonValue &v : mergedModelsForBrain(QStringLiteral("claude")))
+        if (v.toString().startsWith(QStringLiteral("claude-")))
+            m_caps.upsert(ModelCapability{v.toString(), QStringLiteral("server_claude"), claudeEff, true, true,
+                                          QStringLiteral("pinned-2.1.112"), now, QStringLiteral("unverified"),
+                                          QStringLiteral("an exact model; Test connection confirms the pinned CLI can use it")});
     // The laptop's current Claude Code: its catalog is whatever the laptop
     // advertises (devices capability "claude_models"), never the server's
     // credentials (E14.02).

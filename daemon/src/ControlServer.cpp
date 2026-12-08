@@ -1403,6 +1403,11 @@ static QJsonArray modelsForBrain(const QString &brain)
         models << QStringLiteral("claude-opus-4-8")
                << QStringLiteral("claude-sonnet-4-6")
                << QStringLiteral("claude-haiku-4-5")
+               << QStringLiteral("claude-opus-5-5")
+               << QStringLiteral("claude-sonnet-5-5")
+               << QStringLiteral("claude-haiku-5-5")
+               << QStringLiteral("claude-fable-5-2")
+               << QStringLiteral("claude-opus-4-7")
                << QStringLiteral("opus") << QStringLiteral("sonnet")
                << QStringLiteral("haiku");
     } else { // api — Mistral first: the recommended default for a CLI-less user.

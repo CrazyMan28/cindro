@@ -538,6 +538,16 @@ Item {
                 { id: "sage", identity: { name: "Sage", body: "circle", colour: "#3b82f6", personality: "Warm & encouraging" } },
                 { id: "ledger", identity: { name: "Ledger", body: "drop", colour: "#2dd4bf", personality: "Strict coach" } }] : []
             property string sel: bots.length ? bots[0].id : ""
+            property bool newOpen: false
+            property bool creating: false
+            property string createError: ""
+            function createBot() {
+                var name = newBotName.text.trim()
+                if (!name.length || creating) return
+                creating = true; createError = ""
+                bridge.teamCall("bots.hire", { "bot": { "name": name, "stage": "inherit",
+                    "identity": { "name": name, "personality": newBotPersonality.text.trim(), "body": "blob" } } })
+            }
             readonly property var b: { for (var i = 0; i < bots.length; i++) if (bots[i].id === sel) return bots[i].identity || {}; return {} }
             function setId(patch) {
                 // optimistic locally, then the server (which broadcasts bots.changed)
@@ -556,6 +566,15 @@ Item {
                     if (!error && method === "bots.list") {
                         bs.bots = (result.bots || []).filter(function (x) { return x.kind !== "worker" })
                         if (!bs.sel.length && bs.bots.length) bs.sel = bs.bots[0].id
+                    } else if (method === "bots.hire") {
+                        bs.creating = false
+                        bs.createError = error ? (error.message || error) : ""
+                        if (!error && result.bot && result.bot.id) {
+                            bs.sel = result.bot.id
+                            bs.newOpen = false
+                            newBotName.text = ""; newBotPersonality.text = ""
+                        }
+                        bridge.teamCall("bots.list", {})
                     }
                 }
                 function onTeamChanged() { bridge.teamCall("bots.list", {}) }
@@ -601,6 +620,51 @@ Item {
                                 reducedMotion: true
                                 Accessible.ignored: true
                             }
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: bridge.connected && !bs.newOpen
+                    Btn { text: qsTr("New bot"); icon: "plus"; variant: "pri"; onClicked: { bs.newOpen = true; newBotName.forceActiveFocus() } }
+                    Item { Layout.fillWidth: true }
+                }
+                Rectangle {
+                    visible: bs.newOpen
+                    Layout.fillWidth: true
+                    implicitHeight: newBotCol.implicitHeight + 36
+                    radius: 18; color: Tokens.s1; border.width: 1; border.color: Tokens.line
+                    ColumnLayout {
+                        id: newBotCol
+                        x: 18; y: 18; width: parent.width - 36
+                        spacing: 10
+                        Text { text: qsTr("New bot"); color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 15; font.weight: Font.DemiBold }
+                        Text { text: qsTr("It starts with your current permissions. Pick its model in Models and its look below once it exists.")
+                               color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        CindroTextField {
+                            id: newBotName
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Name")
+                            Accessible.name: qsTr("New bot name")
+                            color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14
+                            background: Rectangle { radius: 10; color: Tokens.s2; border.color: newBotName.activeFocus ? Tokens.blue : Tokens.line2 }
+                            onAccepted: bs.createBot()
+                        }
+                        CindroTextField {
+                            id: newBotPersonality
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("What it is for or how it talks (optional)")
+                            Accessible.name: qsTr("New bot personality")
+                            color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14
+                            background: Rectangle { radius: 10; color: Tokens.s2; border.color: newBotPersonality.activeFocus ? Tokens.blue : Tokens.line2 }
+                            onAccepted: bs.createBot()
+                        }
+                        Text { visible: bs.createError.length > 0; text: bs.createError; color: Tokens.amber
+                               font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        RowLayout {
+                            Btn { text: bs.creating ? qsTr("Creating…") : qsTr("Create bot"); variant: "pri"
+                                  enabledBtn: newBotName.text.trim().length > 0 && !bs.creating; onClicked: bs.createBot() }
+                            Btn { text: qsTr("Cancel"); variant: "ghost"; onClicked: { bs.newOpen = false; bs.createError = "" } }
                         }
                     }
                 }
