@@ -877,35 +877,17 @@ Item {
                 active: transcriptCard.event.card_type === "connectors" && del.connectorOpen
                 sourceComponent: ConnectionsCard { requestContext: transcriptCard.event.card || {} }
             }
-            // A bot asked to set up what this Windows PC shares (Chrome, terminal).
-            // The same controls as Settings › This computer, opened in place.
-            property bool computerSetupOpen: false
-            Text {
-                visible: transcriptCard.event.card_type === "computer_setup" && !!(transcriptCard.event.card || {}).purpose
-                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Tokens.mut
-                text: (transcriptCard.event.card || {}).purpose || ""
-            }
-            Btn {
-                visible: transcriptCard.event.card_type === "computer_setup"
-                variant: transcriptCard.computerSetupOpen ? "ghost" : "pri"
-                text: transcriptCard.computerSetupOpen ? qsTr("Close")
-                    : (transcriptCard.event.card || {}).focus === "chrome" ? qsTr("Connect Chrome")
-                    : (transcriptCard.event.card || {}).focus === "terminal" ? qsTr("Turn on PowerShell access")
-                    : qsTr("Choose what this PC shares")
-                onClicked: transcriptCard.computerSetupOpen = !transcriptCard.computerSetupOpen
-            }
+            // A bot asked to set up what this Windows PC shares (Chrome, terminal):
+            // a guided setup card with live status, not the whole settings panel.
             Loader {
                 Layout.fillWidth: true
                 Layout.preferredHeight: item ? item.implicitHeight : 0
+                active: transcriptCard.event.card_type === "computer_setup"
                 visible: active
-                active: transcriptCard.event.card_type === "computer_setup" && transcriptCard.computerSetupOpen
-                sourceComponent: Qt.platform.os === "windows" ? computerSetupWindows : computerSetupElsewhere
-            }
-            Component { id: computerSetupWindows; WindowsSharing {} }
-            Component {
-                id: computerSetupElsewhere
-                Text { wrapMode: Text.WordWrap; color: Tokens.mut
-                       text: qsTr("Open Cindro on your Windows PC to finish this: Settings › This computer.") }
+                sourceComponent: ComputerSetupCard {
+                    setupFocus: (transcriptCard.event.card || {}).focus || "sharing"
+                    purpose: (transcriptCard.event.card || {}).purpose || ""
+                }
             }
         }
     }
