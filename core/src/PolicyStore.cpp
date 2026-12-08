@@ -155,6 +155,28 @@ bool PolicyStore::load()
     m_revoked = revoked;
     m_corrupt = false;
     m_lastError.clear();
+    // Before provenance existed (#772-#776), sharing a Windows PC saved every
+    // selected bot as "a" automatically, and nothing let the user choose Ask
+    // for a device. A device Ask without provenance is therefore that old
+    // default, not a deliberate restriction: it made Run Everything keep asking.
+    // It becomes the access-only default ("y", sharing_default), which follows
+    // the global mode. Asks the user chose since carry origin "user" and stay.
+    bool migrated = false;
+    for (auto agent = m_grants.begin(); agent != m_grants.end(); ++agent)
+        for (auto group = agent.value().begin(); group != agent.value().end(); ++group)
+            if (group.key().startsWith(QStringLiteral("device.")) && group.value() == QStringLiteral("a") &&
+                !m_grantOrigins.value(agent.key()).toObject().contains(group.key())) {
+                group.value() = QStringLiteral("y");
+                auto origins = m_grantOrigins.value(agent.key()).toObject();
+                origins.insert(group.key(), QStringLiteral("sharing_default"));
+                m_grantOrigins.insert(agent.key(), origins);
+                migrated = true;
+            }
+    if (migrated) {
+        ++m_rev;
+        if (!save())
+            qWarning("PolicyStore: could not persist the legacy device approval migration; it reapplies on next load");
+    }
     return true;
 }
 

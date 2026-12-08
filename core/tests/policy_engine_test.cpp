@@ -643,6 +643,28 @@ int main(int argc, char **argv)
               reloaded.grants().value("forge").value("device.windows") == "a",
               "permission provenance survives restart without relaxing an explicit Ask");
         check(reloaded.setBotMode("forge", "inherit") && reloaded.botMode("forge").isEmpty(), "removing an override restores inheritance");
+    }
+    {
+        // Old sharing (#772-#776) saved every shared bot as device Ask with no
+        // provenance; it made Run Everything keep asking. Load migrates only those.
+        QTemporaryDir td;
+        const QString path = td.filePath("policy_v2.json");
+        QFile f(path);
+        f.open(QIODevice::WriteOnly);
+        f.write(R"({"rev":7,"mode":"Run Everything",
+            "grants":{"old":{"device.pc":"a","files.home":"a"},"mine":{"device.pc":"a"},"exec":{"device.pc":"y"}},
+            "grant_origins":{"mine":{"device.pc":"user"},"exec":{"device.pc":"user"}},
+            "granted_groups":["device.pc","files.home"]})");
+        f.close();
+        PolicyStore s(path);
+        check(s.load(), "legacy policy loads");
+        check(s.grants().value("old").value("device.pc") == "y" && s.agentGrantOrigin("old", "device.pc") == "sharing_default",
+              "an automatic legacy device Ask becomes the inheriting sharing default");
+        check(s.grants().value("mine").value("device.pc") == "a", "a device Ask the user chose stays");
+        check(s.grants().value("old").value("files.home") == "a", "non-device Asks are not touched");
+        PolicyStore reloaded(path);
+        check(reloaded.load() && reloaded.grants().value("old").value("device.pc") == "y" && reloaded.rev() > 7,
+              "the migration is saved, not reapplied in memory only");
         check(!reloaded.setBotMode("forge", "Off") && !reloaded.setBotMode({}, "Auto"), "invalid mode updates are refused");
         PolicyStore unwritable(td.path()); // a directory cannot be atomically replaced by a policy file
         const int originalRev = unwritable.rev();
