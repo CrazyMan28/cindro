@@ -658,6 +658,12 @@ apply_app() {
   # ETXTBSY on its running jarvisd. A unique tree preserves rollback too.
   local installed; installed="app-$ver-${stage##*.}"
   run mv "$stage" "$(p "$OPT/$installed")" || return 1
+  # cp -a keeps the /tmp extraction's SELinux label (user_tmp_t), which systemd
+  # refuses to execute for cindro-outpost (status=203/EXEC). Relabel the release
+  # tree with the policy's labels (bin_t for its executables).
+  if [ -z "$ROOT" ] && command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled && command -v restorecon >/dev/null 2>&1; then
+    run restorecon -R "$OPT/$installed" || return 1
+  fi
   local next_link; next_link="$(p "$OPT")/.app-link-${stage##*.}"
   run ln -s "$installed" "$next_link" || return 1
   run mv -Tf "$next_link" "$(p "$OPT/app")" || return 1
@@ -1011,19 +1017,26 @@ ensure_source() { # args: the original command line (for the re-exec)
   # The installer needs its bundle (units, guard, helpers, provision.py). From a
   # checkout it is right here. Piped through `curl | bash` it is not: fetch the
   # source tarball into a TEMP dir (nothing on this machine changes) and re-run
-  # from there. The repo is private, so a read-only GitHub token is needed; it is
-  # read from $CINDRO_GITHUB_TOKEN_FILE or asked for (hidden) and never put in argv.
+  # from there. A public repository is fetched anonymously; a private fork needs a
+  # read-only GitHub token, read from $CINDRO_GITHUB_TOKEN_FILE or asked for
+  # (hidden) and never put in argv.
   if [ -d "$SELF_DIR/cindro-core" ]; then SRC="$(cd "$SELF_DIR/.." && pwd)"; return 0; fi
   local repo="${CINDRO_GITHUB_REPO:-CrazyMan28/cindro}" ref="${CINDRO_REF:-${RELEASE:-main}}"
   local tokf="${CINDRO_GITHUB_TOKEN_FILE:-/root/.config/cindro/github-token}" tok="" tmp hdr
   if [ -s "$tokf" ]; then tok="$(head -n1 "$tokf")"
+  elif curl -fsSL -o /dev/null "https://api.github.com/repos/$repo/tarball/$ref" 2>/dev/null; then
+    tok=""   # public: no token needed
   elif [ -r "$TTY" ]; then
     printf 'GitHub token with read access to %s (input hidden): ' "$repo"
     IFS= read -rs tok < "$TTY" || tok=""; echo
+    [ -n "$tok" ] || die "no bundle next to the script and no GitHub token: clone the repo and run packaging/cindro-core-install.sh"
+  else
+    die "no bundle next to the script and $repo@$ref is not publicly downloadable: set CINDRO_GITHUB_TOKEN_FILE or clone the repo"
   fi
-  [ -n "$tok" ] || die "no bundle next to the script and no GitHub token: clone the repo and run packaging/cindro-core-install.sh"
   tmp="$(mktemp -d /tmp/cindro-core-src.XXXXXX)"
-  hdr="$tmp/.auth"; ( umask 077; printf 'Authorization: Bearer %s\n' "$tok" > "$hdr" )
+  hdr="$tmp/.auth"
+  ( umask 077
+    if [ -n "$tok" ]; then printf 'Authorization: Bearer %s\n' "$tok"; else printf 'Accept: application/vnd.github+json\n'; fi > "$hdr" )
   say "Fetching the installer bundle ($repo@$ref) into $tmp (temporary)..."
   curl -fsSL -H "@$hdr" "https://api.github.com/repos/$repo/tarball/$ref" -o "$tmp/src.tgz" \
     || die "could not download $repo@$ref (token without access to it?)"

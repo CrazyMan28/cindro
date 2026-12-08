@@ -971,3 +971,24 @@ def test_host_template_clone_requires_confirmation_and_skips_image(box):
     assert any(path == '/nodes/pve/qemu/9000/clone' for _, path, _ in fake.writes)
     assert fake.configs[9001]['cpu'] == 'host' and fake.configs[9001]['cores'] == '4'
     assert not any('CHANGE curl' in c for c in changes(box))
+
+
+def test_release_tree_is_relabelled_for_selinux():
+    # cp -a from the /tmp extraction keeps user_tmp_t; systemd then refuses to
+    # exec cindro-outpost (status=203/EXEC) on an enforcing Fedora Core.
+    text = INSTALLER.read_text()
+    body = text[text.index("apply_app() {"):text.index("\n}\n", text.index("apply_app() {"))]
+    move = body.index('run mv "$stage" "$(p "$OPT/$installed")"')
+    relabel = body.index('run restorecon -R "$OPT/$installed"')
+    link = body.index('run mv -Tf "$next_link" "$(p "$OPT/app")"')
+    assert move < relabel < link, "relabel the tree after moving it and before it goes live"
+    assert "selinuxenabled" in body[:relabel]
+
+
+def test_standalone_script_fetches_a_public_repo_without_a_token():
+    text = INSTALLER.read_text()
+    body = text[text.index("ensure_source() {"):text.index("\n}\n", text.index("ensure_source() {"))]
+    anonymous = body.index('curl -fsSL -o /dev/null "https://api.github.com/repos/$repo/tarball/$ref"')
+    prompt = body.index("GitHub token with read access")
+    assert anonymous < prompt, "try the public tarball before asking for a token"
+    assert "Authorization: Bearer" in body and "if [ -n \"$tok\" ]" in body
