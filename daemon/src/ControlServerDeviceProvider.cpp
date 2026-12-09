@@ -398,7 +398,9 @@ bool ControlServer::deviceProviderFrame(const QString &deviceId, const QString &
         else if (refusal == QStringLiteral("local_desktop_unavailable"))
             pending.complete(remoteError("local_desktop_unavailable", "Windows desktop lending is unavailable or its interactive desktop is locked. Unlock the computer and check This computer sharing before retrying."));
         else if (refusal == QStringLiteral("local_control_unavailable"))
-            pending.complete(remoteError("local_control_unavailable", "This task has no active local desktop or browser control lease. Request local consent with the begin tool before continuing."));
+            pending.complete(remoteError("local_control_unavailable", "This task has no active local desktop or browser control lease. Call the begin tool again: if the person already approved this bot, Windows does not ask again."));
+        else if (refusal == QStringLiteral("local_user_active"))
+            pending.complete(remoteError("local_user_active", "The person is using the Windows computer right now, so Cindro did not take control. Their earlier approval still stands: wait a little, then call the begin tool again."));
         else
             pending.complete(remoteError("device_failure", "The device reported that the operation failed. Check for partial effects before retrying."));
     } else if (status == QStringLiteral("canceled")) {

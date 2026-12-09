@@ -1,6 +1,7 @@
 #include "Bridge.h"
 #include "jarvis/ControlTokens.h"
 #include <algorithm>
+#include <utility>
 #include "FrameProvider.h"
 #include "jarvis/CliResolve.h"
 #include "jarvis/DataPaths.h"
@@ -235,6 +236,14 @@ Bridge::Bridge(QObject *parent)
     // E05.05: anything typed while the server was unreachable survives an app
     // restart and is sent once on the next connection.
     m_outbox.load();
+#ifdef Q_OS_WIN
+    {
+        auto *consentTimer = new QTimer(this);
+        consentTimer->setInterval(400);
+        connect(consentTimer, &QTimer::timeout, this, &Bridge::pollDesktopConsent);
+        consentTimer->start();
+    }
+#endif
     m_reconnectTimer = new QTimer(this);
     m_reconnectTimer->setSingleShot(true);
     connect(m_reconnectTimer, &QTimer::timeout, this, &Bridge::connectToDaemon);
@@ -952,6 +961,63 @@ QVariantMap Bridge::windowsChromeStatus() const
         out.insert(QStringLiteral("extension_path"), QDir::toNativeSeparators(extension));
 #endif
     return out;
+}
+
+void Bridge::pollDesktopConsent()
+{
+#ifdef Q_OS_WIN
+    const QDir root(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Cindro/device-provider"));
+    if (!root.exists())
+        return;
+    // The engine asks here only while this heartbeat is fresh; otherwise it
+    // falls back to its own Windows prompt.
+    {
+        QSaveFile alive(root.filePath(QStringLiteral("app-alive.json")));
+        if (alive.open(QIODevice::WriteOnly)) {
+            alive.write(QJsonDocument(QJsonObject{{QStringLiteral("pid"), QCoreApplication::applicationPid()},
+                {QStringLiteral("updated"), QDateTime::currentMSecsSinceEpoch()}}).toJson(QJsonDocument::Compact));
+            alive.commit();
+        }
+    }
+    QFile file(root.filePath(QStringLiteral("consent/request.json")));
+    QJsonObject request;
+    if (file.size() < 8192 && file.open(QIODevice::ReadOnly))
+        request = QJsonDocument::fromJson(file.readAll()).object();
+    const QString id = request.value(QStringLiteral("id")).toString();
+    const bool live = QRegularExpression(QStringLiteral("\\A[a-f0-9]{32}\\z")).match(id).hasMatch() &&
+        request.value(QStringLiteral("expires")).toInteger() > QDateTime::currentMSecsSinceEpoch();
+    if (!live) {
+        if (!m_desktopConsentId.isEmpty())
+            emit desktopConsentClosed(std::exchange(m_desktopConsentId, QString()));
+        return;
+    }
+    if (id == m_desktopConsentId)
+        return;
+    if (!m_desktopConsentId.isEmpty())
+        emit desktopConsentClosed(m_desktopConsentId);
+    m_desktopConsentId = id;
+    const bool desktop = request.value(QStringLiteral("real_desktop")).toBool();
+    postDesktopNotification(desktop ? tr("A bot wants to use your computer") : tr("A bot wants to use Chrome"),
+                            tr("Open Cindro to allow or deny it."));
+    emit desktopConsentRequested(request.toVariantMap());
+#endif
+}
+
+void Bridge::respondDesktopConsent(const QString &id, bool allow, bool remember)
+{
+#ifdef Q_OS_WIN
+    if (id.isEmpty() || id != m_desktopConsentId)
+        return;
+    const QDir root(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Cindro/device-provider/consent"));
+    QSaveFile reply(root.filePath(QStringLiteral("reply-%1.json").arg(id)));
+    if (reply.open(QIODevice::WriteOnly)) {
+        reply.write(QJsonDocument(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("allow"), allow},
+            {QStringLiteral("remember"), allow && remember}}).toJson(QJsonDocument::Compact));
+        reply.commit();
+    }
+#else
+    Q_UNUSED(id) Q_UNUSED(allow) Q_UNUSED(remember)
+#endif
 }
 
 bool Bridge::openChromeExtensions()
@@ -3056,6 +3122,37 @@ void Bridge::notify(const QString &title, const QString &body)
 
 bool Bridge::postDesktopNotification(const QString &title, const QString &body)
 {
+#ifdef Q_OS_WIN
+    if (!m_notify)
+        return false;
+    // A real Windows toast from the Cindro app identity the installer gives its
+    // Start menu shortcut. Windows PowerShell 5.1 projects the WinRT toast API;
+    // the text travels in the environment, never in the command line.
+    static const QString script = QStringLiteral(
+        "$ErrorActionPreference='Stop';"
+        "[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime];"
+        "[void][Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime];"
+        "$t=[Security.SecurityElement]::Escape($env:CINDRO_TOAST_TITLE);"
+        "$b=[Security.SecurityElement]::Escape($env:CINDRO_TOAST_BODY);"
+        "$x=New-Object Windows.Data.Xml.Dom.XmlDocument;"
+        "$x.LoadXml(\"<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>\");"
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Cindro.Desktop').Show("
+        "[Windows.UI.Notifications.ToastNotification]::new($x))");
+    QProcess process;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("CINDRO_TOAST_TITLE"), (title.isEmpty() ? QStringLiteral("Cindro") : title).left(120));
+    env.insert(QStringLiteral("CINDRO_TOAST_BODY"), body.left(300));
+    process.setProcessEnvironment(env);
+    process.setProgram(qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) +
+                       QStringLiteral("\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"));
+    process.setArguments({QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
+                          QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
+                          QStringLiteral("-EncodedCommand"),
+                          QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(script.utf16()),
+                                                         script.size() * 2).toBase64())});
+    process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) { args->flags |= CREATE_NO_WINDOW; });
+    return process.startDetached();
+#else
     if (!m_notify || !hasExecutable(QStringLiteral("notify-send")))
         return false;
     QStringList args;
@@ -3063,6 +3160,7 @@ bool Bridge::postDesktopNotification(const QString &title, const QString &body)
          << (title.isEmpty() ? QStringLiteral("Cindro") : title)
          << body;
     return QProcess::startDetached(QStringLiteral("notify-send"), args);
+#endif
 }
 
 // ---- Voice dictation (pw-record -> voice.stt; voice.tts -> playback) --------
@@ -5914,6 +6012,10 @@ void Bridge::onTextMessageReceived(const QString &message)
             notify(QStringLiteral("Approval needed"),
                    evMap.value(QStringLiteral("summary")).toString());
         } else if (kind == QStringLiteral("final")) {
+#ifdef Q_OS_WIN
+            // Windows toasts are for when the person is elsewhere.
+            if (QGuiApplication::applicationState() != Qt::ApplicationActive)
+#endif
             notify(QStringLiteral("Task complete"),
                    QStringLiteral("Cindro finished a turn."));
             // The model's turn ended — drop the auto-armed take-over overlay now

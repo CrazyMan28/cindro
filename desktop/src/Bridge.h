@@ -174,6 +174,9 @@ public:
     Q_INVOKABLE QVariantMap windowsChromeStatus() const;
     // Copies "chrome://extensions" and starts the installed Chrome; false when Chrome is not found.
     Q_INVOKABLE bool openChromeExtensions();
+    // The Windows engine asks the person through this app before a bot may
+    // see and control the real desktop or the enrolled Chrome profile.
+    Q_INVOKABLE void respondDesktopConsent(const QString &id, bool allow, bool remember);
     Q_INVOKABLE void loadThisLend();   // -> thisLendLoaded(lend) (E22.02 Settings › This computer)
     Q_INVOKABLE QVariantMap lendDefaults() const;
     bool historyHasMore() const { return m_historyHasMore; }
@@ -910,6 +913,8 @@ public:
 
 signals:
     void windowsProviderSetupResult(const QVariantMap &status, const QString &error);
+    void desktopConsentRequested(const QVariantMap &request);
+    void desktopConsentClosed(const QString &id);
     void policyResult(const QString &method, const QVariantMap &result, const QString &error);
     void securityConfigurationApplied(const QString &method, bool ok, const QString &error, const QString &approvalId);
     void teamResult(const QString &method, const QVariantMap &result, const QString &error);
@@ -1418,6 +1423,8 @@ private:
     // E21.09: request -> callback (FolderSync's workspace.* calls)
     QHash<int, FolderSync::Reply> m_callbacks;
     bool m_windowsProviderBusy = false;
+    void pollDesktopConsent();
+    QString m_desktopConsentId;
 #ifdef Q_OS_WIN
     void runWindowsProviderSetup(const QVariantMap &settings, const QString &coreUrl, const QString &fingerprint,
                                  const QString &clientId, bool local);

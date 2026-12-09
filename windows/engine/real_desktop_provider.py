@@ -28,6 +28,96 @@ _END = "real_desktop_end"
 _BIND = "real_desktop_bind_window"
 _LEASE_SECONDS = 300
 _DESKTOP_OWNER = threading.Lock()
+# Approve once: a person's Yes (with "don't ask again") stands for that bot and
+# that surface until it expires, Cindro restarts or the sharing permission
+# changes. Physical input still takes control back at once; a remembered bot
+# then waits for the person to stop using the computer instead of asking again.
+_REMEMBER_SECONDS = 12 * 3600
+_IDLE_SECONDS = 2.0
+_APP_CONSENT_SECONDS = 60
+
+
+class ConsentMemory:
+    def __init__(self):
+        self._grants: dict[tuple[str, str], tuple[float, int]] = {}
+        self._lock = threading.Lock()
+
+    def allows(self, bot: str, label: str, revision: int) -> bool:
+        with self._lock:
+            grant = self._grants.get((bot, label))
+            if grant is None:
+                return False
+            expires, granted_revision = grant
+            if time.monotonic() >= expires or granted_revision != revision:
+                self._grants.pop((bot, label), None)
+                return False
+            return True
+
+    def grant(self, bot: str, label: str, revision: int) -> None:
+        with self._lock:
+            self._grants[(bot, label)] = (time.monotonic() + _REMEMBER_SECONDS, revision)
+
+    def forget(self, bot: str | None = None) -> None:
+        with self._lock:
+            for key in [key for key in self._grants if bot is None or key[0] == bot]:
+                self._grants.pop(key, None)
+
+
+CONSENT = ConsentMemory()
+
+
+def _consent_root() -> Path | None:
+    base = os.environ.get("LOCALAPPDATA")
+    return Path(base) / "Cindro" / "device-provider" if base else None
+
+
+def ask_in_app(lease: "Lease", timeout: float = _APP_CONSENT_SECONDS) -> tuple[bool, bool] | None:
+    """Ask through the Cindro app's own consent window. None when the app is not running."""
+    root = _consent_root()
+    if root is None:
+        return None
+    alive = root / "app-alive.json"
+    try:
+        if time.time() - alive.stat().st_mtime > 5:
+            return None
+    except OSError:
+        return None
+    folder = root / "consent"
+    folder.mkdir(parents=True, exist_ok=True)
+    request_id = os.urandom(16).hex()
+    request = folder / "request.json"
+    reply = folder / f"reply-{request_id}.json"
+    body = {"id": request_id, "bot_id": lease.owner[1], "session_id": lease.owner[2], "label": lease.label,
+            "real_desktop": lease.label == "this Windows desktop", "minutes": _LEASE_SECONDS // 60,
+            "expires": int((time.time() + timeout) * 1000)}
+    staging = folder / f".request-{request_id}.tmp"
+    staging.write_text(json.dumps(body), encoding="utf-8")
+    os.replace(staging, request)
+    deadline = time.monotonic() + timeout
+    try:
+        while time.monotonic() < deadline and not lease.revoked.is_set():
+            if reply.exists():
+                try:
+                    answer = json.loads(reply.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    time.sleep(0.1)
+                    continue
+                if answer.get("id") != request_id:
+                    return False, False
+                return answer.get("allow") is True, answer.get("remember") is True
+            time.sleep(0.15)
+        return False, False
+    finally:
+        for path in (reply, staging):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        try:
+            if json.loads(request.read_text(encoding="utf-8")).get("id") == request_id:
+                request.unlink()
+        except (OSError, ValueError):
+            pass
 
 
 class GuiThreadInfo(ctypes.Structure):
@@ -94,6 +184,30 @@ class InteractiveDesktop:
             self.user32.CloseDesktop(handle)
 
     def confirm(self, lease: Lease) -> bool:
+        answer = ask_in_app(lease)
+        if answer is not None:
+            allowed, lease.remember = answer
+            return allowed
+        lease.remember = True
+        return self.message_box(lease)
+
+    def idle(self, valid) -> bool:
+        """A remembered grant waits until the person has stopped using the computer."""
+        class LastInput(ctypes.Structure):
+            _fields_ = [("size", wintypes.UINT), ("time", wintypes.DWORD)]
+
+        info = LastInput()
+        info.size = ctypes.sizeof(info)
+        while valid():
+            if not self.user32.GetLastInputInfo(ctypes.byref(info)):
+                return False
+            idle = (self.kernel32.GetTickCount() - info.time) & 0xFFFFFFFF
+            if idle >= _IDLE_SECONDS * 1000:
+                return True
+            time.sleep(0.25)
+        return False
+
+    def message_box(self, lease: Lease) -> bool:
         prompt = self.user32.MessageBoxTimeoutW
         prompt.argtypes = (wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR,
                            wintypes.UINT, wintypes.WORD, wintypes.DWORD)
@@ -137,7 +251,7 @@ class InteractiveDesktop:
         import win32con
         import win32gui
 
-        if not valid() or not self.confirm(lease) or not valid():
+        if not valid() or not (self.idle(valid) if lease.remembered else self.confirm(lease)) or not valid():
             return
 
         callback_type = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
@@ -226,6 +340,8 @@ class Lease:
     external_released: threading.Event = field(default_factory=threading.Event)
     released: threading.Event = field(default_factory=threading.Event)
     office_documents: dict[Path, object] = field(default_factory=dict)
+    remembered: bool = False
+    remember: bool = False
 
 
 class WindowsRealDesktop:
@@ -311,15 +427,20 @@ class WindowsRealDesktop:
         expires = auth["operation_expires"]
         if now >= expires:
             raise OperationRefused("local_consent_expired")
-        self.lease = lease = Lease(self._owner(auth), auth["args"]["local_permission_revision"],
-                                   time.monotonic() + _LEASE_SECONDS, self.label)
+        owner = self._owner(auth)
+        revision = auth["args"]["local_permission_revision"]
+        self.lease = lease = Lease(owner, revision, time.monotonic() + _LEASE_SECONDS, self.label)
+        lease.remembered = CONSENT.allows(owner[1], self.label, revision)
         approved = Future()
         self.monitor = threading.Thread(target=self._watch, args=(lease, approved, expires), daemon=True)
         self.monitor.start()
         try:
             if not await asyncio.shield(asyncio.wrap_future(approved)) or not self._valid(lease):
-                raise OperationRefused("local_consent_denied")
-            return {"state": "ready", "expires_in": max(0, int(lease.deadline - time.monotonic()))}
+                raise OperationRefused("local_user_active" if lease.remembered else "local_consent_denied")
+            if lease.remember and not lease.remembered:
+                CONSENT.grant(owner[1], self.label, revision)
+            return {"state": "ready", "remembered": lease.remembered,
+                    "expires_in": max(0, int(lease.deadline - time.monotonic()))}
         except BaseException:
             lease.revoked.set()
             raise
