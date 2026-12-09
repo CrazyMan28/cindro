@@ -44,6 +44,8 @@ Window {
     property bool onboardingOpen: typeof startPageName !== "undefined" && startPageName === "onboarding"
     property bool onboardingDismissed: false
     property string standingReviewCard: ""
+    // Windows: the engine asks through the app before a bot uses this computer.
+    DesktopConsentDialog { }
     Connections {
         target: Theme
         function onOnboardingReplaysChanged() { floatWin.reopenOnboarding() }

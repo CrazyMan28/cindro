@@ -2,6 +2,7 @@
 from concurrent.futures import Future
 import asyncio
 import base64
+import json
 import os
 import sys
 import threading
@@ -327,3 +328,67 @@ def test_windows_lent_notepad_input_accessibility_and_ocr(verify_ocr):
                 provider.worker.shutdown()
 
     asyncio.run(run())
+
+
+def test_approve_once_is_remembered_per_bot_and_permission(monkeypatch):
+    monkeypatch.setattr(backend_windows, "release_all", lambda: {"released": [], "pending": 0})
+    real.CONSENT.forget()
+
+    class RememberingDesktop(TestDesktop):
+        __test__ = False
+
+        def __init__(self):
+            super().__init__()
+            self.asked = 0
+
+        def watch(self, lease, approved, valid):
+            if not lease.remembered:
+                self.asked += 1
+                lease.remember = True
+            super().watch(lease, approved, valid)
+
+    async def run():
+        desktop = RememberingDesktop()
+        policy = [True, 1]
+        provider = real.WindowsRealDesktop(lambda: tuple(policy), desktop)
+        first = await provider.invoke(auth("real_desktop_begin", task="one"), None)
+        assert first["state"] == "ready" and first["remembered"] is False
+        await provider.invoke(auth("real_desktop_end", task="one"), None)
+        second = await provider.invoke(auth("real_desktop_begin", task="two"), None)
+        assert second["remembered"] is True and desktop.asked == 1
+        await provider.invoke(auth("real_desktop_end", task="two"), None)
+        # Changing what this computer shares asks again.
+        policy[1] = 2
+        third = await provider.invoke(auth("real_desktop_begin", task="three", revision=2), None)
+        assert third["remembered"] is False and desktop.asked == 2
+        await provider.invoke(auth("real_desktop_end", task="three", revision=2), None)
+        provider.worker.shutdown()
+
+    asyncio.run(run())
+    real.CONSENT.forget()
+
+
+def test_consent_is_asked_in_the_cindro_app_when_it_is_running(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    root = tmp_path / "Cindro" / "device-provider"
+    root.mkdir(parents=True)
+    lease = real.Lease(("generation", "bot-1", "session", "task"), 1, time.monotonic() + 60, "this Windows desktop")
+    assert real.ask_in_app(lease) is None  # no app heartbeat: the engine falls back to its own prompt
+    (root / "app-alive.json").write_text("{}", encoding="utf-8")
+
+    def app(allow):
+        request = root / "consent" / "request.json"
+        deadline = time.monotonic() + 5
+        while not request.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        body = json.loads(request.read_text(encoding="utf-8"))
+        assert body["bot_id"] == "bot-1" and body["real_desktop"] is True
+        (root / "consent" / f"reply-{body['id']}.json").write_text(
+            json.dumps({"id": body["id"], "allow": allow, "remember": True}), encoding="utf-8")
+
+    for allow in (True, False):
+        thread = threading.Thread(target=app, args=(allow,))
+        thread.start()
+        assert real.ask_in_app(lease, timeout=5) == (allow, True)
+        thread.join()
+    assert not list((root / "consent").glob("*.json"))

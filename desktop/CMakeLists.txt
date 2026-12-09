@@ -140,6 +140,7 @@ qt_add_qml_module(cindro-sidebar
         qml/ChromeConnectCard.qml
         qml/SetupCard.qml
         qml/ComputerSetupCard.qml
+        qml/DesktopConsentDialog.qml
         qml/CoreSettings.qml
         qml/InboxPage.qml
         qml/PlansPage.qml

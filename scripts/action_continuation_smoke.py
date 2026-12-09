@@ -298,6 +298,30 @@ async def run(daemon):
        and await turns(admin, sid) == before_denied + 2,
        "denial resumes the dependent turn with the terminal outcome")
 
+    # An older notify outcome held by quiet hours must not block a result the
+    # bot is waiting on (the person approved local consent; nothing woke the bot).
+    utc_now = datetime.now(timezone.utc)
+    await admin.call("proactive.set", {"tz": "UTC", "quiet_start": (utc_now - timedelta(hours=1)).strftime("%H:%M"),
+                                       "quiet_end": (utc_now + timedelta(hours=1)).strftime("%H:%M")})
+    held = await call(auth, "workspace_request", {"name": "Held notify workspace", "continuation": "notify"})
+    assert held.get("status") == "awaiting_approval", held
+    held_before = await turns(admin, sid)
+    await phone.approve(held["approval_id"], session_id=sid)
+    ok((await action_outcome(admin, held["action_id"]))["status"] == "completed",
+       "a notify outcome completes during quiet hours")
+    await asyncio.sleep(1.5)
+    ok(await turns(admin, sid) == held_before, "quiet hours hold the notify outcome")
+    await turn(admin, sid, "ACTION_WAIT Awaited during quiet hours")
+    pending = (await admin.call("action.list", {"session_id": sid}))["actions"]
+    awaited = next(a for a in pending if a["status"] == "awaiting_approval" and a["continuation"] == "wait")
+    await phone.approve(awaited["approval_id"], session_id=sid)
+    await action_outcome(admin, awaited["action_id"])
+    ok(await wait_for(lambda: received(admin, sid, count=5), 20),
+       "an awaited result resumes the bot even behind a notify outcome held by quiet hours")
+    await admin.call("proactive.set", {"tz": "America/Chicago", "quiet_start": "", "quiet_end": ""})
+    ok(await wait_for(lambda: received(admin, sid, count=6), 40),
+       "the held notify outcome is delivered once quiet hours end")
+
     reminder_before = await turns(admin, sid)
     delay = 5
     settings = await admin.call("policy.mode.set", {"mode": "Ask"})

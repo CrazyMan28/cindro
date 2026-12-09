@@ -727,6 +727,7 @@ void ControlServer::pumpActions()
     // execution snapshot. A wait batch needs all newly resolved dependencies.
     const qint64 deliveryNow = QDateTime::currentMSecsSinceEpoch();
     QHash<QString, QList<ActionRow>> batches;
+    QVector<ActionRow> ready;
     for (const auto &a : m_actions.deliverable(deliveryNow, 128)) {
         const auto row = m_store.get(a.sessionId);
         const qint64 deadline = isInternalEvent(a) ? a.result.value(QStringLiteral("deadline")).toInteger() : 0;
@@ -734,8 +735,18 @@ void ControlServer::pumpActions()
             m_actions.acknowledge(a.id);
             continue;
         }
-        if (!structuredTurnReady(a.sessionId))
-            continue;
+        if (structuredTurnReady(a.sessionId))
+            ready.append(a);
+    }
+    // A result the bot is waiting on resumes its task first. Batching in plain
+    // delivery order let an older notify event (held by quiet hours or
+    // background admission) head the session's batch, and every awaited
+    // result queued behind it never woke the bot, even after the person
+    // approved the action it was waiting for.
+    std::stable_partition(ready.begin(), ready.end(), [](const ActionRow &a) {
+        return a.continuation == QStringLiteral("wait");
+    });
+    for (const auto &a : std::as_const(ready)) {
         auto &batch = batches[a.sessionId];
         if (batch.size() < (a.continuation == QStringLiteral("wait") ? 12 : 8) &&
             (batch.isEmpty() ||
