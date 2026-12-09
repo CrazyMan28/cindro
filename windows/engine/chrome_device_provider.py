@@ -21,7 +21,7 @@ import uvicorn
 
 from computer_use_mcp import tools_browser
 from computer_use_mcp.browser_bridge import bridge, paired_browser_scope
-from computer_use_mcp.device_provider import OperationUncertain
+from computer_use_mcp.device_provider import OperationRefused, OperationUncertain
 
 from real_desktop_provider import WindowsRealDesktop
 from office_device_tools import roots, shared_roots
@@ -413,7 +413,7 @@ class WindowsChrome:
                 raise
         lease = self.authority.lease
         if lease is None or lease.owner != self.authority._owner(auth):
-            raise PermissionError("This task does not own the Chrome lease")
+            raise OperationRefused("local_control_unavailable")
         if name == "browser_lend_end" and not args:
             lease.revoked.set()
             if not await asyncio.to_thread(lease.released.wait, 5):
@@ -421,7 +421,9 @@ class WindowsChrome:
             return {"state": "released"}
 
         def permit():
-            if (not self.authority._valid(lease) or not bridge.ready or self.owner_instance != self.channel.instance or
+            if not self.authority._valid(lease):
+                raise OperationRefused("local_control_unavailable")
+            if (not bridge.ready or self.owner_instance != self.channel.instance or
                     int(time.time() * 1000) >= auth["operation_expires"] or self.access() != self.lease_access):
                 raise PermissionError("Chrome consent, connection or authorization expired")
 

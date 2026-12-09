@@ -214,8 +214,9 @@ class InteractiveDesktop:
         prompt.restype = ctypes.c_int
         bot = "".join(char for char in lease.owner[1] if char.isalnum() or char in "-_")[:80]
         scope = (" This includes visible windows and desktop clipboard contents." if lease.label == "this Windows desktop" else "")
-        return prompt(None, f"Allow bot {bot} to see and control {lease.label} for up to five minutes?{scope} "
-                         "Moving the mouse or using the keyboard returns control to you.",
+        takeback = ("Moving the mouse or using the keyboard returns control to you." if lease.label == "this Windows desktop"
+                    else "Click Stop on the Cindro banner to end it.")
+        return prompt(None, f"Allow bot {bot} to see and control {lease.label} for up to five minutes?{scope} {takeback}",
                       "Cindro desktop lending", 0x50000 | 0x100 | 0x24, 0, 16000) == 6
 
     def foreground_window(self) -> tuple[int, str]:
@@ -251,7 +252,15 @@ class InteractiveDesktop:
         import win32con
         import win32gui
 
-        if not valid() or not (self.idle(valid) if lease.remembered else self.confirm(lease)) or not valid():
+        if not valid() or (not lease.remembered and not self.confirm(lease)) or not valid():
+            return
+        # Only real desktop control competes with the person's own mouse and
+        # keyboard. Lent Chrome is driven through the extension, so using the
+        # computer does not end it; its banner's Stop button still does.
+        takeover = lease.label == "this Windows desktop"
+        # Wait until the hand that clicked Allow is off the mouse, so the
+        # consent click itself does not take control straight back.
+        if takeover and not self.idle(valid):
             return
 
         callback_type = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
@@ -298,7 +307,7 @@ class InteractiveDesktop:
         window_class.lpfnWndProc = window_proc
         win32gui.RegisterClass(window_class)
         try:
-            for hook, callback in ((13, keyboard), (14, mouse)):
+            for hook, callback in (((13, keyboard), (14, mouse)) if takeover else ()):
                 handle = self.user32.SetWindowsHookExW(hook, callback, module, 0)
                 if not handle:
                     return
@@ -465,11 +474,13 @@ class WindowsRealDesktop:
             return {"state": "released"}
         if (not lease.ready.is_set() or not self._valid(lease) or
                 (self.active is not None and not self.active.done())):
-            raise PermissionError("The real Windows desktop lease is unavailable")
+            raise OperationRefused("local_control_unavailable")
 
         def permit():
-            if (not self._valid(lease) or int(time.time() * 1000) >= auth["operation_expires"]):
-                raise PermissionError("The real Windows desktop lease or request expired")
+            if not self._valid(lease):
+                raise OperationRefused("local_control_unavailable")
+            if int(time.time() * 1000) >= auth["operation_expires"]:
+                raise PermissionError("The real Windows desktop request expired")
 
         permit()
         if name == _BIND and not arguments:
