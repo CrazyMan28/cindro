@@ -126,7 +126,8 @@ Window {
                 text: (dlg.realDesktop
                        ? qsTr("It will see your screen, windows and clipboard and can move the mouse and type.")
                        : qsTr("It will see and control tabs in your enrolled Chrome profile."))
-                      + " " + qsTr("Move the mouse or press a key at any time to take control back.")
+                      + " " + (dlg.realDesktop ? qsTr("Move the mouse or press a key at any time to take control back.")
+                                               : qsTr("You can keep using your computer. Click Stop on the Cindro banner to end it."))
             }
 
             CindroCheckBox {
