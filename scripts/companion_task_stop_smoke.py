@@ -33,6 +33,16 @@ async def run(binary):
         admin = await control(d)
         profile = await admin.call('profile.set', {'profile': {'role_key':'worker.default', 'provider':'chatgpt', 'effort':'medium'}})
         ok(profile.get('ok') is True, 'configure fixture worker provider', profile)
+        terminal_db = Path(d.home, '.local/share/jarvis/jarvis.db')
+        for terminal_status in ('done', 'error'):
+            terminal = await admin.call('task.create', {'title':'Already finished', 'prompt':'Do not repeat',
+                'spec':{'not_before':9999999999999}})
+            with sqlite3.connect(terminal_db) as db:
+                db.execute('UPDATE work_queue SET status=?,result=? WHERE id=?', (terminal_status, 'Existing result', terminal['id']))
+            refused = await admin.call('task.cancel', {'id':terminal['id']})
+            current = (await admin.call('task.get', {'id':terminal['id']})).get('task', {})
+            ok('__error__' in refused and current.get('status') == terminal_status and current.get('result') == 'Existing result',
+               'cancelling cannot overwrite an already finished task', (terminal_status, refused, current))
         created = await admin.call('task.create', {'title':'Long task', 'prompt':'Investigate this problem', 'profile':'coder'})
         tid = created['id']
         async def running():
@@ -77,13 +87,25 @@ async def run(binary):
         worker = await wait_for(second_running, 35)
         if ok(bool(worker), 'second task starts', worker):
             await asyncio.sleep(0.3)
+            with sqlite3.connect(action_db) as db:
+                db.execute("UPDATE work_queue SET status='waiting' WHERE id=?", (second_id,))
+                db.execute("INSERT INTO actions (id,bot_id,session_id,task_id,tool,operation,action_hash,policy_rev,continuation,approval_id,status,created_at,expires_at,updated_at,details,args,request_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           ('waiting-uncertain', 'exec', worker['session_id'], second_id, 'fixture', 'fixture', 'hash', 1,
+                            'silent', '', 'uncertain', 1, 9999999999999, 1, '{}', '{}', 'fixture'))
             answer = await admin.call('queue.cancel', {'id':second_id})
-            ok(answer.get('task', {}).get('status') == 'stopping_cancel', 'queue cancel reports stopping before confirmation', answer)
+            ok(answer.get('task', {}).get('status') == 'stopping_cancel', 'queue cancel stops a waiting worker before confirming cancellation', answer)
             Path(d.home, 'release_interrupt').touch()
+            await asyncio.sleep(1)
+            waiting = (await admin.call('task.get', {'id':second_id})).get('task', {})
+            ok(waiting.get('status') == 'stopping_cancel', 'an uncertain waiting action prevents a false cancellation', waiting)
+            with sqlite3.connect(action_db) as db:
+                db.execute("UPDATE actions SET status='completed' WHERE id='waiting-uncertain'")
             async def cancelled():
                 row = (await admin.call('task.get', {'id':second_id})).get('task', {})
                 return row if row.get('status') == 'cancelled' else None
             ok(bool(await wait_for(cancelled, 10)), 'task becomes canceled after interrupt completes')
+            repeated = await admin.call('task.cancel', {'id':second_id})
+            ok(repeated.get('task', {}).get('status') == 'cancelled', 'repeating cancellation leaves the terminal outcome unchanged', repeated)
             Path(d.home, 'release_interrupt').unlink()
         third = await admin.call('task.create', {'title':'Third task', 'prompt':'Investigate another problem', 'profile':'coder'})
         third_id = third['id']

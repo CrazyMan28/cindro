@@ -12476,8 +12476,8 @@ Response ControlServer::dispatchQueueMethod(const Request &req)
             w->status.startsWith(QStringLiteral("stop_unconfirmed_")) ||
             w->status == QStringLiteral("execution_unconfirmed"))
             return Response::failure(req.id, QStringLiteral("unconfirmed"), QStringLiteral("The task outcome has not been confirmed."));
-        // A running worker must use the same confirmed-stop path as task.cancel.
-        if (w->status == QStringLiteral("running")) {
+        // Workers and durable waits use the same confirmed-stop path as task.cancel.
+        if (w->status == QStringLiteral("running") || w->status == QStringLiteral("waiting")) {
             Request stop = req;
             stop.method = QStringLiteral("task.cancel");
             Response response = dispatchTaskMethod(stop, false);
@@ -12755,6 +12755,11 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
     if (w->status.startsWith(QStringLiteral("stopping_")) || w->status.startsWith(QStringLiteral("stop_unconfirmed_")) || w->status == QStringLiteral("execution_unconfirmed"))
         return Response::failure(req.id, QStringLiteral("stop_pending"),
                                  QStringLiteral("This task's stop has not been confirmed."));
+    if (m == QStringLiteral("task.cancel") && w->status == QStringLiteral("cancelled"))
+        return okTask(id); // retries do not rewrite the original terminal result
+    if (m == QStringLiteral("task.cancel") && (w->status == QStringLiteral("done") || w->status == QStringLiteral("error")))
+        return Response::failure(req.id, QStringLiteral("bad_state"),
+                                 QStringLiteral("This task has already finished; its result cannot be cancelled."));
     if (m == QStringLiteral("task.deps")) {
         for (const QJsonValue &v : p.value(QStringLiteral("add")).toArray()) {
             QString err;
@@ -12773,7 +12778,7 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         return okTask(id);
     }
     if ((m == QStringLiteral("task.hold") || m == QStringLiteral("task.cancel")) &&
-        w->status == QStringLiteral("running") && !w->sessionId.isEmpty()) {
+        (w->status == QStringLiteral("running") || w->status == QStringLiteral("waiting")) && !w->sessionId.isEmpty()) {
         const QString sid = w->sessionId;
         if (m_pendingTaskStops.contains(sid))
             return Response::failure(req.id, QStringLiteral("stop_pending"), QStringLiteral("This task is already stopping."));
