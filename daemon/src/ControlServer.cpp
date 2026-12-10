@@ -5337,7 +5337,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // Resolve only exact task IDs or exact titles belonging to this bot. Do
     // not guess when a title is shared, and leave unmatched language on the
     // ordinary conversation path for contextual interpretation.
-    static const QRegularExpression stopTask(QStringLiteral("\\A\\s*(?:please\\s+)?(?:stop|cancel)\\s+([^\\r\\n]{1,400})\\s*\\z"),
+    static const QRegularExpression stopTask(QStringLiteral("\\A\\s*(?:please\\s+)?(stop|cancel|pause|hold|resume)\\s+([^\\r\\n]{1,400})\\s*\\z"),
                                               QRegularExpression::CaseInsensitiveOption);
     const auto taskCommand = stopTask.match(text);
     if (!m_emergency.isEngaged() && !heldDispatch && !setupRetry && turnSource == QStringLiteral("user") && stopHuman &&
@@ -5345,7 +5345,11 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         Redactor::redact(text) == text && !MemoryStore::looksLikeCredential(text)) {
         const QString owner = m_store.standingBot(sessionId);
         const auto bot = owner.isEmpty() ? std::nullopt : m_team.bot(owner);
-        QString target = taskCommand.captured(1).trimmed();
+        const QString verb = taskCommand.captured(1).toCaseFolded();
+        const QString method = verb == QStringLiteral("resume") ? QStringLiteral("task.resume")
+            : (verb == QStringLiteral("pause") || verb == QStringLiteral("hold"))
+                ? QStringLiteral("task.hold") : QStringLiteral("task.cancel");
+        QString target = taskCommand.captured(2).trimmed();
         if (target.endsWith(QLatin1Char('.')) || target.endsWith(QLatin1Char('!'))) target.chop(1);
         target = target.trimmed();
         static const QRegularExpression qualifier(QStringLiteral("\\A(?:the\\s+task|task|the)\\s+"), QRegularExpression::CaseInsensitiveOption);
@@ -5379,20 +5383,30 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                 if (*recorded) { if (disposition) *disposition = QStringLiteral("already_recorded"); return true; }
             }
             QString reply;
-            bool requestedStop = false;
+            bool requestedAction = false;
             if (matches.size() > 1) {
                 reply = QStringLiteral("More than one of my tasks matches that name. Please specify the task ID from Tasks.");
             } else {
                 const WorkItem task = matches.constBegin().value();
-                const Response result = dispatchTaskMethod({0, QStringLiteral("task.cancel"), {{QStringLiteral("id"), task.id}}}, false);
-                requestedStop = result.ok;
+                const Response result = dispatchTaskMethod({0, method, {{QStringLiteral("id"), task.id}}}, false);
+                requestedAction = result.ok;
                 const QString status = result.result.value(QStringLiteral("task")).toObject().value(QStringLiteral("status")).toString();
-                if (result.ok && status == QStringLiteral("cancelled"))
+                if (result.ok && method == QStringLiteral("task.resume"))
+                    reply = QStringLiteral("That task is queued to resume.");
+                else if (result.ok && method == QStringLiteral("task.hold") && status == QStringLiteral("held"))
+                    reply = QStringLiteral("That task is paused.");
+                else if (result.ok && method == QStringLiteral("task.hold"))
+                    reply = QStringLiteral("I requested a pause. It is still being verified; check Tasks for its status.");
+                else if (result.ok && status == QStringLiteral("cancelled"))
                     reply = QStringLiteral("That task is cancelled.");
                 else if (result.ok)
                     reply = QStringLiteral("I requested the task stop. It is still being verified; check Tasks for its status.");
                 else if (task.status == QStringLiteral("done") || task.status == QStringLiteral("error"))
                     reply = QStringLiteral("That task has already finished, so its result was left unchanged.");
+                else if (method == QStringLiteral("task.resume"))
+                    reply = QStringLiteral("I couldn't resume that task. Check its status and any pending review in Tasks.");
+                else if (method == QStringLiteral("task.hold"))
+                    reply = QStringLiteral("I couldn't confirm that task is paused. Check its status and any pending actions in Tasks.");
                 else
                     reply = QStringLiteral("I couldn't confirm that task is stopped. Check its status and any pending actions in Tasks.");
             }
@@ -5401,7 +5415,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             auto answer = NormalizedBrainEvent::message(QStringLiteral("assistant"), reply);
             answer.fields.insert(QStringLiteral("source"), QStringLiteral("progress_status"));
             if (!m_store.appendEventPair(sessionId, &question, &answer)) {
-                if (err) *err = requestedStop ? QStringLiteral("The task stop was requested, but the conversation record could not be saved. Check Tasks.")
+                if (err) *err = requestedAction ? QStringLiteral("The task action was requested, but the conversation record could not be saved. Check Tasks.")
                                               : QStringLiteral("Could not save the task response. Check Tasks before retrying.");
                 return false;
             }

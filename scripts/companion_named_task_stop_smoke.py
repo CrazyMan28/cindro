@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A user can stop one unambiguous owned task without stopping other work."""
+"""A user can control one unambiguous owned task without stopping other work."""
 import argparse
 import asyncio
 import os
@@ -51,6 +51,20 @@ async def run(binary):
             return rows if len(rows) >= minimum else None
         ok(bool(await wait_for(lambda: task_events(report, event_start, 1), 5)),
            'paired devices receive the saved cancellation change')
+        pausable = await create('Prepare slides')
+        pause_id = str(uuid.uuid4())
+        pause_params = {'session_id':sid, 'text':'Pause the task Prepare slides',
+                        'request_id':pause_id, 'client_message_id':pause_id}
+        paused = await phone.call('session.send', pause_params)
+        paused_row = await task(pausable)
+        resumed = await admin.call('session.send', {'session_id':sid, 'text':'Resume task ' + pausable})
+        replayed = await phone.call('session.send', pause_params)
+        current_intent = await admin.call('intent.get', {'session_id':sid})
+        ok(paused.get('disposition') == 'answered' and paused_row.get('status') == 'held' and
+           resumed.get('disposition') == 'answered' and (await task(pausable)).get('status') == 'pending' and
+           (replayed.get('disposition') == 'already_recorded' or replayed.get('idempotent_replay') is True) and
+           (await task(unrelated)).get('status') == 'pending' and current_intent.get('intent_id') == original.get('intent_id'),
+           'exact pause and resume affect only the chosen task and preserve the active conversation', (paused, resumed, replayed))
         foreign = await phone.call('session.send', {'session_id':sid, 'text':'Stop task ' + other_report})
         pending = await admin.call('session.pending.get', {'session_id':sid})
         removed = await admin.call('session.pending.cancel', {'session_id':sid, 'token':pending.get('token', '')})
@@ -60,11 +74,15 @@ async def run(binary):
 
         first = await create('Audit invoices')
         second = await create('Audit invoices')
+        ambiguous_pause = await admin.call('session.send', {'session_id':sid, 'text':'Pause audit invoices'})
+        ok(ambiguous_pause.get('disposition') == 'answered' and (await task(first)).get('status') == 'pending' and
+           (await task(second)).get('status') == 'pending',
+           'an ambiguous pause does not select either task', ambiguous_pause)
         ambiguous = await admin.call('session.send', {'session_id':sid, 'text':'Stop audit invoices'})
         history = await admin.call('session.history', {'session_id':sid, 'since_seq':-1})
         events = [row.get('ev', {}) for row in history.get('events', [])]
         clarification = [e for e in events if e.get('source') == 'progress_status' and 'More than one' in e.get('text', '')]
-        ok(ambiguous.get('disposition') == 'answered' and len(clarification) == 1 and
+        ok(ambiguous.get('disposition') == 'answered' and len(clarification) == 2 and
            (await task(first)).get('status') == 'pending' and (await task(second)).get('status') == 'pending',
            'duplicate titles ask for a task ID without cancelling either', (ambiguous, clarification))
         plain = await create('Review')
@@ -145,6 +163,27 @@ async def run(binary):
             ok(bool(await wait_for(is_cancelled, 15)), 'the task becomes cancelled after its action settles')
             ok(bool(await wait_for(lambda: task_events(running, event_start, 2), 5)),
                'paired devices receive both stopping and confirmed cancellation changes')
+        active_pause = await create('Pauseable running work', future=False)
+        async def pause_is_running():
+            row = await task(active_pause)
+            return row if row.get('status') == 'running' and row.get('session_id') else None
+        pausing_worker = await wait_for(pause_is_running, 35)
+        if ok(bool(pausing_worker), 'a second worker starts for pause reconciliation', pausing_worker):
+            pause_reply = await admin.call('session.send', {'session_id':sid, 'text':'Pause task ' + active_pause})
+            async def is_held(): return (await task(active_pause)).get('status') == 'held'
+            held = await wait_for(is_held, 15)
+            ok(pause_reply.get('disposition') == 'answered' and bool(held),
+               'a running task reaches held only after its provider stops', pause_reply)
+            restart = await admin.call('session.send', {'session_id':sid, 'text':'Resume task ' + active_pause})
+            ok(restart.get('disposition') == 'answered' and bool(await wait_for(pause_is_running, 35)),
+               'a held task resumes through the existing dispatcher', restart)
+            await admin.call('task.cancel', {'id':active_pause})
+        emergency_task = await create('Emergency held task')
+        await admin.call('task.hold', {'id':emergency_task})
+        await admin.call('emergency.stop', {'reason':'fixture'})
+        emergency_resume = await admin.call('session.send', {'session_id':sid, 'text':'Resume task ' + emergency_task})
+        ok((await task(emergency_task)).get('status') == 'held' and emergency_resume.get('disposition') != 'answered',
+           'chat cannot resume a task while the emergency stop is active', emergency_resume)
     except Exception as exc:
         import traceback
         traceback.print_exc()
