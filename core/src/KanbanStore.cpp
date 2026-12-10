@@ -819,6 +819,76 @@ QString KanbanStore::create(const TaskSpec &t, bool *existed)
     return id;
 }
 
+QString KanbanStore::createRunningInvestigation(const TaskSpec &spec, const QString &sessionId, bool *existed)
+{
+    if (existed) *existed = false;
+    if (!isOpen() || sessionId.isEmpty() || spec.ownerAgent.isEmpty() || spec.idempotencyKey.isEmpty() ||
+        spec.type != QStringLiteral("agent") || !spec.deps.isEmpty()) {
+        m_lastError = QStringLiteral("investigation needs an owner, session and idempotency key");
+        return {};
+    }
+    if (!m_db.transaction()) {
+        m_lastError = m_db.lastError().text();
+        return {};
+    }
+    bool duplicate = false;
+    const QString id = create(spec, &duplicate);
+    if (id.isEmpty()) {
+        m_db.rollback();
+        return {};
+    }
+    if (duplicate) {
+        const auto previous = get(id);
+        if (!previous || previous->type != spec.type || previous->ownerAgent != spec.ownerAgent ||
+            previous->sessionId != sessionId || previous->spec != spec.spec) {
+            m_lastError = QStringLiteral("investigation idempotency key belongs to another execution");
+            m_db.rollback();
+            return {};
+        }
+    } else {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        QSqlQuery q(m_db);
+        q.prepare(QStringLiteral("UPDATE work_queue SET status='running',session_id=?,started=?,heartbeat_at=?,updated=? WHERE id=? AND status='pending'"));
+        q.addBindValue(sessionId);
+        q.addBindValue(now);
+        q.addBindValue(now);
+        q.addBindValue(now);
+        q.addBindValue(id);
+        if (!q.exec() || q.numRowsAffected() != 1) {
+            m_lastError = q.lastError().text();
+            m_db.rollback();
+            return {};
+        }
+    }
+    if (!m_db.commit()) {
+        m_lastError = m_db.lastError().text();
+        m_db.rollback();
+        return {};
+    }
+    if (existed) *existed = duplicate;
+    return id;
+}
+
+bool KanbanStore::finishRunningInvestigation(const QString &id, const QString &sessionId, const QString &result, bool confirmed)
+{
+    if (!isOpen() || id.isEmpty() || sessionId.isEmpty() || (confirmed && result.trimmed().isEmpty()))
+        return false;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE work_queue SET status=?,result=?,updated=?,ended=? WHERE id=? AND session_id=? AND status='running'"));
+    q.addBindValue(confirmed ? QStringLiteral("done") : QStringLiteral("execution_unconfirmed"));
+    q.addBindValue(confirmed ? result : QString());
+    q.addBindValue(now);
+    q.addBindValue(confirmed ? now : 0);
+    q.addBindValue(id);
+    q.addBindValue(sessionId);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return q.numRowsAffected() == 1;
+}
+
 std::optional<WorkItem> KanbanStore::findByIdempotencyKey(const QString &key)
 {
     QSqlQuery q(m_db);

@@ -374,6 +374,42 @@ int main(int argc, char **argv)
               && actions.count(QStringLiteral("claimed")) == 2 && actions.contains(QStringLiteral("checkpoint")),
           "per-task audit trail");
 
+    {
+        TaskStore proactive;
+        const auto path = tmp.path() + QStringLiteral("/investigations.db");
+        check(proactive.open(path, QStringLiteral("investigations")), "open separate investigation store");
+        TaskSpec item = spec("Investigate CI");
+        item.ownerAgent = QStringLiteral("bot-a");
+        item.idempotencyKey = QStringLiteral("event:42:bot-a");
+        item.spec = {{QStringLiteral("event_seq"), 42}, {QStringLiteral("repo"), QStringLiteral("sample/music")}};
+        bool duplicate = false;
+        const QString id = proactive.createRunningInvestigation(item, QStringLiteral("session-a"), &duplicate);
+        const auto running = proactive.get(id);
+        check(!id.isEmpty() && !duplicate && running && running->status == QStringLiteral("running") &&
+              running->sessionId == QStringLiteral("session-a"), "investigation is atomically session-bound and running");
+        check(!proactive.claimReady(QStringLiteral("dispatcher"), 1000), "ordinary dispatcher cannot claim the investigation");
+        check(proactive.createRunningInvestigation(item, QStringLiteral("session-a"), &duplicate) == id && duplicate,
+              "investigation creation is idempotent");
+        check(proactive.createRunningInvestigation(item, QStringLiteral("other-session")).isEmpty(),
+              "idempotency does not bind another session to the execution");
+        check(!proactive.finishRunningInvestigation(id, QStringLiteral("other-session"), QStringLiteral("result"), true) &&
+              !proactive.finishRunningInvestigation(id, QStringLiteral("session-a"), QString(), true),
+              "completion needs the bound session and a recorded result");
+        proactive.close();
+        check(proactive.open(path, QStringLiteral("investigations")) && proactive.markInterruptedExecutions(),
+              "investigation store reopens and reconciles interrupted executions");
+        check(proactive.get(id)->status == QStringLiteral("execution_unconfirmed") &&
+              !proactive.finishRunningInvestigation(id, QStringLiteral("session-a"), QStringLiteral("late"), true) &&
+              !proactive.claimReady(QStringLiteral("dispatcher"), 1000),
+              "a crash leaves an unconfirmed task that cannot be completed or replayed automatically");
+        item.idempotencyKey = QStringLiteral("event:43:bot-a");
+        const QString completed = proactive.createRunningInvestigation(item, QStringLiteral("session-a"));
+        check(proactive.finishRunningInvestigation(completed, QStringLiteral("session-a"), QStringLiteral("Evidence reviewed"), true) &&
+              proactive.get(completed)->status == QStringLiteral("done") &&
+              proactive.get(completed)->result == QStringLiteral("Evidence reviewed"),
+              "only the matching running execution can record its result");
+    }
+
     if (g_failures == 0)
         std::fprintf(stderr, "task_store_test: all checks passed\n");
     return g_failures == 0 ? 0 : 1;

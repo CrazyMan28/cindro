@@ -154,6 +154,12 @@ public:
     // Idempotent create: a second create with the same idempotencyKey returns the
     // FIRST task's id (*existed=true) instead of a duplicate. Deps must exist.
     QString create(const TaskSpec &spec, bool *existed = nullptr);
+    // Atomically creates already-running, session-bound proactive work. It is
+    // never visible as a pending item to the ordinary queue dispatcher.
+    QString createRunningInvestigation(const TaskSpec &spec, const QString &sessionId, bool *existed = nullptr);
+    // Completes only the still-running matching execution; an unconfirmed
+    // result cannot be silently retried or reported as completed.
+    bool finishRunningInvestigation(const QString &id, const QString &sessionId, const QString &result, bool confirmed);
     // Claim the next READY task: pending, not held, every dep done, affinity in
     // `affinities` ("" always matches). Takes a lease and bumps attempt. A task
     // reclaimed after a crash keeps session_id/thread_id/checkpoint, so the
