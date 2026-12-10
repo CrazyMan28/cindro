@@ -15,7 +15,7 @@ Gmail) and a fake GitHub API on localhost:
        a duplicate delivery is ignored; the morning briefing reads the real
        calendar, runs on the server with no brain, and reaches an OFFLINE phone
        when it reconnects; ten check-ins share one session; 20 background
-       finals push nothing; an unattended memory write waits for review
+       finals push nothing; the legacy engine cannot write memory
   E17  an override holds normal notifications; returning to normal sends ONE
        consolidated backlog
 
@@ -155,7 +155,7 @@ async def smoke(d):
                                              "approval_id": m1["approval_id"]})
     ok(m2.get("ok") and m3.get("state") == "needs_approval" and STATE["merges"] == 1,
        "the approved merge runs exactly once", (m2, m3, STATE["merges"]))
-    sg = await eng.call("connector.calendar.suggest", {"event": {"summary": "Study block"}, "session_id": s_forge})
+    sg = await adm.call("connector.calendar.suggest", {"event": {"summary": "Study block"}, "session_id": s_forge})
     ok(sg.get("suggested") and STATE["calendar_posts"] == 0, "a calendar suggestion never writes", sg)
 
     # poller: assigned issue -> ONE event; webhook for the same issue dedupes
@@ -173,17 +173,17 @@ async def smoke(d):
     body = json.dumps({"action": "assigned", "issue": {"number": 12, "title": "Fix the lag spike"},
                        "repository": {"full_name": "sam/voidcraft"}})
     sig = "sha256=" + hmac.new(b"whsec", body.encode(), hashlib.sha256).hexdigest()
-    w1 = await eng.call("events.ingest", {"source": "github", "body": body,
+    w1 = await adm.call("events.ingest", {"source": "github", "body": body,
                                           "headers": {"X-Hub-Signature-256": sig, "X-GitHub-Event": "issues", "X-GitHub-Delivery": "d-1"}})
     ok(w1.get("accepted") and w1.get("duplicate") is True, "the webhook for an already-polled issue is a duplicate", w1)
-    w2 = await eng.call("events.ingest", {"source": "github", "body": body,
+    w2 = await adm.call("events.ingest", {"source": "github", "body": body,
                                           "headers": {"X-Hub-Signature-256": "sha256=00", "X-GitHub-Event": "issues"}})
     ok(err(w2) == "unauthorized" and "401" in w2["__error__"]["message"], "a bad signature is 401", w2)
     body2 = json.dumps({"action": "opened", "repository": {"full_name": "sam/voidcraft"}})
     sig2 = "sha256=" + hmac.new(b"whsec", body2.encode(), hashlib.sha256).hexdigest()
     h = {"X-Hub-Signature-256": sig2, "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": "d-2"}
-    a1 = await eng.call("events.ingest", {"source": "github", "body": body2, "headers": h})
-    a2 = await eng.call("events.ingest", {"source": "github", "body": body2, "headers": h})
+    a1 = await adm.call("events.ingest", {"source": "github", "body": body2, "headers": h})
+    a2 = await adm.call("events.ingest", {"source": "github", "body": body2, "headers": h})
     ok(a1.get("duplicate") is False and a2.get("duplicate") is True, "a duplicate delivery id is ignored", (a1, a2))
 
     # ---- E15: briefing on the server, to an OFFLINE phone on reconnect -------------------
@@ -225,24 +225,18 @@ async def smoke(d):
         run = await adm.call("schedule.run_now", {"id": c["id"]})
         sids.add(run.get("session_id"))
     ok(len(sids) == 1 and None not in sids, "ten check-ins share one session", sids)
-    for i in range(10):  # 10 more background finals: dispatched workers
-        await eng.call("agents.dispatch", {"task": f"chore {i}", "parent_session_id": s_forge})
+    dispatches = [await eng.call("agents.dispatch", {"task": f"chore {i}", "parent_session_id": s_forge}) for i in range(10)]
+    ok(all(err(result) == "forbidden" for result in dispatches), "legacy engine cannot dispatch workers", dispatches)
     await asyncio.sleep(6.0)
     after = [n for n in (await adm.call("notify.list", {"limit": 200})).get("notifications", []) if n["kind"] == "task_done"]
-    ok(len(after) == len(before), "20 background finals -> 0 pushes", (len(before), len(after)))
+    ok(len(after) == len(before), "check-ins and refused dispatches produce no task-done pushes", (len(before), len(after)))
 
-    # ---- E15.12: an unattended memory write waits for review ---------------------------------
+    # A legacy engine bearer cannot impersonate an unattended conversation.
     standing = list(sids)[0]
     r = await eng.call("memory.add", {"text": "Sam prefers tea", "session_id": standing})
-    ok(r.get("proposed") is True, "an unattended executive memory write becomes a proposal", r)
-    rl = await adm.call("review.list", {})
-    prop = [x for x in rl.get("proposals", []) if x["kind"] == "memory"]
-    ok(len(prop) == 1, "it waits in the review queue", rl)
+    ok(err(r) == "forbidden", "legacy engine cannot write memory for an executive conversation", r)
     ml = await adm.call("memory.list", {"limit": 50})
-    ok(not any("tea" in (m.get("text") or "") for m in ml.get("memories", [])), "…not written yet")
-    await adm.call("review.approve", {"id": prop[0]["id"]})
-    ml = await adm.call("memory.list", {"limit": 50})
-    ok(any("tea" in (m.get("text") or "") for m in ml.get("memories", [])), "approved -> written", ml)
+    ok(not any("tea" in (m.get("text") or "") for m in ml.get("memories", [])), "the refused memory was not written")
 
     # ---- E17: an override holds; back to normal = one backlog -----------------------------------
     await adm.call("proactive.set", {"quiet_start": "", "quiet_end": ""})
