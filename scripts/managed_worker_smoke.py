@@ -42,10 +42,12 @@ def worker_turn(prompt):
         update = native("communicate", {"id": "concurrent", "kind": "discovery",
                         "text": "I found a detail worth sharing."})
         assert update["delivered"], update
+        quiet = native("communicate", {"id": "quiet-progress", "kind": "progress", "text": "Routine progress."})
+        assert quiet.get("suppressed") and not quiet.get("delivered"), quiet
         for i in range(5):
-            assert native("communicate", {"id": "budget-" + str(i), "kind": "progress", "text": "Fixture milestone " + str(i)})["delivered"]
+            assert native("communicate", {"id": "budget-" + str(i), "kind": "question" if i == 0 else "discovery", "text": "Fixture milestone " + str(i)})["delivered"]
         limited = mcp("tools/call", {"name": "native__communicate", "arguments":
-                      {"id": "budget-overflow", "kind": "progress", "text": "An extra fixture update."}})
+                      {"id": "budget-overflow", "kind": "discovery", "text": "An extra fixture update."}})
         assert limited.get("isError") and "rate_limited" in json.dumps(limited), limited
         time.sleep(10)
         return "The independent worker finished its fixture task."
@@ -62,7 +64,7 @@ def worker_turn(prompt):
                                 "native__workspace_read", "native__workspace_write", "native__communicate",
                                 "native__enter_plan_mode", "native__exit_plan_mode", "native__plan_status",
                                 "native__present_plan", "native__todo_write", "native__todo_read", "native__todo_clear"}, worker_tools
-        update = {"id": "worker-progress-1", "kind": "progress", "text": "I found a useful detail while working."}
+        update = {"id": "worker-progress-1", "kind": "discovery", "text": "I found a useful detail while working."}
         assert native("communicate", update)["delivered"]
         assert native("communicate", update)["duplicate"]
         assert mcp("tools/call", {"name": "native__communicate", "arguments":
@@ -163,8 +165,9 @@ async def run(daemon):
     async def has_update():
         return [row for row in await history(admin, parent) if row["ev"].get("worker_session_id") == concurrent_id]
     sent = await until(has_update, lambda rows: len(rows) >= 6, timeout=30)
-    ok(len(sent) == 6 and not any("extra fixture update" in row["ev"].get("text", "") for row in sent),
-       "running worker publishes updates and the per-minute limit rejects excess", len(sent))
+    ok(len(sent) == 6 and not any("extra fixture update" in row["ev"].get("text", "") or
+                                  "Routine progress" in row["ev"].get("text", "") for row in sent),
+       "minimal progress is suppressed while discoveries remain rate-limited", len(sent))
     response = await turn(admin, parent, "What do you think about a different idea?", timeout=20)
     active = await admin.call("agents.result", {"session_id": concurrent_id})
     ok(any(row["ev"].get("role") == "assistant" for row in response) and active.get("running") is True,
@@ -213,7 +216,7 @@ async def run(daemon):
     parent_history = await history(admin, parent)
     updates = [row["ev"] for row in parent_history if row["ev"].get("source") == "worker_communication"
                and row["ev"].get("worker_session_id") == worker]
-    ok(len(updates) == 1 and updates[0].get("communication_kind") == "progress" and
+    ok(len(updates) == 1 and updates[0].get("communication_kind") == "discovery" and
        updates[0].get("text") == "I found a useful detail while working.",
        "worker sends one deduplicated update to its own parent conversation", updates)
     idle = await until(lambda: admin.call("agents.result", {"session_id": worker}),

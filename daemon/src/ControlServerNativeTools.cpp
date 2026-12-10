@@ -78,7 +78,7 @@ const QList<NativeTool> &registry()
     static const auto repo = word("repo", "An authorized repository in owner/name form.", 180, true);
     static const auto pull = number("number", "Pull request number.", std::numeric_limits<int>::max(), true);
     static const QList<NativeTool> tools = {
-        {"communicate", "Send a work update", "Send a useful progress update, discovery or question to the parent conversation while this worker keeps running. Reuse the same id when retrying the same message. Do not report unverified completion or routine tool narration.", "communication.message", Family::Communication,
+        {"communicate", "Send a work update", "Send a useful progress update, discovery or question to the parent conversation while this worker keeps running. Use question for a blocker requiring input; progress may be suppressed by the user's preference. Reuse the same id when retrying the same message. Do not report unverified completion or routine tool narration.", "communication.message", Family::Communication,
          {word("id", "A stable unique ID for this update; reuse it only when retrying this update.", 64, true),
           word("kind", "Why this update is useful.", 16, true, {QStringLiteral("progress"), QStringLiteral("discovery"), QStringLiteral("question")}),
           word("text", "The concise message for the user; do not include secrets.", 1500, true)}},
@@ -1386,7 +1386,7 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         auto &recent = m_workerCommunicationTimes[row.id];
         while (!recent.isEmpty() && recent.first() <= now - 60000)
             recent.removeFirst();
-        if (recent.size() >= 6)
+        if (recent.size() >= 6 && args.value(QStringLiteral("kind")) != QStringLiteral("progress"))
             return fail("rate_limited", QStringLiteral("Too many updates; continue working and report the next meaningful change later."));
     }
     if (execution) {
@@ -1478,6 +1478,14 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             return fail("store_error", QStringLiteral("Could not check this update's identity."));
         if (*exists)
             return ok({{QStringLiteral("delivered"), true}, {QStringLiteral("duplicate"), true}});
+        if (args.value(QStringLiteral("kind")) == QStringLiteral("progress")) {
+            const auto prefs = m_team.companionPreferencesChecked(parent->id);
+            if (!prefs)
+                return fail("store_error", QStringLiteral("Could not check the parent's communication preference."));
+            if (prefs->value(QStringLiteral("progress")) == QStringLiteral("minimal"))
+                return ok({{QStringLiteral("delivered"), false}, {QStringLiteral("suppressed"), true},
+                           {QStringLiteral("reason"), QStringLiteral("The user requested minimal progress updates.")}});
+        }
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         auto &recent = m_workerCommunicationTimes[row.id];
         while (!recent.isEmpty() && recent.first() <= now - 60000)
