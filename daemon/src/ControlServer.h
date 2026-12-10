@@ -2024,6 +2024,7 @@ private:
     Response ingestEvent(const Request &req);
     qint64 publishTrustedGithubEvent(BusEvent event);
     bool verifyTrustedGithubEvent(const BusEvent &event) const;
+    bool proactiveToolAllowed(const QString &sessionId, const QString &name, const QJsonObject &args);
     QList<BusEvent> githubWebhookEvents(const QString &ghEvent, const QString &delivery, const QJsonObject &j);
     void onBusPublished();
     void processCompanionInvestigations();

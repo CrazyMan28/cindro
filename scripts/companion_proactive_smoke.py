@@ -7,18 +7,52 @@ import hashlib
 import hmac
 import json
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import signal
 import sqlite3
 import sys
 import time
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from smoke_lib import Daemon, control, find_jarvisd, finish, ok, wait_for
+from native_capabilities_smoke import call, call_raw, catalog
+
+
+class GithubFixture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.headers.get('Authorization') != 'token fixture-token':
+            self.send_error(403)
+            return
+        if self.path == '/repos/example/project/commits/' + 'a' * 40 + '/check-runs':
+            result = {'check_runs': [{'id':104, 'name':'build', 'status':'completed', 'conclusion':'failure'}]}
+        elif self.path == '/repos/example/project/issues/12':
+            result = {'number':12, 'title':'Fixture issue', 'body':'Investigate it.', 'state':'open'}
+        else:
+            self.send_error(404)
+            return
+        if self.server.block:
+            self.server.waiting.set()
+            self.server.release.wait(10)
+        body = json.dumps(result).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(body)
 
 
 async def run(binary):
-    d = Daemon(binary, 'companion-proactive-', extra_env={'FAKE_CODEX_DELAY':'10'})
+    server = ThreadingHTTPServer(('127.0.0.1', 0), GithubFixture)
+    server.block = False
+    server.waiting = threading.Event()
+    server.release = threading.Event()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    d = Daemon(binary, 'companion-proactive-', extra_env={'FAKE_CODEX_DELAY':'10',
+        'JARVIS_GITHUB_API':f'http://127.0.0.1:{server.server_port}'})
     d.start()
     try:
         await d.wait_ready()
@@ -126,6 +160,32 @@ async def run(binary):
         async def first_turn(): return await turn_count() == 1
         ok(first.get('accepted') is True and bool(await wait_for(first_turn, 20)),
            'a signed watched event wakes the subscribed authorized bot', first)
+        auth = await admin.call('mcp.gateway.token', {'session_id':standing})
+        offered = await catalog(auth)
+        ok(offered == {'native__github_checks'}, 'discovery exposes only the scoped check tool', offered)
+        allowed = await call(auth, 'github_checks', {'repo':'example/project', 'sha':'a' * 40})
+        other_repo = await call(auth, 'github_checks', {'repo':'other/repo', 'sha':'a' * 40})
+        other_sha = await call(auth, 'github_checks', {'repo':'example/project', 'sha':'b' * 40})
+        unrelated = await call_raw(auth, 'native__current_time')
+        ok(isinstance(allowed, dict) and allowed.get('checks', [{}])[0].get('conclusion') == 'failure'
+           and all(isinstance(value, str) for value in (other_repo, other_sha, unrelated)),
+           'the signed event permits only the triggering repository and commit evidence',
+           (allowed, other_repo, other_sha, unrelated))
+        server.block = True
+        pending = asyncio.create_task(call(auth, 'github_checks', {'repo':'example/project', 'sha':'a' * 40}))
+        reached = await asyncio.to_thread(server.waiting.wait, 5)
+        await admin.call('connector.ungrant', {'bot':bot, 'scope':'github.read'})
+        server.release.set()
+        late = await pending
+        revoked = await call(auth, 'github_checks', {'repo':'example/project', 'sha':'a' * 40})
+        ok(reached and isinstance(late, str) and isinstance(revoked, str),
+           'revocation blocks both an in-flight reply and further investigation reads', (late, revoked))
+        server.block = False
+        await admin.call('connector.grant', {'bot':bot, 'scope':'github.read'})
+        await admin.call('connector.github.token.set', {'token':'fixture-token', 'account':'different-account'})
+        rebound = await call(auth, 'github_checks', {'repo':'example/project', 'sha':'a' * 40})
+        ok(isinstance(rebound, str), 'changing the connector account invalidates the event authority', rebound)
+        await admin.call('connector.github.token.set', {'token':'fixture-token', 'account':'fixture'})
         duplicate = await emit(104)
         await asyncio.sleep(1)
         ok(duplicate.get('duplicate') is True and await turn_count() == 1,
@@ -138,6 +198,10 @@ async def run(binary):
         admin = await control(d)
         await asyncio.sleep(3)
         ok(await turn_count() == 1, 'a claimed investigation is not replayed after a crash')
+        recovered_auth = await admin.call('mcp.gateway.token', {'session_id':standing})
+        recovered = await call(recovered_auth, 'github_checks', {'repo':'example/project', 'sha':'a' * 40})
+        ok(isinstance(recovered, str) and not await catalog(recovered_auth),
+           'a restarted investigation cannot reuse its prior tool authority', recovered)
         history = await admin.call('session.history', {'session_id':standing, 'since_seq':-1})
         recovery = [e for e in history.get('events', []) if e.get('ev', {}).get('source') == 'proactive_recovery']
         ok(len(recovery) == 1, 'the interrupted investigation has a visible unconfirmed-outcome notice', recovery)
@@ -156,10 +220,51 @@ async def run(binary):
         with sqlite3.connect(Path(d.home, '.local/share/jarvis/proactive.db')) as db:
             claims = db.execute("SELECT COUNT(*) FROM companion_investigations WHERE bot_id=? AND state='unconfirmed' AND reported=1", (bot,)).fetchone()[0]
         ok(claims == 1, 'one durable unconfirmed claim accounts for one provider wake', claims)
+        blocked_bot = (await admin.call('bots.hire', {'bot':{'name':'Persistence Fixture'}}))['bot']['id']
+        blocked_sid = (await admin.call('bots.standing', {'id':blocked_bot}))['session_id']
+        await admin.call('connector.grant', {'bot':blocked_bot, 'scope':'github.read'})
+        await admin.call('bots.preferences.set', {'id':blocked_bot, 'preferences':{'github_events':'on', 'proactivity':'reactive'}})
+        intent_path = Path(d.home, '.config/jarvis/intents.json')
+        saved_intent = intent_path.read_bytes() if intent_path.is_file() else None
+        if intent_path.exists(): intent_path.unlink()
+        intent_path.mkdir()
+        try:
+            await admin.call('bots.preferences.set', {'id':blocked_bot, 'preferences':{'proactivity':'proactive'}})
+            await emit(120)
+            await asyncio.sleep(2)
+            history = await admin.call('session.history', {'session_id':blocked_sid, 'since_seq':-1})
+            with sqlite3.connect(Path(d.home, '.local/share/jarvis/proactive.db')) as db:
+                attempted = db.execute("SELECT COUNT(*) FROM companion_investigations WHERE bot_id=? AND state='unconfirmed'", (blocked_bot,)).fetchone()[0]
+            ok(attempted == 1 and not any(e.get('ev', {}).get('kind') == 'turn_started' for e in history.get('events', [])),
+               'a failed signed-intent save prevents starting the provider', (attempted, history))
+        finally:
+            intent_path.rmdir()
+            if saved_intent is not None: intent_path.write_bytes(saved_intent)
+        issue_bot = (await admin.call('bots.hire', {'bot':{'name':'Issue Fixture'}}))['bot']['id']
+        issue_sid = (await admin.call('bots.standing', {'id':issue_bot}))['session_id']
+        await admin.call('connector.grant', {'bot':issue_bot, 'scope':'github.read'})
+        await admin.call('bots.preferences.set', {'id':issue_bot, 'preferences':{'github_events':'on', 'proactivity':'reactive'}})
+        await admin.call('bots.preferences.set', {'id':issue_bot, 'preferences':{'proactivity':'proactive'}})
+        issue_body = json.dumps({'action':'assigned', 'repository':{'full_name':'example/project'},
+                                 'issue':{'number':12, 'title':'Fixture issue'}})
+        issue_sig = hmac.new(b'fixture-secret', issue_body.encode(), hashlib.sha256).hexdigest()
+        await admin.call('events.ingest', {'source':'github', 'body':issue_body, 'headers':{
+            'X-Hub-Signature-256':'sha256='+issue_sig, 'X-GitHub-Event':'issues', 'X-GitHub-Delivery':'issue-12'}})
+        async def issue_turn():
+            history = await admin.call('session.history', {'session_id':issue_sid, 'since_seq':-1})
+            return any(e.get('ev', {}).get('kind') == 'turn_started' for e in history.get('events', []))
+        ready = await wait_for(issue_turn, 20)
+        issue_auth = await admin.call('mcp.gateway.token', {'session_id':issue_sid})
+        issue_read = await call(issue_auth, 'github_issue', {'repo':'example/project', 'number':12})
+        other_issue = await call(issue_auth, 'github_issue', {'repo':'example/project', 'number':13})
+        ok(bool(ready) and isinstance(issue_read, dict) and issue_read.get('issue', {}).get('number') == 12
+           and isinstance(other_issue, str) and await catalog(issue_auth) == {'native__github_issue'},
+           'an assigned issue investigation is limited to that exact issue', (issue_read, other_issue))
     except Exception as exc:
         import traceback
         traceback.print_exc()
         ok(False, f'proactive smoke raised {type(exc).__name__}: {exc}')
+    server.shutdown()
     return finish(d, False)
 
 

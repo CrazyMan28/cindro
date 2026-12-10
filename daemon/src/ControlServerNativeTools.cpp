@@ -822,6 +822,8 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         return Response::failure(0, QLatin1String(code), message);
     };
     const auto ok = [](const QJsonObject &result) { return Response::success(0, result); };
+    if (!proactiveToolAllowed(row.id, name, args))
+        return fail("forbidden", QStringLiteral("This operation is outside the active investigation's authorized event scope."));
     if (m_userStopped.contains(row.id))
         return fail("stopped", QStringLiteral("This conversation was stopped. Send a fresh user instruction before using its tools."));
     if (revisionAdmissionBlocked(row.id))
@@ -1882,11 +1884,14 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         ReplyCtx reply;
         reply.req = request;
         reply.actor = QStringLiteral("engine");
-        reply.nativeReply = [this, sid = row.id, family, scope, complete, action, decision](const Response &result) {
+        const QString boundIntent = effectiveIntent(row.id).intentId;
+        const bool proactive = !effectiveIntent(row.id).proactiveScope.isEmpty();
+        reply.nativeReply = [this, sid = row.id, family, scope, complete, action, decision, name, args, boundIntent, proactive](const Response &result) {
             const auto current = m_store.get(sid);
             const auto connection = m_broker.connection(ConnectorBroker::providerOfScope(scope));
             const Decision latest = decideAction(action, sid, true);
             if (!current || !connection ||
+                (proactive && (effectiveIntent(sid).intentId != boundIntent || !proactiveToolAllowed(sid, name, args))) ||
                 connection->account != action.args.value(QStringLiteral("account")).toString() ||
                 connection->created != action.args.value(QStringLiteral("connection_since")).toInteger() ||
                 !nativeToolPrerequisite(*current, family, false, scope).isEmpty()

@@ -5856,6 +5856,10 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             noteIntent(sessionId, text, managedWorker ? QStringLiteral("worker") : turnSource, scheduleId, replaceTaskScope);
         }
     }
+    if (m_activeCompanionInvestigations.contains(sessionId) && effectiveIntent(sessionId).proactiveScope.isEmpty()) {
+        if (err) *err = QStringLiteral("Could not persist scoped investigation authority.");
+        return false;
+    }
 
     // PROMPT-INJECTION GATING (BUILD_SPEC): scan the user turn (+ any page/
     // screenshot text the daemon can see) before it reaches the brain. For an
@@ -19569,13 +19573,31 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
                 (g.until == 0 || g.until > QDateTime::currentMSecsSinceEpoch()))
                 e.standingAuthorizationId = g.id;
     }
+    const auto investigation = m_activeCompanionInvestigations.constFind(sessionId);
+    if (investigation != m_activeCompanionInvestigations.constEnd()) {
+        const auto event = m_proactive.event(investigation->second);
+        const auto connection = m_broker.connection(QStringLiteral("github"));
+        if (trigger != QStringLiteral("event") || !bot || bot->id != investigation->first || !event ||
+            !verifyTrustedGithubEvent(*event) || !connection || connection->created <= 0) {
+            m_intents.remove(sessionId);
+            return;
+        }
+        e.proactiveScope = {{QStringLiteral("event_seq"), event->seq},
+            {QStringLiteral("bot"), bot->id}, {QStringLiteral("repo"), event->payload.value(QStringLiteral("repo"))},
+            {QStringLiteral("kind"), event->kind}, {QStringLiteral("sha"), event->payload.value(QStringLiteral("sha"))},
+            {QStringLiteral("number"), event->payload.value(QStringLiteral("number"))},
+            {QStringLiteral("account"), connection->account}, {QStringLiteral("connection_since"), connection->created}};
+        e.bounds.repos = {event->payload.value(QStringLiteral("repo")).toString()};
+        e.allowedSideEffects.clear();
+    }
     e.signature = QString::fromLatin1(m_deviceReg.signWithIdentity(e.canonicalBytes()).toBase64());
     if (e.signature.isEmpty()) {
         m_intents.remove(sessionId);
         return;
     }
     m_intents.insert(sessionId, e);
-    saveIntents();
+    if (!saveIntents() && !e.proactiveScope.isEmpty())
+        m_intents.remove(sessionId);
 }
 
 // Intents survive a restart, so a resumed unattended job stays unattended.
@@ -21617,7 +21639,19 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
                                                                          {QStringLiteral("version"), QStringLiteral("1")}}}});
     }
     if (method == QStringLiteral("tools/list")) {
-        const QJsonArray tools = gatewayTools(sessionId);
+        QJsonArray tools = gatewayTools(sessionId);
+        const auto intent = effectiveIntent(sessionId);
+        if (m_activeCompanionInvestigations.contains(sessionId) || !intent.proactiveScope.isEmpty()) {
+            const auto scope = intent.proactiveScope;
+            const QJsonObject probe{{QStringLiteral("repo"), scope.value(QStringLiteral("repo"))},
+                                    {QStringLiteral("sha"), scope.value(QStringLiteral("sha"))},
+                                    {QStringLiteral("number"), scope.value(QStringLiteral("number"))}};
+            QJsonArray confined;
+            for (const auto &tool : tools)
+                if (proactiveToolAllowed(sessionId, tool.toObject().value(QStringLiteral("name")).toString(), probe))
+                    confined.append(tool);
+            tools = confined;
+        }
         QJsonArray native;
         for (const auto &tool : tools) {
             const QString name = tool.toObject().value(QStringLiteral("name")).toString();
@@ -21640,6 +21674,8 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     const QJsonObject params = rpc.value(QStringLiteral("params")).toObject();
     const QString full = params.value(QStringLiteral("name")).toString();
     const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
+    if (!proactiveToolAllowed(sessionId, full, args))
+        return toolText(QStringLiteral("This operation is outside the active investigation's authorized event scope."), true);
     if (isManagedNativeWorker(*row) && !full.startsWith(QStringLiteral("native__")) &&
         !(full.startsWith(QStringLiteral("computer_use__")) && desktopBotForSession(*row)))
         return toolText(QStringLiteral("This worker can only use its assigned native tools."), true);

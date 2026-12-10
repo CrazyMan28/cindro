@@ -483,6 +483,52 @@ bool ControlServer::verifyTrustedGithubEvent(const BusEvent &event) const
             reinterpret_cast<const unsigned char *>(key.constData())) == 0;
 }
 
+bool ControlServer::proactiveToolAllowed(const QString &sessionId, const QString &name, const QJsonObject &args)
+{
+    const auto intent = effectiveIntent(sessionId);
+    const QJsonObject scope = intent.proactiveScope;
+    const auto active = m_activeCompanionInvestigations.constFind(sessionId);
+    if (scope.isEmpty() && active == m_activeCompanionInvestigations.constEnd()) return true;
+    if (scope.isEmpty() || active == m_activeCompanionInvestigations.constEnd() ||
+        intent.trigger != QStringLiteral("event") || active->first != scope.value(QStringLiteral("bot")).toString() ||
+        active->second != scope.value(QStringLiteral("event_seq")).toInteger()) return false;
+    const auto bot = m_team.bot(active->first);
+    const auto session = m_store.get(sessionId);
+    const auto prefs = m_team.companionPreferencesChecked(active->first);
+    const auto event = m_proactive.event(active->second);
+    const auto connection = m_broker.connection(QStringLiteral("github"));
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!bot || bot->archived || !session || session->standingBotId != bot->id || intent.actor != bot->id ||
+        !prefs || !event || !connection || connection->status != QStringLiteral("connected") ||
+        (prefs->value(QStringLiteral("proactivity")) != QStringLiteral("proactive") &&
+         prefs->value(QStringLiteral("proactivity")) != QStringLiteral("highly_proactive")) ||
+        prefs->value(QStringLiteral("github_events")) != QStringLiteral("on") ||
+        !m_broker.refusal(bot->id, QStringLiteral("github.read")).isEmpty() ||
+        connection->account != scope.value(QStringLiteral("account")).toString() ||
+        connection->created != scope.value(QStringLiteral("connection_since")).toInteger() ||
+        event->source != QStringLiteral("github") || event->ts <= 0 || event->ts > now + 60000 ||
+        now - event->ts > 6LL * 60 * 60 * 1000 || !verifyTrustedGithubEvent(*event) ||
+        event->kind != scope.value(QStringLiteral("kind")).toString() ||
+        event->payload.value(QStringLiteral("repo")) != scope.value(QStringLiteral("repo")) ||
+        event->payload.value(QStringLiteral("sha")) != scope.value(QStringLiteral("sha")) ||
+        event->payload.value(QStringLiteral("number")) != scope.value(QStringLiteral("number"))) return false;
+    const QString repo = scope.value(QStringLiteral("repo")).toString();
+    bool watched = false;
+    for (const auto &entry : connection->config.value(QStringLiteral("watch_repos")).toArray())
+        if (entry.isString() && entry.toString().compare(repo, Qt::CaseInsensitive) == 0) watched = true;
+    if (!watched || args.value(QStringLiteral("repo")).toString() != repo) return false;
+    if (event->kind == QStringLiteral("github.check.failed") && name == QStringLiteral("native__github_checks")) {
+        static const QRegularExpression sha(QStringLiteral(R"(\A[0-9a-f]{40}\z)"));
+        const QString head = scope.value(QStringLiteral("sha")).toString();
+        return sha.match(head).hasMatch() && args.value(QStringLiteral("sha")).toString() == head;
+    }
+    if (event->kind == QStringLiteral("github.issue.assigned") && name == QStringLiteral("native__github_issue")) {
+        const qint64 number = scope.value(QStringLiteral("number")).toInteger();
+        return number > 0 && args.value(QStringLiteral("number")).toInteger() == number;
+    }
+    return false;
+}
+
 Response ControlServer::ingestEvent(const Request &req)
 {
     const QJsonObject p = req.params;
