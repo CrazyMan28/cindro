@@ -2,6 +2,7 @@
 """An emergency stop must not replay an older saved user turn after restart."""
 import argparse
 import asyncio
+import json
 import os
 from pathlib import Path
 import signal
@@ -62,12 +63,25 @@ async def run(binary):
             db.execute("CREATE TRIGGER fail_quarantine BEFORE INSERT ON stopped_pending_turns BEGIN SELECT RAISE(ABORT, 'fixture failure'); END")
         failed_stop = await admin.call('emergency.stop', {'reason':'forced quarantine failure'})
         failed_resume = await admin.call('emergency.resume')
+        failed_status = await admin.call('emergency.status')
         with sqlite3.connect(database) as db:
             retained = db.execute("SELECT count(*) FROM held WHERE kind='pending_turn' AND key=?", (failing,)).fetchone()[0]
-            db.execute('DROP TRIGGER fail_quarantine')
         ok(failed_stop.get('report', {}).get('durable_queued_turns_retired') is False and
-           '__error__' in failed_resume and retained == 1,
-           'a failed retirement preserves the turn and prevents emergency resume', (failed_stop, failed_resume, retained))
+           '__error__' in failed_resume and retained == 1 and failed_status.get('remaining', {}).get('clean') is False,
+           'a failed retirement preserves the turn and prevents emergency resume', (failed_stop, failed_resume, retained, failed_status))
+        daemon.stop()
+        latch = Path(daemon.home, '.local/share/jarvis/emergency_stop.json')
+        saved_latch = json.loads(latch.read_text())
+        saved_latch['last_report'] = {}  # crash after the initial latch, before the final report
+        latch.write_text(json.dumps(saved_latch))
+        daemon.start()
+        await daemon.wait_ready()
+        admin = await control(daemon)
+        incomplete = await admin.call('emergency.status')
+        ok(incomplete.get('engaged') is True and incomplete.get('remaining', {}).get('clean') is False,
+           'a restart with an incomplete stop report remains unconfirmed', incomplete)
+        with sqlite3.connect(database) as db:
+            db.execute('DROP TRIGGER fail_quarantine')
         retried = await admin.call('emergency.resume')
         with sqlite3.connect(database) as db:
             retired = db.execute("SELECT count(*) FROM stopped_pending_turns WHERE session_id=?", (failing,)).fetchone()[0]

@@ -17645,6 +17645,13 @@ Response ControlServer::dispatchEmergencyMethod(const Request &req, const QStrin
         if (m_kanban.isOpen())
             o.insert(QStringLiteral("pending_queue_items"),
                      int(m_kanban.list(QStringLiteral("pending"), 100000).size()));
+        QJsonObject remaining = stopReconciliation();
+        const QJsonObject lastReport = m_emergency.state().lastReport;
+        if (m_emergency.isEngaged() && !lastReport.value(QStringLiteral("durable_queued_turns_retired")).toBool()) {
+            remaining.insert(QStringLiteral("queued_turn_retirement_confirmed"), false);
+            remaining.insert(QStringLiteral("clean"), false);
+        }
+        o.insert(QStringLiteral("remaining"), remaining);
         return o;
     };
 
@@ -17666,8 +17673,7 @@ Response ControlServer::dispatchEmergencyMethod(const Request &req, const QStrin
                            .arg(report.value(QStringLiteral("held_queue_items")).toInt()),
                        QString(), remote);
         m_notify.notify(QStringLiteral("Cindro emergency stop"),
-                        QStringLiteral("All work stopped (%1 turn(s)). Resume from Settings or "
-                                       "emergency.resume.").arg(sessions.size()),
+                        QStringLiteral("Stop requested for %1 turn(s). Check emergency status before resuming.").arg(sessions.size()),
                         NotifyService::Urgency::Critical, QStringLiteral("jarvis.emergency"));
         qWarning("jarvisd: EMERGENCY STOP by %s: %d turn(s) stopped", qPrintable(origin),
                  int(sessions.size()));

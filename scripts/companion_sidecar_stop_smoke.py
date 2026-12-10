@@ -27,8 +27,8 @@ async def run(binary):
            remaining.get('clean') is False,
            'the stop snapshot does not claim a retiring separate provider is clear', (sidecar, remaining))
         await asyncio.sleep(2)
-        checked = await admin.call('emergency.stop', {'reason':'fixture sidecar recheck'})
-        remaining = checked.get('report', {}).get('remaining', {})
+        checked = await admin.call('emergency.status')
+        remaining = checked.get('remaining', {})
         ok(remaining.get('separate_replies_stopping') == 0,
            'the separate provider leaves reconciliation after its object is retired', remaining)
         daemon.stop()
@@ -54,8 +54,8 @@ async def run(binary):
            remaining.get('separate_replies_stopping', 0) >= 1 and remaining.get('clean') is False,
            'global stop cancels a separate reply even after its main turn finishes', (sidecar, finished, remaining))
         await asyncio.sleep(2)
-        checked = await admin.call('emergency.stop', {'reason':'sidecar after main recheck'})
-        remaining = checked.get('report', {}).get('remaining', {})
+        checked = await admin.call('emergency.status')
+        remaining = checked.get('remaining', {})
         ok(remaining.get('separate_replies_stopping') == 0,
            'the orphaned separate reply is retired after global stop', remaining)
     except Exception as exc:
