@@ -352,7 +352,7 @@ void ControlServer::pollConnectors()
                     const QString title = str(pv.toObject(), "title");
                     brokerHttp(QStringLiteral("github"), QStringLiteral("GET"),
                                QUrl(githubApi() + QStringLiteral("/repos/%1/commits/%2/check-runs").arg(repo, sha)), {},
-                               [this, repo, title](int, const QByteArray &cb, const QString &cerr) {
+                               [this, repo, title, sha](int, const QByteArray &cb, const QString &cerr) {
                         if (!cerr.isEmpty())
                             return;
                         for (const QJsonValue &cv : ConnectorBroker::normalizeCheckRuns(QJsonDocument::fromJson(cb).object())) {
@@ -362,7 +362,7 @@ void ControlServer::pollConnectors()
                                 publishTrustedGithubEvent(BusEvent{0, QStringLiteral("github"), QStringLiteral("github.check.failed"),
                                                              QStringLiteral("gh:check:%1:%2").arg(c.value(QStringLiteral("id")).toVariant().toString(), concl),
                                                              str(c, "name") + QStringLiteral(" on ") + title,
-                                                             QJsonObject{{QStringLiteral("repo"), repo}, {QStringLiteral("conclusion"), concl},
+                                                             QJsonObject{{QStringLiteral("repo"), repo}, {QStringLiteral("sha"), sha}, {QStringLiteral("conclusion"), concl},
                                                                          {QStringLiteral("url"), c.value(QStringLiteral("url"))}}, 0});
                         }
                         onBusPublished();
@@ -427,6 +427,17 @@ Response ControlServer::connectorQuery(const Request &req)
     } else if (source == QStringLiteral("github") && what == QStringLiteral("checks")) {
         url = QUrl(githubApi() + QStringLiteral("/repos/%1/commits/%2/check-runs").arg(repo, str(p, "sha")));
         shape = [json](const QByteArray &b) { return QJsonObject{{QStringLiteral("checks"), ConnectorBroker::normalizeCheckRuns(json(b).object())}}; };
+    } else if (source == QStringLiteral("github") && what == QStringLiteral("issue")) {
+        url = QUrl(githubApi() + QStringLiteral("/repos/%1/issues/%2").arg(repo).arg(number));
+        shape = [json](const QByteArray &b) {
+            const QJsonObject issue = json(b).object();
+            return QJsonObject{{QStringLiteral("issue"), QJsonObject{
+                {QStringLiteral("number"), issue.value(QStringLiteral("number"))},
+                {QStringLiteral("title"), issue.value(QStringLiteral("title")).toString().left(300)},
+                {QStringLiteral("body"), issue.value(QStringLiteral("body")).toString().left(4000)},
+                {QStringLiteral("state"), issue.value(QStringLiteral("state"))},
+                {QStringLiteral("url"), issue.value(QStringLiteral("html_url"))}}}};
+        };
     } else if (source == QStringLiteral("github") && what == QStringLiteral("step_logs")) {
         url = QUrl(githubApi() + QStringLiteral("/repos/%1/actions/jobs/%2/logs").arg(repo, p.value(QStringLiteral("job_id")).toVariant().toString()));
         shape = [](const QByteArray &b) { return QJsonObject{{QStringLiteral("log"), QString::fromUtf8(b.right(64 * 1024))}}; };

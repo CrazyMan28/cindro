@@ -196,6 +196,9 @@ const QList<NativeTool> &registry()
         {"github_pulls", "List GitHub pull requests", "List pull requests for an authorized repository.", "github.pulls.read", Family::Connector,
          {repo, word("state", "Filter by open, closed or all pull requests.", 8, false, {QStringLiteral("open"), QStringLiteral("closed"), QStringLiteral("all")})}, false, "github.read"},
         {"github_pull", "Read a GitHub pull request", "Read the title, description and status of a pull request in an authorized repository.", "github.pull.read", Family::Connector, {repo, pull}, false, "github.read"},
+        {"github_checks", "Read GitHub checks", "Read check results for an exact commit in an authorized repository.", "github.checks.read", Family::Connector,
+         {repo, word("sha", "Full 40-character commit SHA.", 40, true)}, false, "github.read"},
+        {"github_issue", "Read a GitHub issue", "Read an issue in an authorized repository.", "github.issues.read", Family::Connector, {repo, number("number", "Issue number.", std::numeric_limits<int>::max(), true)}, false, "github.read"},
         {"github_merge", "Merge a pull request", "Request signed approval to merge the reviewed GitHub pull request head.", "github.pr.merge", Family::Connector,
          {repo, pull, word("head_sha", "Exact full head commit SHA of the reviewed pull request.", 40, true)}, false, "github.write"},
 #ifdef Q_OS_UNIX
@@ -1115,6 +1118,11 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
                 return fail("bad_repository", QStringLiteral("Choose a GitHub repository using owner/name."));
             action.target = QStringLiteral("repo:") + repository;
         }
+        if (toolName == QLatin1String("github_checks")) {
+            static const QRegularExpression sha(QStringLiteral(R"(\A[0-9a-f]{40}\z)"));
+            if (!sha.match(args.value(QStringLiteral("sha")).toString()).hasMatch())
+                return fail("bad_arguments", QStringLiteral("Use a full 40-character lowercase commit SHA."));
+        }
     }
     if (externalMutation) {
         const auto connection = m_broker.connection(ConnectorBroker::providerOfScope(scope));
@@ -1862,6 +1870,8 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
             {QStringLiteral("drive_recent"), QStringLiteral("recent")},
             {QStringLiteral("github_pulls"), QStringLiteral("pulls")},
             {QStringLiteral("github_pull"), QStringLiteral("pull")},
+            {QStringLiteral("github_checks"), QStringLiteral("checks")},
+            {QStringLiteral("github_issue"), QStringLiteral("issue")},
             {QStringLiteral("canvas_courses"), QStringLiteral("courses")},
             {QStringLiteral("canvas_assignments"), QStringLiteral("assignments")}};
         params.insert(QStringLiteral("source"), service);

@@ -34,7 +34,7 @@ async def run(binary):
 
         async def emit(number, repo='example/project', valid=True):
             body = json.dumps({'action':'completed', 'repository':{'full_name':repo},
-                'check_run':{'id':number, 'name':'CI fixture', 'conclusion':'failure'}})
+                'check_run':{'id':number, 'name':'CI fixture', 'conclusion':'failure', 'head_sha':'a' * 40}})
             sig = hmac.new(b'fixture-secret', body.encode(), hashlib.sha256).hexdigest() if valid else '00'
             return await admin.call('events.ingest', {'source':'github', 'body':body,
                 'headers':{'X-Hub-Signature-256':'sha256='+sig, 'X-GitHub-Event':'check_run',
@@ -103,7 +103,7 @@ async def run(binary):
         await admin.call('proactive.set', {'quiet_start':'', 'quiet_end':''})
         await admin.call('bots.preferences.set', {'id':bot, 'preferences':{'proactivity':'proactive'}})
         await asyncio.sleep(1)
-        ok(bool(payload.get('_cindro_attestation')) and await turn_count() == 0,
+        ok(bool(payload.get('_cindro_attestation')) and payload.get('sha') == 'a' * 40 and await turn_count() == 0,
            'a saved GitHub event modified after authentication cannot wake the bot')
         with sqlite3.connect(Path(d.home, '.local/share/jarvis/proactive.db')) as db:
             db.execute("INSERT INTO bus_events(source,kind,key,subject,payload,ts) VALUES(?,?,?,?,?,?)",

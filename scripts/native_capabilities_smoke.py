@@ -75,6 +75,20 @@ class Canvas(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.headers.get("Authorization") == "token github-smoke-only-auth":
+            if self.path == "/repos/sample/music/commits/" + "a" * 40 + "/check-runs":
+                payload = {"check_runs": [{"id": 9, "name": "build", "status": "completed", "conclusion": "failure"}]}
+            elif self.path == "/repos/sample/music/issues/12":
+                payload = {"number": 12, "title": "Fix the lag spike", "body": "Reproduce the lag.", "state": "open"}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path != "/api/v1/courses?enrollment_state=active" or self.headers.get("Authorization") != f"Bearer {CANVAS_TOKEN}":
             self.send_error(403)
             return
@@ -419,12 +433,28 @@ async def run(daemon, server):
        and CANVAS_TOKEN not in json.dumps(courses), "native connector read is live and keeps the bearer server-side", courses)
     await adm.call("connector.github.token.set", {"token": "github-smoke-only-auth"})
     await adm.call("connector.grant", {"bot": "exec", "scope": "github.read"})
+    checks = await call(auth, "github_checks", {"repo": "sample/music", "sha": "a" * 40})
+    issue = await call(auth, "github_issue", {"repo": "sample/music", "number": 12})
+    ok(isinstance(checks, dict) and checks.get("checks", [{}])[0].get("conclusion") == "failure"
+       and isinstance(issue, dict) and issue.get("issue", {}).get("title") == "Fix the lag spike",
+       "GitHub check and issue evidence is fetched through the authorized gateway", (checks, issue))
+    ok(isinstance(await call(auth, "github_checks", {"repo": "sample/music", "sha": "../other"}), str)
+       and isinstance(await call(auth, "github_issue", {"repo": "sample/../other", "number": 12}), str),
+       "malformed commit and repository paths are rejected")
+    await adm.call("connector.ungrant", {"bot": "exec", "scope": "github.read"})
+    ok(isinstance(await call(auth, "github_checks", {"repo": "sample/music", "sha": "a" * 40}), str)
+       and isinstance(await call(auth, "github_issue", {"repo": "sample/music", "number": 12}), str),
+       "revoking the GitHub grant blocks both evidence tools")
+    await adm.call("connector.grant", {"bot": "exec", "scope": "github.read"})
     denied = await adm.call("policy.rules.add", {"rule": {"id": "native-github-deny", "layer": "deny",
         "match": {"tool": "github.*"}}})
     ok("__error__" not in denied and "native__github_pulls" not in await catalog(auth),
        "GitHub-specific policy removes the connected capability from discovery")
     ok(isinstance(await call(auth, "github_pulls", {"repo": "sample/music"}), str),
        "a connected GitHub account does not bypass the tool policy")
+    ok(isinstance(await call(auth, "github_checks", {"repo": "sample/music", "sha": "a" * 40}), str)
+       and isinstance(await call(auth, "github_issue", {"repo": "sample/music", "number": 12}), str),
+       "GitHub policy denial also blocks check and issue evidence")
     server.block = True
     in_flight = asyncio.create_task(call(auth, "canvas_courses"))
     ok(await asyncio.to_thread(server.waiting.wait, 10), "connector request reached the test server")
@@ -526,7 +556,7 @@ async def main():
     server.release = threading.Event()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    daemon = Daemon(binary, "cindro-native-", fake_codex=PROVIDER, extra_env={"JARVIS_ROLE": "server"})
+    daemon = Daemon(binary, "cindro-native-", fake_codex=PROVIDER, extra_env={"JARVIS_ROLE": "server", "JARVIS_GITHUB_API": f"http://127.0.0.1:{server.server_port}"})
     try:
         daemon.start()
         await daemon.wait_ready()

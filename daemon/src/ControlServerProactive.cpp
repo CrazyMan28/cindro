@@ -554,7 +554,7 @@ QList<BusEvent> ControlServer::githubWebhookEvents(const QString &ghEvent, const
         if (concl == QStringLiteral("failure") || concl == QStringLiteral("timed_out"))
             out << BusEvent{0, QStringLiteral("github"), QStringLiteral("github.check.failed"),
                             QStringLiteral("gh:check:%1:%2").arg(cr.value(QStringLiteral("id")).toVariant().toString(), concl),
-                            str(cr, "name"), QJsonObject{{QStringLiteral("repo"), repo}, {QStringLiteral("conclusion"), concl},
+                            str(cr, "name"), QJsonObject{{QStringLiteral("repo"), repo}, {QStringLiteral("sha"), cr.value(QStringLiteral("head_sha"))}, {QStringLiteral("conclusion"), concl},
                                                          {QStringLiteral("url"), cr.value(QStringLiteral("html_url"))}}, 0};
     }
     if (out.isEmpty() && !delivery.isEmpty())
@@ -687,6 +687,11 @@ void ControlServer::processCompanionInvestigations()
                              {QStringLiteral("kind"), event->kind},
                              {QStringLiteral("body"), Redactor::redact(event->subject).left(300)},
                              {QStringLiteral("repo"), event->payload.value(QStringLiteral("repo"))}};
+            static const QRegularExpression sha(QStringLiteral(R"(\A[0-9a-f]{40}\z)"));
+            const QString head = event->payload.value(QStringLiteral("sha")).toString();
+            if (sha.match(head).hasMatch()) data.insert(QStringLiteral("sha"), head);
+            const int number = event->payload.value(QStringLiteral("number")).toInt();
+            if (number > 0) data.insert(QStringLiteral("number"), number);
             m_activeCompanionInvestigations.insert(sid, qMakePair(bot.id, sequence));
             const bool sent = sendStructuredTurn(sid, QJsonArray{data}, &err);
             if (!sent && m_activeCompanionInvestigations.remove(sid)) {
