@@ -45,6 +45,12 @@ printf '#!/bin/sh\necho jarvisd\n' > squashfs-root/usr/bin/jarvisd; chmod +x squ
 EOF
   chmod +x "$d/fake-appimage/Cindro-0.9.9-x86_64.AppImage"
   cindro_make_fakes "$d/fakebin" "$d/state"
+  # The installer now installs a checksum-pinned Node archive. Keep this
+  # acceptance fixture offline and exercise the same verification path.
+  mkdir -p "$d/node-src/node-v24.23.0-linux-x64/bin"
+  printf '#!/bin/sh\n[ "$1" = --version ] && echo v24.23.0\n' > "$d/node-src/node-v24.23.0-linux-x64/bin/node"
+  chmod +x "$d/node-src/node-v24.23.0-linux-x64/bin/node"
+  tar -C "$d/node-src" -cJf "$d/node.tar.xz" node-v24.23.0-linux-x64
 }
 
 inst() { # sandbox-dir tty-answer args...  (sets OUT, RC)
@@ -52,6 +58,7 @@ inst() { # sandbox-dir tty-answer args...  (sets OUT, RC)
   printf '%s\n' "$ans" > "$d/tty"
   OUT="$(env -i HOME="$d" PATH="$d/fakebin:/usr/local/bin:/usr/bin:/bin" LANG=C.UTF-8 \
     CINDRO_ROOT="$d/root" CINDRO_TTY="$d/tty" CINDRO_USER="$(id -un)" CINDRO_GROUP="$(id -gn)" \
+    CINDRO_NODE_TARBALL="$d/node.tar.xz" CINDRO_NODE_SHA256="$(sha256sum "$d/node.tar.xz" | cut -d' ' -f1)" \
     FAKE_TS_FAIL="${FAKE_TS_FAIL:-0}" \
     bash "$INSTALLER" --role vm --appimage "$d/fake-appimage/Cindro-0.9.9-x86_64.AppImage" \
       --skip pairing "$@" 2>&1)"

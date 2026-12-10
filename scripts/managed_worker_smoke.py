@@ -5,9 +5,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 from pathlib import Path
 
-from native_capabilities_smoke import action_outcome, call, catalog
+from native_capabilities_smoke import action_outcome, call, catalog, request
 from onboarding_smoke import FIXTURE, history, start, turn, until
 from smoke_lib import Daemon, approval_phone, control, finish, find_jarvisd, ok, pair_device
 
@@ -142,6 +143,12 @@ async def run(daemon):
     phone = await approval_phone(daemon, admin, "worker-smoke")
     auth = await admin.call("mcp.gateway.token", {"session_id": parent})
     ok("native__communicate" not in await catalog(auth), "standalone parent cannot impersonate a worker update")
+    status, listed = await asyncio.to_thread(request, auth, "tools/list", {})
+    worker_tools = {tool['name']: tool for tool in listed.get('tools', []) if tool['name'].startswith('computer_use__agent_')}
+    description = worker_tools.get('computer_use__agent_start', {}).get('description', '')
+    ok(status == 200 and 'computer_use__agent_stop' in description and
+       not re.search(r'(?<![A-Za-z_])agent_(?:start|stop|status|result|send)\b', description),
+       'helper descriptions refer to callable gateway tool names', description)
     manifest = await admin.call("workspace.manifest", {"bot": "exec"})
     workspace = Path(manifest["root"])
     (workspace / "seed.txt").write_text("broker-only marker", encoding="utf-8")

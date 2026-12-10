@@ -21317,9 +21317,9 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             // or the bot calls a tool that does not exist. agent_wait/agent_create are
             // not offered on Core: point at the ones that are.
             QString description = tool.value(QStringLiteral("description")).toString();
-            static const QRegularExpression bareWorker(QStringLiteral("(?<![A-Za-z_])agent_(start|status|result|send|stop)\b"));
-            description.replace(bareWorker, QStringLiteral("computer_use__agent_\1"));
-            static const QRegularExpression absentWorker(QStringLiteral("(?<![A-Za-z_])agent_(wait|create|list|get)\b"));
+            static const QRegularExpression bareWorker(QStringLiteral("(?<![A-Za-z_])agent_(start|status|result|send|stop)\\b"));
+            description.replace(bareWorker, QStringLiteral("computer_use__agent_\\1"));
+            static const QRegularExpression absentWorker(QStringLiteral("(?<![A-Za-z_])agent_(wait|create|list|get)\\b"));
             description.replace(absentWorker, QStringLiteral("computer_use__agent_status"));
             const bool worker = name.startsWith(QStringLiteral("agent_"));
             tool.insert(QStringLiteral("description"), availability + description + (worker
