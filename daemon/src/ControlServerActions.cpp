@@ -493,6 +493,49 @@ QByteArray taskRevisionPayload(const WorkItem &task, qint64 revision, const QStr
         {QStringLiteral("prompt"), task.prompt}, {QStringLiteral("revision"), revision},
         {QStringLiteral("text"), text}, {QStringLiteral("actor"), actor}}).toJson(QJsonDocument::Compact);
 }
+QByteArray conversationTaskPayload(const QString &owner, const QString &title, const QString &prompt,
+                                   const QString &actor, const QString &messageId, qint64 pairedAt)
+{
+    return QJsonDocument(QJsonObject{{QStringLiteral("domain"), QStringLiteral("cindro.conversation-task.v1")},
+        {QStringLiteral("owner"), owner}, {QStringLiteral("title"), title}, {QStringLiteral("prompt"), prompt},
+        {QStringLiteral("actor"), actor}, {QStringLiteral("message_id"), messageId},
+        {QStringLiteral("paired_at"), pairedAt}}).toJson(QJsonDocument::Compact);
+}
+}
+
+QString ControlServer::signConversationTask(const QString &owner, const QString &title, const QString &prompt,
+                                             const QString &actor, const QString &messageId) const
+{
+    const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
+    if (actor != QStringLiteral("admin") && !device) return {};
+    return QString::fromLatin1(m_deviceReg.signWithIdentity(conversationTaskPayload(owner, title, prompt, actor, messageId,
+        device ? device->pairedAt : 0)).toBase64());
+}
+
+bool ControlServer::conversationTaskAuthorValid(const WorkItem &task, bool verifyProof) const
+{
+    const QJsonObject auth = task.spec.value(QStringLiteral("conversation_authorization")).toObject();
+    const bool marked = task.idempotencyKey.contains(QStringLiteral("|conversation:")) || !auth.isEmpty();
+    if (!marked) return true;
+    const QString actor = auth.value(QStringLiteral("actor")).toString();
+    const QString messageId = auth.value(QStringLiteral("message_id")).toString();
+    const qint64 pairedAt = auth.value(QStringLiteral("paired_at")).toInteger(-1);
+    const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
+    QJsonObject rest = task.spec;
+    rest.remove(QStringLiteral("conversation_authorization"));
+    if (task.type != QStringLiteral("user") || task.ownerAgent.isEmpty() || messageId.isEmpty() ||
+        task.idempotencyKey != actor + QStringLiteral("|conversation:") + messageId || !rest.isEmpty() || !task.budget.isEmpty() ||
+        !(actor == QStringLiteral("admin") ? pairedAt == 0 :
+            (device && device->pairedAt == pairedAt && (device->role == QStringLiteral("phone") || device->role == QStringLiteral("client")))))
+        return false;
+    if (!verifyProof) return true;
+    const QByteArray signature = QByteArray::fromBase64(auth.value(QStringLiteral("proof")).toString().toLatin1());
+    const QByteArray key = m_deviceReg.identityPublicKey();
+    const QByteArray bytes = conversationTaskPayload(task.ownerAgent, task.title, task.prompt, actor, messageId, pairedAt);
+    return signature.size() == crypto_sign_BYTES && key.size() == crypto_sign_PUBLICKEYBYTES &&
+        crypto_sign_verify_detached(reinterpret_cast<const unsigned char *>(signature.constData()),
+            reinterpret_cast<const unsigned char *>(bytes.constData()), static_cast<unsigned long long>(bytes.size()),
+            reinterpret_cast<const unsigned char *>(key.constData())) == 0;
 }
 
 QString ControlServer::signTaskRevision(const WorkItem &task, qint64 revision, const QString &text, const QString &actor) const
@@ -517,6 +560,7 @@ bool ControlServer::verifyTaskRevision(const WorkItem &task, const QJsonObject &
 
 bool ControlServer::taskRevisionAuthorsValid(const WorkItem &task, bool verifyProof)
 {
+    if (!conversationTaskAuthorValid(task, verifyProof)) return false;
     if (task.type != QStringLiteral("user") || task.contextRevision == 0) return true;
     const auto human = [this](const QString &actor) {
         const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;

@@ -5440,6 +5440,64 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         if (err) *err = QStringLiteral("Task authorization or correction delivery needs review; work is held.");
         return false;
     }
+    // A plainly requested separate task has its own durable user-authored work
+    // item. Require a retry-stable client ID so a lost reply cannot enqueue it twice.
+    static const QRegularExpression separateTask(QStringLiteral(
+        "\\A\\s*(?:please\\s+)?(?:start|create)\\s+(?:a\\s+)?(?:new|separate|independent)\\s+task(?:\\s+to\\s+|\\s*:\\s*)([^\\r\\n]{1,4000})\\s*\\z"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto newTask = separateTask.match(text);
+    if (!m_emergency.isEngaged() && !heldDispatch && !setupRetry && turnSource == QStringLiteral("user") && stopHuman &&
+        images.isEmpty() && browserContext.isEmpty() && !replaceTaskScope && newTask.hasMatch() &&
+        Redactor::redact(text) == text && !MemoryStore::looksLikeCredential(text)) {
+        const QString owner = m_store.standingBot(sessionId);
+        const auto bot = owner.isEmpty() ? std::nullopt : m_team.bot(owner);
+        const QString objective = newTask.captured(1).trimmed();
+        if (bot && !bot->archived && m_store.standingSession(owner) == sessionId && !objective.isEmpty()) {
+            if (messageId.isEmpty()) {
+                if (err) *err = QStringLiteral("A retry-safe message ID is needed to create a separate task.");
+                return false;
+            }
+            const auto recorded = m_store.userMessageExists(sessionId, messageId);
+            if (!recorded) { if (err) *err = QStringLiteral("Could not check whether this message was already recorded."); return false; }
+            if (*recorded) { if (disposition) *disposition = QStringLiteral("already_recorded"); return true; }
+            const QString title = objective.left(100);
+            const QString prompt = text.trimmed();
+            const QString proof = signConversationTask(owner, title, prompt, stopActor, messageId);
+            if (proof.isEmpty()) { if (err) *err = QStringLiteral("Could not sign the separate task authorization."); return false; }
+            const Response created = dispatchTaskMethod({0, QStringLiteral("task.create"),
+                {{QStringLiteral("title"), title}, {QStringLiteral("prompt"), prompt},
+                 {QStringLiteral("owner_agent"), owner}, {QStringLiteral("type"), QStringLiteral("user")},
+                 {QStringLiteral("spec"), QJsonObject{{QStringLiteral("conversation_authorization"), QJsonObject{
+                     {QStringLiteral("actor"), stopActor}, {QStringLiteral("message_id"), messageId},
+                     {QStringLiteral("paired_at"), stopDevice ? stopDevice->pairedAt : 0}, {QStringLiteral("proof"), proof}}}}},
+                 {QStringLiteral("idempotency_key"), QStringLiteral("conversation:") + messageId}}}, false);
+            if (!created.ok) { if (err) *err = created.errorMessage; return false; }
+            const QString taskId = created.result.value(QStringLiteral("id")).toString();
+            const auto savedTask = m_kanban.get(taskId);
+            if (!savedTask || savedTask->ownerAgent != owner || savedTask->type != QStringLiteral("user") ||
+                savedTask->prompt != prompt || !conversationTaskAuthorValid(*savedTask)) {
+                if (err) *err = QStringLiteral("That message ID is already bound to different work. Check Tasks.");
+                return false;
+            }
+            auto question = NormalizedBrainEvent::message(QStringLiteral("user"), text);
+            question.fields.insert(QStringLiteral("message_id"), messageId);
+            auto answer = NormalizedBrainEvent::message(QStringLiteral("assistant"), created.result.value(QStringLiteral("existed")).toBool()
+                ? QStringLiteral("That separate task was already created. Check Tasks for its current status.")
+                : QStringLiteral("I queued that as a separate task. You can follow it in Tasks."));
+            answer.fields.insert(QStringLiteral("source"), QStringLiteral("task_created"));
+            answer.fields.insert(QStringLiteral("task_id"), taskId);
+            if (!m_store.appendEventPair(sessionId, &question, &answer)) {
+                if (err) *err = QStringLiteral("The task was queued, but the conversation record could not be saved. Check Tasks.");
+                return false;
+            }
+            for (const auto &event : {question, answer}) {
+                noteFaceEvent(sessionId, event); noteGlobalEvent(sessionId, event);
+                broadcastSessionEvent(sessionId, event); emit sessionEvent(sessionId, event);
+            }
+            if (disposition) *disposition = QStringLiteral("answered");
+            return true;
+        }
+    }
     if (!heldDispatch && m_flushingPendingTurns.contains(sessionId)) {
         if (err) *err = QStringLiteral("A queued message is being processed; try again shortly.");
         return false;
@@ -7503,8 +7561,12 @@ Response ControlServer::handleSessionSend(const Request &req)
     if (req.params.value(QStringLiteral("replace_task_scope")).toBool() && !human)
         return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Only an authenticated user can replace the task scope."));
     QString disposition;
+    static const QRegularExpression desktopMessageId(QStringLiteral("\\Arq-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z"));
+    const QString requestId = req.params.value(QStringLiteral("request_id")).toString();
+    const QString messageId = who == QStringLiteral("admin") && desktopMessageId.match(requestId).hasMatch()
+        ? requestId : QString();
     if (!sendToSession(sessionId, text, images, &err, human ? QStringLiteral("user") :
-                       workerParent ? QStringLiteral("worker") : QString(), {}, false, {},
+                       workerParent ? QStringLiteral("worker") : QString(), {}, false, messageId,
                        human ? clientTimeZone : QString(), &disposition, false, {},
                        human && req.params.value(QStringLiteral("replace_task_scope")).toBool(), browserContext))
         return Response::failure(req.id, err.startsWith(QStringLiteral("desktop_busy:"))
@@ -12658,6 +12720,7 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         auto w = m_kanban.get(tid);
         if (!w) return QJsonObject();
         QJsonObject out = w->toJson();
+        if (!conversationTaskAuthorValid(*w)) out.insert(QStringLiteral("conversation_author_unverified"), true);
         if (w->contextRevision > 0) {
             if (!taskRevisionAuthorsValid(*w, false)) out.insert(QStringLiteral("revision_author_revoked"), true);
             if (!taskRevisionAuthorsValid(*w)) out.insert(QStringLiteral("revision_unverified"), true);
@@ -12735,6 +12798,7 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
             if (!type.isEmpty() && w.type != type)
                 continue;
             QJsonObject o = w.toJson();
+            if (!conversationTaskAuthorValid(w)) o.insert(QStringLiteral("conversation_author_unverified"), true);
             if (w.contextRevision > 0) {
                 if (!taskRevisionAuthorsValid(w, false)) o.insert(QStringLiteral("revision_author_revoked"), true);
                 if (!taskRevisionAuthorsValid(w)) o.insert(QStringLiteral("revision_unverified"), true);
@@ -12767,6 +12831,10 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
          m == QStringLiteral("task.reassign") || m == QStringLiteral("task.revise")))
         return Response::failure(req.id, QStringLiteral("not_available"),
             QStringLiteral("This event-scoped investigation cannot be restarted as an ordinary task. Create a new task if further work is needed."));
+    if ((m == QStringLiteral("task.resume") || m == QStringLiteral("task.retry") || m == QStringLiteral("task.revise")) &&
+        !conversationTaskAuthorValid(*w))
+        return Response::failure(req.id, QStringLiteral("unverified"),
+            QStringLiteral("The original conversation authorization is no longer valid. Create a new task if further work is needed."));
     if (m == QStringLiteral("task.get"))
         return okTask(id);
     if (m == QStringLiteral("task.events") || m == QStringLiteral("task.audit")) {
@@ -13374,6 +13442,12 @@ void ControlServer::startOrResumeTask(const WorkItem &item)
     const auto current = m_kanban.get(item.id);
     if (!current || current->status != QStringLiteral("running"))
         return;
+    if (!conversationTaskAuthorValid(*current)) {
+        if (m_kanban.updateStatus(item.id, QStringLiteral("blocked"), {},
+            QStringLiteral("The task's original conversation authorization could not be verified.")))
+            broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), item.id}});
+        return;
+    }
     if (current->spec.value(QStringLiteral("proactive_event")).isObject() ||
         current->idempotencyKey.startsWith(QStringLiteral("companion-event:"))) {
         if (m_kanban.updateStatus(item.id, QStringLiteral("blocked"), {},

@@ -1435,6 +1435,9 @@ private:
     bool claimNativeAction(const ActionRow &action, const QJsonObject &dispatchBinding = {});
     bool revisionAdmissionBlocked(const QString &sessionId);
     bool taskRevisionAuthorsValid(const WorkItem &task, bool verifyProof = true);
+    QString signConversationTask(const QString &owner, const QString &title, const QString &prompt,
+                                 const QString &actor, const QString &messageId) const;
+    bool conversationTaskAuthorValid(const WorkItem &task, bool verifyProof = true) const;
     QString signTaskRevision(const WorkItem &task, qint64 revision, const QString &text, const QString &actor) const;
     bool verifyTaskRevision(const WorkItem &task, const QJsonObject &revision) const;
     struct CompanionConversation {

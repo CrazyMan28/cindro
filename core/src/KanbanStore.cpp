@@ -1266,7 +1266,7 @@ bool KanbanStore::markRevisionExecutionUnconfirmed(const QString &id, const QStr
     audit.prepare(QStringLiteral("INSERT INTO task_events(task_id,ts,actor,action,detail) VALUES(?,?,?,?,?)"));
     audit.addBindValue(id); audit.addBindValue(now); audit.addBindValue(QStringLiteral("daemon"));
     audit.addBindValue(QStringLiteral("execution_unconfirmed"));
-    audit.addBindValue(QStringLiteral("provider turn ended while task correction was unresolved"));
+    audit.addBindValue(QStringLiteral("provider turn ended while task authorization or correction was unresolved"));
     if (!audit.exec() || !m_db.commit()) { m_db.rollback(); return false; }
     return true;
 }
