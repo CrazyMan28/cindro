@@ -35,6 +35,9 @@ class Bridge(QObject):
     def __init__(self):
         super().__init__()
         self.calls = []
+        self.chrome_status = {}
+        self.clipboard = ""
+        self.opened = 0
 
     connected = Property(bool, lambda self: True, notify=connectedChanged)
     uiPrefs = Property("QVariantMap", lambda self: {}, constant=True)
@@ -42,6 +45,24 @@ class Bridge(QObject):
     @Slot("QVariantMap")
     def windowsProviderSetup(self, value):
         self.calls.append(dict(value))
+
+    @Slot(result="QVariantMap")
+    def windowsChromeStatus(self):
+        return dict(self.chrome_status)
+
+    @Slot(result=bool)
+    def openChromeExtensions(self):
+        self.opened += 1
+        self.clipboard = "chrome://extensions"
+        return True
+
+    @Slot(str)
+    def copyToClipboard(self, text):
+        self.clipboard = text
+
+    @Slot(str, result=str)
+    def folderUrl(self, path):
+        return QUrl.fromLocalFile(path).toString()
 
     @Slot(str, "QVariantMap")
     def policyCall(self, *args):
@@ -159,7 +180,7 @@ def test_onboarding_content_fits_and_scrolls(view, width, height):
         window.rootObject().width(),
         sharing.width(),
     )
-    for name in ("inventory", "real", "office", "uploads", "downloads"):
+    for name in ("inventory", "real", "terminal", "terminal_elevation", "office", "uploads", "downloads"):
         checkbox = sharing.findChild(QQuickItem, "sharing_" + name)
         assert checkbox and checkbox.property("wrapText")
         assert checkbox.width() <= sharing.width() + 1
@@ -241,3 +262,125 @@ def test_bottom_controls_are_reachable_by_scrolling(view):
     save = sharing.findChild(QQuickItem, "saveSharing")
     position = save.mapToScene(QtCore.QPointF(0, 0))
     assert 0 <= position.y() < window.height() - save.height()
+
+
+def _visual(root, name):
+    """Repeater delegates are visual children only, so findChild cannot see them."""
+    for child in root.childItems():
+        if child.objectName() == name:
+            return child
+        if found := _visual(child, name):
+            return found
+    return None
+
+
+def _click(item):
+    assert QMetaObject.invokeMethod(item, "clicked")
+    QTest.qWait(20)
+
+
+def test_chrome_access_selector_is_saved_and_validated(view):
+    _, sharing, bridge = view
+    origins = sharing.findChild(QQuickItem, "sharingOrigins")
+    assert sharing.property("chromeAccess") == "sites" and origins.isVisible()
+    _click(_visual(sharing, "chromeAccess_full"))
+    assert sharing.property("chromeAccess") == "full" and not origins.isVisible()
+    downloads = sharing.findChild(QObject, "sharing_downloads")
+    downloads.setProperty("checked", True)
+    QTest.qWait(20)
+    assert sharing.property("validationError") == ""  # full access needs no origin list
+    assert QMetaObject.invokeMethod(sharing, "save", Q_ARG("QVariant", False))
+    assert bridge.calls[-1]["chrome_access"] == "full" and bridge.calls[-1]["downloads"] is True
+    _click(_visual(sharing, "chromeAccess_read"))
+    assert "Read-only" in sharing.property("validationError")
+    before = len(bridge.calls)
+    assert QMetaObject.invokeMethod(sharing, "save", Q_ARG("QVariant", False))
+    assert len(bridge.calls) == before
+    # A saved state from the engine restores the selection.
+    bridge.windowsProviderSetupResult.emit({"enabled": True, "chrome": True, "chrome_access": "read", "origins": []}, "")
+    QTest.qWait(20)
+    assert sharing.property("chromeAccess") == "read"
+
+
+def test_connect_chrome_card_shows_local_connection_separately(view):
+    _, sharing, bridge = view
+    card = sharing.findChild(QQuickItem, "chromeConnectCard")
+    assert card and not card.isVisible()  # nothing staged yet
+    bridge.chrome_status = {"chrome_connected": False, "chrome_state": "waiting", "chrome_profile_pinned": False,
+                            "extension_path": "C:/Users/me/AppData/Local/Cindro/device-provider/chrome-extension"}
+    bridge.windowsProviderSetupResult.emit({"enabled": True, "chrome": True, "chrome_access": "full", "origins": [],
+        "extension_path": "C:/Users/me/AppData/Local/Cindro/device-provider/chrome-extension",
+        "core": {"bots": []}}, "")
+    QTest.qWait(80)
+    assert card.isVisible() and card.property("polled")
+    assert "Not connected" in card.findChild(QQuickItem, "chromeConnectState").property("text")
+    _click(card.findChild(QQuickItem, "copyExtensionPath"))
+    assert bridge.clipboard.endswith("chrome-extension")
+    _click(card.findChild(QQuickItem, "openChromeExtensions"))
+    assert bridge.opened == 1 and bridge.clipboard == "chrome://extensions"
+    assert not card.findChild(QQuickItem, "resetChromeProfile").isVisible()
+    facts = sharing.findChild(QQuickItem, "chromeFacts")
+    assert "Extension connected: no" in facts.property("text")
+
+    bridge.chrome_status = dict(bridge.chrome_status, chrome_state="profile_mismatch", chrome_profile_pinned=True)
+    assert QMetaObject.invokeMethod(card, "poll")
+    QTest.qWait(20)
+    assert "Another Chrome profile" in card.findChild(QQuickItem, "chromeConnectState").property("text")
+    reset = card.findChild(QQuickItem, "resetChromeProfile")
+    assert reset.isVisible()
+    _click(reset)
+    assert bridge.calls[-1] == {"chrome_reset_profile": True}
+
+    bridge.chrome_status = dict(bridge.chrome_status, chrome_connected=True, chrome_state="connected")
+    assert QMetaObject.invokeMethod(card, "poll")
+    QTest.qWait(20)
+    assert card.findChild(QQuickItem, "chromeConnectState").property("text").startswith("\u2713")
+    text = facts.property("text")
+    # Locally connected is not the same as usable by bots: Core still has to make it available.
+    assert "Extension connected: yes" in text and "Available to bots: no" in text
+    assert sharing.property("chromeUnavailableReason")
+
+
+def test_terminal_and_elevation_toggles_reach_save(view):
+    _, sharing, bridge = view
+    terminal = sharing.findChild(QObject, "sharing_terminal")
+    elevation = sharing.findChild(QObject, "sharing_terminal_elevation")
+    assert terminal.property("checked") is False and elevation.property("enabled") is False
+    terminal.setProperty("checked", True)
+    QTest.qWait(20)
+    assert elevation.property("enabled") is True
+    elevation.setProperty("checked", True)
+    assert QMetaObject.invokeMethod(sharing, "save", Q_ARG("QVariant", False))
+    assert bridge.calls[-1]["terminal"] is True and bridge.calls[-1]["terminal_elevation"] is True
+    bridge.windowsProviderSetupResult.emit({"enabled": True, "terminal": True, "terminal_elevation": True}, "")
+    QTest.qWait(20)
+    assert sharing.property("busy") is False
+    assert terminal.property("checked") is True and elevation.property("checked") is True
+    terminal.setProperty("checked", False)  # elevation never outlives terminal sharing
+    QTest.qWait(20)
+    assert elevation.property("checked") is False
+    assert QMetaObject.invokeMethod(sharing, "save", Q_ARG("QVariant", False))
+    assert bridge.calls[-1]["terminal"] is False and bridge.calls[-1]["terminal_elevation"] is False
+
+
+def test_paired_install_is_not_sent_back_through_first_run_setup():
+    # Upgrading a Core-connected Windows install reopened the setup flow: QML asks
+    # setupModeChosen() before the first connection has loaded the pairing.
+    source = (Path(__file__).resolve().parents[1] / "src" / "Bridge.cpp").read_text(encoding="utf-8")
+    body = source[source.index("bool Bridge::setupModeChosen() const"):]
+    body = body[:body.index("\n}\n")]
+    assert '"/remote_server.json"' in body and '"/remote_server.parked.json"' in body
+    assert "QFile::exists" in body
+
+
+def test_connect_chrome_card_is_reachable_while_chrome_and_sharing_are_off(view):
+    # Connecting the extension comes first; it must not wait for Chrome sharing.
+    _, sharing, bridge = view
+    card = sharing.findChild(QQuickItem, "chromeConnectCard")
+    bridge.windowsProviderSetupResult.emit({"enabled": False, "chrome": False, "chrome_access": "sites", "origins": [],
+        "extension_path": "C:/Users/me/AppData/Local/Cindro/device-provider/chrome-extension",
+        "core": {"bots": []}}, "")
+    QTest.qWait(80)
+    assert card.isVisible() and card.isEnabled()
+    _click(card.findChild(QQuickItem, "openChromeExtensions"))
+    assert bridge.clipboard == "chrome://extensions"

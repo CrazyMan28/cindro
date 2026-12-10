@@ -82,6 +82,13 @@ ping -n 2 127.0.0.1 >nul
 rem 3. the daemon (headless)
 start "jarvisd" /b "jarvisd.exe"
 
+rem 3b. standalone sharing: the enrolled local tool provider (desktop, Chrome,
+rem     terminal) connects to this computer's own daemon over loopback.
+if exist "%LOCALAPPDATA%\Cindro\device-provider\provider.json" if exist "engine\jarvis-engine.exe" (
+  ping -n 3 127.0.0.1 >nul
+  start "" /b "engine\jarvis-engine.exe" --device-provider
+)
+
 rem 4. the UI (foreground; closing it leaves the daemon + engine running in tray)
 start "" "cindro-sidebar.exe"
 endlocal

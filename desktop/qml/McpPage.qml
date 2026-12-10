@@ -310,9 +310,19 @@ Item {
                 onTriggered: deviceStudio.enrollment = ({})
             }
 
+            property var targets: ({})
+
             function refresh() {
                 loading = true
                 bridge.policyCall("mcp.studio.devices", {})
+                bridge.policyCall("mcp.provider.default_targets", {})
+            }
+
+            function targetText(botId) {
+                var t = deviceStudio.targets[botId]
+                if (!t || !t.device_id) return qsTr("its own AI computer on Core")
+                var device = deviceStudio.devices.find(d => d.device_id === t.device_id)
+                return (t.label || t.environment) + (device ? " · " + device.name : "")
             }
 
             Connections {
@@ -337,6 +347,9 @@ Item {
                         deviceStudio.canApprove = result.can_approve === true
                         deviceStudio.canPair = result.can_pair === true
                         deviceStudio.error = error
+                    } else if (method === "mcp.provider.default_targets" || method === "mcp.provider.default_target") {
+                        if (error) deviceStudio.error = error
+                        else deviceStudio.targets = result.targets || ({})
                     } else if (method === "mcp.provider.approve") {
                         if (error) deviceStudio.error = error
                         else deviceStudio.refresh()
@@ -442,6 +455,55 @@ Item {
                                 textFormat: Text.PlainText
                                 color: Tokens.mut
                                 wrapMode: Text.WordWrap
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: deviceRow.details && deviceStudio.canApprove && deviceStudio.bots.length > 0
+                                Text {
+                                    text: qsTr("Default computer per bot")
+                                    font.weight: Font.DemiBold
+                                    color: Tokens.fg
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: qsTr("A bot assigned here starts its conversations on this device environment without having to look for it. Every operation still follows its grants and approval rules.")
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WordWrap
+                                    color: Tokens.mut
+                                }
+                                Repeater {
+                                    model: deviceStudio.bots
+                                    delegate: RowLayout {
+                                        id: targetRow
+                                        required property var modelData
+                                        Layout.fillWidth: true
+                                        readonly property var choices: [{ id: "", label: qsTr("Its own AI computer on Core") }].concat(
+                                            (deviceRow.modelData.environments || []).map(env => ({ id: env.id, label: env.label || env.id })))
+                                        Text {
+                                            Layout.preferredWidth: 140
+                                            text: targetRow.modelData.name
+                                            elide: Text.ElideRight
+                                            color: Tokens.fg
+                                        }
+                                        CindroComboBox {
+                                            id: targetChoice
+                                            Layout.fillWidth: true
+                                            model: targetRow.choices
+                                            textRole: "label"
+                                            Accessible.name: qsTr("Default computer for %1").arg(targetRow.modelData.name)
+                                            currentIndex: {
+                                                var t = deviceStudio.targets[targetRow.modelData.id]
+                                                if (!t || t.device_id !== deviceRow.modelData.device_id) return 0
+                                                return Math.max(0, targetRow.choices.findIndex(c => c.id === t.environment))
+                                            }
+                                            onActivated: index => bridge.policyCall("mcp.provider.default_target", {
+                                                bot_id: targetRow.modelData.id,
+                                                device_id: index > 0 ? deviceRow.modelData.device_id : "",
+                                                environment: index > 0 ? targetRow.choices[index].id : ""
+                                            })
+                                        }
+                                    }
+                                }
                             }
                             Text {
                                 visible: deviceRow.details

@@ -41,7 +41,7 @@ def test_launch_uses_managed_extension_scope_and_persistent_profile(configured_b
     assert not any("vault-profile" in arg or "debugging-port" in arg for arg in argv)
     assert managed_browser.launch() == []
     manifest = json.loads((extension / "manifest.json").read_text())
-    assert manifest["name"] == "Cindro Desktop Browser"
+    assert manifest["name"] == "Cindro — AI Browser"
     assert "web_accessible_resources" not in manifest
     with pytest.raises(ValueError, match="manages Chromium"):
         managed_browser.launch(["--remote-debugging-port=9222"])

@@ -2361,6 +2361,67 @@ Operator doc: [`docs/CINDRO_CORE_INSTALL.md`](docs/CINDRO_CORE_INSTALL.md). Bot 
   on the R710: real PVE API/token privileges/`import-from`/cloud-init, boot with nobody logged in, tailnet + ACL,
   Codex/Claude logins, pairing, migration of the real laptop state (steps in the install doc).
 
+## New subsystems (2026-12-07) — Windows Chrome connect, access levels, version handshake
+
+User doc: the Chrome paragraphs in [`docs/DEVICE_PROVIDERS.md`](docs/DEVICE_PROVIDERS.md).
+
+- **Three staged copies of one extension (`computer-use/extension/`), told apart by manifest name** in `sw.js`:
+  "Cindro — Personal Browser" (the user's paired Windows Chrome profile, `chrome_device_provider.stage_extension`),
+  "Cindro — AI Browser" (Core's managed bot-desktop Chromium, `managed_browser._stage_extension`) and the unmanaged
+  "Computer Use Bridge" (token in Options). The separate `extension/` side-panel extension is "Cindro Sidepanel".
+  Renaming a staged manifest means updating the constants at the top of `sw.js`. Hello/`browser_status` carry
+  `browser_identity` (`personal_chrome` / `ai_browser` / `chrome`).
+- **Access levels are local provider config, not a new security layer:** `chrome_access` ∈ sites/full/read
+  (optional in the `_desktop_setup` settings; absent = sites). The provider shapes the catalog (`access` on the
+  environment, per-tool `available`, schemas) and enforces in `invoke`; the extension mirrors it via
+  `control.user {held:false, access}` at lease begin and resets to sites on every pause. Credential-field pause,
+  incognito exclusion, consent lease and Core policy apply at every level. `_FULL_CDP` (Python) and
+  `PAIRED_FULL_CDP` (sw.js) must stay equal (a test enforces it). Changing the level changes the catalog hash, so
+  Core re-asks for approval.
+- **Version handshake:** the staged manifest version is a content hash of the bundle (`extension_version`), also in
+  `sessions.json`. A hello with another `extVersion` is closed 4426 `version_mismatch` and the extension calls
+  `chrome.runtime.reload()` once per running version — verified on Chrome for Testing that this re-reads the files.
+  **Chrome disables a reloaded unpacked extension when Developer mode is off** (`unsupportedDeveloperExtension`),
+  so the setup text tells users to leave it on. Profile mismatch closes 4401 `profile_mismatch`.
+- **Profile pin:** `chrome-profile.json` is removed by `_desktop_setup {chrome_reset_profile: true}` (bumps
+  `permission_revision`) and by forget; the next profile to connect is pinned. The popup's "Disconnect this
+  profile" clears its `profileId`.
+- **Desktop status is local and cheap:** `Bridge::windowsChromeStatus()` reads the provider's `status.json`
+  (freshness 30 s) so `ChromeConnectCard.qml` can poll every 2 s without spawning the engine. Chrome ignores
+  `chrome://` URLs passed on its command line (it opens a new tab), so "Open Chrome" copies `chrome://extensions`.
+- **Testing:** `windows/engine/tests/test_chrome_device_provider.py` drives the real extension when
+  `CINDRO_TEST_CHROMIUM` points at Chrome for Testing (branded Chrome ignores `--load-extension`). On Windows run it
+  with `--basetemp` outside `AppData`, or the upload fixture is refused as a protected path.
+
+## New subsystems (2026-12-07) — `windows_terminal` device-provider environment
+
+Doc: [`docs/DEVICE_PROVIDERS.md`](docs/DEVICE_PROVIDERS.md) "Lend a Windows terminal". Code:
+`windows/engine/windows_terminal_provider.py` (tests: `windows/engine/tests/test_windows_terminal_provider.py`, real
+processes, Windows only).
+
+- **Optional environment, both directions.** Core (`configureOwnDeviceProvider`) requires the four original Windows
+  environments and *allows* `windows_terminal`; an older Windows app omits it and still registers. `_desktop_setup`
+  treats `terminal`/`terminal_elevation` as optional settings fields and keeps the saved choice when an older GUI
+  omits them. A *new* Windows app against an *old* Core fails with `bad_catalog` (old Core required an exact set) —
+  update Core first.
+- **Job Object, not taskkill.** Shells are spawned `CREATE_SUSPENDED`, assigned to a kill-on-close Job Object, then
+  resumed with `NtResumeProcess` (Popen exposes no thread handle). Timeout/cancel/withdrawal use
+  `TerminateJobObject` and confirm `ActiveProcesses == 0`; `taskkill /T /F` is only the fallback. A shell that exits
+  normally has kill-on-close *cleared* before its handle closes, so launched apps survive.
+- **One terminal instance per provider process.** `main()` builds it once (`_terminal(path, reconcile=True)`) and
+  passes it to every `WindowsProvider` across reconnects; a fresh instance per connection would drop the job handles
+  (kill-on-close) and lose the jobs. Catalog-only instances (`_desktop_setup`, `--self-test`) never reconcile or
+  write `jobs.json`.
+- **The command travels in `CINDRO_SHELL_COMMAND`** (PowerShell `Invoke-Expression`, bash `eval`, WSL via `WSLENV`),
+  never re-quoted on a command line; CMD gets it verbatim after `/d /s /c`. Interactive PowerShell does NOT use
+  `-Command -` (it decodes stdin with the startup OEM code page); it runs an encoded UTF-8 read/parse loop.
+- **Elevation** = ShellExecuteEx `runas` of the same engine with `--terminal-elevated-runner <base64 spec>`
+  (dispatched in `server_windows.main`). The runner creates its log/exit files with `CREATE_NEW` and checks the final
+  path (no pre-placed links/junctions), and stops on a `<job>.cancel` file because the unelevated provider cannot
+  terminate an elevated tree. UAC decline → `OperationRefused("local_consent_denied")`.
+- **Withdrawal kills running jobs** on the next `report()` heartbeat (lending off, paused or `setup_pending`), so
+  saving any sharing change ends terminal jobs, matching "Changing capabilities or bots ends active control sessions".
+
 ## Conventions
 
 - C++: match surrounding Qt style; logic in `core` with a `core/tests` ctest; daemon/desktop stay thin.

@@ -207,6 +207,10 @@ async def smoke(d):
     caps = await adm.call("models.capabilities", {"provider": "server_claude"})
     ok({"sonnet", "opus", "haiku"} <= {m["id"] for m in caps.get("models", [])},
        "server Claude offers the pinned CLI's own aliases", caps)
+    exact = {m["id"]: m for m in caps.get("models", []) if m["id"].startswith("claude-")}
+    ok({"claude-opus-4-8", "claude-sonnet-4-6", "claude-opus-5-5"} <= set(exact)
+       and all(m.get("status") in ("unverified", "verified", "failed") for m in exact.values()),
+       "server Claude also offers exact model ids to pin a bot to", caps)
 
     # ---- 4) usage ledger ------------------------------------------------------------
     u = await adm.call("usage.summary", {"by": "provider", "hours": 1})

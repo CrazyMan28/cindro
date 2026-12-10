@@ -1,6 +1,7 @@
 #include "Bridge.h"
 #include "jarvis/ControlTokens.h"
 #include <algorithm>
+#include <utility>
 #include "FrameProvider.h"
 #include "jarvis/CliResolve.h"
 #include "jarvis/DataPaths.h"
@@ -230,9 +231,19 @@ Bridge::Bridge(QObject *parent)
     , m_outbox(jarvis::dataDir() + QStringLiteral("/desktop_outbox.json"))
     , m_remote(jarvisConfigDir())
 {
+    // Decide "existing install" before this run's first connection is recorded.
+    (void)setupModeChosen();
     // E05.05: anything typed while the server was unreachable survives an app
     // restart and is sent once on the next connection.
     m_outbox.load();
+#ifdef Q_OS_WIN
+    {
+        auto *consentTimer = new QTimer(this);
+        consentTimer->setInterval(400);
+        connect(consentTimer, &QTimer::timeout, this, &Bridge::pollDesktopConsent);
+        consentTimer->start();
+    }
+#endif
     m_reconnectTimer = new QTimer(this);
     m_reconnectTimer->setSingleShot(true);
     connect(m_reconnectTimer, &QTimer::timeout, this, &Bridge::connectToDaemon);
@@ -744,58 +755,96 @@ void Bridge::windowsProviderSetup(const QVariantMap &settings)
 #ifdef Q_OS_WIN
     if (m_windowsProviderBusy)
         return;
+    if (!m_remote.configured()) {
+        // Standalone: this computer's own jarvisd hosts the provider over
+        // loopback; it tells us the owner identity to use (no Core pairing).
+        if (!m_connected) {
+            emit windowsProviderSetupResult({}, tr("Cindro is starting. Try again in a moment."));
+            return;
+        }
+        m_windowsProviderBusy = true;
+        callWith(QStringLiteral("mcp.provider.local_owner"), {}, [this, settings](bool ok, const QVariantMap &owner, const QString &why) {
+            m_windowsProviderBusy = false;
+            if (!ok) {
+                emit windowsProviderSetupResult({}, why.isEmpty() ? tr("This computer could not prepare sharing.") : why);
+                return;
+            }
+            runWindowsProviderSetup(settings, owner.value(QStringLiteral("core_url")).toString(),
+                                    owner.value(QStringLiteral("fingerprint")).toString(),
+                                    owner.value(QStringLiteral("client_id")).toString(), true);
+        });
+        return;
+    }
     const auto key = QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-    const auto clientId = m_remote.deviceId();
-    if (!m_remote.configured() || key.size() != 32) {
+    if (key.size() != 32) {
         emit windowsProviderSetupResult({}, tr("Pair this Windows app with Core before sharing."));
         return;
     }
+    runWindowsProviderSetup(settings, m_remote.url(), QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex()),
+                            m_remote.deviceId(), false);
+#else
+    Q_UNUSED(settings)
+    emit windowsProviderSetupResult({}, tr("Windows sharing runs on the Windows computer."));
+#endif
+}
+
+#ifdef Q_OS_WIN
+void Bridge::runWindowsProviderSetup(const QVariantMap &settings, const QString &coreUrl, const QString &fingerprint,
+                                     const QString &clientId, bool local)
+{
+    if (m_windowsProviderBusy)
+        return;
     m_windowsProviderBusy = true;
     const auto finish = [this](const QVariantMap &status, const QString &error) {
         m_windowsProviderBusy = false;
         emit windowsProviderSetupResult(status, error);
     };
-    QJsonObject input{{QStringLiteral("core_url"), m_remote.url()}, {QStringLiteral("client_id"), clientId},
-        {QStringLiteral("fingerprint"), QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex())}};
+    // The pairing this setup was started under must still be the current one
+    // (remote mode); a local setup is bound to this computer's own daemon.
+    const auto unchanged = [this, coreUrl, fingerprint, clientId, local]() {
+        if (local)
+            return !m_remote.configured();
+        return clientId == m_remote.deviceId() && coreUrl == m_remote.url() &&
+            fingerprint == QString::fromLatin1(QCryptographicHash::hash(
+                QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1()), QCryptographicHash::Sha256).toHex());
+    };
+    QJsonObject input{{QStringLiteral("core_url"), coreUrl}, {QStringLiteral("client_id"), clientId},
+        {QStringLiteral("fingerprint"), fingerprint}};
     if (settings.value(QStringLiteral("reset")).toBool())
         input.insert(QStringLiteral("reset"), true);
+    else if (settings.value(QStringLiteral("chrome_reset_profile")).toBool())
+        input.insert(QStringLiteral("chrome_reset_profile"), true);
     else if (!settings.isEmpty())
         input.insert(QStringLiteral("settings"), QJsonObject::fromVariantMap(settings));
-    runWindowsSharingEngine(this, input, [this, input, clientId, finish](QJsonObject local, QString error) {
+    runWindowsSharingEngine(this, input, [this, input, unchanged, local, finish](QJsonObject local_, QString error) {
         if (!error.isEmpty()) { finish({}, error); return; }
-        if (clientId != m_remote.deviceId() || input.value(QStringLiteral("core_url")).toString() != m_remote.url() ||
-            input.value(QStringLiteral("fingerprint")).toString() != QString::fromLatin1(QCryptographicHash::hash(
-                QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1()), QCryptographicHash::Sha256).toHex())) {
-            finish({}, tr("Core pairing changed. Reopen This computer.")); return;
-        }
-        const auto registration = local.take(QStringLiteral("registration")).toObject();
-        const auto method = local.value(QStringLiteral("reset_requested")).toBool() ? QStringLiteral("mcp.provider.self.reset")
+        if (!unchanged()) { finish({}, tr("Core pairing changed. Reopen This computer.")); return; }
+        const auto registration = local_.take(QStringLiteral("registration")).toObject();
+        const auto method = local_.value(QStringLiteral("reset_requested")).toBool() ? QStringLiteral("mcp.provider.self.reset")
             : registration.isEmpty() ? QStringLiteral("mcp.provider.self.status")
             : QStringLiteral("mcp.provider.self.configure");
         const int rpc = callWith(method, registration.toVariantMap(),
-            [this, input, local, registration, clientId, finish](bool ok, const QVariantMap &result, const QString &why) {
-                if (!ok) { finish(local.toVariantMap(), why + tr(" Retry in Settings → This computer; update Core if it does not support sharing.")); return; }
-                if (clientId != m_remote.deviceId() || input.value(QStringLiteral("core_url")).toString() != m_remote.url() ||
-            input.value(QStringLiteral("fingerprint")).toString() != QString::fromLatin1(QCryptographicHash::hash(
-                QByteArray::fromBase64(m_remote.pinnedServerKey().toLatin1()), QCryptographicHash::Sha256).toHex())) {
-            finish({}, tr("Core pairing changed. Reopen This computer.")); return;
-        }
-                auto complete = [local, result, finish](QJsonObject committed, const QString &error) {
-                    auto status = committed.isEmpty() ? local.toVariantMap() : committed.toVariantMap();
+            [this, input, local_, registration, unchanged, local, finish](bool ok, const QVariantMap &result, const QString &why) {
+                if (!ok) { finish(local_.toVariantMap(), why + (local ? tr(" Retry in Settings → This computer.")
+                                                                     : tr(" Retry in Settings → This computer; update Core if it does not support sharing."))); return; }
+                if (!unchanged()) { finish({}, tr("Core pairing changed. Reopen This computer.")); return; }
+                auto complete = [local_, result, local, finish](QJsonObject committed, const QString &error) {
+                    auto status = committed.isEmpty() ? local_.toVariantMap() : committed.toVariantMap();
                     status.insert(QStringLiteral("core"), result);
+                    status.insert(QStringLiteral("standalone"), local);
                     finish(status, error);
                 };
-                if (local.value(QStringLiteral("reset_requested")).toBool() || !registration.isEmpty()) {
+                if (local_.value(QStringLiteral("reset_requested")).toBool() || !registration.isEmpty()) {
                     auto ack = input;
                     ack.remove(QStringLiteral("settings"));
                     ack.remove(QStringLiteral("reset"));
-                    if (local.value(QStringLiteral("reset_requested")).toBool())
+                    if (local_.value(QStringLiteral("reset_requested")).toBool())
                         ack.insert(QStringLiteral("forget"), true);
                     else {
-                        ack.insert(QStringLiteral("ack_revision"), local.value(QStringLiteral("revision")));
+                        ack.insert(QStringLiteral("ack_revision"), local_.value(QStringLiteral("revision")));
                         for (const auto &entry : result.value(QStringLiteral("devices")).toList()) {
                             const auto device = entry.toMap();
-                            if (device.value(QStringLiteral("device_id")).toString() == local.value(QStringLiteral("device_id")).toString())
+                            if (device.value(QStringLiteral("device_id")).toString() == local_.value(QStringLiteral("device_id")).toString())
                                 ack.insert(QStringLiteral("minimum_revision"), QJsonValue::fromVariant(device.value(QStringLiteral("setup_revision"))));
                         }
                     }
@@ -810,10 +859,188 @@ void Bridge::windowsProviderSetup(const QVariantMap &settings)
                     reply(false, {}, tr("Core did not respond. Your local sharing choices are saved."));
             });
     });
-#else
-    Q_UNUSED(settings)
-    emit windowsProviderSetupResult({}, tr("Windows sharing runs on the Windows computer."));
+}
 #endif
+
+QString Bridge::installMode() const
+{
+    if (m_remote.configured())
+        return QStringLiteral("client");
+#ifdef Q_OS_WIN
+    QSettings ini(qEnvironmentVariable("APPDATA") + QStringLiteral("/Cindro/client-mode.ini"), QSettings::IniFormat);
+    if (ini.value(QStringLiteral("cindro/mode")).toString() == QStringLiteral("client"))
+        return QStringLiteral("client");
+#endif
+    return QStringLiteral("standalone");
+}
+
+bool Bridge::setupModeChosen() const
+{
+    // An install that already ran, or is already paired with a Core, made its
+    // choice. Look at the files: QML asks before the first connection attempt
+    // has loaded the Core pairing into m_remote.
+    static const bool existingInstall = QSettings().value(QStringLiteral("everConnectedLocal")).toBool() ||
+        QFile::exists(jarvisConfigDir() + QStringLiteral("/remote_server.json")) ||
+        QFile::exists(jarvisConfigDir() + QStringLiteral("/remote_server.parked.json"));
+    return existingInstall || m_remote.configured() || QSettings().value(QStringLiteral("setupModeChosen")).toBool();
+}
+
+void Bridge::markSetupModeChosen()
+{
+    QSettings().setValue(QStringLiteral("setupModeChosen"), true);
+}
+
+bool Bridge::hasParkedCore() const
+{
+    return m_remote.hasParked();
+}
+
+QString Bridge::switchInstallMode(const QString &mode)
+{
+#ifdef Q_OS_WIN
+    if (mode != QStringLiteral("standalone") && mode != QStringLiteral("client"))
+        return tr("Unknown mode.");
+    if (mode == QStringLiteral("standalone") && !m_remote.park())
+        return tr("Could not set the Core pairing aside. Nothing changed.");
+    if (mode == QStringLiteral("client") && m_remote.hasParked() && !m_remote.unpark())
+        return tr("Could not restore the earlier Core pairing.");
+    const QString dir = qEnvironmentVariable("APPDATA") + QStringLiteral("/Cindro");
+    QDir().mkpath(dir);
+    {
+        QSettings ini(dir + QStringLiteral("/client-mode.ini"), QSettings::IniFormat);
+        ini.setValue(QStringLiteral("cindro/mode"), mode);
+        ini.sync();
+        if (ini.status() != QSettings::NoError)
+            return tr("Could not save the mode.");
+    }
+    // Restart through the launcher so the right services start: standalone
+    // runs the local daemon and engine; client stops them (local data stays).
+    const QString app = QCoreApplication::applicationDirPath();
+    QString script = QStringLiteral("Start-Sleep -Seconds 2; ");
+    if (mode == QStringLiteral("client"))
+        script += QStringLiteral("Stop-Process -Name jarvisd,jarvis-engine,outpost-mcp -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; ");
+    script += QStringLiteral("Start-Process -FilePath '%1' -WorkingDirectory '%2'")
+                  .arg(QDir::toNativeSeparators(app + QStringLiteral("/jarvis-start.cmd")).replace(QLatin1Char('\''), QStringLiteral("''")),
+                       QDir::toNativeSeparators(app).replace(QLatin1Char('\''), QStringLiteral("''")));
+    if (!QProcess::startDetached(QStringLiteral("powershell.exe"), {QStringLiteral("-NoProfile"), QStringLiteral("-WindowStyle"),
+                                QStringLiteral("Hidden"), QStringLiteral("-Command"), script}))
+        return tr("Saved. Restart Cindro to switch.");
+    QTimer::singleShot(300, qApp, &QCoreApplication::quit);
+    return QString();
+#else
+    Q_UNUSED(mode)
+    return tr("Switching modes is available in the Windows app.");
+#endif
+}
+
+QVariantMap Bridge::windowsChromeStatus() const
+{
+    QVariantMap out;
+#ifdef Q_OS_WIN
+    const QDir root(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Cindro/device-provider"));
+    QFile file(root.filePath(QStringLiteral("status.json")));
+    if (file.open(QIODevice::ReadOnly) && file.size() < 65536) {
+        const auto status = QJsonDocument::fromJson(file.readAll()).object();
+        // Same freshness rule as the engine's _desktop_setup: a stopped provider is not "connected".
+        const bool fresh = QDateTime::currentMSecsSinceEpoch() / 1000.0 - status.value(QStringLiteral("updated")).toDouble() < 30;
+        out.insert(QStringLiteral("fresh"), fresh);
+        out.insert(QStringLiteral("chrome_connected"), fresh && status.value(QStringLiteral("chrome_connected")).toBool());
+        out.insert(QStringLiteral("chrome_state"), fresh ? status.value(QStringLiteral("chrome_state")).toString(QStringLiteral("waiting"))
+                                                         : QStringLiteral("provider_offline"));
+        out.insert(QStringLiteral("chrome_access"), status.value(QStringLiteral("chrome_access")).toString());
+        if (fresh && status.contains(QStringLiteral("desktop_unlocked")))
+            out.insert(QStringLiteral("desktop_unlocked"), status.value(QStringLiteral("desktop_unlocked")).toBool());
+    } else {
+        out.insert(QStringLiteral("fresh"), false);
+        out.insert(QStringLiteral("chrome_connected"), false);
+        out.insert(QStringLiteral("chrome_state"), QStringLiteral("provider_offline"));
+    }
+    out.insert(QStringLiteral("chrome_profile_pinned"), QFileInfo::exists(root.filePath(QStringLiteral("chrome-profile.json"))));
+    const auto extension = root.filePath(QStringLiteral("chrome-extension"));
+    if (QFileInfo::exists(extension + QStringLiteral("/manifest.json")))
+        out.insert(QStringLiteral("extension_path"), QDir::toNativeSeparators(extension));
+#endif
+    return out;
+}
+
+void Bridge::pollDesktopConsent()
+{
+#ifdef Q_OS_WIN
+    const QDir root(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Cindro/device-provider"));
+    if (!root.exists())
+        return;
+    // The engine asks here only while this heartbeat is fresh; otherwise it
+    // falls back to its own Windows prompt.
+    {
+        QSaveFile alive(root.filePath(QStringLiteral("app-alive.json")));
+        if (alive.open(QIODevice::WriteOnly)) {
+            alive.write(QJsonDocument(QJsonObject{{QStringLiteral("pid"), QCoreApplication::applicationPid()},
+                {QStringLiteral("updated"), QDateTime::currentMSecsSinceEpoch()}}).toJson(QJsonDocument::Compact));
+            alive.commit();
+        }
+    }
+    QFile file(root.filePath(QStringLiteral("consent/request.json")));
+    QJsonObject request;
+    if (file.size() < 8192 && file.open(QIODevice::ReadOnly))
+        request = QJsonDocument::fromJson(file.readAll()).object();
+    const QString id = request.value(QStringLiteral("id")).toString();
+    const bool live = QRegularExpression(QStringLiteral("\\A[a-f0-9]{32}\\z")).match(id).hasMatch() &&
+        request.value(QStringLiteral("expires")).toInteger() > QDateTime::currentMSecsSinceEpoch();
+    if (!live) {
+        if (!m_desktopConsentId.isEmpty())
+            emit desktopConsentClosed(std::exchange(m_desktopConsentId, QString()));
+        return;
+    }
+    if (id == m_desktopConsentId)
+        return;
+    if (!m_desktopConsentId.isEmpty())
+        emit desktopConsentClosed(m_desktopConsentId);
+    m_desktopConsentId = id;
+    const bool desktop = request.value(QStringLiteral("real_desktop")).toBool();
+    postDesktopNotification(desktop ? tr("A bot wants to use your computer") : tr("A bot wants to use Chrome"),
+                            tr("Open Cindro to allow or deny it."));
+    emit desktopConsentRequested(request.toVariantMap());
+#endif
+}
+
+void Bridge::respondDesktopConsent(const QString &id, bool allow, bool remember)
+{
+#ifdef Q_OS_WIN
+    if (id.isEmpty() || id != m_desktopConsentId)
+        return;
+    const QDir root(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Cindro/device-provider/consent"));
+    QSaveFile reply(root.filePath(QStringLiteral("reply-%1.json").arg(id)));
+    if (reply.open(QIODevice::WriteOnly)) {
+        reply.write(QJsonDocument(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("allow"), allow},
+            {QStringLiteral("remember"), allow && remember}}).toJson(QJsonDocument::Compact));
+        reply.commit();
+    }
+#else
+    Q_UNUSED(id) Q_UNUSED(allow) Q_UNUSED(remember)
+#endif
+}
+
+bool Bridge::openChromeExtensions()
+{
+    // chrome:// has no URL handler and Chrome ignores chrome:// command-line URLs
+    // (it opens a new tab instead), so copy the address and bring Chrome up.
+    copyToClipboard(QStringLiteral("chrome://extensions"));
+#ifdef Q_OS_WIN
+    QStringList candidates;
+    for (const auto &hive : {QStringLiteral("HKEY_CURRENT_USER"), QStringLiteral("HKEY_LOCAL_MACHINE")}) {
+        QSettings appPath(hive + QStringLiteral("\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe"),
+                          QSettings::NativeFormat);
+        candidates << appPath.value(QStringLiteral("Default")).toString();
+    }
+    for (const auto &base : {qEnvironmentVariable("PROGRAMFILES"), qEnvironmentVariable("PROGRAMFILES(X86)"),
+                             qEnvironmentVariable("LOCALAPPDATA")})
+        if (!base.isEmpty())
+            candidates << base + QStringLiteral("/Google/Chrome/Application/chrome.exe");
+    for (const auto &program : candidates)
+        if (!program.isEmpty() && QFileInfo(program).isFile())
+            return QProcess::startDetached(program, {});
+#endif
+    return false;
 }
 
 void Bridge::forgetServer()
@@ -2523,7 +2750,7 @@ static bool isIntelMethodName(const QString &m)
     return m.startsWith(QStringLiteral("profile.")) || m.startsWith(QStringLiteral("usage."))
            || m.startsWith(QStringLiteral("capacity.")) || m.startsWith(QStringLiteral("admission."))
            || m == QStringLiteral("models.overview") || m == QStringLiteral("models.capabilities") || m == QStringLiteral("auth.health")
-           || m.startsWith(QStringLiteral("auth.chatgpt."))
+           || m.startsWith(QStringLiteral("auth.chatgpt.")) || m.startsWith(QStringLiteral("auth.claude."))
            // E15 / E17 / E45
            || m.startsWith(QStringLiteral("briefing.")) || m.startsWith(QStringLiteral("checkin."))
            || m.startsWith(QStringLiteral("notify.")) || m.startsWith(QStringLiteral("proactive."))
@@ -2680,6 +2907,7 @@ void Bridge::policyCall(const QString &method, const QVariantMap &params)
         QStringLiteral("mcp.studio.matrix"), QStringLiteral("mcp.studio.native"),
         QStringLiteral("mcp.studio.devices"), QStringLiteral("mcp.provider.approve"), QStringLiteral("mcp.provider.rotate_start"),
         QStringLiteral("mcp.provider.pair_start"), QStringLiteral("mcp.provider.self.status"),
+        QStringLiteral("mcp.provider.default_target"), QStringLiteral("mcp.provider.default_targets"),
         QStringLiteral("mcp.pins.approve"), QStringLiteral("mcp.pins.list")};
     if (!allowed.contains(method)) {
         emit policyResult(method, {}, QStringLiteral("not a policy method"));
@@ -2925,6 +3153,37 @@ void Bridge::notify(const QString &title, const QString &body)
 
 bool Bridge::postDesktopNotification(const QString &title, const QString &body)
 {
+#ifdef Q_OS_WIN
+    if (!m_notify)
+        return false;
+    // A real Windows toast from the Cindro app identity the installer gives its
+    // Start menu shortcut. Windows PowerShell 5.1 projects the WinRT toast API;
+    // the text travels in the environment, never in the command line.
+    static const QString script = QStringLiteral(
+        "$ErrorActionPreference='Stop';"
+        "[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime];"
+        "[void][Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime];"
+        "$t=[Security.SecurityElement]::Escape($env:CINDRO_TOAST_TITLE);"
+        "$b=[Security.SecurityElement]::Escape($env:CINDRO_TOAST_BODY);"
+        "$x=New-Object Windows.Data.Xml.Dom.XmlDocument;"
+        "$x.LoadXml(\"<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>\");"
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Cindro.Desktop').Show("
+        "[Windows.UI.Notifications.ToastNotification]::new($x))");
+    QProcess process;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("CINDRO_TOAST_TITLE"), (title.isEmpty() ? QStringLiteral("Cindro") : title).left(120));
+    env.insert(QStringLiteral("CINDRO_TOAST_BODY"), body.left(300));
+    process.setProcessEnvironment(env);
+    process.setProgram(qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) +
+                       QStringLiteral("\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"));
+    process.setArguments({QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
+                          QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
+                          QStringLiteral("-EncodedCommand"),
+                          QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(script.utf16()),
+                                                         script.size() * 2).toBase64())});
+    process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) { args->flags |= CREATE_NO_WINDOW; });
+    return process.startDetached();
+#else
     if (!m_notify || !hasExecutable(QStringLiteral("notify-send")))
         return false;
     QStringList args;
@@ -2932,6 +3191,7 @@ bool Bridge::postDesktopNotification(const QString &title, const QString &body)
          << (title.isEmpty() ? QStringLiteral("Cindro") : title)
          << body;
     return QProcess::startDetached(QStringLiteral("notify-send"), args);
+#endif
 }
 
 // ---- Voice dictation (pw-record -> voice.stt; voice.tts -> playback) --------
@@ -4044,6 +4304,10 @@ QVariantList Bridge::buildSubAgentTree(const QVariantList &sessions) const
         row.insert(QStringLiteral("status"), s.value(QStringLiteral("state")));
         row.insert(QStringLiteral("depth"), depth);
         row.insert(QStringLiteral("parent"), s.value(QStringLiteral("parent_session_id")));
+        row.insert(QStringLiteral("updated"), s.value(QStringLiteral("updated")));
+        row.insert(QStringLiteral("standing_bot_id"), s.value(QStringLiteral("standing_bot_id")));
+        row.insert(QStringLiteral("parent_bot"), byId.value(s.value(QStringLiteral("parent_session_id")).toString())
+                                                     .value(QStringLiteral("standing_bot_id")));
         rows << row;
         const QStringList kids = children.value(id);
         for (int i = kids.size() - 1; i >= 0; --i)
@@ -5585,9 +5849,9 @@ void Bridge::onTextMessageReceived(const QString &message)
         }
         if (evn == QStringLiteral("auth.health") || evn == QStringLiteral("profile.changed")
             || evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("mode.changed")
-            || evn == QStringLiteral("auth.chatgpt.login")
+            || evn == QStringLiteral("auth.chatgpt.login") || evn == QStringLiteral("auth.claude.login")
             || evn == QStringLiteral("models.changed") || evn == QStringLiteral("usage.chatgpt.limits")) {
-            if (evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("auth.chatgpt.login")
+            if (evn == QStringLiteral("profile.test.result") || evn == QStringLiteral("auth.chatgpt.login") || evn == QStringLiteral("auth.claude.login")
                 || evn == QStringLiteral("usage.chatgpt.limits"))
                 emit intelResult(evn, obj.value(QStringLiteral("data")).toObject().toVariantMap(), QString());
             emit intelChanged();
@@ -5794,6 +6058,10 @@ void Bridge::onTextMessageReceived(const QString &message)
             notify(QStringLiteral("Approval needed"),
                    evMap.value(QStringLiteral("summary")).toString());
         } else if (kind == QStringLiteral("final")) {
+#ifdef Q_OS_WIN
+            // Windows toasts are for when the person is elsewhere.
+            if (QGuiApplication::applicationState() != Qt::ApplicationActive)
+#endif
             notify(QStringLiteral("Task complete"),
                    QStringLiteral("Cindro finished a turn."));
             // The model's turn ended — drop the auto-armed take-over overlay now

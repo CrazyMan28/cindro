@@ -133,10 +133,15 @@ qt_add_qml_module(cindro-sidebar
         qml/BootSequence.qml
         qml/BotPanel.qml
         qml/BotsPage.qml
+        qml/HelpersList.qml
         qml/BigView.qml
         qml/BotDeskThumb.qml
         qml/SettingsShell.qml
         qml/WindowsSharing.qml
+        qml/ChromeConnectCard.qml
+        qml/SetupCard.qml
+        qml/ComputerSetupCard.qml
+        qml/DesktopConsentDialog.qml
         qml/CoreSettings.qml
         qml/InboxPage.qml
         qml/PlansPage.qml

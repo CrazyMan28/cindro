@@ -24,8 +24,30 @@ setBadge(false);
 const attached = new Set();          // tabIds with debugger attached
 const consoleBuffers = new Map();    // tabId -> [{ts, level, text}]
 const CONSOLE_RING = 500;
-const pairedChrome = chrome.runtime.getManifest().name === "Cindro Paired Chrome";
+// Staged copies are told apart by manifest name (see chrome_device_provider.py
+// and managed_browser.py): the user's paired Chrome profile, Core's AI browser,
+// or the unmanaged bridge configured through Options.
+const PERSONAL_BROWSER_NAME = "Cindro — Personal Browser";
+const AI_BROWSER_NAME = "Cindro — AI Browser";
+const pairedChrome = chrome.runtime.getManifest().name === PERSONAL_BROWSER_NAME;
+const aiBrowser = chrome.runtime.getManifest().name === AI_BROWSER_NAME;
+const BROWSER_IDENTITY = pairedChrome ? "personal_chrome" : aiBrowser ? "ai_browser" : "chrome";
 let userControl = pairedChrome;
+// Set by the provider for each consent lease: "sites" (listed origins),
+// "full" (any web origin) or "read" (observation only). Reset on every pause.
+let pairedAccess = "sites";
+const PAIRED_FULL_CDP = new Set([
+  "Page.captureScreenshot", "Page.getLayoutMetrics", "Page.reload", "Page.getFrameTree",
+  "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.getProperties", "Runtime.releaseObject",
+  "Runtime.enable", "Runtime.disable", "DOM.enable", "DOM.getDocument", "DOM.querySelector", "DOM.querySelectorAll",
+  "DOM.describeNode", "DOM.getBoxModel", "DOM.getOuterHTML", "DOM.resolveNode",
+  "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText",
+  "Accessibility.getFullAXTree", "Accessibility.getPartialAXTree", "Log.enable",
+  "Network.enable", "Network.disable", "Network.getResponseBody",
+]);
+const PAIRED_READ_CDP = new Set(["Page.getLayoutMetrics", "Page.getFrameTree"]);
+const PAIRED_READ_BLOCKED = new Set(["page.click", "page.type", "page.select", "page.upload", "input.sequence",
+  "downloads.start", "dialogs.respond", "page.eval"]);
 const navigationRules = new Map();
 const navigationEpochs = new Map();
 let nextNavigationRule = 1;
@@ -40,6 +62,8 @@ async function guardTabOrigin(tabId, origin) {
   if (!pairedChrome) return;
   if (!origin || webOrigin(origin) !== origin) throw new Error("A browser document requires an authorized origin");
   await navigationReady;
+  // Full and read-only access lend every web origin: no per-tab navigation fence.
+  if (pairedAccess !== "sites") return;
   const previous = navigationRules.get(tabId);
   if (previous?.origin === origin) return;
   if (!previous && navigationRules.size >= 128) throw new Error("The paired browser has reached its scoped tab limit");
@@ -64,7 +88,9 @@ async function addPairedTabUrl(tabId, url) {
 }
 
 function checkPairedNavigation(tab, url) {
-  if (pairedChrome && webOrigin(tab.url) !== webOrigin(url))
+  if (pairedChrome && pairedAccess !== "sites" && !webOrigin(tab.url) && !/^about:blank$/.test(tab.url || ""))
+    throw new Error("Chrome left the web during this navigation");
+  if (pairedChrome && pairedAccess === "sites" && webOrigin(tab.url) !== webOrigin(url))
     throw new Error("Chrome did not commit the authorized origin");
   return tabInfo(tab);
 }
@@ -81,16 +107,20 @@ async function clearPairedNavigation() {
 async function checkSensitiveSurface(tab, params) {
   const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
   if (!frames?.length) throw new Error("Chrome could not verify the visible browser document");
+  const anyOrigin = pairedAccess !== "sites";
   for (const frame of frames) {
     if (frame.documentLifecycle !== "active") continue;
-    if (webOrigin(frame.url) !== params.expectedOrigin || !frame.documentId)
+    // Full/read access may observe cross-origin frames, but every web frame
+    // still passes the credential-field pause below.
+    if (anyOrigin && frame.frameId !== 0 && !webOrigin(frame.url)) continue;
+    if ((anyOrigin ? !webOrigin(frame.url) : webOrigin(frame.url) !== params.expectedOrigin) || !frame.documentId)
       throw new Error("The observation contains a frame outside the authorized origin");
     const result = await chrome.tabs.sendMessage(tab.id, { type: "sensitiveSurface" }, { documentId: frame.documentId });
     if (result?.sensitive !== false)
       throw new Error("Browser observations pause while a credential field is visible");
   }
 }
-const protectedObservations = new Set(["page.screenshot", "page.inspect", "page.accessibility", "cdp.send"]);
+const protectedObservations = new Set(["page.screenshot", "page.inspect", "page.accessibility", "cdp.send", "page.eval"]);
 const connectionWork = new WeakMap();
 const commandConnections = new Set();
 
@@ -232,7 +262,7 @@ async function ensureConnected() {
         event: "hello",
         params: {
           extVersion: chrome.runtime.getManifest().version, userAgent: navigator.userAgent,
-          visual: CINDRO_VISUAL_VERSION, pageTools: 1,
+          visual: CINDRO_VISUAL_VERSION, pageTools: 1, browserIdentity: BROWSER_IDENTITY,
         },
       }));
     };
@@ -258,7 +288,7 @@ function scheduleReconnect(delayOverride) {
   setTimeout(ensureConnected, delay);
 }
 
-if (["Cindro Desktop Browser", "Cindro Paired Chrome"].includes(chrome.runtime.getManifest().name)) {
+if (pairedChrome || aiBrowser) {
   importScripts("managed.js");
 } else {
   chrome.alarms.create("cu-reconnect", { periodInMinutes: 0.5 });
@@ -331,6 +361,8 @@ async function onCommand(sock, raw) {
     const params = { ...(msg.params || {}), __command: state };
     if (userControl && (params.expectedTabId != null || (pairedChrome && msg.method !== "ping")))
       throw new Error("user_control: Human input is active; bot browser commands are paused");
+    if (pairedChrome && pairedAccess === "read" && PAIRED_READ_BLOCKED.has(msg.method))
+      throw new Error("Chrome is shared read-only; page input is unavailable");
     if (params.expectedTabId != null || params.tabId != null ||
         msg.method.startsWith("page.") || msg.method.startsWith("input.") || msg.method.startsWith("console."))
       state.tabId = (await targetTab(params)).id;
@@ -355,7 +387,8 @@ async function onCommand(sock, raw) {
         for (const target of [description.target, description.target.destination].filter(Boolean)) {
           const destination = target.href || (target.submit_control ? target.form_action : "");
           if (target.sensitive || target.tag === "iframe" || target.download ||
-              (destination && webOrigin(destination) !== params.expectedOrigin))
+              (destination && (pairedAccess === "sites" ? webOrigin(destination) !== params.expectedOrigin
+                                                        : !webOrigin(destination))))
             throw new Error("This control uses a protected field, frame, download or foreign origin");
         }
       }
@@ -542,6 +575,7 @@ const HANDLERS = {
   async "control.user"(p) {
     if (typeof p.held !== "boolean") throw new Error("Invalid desktop control state");
     userControl = p.held;
+    pairedAccess = !p.held && ["sites", "full", "read"].includes(p.access) ? p.access : "sites";
     consoleBuffers.clear();
     if (userControl) openDialogs.clear();
     if (userControl) {
@@ -716,7 +750,9 @@ const HANDLERS = {
     if (pairedChrome) {
       if (!tab.cindroDocumentId)
         throw new Error("Bind the document before evaluating an approved read-only expression");
-      return await contentCall(tab, { type: "readExpression", expression: p.js });
+      // Full browser access uses the same page evaluation as the AI browser below.
+      if (pairedAccess !== "full")
+        return await contentCall(tab, { type: "readExpression", expression: p.js });
     }
     // One evaluation only: a failed script may already have changed the page.
     // CDP also awaits promises and reports JavaScript exceptions truthfully.
@@ -737,14 +773,16 @@ const HANDLERS = {
 
   async "cdp.send"(p) {
     const tab = await targetTab(p);
-    if (chrome.runtime.getManifest().name === "Cindro Desktop Browser" && !new Set([
+    if (aiBrowser && !new Set([
       "Page.captureScreenshot", "Page.getLayoutMetrics", "Page.reload", "Page.getFrameTree",
       "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.getProperties", "Runtime.releaseObject",
       "Runtime.enable", "DOM.getDocument", "DOM.querySelector", "DOM.querySelectorAll",
       "DOM.describeNode", "DOM.getBoxModel", "DOM.getOuterHTML", "DOM.resolveNode",
       "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText",
       "Accessibility.getFullAXTree", "Accessibility.getPartialAXTree", "Log.enable",
-    ]).has(p.method)) throw new Error("This CDP method is unavailable in a personal browser");
+    ]).has(p.method)) throw new Error("This CDP method is unavailable in the AI browser");
+    if (pairedChrome && !(pairedAccess === "full" ? PAIRED_FULL_CDP : PAIRED_READ_CDP).has(p.method))
+      throw new Error("This CDP method is unavailable at the personal browser's access level");
     return await cdp(tab.id, p.method, p.params);
   },
 

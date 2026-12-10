@@ -882,6 +882,18 @@ Item {
                 active: transcriptCard.event.card_type === "connectors" && del.connectorOpen
                 sourceComponent: ConnectionsCard { requestContext: transcriptCard.event.card || {} }
             }
+            // A bot asked to set up what this Windows PC shares (Chrome, terminal):
+            // a guided setup card with live status, not the whole settings panel.
+            Loader {
+                Layout.fillWidth: true
+                Layout.preferredHeight: item ? item.implicitHeight : 0
+                active: transcriptCard.event.card_type === "computer_setup"
+                visible: active
+                sourceComponent: ComputerSetupCard {
+                    setupFocus: (transcriptCard.event.card || {}).focus || "sharing"
+                    purpose: (transcriptCard.event.card || {}).purpose || ""
+                }
+            }
         }
     }
 

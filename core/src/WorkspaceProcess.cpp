@@ -70,7 +70,7 @@ bool WorkspaceProcess::wrap(QProcess &process, QString &program, QStringList &ar
     };
     for (const QString &path : {QStringLiteral("/usr"), QStringLiteral("/bin"), QStringLiteral("/sbin"),
                                 QStringLiteral("/lib"), QStringLiteral("/lib64"), QStringLiteral("/etc/ssl"),
-                                QStringLiteral("/etc/pki"), QStringLiteral("/etc/hosts"), QStringLiteral("/etc/resolv.conf"),
+                                QStringLiteral("/etc/pki"), QStringLiteral("/etc/crypto-policies"), QStringLiteral("/etc/hosts"), QStringLiteral("/etc/resolv.conf"),
                                 QStringLiteral("/etc/nsswitch.conf"), QStringLiteral("/etc/ld.so.cache"),
                                 QStringLiteral("/etc/localtime"), QStringLiteral("/etc/alternatives"),
                                 QStringLiteral("/etc/ca-certificates"), QStringLiteral("/etc/passwd"),

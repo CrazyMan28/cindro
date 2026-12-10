@@ -21,11 +21,19 @@ VERBOSE=0; [ "${1:-}" = "-v" ] && VERBOSE=1
 T="$(mktemp -d /tmp/cindro-guard.XXXXXX)"; trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
 
-# fake bubblewrap: drop every option up to `--`, then run the command
+# fake bubblewrap: record its options, honour --setenv/--chdir (what the
+# sandboxed program observes), drop the rest up to `--`, then run the command
 mkdir -p "$T/bin"
 cat > "$T/bin/bwrap" <<'EOF'
 #!/usr/bin/env bash
-while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done
+printf '%s\n' "$*" > "${CINDRO_FAKE_BWRAP_LOG:-/dev/null}"
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+  case "$1" in
+    --setenv) export "$2=$3"; shift 3; continue ;;
+    --chdir) cd "$2" || exit 1; shift 2; continue ;;
+  esac
+  shift
+done
 shift
 exec "$@"
 EOF
@@ -41,6 +49,7 @@ setup() {
   cat > "$pkg/cli.js" <<EOF
 #!/usr/bin/env bash
 if [ "\${1:-}" = "--version" ]; then printf '%b\n' '$1'; exit ${2:-0}; fi
+echo "PWD=\$PWD HOME=\$HOME" > "$T/ran.env"
 echo "RAN \$* DISABLE_AUTOUPDATER=\${DISABLE_AUTOUPDATER:-} CLAUDE_CONFIG_DIR=\${CLAUDE_CONFIG_DIR:-} TOKEN=\${CLAUDE_CODE_OAUTH_TOKEN:+set} APIKEY=\${ANTHROPIC_API_KEY:-}" > "$T/ran"
 EOF
   chmod +x "$pkg/cli.js"
@@ -53,7 +62,7 @@ guard() { # guard <args...>; sets RC, ERR
     CINDRO_GUARD_PIN_DIR="$T/pin" CINDRO_GUARD_CLAUDE_DIR="$T/claude" \
     CINDRO_GUARD_SECRETS_DIR="$T/nonexistent" CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" \
     CINDRO_GUARD_BWRAP="$T/bin/bwrap" CINDRO_GUARD_SYSLOG=0 CINDRO_GUARD_VERSION_TIMEOUT=5 \
-    ANTHROPIC_API_KEY="must-be-dropped" \
+    CINDRO_FAKE_BWRAP_LOG="$T/bwrap.args" ANTHROPIC_API_KEY="must-be-dropped" CINDRO_GUARD_NODE="${FAKE_NODE-}" \
     bash "$GUARD" "$@" 2>&1 >/dev/null)"
   RC=$?
   [ $VERBOSE -eq 1 ] && [ -n "$ERR" ] && printf '        guard: %s\n' "$ERR"
@@ -125,24 +134,99 @@ guard -p hi; expect_refused "config dir is a symlink" "config_dir_is_symlink"; r
 setup "2.1.112 (Claude Code)"
 ERR="$(env PATH="/usr/bin:/bin" CINDRO_GUARD_PIN_DIR="$T/pin" CINDRO_GUARD_CLAUDE_DIR="$T/claude" \
   CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" CINDRO_GUARD_BWRAP="$T/no-such-bwrap" CINDRO_GUARD_SYSLOG=0 \
-  bash "$GUARD" -p hi 2>&1 >/dev/null)"; RC=$?
+  CINDRO_GUARD_NODE= bash "$GUARD" -p hi 2>&1 >/dev/null)"; RC=$?
 expect_refused "no bubblewrap" "no_sandbox:bwrap_missing"
 
 # --- self-test reports, launches nothing -------------------------------------------------
 setup "2.1.113 (Claude Code)"
 OUT="$(env PATH="$T/bin:/usr/bin:/bin" CINDRO_GUARD_PIN_DIR="$T/pin" CINDRO_GUARD_CLAUDE_DIR="$T/claude" \
   CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" CINDRO_GUARD_BWRAP="$T/bin/bwrap" CINDRO_GUARD_SYSLOG=0 \
-  bash "$GUARD" --self-test 2>/dev/null)"; RC=$?
+  CINDRO_GUARD_NODE= bash "$GUARD" --self-test 2>/dev/null)"; RC=$?
 if [ $RC -ne 0 ] && [[ "$OUT" == *'"binary":"version_mismatch:2.1.113"'* ]] && [[ "$OUT" == *'"ok":false'* ]] && [ ! -e "$T/ran" ]; then
   ok "--self-test flags 2.1.113 and runs nothing"
 else bad "--self-test flags 2.1.113" "rc=$RC out=$OUT"; fi
 setup "2.1.112 (Claude Code)"
 OUT="$(env PATH="$T/bin:/usr/bin:/bin" CINDRO_GUARD_PIN_DIR="$T/pin" CINDRO_GUARD_CLAUDE_DIR="$T/claude" \
   CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" CINDRO_GUARD_BWRAP="$T/bin/bwrap" CINDRO_GUARD_SYSLOG=0 \
-  bash "$GUARD" --self-test 2>/dev/null)"; RC=$?
+  CINDRO_GUARD_NODE= bash "$GUARD" --self-test 2>/dev/null)"; RC=$?
 if [ $RC -eq 0 ] && [[ "$OUT" == *'"ok":true'* ]] && [ ! -e "$T/ran" ]; then
   ok "--self-test passes for the pinned install"
 else bad "--self-test passes for the pinned install" "rc=$RC out=$OUT"; fi
+
+
+# --- sandbox environment (2026-12 Proxmox Core repair) ----------------------------------
+# A caller cwd the service account cannot use (the admin's 0700 /home/<user>) must
+# never be bound: bwrap would fail before Claude starts. Claude gets a writable
+# HOME inside the server Claude dir instead of the read-only real HOME.
+setup "2.1.112 (Claude Code)"; mkdir -p "$T/locked"; chmod 000 "$T/locked"
+( cd "$T/locked" 2>/dev/null || true
+  [ "$(id -u)" = 0 ] && exit 0  # root ignores modes: nothing to prove
+  cd / ; mkdir -p "$T/locked2"; cd "$T/locked2" || exit 1; chmod 000 "$T/locked2"
+  guard -p hi
+  if [ "$RC" -eq 0 ] && grep -q "HOME=$T/claude/home" "$T/ran.env" && grep -q "PWD=$T/claude/home" "$T/ran.env" \
+     && ! grep -q -- "--bind $T/locked2" "$T/bwrap.args"; then ok "unusable caller cwd is never bound; HOME is the sandbox home"
+  else bad "unusable caller cwd is never bound" "rc=$RC env=$(cat "$T/ran.env" 2>/dev/null) args=$(cat "$T/bwrap.args" 2>/dev/null)"; fi
+  printf '%s %s\n' "$pass" "$fail" > "$T/sub.counts" )
+[ -f "$T/sub.counts" ] && read -r pass fail < "$T/sub.counts"; rm -f "$T/sub.counts"
+chmod 700 "$T/locked" "$T/locked2" 2>/dev/null
+
+setup "2.1.112 (Claude Code)"; mkdir -p "$T/work"
+( cd "$T/work" || exit 1; guard -p hi
+  if [ "$RC" -eq 0 ] && grep -q "PWD=$T/work" "$T/ran.env" && grep -q -- "--bind $T/work $T/work" "$T/bwrap.args" \
+     && grep -q -- "--setenv HOME $T/claude/home" "$T/bwrap.args" && grep -q -- "--new-session" "$T/bwrap.args"; then
+    ok "bot working dir stays writable; headless turns keep --new-session"
+  else bad "bot working dir stays writable" "rc=$RC args=$(cat "$T/bwrap.args" 2>/dev/null)"; fi
+  printf '%s %s\n' "$pass" "$fail" > "$T/sub.counts" )
+read -r pass fail < "$T/sub.counts"; rm -f "$T/sub.counts"
+
+# jarvisd hands Claude --mcp-config / --append-system-prompt-file in ITS /tmp, which
+# the sandbox's private /tmp would hide: those exact files are bound back read-only.
+setup "2.1.112 (Claude Code)"; MCP="$(mktemp /tmp/cindro-mcp.XXXXXX)"; SP="$(mktemp /tmp/cindro-sp.XXXXXX)"
+guard -p hi --mcp-config "$MCP" "--append-system-prompt-file=$SP"
+if [ "$RC" -eq 0 ] && grep -q -- "--ro-bind $MCP $MCP" "$T/bwrap.args" && grep -q -- "--ro-bind $SP $SP" "$T/bwrap.args"; then
+  ok "gateway MCP config and system prompt in /tmp are visible inside the sandbox"
+else bad "gateway MCP config in /tmp is visible" "rc=$RC args=$(cat "$T/bwrap.args" 2>/dev/null)"; fi
+rm -f "$MCP" "$SP"
+
+# --- login ---------------------------------------------------------------------------------
+setup "2.1.112 (Claude Code)"; guard --login </dev/null
+if [ "$RC" -eq 2 ] && grep -q '"event":"claude.login","reason":"no_tty"' "$T/audit.jsonl" && [[ "$ERR" == *"interactive terminal"* ]]; then
+  ok "--login without a terminal fails early with a clear message"
+else bad "--login without a terminal" "rc=$RC err=$ERR"; fi
+
+setup "2.1.112 (Claude Code)"; rm -f "$T/claude/oauth_token"
+ERR="$(printf 'sk-ant-oat01-NEWTOKENvalue_0123456789abcdef\n' | env PATH="$T/bin:/usr/bin:/bin" CINDRO_GUARD_PIN_DIR="$T/pin" \
+  CINDRO_GUARD_CLAUDE_DIR="$T/claude" CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" CINDRO_GUARD_BWRAP="$T/bin/bwrap" \
+  CINDRO_GUARD_SYSLOG=0 CINDRO_GUARD_NODE= bash "$GUARD" --store-token 2>&1 >/dev/null)"; RC=$?
+if [ "$RC" -eq 0 ] && [ "$(cat "$T/claude/oauth_token")" = "sk-ant-oat01-NEWTOKENvalue_0123456789abcdef" ] \
+   && [ "$(stat -c %a "$T/claude/oauth_token")" = 600 ]; then ok "--store-token stores a setup token 0600"
+else bad "--store-token stores a setup token" "rc=$RC err=$ERR"; fi
+ERR="$(printf 'not-a-token\n' | env PATH="$T/bin:/usr/bin:/bin" CINDRO_GUARD_PIN_DIR="$T/pin" \
+  CINDRO_GUARD_CLAUDE_DIR="$T/claude" CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" CINDRO_GUARD_BWRAP="$T/bin/bwrap" \
+  CINDRO_GUARD_SYSLOG=0 CINDRO_GUARD_NODE= bash "$GUARD" --store-token 2>&1 >/dev/null)"; RC=$?
+if [ "$RC" -ne 0 ] && [ "$(cat "$T/claude/oauth_token")" = "sk-ant-oat01-NEWTOKENvalue_0123456789abcdef" ]; then
+  ok "--store-token refuses something that is not a setup token"
+else bad "--store-token refuses a non-token" "rc=$RC"; fi
+
+# --- the self-test runs the real sandbox -----------------------------------------------------
+setup "2.1.112 (Claude Code)"; printf '#!/usr/bin/env bash\necho "bwrap: Can'"'"'t find source path /home/x: Permission denied" >&2; exit 1\n' > "$T/bin/badbwrap"; chmod +x "$T/bin/badbwrap"
+OUT="$(env PATH="$T/bin:/usr/bin:/bin" CINDRO_GUARD_PIN_DIR="$T/pin" CINDRO_GUARD_CLAUDE_DIR="$T/claude" \
+  CINDRO_GUARD_AUDIT_LOG="$T/audit.jsonl" CINDRO_GUARD_BWRAP="$T/bin/badbwrap" CINDRO_GUARD_SYSLOG=0 \
+  CINDRO_GUARD_NODE= bash "$GUARD" --self-test 2>/dev/null)"; RC=$?
+if [ $RC -ne 0 ] && [[ "$OUT" == *'"sandbox":"sandbox_probe_failed:'* ]]; then ok "--self-test catches a sandbox that cannot start"
+else bad "--self-test catches a broken sandbox" "rc=$RC out=$OUT"; fi
+
+# --- the pinned CLI runs on the configured Node (Fedora's Node 22 segfaults in setup-token) ----
+setup "2.1.112 (Claude Code)"
+printf '#!/usr/bin/env bash
+echo "NODE $*" >> "%s/node.log"
+exec bash "$@"
+' "$T" > "$T/bin/node24"; chmod +x "$T/bin/node24"
+rm -f "$T/node.log"; FAKE_NODE="$T/bin/node24" guard -p hi
+if [ "$RC" -eq 0 ] && grep -q '^RAN -p hi ' "$T/ran" 2>/dev/null && grep -q "^NODE $T/pin/node_modules/@anthropic-ai/claude-code/cli.js --version" "$T/node.log"    && grep -q "^NODE $T/pin/node_modules/@anthropic-ai/claude-code/cli.js -p hi" "$T/node.log"; then
+  ok "the pinned CLI is version-checked and launched through the configured Node"
+else bad "pinned CLI runs on the configured Node" "rc=$RC log=$(cat "$T/node.log" 2>/dev/null | tr '
+' '|') err=$ERR"; fi
 
 echo "server Claude guard: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

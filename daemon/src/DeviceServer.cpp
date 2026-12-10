@@ -186,7 +186,7 @@ bool DeviceServer::start()
                     || event == QStringLiteral("policy.changed")
                     || event == QStringLiteral("profile.changed") || event == QStringLiteral("profile.test.result")
                     || event == QStringLiteral("models.changed") || event == QStringLiteral("bots.changed")
-                    || event == QStringLiteral("auth.health") || event == QStringLiteral("auth.chatgpt.login")
+                    || event == QStringLiteral("auth.health") || event == QStringLiteral("auth.chatgpt.login") || event == QStringLiteral("auth.claude.login")
                     || event == QStringLiteral("usage.chatgpt.limits");
                 if (row && (row->role == QStringLiteral("client")
                             || (phoneEvent && row->role == QStringLiteral("phone"))))
@@ -1209,6 +1209,9 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("auth.chatgpt.login") ||
         method == QStringLiteral("auth.chatgpt.logout") ||
         method == QStringLiteral("auth.chatgpt.cancel") ||
+        method == QStringLiteral("auth.claude.login") ||
+        method == QStringLiteral("auth.claude.code") ||
+        method == QStringLiteral("auth.claude.cancel") ||
         method == QStringLiteral("checkin.create") ||
         method == QStringLiteral("checkin.update") ||
         method == QStringLiteral("connector.google.oauth.begin") ||
@@ -1295,6 +1298,8 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("memory.add"),      QStringLiteral("memory.remove"),
         QStringLiteral("auth.chatgpt.status"), QStringLiteral("auth.chatgpt.login"), QStringLiteral("auth.chatgpt.cancel"),
         QStringLiteral("auth.chatgpt.logout"), QStringLiteral("auth.chatgpt.limits"),
+        QStringLiteral("auth.claude.status"), QStringLiteral("auth.claude.login"), QStringLiteral("auth.claude.code"),
+        QStringLiteral("auth.claude.cancel"),
         // E16 layered memory on the phone (parity).
         QStringLiteral("memory.get"),
         QStringLiteral("memory.revisions"),
@@ -1348,6 +1353,8 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("models.overview"), QStringLiteral("models.capabilities"),
         QStringLiteral("auth.chatgpt.status"), QStringLiteral("auth.chatgpt.login"), QStringLiteral("auth.chatgpt.cancel"),
         QStringLiteral("auth.chatgpt.logout"), QStringLiteral("auth.chatgpt.limits"),
+        QStringLiteral("auth.claude.status"), QStringLiteral("auth.claude.login"), QStringLiteral("auth.claude.code"),
+        QStringLiteral("auth.claude.cancel"),
         QStringLiteral("capacity.get"), QStringLiteral("capacity.set"),
         QStringLiteral("admission.queue"),
         // E15 proactive: briefings, check-ins, notifications (acked from the

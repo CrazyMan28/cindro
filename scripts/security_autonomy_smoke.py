@@ -291,18 +291,25 @@ async def run(daemon):
         await turn(admin, sid, 'Continue the same task.')
         continued = await admin.call('intent.get', {'session_id': sid})
         assert continued['request_truncated'], continued
+        # Run Everything consults no reviewer and no request text, so a long
+        # conversation's incomplete record must not make it ask (user report).
+        runs = await invoke('incomplete-task-run-everything')
+        assert isinstance(runs, dict) and not runs.get('approval_id') and runs.get('status') != 'awaiting_approval', runs
+        # Auto still cannot review against a request it cannot see in full.
+        assert not failure(await admin.call('policy.mode.set', {'mode': 'Auto'}))
         count = len(calls)
         incomplete = await invoke('incomplete-task')
         assert isinstance(incomplete, dict) and incomplete.get('status') == 'awaiting_approval', incomplete
         assert len(calls) == count
         await admin.call('action.cancel', {'action_id': incomplete['action_id']})
+        assert not failure(await admin.call('policy.mode.set', {'mode': 'Run Everything'}))
         replacement = await admin.call('session.send', {'session_id': sid,
             'text': 'Complete new task: echo ordinary values on the authorized fixture.', 'replace_task_scope': True})
         assert not failure(replacement), replacement
         reset = await until(lambda: admin.call('intent.get', {'session_id': sid}),
                             lambda value: not value.get('request_truncated', True))
         assert not reset.get('trusted_user_history'), reset
-        ok(True, 'truncated task context survives short steering and requires an explicit authenticated scope replacement')
+        ok(True, 'truncated task context survives short steering; Run Everything still runs, Auto asks until an authenticated scope replacement')
 
         await admin.call('grants.set_agent', {'agent': 'exec', 'group': f'device.{device_id}', 'mode': 'n'})
         inventory = await call_raw(auth, 'remote__list_devices')

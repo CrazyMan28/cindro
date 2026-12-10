@@ -530,6 +530,7 @@ bool ControlServer::start()
     // Outside $HOME on purpose: the sandbox masks the whole home directory.
     McpRegistry::setStdioSandboxDir(QDir::tempPath() + QStringLiteral("/cindro-mcp-") + QString::number(cindroSandboxUid()));
     loadToolPins();
+    loadBotTargets();
     startGateway();
     // E12: the vault (key via SecretCipher) and the browser profile store.
     m_vault.setDir(Config::configDir() + QStringLiteral("/vault"));
@@ -1536,6 +1537,11 @@ static QJsonArray modelsForBrain(const QString &brain)
         models << QStringLiteral("claude-opus-4-8")
                << QStringLiteral("claude-sonnet-4-6")
                << QStringLiteral("claude-haiku-4-5")
+               << QStringLiteral("claude-opus-5-5")
+               << QStringLiteral("claude-sonnet-5-5")
+               << QStringLiteral("claude-haiku-5-5")
+               << QStringLiteral("claude-fable-5-2")
+               << QStringLiteral("claude-opus-4-7")
                << QStringLiteral("opus") << QStringLiteral("sonnet")
                << QStringLiteral("haiku");
     } else { // api — Mistral first: the recommended default for a CLI-less user.
@@ -4441,8 +4447,16 @@ QString ControlServer::subagentSummary(const QString &sessionId)
 {
     // The child's LAST assistant message — which (per the dispatch instruction) is a
     // concise summary of what it did + the result.
-    QString last;
+    // When the child produced no answer (it failed before replying), report its
+    // last error instead, so the parent learns why rather than getting nothing.
+    QString last, lastError;
     for (const StoredEvent &e : m_store.listEvents(sessionId)) {
+        if (e.ev.kind == NormalizedBrainEvent::Kind::Error) {
+            const QString m = e.ev.toJson().value(QStringLiteral("message")).toString().trimmed();
+            if (!m.isEmpty())
+                lastError = m;
+            continue;
+        }
         const QJsonObject o = e.ev.toJson();
         if (o.value(QStringLiteral("kind")).toString() == QStringLiteral("message") &&
             o.value(QStringLiteral("role")).toString() == QStringLiteral("assistant")) {
@@ -4451,7 +4465,7 @@ QString ControlServer::subagentSummary(const QString &sessionId)
                 last = t;
         }
     }
-    return last;
+    return !last.isEmpty() ? last : lastError.isEmpty() ? QString() : QStringLiteral("The helper failed: ") + lastError.left(1000);
 }
 
 void ControlServer::wakeParentForSubagent(const QString &childSid)
@@ -17205,8 +17219,12 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
             m_store.updateThreadId(sessionId, threadId);
     } else if (ev.kind == NormalizedBrainEvent::Kind::Final) {
         if (!onboarding || setupRow->state != QStringLiteral("error"))
+            // A worker whose turn errored stays failed: its trailing Final must not
+            // report the failure to the parent as a completed task.
             m_store.updateState(sessionId, suspended ? QStringLiteral("waiting_action") :
-                managedWorker ? QStringLiteral("worker_complete") : QStringLiteral("idle"));
+                managedWorker ? (setupRow->state == QStringLiteral("worker_failed") ? QStringLiteral("worker_failed")
+                                                                                   : QStringLiteral("worker_complete"))
+                              : QStringLiteral("idle"));
         if (!onboarding && !suspended)
             noteTurnDone(sessionId, ev); // E15.01: only user chats notify, through the router
         // PRIMARY subagent-done trigger: a subagent's turn just completed (its
@@ -21198,15 +21216,27 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
     // schema changed since it was approved is quarantined (hidden + incident);
     // a tool the policy hard-denies for this session is not even listed.
     QJsonArray out;
-    const auto row = m_store.get(sessionId);
+    auto row = m_store.get(sessionId);
+    if (row && row->providerDeviceId.isEmpty() && !m_botTargets.isEmpty()) {
+        applyDefaultRemoteTarget(*row);
+        row = m_store.get(sessionId);
+    }
     if (!row || (isExecutiveConversation(*row) && row->standingBotId != QStringLiteral("exec")) ||
         m_emergency.isEngaged())
         return out;
     const auto standingBot = m_team.bot(row->standingBotId);
     const bool standing = standingBot && !standingBot->archived && standingBot->kind != QStringLiteral("worker");
     const bool personalComputer = standing || desktopBotForSession(*row).has_value();
-    if (standing)
+    if (standing) {
         out.append(WidgetSpec::renderTool());
+        out.append(gatewayTool(QStringLiteral("setup__computer_card"),
+            QStringLiteral("Show the user, in this chat, the card that sets up what their Windows PC shares with you: "
+                "Connect Chrome (Cindro's own extension, loaded unpacked from the card; never the Chrome Web Store), "
+                "PowerShell/terminal access and the other sharing switches. Use it when a Windows tool is denied or "
+                "Chrome is not connected, instead of describing settings. focus is chrome, terminal or sharing; "
+                "purpose is one short sentence shown on the card."),
+            {QStringLiteral("focus"), QStringLiteral("purpose")}));
+    }
     if (gatewayTeamAllowed(*row)) {
         const bool setup = isExecutiveSetup(*row);
         out.append(gatewayTool(QStringLiteral("team__configure_connectors"),
@@ -21282,8 +21312,20 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
                 m_agentDesktops.requiresResourceControl() && !DesktopResources::supported())
                 availability = QStringLiteral("Currently unavailable: Core needs delegated cgroup v2 CPU and RAM controls. ");
 #endif
-            tool.insert(QStringLiteral("description"), availability + tool.value(QStringLiteral("description")).toString() +
-                QStringLiteral(" Operates only your own Core computer; wakes it automatically. Sensitive operations use Core actions with wait, notify or silent continuation."));
+            // Engine docstrings name sibling tools bare ("pass it to agent_stop"); on
+            // the gateway they are computer_use__agent_*. Name them as callable here,
+            // or the bot calls a tool that does not exist. agent_wait/agent_create are
+            // not offered on Core: point at the ones that are.
+            QString description = tool.value(QStringLiteral("description")).toString();
+            static const QRegularExpression bareWorker(QStringLiteral("(?<![A-Za-z_])agent_(start|status|result|send|stop)\b"));
+            description.replace(bareWorker, QStringLiteral("computer_use__agent_\1"));
+            static const QRegularExpression absentWorker(QStringLiteral("(?<![A-Za-z_])agent_(wait|create|list|get)\b"));
+            description.replace(absentWorker, QStringLiteral("computer_use__agent_status"));
+            const bool worker = name.startsWith(QStringLiteral("agent_"));
+            tool.insert(QStringLiteral("description"), availability + description + (worker
+                ? QStringLiteral(" The helper runs on Core in its own session; you are told when it finishes, and can check it with "
+                                 "computer_use__agent_status or read its answer with computer_use__agent_result.")
+                : QStringLiteral(" Operates only your own Core computer; wakes it automatically. Sensitive operations use Core actions with wait, notify or silent continuation.")));
             out.append(tool);
         }
     }
@@ -21458,7 +21500,7 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
             const QString name = tool.toObject().value(QStringLiteral("name")).toString();
             if (name == QStringLiteral("render_widget") || name.startsWith(QStringLiteral("team__")) || name.startsWith(QStringLiteral("computer_use__")) ||
                 name.startsWith(QStringLiteral("real_screen__")) || name.startsWith(QStringLiteral("native__")) ||
-                name.startsWith(QStringLiteral("remote__")))
+                name.startsWith(QStringLiteral("remote__")) || name.startsWith(QStringLiteral("setup__")))
                 native.append(name);
         }
         auto &diagnostics = m_sessionDiagnostics[sessionId];
@@ -21552,6 +21594,25 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     }
     const QString serverKey = full.section(QStringLiteral("__"), 0, 0);
     const QString tool = full.section(QStringLiteral("__"), 1);
+    if (serverKey == QStringLiteral("setup") && tool == QStringLiteral("computer_card")) {
+        const auto standingBot = m_team.bot(row->standingBotId);
+        if (!standingBot || standingBot->archived || standingBot->kind == QStringLiteral("worker"))
+            return toolText(QStringLiteral("Only a standing bot's conversation can show setup cards."), true);
+        const QString focus = args.value(QStringLiteral("focus")).toString(QStringLiteral("sharing"));
+        const QString purpose = args.value(QStringLiteral("purpose")).toString().simplified().left(200);
+        if (!QStringList{QStringLiteral("chrome"), QStringLiteral("terminal"), QStringLiteral("sharing")}.contains(focus) ||
+            Redactor::redact(purpose) != purpose || MemoryStore::looksLikeCredential(purpose))
+            return toolText(QStringLiteral("Use focus chrome, terminal or sharing and a short purpose."), true);
+        const QString cardId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const int seq = publishLifecycleEvent(sessionId, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard,
+            {{QStringLiteral("card_id"), cardId}, {QStringLiteral("card_type"), QStringLiteral("computer_setup")},
+             {QStringLiteral("card"), QJsonObject{{QStringLiteral("focus"), focus}, {QStringLiteral("purpose"), purpose}}}}));
+        if (seq < 0)
+            return toolText(QStringLiteral("Cindro could not show the setup card."), true);
+        m_cardPresentedThisTurn.insert(sessionId);
+        return toolText(QStringLiteral("The computer setup card is shown in this chat. The user opens it there; "
+                                       "it lists the steps itself, so do not repeat them."), false);
+    }
     if (serverKey == QStringLiteral("team")) {
         if (!gatewayTeamAllowed(*row))
             return toolText(QStringLiteral("Only the standing executive can manage the team."), true);
@@ -21953,6 +22014,10 @@ Response ControlServer::dispatchGateway(const Request &req)
     }
     if (m == QStringLiteral("mcp.provider.approve"))
         return approveDeviceProvider(req);
+    if (m == QStringLiteral("mcp.provider.local_owner"))
+        return localProviderOwner(req);
+    if (m == QStringLiteral("mcp.provider.default_target") || m == QStringLiteral("mcp.provider.default_targets"))
+        return handleBotDefaultTarget(req);
     if (m == QStringLiteral("mcp.provider.pair_start")) {
         if (!m_config.isServer() || !p.isEmpty())
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Generate a Windows tool code on Core."));

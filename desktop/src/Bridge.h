@@ -160,6 +160,24 @@ public:
     Q_INVOKABLE void discoverServers();
     Q_INVOKABLE void setThisLend(const QVariantMap &patch);
     Q_INVOKABLE void windowsProviderSetup(const QVariantMap &settings);
+    // Windows install mode: "standalone" (Cindro runs locally) or "client"
+    // (connects to a Cindro Core). Switching keeps conversations, the Core
+    // pairing and local data; it restarts Cindro through its launcher.
+    Q_INVOKABLE QString installMode() const;
+    // First-run choice between running locally and connecting to a Core. An
+    // install that already connected (upgrade) counts as chosen.
+    Q_INVOKABLE bool setupModeChosen() const;
+    Q_INVOKABLE void markSetupModeChosen();
+    Q_INVOKABLE bool hasParkedCore() const;
+    Q_INVOKABLE QString switchInstallMode(const QString &mode);
+    // Cheap local read of the running Windows provider's status.json (no engine
+    // process, no Core call) so the Connect Chrome card can poll it.
+    Q_INVOKABLE QVariantMap windowsChromeStatus() const;
+    // Copies "chrome://extensions" and starts the installed Chrome; false when Chrome is not found.
+    Q_INVOKABLE bool openChromeExtensions();
+    // The Windows engine asks the person through this app before a bot may
+    // see and control the real desktop or the enrolled Chrome profile.
+    Q_INVOKABLE void respondDesktopConsent(const QString &id, bool allow, bool remember);
     Q_INVOKABLE void loadThisLend();   // -> thisLendLoaded(lend) (E22.02 Settings › This computer)
     Q_INVOKABLE QVariantMap lendDefaults() const;
     bool historyHasMore() const { return m_historyHasMore; }
@@ -902,6 +920,8 @@ public:
 
 signals:
     void windowsProviderSetupResult(const QVariantMap &status, const QString &error);
+    void desktopConsentRequested(const QVariantMap &request);
+    void desktopConsentClosed(const QString &id);
     void policyResult(const QString &method, const QVariantMap &result, const QString &error);
     void securityConfigurationApplied(const QString &method, bool ok, const QString &error, const QString &approvalId);
     void teamResult(const QString &method, const QVariantMap &result, const QString &error);
@@ -1413,6 +1433,12 @@ private:
     // E21.09: request -> callback (FolderSync's workspace.* calls)
     QHash<int, FolderSync::Reply> m_callbacks;
     bool m_windowsProviderBusy = false;
+    void pollDesktopConsent();
+    QString m_desktopConsentId;
+#ifdef Q_OS_WIN
+    void runWindowsProviderSetup(const QVariantMap &settings, const QString &coreUrl, const QString &fingerprint,
+                                 const QString &clientId, bool local);
+#endif
     QTimer *m_windowsProviderWatchdog = nullptr;
     int callWith(const QString &method, const QVariantMap &params, FolderSync::Reply reply);
     FolderSync *m_folderSync = nullptr;

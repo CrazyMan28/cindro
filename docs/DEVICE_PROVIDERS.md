@@ -4,7 +4,7 @@ Cindro Core exposes one authenticated MCP gateway per bot conversation. The prov
 
 The same bot inventory includes eligible legacy Outpost fleet devices. It uses their existing fleet grants and trust domains and keeps authorized offline devices visible. Legacy fleet rows carry the `fleet__route` selector. On Core, legacy Outpost shell and capture remain available to the operator. Bot execution uses registered providers with signed invocations and device-local resource enforcement.
 
-The Windows adapter offers installed application and Office dependency inventory, direct control of the user's Windows desktop, and a lent Chrome profile. The provider starts without an inbound MCP listener. [Windows availability matrix](WINDOWS_PROVIDER_TOOL_MATRIX.tsv) · [Acceptance report](DEVICE_PROVIDER_ACCEPTANCE.md)
+The Windows adapter offers installed application and Office dependency inventory, direct control of the user's Windows desktop, a lent Chrome profile, and an optional structured terminal (`windows_terminal`). The provider starts without an inbound MCP listener. [Windows availability matrix](WINDOWS_PROVIDER_TOOL_MATRIX.tsv) · [Acceptance report](DEVICE_PROVIDER_ACCEPTANCE.md)
 
 ## Share a Windows computer (new installs and upgrades)
 
@@ -22,7 +22,9 @@ Settings shows the connection state, ready-tool count, Chrome connection, select
 
 Already paired apps keep their client identity, conversations, histories, bot configurations and unrelated settings. Existing provider keys are retained when the user explicitly saves their choices. Upgrades and restarts refresh the installed catalog without changing Core grants. The existing startup-at-sign-in preference starts the app and enrolled provider; automatic outbound reconnect handles Core restarts and network interruptions. A single-instance lock prevents duplicate provider processes, and the running app supervises recovery of an unexpectedly exited provider. Scheduled 90-day key rotation and **Rotate sharing key** use both the current and candidate private keys through the paired app, retain the stable provider ID and grants, and recover a lost response from the staged candidate.
 
-**Chrome setup:** select **Connect Chrome** to copy the bundled extension folder and open installation help, then **Open extension folder** if needed. In the chosen Chrome profile, open `chrome://extensions`, enable Developer mode, select **Load unpacked**, paste the copied folder, and confirm Chrome's permissions. Open **Cindro Paired Chrome** in the toolbar and select **Connect this profile**. Chrome requires these user confirmations. Reload that extension after upgrading. The app reports Chrome connected only when Core sees its live tools.
+**Chrome access:** choose **Specific sites** (only the listed origins; leave the list empty to keep Chrome off), **Full browser access** (any HTTP(S) origin, trusted clicks, form submit, arbitrary page scripts and the AI browser's CDP methods plus network inspection) or **Read-only** (open, navigate, read and capture pages; no clicks, typing, scripts, CDP input or file transfers). Every level still requires the local `browser_lend_begin` consent lease, Core's policy and signed approvals, the credential-field pause and the incognito exclusion; uploads and downloads keep their own switches. Changing the level changes the Chrome catalog, so Core asks for re-approval.
+
+**Chrome setup:** the **Connect Chrome** card stages the **Cindro — Personal Browser** extension and walks through it: **Open Chrome** (Chrome ignores `chrome://` URLs on its command line, so the app copies `chrome://extensions` for the address bar), turn on Developer mode and leave it on (Chrome disables unpacked extensions, including after a reload, without it), **Load unpacked** with **Copy path**, then the toolbar icon's **Connect this profile**. The card polls the provider every 2 seconds and shows the extension's verified local connection separately from availability to bots and the reason when it is not available. One profile is pinned; **Reset profile** lets the next profile that connects replace it, and the extension popup's **Disconnect this profile** releases it from Chrome's side. After a Cindro upgrade the provider rejects the old extension code (close code 4426) and the extension reloads itself once from the updated files; a different profile is refused with 4401 `profile_mismatch`.
 
 Core's own desktop switch does not have to be enabled to share a different computer. The per-device `provider_computer` lending flag records the explicit selection on that computer; emergency stops, bot grants, catalog pins, local permission revisions and operation policies remain enforced.
 
@@ -47,7 +49,27 @@ To lend Office COM automation, select **Excel, Word and PowerPoint** and choose 
 
 ## Lend Windows documents
 
-Select **Read files**, choose the folders and authorize the bots in **This computer**. It can inspect an exact document, read UTF-8 text or view a bounded image. Both the device and Core must grant the folder. Use the existing synchronized workspace tools for replicated edits and the Office tools to edit supported native documents. Operators can use the existing Outpost terminal controls. Bot terminal execution requires a signed provider with device-local command and resource enforcement.
+Select **Read files**, choose the folders and authorize the bots in **This computer**. It can inspect an exact document, read UTF-8 text or view a bounded image. Both the device and Core must grant the folder. Use the existing synchronized workspace tools for replicated edits and the Office tools to edit supported native documents. Operators can use the existing Outpost terminal controls. Bot shell execution on Windows uses the separate `windows_terminal` environment below.
+
+## Lend a Windows terminal
+
+`windows_terminal` is a native environment for PowerShell/CMD/Git Bash/WSL on the user's physical Windows PC. It is off until the user selects **Terminal — PowerShell, CMD and installed shells** in **This computer** (or runs `jarvis-engine --device-provider --enable-terminal`) and saves sharing; `--disable-terminal`, deselecting it, **Stop sharing** and pausing all withdraw it. An older Windows app that does not send the terminal fields keeps the saved choice, and Core treats the environment as optional, so older apps still register their four required environments.
+
+| Tool | Behavior |
+| --- | --- |
+| `shell_list` | Installed shells (`powershell` 5.1, `pwsh` 7, `cmd`, Git Bash as `bash` — never WSL's System32 launcher — and `wsl` when a distribution is installed) and the calling bot's jobs. |
+| `shell_run` | One command, waiting 1–900 s (default 120). Returns `exit_code`, `stdout`/`stderr` tails (64 KiB each, with truncation flags), `duration_ms`, `timed_out`, `shell`, `cwd` and `job_id`. A timeout ends the whole process tree and reports `exit_code: null`. |
+| `shell_start` | A background command, or with `interactive: true` a persistent shell session that reads `shell_input`. Returns `job_id` and `pid`. |
+| `shell_status` | `running`, `exited`, `cancelled` or `interrupted`, the exit code and runtime; optionally waits up to 60 s. |
+| `shell_logs` | Combined output from an absolute byte `offset` (≤ 64 KiB per read) with `next_offset` and `eof`, for incremental streaming. |
+| `shell_input` | Writes UTF-8 text to a running job's standard input and can close it. |
+| `shell_cancel` | Ends the job's whole process tree and confirms it is gone. |
+
+Each process is created suspended, assigned to a kill-on-close Windows Job Object and only then resumed, so a timeout, cancellation, Core cancellation of an in-flight `shell_run`, lending withdrawal, session revocation and provider exit all end descendants; `taskkill /T /F` is the fallback if a job cannot be assigned. When a shell exits by itself, programs it deliberately left running (for example a launched app) are released rather than killed. Commands are limited to 32 KiB, `cwd` must be an existing absolute directory (default: the user profile), `env` takes at most 32 string variables, and at most 8 jobs run at once; the last 50 finished jobs are kept. Background output is written to `%LOCALAPPDATA%\Cindro\device-provider\terminal\<job_id>.log` (capped at 8 MiB, keeping the tail) with a `jobs.json` index. PowerShell runs with `-NoProfile -NonInteractive -ExecutionPolicy Bypass` and UTF-8 output; CMD with `/d /s /c`; Git Bash and WSL with `bash -lc`. Jobs are visible only to the bot that started them.
+
+After a provider restart, a job recorded as running whose process no longer exists becomes `interrupted` with `exit_code: null` and the note "provider restarted; outcome unknown — inspect before retrying". Nothing is ever re-run automatically.
+
+Policy classifies `shell.list`, `shell.status` and `shell.logs` as routine reads; `shell.run`, `shell.start`, `shell.input` and `shell.cancel` are high-risk terminal operations that require the normal signed Action approval. Administrator commands (`elevated: true`) additionally require the local **Allow administrator (UAC) requests** opt-in and a real Windows UAC prompt that the user approves on that PC; the provider never runs elevated itself and never bypasses UAC. A declined prompt fails with `local_consent_denied`. Elevated commands take no standard input, are limited to 8 KiB and write one combined output stream.
 
 ## Lend a Chrome profile on Windows
 

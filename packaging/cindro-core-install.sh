@@ -51,6 +51,11 @@ IMAGE_SHA256=""
 FEDORA_RELEASE=44
 MIN_FEDORA=43
 PINNED="2.1.112"   # DECISIONS.md E00.04: the last pure-JS Claude Code (no AVX needed)
+# The pinned Claude Code runs on the official Node.js build. Fedora 44's nodejs22 and
+# nodejs24 both segfault in Intl.Segmenter on CPUs without AVX (seen on a Xeon X5690
+# Core), which Claude Code's screens call, so sign-in could never finish there.
+NODE_VERSION="v24.23.0"
+NODE_SHA256="2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369"  # node-v24.23.0-linux-x64.tar.xz
 CODEX_VERSION="latest"
 TS_TAG="tag:cindro-core"
 TS_HOSTNAME="cindro-core"
@@ -266,10 +271,13 @@ helper_env() {
 
 as_cindro() { # run a command as the service account with its own HOME (+ helper_env)
   local he; mapfile -d '' he < <(helper_env)
+  # Always from the service account's own HOME, never the caller's cwd: the
+  # installer usually runs from an admin's 0700 /home/<user>, which the
+  # service account cannot enter (the claude guard would try to bind it).
   if [ "$(id -un)" = "$CUSER" ]; then
-    env HOME="$(p "$HOME_DIR")" "${he[@]}" "$@"
+    ( cd "$(p "$HOME_DIR")" 2>/dev/null || cd /; env HOME="$(p "$HOME_DIR")" "${he[@]}" "$@" )
   else
-    runuser -u "$CUSER" -- env HOME="$(p "$HOME_DIR")" "${he[@]}" "$@"
+    ( cd "$(p "$HOME_DIR")" 2>/dev/null || cd /; runuser -u "$CUSER" -- env HOME="$(p "$HOME_DIR")" "${he[@]}" "$@" )
   fi
 }
 
@@ -519,6 +527,9 @@ PKGS=(
   # runtime for jarvisd / cindro (Qt from the AppImage; these are host-provided libs)
   qt6-qtbase qt6-qtwebsockets libsodium qrencode qrencode-libs libsecret sqlite openssl
   python3 python3-pip nodejs npm git curl jq tar xz bubblewrap socat qemu-guest-agent syncthing
+  # Node 24 runs the pinned Claude Code: Fedora 44's default Node 22 segfaults in its
+  # interactive screens (claude setup-token), so the server could never sign in.
+  nodejs24
   dbus-daemon   # dbus-run-session: KDE apps in a bot desktop get their own session bus
   # bubblewrap (above) also sandboxes hooks (E44.05); age encrypts backups (E07.04);
   # polkit lets the cindro watchdog restart exactly cindro-jarvisd.service
@@ -528,6 +539,7 @@ PKGS=(
   dolphin konsole kate okular gwenview ark breeze-icon-theme plasma-breeze kde-cli-tools
   chromium google-noto-sans-fonts dejavu-sans-fonts
   at-spi2-core tesseract tesseract-langpack-eng
+  ffmpeg-free   # video_* tools: frames and audio for watching videos (yt-dlp ships with the engine)
   libreoffice-calc libreoffice-writer libreoffice-impress libreoffice-pyuno libreoffice-gtk3
 )
 desc_packages() { echo "Fedora packages: runtime, headless Sway, desktop applications, OCR, accessibility, and office automation"; }
@@ -652,6 +664,12 @@ apply_app() {
   # ETXTBSY on its running jarvisd. A unique tree preserves rollback too.
   local installed; installed="app-$ver-${stage##*.}"
   run mv "$stage" "$(p "$OPT/$installed")" || return 1
+  # cp -a keeps the /tmp extraction's SELinux label (user_tmp_t), which systemd
+  # refuses to execute for cindro-outpost (status=203/EXEC). Relabel the release
+  # tree with the policy's labels (bin_t for its executables).
+  if [ -z "$ROOT" ] && command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled && command -v restorecon >/dev/null 2>&1; then
+    run restorecon -R "$OPT/$installed" || return 1
+  fi
   local next_link; next_link="$(p "$OPT")/.app-link-${stage##*.}"
   run ln -s "$installed" "$next_link" || return 1
   run mv -Tf "$next_link" "$(p "$OPT/app")" || return 1
@@ -840,15 +858,45 @@ managed_settings() {
 }
 EOF
 }
-desc_claude-pinned() { echo "pinned Claude Code $PINNED (npm, auto-update off) for Claude-subscription bots"; }
+desc_claude-pinned() { echo "pinned Claude Code $PINNED on Node.js $NODE_VERSION (official build, checksum-pinned; auto-update off)"; }
 check_claude-pinned() {
   [ "$WITH_CLAUDE" -eq 1 ] || return 0
+  [ "$(cat "$(p "$OPT/node/.cindro-node-version")" 2>/dev/null)" = "$NODE_VERSION" ] \
+    && [ -x "$(p "$OPT/node/bin/node")" ] || return 1
   local pj; pj="$(p "$CLAUDE_PIN_DIR/node_modules/@anthropic-ai/claude-code/package.json")"
   [ -f "$pj" ] && grep -qE "\"version\"[[:space:]]*:[[:space:]]*\"$PINNED\"" "$pj" || return 1
   [ -f "$(p /etc/claude-code/managed-settings.json)" ] \
     && [ "$(managed_settings | sha256sum)" = "$(sha256sum < "$(p /etc/claude-code/managed-settings.json)")" ]
 }
+install_official_node() {
+  # A local tarball (CINDRO_NODE_TARBALL) is used instead of the download when given;
+  # it must still match the pinned checksum.
+  local sum="${CINDRO_NODE_SHA256:-$NODE_SHA256}" name="node-$NODE_VERSION-linux-x64" tmp
+  [ "$DRY_RUN" -eq 1 ] && { run curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/$name.tar.xz"; return 0; }
+  tmp="$(mktemp -d)" || return 1
+  if [ -n "${CINDRO_NODE_TARBALL:-}" ]; then cp "$CINDRO_NODE_TARBALL" "$tmp/$name.tar.xz" || { rm -rf "$tmp"; return 1; }
+  else run curl -fsSL -o "$tmp/$name.tar.xz" "https://nodejs.org/dist/$NODE_VERSION/$name.tar.xz" || { rm -rf "$tmp"; return 1; }
+  fi
+  if [ "$(sha256sum < "$tmp/$name.tar.xz" | cut -d" " -f1)" != "$sum" ]; then
+    warn "Node.js $NODE_VERSION download does not match its pinned checksum; keeping the previous runtime"
+    rm -rf "$tmp"; return 1
+  fi
+  tar -C "$tmp" -xJf "$tmp/$name.tar.xz" || { rm -rf "$tmp"; return 1; }
+  printf '%s\n' "$NODE_VERSION" > "$tmp/$name/.cindro-node-version"
+  chmod -R u+rwX,go+rX,go-w "$tmp/$name" || { rm -rf "$tmp"; return 1; }
+  if ! { mkdir -p "$(p "$OPT")" && rm -rf "$(p "$OPT/node.new")" && mv "$tmp/$name" "$(p "$OPT/node.new")"; }; then
+    rm -rf "$tmp"; return 1
+  fi
+  rm -rf "$tmp" "$(p "$OPT/node.old")"
+  [ ! -e "$(p "$OPT/node")" ] || mv "$(p "$OPT/node")" "$(p "$OPT/node.old")" || return 1
+  mv "$(p "$OPT/node.new")" "$(p "$OPT/node")" || return 1
+  rm -rf "$(p "$OPT/node.old")"
+  if [ -z "$ROOT" ] && command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled && command -v restorecon >/dev/null 2>&1; then
+    run restorecon -R "$OPT/node" || return 1
+  fi
+}
 apply_claude-pinned() {
+  install_official_node || return 1
   run npm install --prefix "$(p "$CLAUDE_PIN_DIR")" --no-fund --no-audit --loglevel=error \
     --save-exact "@anthropic-ai/claude-code@$PINNED" || return 1
   managed_settings | install_text /etc/claude-code/managed-settings.json 0644 ""
@@ -915,13 +963,17 @@ apply_services() {
   for service in cindro-jarvisd.service cindro-outpost.service; do
     systemctl is-active --quiet "$service" 2>/dev/null && running+=("$service")
   done
-  run systemctl enable --now "${SERVICES[@]}" || return 1
+  local started=0
+  run systemctl enable --now "${SERVICES[@]}" || started=1
   if [ "${#running[@]}" -gt 0 ] && [ "$(state_get runtime.restart)" = pending ]; then
     # A still-running old daemon does not become updated merely because the
-    # symlink changed. Restart only these Core services, after helpers/units.
+    # symlink changed. Restart only these Core services, after helpers/units --
+    # even when another service failed to start, or an upgrade would leave the
+    # old jarvisd running while reporting only the unrelated failure.
     run systemctl restart "${running[@]}" || return 1
   fi
   state_set runtime.restart "done"
+  return "$started"
 }
 
 desc_pairing() { echo "print the laptop Outpost one-liner and the phone pairing QR (devices.pair_start)"; }
@@ -1001,19 +1053,26 @@ ensure_source() { # args: the original command line (for the re-exec)
   # The installer needs its bundle (units, guard, helpers, provision.py). From a
   # checkout it is right here. Piped through `curl | bash` it is not: fetch the
   # source tarball into a TEMP dir (nothing on this machine changes) and re-run
-  # from there. The repo is private, so a read-only GitHub token is needed; it is
-  # read from $CINDRO_GITHUB_TOKEN_FILE or asked for (hidden) and never put in argv.
+  # from there. A public repository is fetched anonymously; a private fork needs a
+  # read-only GitHub token, read from $CINDRO_GITHUB_TOKEN_FILE or asked for
+  # (hidden) and never put in argv.
   if [ -d "$SELF_DIR/cindro-core" ]; then SRC="$(cd "$SELF_DIR/.." && pwd)"; return 0; fi
   local repo="${CINDRO_GITHUB_REPO:-CrazyMan28/cindro}" ref="${CINDRO_REF:-${RELEASE:-main}}"
   local tokf="${CINDRO_GITHUB_TOKEN_FILE:-/root/.config/cindro/github-token}" tok="" tmp hdr
   if [ -s "$tokf" ]; then tok="$(head -n1 "$tokf")"
+  elif curl -fsSL -o /dev/null "https://api.github.com/repos/$repo/tarball/$ref" 2>/dev/null; then
+    tok=""   # public: no token needed
   elif [ -r "$TTY" ]; then
     printf 'GitHub token with read access to %s (input hidden): ' "$repo"
     IFS= read -rs tok < "$TTY" || tok=""; echo
+    [ -n "$tok" ] || die "no bundle next to the script and no GitHub token: clone the repo and run packaging/cindro-core-install.sh"
+  else
+    die "no bundle next to the script and $repo@$ref is not publicly downloadable: set CINDRO_GITHUB_TOKEN_FILE or clone the repo"
   fi
-  [ -n "$tok" ] || die "no bundle next to the script and no GitHub token: clone the repo and run packaging/cindro-core-install.sh"
   tmp="$(mktemp -d /tmp/cindro-core-src.XXXXXX)"
-  hdr="$tmp/.auth"; ( umask 077; printf 'Authorization: Bearer %s\n' "$tok" > "$hdr" )
+  hdr="$tmp/.auth"
+  ( umask 077
+    if [ -n "$tok" ]; then printf 'Authorization: Bearer %s\n' "$tok"; else printf 'Accept: application/vnd.github+json\n'; fi > "$hdr" )
   say "Fetching the installer bundle ($repo@$ref) into $tmp (temporary)..."
   curl -fsSL -H "@$hdr" "https://api.github.com/repos/$repo/tarball/$ref" -o "$tmp/src.tgz" \
     || die "could not download $repo@$ref (token without access to it?)"

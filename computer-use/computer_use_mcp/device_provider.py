@@ -37,6 +37,7 @@ class OperationRefused(PermissionError):
         "local_consent_expired": "The signed request expired before local consent could be requested.",
         "local_desktop_unavailable": "Windows desktop lending is unavailable or the interactive desktop is locked.",
         "local_control_unavailable": "This task has no active local desktop or browser control lease.",
+        "local_user_active": "The person is using the Windows computer right now, so control was not taken.",
     }
 
     def __init__(self, code: str):

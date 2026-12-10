@@ -18,8 +18,8 @@ current permission.
 | Windows-specific registrations | 51 | 51 |
 | Windows operations absent from the shared engine | 49 | 0 |
 | Windows operations with matching Linux adapter argument schemas | 0 | 49 |
-| Personal computer gateway without phone service | 68 | 125 |
-| Personal computer gateway including conditional phone | 73 | 130 |
+| Personal computer gateway without phone service | 68 | 131 |
+| Personal computer gateway including conditional phone | 73 | 136 |
 | Typed Core registry on Linux | 55 | 63 |
 | Typed Core registry on Windows | 54 | 62 |
 
@@ -88,7 +88,7 @@ these per bot, task, provider, dependency and authorization.
 | tools_screen_linux | 6 | 6 |
 | tools_todo | 7 | 0 |
 | tools_tui_ops | 5 | 0 |
-| tools_video | 6 | 0 |
+| tools_video | 6 | 6 |
 | tools_widgets | 19 | 0 |
 | tools_workflows | 4 | 0 |
 
@@ -352,12 +352,12 @@ these per bot, task, provider, dependency and authorization.
 | `tui_list_pages` | List the terminal client's CUSTOM pages (not the 20 builtins). | Standalone Linux/Windows registration subject to dependencies and policy | — | Platform-specific | Applies only to the frozen legacy terminal-client layout. | Live platform and authorized service state or explicit denial |
 | `tui_remove_page` | Remove a custom TUI page. | Standalone Linux/Windows registration subject to dependencies and policy | — | Platform-specific | Applies only to the frozen legacy terminal-client layout. | Live platform and authorized service state or explicit denial |
 | `tui_reorder_pages` | Reorder ALL custom TUI pages. `order` is the full list of custom page ids in the desired order (must include every existing one). | Standalone Linux/Windows registration subject to dependencies and policy | — | Platform-specific | Applies only to the frozen legacy terminal-client layout. | Live platform and authorized service state or explicit denial |
-| `video_analyze` | Analyze a video's STRUCTURE before extracting frames — REQUIRED for videos longer than 30s. | Standalone Linux/Windows registration subject to dependencies and policy | — | Secure adapter needed | Authorize the exact local file or source, provision optional transcode dependencies and report actual media processing. | Live platform and authorized service state or explicit denial |
-| `video_configure` | Read or change video-understanding settings (they live in Cindro Settings → Video Understanding | Standalone Linux/Windows registration subject to dependencies and policy | — | Intentionally excluded | Host video configuration and shared cache clearing remain operator work. | Live platform and authorized service state or explicit denial |
-| `video_detail` | Drill into specific MOMENTS of a video you already watched — extraction and viewing are separate so you can extract a wide net once and view a few frames at a time (binary-search style | Standalone Linux/Windows registration subject to dependencies and policy | — | Secure adapter needed | Authorize the exact local file or source, provision optional transcode dependencies and report actual media processing. | Live platform and authorized service state or explicit denial |
-| `video_info` | Get a video's metadata WITHOUT processing it — ALWAYS call this first. | Standalone Linux/Windows registration subject to dependencies and policy | — | Secure adapter needed | Authorize the exact local file or source, provision optional transcode dependencies and report actual media processing. | Live platform and authorized service state or explicit denial |
-| `video_setup` | Check the video-understanding stack: platform/GPU/RAM, ffmpeg/ffprobe, yt-dlp, every transcription backend, and the current settings. | Standalone Linux/Windows registration subject to dependencies and policy | — | Intentionally excluded | Dependency installation and global prewarming remain packaging/operator work. | Live platform and authorized service state or explicit denial |
-| `video_watch` | WATCH a video: extract frames (returned as images you can SEE) and transcribe the audio with timestamps — the main perception tool. | Standalone Linux/Windows registration subject to dependencies and policy | — | Secure adapter needed | Authorize the exact local file or source, provision optional transcode dependencies and report actual media processing. | Live platform and authorized service state or explicit denial |
+| `video_analyze` | Analyze a video's STRUCTURE before extracting frames — REQUIRED for videos longer than 30s. | Linux Core and standalone engines on Linux and Windows | `computer_use__video_analyze` | Supported | Signed own-desktop grant, current task and input lease | Live platform and authorized service state or explicit denial |
+| `video_configure` | Read or change video-understanding settings (they live in Cindro Settings → Video Understanding | Linux Core and standalone engines on Linux and Windows | `computer_use__video_configure` | Supported | Signed own-desktop grant, current task and input lease | Live platform and authorized service state or explicit denial |
+| `video_detail` | Drill into specific MOMENTS of a video you already watched — extraction and viewing are separate so you can extract a wide net once and view a few frames at a time (binary-search style | Linux Core and standalone engines on Linux and Windows | `computer_use__video_detail` | Supported | Signed own-desktop grant, current task and input lease | Live platform and authorized service state or explicit denial |
+| `video_info` | Get a video's metadata WITHOUT processing it — ALWAYS call this first. | Linux Core and standalone engines on Linux and Windows | `computer_use__video_info` | Supported | Signed own-desktop grant, current task and input lease | Live platform and authorized service state or explicit denial |
+| `video_setup` | Check the video-understanding stack: platform/GPU/RAM, ffmpeg/ffprobe, yt-dlp, every transcription backend, and the current settings. | Linux Core and standalone engines on Linux and Windows | `computer_use__video_setup` | Supported | Signed own-desktop grant, current task and input lease | Live platform and authorized service state or explicit denial |
+| `video_watch` | WATCH a video: extract frames (returned as images you can SEE) and transcribe the audio with timestamps — the main perception tool. | Linux Core and standalone engines on Linux and Windows | `computer_use__video_watch` | Supported | Signed own-desktop grant, current task and input lease | Live platform and authorized service state or explicit denial |
 | `canvas_clear` | Remove ALL canvases (clears the Canvas tab) and stop this session's live jobs so none keep running in the background. | Standalone Linux/Windows registration subject to dependencies and policy | — | Secure adapter needed | Validated conversation render_widget covers presentation. Canvas, archive, home and live-job state need typed scopes. | Live platform and authorized service state or explicit denial |
 | `canvas_del` | Delete a canvas by id (removes its card from the Canvas tab). | Standalone Linux/Windows registration subject to dependencies and policy | — | Secure adapter needed | Validated conversation render_widget covers presentation. Canvas, archive, home and live-job state need typed scopes. | Live platform and authorized service state or explicit denial |
 | `canvas_edit` | Replace a canvas's spec in place (same id). | Standalone Linux/Windows registration subject to dependencies and policy | — | Secure adapter needed | Validated conversation render_widget covers presentation. Canvas, archive, home and live-job state need typed scopes. | Live platform and authorized service state or explicit denial |
