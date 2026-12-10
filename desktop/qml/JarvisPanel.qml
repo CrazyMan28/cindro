@@ -5,6 +5,7 @@ import QtQuick.Effects
 import QtQuick.Dialogs
 import CindroSidebar
 import "WidgetState.js" as WidgetState
+import "ChatProjection.js" as ChatProjection
 
 // The full Jarvis content panel: model picker + chat transcript + composer.
 // Instantiated ONCE in Main.qml and reparented between the floating window and
@@ -25,9 +26,17 @@ Item {
     // Timestamp of the last row append -- the delegate entrance animation is gated on
     // it so only a genuinely new row fades in (see ChatDelegate.animateIn).
     property double lastAppendMs: 0
+    property int activityRevision: 0
+    property bool activityExpanded: false
+    readonly property var recentActivity: {
+        var revision = panel.activityRevision
+        if (!panel.activityExpanded || !panel.busy) return []
+        return ChatProjection.recentActivity(chatModel, 5)
+    }
     Connections {
         target: chatModel
-        function onCountChanged() { panel.lastAppendMs = Date.now() }
+        function onCountChanged() { panel.lastAppendMs = Date.now(); panel.activityRevision++ }
+        function onDataChanged() { panel.activityRevision++ }
     }
 
     // recent sessions for the in-chat "Switch" picker (bridge.sessionsListed)
@@ -42,6 +51,7 @@ Item {
     // True while the model's turn is in flight (between a sent message / first live
     // event and the turn's "final"/"error"). Drives the composer's Stop button.
     property bool busy: false
+    onBusyChanged: if (!busy) activityExpanded = false
     property bool loadingConversation: false
     // Bound to the next explicit composer send, never to another session or a
     // later queued message. Core discards old task authorization only on send.
@@ -60,6 +70,7 @@ Item {
     property string openConnectorCardId: ""
     property string pendingConnectorResizeId: ""
     onChatSessionIdChanged: {
+        activityExpanded = false
         sendNotice = ""
         replaceTaskScope = false
         projectScope = ({})
@@ -2111,29 +2122,53 @@ Item {
                 // to the streamed reply when it arrives.
                 footer: Item {
                     width: chatView.width
-                    height: panel.busy ? 58 : 0
+                    height: panel.busy ? activityFooter.implicitHeight + 12 : 0
                     visible: panel.busy
                     Behavior on height { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                    Row {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 2
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 13
-                        BotFace {
-                            anchors.verticalCenter: parent.verticalCenter
-                            size: 46
-                            bodyName: panel.botBody
-                            color: Qt.color(panel.botColour)
-                            state: "thinking"
+                    ColumnLayout {
+                        id: activityFooter
+                        width: parent.width
+                        spacing: 3
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 13
+                            BotFace {
+                                size: 46
+                                bodyName: panel.botBody
+                                color: Qt.color(panel.botColour)
+                                state: "thinking"
+                            }
+                            Text {
+                                text: Theme.detailedChat ? qsTr("Thinking…") : qsTr("Working…")
+                                color: Theme.accent
+                                opacity: 0.92
+                                font.family: Theme.fontDisplay
+                                font.pixelSize: 13
+                                font.letterSpacing: Theme.trackMid
+                            }
+                            Widgets.PillButton {
+                                objectName: "companionActivityToggle"
+                                visible: !Theme.detailedChat
+                                label: panel.activityExpanded ? qsTr("Hide activity") : qsTr("Show activity")
+                                onClicked: panel.activityExpanded = !panel.activityExpanded
+                            }
                         }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: Theme.detailedChat ? qsTr("Thinking…") : qsTr("Working…")
-                            color: Theme.accent
-                            opacity: 0.92
-                            font.family: Theme.fontDisplay
-                            font.pixelSize: 13
-                            font.letterSpacing: Theme.trackMid
+                        ColumnLayout {
+                            visible: panel.activityExpanded && !Theme.detailedChat
+                            Layout.leftMargin: 59
+                            Text { text: qsTr("Recent activity"); color: Tokens.mut; font.pixelSize: 12 }
+                            Text { visible: panel.recentActivity.length === 0; text: qsTr("No recent activity recorded."); color: Tokens.mut; font.pixelSize: 12 }
+                            Repeater {
+                                model: panel.recentActivity
+                                delegate: Text {
+                                    required property var modelData
+                                    text: modelData.label + " · " + modelData.state
+                                    color: Tokens.mut
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
                         }
                     }
                 }

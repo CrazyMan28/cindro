@@ -254,6 +254,9 @@ fun ChatScreen(
     }
 
     val visibleItems = remember(state.items, state.detailed) { state.items.filter { showChatItem(it, state.detailed) } }
+    val activityLines = remember(state.items) { recentActivity(state.items) }
+    var activityExpanded by remember(state.sessionId) { mutableStateOf(false) }
+    LaunchedEffect(state.busy) { if (!state.busy) activityExpanded = false }
     val newestId = visibleItems.lastOrNull()?.id
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     var follow by remember(state.sessionId) { mutableStateOf(true) }
@@ -436,8 +439,22 @@ fun ChatScreen(
                 }
                 if (state.partial.isNotEmpty() || state.busy) {
                     item(key = "typing") {
-                        if (state.partial.isNotEmpty()) ChatMarkdown(state.partial, Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
-                        else TypingIndicator(label = if (!state.detailed) "Working…" else if (activeTool) latestTool?.label ?: "Using a tool…" else "Preparing a response…")
+                        Column {
+                            if (state.partial.isNotEmpty()) ChatMarkdown(state.partial, Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
+                            else TypingIndicator(label = if (!state.detailed) "Working…" else if (activeTool) latestTool?.label ?: "Using a tool…" else "Preparing a response…")
+                            if (state.busy && !state.detailed) {
+                                TextButton(onClick = { activityExpanded = !activityExpanded }) {
+                                    Text(if (activityExpanded) "Hide activity" else "Show activity")
+                                }
+                                if (activityExpanded) {
+                                    Text("Recent activity", color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelMedium)
+                                    if (activityLines.isEmpty()) Text("No recent activity recorded.", color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                                    activityLines.forEach { activity ->
+                                        Text(activity, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -146,3 +146,17 @@ internal fun showChatItem(item: ChatItem, detailed: Boolean): Boolean {
         else -> true
     }
 }
+
+/** Only recorded labels and outcomes; arguments and tool output stay private. */
+internal fun recentActivity(items: List<ChatItem>, limit: Int = 5): List<String> =
+    items.asReversed().asSequence().take(200).filterIsInstance<ChatItem.ToolCall>()
+        .take(limit.coerceIn(0, 5)).toList().asReversed().map { tool ->
+        val label = tool.label?.trim()?.take(100)?.takeIf { it.isNotEmpty() } ?: "Operation"
+        val status = when {
+            tool.ok == false -> "Failed"
+            tool.ok == true -> "Completed"
+            tool.output != null -> "Recorded"
+            else -> "No result recorded"
+        }
+        "$label · $status"
+    }
