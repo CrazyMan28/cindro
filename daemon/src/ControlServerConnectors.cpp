@@ -334,7 +334,7 @@ void ControlServer::pollConnectors()
                 return;
             for (const QJsonValue &v : ConnectorBroker::normalizeIssues(QJsonDocument::fromJson(b).array())) {
                 const QJsonObject i = v.toObject();
-                m_proactive.publish(BusEvent{0, QStringLiteral("github"), QStringLiteral("github.issue.assigned"),
+                publishTrustedGithubEvent(BusEvent{0, QStringLiteral("github"), QStringLiteral("github.issue.assigned"),
                                              QStringLiteral("gh:issue:%1#%2:assigned").arg(str(i, "repo")).arg(i.value(QStringLiteral("number")).toInt()),
                                              str(i, "title"), i, 0});
             }
@@ -359,7 +359,7 @@ void ControlServer::pollConnectors()
                             const QJsonObject c = cv.toObject();
                             const QString concl = str(c, "conclusion");
                             if (concl == QStringLiteral("failure") || concl == QStringLiteral("timed_out"))
-                                m_proactive.publish(BusEvent{0, QStringLiteral("github"), QStringLiteral("github.check.failed"),
+                                publishTrustedGithubEvent(BusEvent{0, QStringLiteral("github"), QStringLiteral("github.check.failed"),
                                                              QStringLiteral("gh:check:%1:%2").arg(c.value(QStringLiteral("id")).toVariant().toString(), concl),
                                                              str(c, "name") + QStringLiteral(" on ") + title,
                                                              QJsonObject{{QStringLiteral("repo"), repo}, {QStringLiteral("conclusion"), concl},

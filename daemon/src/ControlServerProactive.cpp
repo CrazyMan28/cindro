@@ -21,12 +21,23 @@
 #include <QRegularExpression>
 #include <QTimeZone>
 #include <QTimer>
+#include <sodium.h>
 
 namespace jarvis {
 
 namespace {
 bool isHuman(const QString &a) { return a == QStringLiteral("admin") || a.startsWith(QStringLiteral("device:")); }
 QString str(const QJsonObject &o, const char *k) { return o.value(QString::fromLatin1(k)).toString(); }
+
+QByteArray githubEventAttestation(const BusEvent &event)
+{
+    QJsonObject payload = event.payload;
+    payload.remove(QStringLiteral("_cindro_attestation"));
+    return QJsonDocument(QJsonObject{{QStringLiteral("domain"), QStringLiteral("cindro.github-event.v1")},
+        {QStringLiteral("source"), event.source}, {QStringLiteral("kind"), event.kind},
+        {QStringLiteral("key"), event.key}, {QStringLiteral("subject"), event.subject},
+        {QStringLiteral("payload"), payload}, {QStringLiteral("timestamp"), event.ts}}).toJson(QJsonDocument::Compact);
+}
 
 QString videoResource(const QString &name)
 {
@@ -447,6 +458,31 @@ QJsonObject ControlServer::runBriefing(const QString &kind, const QString &nativ
 }
 
 // ---- webhook ingest (E15.08 / E45.11) ------------------------------------------
+qint64 ControlServer::publishTrustedGithubEvent(BusEvent event)
+{
+    if (event.source != QStringLiteral("github") || event.key.isEmpty()) return 0;
+    event.subject = event.subject.left(300);
+    if (event.ts <= 0) event.ts = QDateTime::currentMSecsSinceEpoch();
+    event.payload.remove(QStringLiteral("_cindro_attestation"));
+    const QByteArray signature = m_deviceReg.signWithIdentity(githubEventAttestation(event));
+    if (!signature.isEmpty())
+        event.payload.insert(QStringLiteral("_cindro_attestation"), QString::fromLatin1(signature.toBase64()));
+    // Notifications still work if identity signing is unavailable; an unsigned
+    // event is never allowed to start an autonomous investigation.
+    return m_proactive.publish(event);
+}
+
+bool ControlServer::verifyTrustedGithubEvent(const BusEvent &event) const
+{
+    const QByteArray signature = QByteArray::fromBase64(event.payload.value(QStringLiteral("_cindro_attestation")).toString().toLatin1());
+    const QByteArray key = m_deviceReg.identityPublicKey();
+    const QByteArray bytes = githubEventAttestation(event);
+    return signature.size() == crypto_sign_BYTES && key.size() == crypto_sign_PUBLICKEYBYTES &&
+        crypto_sign_verify_detached(reinterpret_cast<const unsigned char *>(signature.constData()),
+            reinterpret_cast<const unsigned char *>(bytes.constData()), static_cast<unsigned long long>(bytes.size()),
+            reinterpret_cast<const unsigned char *>(key.constData())) == 0;
+}
+
 Response ControlServer::ingestEvent(const Request &req)
 {
     const QJsonObject p = req.params;
@@ -482,7 +518,7 @@ Response ControlServer::ingestEvent(const Request &req)
         const QList<BusEvent> evs = githubWebhookEvents(ghEvent, delivery, j);
         int fresh = 0;
         for (const BusEvent &e : evs)
-            if (m_proactive.publish(e) > 0)
+            if (publishTrustedGithubEvent(e) > 0)
                 ++fresh;
         onBusPublished();
         return Response::success(req.id, QJsonObject{{QStringLiteral("accepted"), true},
@@ -563,6 +599,7 @@ void ControlServer::processCompanionInvestigations()
             event.ts <= 0 || event.ts > currentTime + 60000 || currentTime - event.ts > 6LL * 60 * 60 * 1000 ||
             event.source != QStringLiteral("github") ||
             (event.kind != QStringLiteral("github.check.failed") && event.kind != QStringLiteral("github.issue.assigned")) ||
+            !verifyTrustedGithubEvent(event) ||
             !m_broker.refusal(bot.id, QStringLiteral("github.read")).isEmpty())
             return false;
         const QString repo = event.payload.value(QStringLiteral("repo")).toString();

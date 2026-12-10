@@ -168,6 +168,8 @@ async def smoke(d):
     failed = [e for e in ev if e["kind"] == "github.check.failed"]
     ok(len(assigned) == 1 and assigned[0]["subject"] == "Fix the lag spike", "a new assigned issue becomes ONE event", ev)
     ok(len(failed) == 1, "a failing check on a watched PR becomes one event", failed)
+    ok(all(e.get("payload", {}).get("_cindro_attestation") for e in assigned + failed),
+       "authenticated GitHub polling attests each stored signal", assigned + failed)
     body = json.dumps({"action": "assigned", "issue": {"number": 12, "title": "Fix the lag spike"},
                        "repository": {"full_name": "sam/voidcraft"}})
     sig = "sha256=" + hmac.new(b"whsec", body.encode(), hashlib.sha256).hexdigest()

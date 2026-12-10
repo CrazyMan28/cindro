@@ -87,7 +87,7 @@ async def run(binary):
         await admin.call('proactive.set', {'quiet_start':'', 'quiet_end':''})
         await admin.call('bots.preferences.set', {'id':bot, 'preferences':{'proactivity':'proactive'}})
         await asyncio.sleep(1)
-        ok(await turn_count() == 0, 'an old queued signal is discarded instead of triggering stale work')
+        ok(await turn_count() == 0, 'a queued signal with an altered old timestamp is discarded')
         await admin.call('proactive.set', {'tz':'UTC', 'quiet_start':hm(minute - 1), 'quiet_end':hm(minute + 2)})
         await emit(109)
         await admin.call('bots.preferences.set', {'id':bot, 'preferences':{'github_events':'off'}})
@@ -95,6 +95,23 @@ async def run(binary):
         await admin.call('bots.preferences.set', {'id':bot, 'preferences':{'github_events':'on'}})
         await asyncio.sleep(1)
         ok(await turn_count() == 0, 'turning off the subscription discards its queued signal')
+        await admin.call('proactive.set', {'tz':'UTC', 'quiet_start':hm(minute - 1), 'quiet_end':hm(minute + 2)})
+        await emit(110)
+        with sqlite3.connect(Path(d.home, '.local/share/jarvis/proactive.db')) as db:
+            payload = json.loads(db.execute("SELECT payload FROM bus_events WHERE key=?", ('gh:check:110:failure',)).fetchone()[0])
+            db.execute("UPDATE bus_events SET subject='Altered after authentication' WHERE key=?", ('gh:check:110:failure',))
+        await admin.call('proactive.set', {'quiet_start':'', 'quiet_end':''})
+        await admin.call('bots.preferences.set', {'id':bot, 'preferences':{'proactivity':'proactive'}})
+        await asyncio.sleep(1)
+        ok(bool(payload.get('_cindro_attestation')) and await turn_count() == 0,
+           'a saved GitHub event modified after authentication cannot wake the bot')
+        with sqlite3.connect(Path(d.home, '.local/share/jarvis/proactive.db')) as db:
+            db.execute("INSERT INTO bus_events(source,kind,key,subject,payload,ts) VALUES(?,?,?,?,?,?)",
+                       ('github', 'github.check.failed', 'forged-fixture', 'Forged',
+                        json.dumps({'repo':'example/project', 'conclusion':'failure'}), int(time.time() * 1000)))
+        await emit(111, repo='other/repo')
+        await asyncio.sleep(1)
+        ok(await turn_count() == 0, 'an unsigned forged stored event cannot wake the bot')
         await admin.call('bots.preferences.set', {'id':bot, 'preferences':{'investigation_budget':'low'}})
         # Seed a completed wake inside the rolling 24-hour budget but outside cooldown.
         with sqlite3.connect(Path(d.home, '.local/share/jarvis/proactive.db')) as db:

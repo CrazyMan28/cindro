@@ -2022,6 +2022,8 @@ private:
     void noteTurnDone(const QString &sid, const NormalizedBrainEvent &ev);
     QJsonObject runBriefing(const QString &kind, const QString &nativeSession = {});
     Response ingestEvent(const Request &req);
+    qint64 publishTrustedGithubEvent(BusEvent event);
+    bool verifyTrustedGithubEvent(const BusEvent &event) const;
     QList<BusEvent> githubWebhookEvents(const QString &ghEvent, const QString &delivery, const QJsonObject &j);
     void onBusPublished();
     void processCompanionInvestigations();
