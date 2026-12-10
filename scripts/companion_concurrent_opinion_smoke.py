@@ -45,6 +45,9 @@ async def run(binary):
         phone, _, _, _ = await pair_device(daemon, admin, 'opinion-phone')
         bot = (await admin.call('bots.hire', {'bot': {'name':'Opinion companion'}}))['bot']['id']
         sid = (await admin.call('bots.standing', {'id':bot}))['session_id']
+        memory = await admin.call('memory.add', {'text':'The user likes ships painted cobalt', 'kind':'preference'})
+        private_memory = await admin.call('memory.add', {'text':'Private ship plans for another bot', 'kind':'fact', 'owner':'different-bot', 'private':True})
+        business_memory = await admin.call('memory.add', {'text':'Private ship business strategy', 'kind':'fact', 'domain':'business'})
         own = await admin.call('task.create', {'title':'Private own title', 'prompt':'Private own prompt',
             'owner_agent':bot, 'spec':{'not_before':int(time.time() * 1000) + 60000}})
         other = await admin.call('task.create', {'title':'Private other title', 'prompt':'Private other prompt',
@@ -106,7 +109,8 @@ async def run(binary):
            'features.hooks=false' in sidecar_thread.get('args', []) and 'web_search="disabled"' in sidecar_thread.get('args', []) and
            'mcp_servers={}' in sidecar_thread.get('args', []) and
            own.get('id', '!missing') in context and other.get('id', '!missing') not in context and 'Private' not in context and
-           'worker_report' in context and 'A worker reported a discovery' in context,
+           'worker_report' in context and 'A worker reported a discovery' in context and
+           memory.get('id') and private_memory.get('id') and business_memory.get('id') and 'ships painted cobalt' in context,
            'paired opinion receives one isolated tool-free reply without changing active or queued work',
            (sent, again, answers, starts, sidecar_thread))
         ok(any(row.get('agent') == bot and row.get('in_tokens', 0) >= 1 for row in usage.get('rows', [])),
@@ -136,6 +140,30 @@ async def run(binary):
         greeted = await wait_for(greeting_reply, 15)
         ok(greeting.get('disposition') == 'conversing' and len(greeted or []) == 1 and
            greeted[0].get('text', '').startswith('reply '), 'a casual greeting can be answered while work continues', (greeting, greeted))
+        sensitive = await admin.call('memory.add', {'text':'The user likes green ships', 'kind':'preference'})
+        mem_id = str(uuid.uuid4())
+        mem_turn = await phone.call('session.send', {'session_id':sid, 'text':'What do you think about green ships?',
+            'request_id':mem_id, 'client_message_id':mem_id})
+        edited = await admin.call('memory.edit', {'id':sensitive.get('id'), 'text':'The user now likes red ships'})
+        async def memory_reply():
+            history = (await admin.call('session.history', {'session_id':sid, 'since_seq':-1})).get('events', [])
+            return [row.get('ev', {}) for row in history if row.get('ev', {}).get('message_id') == 'companion-response:' + mem_id]
+        memory_notice = await wait_for(memory_reply, 15)
+        ok(mem_turn.get('disposition') == 'conversing' and '__error__' not in edited and len(memory_notice or []) == 1 and
+           "couldn't safely" in memory_notice[0].get('text', ''),
+           'a reply based on an edited memory is suppressed', (mem_turn, edited, memory_notice))
+        shared = await admin.call('memory.add', {'text':'Turquoise vessels are the preferred design', 'kind':'fact', 'owner':'different-bot'})
+        revoke_id = str(uuid.uuid4())
+        memory_turn = await phone.call('session.send', {'session_id':sid, 'text':'What do you think about turquoise vessels?',
+            'request_id':revoke_id, 'client_message_id':revoke_id})
+        unshared = await admin.call('memory.share', {'id':shared.get('id'), 'shared':False})
+        async def unshared_reply():
+            history = (await admin.call('session.history', {'session_id':sid, 'since_seq':-1})).get('events', [])
+            return [row.get('ev', {}) for row in history if row.get('ev', {}).get('message_id') == 'companion-response:' + revoke_id]
+        unshared_notice = await wait_for(unshared_reply, 15)
+        ok(memory_turn.get('disposition') == 'conversing' and unshared.get('ok') is True and len(unshared_notice or []) == 1 and
+           "couldn't safely" in unshared_notice[0].get('text', ''),
+           'revoking access to a memory suppresses an in-flight reply', (memory_turn, unshared, unshared_notice))
         ambiguous = await admin.call('session.send', {'session_id':sid, 'text':'What do you think about the ship? Also stop the task?'})
         mixed = await admin.call('session.send', {'session_id':sid, 'text':'What do you think about the ship and cancel the task?'})
         mixed_general = await admin.call('session.send', {'session_id':sid, 'text':'What is a ship and delete the task?'})

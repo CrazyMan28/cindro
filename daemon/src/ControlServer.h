@@ -1429,6 +1429,7 @@ private:
         QString requestId, author, proof, text, botId, identityHash, brainType, model, provider, authRef, reply;
         QPointer<Brain> brain;
         bool failed = false;
+        QJsonObject memoryProofs;
     };
     QHash<QString, CompanionConversation> m_companionConversations;
     QSet<Brain *> m_retiringCompanionBrains;
