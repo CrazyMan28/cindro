@@ -877,7 +877,7 @@ bool KanbanStore::finishRunningInvestigation(const QString &id, const QString &s
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("UPDATE work_queue SET status=?,result=?,updated=?,ended=? WHERE id=? AND session_id=? AND status='running'"));
     q.addBindValue(confirmed ? QStringLiteral("done") : QStringLiteral("execution_unconfirmed"));
-    q.addBindValue(confirmed ? result : QString());
+    q.addBindValue(confirmed ? nn(result) : QStringLiteral(""));
     q.addBindValue(now);
     q.addBindValue(confirmed ? now : 0);
     q.addBindValue(id);

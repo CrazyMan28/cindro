@@ -1901,6 +1901,8 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
                 complete(Response::failure(0, QStringLiteral("forbidden"), QStringLiteral("Access changed before the connector replied.")));
                 return;
             }
+            if (proactive && result.ok)
+                m_investigationEvidenceRead.insert(sid);
             complete(result);
         };
         QScopedValueRollback<ReplyCtx> keep(m_replyCtx, reply);

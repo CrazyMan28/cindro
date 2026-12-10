@@ -7,6 +7,7 @@
 #include "ControlServer.h"
 
 #include "jarvis/Brain.h"
+#include "jarvis/ActionCanon.h"
 #include "jarvis/Config.h"
 #include "jarvis/DataPaths.h"
 #include "jarvis/Redactor.h"
@@ -483,6 +484,19 @@ bool ControlServer::verifyTrustedGithubEvent(const BusEvent &event) const
             reinterpret_cast<const unsigned char *>(key.constData())) == 0;
 }
 
+bool ControlServer::matchesInvestigationTask(const WorkItem &task, const BusEvent &event) const
+{
+    const QJsonObject record = task.spec.value(QStringLiteral("proactive_event")).toObject();
+    return task.type == QStringLiteral("agent") &&
+        task.idempotencyKey == QStringLiteral("companion-event:%1:%2").arg(task.ownerAgent).arg(event.seq) &&
+        record.value(QStringLiteral("source")) == event.source &&
+        record.value(QStringLiteral("sequence")).toInteger() == event.seq &&
+        record.value(QStringLiteral("kind")) == event.kind &&
+        record.value(QStringLiteral("repo")) == event.payload.value(QStringLiteral("repo")) &&
+        record.value(QStringLiteral("sha")) == event.payload.value(QStringLiteral("sha")) &&
+        record.value(QStringLiteral("number")) == event.payload.value(QStringLiteral("number"));
+}
+
 bool ControlServer::proactiveToolAllowed(const QString &sessionId, const QString &name, const QJsonObject &args)
 {
     const auto intent = effectiveIntent(sessionId);
@@ -491,14 +505,21 @@ bool ControlServer::proactiveToolAllowed(const QString &sessionId, const QString
     if (scope.isEmpty() && active == m_activeCompanionInvestigations.constEnd()) return true;
     if (scope.isEmpty() || active == m_activeCompanionInvestigations.constEnd() ||
         intent.trigger != QStringLiteral("event") || active->first != scope.value(QStringLiteral("bot")).toString() ||
-        active->second != scope.value(QStringLiteral("event_seq")).toInteger()) return false;
+        active->second != scope.value(QStringLiteral("event_seq")).toInteger() ||
+        m_activeInvestigationTasks.value(sessionId) != scope.value(QStringLiteral("task_id")).toString()) return false;
     const auto bot = m_team.bot(active->first);
     const auto session = m_store.get(sessionId);
     const auto prefs = m_team.companionPreferencesChecked(active->first);
     const auto event = m_proactive.event(active->second);
     const auto connection = m_broker.connection(QStringLiteral("github"));
+    const auto task = m_kanban.get(scope.value(QStringLiteral("task_id")).toString());
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (!bot || bot->archived || !session || session->standingBotId != bot->id || intent.actor != bot->id ||
+        !task || task->status != QStringLiteral("running") || task->sessionId != sessionId || task->ownerAgent != bot->id ||
+        !event || !matchesInvestigationTask(*task, *event) ||
+        scope.value(QStringLiteral("task_fingerprint")).toString() != ActionCanon::hash(QJsonArray{
+            task->id, task->ownerAgent, task->sessionId, task->title, task->prompt, task->type,
+            task->priority, task->spec, task->budget, task->idempotencyKey}) ||
         !prefs || !event || !connection || connection->status != QStringLiteral("connected") ||
         (prefs->value(QStringLiteral("proactivity")) != QStringLiteral("proactive") &&
          prefs->value(QStringLiteral("proactivity")) != QStringLiteral("highly_proactive")) ||
@@ -738,9 +759,39 @@ void ControlServer::processCompanionInvestigations()
             if (sha.match(head).hasMatch()) data.insert(QStringLiteral("sha"), head);
             const int number = event->payload.value(QStringLiteral("number")).toInt();
             if (number > 0) data.insert(QStringLiteral("number"), number);
+            TaskSpec task;
+            task.title = event->kind == QStringLiteral("github.check.failed")
+                ? QStringLiteral("Investigate failed GitHub check") : QStringLiteral("Investigate assigned GitHub issue");
+            task.prompt = QStringLiteral("Retrieve the authorized GitHub event evidence and report the finding or any limitation.");
+            task.ownerAgent = bot.id;
+            task.idempotencyKey = QStringLiteral("companion-event:%1:%2").arg(bot.id).arg(sequence);
+            task.spec = {{QStringLiteral("proactive_event"), QJsonObject{
+                {QStringLiteral("source"), QStringLiteral("github")}, {QStringLiteral("sequence"), sequence},
+                {QStringLiteral("kind"), event->kind}, {QStringLiteral("repo"), event->payload.value(QStringLiteral("repo"))},
+                {QStringLiteral("sha"), event->payload.value(QStringLiteral("sha"))},
+                {QStringLiteral("number"), event->payload.value(QStringLiteral("number"))}}},
+                {QStringLiteral("completion_criteria"), QStringLiteral("Retrieve the authorized evidence and report the finding; otherwise the outcome is unconfirmed.")}};
+            task.budget = {{QStringLiteral("provider_turns"), 1}, {QStringLiteral("wake_limit"), dailyLimit}};
+            bool existed = false;
+            const QString taskId = m_kanban.createRunningInvestigation(task, sid, &existed);
+            if (taskId.isEmpty() || existed) {
+                m_proactive.finishInvestigation(bot.id, sequence, false);
+                reportUnconfirmedInvestigations();
+                break;
+            }
+            broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), taskId}});
+            data.insert(QStringLiteral("task_id"), taskId);
+            data.insert(QStringLiteral("objective"), task.prompt);
+            data.insert(QStringLiteral("completion_criteria"), task.spec.value(QStringLiteral("completion_criteria")));
             m_activeCompanionInvestigations.insert(sid, qMakePair(bot.id, sequence));
+            m_activeInvestigationTasks.insert(sid, taskId);
             const bool sent = sendStructuredTurn(sid, QJsonArray{data}, &err);
             if (!sent && m_activeCompanionInvestigations.remove(sid)) {
+                m_activeInvestigationTasks.remove(sid);
+                m_investigationStartSeq.remove(sid);
+                m_investigationEvidenceRead.remove(sid);
+                if (m_kanban.finishRunningInvestigation(taskId, sid, {}, false))
+                    broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), taskId}});
                 m_proactive.finishInvestigation(bot.id, sequence, false);
                 reportUnconfirmedInvestigations();
             }

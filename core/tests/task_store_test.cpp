@@ -408,6 +408,11 @@ int main(int argc, char **argv)
               proactive.get(completed)->status == QStringLiteral("done") &&
               proactive.get(completed)->result == QStringLiteral("Evidence reviewed"),
               "only the matching running execution can record its result");
+        item.idempotencyKey = QStringLiteral("event:44:bot-a");
+        const QString uncertain = proactive.createRunningInvestigation(item, QStringLiteral("session-a"));
+        check(proactive.finishRunningInvestigation(uncertain, QStringLiteral("session-a"), {}, false) &&
+              proactive.get(uncertain)->status == QStringLiteral("execution_unconfirmed"),
+              "an unsuccessful handoff records an unconfirmed outcome without a result");
     }
 
     if (g_failures == 0)

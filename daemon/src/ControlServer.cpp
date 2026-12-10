@@ -4629,6 +4629,7 @@ void ControlServer::finishTaskStop(const QString &sessionId)
 
 void ControlServer::onTurnFinished(const QString &sessionId)
 {
+    const bool finishedInvestigation = m_activeCompanionInvestigations.contains(sessionId);
     QTimer::singleShot(0, this, [this] { retryLiveRevisions(); });
 #ifdef Q_OS_LINUX
     if (!m_actions.hasWaiting(sessionId)) {
@@ -4641,6 +4642,8 @@ void ControlServer::onTurnFinished(const QString &sessionId)
     }
 #endif
     finishStructuredTurn(sessionId);
+    if (finishedInvestigation)
+        m_toolLoopFollowups.remove(sessionId); // the event authorized exactly one provider turn
     // A suspended Action retains its task's lease until the continuation.
     // Once the task has no outstanding work, hand the real device back even
     // if the model omitted its explicit end tool.
@@ -4719,7 +4722,7 @@ void ControlServer::onTurnFinished(const QString &sessionId)
     // worth persisting to long-term memory. Top-level sessions only (subagent
     // turns are isolated task runs) and strictly opt-in.
     if (auto r = m_store.get(sessionId);
-        r && r->parentSessionId.isEmpty()
+        r && !finishedInvestigation && r->parentSessionId.isEmpty()
         && m_settings.selfImprove() == QStringLiteral("on")) {
         firePostTurnReview(sessionId);
     }
@@ -4728,7 +4731,7 @@ void ControlServer::onTurnFinished(const QString &sessionId)
     // and the continuation budget allows, re-wake the session so it keeps
     // working unattended. Deferred one tick so the brain fully settles first.
     if (auto r = m_store.get(sessionId);
-        r && r->parentSessionId.isEmpty()
+        r && !finishedInvestigation && r->parentSessionId.isEmpty()
         && m_settings.autoContinue() != QStringLiteral("off")
         && !m_actions.hasWaiting(sessionId)
         && !r->goals.trimmed().isEmpty()
@@ -6422,7 +6425,15 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // swallowed in onBrainEvent.
     m_cardPresentedThisTurn.remove(sessionId);
     m_turnAnnounced.insert(sessionId);
-    publishLifecycleEvent(sessionId, NormalizedBrainEvent::turnStarted());
+    const int announcedSeq = publishLifecycleEvent(sessionId, NormalizedBrainEvent::turnStarted());
+    if (m_activeInvestigationTasks.contains(sessionId)) {
+        if (announcedSeq < 0) {
+            m_turnAnnounced.remove(sessionId);
+            if (err) *err = QStringLiteral("Could not record the investigation turn boundary.");
+            return false;
+        }
+        m_investigationStartSeq.insert(sessionId, announcedSeq);
+    }
 
     if (canonical || managedWorker) {
         QString taskId;
@@ -12736,6 +12747,12 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
     const auto w = m_kanban.get(id);
     if (!w)
         return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("unknown task"));
+    if ((w->spec.value(QStringLiteral("proactive_event")).isObject() ||
+         w->idempotencyKey.startsWith(QStringLiteral("companion-event:"))) &&
+        (m == QStringLiteral("task.resume") || m == QStringLiteral("task.retry") ||
+         m == QStringLiteral("task.reassign") || m == QStringLiteral("task.revise")))
+        return Response::failure(req.id, QStringLiteral("not_available"),
+            QStringLiteral("This event-scoped investigation cannot be restarted as an ordinary task. Create a new task if further work is needed."));
     if (m == QStringLiteral("task.get"))
         return okTask(id);
     if (m == QStringLiteral("task.events") || m == QStringLiteral("task.audit")) {
@@ -13343,6 +13360,13 @@ void ControlServer::startOrResumeTask(const WorkItem &item)
     const auto current = m_kanban.get(item.id);
     if (!current || current->status != QStringLiteral("running"))
         return;
+    if (current->spec.value(QStringLiteral("proactive_event")).isObject() ||
+        current->idempotencyKey.startsWith(QStringLiteral("companion-event:"))) {
+        if (m_kanban.updateStatus(item.id, QStringLiteral("blocked"), {},
+            QStringLiteral("This investigation needs a new authorized event before it can run again.")))
+            broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), item.id}});
+        return;
+    }
     const auto revisions = m_kanban.contextRevisions(item.id);
     bool complete = revisions && revisions->size() == current->contextRevision;
     QJsonArray additions;
@@ -19577,16 +19601,23 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
     if (investigation != m_activeCompanionInvestigations.constEnd()) {
         const auto event = m_proactive.event(investigation->second);
         const auto connection = m_broker.connection(QStringLiteral("github"));
+        const QString investigationTask = m_activeInvestigationTasks.value(sessionId);
+        const auto task = m_kanban.get(investigationTask);
         if (trigger != QStringLiteral("event") || !bot || bot->id != investigation->first || !event ||
-            !verifyTrustedGithubEvent(*event) || !connection || connection->created <= 0) {
+            !verifyTrustedGithubEvent(*event) || !connection || connection->created <= 0 || !task ||
+            task->status != QStringLiteral("running") || task->sessionId != sessionId || task->ownerAgent != bot->id ||
+            !matchesInvestigationTask(*task, *event)) {
             m_intents.remove(sessionId);
             return;
         }
-        e.proactiveScope = {{QStringLiteral("event_seq"), event->seq},
+        e.proactiveScope = {{QStringLiteral("event_seq"), event->seq}, {QStringLiteral("task_id"), investigationTask},
             {QStringLiteral("bot"), bot->id}, {QStringLiteral("repo"), event->payload.value(QStringLiteral("repo"))},
             {QStringLiteral("kind"), event->kind}, {QStringLiteral("sha"), event->payload.value(QStringLiteral("sha"))},
             {QStringLiteral("number"), event->payload.value(QStringLiteral("number"))},
             {QStringLiteral("account"), connection->account}, {QStringLiteral("connection_since"), connection->created}};
+        e.proactiveScope.insert(QStringLiteral("task_fingerprint"), ActionCanon::hash(QJsonArray{
+            task->id, task->ownerAgent, task->sessionId, task->title, task->prompt, task->type,
+            task->priority, task->spec, task->budget, task->idempotencyKey}));
         e.bounds.repos = {event->payload.value(QStringLiteral("repo")).toString()};
         e.allowedSideEffects.clear();
     }

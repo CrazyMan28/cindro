@@ -160,6 +160,13 @@ async def run(binary):
         async def first_turn(): return await turn_count() == 1
         ok(first.get('accepted') is True and bool(await wait_for(first_turn, 20)),
            'a signed watched event wakes the subscribed authorized bot', first)
+        tasks = (await admin.call('task.list', {'limit':200})).get('tasks', [])
+        investigations = [task for task in tasks if task.get('owner_agent') == bot
+                          and task.get('spec', {}).get('proactive_event', {}).get('kind') == 'github.check.failed']
+        ok(len(investigations) == 1 and investigations[0].get('status') == 'running'
+           and investigations[0].get('session_id') == standing,
+           'the wake creates one durable owned investigation task', investigations)
+        task_id = investigations[0]['id'] if investigations else ''
         auth = await admin.call('mcp.gateway.token', {'session_id':standing})
         offered = await catalog(auth)
         ok(offered == {'native__github_checks'}, 'discovery exposes only the scoped check tool', offered)
@@ -171,6 +178,22 @@ async def run(binary):
            and all(isinstance(value, str) for value in (other_repo, other_sha, unrelated)),
            'the signed event permits only the triggering repository and commit evidence',
            (allowed, other_repo, other_sha, unrelated))
+        with sqlite3.connect(Path(d.home, '.local/share/jarvis/jarvis.db')) as db:
+            original_spec = db.execute('SELECT spec_json FROM work_queue WHERE id=?', (task_id,)).fetchone()[0]
+            changed_spec = json.loads(original_spec)
+            changed_spec['proactive_event']['repo'] = 'other/repo'
+            db.execute('UPDATE work_queue SET spec_json=? WHERE id=?', (json.dumps(changed_spec), task_id))
+        altered = await call(auth, 'github_checks', {'repo':'example/project', 'sha':'a' * 40})
+        with sqlite3.connect(Path(d.home, '.local/share/jarvis/jarvis.db')) as db:
+            db.execute('UPDATE work_queue SET spec_json=? WHERE id=?', (original_spec, task_id))
+        ok(isinstance(altered, str), 'an altered task event record cannot authorize a read', altered)
+        with sqlite3.connect(Path(d.home, '.local/share/jarvis/jarvis.db')) as db:
+            original_prompt = db.execute('SELECT prompt FROM work_queue WHERE id=?', (task_id,)).fetchone()[0]
+            db.execute('UPDATE work_queue SET prompt=? WHERE id=?', ('Modified objective', task_id))
+        altered_objective = await call(auth, 'github_checks', {'repo':'example/project', 'sha':'a' * 40})
+        with sqlite3.connect(Path(d.home, '.local/share/jarvis/jarvis.db')) as db:
+            db.execute('UPDATE work_queue SET prompt=? WHERE id=?', (original_prompt, task_id))
+        ok(isinstance(altered_objective, str), 'an altered task objective cannot reuse the signed authority', altered_objective)
         server.block = True
         pending = asyncio.create_task(call(auth, 'github_checks', {'repo':'example/project', 'sha':'a' * 40}))
         reached = await asyncio.to_thread(server.waiting.wait, 5)
@@ -198,6 +221,12 @@ async def run(binary):
         admin = await control(d)
         await asyncio.sleep(3)
         ok(await turn_count() == 1, 'a claimed investigation is not replayed after a crash')
+        interrupted_task = await admin.call('task.get', {'id':task_id})
+        resumed = await admin.call('task.resume', {'id':task_id})
+        retried = await admin.call('task.retry', {'id':task_id})
+        ok(interrupted_task.get('task', {}).get('status') == 'execution_unconfirmed'
+           and '__error__' in resumed and '__error__' in retried,
+           'the interrupted task is unconfirmed and cannot escape through resume or retry', interrupted_task)
         recovered_auth = await admin.call('mcp.gateway.token', {'session_id':standing})
         recovered = await call(recovered_auth, 'github_checks', {'repo':'example/project', 'sha':'a' * 40})
         ok(isinstance(recovered, str) and not await catalog(recovered_auth),
@@ -242,6 +271,8 @@ async def run(binary):
             if saved_intent is not None: intent_path.write_bytes(saved_intent)
         issue_bot = (await admin.call('bots.hire', {'bot':{'name':'Issue Fixture'}}))['bot']['id']
         issue_sid = (await admin.call('bots.standing', {'id':issue_bot}))['session_id']
+        await admin.call('settings.set', {'patch':{'auto_continue':'capped'}})
+        await admin.call('session.set_goals', {'session_id':issue_sid, 'goals':'A separate saved goal'})
         await admin.call('connector.grant', {'bot':issue_bot, 'scope':'github.read'})
         await admin.call('bots.preferences.set', {'id':issue_bot, 'preferences':{'github_events':'on', 'proactivity':'reactive'}})
         await admin.call('bots.preferences.set', {'id':issue_bot, 'preferences':{'proactivity':'proactive'}})
@@ -260,6 +291,50 @@ async def run(binary):
         ok(bool(ready) and isinstance(issue_read, dict) and issue_read.get('issue', {}).get('number') == 12
            and isinstance(other_issue, str) and await catalog(issue_auth) == {'native__github_issue'},
            'an assigned issue investigation is limited to that exact issue', (issue_read, other_issue))
+        async def completed_issue():
+            rows = (await admin.call('task.list', {'limit':200})).get('tasks', [])
+            return next((task for task in rows if task.get('owner_agent') == issue_bot
+                         and task.get('status') == 'done'), None)
+        completed = await wait_for(completed_issue, 20)
+        ok(bool(completed) and completed.get('result', '').startswith('reply '),
+           'a completed investigation records this turn’s actual reply', completed)
+        await asyncio.sleep(1)
+        issue_history = await admin.call('session.history', {'session_id':issue_sid, 'since_seq':-1})
+        ok(sum(e.get('ev', {}).get('kind') == 'turn_started' for e in issue_history.get('events', [])) == 1,
+           'a saved goal does not add an unauthorized investigation turn')
+        await admin.call('settings.set', {'patch':{'auto_continue':'off'}})
+        stop_bot = (await admin.call('bots.hire', {'bot':{'name':'Stop Fixture'}}))['bot']['id']
+        stop_sid = (await admin.call('bots.standing', {'id':stop_bot}))['session_id']
+        await admin.call('connector.grant', {'bot':stop_bot, 'scope':'github.read'})
+        await admin.call('bots.preferences.set', {'id':stop_bot, 'preferences':{'github_events':'on', 'proactivity':'reactive'}})
+        await admin.call('bots.preferences.set', {'id':stop_bot, 'preferences':{'proactivity':'proactive'}})
+        await emit(121)
+        async def active_stop_task():
+            rows = (await admin.call('task.list', {'limit':200})).get('tasks', [])
+            return next((task for task in rows if task.get('owner_agent') == stop_bot and task.get('status') == 'running'), None)
+        stopping = await wait_for(active_stop_task, 20)
+        stop_result = await admin.call('task.cancel', {'id':stopping['id']}) if stopping else {}
+        async def stopped_task():
+            if not stopping: return None
+            task = (await admin.call('task.get', {'id':stopping['id']})).get('task', {})
+            return task if task.get('status') in ('cancelled', 'stop_unconfirmed_cancel') else None
+        stopped = await wait_for(stopped_task, 20)
+        ok(bool(stopped) and stopped.get('status') == 'cancelled' and not stopped.get('result')
+           and '__error__' not in stop_result,
+           'stopping a proactive investigation never records a completed result', (stop_result, stopped))
+        no_read_bot = (await admin.call('bots.hire', {'bot':{'name':'No Evidence Fixture'}}))['bot']['id']
+        await admin.call('bots.standing', {'id':no_read_bot})
+        await admin.call('connector.grant', {'bot':no_read_bot, 'scope':'github.read'})
+        await admin.call('bots.preferences.set', {'id':no_read_bot, 'preferences':{'github_events':'on', 'proactivity':'reactive'}})
+        await admin.call('bots.preferences.set', {'id':no_read_bot, 'preferences':{'proactivity':'proactive'}})
+        await emit(122)
+        async def no_read_result():
+            rows = (await admin.call('task.list', {'limit':200})).get('tasks', [])
+            return next((task for task in rows if task.get('owner_agent') == no_read_bot
+                         and task.get('status') in ('done', 'execution_unconfirmed')), None)
+        no_read = await wait_for(no_read_result, 20)
+        ok(bool(no_read) and no_read.get('status') == 'execution_unconfirmed' and not no_read.get('result'),
+           'a provider reply without a successful evidence read is unconfirmed', no_read)
     except Exception as exc:
         import traceback
         traceback.print_exc()

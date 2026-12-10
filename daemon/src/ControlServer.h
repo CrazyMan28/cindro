@@ -2024,6 +2024,7 @@ private:
     Response ingestEvent(const Request &req);
     qint64 publishTrustedGithubEvent(BusEvent event);
     bool verifyTrustedGithubEvent(const BusEvent &event) const;
+    bool matchesInvestigationTask(const WorkItem &task, const BusEvent &event) const;
     bool proactiveToolAllowed(const QString &sessionId, const QString &name, const QJsonObject &args);
     QList<BusEvent> githubWebhookEvents(const QString &ghEvent, const QString &delivery, const QJsonObject &j);
     void onBusPublished();
@@ -2031,6 +2032,9 @@ private:
     void reportUnconfirmedInvestigations();
     bool m_processingCompanionInvestigations = false;
     QHash<QString, QPair<QString, qint64>> m_activeCompanionInvestigations;
+    QHash<QString, QString> m_activeInvestigationTasks;
+    QHash<QString, int> m_investigationStartSeq;
+    QSet<QString> m_investigationEvidenceRead;
     QJsonObject commandCenter();
     std::optional<Response> maybeProposeWrite(const Request &req);
 

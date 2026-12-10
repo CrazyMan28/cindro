@@ -834,8 +834,58 @@ void ControlServer::finishStructuredTurn(const QString &sid)
     if (events.isEmpty())
         return;
     const bool canceled = m_userStopped.contains(sid) || m_emergency.isEngaged();
-    const bool failed = m_structuredTurnErrors.remove(sid) || canceled;
+    bool failed = m_structuredTurnErrors.remove(sid) || canceled;
+    const auto intent = effectiveIntent(sid);
+    const QJsonObject scope = intent.proactiveScope;
+    const QString evidenceTool = scope.value(QStringLiteral("kind")) == QStringLiteral("github.check.failed")
+        ? QStringLiteral("native__github_checks") : QStringLiteral("native__github_issue");
+    const QJsonObject evidenceArgs{{QStringLiteral("repo"), scope.value(QStringLiteral("repo"))},
+        {QStringLiteral("sha"), scope.value(QStringLiteral("sha"))},
+        {QStringLiteral("number"), scope.value(QStringLiteral("number"))}};
+    bool stillAuthorized = !scope.isEmpty() && proactiveToolAllowed(sid, evidenceTool, evidenceArgs);
+    if (stillAuthorized) {
+        const auto row = m_store.get(sid);
+        if (!row) stillAuthorized = false;
+        else {
+            const QString method = evidenceTool == QStringLiteral("native__github_checks")
+                ? QStringLiteral("github.checks.read") : QStringLiteral("github.issues.read");
+            auto action = nativeToolAction(*row, method, evidenceArgs);
+            action.source = QStringLiteral("event");
+            action.target = QStringLiteral("repo:") + scope.value(QStringLiteral("repo")).toString();
+            action.verifiedNativeScope = false;
+            stillAuthorized = decideAction(action, sid, true).decision == QStringLiteral("allow");
+        }
+    }
     const auto investigation = m_activeCompanionInvestigations.take(sid);
+    const QString taskId = m_activeInvestigationTasks.take(sid);
+    const int startSeq = m_investigationStartSeq.value(sid, -1);
+    m_investigationStartSeq.remove(sid);
+    const bool evidenceRead = m_investigationEvidenceRead.remove(sid) > 0;
+    if (!taskId.isEmpty()) {
+        bool more = false;
+        QString result;
+        if (startSeq >= 0 && !failed) {
+            for (const auto &event : m_store.eventsSince(sid, startSeq, 5000, &more)) {
+                const auto data = event.ev.toJson();
+                if (data.value(QStringLiteral("kind")) == QStringLiteral("message") &&
+                    data.value(QStringLiteral("role")) == QStringLiteral("assistant") &&
+                    data.value(QStringLiteral("source")).toString().isEmpty() &&
+                    !data.value(QStringLiteral("text")).toString().trimmed().isEmpty())
+                    result = Redactor::redact(data.value(QStringLiteral("text")).toString()).left(2500);
+            }
+        }
+        const auto continuations = m_actions.continuationWorkExists(sid);
+        bool gatewayBusy = false;
+        for (const QString &owner : std::as_const(m_gatewayCallsInFlight))
+            if (owner == sid) gatewayBusy = true;
+        const bool confirmed = !failed && stillAuthorized && evidenceRead && startSeq >= 0 && !more && !result.trimmed().isEmpty() &&
+            continuations && !*continuations && !gatewayBusy;
+        if (m_kanban.finishRunningInvestigation(taskId, sid, result, confirmed))
+            broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), taskId}});
+        else
+            failed = true;
+        failed = failed || !confirmed;
+    }
     if (!investigation.first.isEmpty() && m_proactive.finishInvestigation(investigation.first, investigation.second, !failed) && failed)
         reportUnconfirmedInvestigations();
     if (!failed || canceled) {
