@@ -4615,6 +4615,7 @@ void ControlServer::finishTaskStop(const QString &sessionId)
     }
     m_kanban.logEvent(stop.taskId, QStringLiteral("jarvisd"),
                       stop.finalStatus == QStringLiteral("held") ? QStringLiteral("held") : QStringLiteral("cancelled"));
+    broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), stop.taskId}});
     if (m_queueItemBySession.value(sessionId) == stop.taskId)
         m_queueItemBySession.remove(sessionId);
     m_pendingTaskStops.erase(it);
@@ -4772,9 +4773,10 @@ void ControlServer::onTurnFinished(const QString &sessionId)
         const auto row = m_store.get(sessionId);
         const bool failed = row && row->state == QStringLiteral("error");
         const QString summary = subagentSummary(sessionId);
-        m_kanban.updateStatus(itemId,
-                              failed ? QStringLiteral("error") : QStringLiteral("done"),
-                              sessionId, summary);
+        if (m_kanban.updateStatus(itemId,
+                                  failed ? QStringLiteral("error") : QStringLiteral("done"),
+                                  sessionId, summary))
+            broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), itemId}});
         noteTaskEpisode(sessionId, itemId, m_kanban.get(itemId) ? m_kanban.get(itemId)->title : itemId,
                         summary, failed); // E16.03
         // E06.05: a finished task frees its worktree lock (the checkout stays
@@ -5350,10 +5352,15 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         static const QRegularExpression clausePunctuation(QStringLiteral("[,;:?!]"));
         QStringList variants{target};
         if (qualified.hasMatch()) variants << target.mid(qualified.capturedEnd()).trimmed();
+        static const QSet<QString> genericTargets{QStringLiteral("all"), QStringLiteral("everything"), QStringLiteral("task"),
+            QStringLiteral("the task"), QStringLiteral("this"), QStringLiteral("it"), QStringLiteral("work"),
+            QStringLiteral("current task"), QStringLiteral("current work")};
+        bool generic = false;
+        for (const QString &variant : variants) generic = generic || genericTargets.contains(variant.toCaseFolded());
         QHash<QString, WorkItem> matches;
         bool checked = bot && !bot->archived && m_store.standingSession(owner) == sessionId &&
-                       !target.isEmpty() && !compound.match(target).hasMatch() && !clausePunctuation.match(target).hasMatch() &&
-                       target.compare(QStringLiteral("everything"), Qt::CaseInsensitive) != 0;
+                       !target.isEmpty() && !generic && !compound.match(target).hasMatch() &&
+                       !clausePunctuation.match(target).hasMatch();
         if (checked) {
             for (const QString &variant : variants) {
                 if (variant.isEmpty()) continue;
@@ -8251,6 +8258,11 @@ void ControlServer::broadcastAdminEvent(const QString &event, const QJsonObject 
         QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact));
     for (QWebSocket *client : std::as_const(m_adminClients))
         client->sendTextMessage(payload);
+}
+
+void ControlServer::announceTaskChanged(const QString &id)
+{
+    if (!id.isEmpty()) broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), id}});
 }
 
 // E04.04: per-device lend settings. Admin (desktop app) or the paired device
@@ -12511,6 +12523,7 @@ Response ControlServer::dispatchQueueMethod(const Request &req)
         m_audit.record(QStringLiteral("queue.add"), true, QStringLiteral("low"),
                        QStringLiteral("enqueued: ")
                            + p.value(QStringLiteral("title")).toString(prompt.left(60)));
+        announceTaskChanged(id);
         QJsonObject r;
         r.insert(QStringLiteral("id"), id);
         return Response::success(req.id, r);
@@ -12566,23 +12579,28 @@ Response ControlServer::dispatchQueueMethod(const Request &req)
         if (!m_kanban.cancel(id))
             return Response::failure(req.id, QStringLiteral("error"),
                                      m_kanban.lastError());
+        announceTaskChanged(id);
         QJsonObject r;
         r.insert(QStringLiteral("ok"), true);
         return Response::success(req.id, r);
     }
     if (m == QStringLiteral("queue.remove")) {
-        if (!m_kanban.remove(req.params.value(QStringLiteral("id")).toString()))
+        const QString id = req.params.value(QStringLiteral("id")).toString();
+        if (!m_kanban.remove(id))
             return Response::failure(req.id, QStringLiteral("error"),
                                      m_kanban.lastError());
+        announceTaskChanged(id);
         QJsonObject r;
         r.insert(QStringLiteral("ok"), true);
         return Response::success(req.id, r);
     }
     if (m == QStringLiteral("queue.set_priority")) {
-        if (!m_kanban.setPriority(req.params.value(QStringLiteral("id")).toString(),
+        const QString id = req.params.value(QStringLiteral("id")).toString();
+        if (!m_kanban.setPriority(id,
                                   req.params.value(QStringLiteral("priority")).toInt(0)))
             return Response::failure(req.id, QStringLiteral("error"),
                                      m_kanban.lastError());
+        announceTaskChanged(id);
         QJsonObject r;
         r.insert(QStringLiteral("ok"), true);
         return Response::success(req.id, r);
@@ -12668,6 +12686,8 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
             return Response::failure(req.id, QStringLiteral("bad_request"), m_kanban.lastError());
         if (!existed)
             m_kanban.logEvent(tid, actor, QStringLiteral("created_by"), ts.type);
+        if (!existed)
+            broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), tid}});
         m_audit.record(QStringLiteral("task.create"), true,
                        ts.type == QStringLiteral("side_effect") ? QStringLiteral("medium")
                                                                 : QStringLiteral("low"),
@@ -12828,6 +12848,7 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         if (!m_actions.acknowledgeSession(w->sessionId) || !m_kanban.reconcileInterrupted(id, w->status, actor))
             return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Could not record the review; the task remains unconfirmed."));
         m_audit.record(m, true, QStringLiteral("medium"), QStringLiteral("User reviewed interrupted task ") + id);
+        broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), id}});
         return okTask(id);
     }
     if (w->status.startsWith(QStringLiteral("stopping_")) || w->status.startsWith(QStringLiteral("stop_unconfirmed_")) || w->status == QStringLiteral("execution_unconfirmed"))
@@ -12873,6 +12894,7 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
         const QString terminal = holding ? QStringLiteral("held") : QStringLiteral("cancelled");
         if (!m_kanban.updateStatus(id, stopping))
             return Response::failure(req.id, QStringLiteral("store_error"), QStringLiteral("Could not record the stop request."));
+        broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), id}});
         m_pendingTaskStops.insert(sid, PendingTaskStop{id, terminal, false, false, false});
         QString stopError;
         if (!cancelSession(sid, &stopError)) {
@@ -12931,6 +12953,7 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
                                      .arg(m.mid(5), w->status));
     m_kanban.logEvent(id, actor, m.mid(5) + QStringLiteral("_by"));
     m_audit.record(m, true, QStringLiteral("low"), QStringLiteral("task ") + id);
+    broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), id}});
     return okTask(id);
 }
 
@@ -13004,10 +13027,10 @@ void ControlServer::tickWorkQueue()
         m_kanban.setLocation(item->id, route.where, route.toJson());
         if (!route.ok) {
             if (route.where == QStringLiteral("queue_until_online")) {
-                m_kanban.queueUntilOnline(item->id, route.needs);
+                if (m_kanban.queueUntilOnline(item->id, route.needs)) announceTaskChanged(item->id);
             } else {
-                m_kanban.updateStatus(item->id, QStringLiteral("blocked"), QString(),
-                                      QStringLiteral("not placed: ") + route.reason);
+                if (m_kanban.updateStatus(item->id, QStringLiteral("blocked"), QString(),
+                                          QStringLiteral("not placed: ") + route.reason)) announceTaskChanged(item->id);
                 m_kanban.logEvent(item->id, QStringLiteral("router"), QStringLiteral("blocked"),
                                   route.label);
             }
@@ -13256,12 +13279,14 @@ void ControlServer::rerouteWaitingTasks()
         rs.placement = w.spec.value(QStringLiteral("placement")).toString();
         rs.os = w.spec.value(QStringLiteral("os")).toString();
         const RouteResult r = routeTask(rs);
-        if (r.ok && m_kanban.releaseWaiting(w.id))
+        if (r.ok && m_kanban.releaseWaiting(w.id)) {
             m_kanban.setLocation(w.id, r.where, r.toJson());
+            announceTaskChanged(w.id);
+        }
         else if (!r.ok && (r.where == QStringLiteral("laptop_desktop") || r.where == QStringLiteral("real_screen") ||
                           (r.where == QStringLiteral("laptop") && r.needs == QStringLiteral("laptop-exec")))) {
             m_kanban.setLocation(w.id, r.where, r.toJson());
-            m_kanban.updateStatus(w.id, QStringLiteral("blocked"), w.sessionId, r.reason);
+            if (m_kanban.updateStatus(w.id, QStringLiteral("blocked"), w.sessionId, r.reason)) announceTaskChanged(w.id);
         }
     }
 }
@@ -13433,6 +13458,7 @@ void ControlServer::startOrResumeTask(const WorkItem &item)
     }
     m_kanban.logEvent(item.id, QStringLiteral("jarvisd"),
                       resume ? QStringLiteral("resumed_in_session") : QStringLiteral("started"), sid);
+    broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), item.id}});
     m_audit.record(resume ? QStringLiteral("task.resume") : QStringLiteral("queue.start"), true,
                    QStringLiteral("low"),
                    QStringLiteral("task %1 -> session %2").arg(item.id, sid), sid);

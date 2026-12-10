@@ -123,6 +123,8 @@ public:
     // actor=<actor>, summary = the param KEYS (never values: they can carry
     // secrets). Shared with the DeviceServer.
     void auditRpc(const Request &req, const Response &resp, const QString &actor);
+    // Notify authenticated clients to refresh a task after a durable change.
+    void announceTaskChanged(const QString &id);
 
     // E44.02: who is acting for the request being handled right now
     // ("admin", "engine", "device:<id>", or "daemon" outside any request).

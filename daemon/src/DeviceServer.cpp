@@ -2038,6 +2038,7 @@ Response DeviceServer::devTaskQueue(Conn &c, const Request &req)
                                  m_control->kanban().lastError());
     m_control->kanban().logEvent(id, QStringLiteral("device:") + c.deviceId,
                                  QStringLiteral("queued_from_phone"));
+    if (!existed) m_control->announceTaskChanged(id);
     QJsonObject result;
     result.insert(QStringLiteral("task_id"), id);
     result.insert(QStringLiteral("state"), QStringLiteral("queued"));

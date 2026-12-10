@@ -139,6 +139,7 @@ async def smoke(d: Daemon):
     # --- phone task.queue runs once ------------------------------------------------------
     phone, _, _, _ = await pair_device(d, ctl, "phone")
     turns_before = int(open(os.path.join(d.home, ".codex_turns")).read())
+    task_event_start = len(phone.events)
     q = await phone.call("task.queue", {"text": "buy milk reminder"})
     tid = q.get("task_id")
     ok(bool(tid), "E06.06 phone task.queue accepted", q)
@@ -150,6 +151,9 @@ async def smoke(d: Daemon):
     pl = await phone.call("task.list")
     ok(any(t.get("id") == tid and t.get("state") == "done" for t in pl.get("tasks", [])),
        "phone task.list shows it done")
+    task_events = [event for event in phone.events[task_event_start:] if event.get("event") == "task.changed" and
+                   event.get("data", {}).get("id") == tid]
+    ok(len(task_events) >= 3, "paired phone receives queued, worker-start and completion changes", task_events)
 
     # --- laptop work waits; device-channel controls ------------------------------------------
     # the user lends a (currently offline) laptop's files: work for it queues

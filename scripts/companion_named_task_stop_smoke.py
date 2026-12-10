@@ -36,6 +36,7 @@ async def run(binary):
         other_report = await create('Prepare report', other_bot)
         request_id = str(uuid.uuid4())
         params = {'session_id':sid, 'text':'Cancel the task Prepare report', 'request_id':request_id, 'client_message_id':request_id}
+        event_start = len(phone.events)
         stopped = await phone.call('session.send', params)
         retry = await phone.call('session.send', params)
         current = await task(report)
@@ -45,6 +46,11 @@ async def run(binary):
            (await task(unrelated)).get('status') == 'pending' and (await task(other_report)).get('status') == 'pending' and
            original.get('intent_id') == after.get('intent_id'),
            'an exact owned title cancels only that task and preserves the active conversation', (stopped, retry, current))
+        async def task_events(tid, since, minimum):
+            rows = [e for e in phone.events[since:] if e.get('event') == 'task.changed' and e.get('data', {}).get('id') == tid]
+            return rows if len(rows) >= minimum else None
+        ok(bool(await wait_for(lambda: task_events(report, event_start, 1), 5)),
+           'paired devices receive the saved cancellation change')
         foreign = await phone.call('session.send', {'session_id':sid, 'text':'Stop task ' + other_report})
         pending = await admin.call('session.pending.get', {'session_id':sid})
         removed = await admin.call('session.pending.cancel', {'session_id':sid, 'token':pending.get('token', '')})
@@ -74,6 +80,13 @@ async def run(binary):
         ok(compound.get('disposition') == 'queued' and removed.get('removed') is True and
            (await task(compound_task)).get('status') == 'pending',
            'a compound request is held rather than interpreted as a task title', (compound, removed))
+        generic_task = await create('Task')
+        generic = await admin.call('session.send', {'session_id':sid, 'text':'Stop the task'})
+        pending = await admin.call('session.pending.get', {'session_id':sid})
+        removed = await admin.call('session.pending.cancel', {'session_id':sid, 'token':pending.get('token', '')})
+        ok(generic.get('disposition') == 'queued' and removed.get('removed') is True and
+           (await task(generic_task)).get('status') == 'pending',
+           'a generic task reference is not mistaken for an exact title', (generic, removed))
         chosen = await admin.call('session.send', {'session_id':sid, 'text':'Stop task ' + first})
         ok(chosen.get('disposition') == 'answered' and (await task(first)).get('status') == 'cancelled' and
            (await task(second)).get('status') == 'pending', 'an exact ID resolves an ambiguous title', chosen)
@@ -87,12 +100,15 @@ async def run(binary):
         ok(finished.get('disposition') == 'answered' and row.get('status') == 'done' and row.get('result') == 'Verified result',
            'a finished task keeps its result', (finished, row))
 
+        event_start = len(phone.events)
         running = await create('Running work', future=False)
         async def is_running():
             row = await task(running)
             return row if row.get('status') == 'running' and row.get('session_id') else None
         worker = await wait_for(is_running, 35)
         if ok(bool(worker), 'a worker begins the task to be stopped', worker):
+            ok(bool(await wait_for(lambda: task_events(running, event_start, 2), 5)),
+               'paired devices receive task creation and worker-start changes')
             with sqlite3.connect(database) as db:
                 db.execute("UPDATE work_queue SET status='blocked' WHERE id=?", (running,))
             blocked = await admin.call('session.send', {'session_id':sid, 'text':'Stop task ' + running})
@@ -112,6 +128,7 @@ async def run(binary):
                 db.execute("INSERT INTO actions (id,bot_id,session_id,task_id,tool,operation,action_hash,policy_rev,continuation,approval_id,status,created_at,expires_at,updated_at,details,args,request_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            ('named-child-uncertain', bot, child_id, running, 'fixture', 'fixture', 'hash-child', 1,
                             'silent', '', 'uncertain', 1, 9999999999999, 1, '{}', '{}', 'fixture-child'))
+            event_start = len(phone.events)
             live = await admin.call('session.send', {'session_id':sid, 'text':'Stop task ' + running})
             state = await task(running)
             ok(live.get('disposition') == 'answered' and state.get('status') == 'stopping_cancel' and
@@ -126,6 +143,8 @@ async def run(binary):
                 db.execute("UPDATE actions SET status='completed' WHERE id='named-child-uncertain'")
             async def is_cancelled(): return (await task(running)).get('status') == 'cancelled'
             ok(bool(await wait_for(is_cancelled, 15)), 'the task becomes cancelled after its action settles')
+            ok(bool(await wait_for(lambda: task_events(running, event_start, 2), 5)),
+               'paired devices receive both stopping and confirmed cancellation changes')
     except Exception as exc:
         import traceback
         traceback.print_exc()
