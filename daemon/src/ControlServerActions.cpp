@@ -556,7 +556,8 @@ bool ControlServer::revisionAdmissionBlocked(const QString &sessionId)
     return !current.isEmpty(); // cyclic or over-depth ancestry fails closed
 }
 
-bool ControlServer::revisionTreeQuiescent(const QString &root, bool allowRootBusy, QSet<QString> *tree, QString *reason)
+bool ControlServer::revisionTreeQuiescent(const QString &root, bool allowRootBusy, QSet<QString> *tree, QString *reason,
+                                         bool stoppingRoot)
 {
     const auto refuse = [reason](const QString &message) { if (reason) *reason = message; return false; };
     const auto sessions = m_store.listChecked();
@@ -580,7 +581,7 @@ bool ControlServer::revisionTreeQuiescent(const QString &root, bool allowRootBus
         return refuse(QStringLiteral("Could not verify the task's worker tree."));
     for (const QString &owner : std::as_const(m_gatewayCallsInFlight))
         if (found.contains(owner))
-            return refuse(QStringLiteral("Wait for the task's in-flight tool calls to finish before clearing its correction hold."));
+            return refuse(QStringLiteral("Wait for the task's in-flight tool calls to finish before continuing."));
     for (const QString &sid : std::as_const(found)) {
         const auto session = m_store.get(sid);
         const auto actions = m_actions.hasUnsettledWork(sid);
@@ -591,12 +592,14 @@ bool ControlServer::revisionTreeQuiescent(const QString &root, bool allowRootBus
         for (auto it = m_pendingApprovals.cbegin(); it != m_pendingApprovals.cend(); ++it)
             approval = approval || it->sessionId == sid;
         const bool activeAllowed = allowRootBusy && sid == root;
+        const bool stopping = stoppingRoot && sid == root;
         if (!session || !actions || *actions || !continuation || *continuation || !held || *held || approval ||
             (!activeAllowed && ((worker && worker->isBusy()) || m_activeNativeWorkers.contains(sid) ||
-                                session->state == QStringLiteral("running"))) ||
-            m_pendingTaskStops.contains(sid) || m_pendingTurns.contains(sid) || m_injectionHeld.contains(sid) ||
-            session->state == QStringLiteral("worker_uncertain") || session->state == QStringLiteral("waiting_action"))
-            return refuse(QStringLiteral("Stop and review this task's linked workers and pending actions before clearing its correction hold."));
+                                (session->state == QStringLiteral("running") && !stopping))) ||
+            (m_pendingTaskStops.contains(sid) && !stopping) || m_pendingTurns.contains(sid) || m_injectionHeld.contains(sid) ||
+            session->state == QStringLiteral("worker_uncertain") ||
+            (session->state == QStringLiteral("waiting_action") && !stopping))
+            return refuse(QStringLiteral("Stop and review this task's linked workers and pending actions before continuing."));
     }
     if (tree) *tree = found;
     return true;

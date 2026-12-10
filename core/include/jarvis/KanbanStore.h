@@ -117,6 +117,8 @@ public:
     std::optional<WorkItem> claimNext(const QString &sessionId = QString());
 
     std::optional<WorkItem> get(const QString &id);
+    // Exact, owner-scoped lookup; two results are enough to detect ambiguity.
+    std::optional<QVector<WorkItem>> matchingOwnedTasks(const QString &ownerAgent, const QString &nameOrId);
     // status filter empty = all; newest first.
     QVector<WorkItem> list(const QString &status = QString(), int limit = 200);
     // A bounded, text-free snapshot of one bot's task states for conversation.

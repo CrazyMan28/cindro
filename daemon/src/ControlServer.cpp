@@ -4601,6 +4601,10 @@ void ControlServer::finishTaskStop(const QString &sessionId)
     const auto unsettled = m_actions.hasUnsettledWork(sessionId);
     if (!unsettled.has_value() || *unsettled)
         return; // a pending or uncertain action may still have effects
+    QSet<QString> tree;
+    QString reason;
+    if (!revisionTreeQuiescent(sessionId, false, &tree, &reason, true))
+        return; // linked workers and in-flight calls must settle as well
     const PendingTaskStop stop = it.value();
     const auto task = m_kanban.get(stop.taskId);
     const QString expected = stop.finalStatus == QStringLiteral("held")
@@ -5324,6 +5328,80 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         }
         if (disposition) *disposition = QStringLiteral("answered");
         return true;
+    }
+    // Resolve only exact task IDs or exact titles belonging to this bot. Do
+    // not guess when a title is shared, and leave unmatched language on the
+    // ordinary conversation path for contextual interpretation.
+    static const QRegularExpression stopTask(QStringLiteral("\\A\\s*(?:please\\s+)?(?:stop|cancel)\\s+([^\\r\\n]{1,400})\\s*\\z"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    const auto taskCommand = stopTask.match(text);
+    if (!m_emergency.isEngaged() && !heldDispatch && !setupRetry && turnSource == QStringLiteral("user") && stopHuman &&
+        images.isEmpty() && browserContext.isEmpty() && !replaceTaskScope && taskCommand.hasMatch() &&
+        Redactor::redact(text) == text && !MemoryStore::looksLikeCredential(text)) {
+        const QString owner = m_store.standingBot(sessionId);
+        const auto bot = owner.isEmpty() ? std::nullopt : m_team.bot(owner);
+        QString target = taskCommand.captured(1).trimmed();
+        if (target.endsWith(QLatin1Char('.')) || target.endsWith(QLatin1Char('!'))) target.chop(1);
+        target = target.trimmed();
+        static const QRegularExpression qualifier(QStringLiteral("\\A(?:the\\s+task|task|the)\\s+"), QRegularExpression::CaseInsensitiveOption);
+        const auto qualified = qualifier.match(target);
+        static const QRegularExpression compound(QStringLiteral("\\b(?:and|then|also|but|instead|afterwards)\\b"),
+                                                  QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression clausePunctuation(QStringLiteral("[,;:?!]"));
+        QStringList variants{target};
+        if (qualified.hasMatch()) variants << target.mid(qualified.capturedEnd()).trimmed();
+        QHash<QString, WorkItem> matches;
+        bool checked = bot && !bot->archived && m_store.standingSession(owner) == sessionId &&
+                       !target.isEmpty() && !compound.match(target).hasMatch() && !clausePunctuation.match(target).hasMatch() &&
+                       target.compare(QStringLiteral("everything"), Qt::CaseInsensitive) != 0;
+        if (checked) {
+            for (const QString &variant : variants) {
+                if (variant.isEmpty()) continue;
+                const auto found = m_kanban.matchingOwnedTasks(owner, variant);
+                if (!found) { if (err) *err = QStringLiteral("Could not check the bot's tasks. Please try again."); return false; }
+                for (const auto &task : *found) matches.insert(task.id, task);
+            }
+        }
+        if (checked && !matches.isEmpty()) {
+            if (!messageId.isEmpty()) {
+                const auto recorded = m_store.userMessageExists(sessionId, messageId);
+                if (!recorded) { if (err) *err = QStringLiteral("Could not check whether this message was already recorded."); return false; }
+                if (*recorded) { if (disposition) *disposition = QStringLiteral("already_recorded"); return true; }
+            }
+            QString reply;
+            bool requestedStop = false;
+            if (matches.size() > 1) {
+                reply = QStringLiteral("More than one of my tasks matches that name. Please specify the task ID from Tasks.");
+            } else {
+                const WorkItem task = matches.constBegin().value();
+                const Response result = dispatchTaskMethod({0, QStringLiteral("task.cancel"), {{QStringLiteral("id"), task.id}}}, false);
+                requestedStop = result.ok;
+                const QString status = result.result.value(QStringLiteral("task")).toObject().value(QStringLiteral("status")).toString();
+                if (result.ok && status == QStringLiteral("cancelled"))
+                    reply = QStringLiteral("That task is cancelled.");
+                else if (result.ok)
+                    reply = QStringLiteral("I requested the task stop. It is still being verified; check Tasks for its status.");
+                else if (task.status == QStringLiteral("done") || task.status == QStringLiteral("error"))
+                    reply = QStringLiteral("That task has already finished, so its result was left unchanged.");
+                else
+                    reply = QStringLiteral("I couldn't confirm that task is stopped. Check its status and any pending actions in Tasks.");
+            }
+            auto question = NormalizedBrainEvent::message(QStringLiteral("user"), text);
+            if (!messageId.isEmpty()) question.fields.insert(QStringLiteral("message_id"), messageId);
+            auto answer = NormalizedBrainEvent::message(QStringLiteral("assistant"), reply);
+            answer.fields.insert(QStringLiteral("source"), QStringLiteral("progress_status"));
+            if (!m_store.appendEventPair(sessionId, &question, &answer)) {
+                if (err) *err = requestedStop ? QStringLiteral("The task stop was requested, but the conversation record could not be saved. Check Tasks.")
+                                              : QStringLiteral("Could not save the task response. Check Tasks before retrying.");
+                return false;
+            }
+            for (const auto &event : {question, answer}) {
+                noteFaceEvent(sessionId, event); noteGlobalEvent(sessionId, event);
+                broadcastSessionEvent(sessionId, event); emit sessionEvent(sessionId, event);
+            }
+            if (disposition) *disposition = QStringLiteral("answered");
+            return true;
+        }
     }
     const auto stoppedTask = m_kanban.hasUnconfirmedStop(sessionId);
     if (!stoppedTask.has_value()) {
@@ -12760,6 +12838,14 @@ Response ControlServer::dispatchTaskMethod(const Request &req, bool remote)
     if (m == QStringLiteral("task.cancel") && (w->status == QStringLiteral("done") || w->status == QStringLiteral("error")))
         return Response::failure(req.id, QStringLiteral("bad_state"),
                                  QStringLiteral("This task has already finished; its result cannot be cancelled."));
+    if (m == QStringLiteral("task.cancel") && w->status != QStringLiteral("running") &&
+        w->status != QStringLiteral("waiting") && !w->sessionId.isEmpty()) {
+        QSet<QString> tree;
+        QString reason;
+        if (!revisionTreeQuiescent(w->sessionId, false, &tree, &reason))
+            return Response::failure(req.id, QStringLiteral("stop_unconfirmed"),
+                                     QStringLiteral("The task still needs review before cancellation: ") + reason);
+    }
     if (m == QStringLiteral("task.deps")) {
         for (const QJsonValue &v : p.value(QStringLiteral("add")).toArray()) {
             QString err;

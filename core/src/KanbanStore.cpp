@@ -471,6 +471,21 @@ QVector<WorkItem> KanbanStore::list(const QString &status, int limit)
     return out;
 }
 
+std::optional<QVector<WorkItem>> KanbanStore::matchingOwnedTasks(const QString &ownerAgent, const QString &nameOrId)
+{
+    if (!isOpen() || ownerAgent.isEmpty() || nameOrId.trimmed().isEmpty()) return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM work_queue WHERE owner_agent=? AND (id=? OR title=? COLLATE NOCASE) LIMIT 2")
+                  .arg(QLatin1String(kCols)));
+    q.addBindValue(ownerAgent);
+    q.addBindValue(nameOrId);
+    q.addBindValue(nameOrId);
+    if (!q.exec()) { m_lastError = q.lastError().text(); return std::nullopt; }
+    QVector<WorkItem> result;
+    while (q.next()) result.append(itemFromQuery(q));
+    return result;
+}
+
 int KanbanStore::pendingCount()
 {
     QSqlQuery q(m_db);

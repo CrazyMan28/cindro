@@ -1446,7 +1446,8 @@ private:
     void retireCompanionBrain(Brain *brain);
     bool startCompanionConversation(const SessionRow &row, const QString &text, const QString &messageId, QString *error);
     void finishCompanionConversation(const QString &sessionId, bool cancelled = false);
-    bool revisionTreeQuiescent(const QString &root, bool allowRootBusy, QSet<QString> *tree, QString *reason);
+    bool revisionTreeQuiescent(const QString &root, bool allowRootBusy, QSet<QString> *tree, QString *reason,
+                               bool stoppingRoot = false);
     struct LiveRevision {
         QString taskId, sessionId, threadId, turnId, token;
         qint64 revision = 0;
