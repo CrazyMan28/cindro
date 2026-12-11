@@ -359,20 +359,23 @@ class ChatViewModel(
     private fun refreshJobs() {
         val sid = liveState.value.sessionId
         if (sid.isBlank()) return
-        val changes = jobChangesInFlight ?: mutableListOf<ChatJob>().also { jobChangesInFlight = it }
+        // Only the latest request's reply counts: an older snapshot arriving
+        // late must not replace a newer one or the changes replayed onto it.
         val gen = ++jobFetchGen
+        val changes = mutableListOf<ChatJob>().also { jobChangesInFlight = it }
         viewModelScope.launch {
             val result = runCatching { withContext(Dispatchers.IO) { repo.listJobs(sid, activeOnly = true) } }
+            if (gen != jobFetchGen) return@launch
             // job.changed pushes that arrived while the request was in flight are
             // newer than the snapshot: replay them on top instead of losing them.
             result.onSuccess { r ->
                 liveState.update { it.copy(jobs = mergeJobSnapshot(ChatJob.listFrom(r, sid), changes, sid)) }
             }
-            if (gen == jobFetchGen) jobChangesInFlight = null
+            jobChangesInFlight = null
         }
     }
 
-    /** `job.changed` rows seen since the oldest unfinished `jobs.list` began (main thread only). */
+    /** `job.changed` rows seen since the latest `jobs.list` began (main thread only). */
     private var jobChangesInFlight: MutableList<ChatJob>? = null
     private var jobFetchGen = 0
 

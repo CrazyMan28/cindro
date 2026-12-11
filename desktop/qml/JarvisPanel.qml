@@ -86,18 +86,25 @@ Item {
         panel.chatJobs = []
         panel.openJobId = ""
         panel.expandedJobs = ({})
+        // Only the reply to the latest request counts: an older snapshot
+        // arriving late must not replace a newer one.
+        panel.jobListGen++
+        panel.jobChangesInFlight = []
         if (panel.chatSessionId.length && bridge.connected) {
-            panel.jobListsPending++
-            bridge.jobsCall("jobs.list", { "session_id": panel.chatSessionId, "active_only": true })
-        } else if (!bridge.connected) {
-            panel.jobListsPending = 0     // replies lost with the connection
-            panel.jobChangesInFlight = []
+            panel.jobListWaiting = true
+            bridge.jobsCall("jobs.list", { "session_id": panel.chatSessionId, "active_only": true,
+                                           "_tag": panel.jobListTag() })
+        } else {
+            panel.jobListWaiting = false
         }
     }
-    // job.changed rows seen while a jobs.list is in flight: newer than its
-    // snapshot, so they are replayed on top of it rather than lost.
-    property int jobListsPending: 0
+    // job.changed rows seen while the latest jobs.list is in flight are newer
+    // than its snapshot, so they are replayed on top of it rather than lost.
+    property int jobListGen: 0
+    property bool jobListWaiting: false
     property var jobChangesInFlight: []
+    readonly property string jobListId: Math.random().toString(36).slice(2)
+    function jobListTag() { return "chat:" + panel.jobListId + ":" + panel.jobListGen }
     function applyJobChange(jobs, job) {
         if (!job || job.session_id !== panel.chatSessionId) return jobs
         var rest = jobs.filter(j => j.id !== job.id)
@@ -106,14 +113,15 @@ Item {
     Connections {
         target: bridge
         function onJobsResult(method, result, error) {
-            if (method !== "jobs.list" || (result && result._tag))   // tagged = another view's call
+            // Other views tag their own calls; a superseded request of ours is dropped.
+            if (method !== "jobs.list" || !result || result._tag !== panel.jobListTag() || !panel.jobListWaiting)
                 return
             var jobs = error ? [] : (result.jobs || []).filter(j => j.session_id === panel.chatSessionId && j.active)
             for (var i = 0; i < panel.jobChangesInFlight.length; ++i)
                 jobs = panel.applyJobChange(jobs, panel.jobChangesInFlight[i])
             panel.chatJobs = jobs
-            panel.jobListsPending = Math.max(0, panel.jobListsPending - 1)
-            if (panel.jobListsPending === 0) panel.jobChangesInFlight = []
+            panel.jobListWaiting = false
+            panel.jobChangesInFlight = []
         }
         function onConnectedChanged() {
             // job.changed events missed while offline: re-list on reconnect.
@@ -121,7 +129,7 @@ Item {
         }
         function onJobChanged(job) {
             if (!job || job.session_id !== panel.chatSessionId) return
-            if (panel.jobListsPending > 0)
+            if (panel.jobListWaiting)
                 panel.jobChangesInFlight = panel.jobChangesInFlight.concat([job])
             panel.chatJobs = panel.applyJobChange(panel.chatJobs, job)
         }
