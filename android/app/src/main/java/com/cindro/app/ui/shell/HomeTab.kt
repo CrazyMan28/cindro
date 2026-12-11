@@ -27,20 +27,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cindro.app.net.DeviceClient
 import com.cindro.app.net.JarvisRepository
+import com.cindro.app.ui.design.CindroButton
+import com.cindro.app.ui.design.CindroButtonVariant
+import com.cindro.app.ui.design.DesignTokens
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotFace
+import com.cindro.app.ui.face.FaceSpecLoader
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -65,6 +75,11 @@ fun HomeTab(repo: JarvisRepository, onTalk: () -> Unit, onInbox: () -> Unit, onO
     var tick by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val approvals by repo.pendingApprovalCount.collectAsState()
+    val pending by repo.pendingApprovals.collectAsState()
+    val connection by repo.connectionState.collectAsState()
+    val connected = connection == DeviceClient.State.CONNECTED
+    val context = LocalContext.current
+    val faceSpec = remember(context) { FaceSpecLoader.spec(context) }
     LaunchedEffect(tick) {
         while (true) {
             runCatching { withContext(Dispatchers.IO) { repo.rpc("home.summary") } }
@@ -91,7 +106,7 @@ fun HomeTab(repo: JarvisRepository, onTalk: () -> Unit, onInbox: () -> Unit, onO
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Rise(0) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(Modifier.fillMaxWidth().heroGlow(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     BotFace(body = exFace?.s("body")?.ifBlank { null } ?: "blob", color = exFace?.s("colour")?.ifBlank { null } ?: "#f4f4f5",
                         state = exFace?.s("state")?.ifBlank { null } ?: "idle", size = 78.dp)
                     Column {
@@ -106,9 +121,16 @@ fun HomeTab(repo: JarvisRepository, onTalk: () -> Unit, onInbox: () -> Unit, onO
                     }
                 }
             }
-            if (needs > 0) Rise(1) {
+            // Needs you: the approvals themselves, inline (prototype ApprovalCard compact),
+            // then a link to the Inbox for anything else that is waiting.
+            val inline = pending.values.toList().take(MaxInlineApprovals)
+            inline.forEach { approval ->
+                key(approval.approvalId) { Rise(1) { InlineApprovalCard(repo, approval, connected) } }
+            }
+            if (needs > inline.size) Rise(1) {
                 Card(onClick = onInbox) {
-                    Text("Waiting on you", color = JarvisPalette.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(if (inline.isEmpty()) "Waiting on you" else "More in your Inbox",
+                        color = JarvisPalette.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     Text("Approvals and decisions are in your Inbox. Approve with your fingerprint.", color = JarvisPalette.TextFaint, fontSize = 13.sp)
                 }
             }
@@ -146,11 +168,19 @@ fun HomeTab(repo: JarvisRepository, onTalk: () -> Unit, onInbox: () -> Unit, onO
                     Text("BOTS", color = JarvisPalette.TextFaint, fontSize = 11.sp, letterSpacing = 0.8.sp)
                     team.forEach { b ->
                         val f = b.getAsJsonObject("face")
+                        val state = faceSpec.resolveState(f?.s("state")?.ifBlank { null })
+                        // home.summary gives each bot its face state; a status/activity
+                        // line is shown too when the server sends one.
+                        val line = botStateLine(faceSpec.label(state), b.s("status").ifBlank { b.s("activity") })
                         Row(Modifier.fillMaxWidth().clickable { onOpenBot(b.s("id")) }.padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             BotFace(body = f?.s("body")?.ifBlank { null } ?: "blob", color = f?.s("colour")?.ifBlank { null } ?: "#f4f4f5",
-                                state = f?.s("state")?.ifBlank { null } ?: "idle", size = 26.dp, still = true)
-                            Text(b.s("name"), color = JarvisPalette.TextPrimary, fontSize = 14.sp)
+                                state = state, size = 28.dp, still = true)
+                            Column(Modifier.weight(1f)) {
+                                Text(b.s("name"), color = JarvisPalette.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                                if (line.isNotBlank()) Text(line, color = JarvisPalette.TextSecondary, fontSize = 12.sp, maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
@@ -181,11 +211,32 @@ private fun Rise(order: Int, content: @Composable () -> Unit) {
     Box(Modifier.graphicsLayer { alpha = t.value; translationY = (1f - t.value) * 12.dp.toPx() }) { content() }
 }
 
+private const val MaxInlineApprovals = 3
+
+/** The prototype .ph-hero: a soft radial wash of the accent behind the executive's face. */
+@Composable
+private fun Modifier.heroGlow(): Modifier {
+    val tint = JarvisPalette.Accent
+    return drawBehind {
+        val r = size.height * 1.6f
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(tint.copy(alpha = 0.10f), tint.copy(alpha = 0.03f), Color.Transparent),
+                center = Offset(size.height / 2f, size.height / 2f), radius = r,
+            ),
+            radius = r,
+            center = Offset(size.height / 2f, size.height / 2f),
+        )
+    }
+}
+
+/** Home cards: radius 20 (DesignTokens.radiusModal), s1 fill with a line hairline. */
 @Composable
 private fun Card(onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(DesignTokens.radiusModal.dp)
     Column(
-        Modifier.fillMaxWidth().background(JarvisPalette.BackgroundElevated, RoundedCornerShape(18.dp))
-            .border(1.dp, JarvisPalette.Outline, RoundedCornerShape(18.dp))
+        Modifier.fillMaxWidth().background(JarvisPalette.BackgroundElevated, shape)
+            .border(1.dp, JarvisPalette.Outline, shape)
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(16.dp),
     ) { content() }
@@ -199,7 +250,6 @@ private fun Chip(text: String, ink: Color = JarvisPalette.TextSecondary) {
 
 @Composable
 private fun Pill(text: String, primary: Boolean = false, onClick: () -> Unit) {
-    Text(text, color = if (primary) JarvisPalette.OnAccent else JarvisPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-        modifier = Modifier.background(if (primary) JarvisPalette.Accent else JarvisPalette.SurfaceVariant, RoundedCornerShape(99.dp))
-            .clickable { onClick() }.padding(horizontal = 14.dp, vertical = 8.dp))
+    CindroButton(text, onClick = onClick, variant = if (primary) CindroButtonVariant.Pri else CindroButtonVariant.Default,
+        small = !primary)
 }

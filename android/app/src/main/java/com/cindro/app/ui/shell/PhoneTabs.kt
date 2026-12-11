@@ -1,9 +1,8 @@
 package com.cindro.app.ui.shell
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,18 +24,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Chat
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Inbox
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.Icon
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,19 +44,26 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.net.DeviceClient
 import com.cindro.app.approvals.ApprovalActivity
+import com.cindro.app.ui.design.CindroIcon
+import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.design.Motion
+import com.cindro.app.ui.design.cindroColors
+import com.cindro.app.ui.design.cindroMotion
 import com.cindro.app.ui.theme.JarvisPalette
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
@@ -70,69 +72,141 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * M4 / E19.01 + E19.10: the phone's five destinations, the same as the desktop
- * rail (plan 040): Home · Bots · Inbox · Search · Settings. Phone tools, files
- * and modes live inside Settings. Each tab is the root of its own nested nav
- * graph (see AppNav), so a tab keeps its back stack when you switch away.
+ * The prototype .ph-nav: 68dp, a line on top, four tabs (see [PhoneTab]). The selected
+ * tab's s3 pill grows in (`pillIn`: scaleX .4→1, alpha .3→1, spring, MotionSpec.message)
+ * and its icon lifts 1dp and scales to 1.08. The Home badge is a 15dp amber circle that
+ * grows into a pill for two or more digits.
  */
-enum class PhoneTab(val graph: String, val label: String, val icon: ImageVector) {
-    HOME("g_home", "Home", Icons.Outlined.Home),
-    BOTS("g_bots", "Bots", Icons.AutoMirrored.Outlined.Chat),
-    INBOX("g_inbox", "Inbox", Icons.Outlined.Inbox),
-    SEARCH("g_search", "Search", Icons.Outlined.Search),
-    SETTINGS("g_settings", "Settings", Icons.Outlined.Settings),
-}
-
-/** The prototype .ph-nav: 68dp, line on top, a pill behind the active icon that springs in. */
 @Composable
 fun PhoneTabBar(current: PhoneTab?, badge: Int, onPick: (PhoneTab) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(JarvisPalette.Background)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisPalette.Outline))
+    val c = cindroColors()
+    Column(Modifier.fillMaxWidth().background(c.bg)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
         Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().height(64.dp).padding(bottom = 6.dp),
+            Modifier.fillMaxWidth().navigationBarsPadding().height(68.dp).padding(bottom = 8.dp).selectableGroup(),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             PhoneTab.entries.forEach { t ->
-                val on = t == current
-                val pill by animateColorAsState(if (on) JarvisPalette.SurfaceVariant else Color.Transparent, label = "pill")
-                val ink by animateColorAsState(if (on) JarvisPalette.TextPrimary else JarvisPalette.TextFaint, label = "ink")
-                val pop by animateFloatAsState(if (on) 1.08f else 1f,
-                    spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow), label = "pop")
-                Column(
-                    Modifier.width(64.dp).clickable(
-                        interactionSource = remember { MutableInteractionSource() }, indication = null,
-                    ) { onPick(t) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Box {
-                        Box(Modifier.size(56.dp, 30.dp).background(pill, RoundedCornerShape(99.dp)),
-                            contentAlignment = Alignment.Center) {
-                            Icon(t.icon, contentDescription = t.label, tint = ink, modifier = Modifier.size(20.dp).scale(pop))
-                        }
-                        if (t == PhoneTab.HOME && badge > 0) {
-                            Box(
-                                Modifier.align(Alignment.TopEnd).offset(x = (-4).dp, y = (-2).dp)
-                                    .size(15.dp).background(JarvisPalette.Warning, CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) { Text("$badge", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
-                        }
-                    }
-                    Text(t.label, color = ink, fontSize = 11.sp)
-                }
+                PhoneTabItem(t, on = t == current, badge = if (t == PhoneTab.HOME) phoneBadgeText(badge) else null) { onPick(t) }
             }
         }
     }
 }
 
-/** The prototype .ph-head: a big plain title. */
 @Composable
-fun PhoneHead(title: String) {
-    Text(
-        title, color = JarvisPalette.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.statusBarsPadding().padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 10.dp),
-    )
+private fun PhoneTabItem(tab: PhoneTab, on: Boolean, badge: String?, onClick: () -> Unit) {
+    val c = cindroColors()
+    val m = cindroMotion()
+    val ink by animateColorAsState(if (on) c.fg else c.faint, m.tween(m.base), label = "tabInk")
+    // pillIn: 0 → 1 each time the tab becomes selected (not when it is already selected
+    // on first show); the spring curve overshoots a little, like the CSS keyframes.
+    val grow = remember { Animatable(if (on) 1f else 0f) }
+    LaunchedEffect(on) {
+        if (!on) grow.snapTo(0f)
+        else if (grow.value < 1f) {
+            grow.snapTo(0f)
+            grow.animateTo(1f, m.tween(m.message, Motion.Spring))
+        }
+    }
+    val lift by animateFloatAsState(if (on) 1f else 0f, m.tween(m.base, Motion.Spring), label = "tabLift")
+    Box(
+        Modifier.width(64.dp).selectable(
+            selected = on,
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            role = Role.Tab,
+            onClick = onClick,
+        ),
+    ) {
+        Column(
+            Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Box(Modifier.size(56.dp, 30.dp), contentAlignment = Alignment.Center) {
+                if (on) {
+                    Box(
+                        Modifier.matchParentSize().graphicsLayer {
+                            val t = grow.value
+                            scaleX = 0.4f + 0.6f * t
+                            alpha = (0.3f + 0.7f * t).coerceIn(0f, 1f)
+                        }.background(c.s3, CircleShape),
+                    )
+                }
+                CindroIcon(
+                    tab.icon, size = 20.dp, tint = ink, contentDescription = null,
+                    modifier = Modifier.graphicsLayer {
+                        val s = 1f + 0.08f * lift
+                        scaleX = s
+                        scaleY = s
+                        translationY = -1.dp.toPx() * lift
+                    },
+                )
+            }
+            Text(tab.label, color = ink, fontSize = 11.sp, maxLines = 1)
+        }
+        if (badge != null) TabBadge(badge, Modifier.align(Alignment.TopEnd).offset(x = (-12).dp))
+    }
+}
+
+/** 15dp amber dot with the count; two or more characters grow it into a pill. */
+@Composable
+private fun TabBadge(text: String, modifier: Modifier = Modifier) {
+    val c = cindroColors()
+    Box(
+        modifier.height(15.dp).defaultMinSize(minWidth = 15.dp)
+            .background(c.amber, CircleShape)
+            .padding(horizontal = if (isPillBadge(text)) 4.dp else 0.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = Color.Black, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, softWrap = false)
+    }
+}
+
+/** The prototype .ph-head: a big plain title, with a back chevron on pushed pages. */
+@Composable
+fun PhoneHead(title: String, onBack: (() -> Unit)? = null) {
+    Row(
+        Modifier.statusBarsPadding().fillMaxWidth()
+            .padding(start = if (onBack != null) 8.dp else 18.dp, end = 18.dp, top = 6.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (onBack != null) {
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).clickable(onClickLabel = "Back") { onBack() },
+                contentAlignment = Alignment.Center,
+            ) { CindroIcon("left", 16.dp, JarvisPalette.TextPrimary, contentDescription = "Back") }
+        }
+        Text(title, color = JarvisPalette.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/**
+ * The prototype .set-row, shared by the More hub and Settings: a 30dp icon tile (r9, s2,
+ * line hairline), title and description, and a right chevron; the row itself is r12.
+ */
+@Composable
+internal fun ShellListRow(icon: String, title: String, desc: String, onClick: () -> Unit) {
+    val c = cindroColors()
+    val tile = RoundedCornerShape(9.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(DesignTokens.radiusR2.dp)).clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.size(30.dp).background(c.s2, tile).border(1.dp, c.line, tile), contentAlignment = Alignment.Center) {
+            CindroIcon(icon, 15.dp, c.mut)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, color = JarvisPalette.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (desc.isNotBlank()) Text(desc, color = c.faint, fontSize = 12.sp)
+        }
+        CindroIcon("right", 14.dp, c.faint)
+    }
 }
 
 @Composable
@@ -245,6 +319,7 @@ fun SearchTab(
     onAsk: (String) -> Unit,
     onOpenBot: (String) -> Unit,
     onOpenSession: (String) -> Unit,
+    onBack: (() -> Unit)? = null,
 ) {
     var q by remember { mutableStateOf("") }
     var mems by remember { mutableStateOf<List<com.cindro.app.protocol.MemoryEntry>>(emptyList()) }
@@ -281,7 +356,7 @@ fun SearchTab(
         }
     }
     Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
-        PhoneHead("Search")
+        PhoneHead("Search", onBack)
         Box(
             Modifier.padding(horizontal = 16.dp).fillMaxWidth()
                 .background(JarvisPalette.BackgroundElevated, RoundedCornerShape(18.dp)).border(1.dp, JarvisPalette.Outline2, RoundedCornerShape(18.dp))

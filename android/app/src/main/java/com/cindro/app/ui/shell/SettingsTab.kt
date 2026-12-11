@@ -1,6 +1,5 @@
 package com.cindro.app.ui.shell
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,7 +26,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +49,8 @@ import com.cindro.app.net.JarvisRepository
 import com.cindro.app.net.DeviceClient
 import com.cindro.app.protocol.Bot
 import com.cindro.app.ui.theme.JarvisPalette
+import com.cindro.app.ui.design.CindroIcon
+import com.cindro.app.ui.design.CindroSwitch
 import com.cindro.app.ui.face.BotAppearancePicker
 import com.cindro.app.ui.face.BotFace
 import com.cindro.app.ui.face.ColorChoices
@@ -74,7 +75,39 @@ import kotlinx.coroutines.withContext
  * and Bot Studio (bots.identity.set) are native panels; the rest open the
  * existing screens; "Server & connection" is the old Settings screen.
  */
-data class SettingsRow(val route: String, val title: String, val desc: String)
+data class SettingsRow(
+    val route: String,
+    val title: String,
+    val desc: String,
+    /** A CindroIcons name; rows without an entry in [SETTINGS_ICONS] get "dot3". */
+    val icon: String = SETTINGS_ICONS[route] ?: "dot3",
+)
+
+/** Row icons by route (prototype SETS icons where the row exists there). */
+val SETTINGS_ICONS: Map<String, String> = mapOf(
+    "set_appearance" to "sliders",
+    "set_botstudio" to "spark",
+    "set_desktop_budget" to "desk",
+    "set_auto_mode" to "shield",
+    "executive_setup" to "chat",
+    "brains" to "brain",
+    "connectors" to "link",
+    "phone" to "phone",
+    "files" to "folder",
+    "memory" to "book",
+    "notes" to "file",
+    "skills" to "layers",
+    "mcp" to "grid",
+    "plugins" to "plus",
+    "proactive" to "moon",
+    "queue" to "list",
+    "sessions" to "stack",
+    "agents" to "team",
+    "canvas" to "panel",
+    "phone_permissions" to "lock",
+    "computer" to "laptop",
+    "settings" to "server",
+)
 
 val SETTINGS_ROWS = listOf(
     SettingsRow("set_appearance", "Appearance", "Simple or detailed, motion, start-up"),
@@ -102,27 +135,11 @@ val SETTINGS_ROWS = listOf(
 )
 
 @Composable
-fun SettingsList(onOpen: (String) -> Unit) {
+fun SettingsList(onOpen: (String) -> Unit, onBack: (() -> Unit)? = null) {
     Column(Modifier.fillMaxSize().background(JarvisPalette.Background)) {
-        PhoneHead("Settings")
+        PhoneHead("Settings", onBack)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp)) {
-            SETTINGS_ROWS.forEach { r ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { onOpen(r.route) }.padding(horizontal = 12.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(Modifier.size(30.dp).background(JarvisPalette.Surface, RoundedCornerShape(9.dp))
-                        .border(1.dp, JarvisPalette.Outline, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
-                        Text(r.title.take(1), color = JarvisPalette.TextSecondary, fontSize = 13.sp)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(r.title, color = JarvisPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text(r.desc, color = JarvisPalette.TextFaint, fontSize = 12.sp)
-                    }
-                    Text("›", color = JarvisPalette.TextFaint)
-                }
-            }
+            SETTINGS_ROWS.forEach { r -> ShellListRow(r.icon, r.title, r.desc) { onOpen(r.route) } }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -131,7 +148,10 @@ fun SettingsList(onOpen: (String) -> Unit) {
 @Composable
 private fun PanelHead(title: String, desc: String, onBack: () -> Unit) {
     Row(Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("‹", color = JarvisPalette.TextPrimary, fontSize = 26.sp, modifier = Modifier.clickable { onBack() }.padding(horizontal = 8.dp))
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).clickable(onClickLabel = "Back") { onBack() },
+            contentAlignment = Alignment.Center,
+        ) { CindroIcon("left", 18.dp, JarvisPalette.TextPrimary, contentDescription = "Back") }
         Column {
             Text(title, color = JarvisPalette.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Text(desc, color = JarvisPalette.TextSecondary, fontSize = 12.sp)
@@ -152,16 +172,10 @@ private fun Opt(title: String, desc: String, control: @Composable () -> Unit) {
     Box(Modifier.fillMaxWidth().height(1.dp).background(JarvisPalette.Outline))
 }
 
+/** The design-system segmented control, small, in the Opt rows (a value no option has shows no pill). */
 @Composable
-private fun Seg(options: List<Pair<String, String>>, value: String, onPick: (String) -> Unit) {
-    Row(Modifier.background(JarvisPalette.Surface, RoundedCornerShape(99.dp)).padding(3.dp)) {
-        options.forEach { (k, l) ->
-            val bg by animateColorAsState(if (value == k) JarvisPalette.Accent else Color.Transparent, label = "seg")
-            Text(l, color = if (value == k) JarvisPalette.OnAccent else JarvisPalette.TextSecondary, fontSize = 12.sp,
-                modifier = Modifier.background(bg, RoundedCornerShape(99.dp)).clickable { onPick(k) }.padding(horizontal = 12.dp, vertical = 6.dp))
-        }
-    }
-}
+private fun Seg(options: List<Pair<String, String>>, value: String, onPick: (String) -> Unit) =
+    com.cindro.app.ui.design.Seg(options, value, onPick, small = true)
 
 /** Appearance preferences stay in draft until Apply so the preview can be explored safely. */
 @Composable
@@ -227,10 +241,10 @@ fun AppearancePanel(repo: JarvisRepository, onBack: () -> Unit) {
                     enabled = !draft.reducedMotion, valueRange = 50f..100f)
             }
             Opt("Reduced motion", "Keep changes of status and remove decorative movement.") {
-                Switch(draft.reducedMotion, { draft = draft.copy(reducedMotion = it) })
+                CindroSwitch(draft.reducedMotion, { draft = draft.copy(reducedMotion = it) })
             }
             Opt("Ambient color", "Add a subtle accent behind the chat header.") {
-                Switch(draft.ambient, { draft = draft.copy(ambient = it) })
+                CindroSwitch(draft.ambient, { draft = draft.copy(ambient = it) })
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
@@ -251,7 +265,7 @@ fun AppearancePanel(repo: JarvisRepository, onBack: () -> Unit) {
                 Seg(listOf("simple" to "Simple", "detailed" to "Detailed"), p.get("detail")?.asString ?: "simple") { set("detail", it) }
             }
             Opt("Start-up animation", "See your bots check in when the app opens.") {
-                Switch(p.get("boot")?.asBoolean != false, { set("boot", it) })
+                CindroSwitch(p.get("boot")?.asBoolean != false, { set("boot", it) })
             }
             Spacer(Modifier.height(8.dp))
         }
