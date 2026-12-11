@@ -49,6 +49,16 @@ bool JobRow::active() const
         || state == QLatin1String("needs_input");
 }
 
+qint64 JobRow::runningMs(qint64 nowMs) const
+{
+    if (started <= 0)
+        return 0;
+    qint64 waited = waitedMs;
+    if (waitingSince > 0 && nowMs > waitingSince)
+        waited += nowMs - waitingSince;
+    return qMax<qint64>(0, nowMs - started - waited);
+}
+
 QJsonObject JobRow::toJson() const
 {
     QJsonObject o{
@@ -68,6 +78,7 @@ QJsonObject JobRow::toJson() const
         {QStringLiteral("started"), started},
         {QStringLiteral("ended"), ended},
         {QStringLiteral("step_count"), stepCount},
+        {QStringLiteral("waited_ms"), waitedMs},
     };
     if (!question.isEmpty()) {
         o.insert(QStringLiteral("question"), question);
@@ -235,6 +246,11 @@ bool JobStore::migrate()
             " updated INTEGER NOT NULL,"
             " updated_by TEXT NOT NULL DEFAULT '')"),
     });
+    mig.addStep(2, QStringLiteral("jobs: needs_input time does not count toward the job budget"),
+                QStringList{
+        QStringLiteral("ALTER TABLE jobs ADD COLUMN waiting_since INTEGER NOT NULL DEFAULT 0"),
+        QStringLiteral("ALTER TABLE jobs ADD COLUMN waited_ms INTEGER NOT NULL DEFAULT 0"),
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -261,7 +277,7 @@ QString JobStore::truncate(const QString &s, int max)
 static const char *kJobCols =
     "id, chat_session_id, worker_session_id, title, instructions, state, status_line,"
     " status_at, latest_output, result, error, question, question_json, device_hint,"
-    " created, started, ended, step_count";
+    " created, started, ended, step_count, waiting_since, waited_ms";
 
 JobRow JobStore::rowFrom(QSqlQuery &q)
 {
@@ -284,6 +300,8 @@ JobRow JobStore::rowFrom(QSqlQuery &q)
     r.started = q.value(15).toLongLong();
     r.ended = q.value(16).toLongLong();
     r.stepCount = q.value(17).toInt();
+    r.waitingSince = q.value(18).toLongLong();
+    r.waitedMs = q.value(19).toLongLong();
     return r;
 }
 
@@ -401,13 +419,18 @@ bool JobStore::setNeedsInput(const QString &id, const QString &question, const Q
 {
     QJsonObject o{{QStringLiteral("options"), QJsonArray::fromStringList(options)}};
     QSqlQuery q(m_db);
+    // A repeated question keeps the wait's original start.
+    const qint64 now = nowMs();
     q.prepare(QStringLiteral("UPDATE jobs SET state = 'needs_input', question = ?, question_json = ?,"
-                             " status_line = ?, status_at = ?"
+                             " status_line = ?, status_at = ?,"
+                             " waiting_since = CASE WHEN state = 'needs_input' AND waiting_since > 0"
+                             "                      THEN waiting_since ELSE ? END"
                              " WHERE id = ? AND state IN ('queued','running','needs_input')"));
     q.addBindValue(nn(question));
     q.addBindValue(nn(toJsonText(o)));
     q.addBindValue(nn(question.simplified().left(kMaxStatusChars)));
-    q.addBindValue(nowMs());
+    q.addBindValue(now);
+    q.addBindValue(now);
     q.addBindValue(id);
     return q.exec() && q.numRowsAffected() == 1;
 }
@@ -415,8 +438,15 @@ bool JobStore::setNeedsInput(const QString &id, const QString &question, const Q
 bool JobStore::clearNeedsInput(const QString &id)
 {
     QSqlQuery q(m_db);
-    q.prepare(QStringLiteral("UPDATE jobs SET state = 'running', question = '', question_json = '{}'"
+    // The wait is over: bank its length so the job budget skips it.
+    q.prepare(QStringLiteral("UPDATE jobs SET state = 'running', question = '', question_json = '{}',"
+                             " waited_ms = waited_ms + CASE WHEN waiting_since > 0 AND ? > waiting_since"
+                             "                              THEN ? - waiting_since ELSE 0 END,"
+                             " waiting_since = 0"
                              " WHERE id = ? AND state = 'needs_input'"));
+    const qint64 now = nowMs();
+    q.addBindValue(now);
+    q.addBindValue(now);
     q.addBindValue(id);
     return q.exec() && q.numRowsAffected() == 1;
 }
