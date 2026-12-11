@@ -1350,7 +1350,7 @@ Item {
                                 return qsTr("Cindro couldn’t verify this connection. Review the server in Settings.")
                             if (del.toolName === "connection")
                                 return bridge.connected ? qsTr("Cindro had a connection problem.")
-                                                        : qsTr("Cindro is offline. Check your connection to continue.")
+                                                        : qsTr("Cindro lost its connection.")   // the banner above says the rest
                             return qsTr("Cindro couldn’t complete this request. See Detailed for more information.")
                         }
                         color: Tokens.red

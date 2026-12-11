@@ -1439,6 +1439,7 @@ Item {
             Layout.fillWidth: true
             implicitHeight: offlineText.implicitHeight + 16
             visible: !bridge.connected
+            z: 2    // above the transcript: a scrolled-off face (layered while offline) must not paint over it
             radius: 10
             color: Tokens.redDim
             Rectangle {
