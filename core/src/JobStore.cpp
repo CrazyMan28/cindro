@@ -79,7 +79,10 @@ QJsonObject JobRow::toJson() const
         {QStringLiteral("ended"), ended},
         {QStringLiteral("step_count"), stepCount},
         {QStringLiteral("waited_ms"), waitedMs},
+        {QStringLiteral("origin"), origin},
     };
+    if (!originRef.isEmpty())
+        o.insert(QStringLiteral("origin_ref"), originRef);
     if (!question.isEmpty()) {
         o.insert(QStringLiteral("question"), question);
         o.insert(QStringLiteral("options"), questionOptions.value(QStringLiteral("options")));
@@ -251,6 +254,14 @@ bool JobStore::migrate()
         QStringLiteral("ALTER TABLE jobs ADD COLUMN waiting_since INTEGER NOT NULL DEFAULT 0"),
         QStringLiteral("ALTER TABLE jobs ADD COLUMN waited_ms INTEGER NOT NULL DEFAULT 0"),
     });
+    // E46: who started the job. Automatic jobs (schedule, event, standing order)
+    // count against the automatic-job cap and report through the proactive filter.
+    mig.addStep(3, QStringLiteral("jobs: origin (user, schedule, event, standing_order)"),
+                QStringList{
+        QStringLiteral("ALTER TABLE jobs ADD COLUMN origin TEXT NOT NULL DEFAULT 'user'"),
+        QStringLiteral("ALTER TABLE jobs ADD COLUMN origin_ref TEXT NOT NULL DEFAULT ''"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_jobs_origin ON jobs(origin, created)"),
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -277,7 +288,7 @@ QString JobStore::truncate(const QString &s, int max)
 static const char *kJobCols =
     "id, chat_session_id, worker_session_id, title, instructions, state, status_line,"
     " status_at, latest_output, result, error, question, question_json, device_hint,"
-    " created, started, ended, step_count, waiting_since, waited_ms";
+    " created, started, ended, step_count, waiting_since, waited_ms, origin, origin_ref";
 
 JobRow JobStore::rowFrom(QSqlQuery &q)
 {
@@ -302,11 +313,14 @@ JobRow JobStore::rowFrom(QSqlQuery &q)
     r.stepCount = q.value(17).toInt();
     r.waitingSince = q.value(18).toLongLong();
     r.waitedMs = q.value(19).toLongLong();
+    r.origin = q.value(20).toString();
+    r.originRef = q.value(21).toString();
     return r;
 }
 
 QString JobStore::createJob(const QString &chatSessionId, const QString &title,
-                            const QString &instructions, const QString &deviceHint)
+                            const QString &instructions, const QString &deviceHint,
+                            const QString &origin, const QString &originRef)
 {
     if (chatSessionId.isEmpty()) {
         m_lastError = QStringLiteral("job needs a chat session");
@@ -320,14 +334,16 @@ QString JobStore::createJob(const QString &chatSessionId, const QString &title,
     const QString t = title.trimmed().isEmpty() ? instructions.trimmed().left(60) : title.trimmed();
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
-        "INSERT INTO jobs (id, chat_session_id, title, instructions, device_hint, created)"
-        " VALUES (?,?,?,?,?,?)"));
+        "INSERT INTO jobs (id, chat_session_id, title, instructions, device_hint, created, origin, origin_ref)"
+        " VALUES (?,?,?,?,?,?,?,?)"));
     q.addBindValue(id);
     q.addBindValue(nn(chatSessionId));
     q.addBindValue(nn(t.left(200)));
     q.addBindValue(nn(instructions));
     q.addBindValue(nn(deviceHint));
     q.addBindValue(nowMs());
+    q.addBindValue(isAutoOrigin(origin) ? origin : QStringLiteral("user"));
+    q.addBindValue(nn(originRef));
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return QString();
@@ -384,6 +400,28 @@ QVector<JobRow> JobStore::activeJobs()
         while (q.next())
             out.append(rowFrom(q));
     return out;
+}
+
+bool JobStore::isAutoOrigin(const QString &origin)
+{
+    return origin == QStringLiteral("schedule") || origin == QStringLiteral("event") ||
+           origin == QStringLiteral("standing_order");
+}
+
+int JobStore::activeAutoJobs()
+{
+    QSqlQuery q(m_db);
+    return q.exec(QStringLiteral("SELECT COUNT(*) FROM jobs WHERE origin != 'user'"
+                                 " AND state IN ('queued','running','needs_input')")) && q.next()
+               ? q.value(0).toInt() : 0;
+}
+
+int JobStore::autoJobsSince(qint64 sinceMs)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM jobs WHERE origin != 'user' AND created >= ?"));
+    q.addBindValue(sinceMs);
+    return q.exec() && q.next() ? q.value(0).toInt() : 0;
 }
 
 bool JobStore::markStarted(const QString &id, const QString &workerSessionId)
