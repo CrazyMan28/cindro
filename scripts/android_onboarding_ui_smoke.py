@@ -138,6 +138,12 @@ class Device:
         assert len(bubbles) == 1, (len(bubbles), self.last_labels)
 
 
+
+async def open_settings(device, **options):
+    """Settings lives in the More hub (4-tab nav): More, then its Settings row."""
+    await device.tap("More", **options)
+    await device.tap("Settings", scroll=True, **options)
+
 async def verify_launcher_preview(admin, device, session_id):
     stage = "resolve the emulator's default launcher"
     try:
@@ -317,7 +323,7 @@ async def verify_auto_permissions(admin, device, signer):
     await until(lambda: admin.call("grants.list"),
                 lambda reply: any(row.get("id") == grant_id for row in reply.get("standing", [])))
 
-    await device.tap("Settings")
+    await open_settings(device)
     await device.tap("Security & Permissions", scroll=True)
     await device.wait("Global mode · Auto-review", scroll=True)
     await device.wait("Reviewer · unconfigured", scroll=True)
@@ -433,7 +439,7 @@ async def test(d, device, apk):
     await device.run("shell", "input", "keyevent", "4")
 
     await device.run("shell", "input", "keyevent", "4")
-    await device.tap("Settings")
+    await open_settings(device)
     await device.tap("Bot desktops", scroll=True)
     await device.wait("This Core does not enforce desktop limits.")
     await device.capture("06a-desktop-limits")
