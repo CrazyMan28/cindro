@@ -30,6 +30,7 @@
 #include "jarvis/AgentStore.h"
 #include "jarvis/Protocol.h"
 #include "jarvis/KanbanStore.h"
+#include "jarvis/JobStore.h"
 #include "jarvis/ApprovalStore.h"
 #include "jarvis/ActionStore.h"
 
@@ -1281,6 +1282,11 @@ private:
     // Per session: gateway tools whose own schema already defines `status`
     // (forwarded as-is instead of being stripped; see ToolStatus).
     QHash<QString, QSet<QString>> m_statusOwnerTools;
+    // Talker/worker architecture (docs/TALKER_WORKER.md).
+    JobStore m_jobs;
+    QHash<QString, QList<qint64>> m_talkerInflight; // talker sid -> chat_events in its running turn
+    QSet<QString> m_talkerSilentTurn;               // the next sendToSession adds no user bubble
+    QHash<QString, int> m_talkerToolCalls;          // talker sid -> tool calls this turn
     Response handleSessionDiagnostics(const Request &req);
     bool localProviderHost() const;
     bool hostsDeviceProviders() const;
@@ -1994,6 +2000,25 @@ private:
 public:
     static bool isUiMethod(const QString &m);
     Response dispatchUi(const Request &req);
+    // Talker/worker jobs (ControlServerJobs.cpp).
+    static bool isJobsMethod(const QString &m);
+    Response dispatchJobs(const Request &req);
+    QString botArchitecture(const QString &botId) const;
+    bool isTalkerSession(const QString &sid);
+    QJsonArray talkerGatewayTools() const;
+    QJsonArray jobWorkerGatewayTools() const;
+    bool handleJobGatewayTool(const SessionRow &row, const QString &name, const QJsonObject &args,
+                              QString *text, bool *isError);
+    void recordJobEvent(const QString &sid, const NormalizedBrainEvent &ev);
+    bool finishJobWorkerTurn(const QString &childSid);
+    bool queueTalkerUserMessage(const QString &sid, const QString &text, const QString &messageId);
+    void drainTalker(const QString &sid);
+    void talkerTurnFinished(const QString &sid);
+    void announceJob(const QString &jobId);
+    QString talkerWorkerPreamble(const QString &sid);
+    void checkJobBudgets();
+    bool cancelJob(const QString &jobId, const QString &reason, QString *error);
+    void deliverJobInbox(const QString &jobId);
     // E21.02: the first-run conversation's resumable state (ControlServerOnboarding.cpp)
     static bool isOnboardingMethod(const QString &m);
     // E21.09: a bot's server workspace, synced both ways with a laptop folder.

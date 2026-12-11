@@ -185,7 +185,8 @@ bool DeviceServer::start()
                     || event == QStringLiteral("profile.changed") || event == QStringLiteral("profile.test.result")
                     || event == QStringLiteral("models.changed") || event == QStringLiteral("bots.changed")
                     || event == QStringLiteral("auth.health") || event == QStringLiteral("auth.chatgpt.login") || event == QStringLiteral("auth.claude.login")
-                    || event == QStringLiteral("usage.chatgpt.limits");
+                    || event == QStringLiteral("usage.chatgpt.limits")
+                    || event == QStringLiteral("job.changed") || event == QStringLiteral("notes.changed");
                 if (row && (row->role == QStringLiteral("client")
                             || (phoneEvent && row->role == QStringLiteral("phone"))))
                     it.key()->sendTextMessage(payload);
@@ -1022,6 +1023,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("auth.chatgpt.status") ||
         method == QStringLiteral("auth.chatgpt.limits") ||
         method == QStringLiteral("ui.prefs.get") ||
+        method == QStringLiteral("jobs.list") || method == QStringLiteral("jobs.get") || method == QStringLiteral("notes.list") ||
         method == QStringLiteral("home.summary") || method == QStringLiteral("devices.status") ||
         method == QStringLiteral("onboarding.get") ||
         method == QStringLiteral("action.list") || method == QStringLiteral("action.get") ||
@@ -1282,6 +1284,8 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("workspace.mobile.read"), QStringLiteral("workspace.mobile.upload"),
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
         QStringLiteral("ui.prefs.get"),    QStringLiteral("ui.prefs.set"),
+        QStringLiteral("jobs.list"), QStringLiteral("jobs.get"), QStringLiteral("jobs.cancel"),
+        QStringLiteral("notes.list"), QStringLiteral("notes.put"), QStringLiteral("notes.remove"),
         QStringLiteral("home.summary"),    QStringLiteral("devices.status"),
         QStringLiteral("onboarding.get"), QStringLiteral("onboarding.start"), QStringLiteral("onboarding.finish"),
         QStringLiteral("onboarding.suspend"), QStringLiteral("onboarding.reset"), QStringLiteral("onboarding.retry"),
@@ -1648,6 +1652,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         if (resp.deferred) return;
     } else if (m == QStringLiteral("desktop.watch") || m == QStringLiteral("desktop.unwatch")) {
         resp = m_control->dispatchDesktopRelay(client, req);
+    } else if (ControlServer::isJobsMethod(m)) {
+        resp = m_control->dispatchJobs(req);
     } else if (ControlServer::isUiMethod(m)) {
         resp = m_control->dispatchUi(req);
     } else if (ControlServer::isOnboardingMethod(m)) {

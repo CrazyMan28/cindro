@@ -36,6 +36,7 @@ add_executable(jarvisd
     src/ControlServerConnectors.cpp
     src/ControlServerModes.cpp
     src/ControlServerUi.cpp
+    src/ControlServerJobs.cpp
     src/ControlServerOnboarding.cpp
     src/ControlServerWidgets.cpp
     skills.qrc
