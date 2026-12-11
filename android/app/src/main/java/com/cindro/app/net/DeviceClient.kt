@@ -172,6 +172,12 @@ class DeviceClient(
     private val _jobEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 32)
     val jobEvents: SharedFlow<JsonObject> = _jobEvents.asSharedFlow()
 
+    /** `question.asked` / `question.resolved`: a talker's or worker's ask_user card. */
+    private val _questionAsked = MutableSharedFlow<JsonObject>(extraBufferCapacity = 32)
+    val questionAsked: SharedFlow<JsonObject> = _questionAsked.asSharedFlow()
+    private val _questionResolved = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val questionResolved: SharedFlow<String> = _questionResolved.asSharedFlow()
+
     private val _devicesChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val devicesChanged: SharedFlow<Unit> = _devicesChanged.asSharedFlow()
     private val _policyGeneration = MutableStateFlow(0L)
@@ -470,6 +476,15 @@ class DeviceClient(
             ActionRecord.parseEvent(obj)?.let { applyAction(it); return }
             if (obj.stringField("event") == "job.changed") {
                 obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.let { _jobEvents.tryEmit(it) }
+                return
+            }
+            if (obj.stringField("event") == "question.asked") {
+                obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.let { _questionAsked.tryEmit(it) }
+                return
+            }
+            if (obj.stringField("event") == "question.resolved") {
+                obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.stringField("question_id")
+                    ?.takeIf { it.isNotBlank() }?.let { _questionResolved.tryEmit(it) }
                 return
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "onboarding.changed") {

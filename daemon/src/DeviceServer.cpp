@@ -186,7 +186,8 @@ bool DeviceServer::start()
                     || event == QStringLiteral("models.changed") || event == QStringLiteral("bots.changed")
                     || event == QStringLiteral("auth.health") || event == QStringLiteral("auth.chatgpt.login") || event == QStringLiteral("auth.claude.login")
                     || event == QStringLiteral("usage.chatgpt.limits")
-                    || event == QStringLiteral("job.changed") || event == QStringLiteral("notes.changed");
+                    || event == QStringLiteral("job.changed") || event == QStringLiteral("notes.changed")
+                    || event == QStringLiteral("question.asked") || event == QStringLiteral("question.resolved");
                 if (row && (row->role == QStringLiteral("client")
                             || (phoneEvent && row->role == QStringLiteral("phone"))))
                     it.key()->sendTextMessage(payload);
@@ -1024,6 +1025,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("auth.chatgpt.limits") ||
         method == QStringLiteral("ui.prefs.get") ||
         method == QStringLiteral("jobs.list") || method == QStringLiteral("jobs.get") || method == QStringLiteral("notes.list") ||
+        method == QStringLiteral("question.list") ||
         method == QStringLiteral("home.summary") || method == QStringLiteral("devices.status") ||
         method == QStringLiteral("onboarding.get") ||
         method == QStringLiteral("action.list") || method == QStringLiteral("action.get") ||
@@ -1285,6 +1287,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
         QStringLiteral("ui.prefs.get"),    QStringLiteral("ui.prefs.set"),
         QStringLiteral("jobs.list"), QStringLiteral("jobs.get"), QStringLiteral("jobs.cancel"),
+        QStringLiteral("question.list"), QStringLiteral("question.answer"),
         QStringLiteral("notes.list"), QStringLiteral("notes.put"), QStringLiteral("notes.remove"),
         QStringLiteral("home.summary"),    QStringLiteral("devices.status"),
         QStringLiteral("onboarding.get"), QStringLiteral("onboarding.start"), QStringLiteral("onboarding.finish"),

@@ -2034,6 +2034,25 @@ public:
     QJsonArray jobWorkerGatewayTools() const;
     bool handleJobGatewayTool(const SessionRow &row, const QString &name, const QJsonObject &args,
                               QString *text, bool *isError);
+    // ask_user question cards (ControlServerJobs.cpp): a talker's or a job
+    // worker's question is shown to the user as a card on every app and the
+    // answer (a tapped option or typed text) goes back to whoever asked.
+    struct PendingQuestion {
+        QString id;
+        QString chatSessionId; // the conversation the card belongs to
+        QString jobId;         // empty: the talker itself asked
+        QString question;
+        QStringList options;
+        qint64 createdAt = 0;
+    };
+    QString openQuestion(const QString &chatSessionId, const QString &jobId, const QString &question,
+                         const QStringList &options);
+    // Close the open question(s) of a job (jobId set) or of the talker itself
+    // (jobId empty) and tell the apps so the card goes away.
+    void closeQuestions(const QString &chatSessionId, const QString &jobId, const QString &reason);
+    QJsonObject questionJson(const PendingQuestion &q);
+    Response answerQuestion(const Request &req);
+    QHash<QString, PendingQuestion> m_pendingQuestions;
     void recordJobEvent(const QString &sid, const NormalizedBrainEvent &ev);
     bool finishJobWorkerTurn(const QString &childSid);
     bool queueTalkerUserMessage(const QString &sid, const QString &text, const QString &messageId);
