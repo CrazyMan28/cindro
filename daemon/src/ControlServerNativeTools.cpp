@@ -590,6 +590,28 @@ std::optional<BotRow> ControlServer::nativeWorkerParent(const SessionRow &row)
     return parent;
 }
 
+std::optional<BotRow> ControlServer::conversationTaskParent(const SessionRow &row)
+{
+    if (row.parentSessionId.isEmpty() || !row.standingBotId.isEmpty() ||
+        m_team.roleForSession(row.id) != QStringLiteral("worker")) return std::nullopt;
+    const QString id = m_queueItemBySession.value(row.id);
+    const auto task = id.isEmpty() ? std::optional<WorkItem>{} : m_kanban.get(id);
+    const auto worker = botRowOf(row.id);
+    const auto parent = botRowOf(row.parentSessionId);
+    const auto intent = effectiveIntent(row.id);
+    if (!task || task->status != QStringLiteral("running") || task->sessionId != row.id ||
+        !task->spec.value(QStringLiteral("conversation_authorization")).isObject() ||
+        !conversationTaskAuthorValid(*task) || intent.trigger != QStringLiteral("user") || intent.conversationTaskId != task->id ||
+        !worker || worker->archived || worker->kind != QStringLiteral("worker") || !parent || parent->archived ||
+        parent->kind == QStringLiteral("worker") || task->ownerAgent != parent->id || worker->parentId != parent->id ||
+        m_store.standingSession(parent->id) != row.parentSessionId ||
+        m_kills.isKilled(QStringLiteral("agent"), worker->id) || m_kills.isKilled(QStringLiteral("agent"), parent->id) ||
+        m_kills.isKilled(QStringLiteral("agent"), sessionBot(row.parentSessionId)) ||
+        m_kills.isKilled(QStringLiteral("domain"), agentDesktopDomain(row.id)) ||
+        agentDesktopDomain(row.id) != agentDesktopDomain(row.parentSessionId)) return std::nullopt;
+    return parent;
+}
+
 Decision ControlServer::nativeWorkerParentPolicy(const SessionRow &row, const BotRow &parent, CanonicalAction action)
 {
     action.actor = sessionBot(row.parentSessionId);
@@ -651,7 +673,8 @@ QString ControlServer::nativeToolPrerequisite(const SessionRow &row, const QStri
 {
     if (m_emergency.isEngaged())
         return QStringLiteral("Emergency stop is active.");
-    const QString companion = nativeCompanionId(row);
+    const QString companion = family == QStringLiteral("Time") && conversationTaskParent(row)
+        ? botOf(row.id) : nativeCompanionId(row);
     if (companion.isEmpty())
         return QStringLiteral("Available in active standing conversations and authorized worker sessions.");
     if (executive && !gatewayTeamAllowed(row))
@@ -707,6 +730,8 @@ CanonicalAction ControlServer::nativeToolAction(const SessionRow &row, const QSt
     action.tool = name;
     action.args = args;
     action.verifiedBotId = nativeCompanionId(row);
+    if (action.verifiedBotId.isEmpty() && name == QStringLiteral("core.time.read") && conversationTaskParent(row))
+        action.verifiedBotId = botOf(row.id);
     action.actor = localWorkspaceSession(row) ? botOf(row.id)
         : row.standingBotId.isEmpty() ? action.verifiedBotId : sessionBot(row.id);
     if (const auto bot = botRowOf(row.id); bot && bot->kind == QStringLiteral("worker"))
@@ -749,13 +774,19 @@ QJsonArray ControlServer::nativeToolsForSession(const SessionRow &row)
 {
     QJsonArray tools;
     const bool local = localWorkspaceSession(row);
+    const auto taskParent = !local && !nativeWorkerParent(row) ? conversationTaskParent(row) : std::optional<BotRow>{};
+    const bool taskClockOnly = taskParent.has_value();
     for (const auto &tool : registry()) {
+        if (taskClockOnly && tool.family != Family::Clock)
+            continue;
         if (row.standingBotId.isEmpty() && !(local ? localToolAllowed(tool) : workerToolAllowed(tool)))
             continue;
         if (!nativeToolPrerequisite(row, category(tool.family), tool.executive, QLatin1String(tool.scope)).isEmpty())
             continue;
         const auto decision = decideAction(nativeToolAction(row, QLatin1String(tool.method), {}), row.id, true);
         if (tool.family != Family::Planning && decision.decision == QStringLiteral("deny"))
+            continue;
+        if (taskParent && nativeWorkerParentPolicy(row, *taskParent, nativeToolAction(row, QLatin1String(tool.method), {})).decision != QStringLiteral("allow"))
             continue;
         QString instructions = QString::fromUtf8(tool.description);
         if (tool.family != Family::Actions && tool.family != Family::Planning && tool.family != Family::Communication && QLatin1String(tool.name) != QLatin1String("permissions_list"))
@@ -834,8 +865,10 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
         return fail("unknown_tool", QStringLiteral("Unknown native tool."));
     const auto &tool = *found;
     const auto workerParent = nativeWorkerParent(row);
+    const auto taskParent = !workerParent ? conversationTaskParent(row) : std::optional<BotRow>{};
     const bool local = localWorkspaceSession(row);
-    if (row.standingBotId.isEmpty() && !(local ? localToolAllowed(tool) : workerParent && workerToolAllowed(tool)))
+    if (row.standingBotId.isEmpty() && !(local ? localToolAllowed(tool) :
+        (workerParent && workerToolAllowed(tool)) || (taskParent && tool.family == Family::Clock)))
         return fail("forbidden", QStringLiteral("This tool is outside the worker's assigned capabilities."));
     if (QLatin1String(tool.name) == QLatin1String("schedule_reminder")) {
         if (args.contains(QStringLiteral("kind")))
@@ -1336,9 +1369,10 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     // per-tool Auto grant. Authority-changing requests still require a human.
     action.classifierMayAllow = !permissionRequest && !workspaceRequest;
     bool parentNeedsApproval = false;
-    if (workerParent && (tool.family == Family::Workspace || tool.family == Family::Communication)) {
-        const auto parentDecision = nativeWorkerParentPolicy(row, *workerParent, action);
-        if (parentDecision.decision == QStringLiteral("deny"))
+    if ((workerParent && (tool.family == Family::Workspace || tool.family == Family::Communication)) ||
+        (taskParent && tool.family == Family::Clock)) {
+        const auto parentDecision = nativeWorkerParentPolicy(row, workerParent ? *workerParent : *taskParent, action);
+        if (parentDecision.decision == QStringLiteral("deny") || (taskParent && parentDecision.decision != QStringLiteral("allow")))
             return fail("policy_denied", parentDecision.reason);
         parentNeedsApproval = parentDecision.decision == QStringLiteral("ask") &&
             parentDecision.layer != QStringLiteral("classifier");

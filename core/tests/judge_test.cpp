@@ -99,6 +99,16 @@ int main(int argc, char **argv)
     check(!proactiveParent.narrow(proactiveChild), "a child cannot change its parent's proactive event scope");
     proactiveChild.proactiveScope = {};
     check(!proactiveParent.narrow(proactiveChild), "a child cannot remove its parent's proactive event scope");
+    IntentEnvelope taskParent;
+    taskParent.conversationTaskId = QStringLiteral("work_1234");
+    const auto taskRoundTrip = IntentEnvelope::fromJson(taskParent.toJson());
+    check(taskRoundTrip.conversationTaskId == taskParent.conversationTaskId &&
+          taskRoundTrip.canonicalBytes() == taskParent.canonicalBytes(), "conversation task ID survives signed serialization");
+    IntentEnvelope taskChild = taskParent;
+    taskChild.conversationTaskId = QStringLiteral("work_5678");
+    check(!taskParent.narrow(taskChild), "a child cannot change its parent's conversation task ID");
+    taskChild.conversationTaskId.clear();
+    check(!taskParent.narrow(taskChild), "a child cannot remove its parent's conversation task ID");
     IntentEnvelope trustedParent;
     trustedParent.trustedUserRequest = "Fix CI. Do not merge the pull request.";
     IntentEnvelope trustedChild = trustedParent;

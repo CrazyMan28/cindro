@@ -13547,6 +13547,14 @@ void ControlServer::startOrResumeTask(const WorkItem &item)
             + QString::fromUtf8(QJsonDocument(additions).toJson(QJsonDocument::Compact));
     QString serr;
     noteIntent(sid, prompt, item.type == QStringLiteral("user") ? QStringLiteral("user") : QStringLiteral("queue"));
+    if ((item.spec.contains(QStringLiteral("conversation_authorization")) ||
+         item.idempotencyKey.contains(QStringLiteral("|conversation:"))) &&
+        effectiveIntent(sid).conversationTaskId != item.id) {
+        m_kanban.updateStatus(item.id, QStringLiteral("blocked"), sid,
+                              QStringLiteral("The task's signed execution scope could not be saved."));
+        m_queueItemBySession.remove(sid);
+        return;
+    }
     // Session/worktree setup can take time. Recheck the exact revision history
     // and its authors immediately before handing the task to the provider.
     const auto latestTask = m_kanban.get(item.id);
@@ -19587,6 +19595,14 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
     }
     if (trigger == QStringLiteral("user") && !human && !trustedTask)
         e.trigger = QStringLiteral("queue");
+    if (task && (task->spec.contains(QStringLiteral("conversation_authorization")) ||
+                 task->idempotencyKey.contains(QStringLiteral("|conversation:")))) {
+        if (!trustedTask || e.trigger != QStringLiteral("user") || !conversationTaskAuthorValid(*task)) {
+            m_intents.remove(sessionId);
+            return;
+        }
+        e.conversationTaskId = task->id;
+    }
     QString request = trustedTask ? task->title + QLatin1Char(' ') + task->prompt : text;
     if (trustedTask && !corrections.isEmpty())
         request += QLatin1Char('\n') + corrections.join(QLatin1Char('\n'));
@@ -19715,7 +19731,7 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
         return;
     }
     m_intents.insert(sessionId, e);
-    if (!saveIntents() && !e.proactiveScope.isEmpty())
+    if (!saveIntents() && (!e.proactiveScope.isEmpty() || !e.conversationTaskId.isEmpty()))
         m_intents.remove(sessionId);
 }
 

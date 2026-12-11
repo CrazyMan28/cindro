@@ -14,7 +14,7 @@ import websockets
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from smoke_lib import Daemon, control, find_jarvisd, finish, ok, pair_device, wait_for
-from native_capabilities_smoke import call as native_call
+from native_capabilities_smoke import call as native_call, catalog as native_catalog
 
 
 async def run(binary):
@@ -98,6 +98,7 @@ async def run(binary):
             observed = (await admin.call('task.get', {'id':new_tasks[0]['id']})).get('task', {})
             task_events = await admin.call('task.events', {'id':new_tasks[0]['id']})
             ok(bool(running) and running.get('session_id') != standing and worker_intent.get('trigger') == 'user'
+               and worker_intent.get('conversation_task_id') == new_tasks[0]['id']
                and current.get('intent_id') == own_before.get('intent_id'),
                'the separate user task runs under its own session while the original intent is preserved', (running, worker_intent, observed, task_events))
             await admin.call('task.cancel', {'id':new_tasks[0]['id']})
@@ -146,11 +147,21 @@ async def run(binary):
         second_task = await wait_for(second_running, 15)
         auth = await admin.call('mcp.gateway.token', {'session_id':second_task['session_id']}) if second_task else {}
         before_revoke = await native_call(auth, 'current_time') if auth.get('url') else None
+        visible = await native_catalog(auth) if auth.get('url') else set()
+        forbidden_workspace = await native_call(auth, 'workspace_list') if auth.get('url') else None
+        denied_rule = await admin.call('policy.rules.add', {'rule':{'id':'conversation-clock-deny', 'layer':'deny',
+            'match':{'tool':'core.time.read'}}})
+        policy_denied = await native_call(auth, 'current_time') if auth.get('url') else None
+        await admin.call('policy.rules.remove', {'id':'conversation-clock-deny'})
+        ok(isinstance(before_revoke, dict) and {name for name in visible if name.startswith('native__')} ==
+           {'native__current_time', 'native__time_now'} and isinstance(forbidden_workspace, str)
+           and '__error__' not in denied_rule and isinstance(policy_denied, str),
+           'a task-bound worker gets only policy-checked read-only clock tools', (visible, before_revoke, policy_denied))
         await admin.call('devices.revoke', {'id':phone2_id})
         refused_tool = await native_call(auth, 'current_time') if auth.get('url') else None
         flagged = (await admin.call('task.get', {'id':second_tasks[0]['id']})).get('task', {}) if second_tasks else {}
-        ok(second.get('disposition') == 'answered' and bool(second_task) and isinstance(before_revoke, str)
-           and 'outside the worker' in before_revoke and isinstance(refused_tool, str) and 'authorization or correction' in refused_tool
+        ok(second.get('disposition') == 'answered' and bool(second_task) and isinstance(before_revoke, dict)
+           and isinstance(refused_tool, str) and 'authorization or correction' in refused_tool
            and flagged.get('conversation_author_unverified') is True,
            'revoking the originating phone blocks the running task gateway', (second, before_revoke, flagged, refused_tool))
         pair = await admin.call('devices.pair_start', {'role':'phone'})

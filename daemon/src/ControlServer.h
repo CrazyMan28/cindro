@@ -1337,6 +1337,7 @@ private:
     bool isManagedNativeWorker(const SessionRow &row) const;
     QString nativeCompanionId(const SessionRow &row);
     std::optional<BotRow> nativeWorkerParent(const SessionRow &row);
+    std::optional<BotRow> conversationTaskParent(const SessionRow &row);
     Decision nativeWorkerParentPolicy(const SessionRow &row, const BotRow &parent, CanonicalAction action);
     std::optional<WorkspaceRoot> nativeWorkerWorkspace(const SessionRow &row, WorkspaceAccess access);
     bool localWorkspaceSession(const SessionRow &row);

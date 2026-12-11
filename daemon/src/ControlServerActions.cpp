@@ -594,6 +594,9 @@ bool ControlServer::revisionAdmissionBlocked(const QString &sessionId)
         if (!taskId.isEmpty()) {
             const auto task = m_kanban.get(taskId);
             if (!task || !taskRevisionAuthorsValid(*task)) return true;
+            if ((task->spec.contains(QStringLiteral("conversation_authorization")) ||
+                 task->idempotencyKey.contains(QStringLiteral("|conversation:"))) &&
+                effectiveIntent(current).conversationTaskId != task->id) return true;
         }
         current = row->parentSessionId;
     }
