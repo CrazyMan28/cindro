@@ -17,7 +17,7 @@ import json
 import time
 
 from chat_widgets_smoke import mcp
-from smoke_lib import Daemon, control, find_jarvisd, finish, ok
+from smoke_lib import Daemon, control, find_jarvisd, finish, ok, wait_for
 
 TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "notes_read", "notes_append"}
 
@@ -171,6 +171,30 @@ async def run(daemon):
         ok(notes["notes"] and notes["notes"][0]["title"] == "Prefs", "notes.list shows the note")
         text, err = await call_tool(auth, "notes_append", {"title": "Key", "text": "token ghp_" + "a" * 36})
         ok(err, "notes refuse credentials", text)
+
+        # --- the Settings editors (desktop and phone): notes.put / list / remove
+        ok(notes.get("max", 0) > 0 and notes.get("size", 0) > 0, "notes.list reports size and cap",
+           {k: notes.get(k) for k in ("size", "max")})
+        seen = len([e for e in desktop.events if e.get("event") == "notes.changed"])
+        put = await desktop.call("notes.put", {"title": "Home", "body": "The NAS is nas.local."})
+        nid = put.get("id", "")
+        ok(nid.startswith("note_"), "notes.put creates a note", put)
+        ok(await wait_for(lambda: len([e for e in desktop.events if e.get("event") == "notes.changed"]) > seen, 5),
+           "notes.put broadcasts notes.changed")
+        put = await desktop.call("notes.put", {"id": nid, "title": "Home", "body": "The NAS is nas.lan."})
+        listed = await desktop.call("notes.list")
+        mine = [n for n in listed["notes"] if n["id"] == nid]
+        ok(put.get("id") == nid and mine and mine[0]["body"] == "The NAS is nas.lan."
+           and mine[0]["updated_by"] == "user", "notes.put with an id edits in place", mine)
+        bad = await desktop.call("notes.put", {"title": "Key", "body": "token ghp_" + "a" * 36})
+        ok(bad.get("__error__", {}).get("code") == "bad_request", "notes.put refuses credentials", bad)
+        big = await desktop.call("notes.put", {"title": "Big", "body": "x" * (listed["max"] + 1)})
+        ok(big.get("__error__", {}).get("code") == "too_large", "notes.put refuses going over the cap", big)
+        gone = await desktop.call("notes.remove", {"id": nid})
+        listed = await desktop.call("notes.list")
+        ok(gone.get("removed") and all(n["id"] != nid for n in listed["notes"]), "notes.remove deletes it")
+        again = await desktop.call("notes.remove", {"id": nid})
+        ok(again.get("__error__", {}).get("code") == "not_found", "notes.remove of a missing note is not_found", again)
 
         # --- back to classic restores the normal tool list
         await desktop.call("bots.architecture.set", {"id": "exec", "architecture": "classic"})

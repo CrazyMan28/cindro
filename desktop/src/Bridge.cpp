@@ -2857,6 +2857,38 @@ void Bridge::desktopBudgetCall(const QString &method, const QVariantMap &params)
         request(method, params);
 }
 
+// ---- Shared notes ----------------------------------------------------------
+// Every agent (talker and job workers) reads these at the start of a task.
+// The list is loaded when the Notes settings open and kept current by
+// notes.changed after that.
+void Bridge::loadNotes()
+{
+    if (!m_connected)
+        return;
+    request(QStringLiteral("notes.list"), {});
+}
+
+void Bridge::putNote(const QString &id, const QString &title, const QString &body)
+{
+    if (!m_connected) {
+        emit noteSaved(id, tr("Cindro Core isn't reachable right now."));
+        return;
+    }
+    QVariantMap params{{QStringLiteral("title"), title}, {QStringLiteral("body"), body}};
+    if (!id.isEmpty())
+        params.insert(QStringLiteral("id"), id);
+    request(QStringLiteral("notes.put"), params, id);
+}
+
+void Bridge::removeNote(const QString &id)
+{
+    if (!m_connected) {
+        emit noteRemoved(id, tr("Cindro Core isn't reachable right now."));
+        return;
+    }
+    request(QStringLiteral("notes.remove"), {{QStringLiteral("id"), id}}, id);
+}
+
 void Bridge::teamCall(const QString &method, const QVariantMap &params)
 {
     if (!(method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
@@ -5742,6 +5774,11 @@ void Bridge::onTextMessageReceived(const QString &message)
                 QTimer::singleShot(800, this, [this, bot] { syncBotFolder(bot); });
             return;
         }
+        if (evn == QStringLiteral("notes.changed")) {
+            if (m_notesLoaded)
+                loadNotes();
+            return;
+        }
         if (evn == QStringLiteral("ui.prefs.changed")) {
             applyUiPrefs(obj.value(QStringLiteral("data")).toObject().toVariantMap());
             return;
@@ -6317,6 +6354,41 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             m_inspectedActions.insert(ctx, action);
             emit actionHistoryChanged();
         }
+        return;
+    }
+    if (method == QStringLiteral("notes.list") || method == QStringLiteral("notes.put")
+        || method == QStringLiteral("notes.remove")) {
+        QString err;
+        if (!ok) {
+            const QString code = error.value(QStringLiteral("code")).toString();
+            err = error.value(QStringLiteral("message")).toString();
+            if (code == QStringLiteral("unknown_method"))
+                err = tr("This Cindro Core doesn't have shared notes yet.");
+            else if (err.isEmpty())
+                err = tr("Cindro Core couldn't change the notes. Try again.");
+            else
+                err[0] = err.at(0).toUpper();
+            if (!err.endsWith(QLatin1Char('.')))
+                err += QLatin1Char('.');
+        }
+        if (method == QStringLiteral("notes.list")) {
+            m_notesError = err;
+            if (ok) {
+                m_notes = result.value(QStringLiteral("notes")).toList();
+                m_notesSize = result.value(QStringLiteral("size")).toInt();
+                m_notesMax = result.value(QStringLiteral("max")).toInt();
+                m_notesLoaded = true;
+            }
+            emit notesChanged();
+        } else if (method == QStringLiteral("notes.put")) {
+            emit noteSaved(ok ? result.value(QStringLiteral("id")).toString() : ctx, err);
+        } else {
+            emit noteRemoved(ctx, err);
+        }
+        // notes.changed reloads the list for every client; reload here too in
+        // case this connection missed it.
+        if (ok && method != QStringLiteral("notes.list"))
+            loadNotes();
         return;
     }
     if (method == QStringLiteral("ui.prefs.get") || method == QStringLiteral("ui.prefs.set")) {
