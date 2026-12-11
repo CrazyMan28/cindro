@@ -46,6 +46,13 @@ class MotionSpec(val reduced: Boolean, private val intensity: Int) {
     val toastIn get() = d(DesignTokens.motionToastIn)
     val crossfade get() = d(DesignTokens.motionCrossfade)
 
+    // Loops and holds: not scaled by intensity. Loops must not run at all when [reduced].
+    val shimmer get() = DesignTokens.motionShimmer
+    val spinner get() = DesignTokens.motionSpinner
+    val glow get() = DesignTokens.motionGlow
+    val caretBlink get() = DesignTokens.motionCaretBlink
+    val toastHold get() = DesignTokens.motionToastHold
+
     val pressScale get() = if (reduced) 1f else DesignTokens.motionPressScale
     val rowPressScale get() = if (reduced) 1f else DesignTokens.motionRowPressScale
     val modalFrom get() = if (reduced) 1f else DesignTokens.motionModalFrom

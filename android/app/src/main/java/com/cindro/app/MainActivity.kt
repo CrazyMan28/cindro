@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.agentphone.service.AgentPhoneForegroundService
 import com.agentphone.state.AgentPhonePreferences
@@ -143,6 +144,8 @@ class MainActivity : FragmentActivity() {
                                 deepLinkAuth.value = null
                             },
                         )
+                        // M4 toasts (Toasts.show), above every screen; 80dp clears the tab bar.
+                        com.cindro.app.ui.design.ToastHost(bottomMargin = 80.dp)
                         // M4 / E19.11: the boot sequence, once per launch (off in ui.prefs)
                         val bootOff = prefs?.get("boot")?.takeIf { it.isJsonPrimitive }?.asBoolean == false
                         if (!bootShown.value && !bootOff) {

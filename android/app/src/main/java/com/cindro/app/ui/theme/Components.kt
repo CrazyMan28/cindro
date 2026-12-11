@@ -16,8 +16,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import com.cindro.app.ui.design.DesignTokens
 
 /** A small status pill (CONNECTED / OFFLINE / …) with a colored dot. */
 @Composable
@@ -47,7 +54,11 @@ fun StatusPill(text: String, color: Color) {
     }
 }
 
-/** A subtle elevated card used across list/chat surfaces. */
+/**
+ * The card used across list/chat surfaces (desktop Card.qml): a #0d0d10 → s1 vertical
+ * gradient (flat s1 in the light theme), a 1dp line hairline, radius r3 (18) and a 1dp
+ * inner top highlight at rgba(255,255,255,.035). [accent] swaps the hairline for the accent.
+ */
 @Composable
 fun GlowCard(
     modifier: Modifier = Modifier,
@@ -55,13 +66,38 @@ fun GlowCard(
     contentPadding: PaddingValues = PaddingValues(LocalAppearance.current.cardPadding.dp),
     content: @Composable () -> Unit,
 ) {
-    val border = if (accent) JarvisPalette.Accent.copy(alpha = 0.55f) else JarvisPalette.Outline
+    val light = JarvisPalette.Background.luminance() > 0.5f
+    val s1 = if (light) DesignTokens.light.s1 else DesignTokens.s1
+    val line = if (light) DesignTokens.light.line else DesignTokens.line
+    val border = if (accent) JarvisPalette.Accent.copy(alpha = 0.55f) else line
+    val fill = if (light) SolidColor(s1) else Brush.verticalGradient(listOf(CardTop, s1))
+    val shape = RoundedCornerShape(DesignTokens.radiusR3.dp)
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = JarvisPalette.Surface,
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, border),
     ) {
-        Box(Modifier.padding(contentPadding)) { content() }
+        Box(
+            Modifier
+                .background(fill)
+                .drawBehind {
+                    if (!light) {
+                        // inset 0 1px 0 rgba(255,255,255,.035), inset from the rounded corners
+                        val hair = 1.dp.toPx()
+                        val inset = DesignTokens.radiusR3.dp.toPx() * 0.6f
+                        drawRect(
+                            color = CardHighlight,
+                            topLeft = Offset(inset, hair),
+                            size = Size((size.width - 2 * inset).coerceAtLeast(0f), hair),
+                        )
+                    }
+                }
+                .padding(contentPadding),
+        ) { content() }
     }
 }
+
+private val CardTop = Color(0xFF0D0D10)
+private val CardHighlight = Color(0x09FFFFFF) // white at .035

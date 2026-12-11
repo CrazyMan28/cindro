@@ -21,7 +21,7 @@ internal object JarvisPalette {
     val OnAccent @Composable get() = MaterialTheme.colorScheme.onPrimary
     val TextPrimary @Composable get() = MaterialTheme.colorScheme.onSurface
     val TextSecondary @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
-    val TextFaint @Composable get() = if (isLight()) DesignTokens.light.faint else MaterialTheme.colorScheme.onSurfaceVariant
+    val TextFaint @Composable get() = if (isLight()) DesignTokens.light.faint else DesignTokens.faint
     val Error @Composable get() = MaterialTheme.colorScheme.error
     val Success @Composable get() = if (isLight()) DesignTokens.light.green else DesignTokens.green
     val Warning @Composable get() = if (isLight()) DesignTokens.light.amber else DesignTokens.amber
