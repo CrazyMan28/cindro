@@ -2431,6 +2431,11 @@ processes, Windows only).
   `HudFx`, `HudStatusStrip`, `GlowCursor`, Orbitron, cyan glow) was removed in E01 — use `BotFace` and plain `Theme`
   panels (s2 fill, radius, `line2` hairline). Keep pages stateless where possible; the `Bridge` is the single client.
 - Design: edit `design/*.json`, then run `python3 design/gen_tokens.py`; CI runs `--check` and `pytest design`.
+- Android design components live in `ui/design/` (`Components.kt`: `CindroButton`, `CindroChip`, `Seg`,
+  `CindroSwitch`; `Primitives.kt`: `ToastHost`/`Toasts.show`, `ActivityPill`, `LiveDot`, `Modifier.shimmer()`,
+  `Modifier.needGlow()`; `CindroIcon(name)` from the generated `CindroIconPaths.kt`). Take colours from `cindroColors()`,
+  type from `DesignTokens.type*.toTextStyle()` and every timing from `cindroMotion()`; loops must stop when
+  `MotionSpec.reduced`. `GlowCard` (theme/Components.kt) is the desktop `Card` look.
 - Android: MVVM, `StateFlow<UiState>`, Room/DataStore (not raw SharedPreferences for new code),
   one `@Composable` screen per file. After any Android change, build the APK and push it to the phone.
 - Bump `versionCode`/`versionName` on every shippable Android change.

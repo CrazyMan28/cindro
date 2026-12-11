@@ -64,6 +64,19 @@ def test_generated_files_up_to_date():
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+def test_every_desktop_icon_reaches_android():
+    """Every `"name": "path"` line in desktop/qml/Icons.js lands in the Kotlin icon map."""
+    sys.path.insert(0, str(DESIGN))
+    import gen_tokens
+
+    js = (DESIGN.parent / "desktop/qml/Icons.js").read_text()
+    names = set(re.findall(r'^\s*"([A-Za-z0-9_]+)"\s*:', js, re.M))
+    icons = gen_tokens.load_icons()
+    assert set(icons) == names
+    for name, d in icons.items():
+        assert d[:1] in ("M", "m"), name
+
+
 def test_every_loop_and_trick_has_an_exact_curve():
     for name, a in list(FACE["stateLoops"].items()) + list(FACE["tricks"].items()):
         assert len(a.get("curve", [])) == 4, name
