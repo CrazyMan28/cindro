@@ -258,7 +258,7 @@ Item {
                 spacing: 8
                 model: txModel
                 boundsBehavior: Flickable.StopAtBounds
-                delegate: ChatDelegate {}
+                delegate: ChatDelegate { simpleProjection: false; rowGap: 0 }
 
                 // empty state
                 ColumnLayout {

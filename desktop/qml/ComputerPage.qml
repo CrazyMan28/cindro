@@ -487,6 +487,8 @@ Item {
                         }
 
                         delegate: ChatDelegate {
+                            simpleProjection: false
+                            rowGap: 0
                             width: txView.width
                             onAllow: function(approvalId) { bridge.respondApproval(approvalId, "allow") }
                             onDeny:  function(approvalId) { bridge.respondApproval(approvalId, "deny") }

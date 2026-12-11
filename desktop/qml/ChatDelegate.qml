@@ -36,6 +36,20 @@ Item {
     signal widgetDraftEdited(var values)
     signal connectorToggled(bool open)
 
+    // Suggested replies under this (talker) message; the panel passes them only
+    // to the latest one and clears them on any send.
+    property var suggestions: []
+    signal suggestionPicked(string text)
+    // Each visible row carries its own gap so rows hidden in Simple take no space.
+    property int rowGap: 18
+    // Simple mode shows messages, approvals, cards and errors only: no tool calls,
+    // reasoning or diffs, and no talker asides (text written outside send_message).
+    // Only the conversation applies it; activity views (Computer, Replay) opt out.
+    property bool simpleProjection: true
+    readonly property bool hiddenInSimple: simpleProjection && !Theme.detailedChat
+        && (["tool", "tool_call", "tool_result", "thinking", "diff"].indexOf(kind) >= 0
+            || (kind === "message" && risk === "aside"))
+
     signal allow(string approvalId)
     signal deny(string approvalId)
     signal always(string approvalId)
@@ -44,7 +58,7 @@ Item {
     // Emitted as the typewriter reveal grows the bubble, so the panel can keep the
     // transcript pinned to the bottom while text streams in.
     signal grew()
-    implicitHeight: loader.item ? loader.item.implicitHeight : 0
+    implicitHeight: loader.item ? loader.item.implicitHeight + rowGap : 0
 
     readonly property int maxMessageChars: 12000
     readonly property bool isUser: kind === "message" && role === "user"
@@ -83,6 +97,8 @@ Item {
         id: loader
         width: del.kind === "generated_widget" ? Math.min(parent.width, 560) : parent.width
         sourceComponent: {
+            if (del.hiddenInSimple)
+                return null
             switch (del.kind) {
             case "message":      return del.role === "teammate" ? teammateComp : messageComp
             case "widget":       return widgetComp
@@ -667,6 +683,12 @@ Item {
                         Layout.fillWidth: true
                         markdown: del.isUser ? "" : del.text
 
+                    }
+                    SuggestedReplies {
+                        Layout.fillWidth: true
+                        Layout.topMargin: visible ? 8 : 0
+                        replies: del.isAssistant ? del.suggestions : []
+                        onPicked: function(text) { del.suggestionPicked(text) }
                     }
                 }
             }
