@@ -300,11 +300,13 @@ class ChatViewModel(
         viewModelScope.launch {
             repo.questionAsked.collect { obj ->
                 val q = ChatQuestion.from(obj) ?: return@collect
+                if (q.sessionId == liveState.value.sessionId) questionsAskedInFlight?.add(q)
                 liveState.update { it.copy(questions = questionsAfterAsked(it.questions, q, it.sessionId)) }
             }
         }
         viewModelScope.launch {
             repo.questionResolved.collect { id ->
+                questionsResolvedInFlight?.add(id)
                 liveState.update { it.copy(questions = questionsAfterResolved(it.questions, id)) }
             }
         }
@@ -373,13 +375,28 @@ class ChatViewModel(
     private fun refreshQuestions() {
         val sid = liveState.value.sessionId
         if (sid.isBlank()) return
+        // Only the latest request's reply counts, and pushes that arrived while it was in
+        // flight are newer than its snapshot: merge them instead of overwriting.
+        val gen = ++questionFetchGen
+        val asked = mutableListOf<ChatQuestion>().also { questionsAskedInFlight = it }
+        val resolved = mutableSetOf<String>().also { questionsResolvedInFlight = it }
         viewModelScope.launch {
             // An older daemon has no question.list: nothing to replay.
-            runCatching { withContext(Dispatchers.IO) { repo.listQuestions(sid) } }.onSuccess { r ->
-                liveState.update { it.copy(questions = ChatQuestion.listFrom(r, sid)) }
+            val result = runCatching { withContext(Dispatchers.IO) { repo.listQuestions(sid) } }
+            if (gen != questionFetchGen) return@launch
+            result.onSuccess { r ->
+                liveState.update {
+                    it.copy(questions = mergeQuestionSnapshot(ChatQuestion.listFrom(r, sid), asked, resolved))
+                }
             }
+            questionsAskedInFlight = null
+            questionsResolvedInFlight = null
         }
     }
+
+    private var questionsAskedInFlight: MutableList<ChatQuestion>? = null
+    private var questionsResolvedInFlight: MutableSet<String>? = null
+    private var questionFetchGen = 0
 
     /** A question card was answered (an option or typed text): the daemon routes it back to whoever asked. */
     fun answerQuestion(question: ChatQuestion, answer: String) {

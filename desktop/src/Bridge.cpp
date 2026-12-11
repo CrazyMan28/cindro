@@ -5122,7 +5122,8 @@ void Bridge::surfaceQuestions()
     // Oldest first, so a chat with two open questions keeps their order.
     QList<QJsonObject> open;
     for (const QJsonObject &q : std::as_const(m_openQuestions))
-        if (q.value(QStringLiteral("session_id")).toString() == m_sessionId)
+        if (q.value(QStringLiteral("session_id")).toString() == m_sessionId &&
+            !m_answeringQuestions.contains(q.value(QStringLiteral("question_id")).toString()))
             open << q;
     std::sort(open.begin(), open.end(), [](const QJsonObject &a, const QJsonObject &b) {
         return a.value(QStringLiteral("created_at")).toDouble() < b.value(QStringLiteral("created_at")).toDouble();
@@ -5168,7 +5169,8 @@ void Bridge::answerQuestion(const QString &id, const QString &answer)
     }
     if (m_openQuestions.contains(id)) {
         // A talker/worker question: the daemon routes the answer to whoever asked.
-        m_openQuestions.remove(id);
+        // Stays known until the daemon confirms, so a refusal can bring the card back.
+        m_answeringQuestions.insert(id);
         request(QStringLiteral("question.answer"),
                 QVariantMap{{QStringLiteral("question_id"), id}, {QStringLiteral("answer"), answer}},
                 QStringLiteral("__question_answer__:") + id);
@@ -5908,7 +5910,9 @@ void Bridge::onTextMessageReceived(const QString &message)
         }
         if (evn == QStringLiteral("question.resolved")) {
             const QString id = obj.value(QStringLiteral("data")).toObject().value(QStringLiteral("question_id")).toString();
-            if (m_openQuestions.remove(id))
+            const bool open = m_openQuestions.remove(id);
+            // Answered here: its card keeps showing the chosen option.
+            if (!m_answeringQuestions.remove(id) && open)
                 emit questionResolved(id);
             return;
         }
@@ -6420,8 +6424,20 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         return;
     }
     if (ctx.startsWith(QStringLiteral("__question_answer__:"))) {
-        if (!ok)
-            emit errorOccurred(error.value(QStringLiteral("message")).toString()); // e.g. already answered elsewhere
+        const QString qid = ctx.mid(QStringLiteral("__question_answer__:").size());
+        m_answeringQuestions.remove(qid);
+        if (ok) {
+            m_openQuestions.remove(qid);
+            return;
+        }
+        // The daemon refused: the card must not stay stuck on the chosen option.
+        const QString code = error.value(QStringLiteral("code")).toString();
+        if (code == QStringLiteral("stale") || code == QStringLiteral("job_ended") || code == QStringLiteral("not_found"))
+            m_openQuestions.remove(qid); // gone for good (answered elsewhere, or its asker ended)
+        else
+            emit errorOccurred(error.value(QStringLiteral("message")).toString());
+        emit questionResolved(qid);
+        surfaceQuestions(); // a question the daemon still has open comes back as a fresh card
         return;
     }
     if (method == QStringLiteral("approval.list") && ok) {

@@ -1601,6 +1601,7 @@ private:
     // ask_user questions from the daemon (talker or job worker): id -> {session_id,
     // question, options}. Answered with question.answer, never approval.respond.
     QHash<QString, QJsonObject> m_openQuestions;
+    QSet<QString> m_answeringQuestions; // answered here, waiting for the daemon to confirm
     void noteOpenQuestion(const QJsonObject &q);
     QVariantMap m_approvalOutcomes;
     void surfaceDaemonAsk(const QJsonObject &data, bool announce = true);

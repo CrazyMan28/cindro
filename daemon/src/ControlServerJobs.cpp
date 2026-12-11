@@ -668,21 +668,27 @@ Response ControlServer::answerQuestion(const Request &req)
         return Response::failure(req.id, QStringLiteral("stale"),
                                  QStringLiteral("That question was already answered or is no longer open."));
     const PendingQuestion q = *it;
-    // First answer wins: the card goes away on every app before the answer is delivered.
-    closeQuestions(q.chatSessionId, q.jobId, QStringLiteral("answered"));
+    // The card closes only once the answer is safely delivered (first answer wins: a
+    // second one finds no card and gets "stale"). A failed delivery keeps it open to retry.
     if (q.jobId.isEmpty()) {
-        if (!isTalkerSession(q.chatSessionId))
+        if (!isTalkerSession(q.chatSessionId)) {
+            closeQuestions(q.chatSessionId, q.jobId, QStringLiteral("gone"));
             return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("This chat is gone."));
-        if (!queueTalkerUserMessage(q.chatSessionId, answer, QString()))
+        }
+        if (!queueTalkerUserMessage(q.chatSessionId, answer, QString())) // closes the card on success
             return Response::failure(req.id, QStringLiteral("unavailable"),
                                      QStringLiteral("The answer could not be saved."));
+        closeQuestions(q.chatSessionId, q.jobId, QStringLiteral("answered"));
     } else {
         const auto job = m_jobs.job(q.jobId);
-        if (!job || !job->active())
+        if (!job || !job->active()) {
+            closeQuestions(q.chatSessionId, q.jobId, QStringLiteral("ended"));
             return Response::failure(req.id, QStringLiteral("job_ended"), QStringLiteral("That job has already ended."));
+        }
         if (m_jobs.addInbox(job->id, answer) <= 0)
             return Response::failure(req.id, QStringLiteral("unavailable"),
                                      QStringLiteral("The answer could not be queued."));
+        closeQuestions(q.chatSessionId, q.jobId, QStringLiteral("answered"));
         // The chat shows what the user answered.
         auto ev = NormalizedBrainEvent::message(QStringLiteral("user"), answer);
         ev.fields.insert(QStringLiteral("via"), QStringLiteral("question_answer"));
@@ -716,12 +722,13 @@ void ControlServer::announceJob(const QString &jobId)
 bool ControlServer::queueTalkerUserMessage(const QString &sid, const QString &text, const QString &messageId)
 {
     m_userStopped.remove(sid);
-    closeQuestions(sid, QString(), QStringLiteral("answered")); // typing in the chat answers the talker's question
     auto ev = NormalizedBrainEvent::message(QStringLiteral("user"), text);
     if (!messageId.isEmpty())
         ev.fields.insert(QStringLiteral("message_id"), messageId);
     if (publishLifecycleEvent(sid, ev) < 0 && !messageId.isEmpty())
         return false;
+    // The message is accepted: typing in the chat also answers the talker's own open question.
+    closeQuestions(sid, QString(), QStringLiteral("answered"));
     m_jobs.enqueueEvent(sid, QStringLiteral("user_message"),
         {{QStringLiteral("text"), text}, {QStringLiteral("actor"), currentActor()}});
     drainTalker(sid); // no-op while a talker turn runs; its end drains again

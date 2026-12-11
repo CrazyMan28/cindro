@@ -190,6 +190,19 @@ fun questionsAfterAsked(open: List<ChatQuestion>, asked: ChatQuestion, sessionId
     if (asked.sessionId != sessionId) open
     else (open.filterNot { it.id == asked.id } + asked).sortedBy { it.createdAt }
 
+/**
+ * A `question.list` snapshot taken while pushes kept arriving: questions pushed meanwhile
+ * ([asked]) stay, and ones resolved meanwhile ([resolvedIds]) do not come back from an older snapshot.
+ */
+fun mergeQuestionSnapshot(
+    snapshot: List<ChatQuestion>,
+    asked: List<ChatQuestion>,
+    resolvedIds: Set<String>,
+): List<ChatQuestion> =
+    (snapshot.filterNot { s -> asked.any { it.id == s.id } } + asked)
+        .filterNot { it.id in resolvedIds }
+        .sortedBy { it.createdAt }
+
 /** `question.resolved` (answered here or elsewhere, or its asker ended): the card goes away. */
 fun questionsAfterResolved(open: List<ChatQuestion>, id: String): List<ChatQuestion> =
     open.filterNot { it.id == id }

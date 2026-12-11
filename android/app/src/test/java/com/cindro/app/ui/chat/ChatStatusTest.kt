@@ -338,4 +338,18 @@ class ChatStatusTest {
         assertEquals(listOf("b"), questionsAfterResolved(listOf(a, b), "a").map { it.id })
         assertEquals(listOf("a", "b"), questionsAfterResolved(listOf(a, b), "missing").map { it.id })
     }
+
+    @Test
+    fun snapshotKeepsPushesThatArrivedInFlight() {
+        val old = ChatQuestion.from(questionJson(id = "old", at = 1))!!
+        val closed = ChatQuestion.from(questionJson(id = "closed", at = 2))!!
+        val fresh = ChatQuestion.from(questionJson(id = "fresh", at = 3))!!
+        // The snapshot still lists "closed", which was resolved after it was taken; "fresh" was pushed after.
+        val merged = mergeQuestionSnapshot(listOf(old, closed), asked = listOf(fresh), resolvedIds = setOf("closed"))
+        assertEquals(listOf("old", "fresh"), merged.map { it.id })
+        // A question both in the snapshot and pushed shows once, with the pushed version.
+        val newer = ChatQuestion.from(questionJson(id = "old", question = "Newer?", at = 1))!!
+        val again = mergeQuestionSnapshot(listOf(old), asked = listOf(newer), resolvedIds = emptySet())
+        assertEquals(listOf("Newer?"), again.map { it.question })
+    }
 }
