@@ -18,6 +18,8 @@ Item {
     // the AppShell this bar drives (palette, voice)
     property var shell: null
     property var overview: ({})
+    // --demo (offline design QA): both devices online, like DevicesCard's sample
+    readonly property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
 
     signal requestClose()
 
@@ -99,31 +101,46 @@ Item {
         Item { Layout.fillWidth: true; Layout.minimumWidth: 8 }
 
         // ---- where it runs (E43.03 / E05.05) ----
+        // bridge.serverLabel is "Streaming from <server> · N ms" once the
+        // 10 s ping has answered (remote only); without a ping, no number.
         Chip {
             id: connection
             readonly property string description: !bridge.connected ? (bridge.outboxCount > 0 ? "Cindro Core unreachable · " + bridge.outboxCount + " waiting"
                                                                                              : "Cindro Core unreachable · cached view")
                     : bridge.outboxCount > 0 ? "Sending " + bridge.outboxCount + " waiting"
-                    : bridge.remote ? ("Streaming from " + (bridge.serverLabel || "Cindro Core"))
+                    : bridge.remote ? bridge.serverLabel
                     : "Running on this computer"
             Layout.alignment: Qt.AlignVCenter
+            Layout.minimumWidth: 0
             kind: !bridge.connected ? "bad" : (bridge.outboxCount > 0 ? "warn" : "ok")
             icon: "server"
-            text: bar.width < 1080 ? "" : description
+            text: description
+            // never vanishes: below 1080px it elides instead
+            maxTextWidth: bar.width >= 1080 ? 320 : Math.max(48, Math.min(220, bar.width * 0.14))
             Accessible.name: description
             HoverHandler { id: connectionHover }
             ToolTip.text: description
-            ToolTip.visible: text.length === 0 && connectionHover.hovered
+            ToolTip.visible: connectionHover.hovered
         }
+        // laptop / phone presence, always shown (labels drop when tight)
         Repeater {
             model: [["laptop", "Laptop"], ["phone", "Phone"]]
             delegate: RowLayout {
+                id: devDot
                 required property var modelData
-                visible: bar.hasDev(modelData[0]) && bar.width >= 1200
-                spacing: 5
-                Rectangle { width: 7; height: 7; radius: 3.5
-                    color: bar.devOnline(modelData[0]) ? Tokens.green : Tokens.red }
-                Text { text: modelData[1]; color: Tokens.mut; font.pixelSize: 12; font.family: Theme.fontSans }
+                readonly property bool known: bar.demo || bar.hasDev(modelData[0])
+                readonly property bool online: bar.demo || bar.devOnline(modelData[0])
+                Layout.alignment: Qt.AlignVCenter
+                spacing: 6
+                LiveDot {
+                    Layout.alignment: Qt.AlignVCenter
+                    live: devDot.known
+                    color: devDot.online ? Tokens.green : Tokens.red
+                }
+                Text { visible: bar.width >= 1000; text: devDot.modelData[1]; color: Tokens.mut; font.pixelSize: 12; font.family: Theme.fontSans }
+                HoverHandler { id: devHover }
+                ToolTip.visible: devHover.hovered
+                ToolTip.text: devDot.modelData[1] + (!devDot.known ? " not paired" : devDot.online ? " online" : " offline")
             }
         }
 
@@ -143,14 +160,15 @@ Item {
         }
 
         // ---- E11.07: STOP everything (1 click, no fingerprint, no model) ----
+        // M4 (8h): an icon-only ghost button; the name lives in the tooltip.
         Btn {
             visible: bridge.connected
-            variant: "danger"; small: true; icon: "stop"; text: bar.compact ? "" : "Stop"
+            variant: "ghost"; small: true; icon: "stop"
             Accessible.role: Accessible.Button
             Accessible.name: "Stop all activity"
             HoverHandler { id: stopHover }
             ToolTip.text: "Stop all activity"
-            ToolTip.visible: bar.compact && stopHover.hovered
+            ToolTip.visible: stopHover.hovered
             onClicked: bridge.emergencyStop("stopped from the desktop title bar")
         }
 
