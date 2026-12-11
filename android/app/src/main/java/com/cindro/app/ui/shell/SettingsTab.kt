@@ -87,6 +87,7 @@ val SETTINGS_ROWS = listOf(
     SettingsRow("phone", "Phone tools", "What the phone lets bots do"),
     SettingsRow("files", "Files", "Bot folders on cindro-core"),
     SettingsRow("memory", "Memory", "What your bots remember"),
+    SettingsRow("set_notes", "Shared notes", "Facts every agent reads first"),
     SettingsRow("skills", "Skill Studio", "Shared with Claude Code"),
     SettingsRow("mcp", "Tools & MCP", "One gateway for every bot"),
     SettingsRow("plugins", "Plugins", "Add-ons for your bots"),

@@ -132,6 +132,7 @@ private object Routes {
     const val SET_APPEARANCE = "set_appearance"
     const val SET_BOTSTUDIO = "set_botstudio"
     const val SET_DESKTOP_BUDGET = "set_desktop_budget"
+    const val SET_NOTES = "set_notes"
     const val SET_AUTO_MODE = "set_auto_mode"
     const val TAB_BOTS = "tab_bots"
     const val TAB_INBOX = "tab_inbox"
@@ -525,6 +526,11 @@ fun AppNav(
                         com.cindro.app.ui.shell.DesktopBudgetPanel(
                             repo = app.repository, activity = activity, onBack = { nav.popBackStack() },
                         )
+                    }
+                }
+                composable(Routes.SET_NOTES) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        com.cindro.app.ui.settings.SharedNotesPanel(repo = app.repository, onBack = { nav.popBackStack() })
                     }
                 }
                 composable(Routes.SET_AUTO_MODE) {
