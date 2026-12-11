@@ -102,8 +102,10 @@ class MainActivity : FragmentActivity() {
                     val out = com.cindro.app.approvals.ApprovalFlow.enrol(this@MainActivity, repo)
                     if (out is com.cindro.app.approvals.ApprovalFlow.Outcome.Failed) {
                         com.cindro.app.security.ApprovalKeys.delete() // try again next launch
-                        android.widget.Toast.makeText(this@MainActivity,
-                            "Fingerprint approvals not set up: ${out.message}", android.widget.Toast.LENGTH_LONG).show()
+                        com.cindro.app.ui.design.Toasts.show(
+                            "Fingerprint approvals not set up: ${out.message}", "fingerprint",
+                            com.cindro.app.ui.design.CindroKind.Warn,
+                        )
                     } else if (out is com.cindro.app.approvals.ApprovalFlow.Outcome.Cancelled) {
                         com.cindro.app.security.ApprovalKeys.delete()
                     }
