@@ -74,6 +74,27 @@ gateway lists each online device's tools as `<device>__<tool>` (shown as
 `device.tool` in the UI). Calls are routed by name, matched by request id and
 time out; a device going offline fails its pending calls at once.
 
+As built:
+
+- Job workers get the flat list. Their tools are re-read on every `tools/list`, so
+  a device that drops out or comes back changes the list for the next turn. The
+  talker never gets device tools.
+- A worker uses its chat bot's device grants, lending and pins
+  (`deviceBotFor`). Calls go through the same policy, approval, signed-Action
+  and receipt path as before (`callRemoteDevice`). The Action records
+  `addressing: "device_name"` so a resumed approval keeps the same routing.
+- Names:
+  - The prefix is the sanitized device name. Reserved gateway group names get
+    `_device`, and duplicate names get `_2`, `_3`, ….
+  - If two environments on one device have the same tool, the name becomes
+    `<prefix>__<env>_<tool>`.
+  - Names are capped at 64 characters.
+- Timeouts: a tool may declare `timeout_s` (5–600). The default is 120 s.
+- Calls to one device run one at a time, because the provider journal accepts a
+  single in-flight invoke. Calls to different devices run in parallel.
+- Classic (non-talker) sessions keep the `remote__` list/select tools until
+  the cleanup step.
+
 ## Protocol additions (Contract A/C, additive)
 
 - `message` events from `send_message` carry `via: "send_message"` and may
@@ -99,6 +120,8 @@ time out; a device going offline fails its pending calls at once.
   (`needs_input` time does not count); beyond that it fails and the talker is told.
 - Workers do not survive a daemon restart: their jobs are reported as failed
   on boot, and leftover queued events are drained.
+- A worker that fails to start or ends a turn with an error fails its job,
+  even if the failure happened before `start_job` linked the worker to the job.
 - Messages to a worker (`message_job`) are delivered at its next turn boundary;
   an answer to `ask_user` is delivered at once.
 

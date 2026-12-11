@@ -414,6 +414,20 @@ void ControlServer::deliverJobInbox(const QString &jobId)
 void ControlServer::recordJobEvent(const QString &sid, const NormalizedBrainEvent &ev)
 {
     using K = NormalizedBrainEvent::Kind;
+    if (ev.kind == K::Error && m_jobs.isOpen()) {
+        // A worker that fails before or outside a turn (e.g. its provider cannot
+        // launch) may finish that turn before start_job has even bound it to the
+        // job, so look the job up later and fail it once the worker is idle.
+        const QString message = Redactor::redact(ev.fields.value(QStringLiteral("message")).toString()).left(500);
+        QTimer::singleShot(1500, this, [this, sid, message] {
+            const auto j = m_jobs.jobForWorker(sid);
+            const Brain *brain = m_brains.value(sid);
+            if (j && j->state == QStringLiteral("running") && !(brain && brain->isBusy()) &&
+                !m_pendingTurns.contains(sid) && !m_actions.hasContinuationWork(sid))
+                failJob(j->id, message.isEmpty() ? QStringLiteral("The worker stopped with an error.") : message);
+        });
+        return;
+    }
     if (ev.kind != K::ToolCall && ev.kind != K::ToolResult)
         return;
     if (m_talkerInflight.contains(sid) || isTalkerSession(sid)) {
@@ -439,20 +453,7 @@ void ControlServer::recordJobEvent(const QString &sid, const NormalizedBrainEven
         if (job->stepCount + 1 > kMaxJobSteps) {
             const QString id = job->id;
             QTimer::singleShot(0, this, [this, id] {
-                QString error;
-                if (const auto j = m_jobs.job(id); j && j->active()) {
-                    const QString worker = j->workerSessionId;
-                    m_jobs.finish(id, QStringLiteral("failed"), QString(),
-                                  QStringLiteral("The job used more than %1 steps.").arg(kMaxJobSteps));
-                    cancelJob(id, QString(), &error); // stops the worker; the row is already final
-                    m_jobs.enqueueEvent(j->chatSessionId, QStringLiteral("job_result"),
-                        {{QStringLiteral("job_id"), id}, {QStringLiteral("title"), j->title},
-                         {QStringLiteral("state"), QStringLiteral("failed")},
-                         {QStringLiteral("error"), QStringLiteral("step limit reached")}});
-                    announceJob(id);
-                    drainTalker(j->chatSessionId);
-                    Q_UNUSED(worker)
-                }
+                failJob(id, QStringLiteral("The job used more than %1 steps.").arg(kMaxJobSteps));
             });
         }
     } else {
@@ -519,6 +520,22 @@ bool ControlServer::finishJobWorkerTurn(const QString &childSid)
     const QString chat = job->chatSessionId;
     QTimer::singleShot(0, this, [this, chat] { drainTalker(chat); });
     return true;
+}
+
+void ControlServer::failJob(const QString &jobId, const QString &error)
+{
+    const auto job = m_jobs.job(jobId);
+    if (!job || !job->active())
+        return;
+    m_jobs.finish(jobId, QStringLiteral("failed"), QString(), error);
+    QString ignored;
+    cancelJob(jobId, QString(), &ignored); // stops the worker; the row is already final
+    m_jobs.enqueueEvent(job->chatSessionId, QStringLiteral("job_result"),
+        {{QStringLiteral("job_id"), jobId}, {QStringLiteral("title"), job->title},
+         {QStringLiteral("state"), QStringLiteral("failed")}, {QStringLiteral("error"), error}});
+    announceJob(jobId);
+    const QString chat = job->chatSessionId;
+    QTimer::singleShot(0, this, [this, chat] { drainTalker(chat); });
 }
 
 bool ControlServer::cancelJob(const QString &jobId, const QString &reason, QString *error)
@@ -706,14 +723,7 @@ void ControlServer::checkJobBudgets()
     for (const auto &job : m_jobs.activeJobs()) {
         if (job.state != QStringLiteral("running") || job.started <= 0 || now - job.started < kMaxJobRunMs)
             continue;
-        QString error;
-        m_jobs.finish(job.id, QStringLiteral("failed"), QString(),
-                      QStringLiteral("The job ran longer than %1 minutes.").arg(kMaxJobRunMs / 60000));
-        cancelJob(job.id, QString(), &error);
-        m_jobs.enqueueEvent(job.chatSessionId, QStringLiteral("job_result"),
-            {{QStringLiteral("job_id"), job.id}, {QStringLiteral("title"), job.title},
-             {QStringLiteral("state"), QStringLiteral("failed")}, {QStringLiteral("error"), QStringLiteral("time limit reached")}});
-        drainTalker(job.chatSessionId);
+        failJob(job.id, QStringLiteral("The job ran longer than %1 minutes.").arg(kMaxJobRunMs / 60000));
     }
 }
 
