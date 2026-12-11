@@ -94,8 +94,28 @@ FLAT_DEVICE_CALL = r'''
             except Exception as error:
                 response = "FLAT_ERROR " + repr(error)[:1500]
 '''
+# Holds a job open: the worker asks the user and ends its turn (needs_input).
+FLAT_DEVICE_HOLD = r'''
+        if "FLAT_DEVICE_HOLD" in actual and "Cindro Core event delivery" not in actual:
+            import os, urllib.request
+            try:
+                url = next(arg.split("=", 1)[1].strip('"') for arg in sys.argv
+                           if arg.startswith("mcp_servers.cindro_gateway.url="))
+                req = urllib.request.Request(url, data=json.dumps({"jsonrpc":"2.0", "id":1,
+                    "method":"tools/call", "params":{"name":"ask_user",
+                    "arguments":{"status":"Holding the job","question":"Keep waiting?"}}}).encode(),
+                    headers={"Content-Type":"application/json",
+                             "Authorization":"Bearer " + os.environ["CINDRO_GATEWAY_TOKEN"]})
+                with urllib.request.urlopen(req, timeout=30) as reply:
+                    result = json.load(reply)["result"]
+                response = "HOLD_ERROR " if result.get("isError") else "HELD "
+                response += result["content"][0]["text"][:300]
+            except Exception as error:
+                response = "HOLD_ERROR " + repr(error)[:1500]
+'''
 PROVIDER = NATIVE_PROVIDER.replace("        emit(id=rid, result=result)",
-                                  FROZEN_CATALOG_CALL + FLAT_DEVICE_CALL + "        emit(id=rid, result=result)")
+                                  FROZEN_CATALOG_CALL + FLAT_DEVICE_CALL + FLAT_DEVICE_HOLD +
+                                  "        emit(id=rid, result=result)")
 
 
 def fixture_png():
@@ -557,6 +577,85 @@ async def exercise_job_device_tools(admin, phone, sid, auth, fixture):
         await admin.call("bots.architecture.set", {"id": "exec", "architecture": "classic"})
 
 
+async def exercise_device_name_binding(daemon, admin, fixture, task, launch, stop):
+    """A per-device name stays with its device for the session: a same-named
+    device gets its own name, and a call to a device that went offline is
+    refused instead of reaching the other device. Returns device A's task."""
+    assert (await admin.call("bots.architecture.set", {"id": "exec", "architecture": "talker"}))["architecture"] == "talker"
+    sid = (await admin.call("bots.standing", {"id": "exec"}))["session_id"]
+    auth = await admin.call("mcp.gateway.token", {"session_id": sid})
+    task_b = None
+    journal_b = None
+    device_b = None
+    job_id = None
+    try:
+        status, reply = await asyncio.to_thread(mcp_request, auth, "tools/call", {"name": "start_job",
+            "arguments": {"title": "Hold for names", "instructions": "FLAT_DEVICE_HOLD"}})
+        job_id = json.loads(reply["content"][0]["text"])["job_id"]
+        job = (await until(lambda: admin.call("jobs.get", {"id": job_id}),
+                           lambda r: r["job"]["state"] != "running", timeout=60))["job"]
+        if job["state"] != "needs_input":
+            raise AssertionError(f"the holding job ended early: {job['state']}: {job.get('result') or job.get('error')}")
+        wauth = await admin.call("mcp.gateway.token", {"session_id": job["worker_session_id"]})
+        names = await catalog(wauth)
+        assert "victus_fixture__echo" in names, sorted(n for n in names if "__" in n)[:12]
+
+        pair = await admin.call("mcp.provider.pair_start")
+        identity_b = Identity(Ed25519PrivateKey.generate(), pair["provider_fingerprint"])
+        device_b = await enroll(daemon.device_url(), identity_b, {"name": "Victus fixture", "platform": "windows",
+                                                                   "kind": "laptop", "pair_code": pair["code"]})
+        fixture_b = ReferenceProvider()
+        journal_b = ExecutionJournal(Path(daemon.home) / "provider-b-test.sqlite")
+        task_b = asyncio.create_task(serve_connection(daemon.device_url(), identity_b, fixture_b, journal_b))
+
+        async def studio_b():
+            data = await admin.call("mcp.studio.devices")
+            return next((item for item in data["devices"] if item["device_id"] == device_b), {})
+        manifest_b = (await until(studio_b, lambda d: d.get("state") == "online", timeout=10))["manifest_hash"]
+        for method, params in [
+            ("mcp.provider.approve", {"device_id": device_b, "manifest_hash": manifest_b}),
+            ("grants.set_agent", {"agent": "exec", "group": f"device.{device_b}", "mode": "a"}),
+            ("devices.lend.set", {"device_id": device_b, "patch": {"provider_environments": {"fixture": "ask"}}}),
+        ]:
+            result = await admin.call(method, params)
+            assert "__error__" not in result, (method, result)
+        names = await catalog(wauth)
+        ok("victus_fixture__echo" in names and "victus_fixture_2__echo" in names,
+           "a second device with the same name gets its own name; the first keeps its name",
+           sorted(n for n in names if n.startswith("victus")))
+
+        await stop(task)
+        names = await catalog(wauth)
+        ok("victus_fixture__echo" not in names and "victus_fixture_2__echo" in names,
+           "when a device goes offline its name is not handed to the same-named device",
+           sorted(n for n in names if n.startswith("victus")))
+        before_b = fixture_b.executions
+        refused = await call_raw(wauth, "victus_fixture__echo", {"status": "Echoing", "value": "remapped?"})
+        ok(isinstance(refused, str) and "went offline" in refused and fixture_b.executions == before_b,
+           "a call to the offline device is refused, never routed to the other device", refused)
+        native = await call_raw(wauth, "native__action_get", {"action_id": "act_missing"})
+        names = await catalog(wauth)
+        ok("victus_fixture__echo" not in names and "victus_fixture_2__echo" in names,
+           "native tool calls leave the device names alone", str(native)[:120])
+
+        task = await launch()
+        names = await catalog(wauth)
+        ok("victus_fixture__echo" in names and "victus_fixture_2__echo" in names,
+           "the device that comes back gets its own name back", sorted(n for n in names if n.startswith("victus")))
+    finally:
+        if job_id:
+            await admin.call("jobs.cancel", {"id": job_id})
+        if device_b:
+            await admin.call("devices.revoke", {"id": device_b})
+        if task_b:
+            task_b.cancel()
+            await asyncio.gather(task_b, return_exceptions=True)
+        if journal_b:
+            journal_b.close()
+        await admin.call("bots.architecture.set", {"id": "exec", "architecture": "classic"})
+    return task
+
+
 async def run(daemon):
     admin = await control(daemon)
     sid = await prepare_conversation(admin)
@@ -707,6 +806,7 @@ async def run(daemon):
         assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
         ok(True, "stable dispatcher preserves schema pins; target and personal-Core switches revoke provider authority and cancel queued approvals without revival")
         await exercise_job_device_tools(admin, phone, sid, auth, fixture)
+        task = await exercise_device_name_binding(daemon, admin, fixture, task, launch, stop)
 
         capture_spec = next(tool for tool in (await studio())["environments"][0]["tools"] if tool["name"] == "capture_fixture")
         capture = await call_raw(auth, "remote__capture_fixture", target | {"schema_hash": capture_spec["schema_hash"],
