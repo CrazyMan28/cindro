@@ -52,12 +52,17 @@ Item {
     implicitHeight: shown ? 40 : 0
     height: implicitHeight
     opacity: shown ? 1 : 0
-    clip: true
+    // Clip only while the row grows or collapses, so the NeedGlow can bleed out.
+    clip: height < 40
     Behavior on implicitHeight { NumberAnimation { duration: line.shown ? Motion.message : Motion.fast
                                                    easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.ease } }
     Behavior on opacity { NumberAnimation { duration: line.shown ? Motion.base : Motion.fast } }
-    Accessible.role: Accessible.StatusBar
+    Accessible.role: current ? Accessible.Button : Accessible.StatusBar
     Accessible.name: text
+    Accessible.onPressAction: if (line.current) line.opened(line.current.id)
+    activeFocusOnTab: current !== null
+    Keys.onReturnPressed: if (line.current) line.opened(line.current.id)
+    Keys.onSpacePressed: if (line.current) line.opened(line.current.id)
 
     Rectangle {
         id: pill

@@ -18,7 +18,7 @@ Item {
     readonly property var c: ask.card || ({})
     readonly property bool managed: !!record.action_id
     readonly property bool canRespond: bridge.connected && actionable && !!ask.id
-        && (!managed || record.status === "awaiting_approval") && !(sessionAsk && sessionChoice.length)
+        && (!managed || record.status === "awaiting_approval") && !(sessionAsk && (sessionChoice.length || approvalOutcome.length))
     readonly property bool waiting: canRespond && ask.waiting === true
     readonly property string risk: record.risk || c.risk || ask.risk || (managed ? "" : "medium")
     readonly property var choices: c.choices || ["once", "deny"]

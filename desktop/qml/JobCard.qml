@@ -12,7 +12,10 @@ Rectangle {
     property bool expanded: false
     property var steps: []
     property bool loading: false
+    property string loadError: ""
+    property int fetchedSteps: -1
     signal stopRequested(string jobId)
+    signal toggleRequested()
 
     readonly property string state_: "" + (job.state || "")
     readonly property bool active: job.active === true
@@ -36,6 +39,8 @@ Rectangle {
     function fetch() {
         if (!card.job.id || !bridge.connected) return
         card.loading = card.steps.length === 0
+        card.loadError = ""
+        card.fetchedSteps = card.job.step_count || 0
         bridge.jobsCall("jobs.get", { "id": card.job.id, "last": 40 })
     }
     function shown(v) {
@@ -44,12 +49,19 @@ Rectangle {
         return s.length > 1500 ? s.substring(0, 1500) + "\n…" : s
     }
     onExpandedChanged: if (expanded) fetch()
-    onJobChanged: if (expanded) fetch()
+    // Re-fetch only when the job gained steps, not on every status tick.
+    onJobChanged: if (expanded && (job.step_count || 0) !== fetchedSteps) fetch()
 
     Connections {
         target: bridge
         function onJobsResult(method, result, error) {
-            if (method !== "jobs.get" || error || !result || !result.job || result.job.id !== card.job.id) return
+            if (method !== "jobs.get") return
+            if (error) {
+                // Errors carry no job id: only the card still waiting takes it.
+                if (card.loading) { card.loading = false; card.loadError = "" + error }
+                return
+            }
+            if (!result || !result.job || result.job.id !== card.job.id) return
             card.steps = result.job.steps || []
             card.loading = false
         }
@@ -59,8 +71,7 @@ Rectangle {
     radius: Tokens.radiusTile - 4
     color: Tokens.s1
     border.width: 1
-    border.color: needsYou ? Qt.rgba(Tokens.amber.r, Tokens.amber.g, Tokens.amber.b, Tokens.tintBorder) : Tokens.line
-    clip: true
+    border.color: activeFocus ? Theme.accent : needsYou ? Qt.rgba(Tokens.amber.r, Tokens.amber.g, Tokens.amber.b, Tokens.tintBorder) : Tokens.line
     Behavior on implicitHeight {
         NumberAnimation { duration: Theme.animatedDuration(Tokens.motionCollapse); easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.ease }
     }
@@ -68,7 +79,16 @@ Rectangle {
 
     Accessible.role: Accessible.Button
     Accessible.name: (job.title || qsTr("Job")) + ", " + stateText
+    Accessible.description: expanded ? qsTr("Hide steps") : qsTr("Show steps")
+    Accessible.onPressAction: card.toggleRequested()
+    activeFocusOnTab: true
+    Keys.onReturnPressed: card.toggleRequested()
+    Keys.onSpacePressed: card.toggleRequested()
 
+    // Content clips (the height animates); the NeedGlow above stays outside it.
+    Item {
+    anchors.fill: parent
+    clip: true
     ColumnLayout {
         id: col
         anchors.left: parent.left
@@ -83,7 +103,7 @@ Rectangle {
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: card.expanded = !card.expanded
+                onClicked: card.toggleRequested()
             }
             RowLayout {
                 anchors.fill: parent
@@ -154,7 +174,7 @@ Rectangle {
         Text {
             Layout.margins: 12
             visible: card.expanded && !card.loading && card.steps.length === 0
-            text: qsTr("No steps yet.")
+            text: card.loadError.length ? qsTr("Couldn't load the steps: %1").arg(card.loadError) : qsTr("No steps yet.")
             color: Tokens.faint
             font.family: Theme.fontSans
             font.pixelSize: 13
@@ -198,6 +218,12 @@ Rectangle {
                             Layout.fillWidth: true
                             implicitHeight: 30
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: step.open = !step.open }
+                            activeFocusOnTab: card.expanded
+                            Keys.onReturnPressed: step.open = !step.open
+                            Keys.onSpacePressed: step.open = !step.open
+                            Accessible.role: Accessible.Button
+                            Accessible.name: (step.modelData.status || step.modelData.tool || "") + (step.failed ? qsTr(", failed") : step.done ? qsTr(", done") : "")
+                            Accessible.onPressAction: step.open = !step.open
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.leftMargin: 10
@@ -242,7 +268,7 @@ Rectangle {
                                 Text {
                                     Layout.fillWidth: true
                                     text: card.shown(modelData[1])
-                                    color: "#c9c9cf"
+                                    color: Tokens.light ? Tokens.fg : "#c9c9cf"
                                     font.family: Theme.fontMono
                                     font.pixelSize: Tokens.typeMonoSize
                                     wrapMode: Text.WrapAnywhere
@@ -255,5 +281,6 @@ Rectangle {
                 }
             }
         }
+    }
     }
 }

@@ -55,9 +55,37 @@ Item {
     property var chatJobs: []
     // The job the status line opened (expanded in Detailed mode).
     property string openJobId: ""
+    // Expanded job cards by id. Lives here, not on the card, so a card keeps its
+    // state across job.changed updates and the status line can open one.
+    property var expandedJobs: ({})
+    function setJobExpanded(id, open) {
+        var m = Object.assign({}, panel.expandedJobs)
+        if (open) m[id] = true
+        else delete m[id]
+        panel.expandedJobs = m
+    }
+    // One row per job id, updated in place, so JobCard delegates survive
+    // job.changed (a fresh chatJobs array would rebuild every card).
+    ListModel { id: jobCardsModel }
+    onChatJobsChanged: {
+        var ids = panel.chatJobs.map(j => j.id)
+        for (var i = jobCardsModel.count - 1; i >= 0; --i)
+            if (ids.indexOf(jobCardsModel.get(i).jobId) < 0) jobCardsModel.remove(i)
+        for (var k = 0; k < ids.length; ++k) {
+            var found = false
+            for (var r = 0; r < jobCardsModel.count; ++r)
+                if (jobCardsModel.get(r).jobId === ids[k]) { found = true; break }
+            if (!found) jobCardsModel.append({ "jobId": ids[k] })
+        }
+    }
+    function jobById(id) { return panel.chatJobs.find(j => j.id === id) || ({}) }
     // The running turn's latest tool status (classic bots) for the status line.
     property string turnStatus: ""
     function refreshJobs() {
+        // Drop the old chat's jobs first: Stop cancels every id in chatJobs.
+        panel.chatJobs = []
+        panel.openJobId = ""
+        panel.expandedJobs = ({})
         if (panel.chatSessionId.length && bridge.connected)
             bridge.jobsCall("jobs.list", { "session_id": panel.chatSessionId, "active_only": true })
         else
@@ -66,8 +94,12 @@ Item {
     Connections {
         target: bridge
         function onJobsResult(method, result, error) {
-            if (method === "jobs.list" && !error)
-                panel.chatJobs = (result.jobs || []).filter(j => j.session_id === panel.chatSessionId && j.active)
+            if (method === "jobs.list")
+                panel.chatJobs = error ? [] : (result.jobs || []).filter(j => j.session_id === panel.chatSessionId && j.active)
+        }
+        function onConnectedChanged() {
+            // job.changed events missed while offline: re-list on reconnect.
+            panel.refreshJobs()
         }
         function onJobChanged(job) {
             if (!job || job.session_id !== panel.chatSessionId) return
@@ -95,6 +127,7 @@ Item {
     onChatSessionIdChanged: {
         clearSuggestions()
         refreshJobs()
+        turnStatus = ""
         replaceTaskScope = false
         projectScope = ({})
         projectNotice = ""
@@ -1399,7 +1432,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.left: parent.left; anchors.right: parent.right
                 anchors.leftMargin: 16; anchors.rightMargin: 16
-                text: qsTr("Can't reach Cindro core. Messages you send will go out when it's back.")
+                text: qsTr("Can't reach Cindro core. You can send messages again once it's back.")
                 color: Tokens.light ? Tokens.red : "#ffc2c4"
                 font.family: Theme.fontSans
                 font.pixelSize: 13
@@ -2095,10 +2128,7 @@ Item {
                             Layout.fillWidth: true
                             visible: bridge.connected
                             replies: [qsTr("What can you do?"), qsTr("What's on my plate today?"), qsTr("Check my devices")]
-                            onPicked: function(text) {
-                                inputArea.text = text
-                                panel.submit()
-                            }
+                            onPicked: function(text) { panel.submitText(text) }
                         }
 
                         // TODAY // BRIEFING — skills.today digest, refreshed on connect.
@@ -2149,11 +2179,7 @@ Item {
                     presentationActive: panel.visible && y + height > chatView.contentY
                                          && y < chatView.contentY + chatView.height
                     suggestions: callId && callId === panel.suggestionsKey ? panel.suggestions : []
-                    onSuggestionPicked: function(text) {
-                        panel.clearSuggestions()
-                        inputArea.text = text
-                        panel.submit()
-                    }
+                    onSuggestionPicked: function(text) { panel.submitText(text) }
                     widgetDraft: callId ? (panel.widgetDrafts[callId] || {}) : ({})
                     widgetState: callId ? (panel.widgetStates[callId] || {}) : ({})
                     connectorOpen: kind === "chat_card" && !!callId && panel.openConnectorCardId === callId
@@ -2203,13 +2229,14 @@ Item {
             spacing: 6
             visible: Theme.detailedChat && panel.chatJobs.length > 0
             Repeater {
-                model: Theme.detailedChat ? panel.chatJobs : []
+                model: Theme.detailedChat ? jobCardsModel : null
                 delegate: JobCard {
-                    required property var modelData
+                    required property string jobId
                     Layout.fillWidth: true
-                    job: modelData
-                    expanded: modelData.id === panel.openJobId
-                    onStopRequested: function(jobId) { bridge.jobsCall("jobs.cancel", { "id": jobId }) }
+                    job: panel.jobById(jobId)
+                    expanded: !!panel.expandedJobs[jobId]
+                    onToggleRequested: panel.setJobExpanded(jobId, !expanded)
+                    onStopRequested: function(id) { bridge.jobsCall("jobs.cancel", { "id": id }) }
                 }
             }
         }
@@ -2229,6 +2256,7 @@ Item {
             botColour: Qt.color(panel.botColour)
             onOpened: function(jobId) {
                 panel.openJobId = jobId || ""
+                if (jobId) panel.setJobExpanded(jobId, true)
                 if (!Theme.detailedChat) bridge.setUiPrefs({ "detail": "detailed" })
             }
         }
@@ -3185,6 +3213,7 @@ Item {
         }
 
         panel.clearSuggestions()
+        panel.turnStatus = ""
         var echo = t
         if (panel.pendingImages.length > 0)
             echo = (t.length > 0 ? t + "\n" : "")
@@ -3211,6 +3240,34 @@ Item {
         }
         inputArea.text = ""
         panel.scrollChatToEnd()
+    }
+
+    // Send a chip's text as its own message: the draft and pending images in the
+    // composer are left alone. Returns false when nothing was sent.
+    function submitText(text) {
+        var t = ("" + text).trim()
+        if (!t.length || !bridge.connected)
+            return false
+        if (!panel.conversationReady) {
+            panel.returnToBotConversation()
+            return false
+        }
+        if (bridge.sessionId.length === 0) {
+            panel.pendingNewSession = true
+            bridge.createSession("coder", panel.selectedBrain, panel.selectedModel)
+        }
+        panel.clearSuggestions()
+        panel.turnStatus = ""
+        if (!panel.serverEcho) chatModel.append({
+            "kind": "message", "role": "user", "text": t,
+            "callId": "", "toolName": "", "approvalId": "", "risk": "", "ok": true,
+            "streaming": false
+        })
+        panel.busy = true
+        panel.thinkingRowId = ""
+        bridge.sendMessage(t)
+        panel.scrollChatToEnd()
+        return true
     }
 
     // Cancel the model mid-turn (Stop button). Sends session.cancel and clears the
