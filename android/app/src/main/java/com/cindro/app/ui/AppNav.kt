@@ -45,6 +45,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.navigation
 import com.cindro.app.ui.shell.BotsTab
 import com.cindro.app.ui.shell.InboxTab
+import com.cindro.app.ui.shell.MoreTab
+import com.cindro.app.ui.shell.PhoneRoutes
 import com.cindro.app.ui.shell.PhoneTab
 import com.cindro.app.ui.shell.PhoneTabBar
 import com.cindro.app.ui.shell.SearchTab
@@ -126,16 +128,18 @@ private object Routes {
     fun botChat(id: String, wake: Boolean = false) = "bot/${Uri.encode(id)}/chat?wake=$wake"
     // 2FA + fingerprint cross-device unlock — the phone Approve leg.
     const val APPROVE = "approve/{challengeId}"
-    // M4 / E19.10: tab roots (each inside its own nested graph, PhoneTab.graph)
-    const val TAB_HOME = "tab_home"
-    const val TAB_SETTINGS = "tab_settings"
+    // M4 / E19.10: tab roots (each inside its own nested graph, PhoneTab.graph).
+    // Search and Settings are no longer tabs: they sit inside the More graph.
+    const val TAB_HOME = PhoneRoutes.TAB_HOME
+    const val TAB_MORE = PhoneRoutes.TAB_MORE
+    const val TAB_SETTINGS = PhoneRoutes.TAB_SETTINGS
     const val SET_APPEARANCE = "set_appearance"
     const val SET_BOTSTUDIO = "set_botstudio"
     const val SET_DESKTOP_BUDGET = "set_desktop_budget"
     const val SET_AUTO_MODE = "set_auto_mode"
-    const val TAB_BOTS = "tab_bots"
-    const val TAB_INBOX = "tab_inbox"
-    const val TAB_SEARCH = "tab_search"
+    const val TAB_BOTS = PhoneRoutes.TAB_BOTS
+    const val TAB_INBOX = PhoneRoutes.TAB_INBOX
+    const val TAB_SEARCH = PhoneRoutes.TAB_SEARCH
     fun approve(challengeId: String) = "approve/$challengeId"
 }
 
@@ -363,18 +367,6 @@ fun AppNav(
                     }
                 }
             }
-            navigation(route = PhoneTab.SEARCH.graph, startDestination = Routes.TAB_SEARCH) {
-                composable(Routes.TAB_SEARCH) {
-                    Gated(appUnlocked, activity, { appUnlocked = true }) {
-                        SearchTab(
-                            repo = app.repository,
-                            onAsk = { text -> openStanding("exec", text) },
-                            onOpenBot = { id -> openStanding(id) },
-                            onOpenSession = { id -> nav.navigate(Routes.chat(id, archive = true)) },
-                        )
-                    }
-                }
-            }
 
             composable(Routes.APPROVE) { entry ->
                 val cid = entry.arguments?.getString("challengeId").orEmpty()
@@ -497,7 +489,36 @@ fun AppNav(
                     PhonePermissionsScreen(viewModel = vm, activity = activity, onBack = ::goBack)
                 }
             }
-            navigation(route = PhoneTab.SETTINGS.graph, startDestination = Routes.TAB_SETTINGS) {
+            // The More tab: its hub, then Search and Settings (former tabs) and Settings'
+            // panels, all in one nested graph so More keeps its back stack across tab switches.
+            navigation(route = PhoneTab.MORE.graph, startDestination = Routes.TAB_MORE) {
+                composable(Routes.TAB_MORE) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        MoreTab(
+                            onOpen = { route ->
+                                nav.navigate(if (route == "computer") Routes.computer() else route) { launchSingleTop = true }
+                            },
+                            onCall = { way ->
+                                when (way.action) {
+                                    "voice" -> nav.navigate(Routes.botChat("exec", wake = true)) { launchSingleTop = true }
+                                    "wake" -> nav.navigate(Routes.SETTINGS) { launchSingleTop = true }
+                                    "widget" -> nav.navigate(Routes.CANVAS) { launchSingleTop = true }
+                                }
+                            },
+                        )
+                    }
+                }
+                composable(Routes.TAB_SEARCH) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        SearchTab(
+                            repo = app.repository,
+                            onAsk = { text -> openStanding("exec", text) },
+                            onOpenBot = { id -> openStanding(id) },
+                            onOpenSession = { id -> nav.navigate(Routes.chat(id, archive = true)) },
+                            onBack = { nav.popBackStack() },
+                        )
+                    }
+                }
                 // E19.06: Grok-style list -> focused panels
                 composable(Routes.TAB_SETTINGS) {
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
@@ -507,7 +528,7 @@ fun AppNav(
                                 "executive_setup" -> Routes.executiveSetup(reopen = true)
                                 else -> route
                             })
-                        })
+                        }, onBack = { nav.popBackStack() })
                     }
                 }
                 composable(Routes.SET_APPEARANCE) {
@@ -627,12 +648,12 @@ fun AppNav(
             }
         }
 
-        // ---- M4 / E19.10: Home · Bots · Inbox · Search · Settings ------------
-        // Only on a tab's root, only once unlocked (never over the gate / pairing).
-        val tabRoots = setOf(Routes.TAB_HOME, Routes.TAB_BOTS, Routes.TAB_INBOX, Routes.TAB_SEARCH, Routes.TAB_SETTINGS)
-        if (appUnlocked && currentRoute in tabRoots) {
+        // ---- Home · Bots · Inbox · More ---------------------------------------
+        // Only on a tab's root (and More's Search / Settings lists), only once
+        // unlocked (never over the gate / pairing).
+        if (PhoneRoutes.showsBar(currentRoute, appUnlocked)) {
             val dest = currentBackStackEntry?.destination
-            val curTab = PhoneTab.entries.firstOrNull { t -> dest?.hierarchy?.any { it.route == t.graph } == true }
+            val curTab = dest?.let { d -> PhoneRoutes.tabFor(d.hierarchy.map { it.route }) }
             val approvalsWaiting by app.repository.pendingApprovalCount.collectAsStateWithLifecycle()
             PhoneTabBar(current = curTab, badge = approvalsWaiting) { t ->
                 nav.navigate(t.graph) {
