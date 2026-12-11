@@ -7,7 +7,6 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
-import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -36,6 +35,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.cindro.app.ui.design.CindroKind
+import com.cindro.app.ui.design.ToastHost
+import com.cindro.app.ui.design.Toasts
 import com.cindro.app.ui.util.HapticIconButton
 import com.cindro.app.ui.theme.JarvisPalette
 import java.io.OutputStream
@@ -91,11 +93,8 @@ fun ImageViewerDialog(b64: String, onDismiss: () -> Unit) {
                     val ok = saveFileToDownloads(
                         context, b64, "jarvis_${System.currentTimeMillis()}.png", "image/png",
                     )
-                    Toast.makeText(
-                        context,
-                        if (ok) "Saved to Downloads" else "Couldn't save image",
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                    if (ok) Toasts.show("Saved to Downloads", "check", CindroKind.Ok)
+                    else Toasts.show("Couldn't save image", "alert", CindroKind.Bad)
                 }) {
                     Icon(Icons.Filled.Download, contentDescription = "Save", tint = JarvisPalette.Accent)
                 }
@@ -103,6 +102,10 @@ fun ImageViewerDialog(b64: String, onDismiss: () -> Unit) {
                     Icon(Icons.Filled.Close, contentDescription = "Close", tint = JarvisPalette.TextPrimary)
                 }
             }
+
+            // The app-root ToastHost sits under this dialog's window, so draw the shared
+            // queue here too, or the "Saved to Downloads" toast would be hidden.
+            ToastHost()
         }
     }
 }
