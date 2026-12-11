@@ -10,7 +10,7 @@ One source for the black-first visual identity and the living bot faces (CINDRO_
 | `gen_tokens.py` | Writes every surface's generated files; `--check` fails CI when they are stale |
 | `test_design.py` | Spec checks, including “users never pick animations” |
 
-Generated files (do not edit by hand): `desktop/qml/Tokens.qml`, `desktop/qml/FaceSpec.js` (Linux and Windows desktop), `android/app/src/main/java/com/cindro/app/ui/design/DesignTokens.kt`, `android/app/src/main/assets/face-spec.json`.
+Generated files (do not edit by hand): `desktop/qml/Tokens.qml`, `desktop/qml/FaceSpec.js` (Linux and Windows desktop), `android/app/src/main/java/com/cindro/app/ui/design/DesignTokens.kt`, `android/app/src/main/assets/face-spec.json`, and `android/app/src/main/java/com/cindro/app/ui/design/CindroIconPaths.kt` (the line icons, read from `desktop/qml/Icons.js`).
 
 ```bash
 python3 design/gen_tokens.py        # regenerate after editing tokens.json or face-spec.json
