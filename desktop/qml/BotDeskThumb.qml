@@ -20,10 +20,13 @@ Rectangle {
         if (w <= 0 || h <= 0 || x < dx || x > dx + w || y < dy || y > dy + h) return null
         return {nx: (x - dx) / w, ny: (y - dy) / h}
     }
+    // asleep (no desktop running): a greyscale screen with "z z" (8j)
+    readonly property bool asleep: !live && !wakeOnView
+                                   && (bridge.connected || Qt.application.arguments.indexOf("--demo") >= 0)
     property int seq: 0
     property bool up: false
     radius: 8
-    color: Tokens.s2
+    color: asleep ? (Tokens.light ? "#d4d4d6" : "#141415") : Tokens.s2
     border.width: 1
     border.color: Tokens.line2
     clip: true
@@ -71,11 +74,31 @@ Rectangle {
             ? "image://jarvisframe/bot/" + th.watched + "?" + th.seq : ""
         visible: th.live
     }
-    // asleep: dim screen with a faint "z" like the prototype's .bp-thumb.asleep
+    // asleep: a neutral grey (no tint, no accent) screen with a soft "z z"
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: 1
+        radius: th.radius - 1
+        visible: th.asleep
+        gradient: Gradient {
+            GradientStop { position: 0; color: Tokens.light ? "#e2e2e4" : "#1b1b1d" }
+            GradientStop { position: 1; color: Tokens.light ? "#cfcfd2" : "#0e0e0f" }
+        }
+        Row {
+            anchors.centerIn: parent
+            spacing: Math.max(2, th.height / 30)
+            Text { text: "z"; color: Tokens.light ? "#8a8a8f" : "#5f5f66"; font.family: Theme.fontSans; font.weight: Font.DemiBold
+                   font.pixelSize: Math.min(15, Math.max(10, Math.round(th.height / 7))) }
+            Text { text: "z"; y: -Math.round(height * 0.45)
+                   color: Tokens.light ? "#9a9a9f" : "#4d4d53"; font.family: Theme.fontSans; font.weight: Font.DemiBold
+                   font.pixelSize: Math.min(11, Math.max(8, Math.round(th.height / 10))) }
+        }
+        Accessible.name: qsTr("Asleep")
+    }
     Text {
         anchors.centerIn: parent
-        visible: !th.live
-        text: !bridge.connected ? "Offline" : th.wakeOnView ? "Waiting for desktop" : "No live preview"
+        visible: !th.live && !th.asleep
+        text: !bridge.connected ? "Offline" : "Waiting for desktop"
         color: Tokens.faint
         font.family: Theme.fontSans
         font.pixelSize: Math.min(14, Math.max(10, Math.round(th.height / 8)))
