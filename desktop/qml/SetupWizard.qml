@@ -10,6 +10,9 @@ import CindroSidebar
 //   (ii)  pick a voice (reuses tts_voice + voice.list_voices)
 //   (iii) brain / key — if no codex/claude CLI, prompt for a Mistral API key
 //   (iv)  permission level + the auto-update toggle
+//   (v)   Phone & Twilio (optional)
+//   (vi)  coding agents on this laptop (optional): Claude Code / Codex / Cursor
+//         install + sign-in (CodingAgentsList, docs/CODING_WORKERS.md)
 // Finish persists { setup_complete:true, assistant_name, tts_voice,
 // permission_level, auto_update } (+ a Mistral key when one was entered) and
 // emits finished() so Main drops the overlay.
@@ -24,7 +27,7 @@ Item {
 
     // ---- wizard state ------------------------------------------------------
     property int step: 0
-    readonly property int stepCount: 5
+    readonly property int stepCount: 6
     property string assistantName: "Cindro"
     property string userName: ""                  // the human's name — saved as a memory
     property string ttsVoice: ""                 // "" => daemon default voice
@@ -203,7 +206,7 @@ Item {
                         font.weight: Font.DemiBold
                     }
                     Text {
-                        text: [ "Welcome", "Voice", "Brain", "Permissions", "Phone" ][wiz.step]
+                        text: [ "Welcome", "Voice", "Brain", "Permissions", "Phone", "Coding agents" ][wiz.step]
                         color: Theme.text
                         font.family: Theme.fontDisplay
                         font.pixelSize: 20
@@ -681,6 +684,27 @@ Item {
                         }
                     }
                     Item { Layout.fillHeight: true }
+                }
+
+                // (vi) Coding agents (optional) -------------------------------
+                Flickable {
+                    clip: true
+                    contentHeight: codingCol.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds
+                    ColumnLayout {
+                        id: codingCol
+                        width: parent.width
+                        spacing: 10
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Optional — skip this and set them up later in Settings → Devices → Coding agents."
+                            color: Theme.textFaint
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
+                        CodingAgentsList { Layout.fillWidth: true }
+                    }
                 }
             }
 

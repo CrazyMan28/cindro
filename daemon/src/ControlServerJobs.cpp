@@ -25,6 +25,7 @@ namespace {
 
 constexpr int kMaxJobSteps = 200;              // tool calls per job
 constexpr qint64 kMaxJobRunMs = 45 * 60 * 1000; // wall clock per job (excluding needs_input)
+constexpr qint64 kMaxCliJobRunMs = 4 * 60 * 60 * 1000; // a CLI coding worker on a laptop
 constexpr int kMaxTalkerToolCalls = 8;          // per talker turn
 constexpr int kMaxTalkerEventAttempts = 3;      // talker turns per chat event before it is dropped
 constexpr int kTalkerRetryBaseMs = 2000;        // retry delay grows with each attempt
@@ -108,7 +109,9 @@ bool ControlServer::isJobsMethod(const QString &m)
     return m == QStringLiteral("jobs.list") || m == QStringLiteral("jobs.get") ||
            m == QStringLiteral("jobs.cancel") || m == QStringLiteral("bots.architecture.get") ||
            m == QStringLiteral("bots.architecture.set") || m == QStringLiteral("notes.list") ||
-           m == QStringLiteral("notes.put") || m == QStringLiteral("notes.remove");
+           m == QStringLiteral("notes.put") || m == QStringLiteral("notes.remove") ||
+           m == QStringLiteral("jobs.respond") || m == QStringLiteral("jobs.message") ||
+           m == QStringLiteral("coding.agents");
 }
 
 QString ControlServer::botArchitecture(const QString &botId) const
@@ -149,14 +152,33 @@ QJsonArray ControlServer::talkerGatewayTools() const
              {QStringLiteral("items"), stringProp(QStringLiteral("A short reply the user can tap."), kMaxReplyChars)},
              {QStringLiteral("description"), QStringLiteral("Optional quick replies, at most 4.")}}}},
         {QStringLiteral("text")}));
+    const auto enumProp = [](const QString &description, const QStringList &values) {
+        return QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                           {QStringLiteral("enum"), QJsonArray::fromStringList(values)},
+                           {QStringLiteral("description"), description}};
+    };
     out.append(tool(QStringLiteral("start_job"),
         QStringLiteral("Start a worker that does real work with tools (files, commands, web, apps, devices). "
                        "Give complete, self-contained instructions: the worker cannot see this chat. "
-                       "Returns the job_id. Tell the user you started it."),
+                       "Returns the job_id. Tell the user you started it. "
+                       "For coding in a repository, set agent to run Claude Code, Codex or Cursor directly on the "
+                       "user's laptop as the worker (see list_worker_sessions); give repo, and resume_session to "
+                       "continue an earlier session."),
         {{QStringLiteral("title"), stringProp(QStringLiteral("A short title the user will recognise, at most 6 words."), 80)},
          {QStringLiteral("instructions"), stringProp(QStringLiteral("Everything the worker needs to do the task."), 16000)},
-         {QStringLiteral("device_hint"), stringProp(QStringLiteral("Optional device the work is about, e.g. laptop or phone."), 40)}},
+         {QStringLiteral("device_hint"), stringProp(QStringLiteral("Optional device the work is about, e.g. laptop or phone."), 40)},
+         {QStringLiteral("agent"), enumProp(QStringLiteral("Optional: run this coding CLI on the laptop as the worker."),
+             {QStringLiteral("claude_code"), QStringLiteral("codex"), QStringLiteral("cursor")})},
+         {QStringLiteral("repo"), stringProp(QStringLiteral("With agent: the shared folder on the laptop, by name or path."), 400)},
+         {QStringLiteral("mode"), enumProp(QStringLiteral("With agent: plan (read only), ask (asks before edits and "
+             "commands; default), edit (edits files, asks for commands), full (no prompts)."),
+             {QStringLiteral("plan"), QStringLiteral("ask"), QStringLiteral("edit"), QStringLiteral("full")})},
+         {QStringLiteral("device"), stringProp(QStringLiteral("With agent: which laptop, when there are several."), 80)},
+         {QStringLiteral("resume_session"), stringProp(QStringLiteral("With agent: continue this earlier session (cs_...)."), 80)}},
         {QStringLiteral("title"), QStringLiteral("instructions")}));
+    out.append(tool(QStringLiteral("list_worker_sessions"),
+        QStringLiteral("List the laptops with coding agents (Claude Code, Codex, Cursor): which are installed and "
+                       "signed in, and their running and resumable sessions. Instant; reads Core's cache."), {}));
     out.append(tool(QStringLiteral("check_job"),
         QStringLiteral("Read a job's state, current status, elapsed time, recent steps and latest output. "
                        "Omit job_id to see every active job in this chat."),
@@ -204,10 +226,12 @@ QJsonArray ControlServer::jobWorkerGatewayTools() const
 }
 
 bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &name, const QJsonObject &args,
-                                         QString *text, bool *isError)
+                                         QString *text, bool *isError,
+                                         const std::function<void(const QString &, bool)> &later, bool *deferred)
 {
     static const QSet<QString> talkerOnly{QStringLiteral("send_message"), QStringLiteral("start_job"),
-        QStringLiteral("check_job"), QStringLiteral("cancel_job"), QStringLiteral("message_job")};
+        QStringLiteral("check_job"), QStringLiteral("cancel_job"), QStringLiteral("message_job"),
+        QStringLiteral("list_worker_sessions")};
     static const QSet<QString> shared{QStringLiteral("notes_read"), QStringLiteral("notes_append")};
     const bool isAsk = name == QStringLiteral("ask_user");
     if (!talkerOnly.contains(name) && !shared.contains(name) && !isAsk)
@@ -249,6 +273,16 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
         if (publishLifecycleEvent(row.id, ev) < 0)
             return fail(QStringLiteral("The message could not be saved."));
         return done(QStringLiteral("Sent."));
+    }
+
+    if (name == QStringLiteral("start_job") && args.contains(QStringLiteral("agent")))
+        return startCodingJob(row, args, text, isError, later, deferred);
+    if (name == QStringLiteral("list_worker_sessions")) {
+        const QJsonArray laptops = codingInventory(&row);
+        if (laptops.isEmpty())
+            return done(QStringLiteral("No laptop with coding agents is online and shared with this bot."));
+        return done(QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("laptops"), laptops}})
+                                          .toJson(QJsonDocument::Compact)));
     }
 
     if (name == QStringLiteral("start_job")) {
@@ -322,6 +356,17 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
                 o.insert(QStringLiteral("result"), job.result.left(3000));
             if (!job.error.isEmpty())
                 o.insert(QStringLiteral("error"), job.error);
+            if (job.isCli()) {
+                const auto cli = decorateJob(job, {});
+                o.insert(QStringLiteral("agent"), job.agent);
+                o.insert(QStringLiteral("laptop"), cli.value(QStringLiteral("device_name")));
+                o.insert(QStringLiteral("laptop_online"), cli.value(QStringLiteral("device_online")));
+                o.insert(QStringLiteral("session_id"), job.externalSession);
+                if (!job.mode.isEmpty())
+                    o.insert(QStringLiteral("mode"), job.mode);
+                o.insert(QStringLiteral("repo"), job.repo);
+                o.insert(QStringLiteral("terminal_tail"), cli.value(QStringLiteral("tail")));
+            }
             const int unseen = m_jobs.pendingInbox(job.id).size();
             if (unseen > 0)
                 o.insert(QStringLiteral("messages_not_yet_seen"), unseen);
@@ -346,6 +391,8 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
             return done(QStringLiteral("Stopped."));
         }
         const QString body = args.value(QStringLiteral("text")).toString().trimmed();
+        if (job->isCli())
+            return messageCodingJob(row, *job, body, /*fromUser=*/false, text, isError, later, deferred);
         if (body.isEmpty() || body.size() > 8000)
             return fail(QStringLiteral("text is required (at most 8000 characters)."));
         if (m_jobs.addInbox(id, body) <= 0)
@@ -566,6 +613,8 @@ bool ControlServer::cancelJob(const QString &jobId, const QString &reason, QStri
     }
     if (job->active())
         m_jobs.finish(jobId, QStringLiteral("cancelled"), QString(), reason);
+    if (job->isCli())
+        stopCodingSession(*job, QStringLiteral("stop")); // the CLI on the laptop stops too
     const QString worker = job->workerSessionId;
     if (!worker.isEmpty()) {
         m_subagentPendingWake.remove(worker);
@@ -598,7 +647,7 @@ void ControlServer::announceJob(const QString &jobId)
     const auto job = m_jobs.job(jobId);
     if (!job)
         return;
-    QJsonObject data = job->toJson();
+    QJsonObject data = decorateJob(*job, job->toJson());
     data.remove(QStringLiteral("instructions"));
     data.insert(QStringLiteral("active"), job->active());
     broadcastAdminEvent(QStringLiteral("job.changed"), data);
@@ -607,6 +656,7 @@ void ControlServer::announceJob(const QString &jobId)
 bool ControlServer::queueTalkerUserMessage(const QString &sid, const QString &text, const QString &messageId)
 {
     m_userStopped.remove(sid);
+    m_talkerUserAt.insert(sid, QDateTime::currentMSecsSinceEpoch());
     auto ev = NormalizedBrainEvent::message(QStringLiteral("user"), text);
     if (!messageId.isEmpty())
         ev.fields.insert(QStringLiteral("message_id"), messageId);
@@ -655,6 +705,8 @@ void ControlServer::drainTalker(const QString &sid)
                         p.value(QStringLiteral("result")).toString();
             if (!p.value(QStringLiteral("error")).toString().isEmpty())
                 line += QStringLiteral(" Error: ") + p.value(QStringLiteral("error")).toString();
+            if (!p.value(QStringLiteral("follow_up")).toString().isEmpty())
+                line += QStringLiteral("\n  ") + p.value(QStringLiteral("follow_up")).toString();
             eventLines << line;
         } else if (e.kind == QStringLiteral("job_needs_input")) {
             QStringList options;
@@ -664,6 +716,13 @@ void ControlServer::drainTalker(const QString &sid)
                 .arg(p.value(QStringLiteral("job_id")).toString(), p.value(QStringLiteral("title")).toString(),
                      p.value(QStringLiteral("question")).toString(),
                      options.isEmpty() ? QString() : QStringLiteral(" Options: ") + options.join(QStringLiteral(" | ")));
+            if (p.value(QStringLiteral("permission")).toBool())
+                eventLines.last() += QStringLiteral("\n  This is the coding agent's permission prompt. Ask the user with "
+                                                    "suggested_replies Allow / Deny and pass their answer with message_job.");
+        } else if (e.kind == QStringLiteral("user_job_action")) {
+            eventLines << QStringLiteral("- The user acted on job %1 \"%2\" from its card: %3")
+                .arg(p.value(QStringLiteral("job_id")).toString(), p.value(QStringLiteral("title")).toString(),
+                     p.value(QStringLiteral("result")).toString());
         } else {
             eventLines << QStringLiteral("- %1: %2").arg(e.kind, compact(p));
         }
@@ -885,9 +944,10 @@ void ControlServer::checkJobBudgets()
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     for (const auto &job : m_jobs.activeJobs()) {
         // Time spent waiting for the user's answer (needs_input) does not count.
-        if (job.state != QStringLiteral("running") || job.started <= 0 || job.runningMs(now) < kMaxJobRunMs)
+        const qint64 limit = job.isCli() ? kMaxCliJobRunMs : kMaxJobRunMs;
+        if (job.state != QStringLiteral("running") || job.started <= 0 || job.runningMs(now) < limit)
             continue;
-        failJob(job.id, QStringLiteral("The job ran longer than %1 minutes.").arg(kMaxJobRunMs / 60000));
+        failJob(job.id, QStringLiteral("The job ran longer than %1 minutes.").arg(limit / 60000));
     }
 }
 
@@ -905,7 +965,7 @@ Response ControlServer::dispatchJobs(const Request &req)
         QJsonArray out;
         const auto jobs = sid.isEmpty() ? m_jobs.activeJobs() : m_jobs.jobsForChat(sid, activeOnly, 50);
         for (const auto &job : jobs) {
-            QJsonObject o = job.toJson();
+            QJsonObject o = decorateJob(job, job.toJson());
             o.remove(QStringLiteral("instructions"));
             o.insert(QStringLiteral("active"), job.active());
             out.append(o);
@@ -916,7 +976,7 @@ Response ControlServer::dispatchJobs(const Request &req)
         const auto job = m_jobs.job(p.value(QStringLiteral("id")).toString());
         if (!job)
             return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("No such job."));
-        QJsonObject o = job->toJson();
+        QJsonObject o = decorateJob(*job, job->toJson());
         o.insert(QStringLiteral("active"), job->active());
         QJsonArray steps;
         for (const auto &step : m_jobs.steps(job->id, p.value(QStringLiteral("last")).toInt(0)))
@@ -938,6 +998,47 @@ Response ControlServer::dispatchJobs(const Request &req)
                 {{QStringLiteral("job_id"), id}, {QStringLiteral("title"), before->title},
                  {QStringLiteral("state"), QStringLiteral("cancelled")}, {QStringLiteral("error"), reason}});
         return Response::success(req.id, {{QStringLiteral("cancelled"), true}, {QStringLiteral("id"), id}});
+    }
+    if (m == QStringLiteral("coding.agents"))
+        return Response::success(req.id, {{QStringLiteral("devices"), codingInventory(nullptr)}});
+    if (m == QStringLiteral("jobs.respond") || m == QStringLiteral("jobs.message")) {
+        // The user's own answer from a job card or the big view's composer.
+        const QString id = p.value(QStringLiteral("id")).toString();
+        const auto job = m_jobs.job(id);
+        if (!job || !job->isCli())
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("No such coding job."));
+        if (!job->active())
+            return Response::failure(req.id, QStringLiteral("ended"), QStringLiteral("That job already ended."));
+        const auto row = m_store.get(job->chatSessionId);
+        if (!row)
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("The job's chat is gone."));
+        QString body;
+        if (m == QStringLiteral("jobs.respond")) {
+            if (!p.value(QStringLiteral("allow")).isBool())
+                return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("allow is true or false"));
+            if (!m_codingPermissions.contains(id))
+                return Response::failure(req.id, QStringLiteral("stale"), QStringLiteral("Nothing is waiting for an answer."));
+            const QString message = p.value(QStringLiteral("message")).toString().trimmed().left(400);
+            body = p.value(QStringLiteral("allow")).toBool() ? QStringLiteral("allow")
+                 : message.isEmpty() ? QStringLiteral("deny") : message;
+        } else {
+            body = p.value(QStringLiteral("text")).toString().trimmed();
+        }
+        QString reply;
+        bool isError = false, deferred = false;
+        const QString chat = job->chatSessionId;
+        const QString title = job->title;
+        const auto later = [this, chat, id, title](const QString &result, bool failed) {
+            // The talker learns what the user did at its next turn.
+            m_jobs.enqueueEvent(chat, QStringLiteral("user_job_action"),
+                {{QStringLiteral("job_id"), id}, {QStringLiteral("title"), title},
+                 {QStringLiteral("result"), result}, {QStringLiteral("ok"), !failed}});
+            announceJob(id);
+        };
+        messageCodingJob(*row, *job, body, /*fromUser=*/true, &reply, &isError, later, &deferred);
+        if (!deferred && isError)
+            return Response::failure(req.id, QStringLiteral("bad_request"), reply);
+        return Response::success(req.id, {{QStringLiteral("sent"), true}, {QStringLiteral("id"), id}});
     }
     if (m == QStringLiteral("bots.architecture.get") || m == QStringLiteral("bots.architecture.set")) {
         const QString id = p.value(QStringLiteral("id")).toString();

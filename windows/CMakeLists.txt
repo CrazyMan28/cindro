@@ -294,6 +294,7 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/ControlServerSecurityApproval.cpp
     ${DAEMON_DIR}/src/ControlServerDeviceProvider.cpp
     ${DAEMON_DIR}/src/ControlServerJobs.cpp
+    ${DAEMON_DIR}/src/ControlServerCodingWorkers.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h
     ${DAEMON_DIR}/src/DeviceServer.h

@@ -107,6 +107,9 @@ private object Routes {
     const val CANVAS = "canvas"
     const val COMPUTER = "computer?sessionId={sessionId}"
     fun computer(id: String = "") = "computer?sessionId=${Uri.encode(id)}"
+    // A CLI coding job's big view (docs/CODING_WORKERS.md).
+    const val CODING_JOB = "coding/{jobId}"
+    fun codingJob(id: String) = "coding/${Uri.encode(id)}"
     const val BOT_APP = "bot/{botId}/app"
     fun botApp(id: String) = "bot/${Uri.encode(id)}/app"
     const val SKILLS = "skills"
@@ -136,6 +139,7 @@ private object Routes {
     const val SET_APPEARANCE = "set_appearance"
     const val SET_BOTSTUDIO = "set_botstudio"
     const val SET_DESKTOP_BUDGET = "set_desktop_budget"
+    const val SET_DEVICES = "set_devices"
     const val SET_NOTES = "set_notes"
     const val SET_AUTO_MODE = "set_auto_mode"
     const val TAB_BOTS = PhoneRoutes.TAB_BOTS
@@ -357,6 +361,7 @@ fun AppNav(
                             onOpenComputer = { sid -> nav.navigate(Routes.computer(sid)) },
                             onOpenApp = { id -> nav.navigate(Routes.botApp(id)) },
                             onSay = { id, text -> openStanding(id, text) },
+                            onOpenCodingJob = { jobId -> nav.navigate(Routes.codingJob(jobId)) },
                         )
                     }
                 }
@@ -466,6 +471,15 @@ fun AppNav(
                     CanvasScreen(viewModel = vm, onBack = ::goBack)
                 }
             }
+            composable(Routes.CODING_JOB) { entry ->
+                Gated(appUnlocked, activity, { appUnlocked = true }) {
+                    com.cindro.app.ui.coding.CodingJobScreen(
+                        repo = app.repository,
+                        jobId = entry.arguments?.getString("jobId").orEmpty(),
+                        onBack = ::goBack,
+                    )
+                }
+            }
             composable(Routes.COMPUTER) { entry ->
                 Gated(appUnlocked, activity, { appUnlocked = true }) {
                     val vm: ComputerViewModel = viewModel(factory = ComputerViewModel.factory(app, entry.arguments?.getString("sessionId").orEmpty()))
@@ -549,6 +563,11 @@ fun AppNav(
                         )
                     }
                 }
+                composable(Routes.SET_DEVICES) {
+                    Gated(appUnlocked, activity, { appUnlocked = true }) {
+                        com.cindro.app.ui.coding.DevicesPanel(repo = app.repository, onBack = { nav.popBackStack() })
+                    }
+                }
                 composable(Routes.SET_NOTES) {
                     Gated(appUnlocked, activity, { appUnlocked = true }) {
                         com.cindro.app.ui.settings.SharedNotesPanel(repo = app.repository, onBack = { nav.popBackStack() })
@@ -628,6 +647,7 @@ fun AppNav(
                             autoStartVoice = wake,
                             onOpenConnectors = { nav.navigate(Routes.CONNECTORS) },
                             onOpenSetup = { nav.navigate(Routes.executiveSetup()) },
+                            onOpenCodingJob = { jobId -> nav.navigate(Routes.codingJob(jobId)) },
                         )
                         if (showPanel) {
                             BotPanelDialog(
@@ -637,6 +657,8 @@ fun AppNav(
                                 onOpenComputer = { nav.navigate(Routes.computer(it)) },
                                 onOpenApp = { nav.navigate(Routes.botApp(id)) },
                                 onSay = vm::send,
+                                onOpenCodingJob = { jobId -> nav.navigate(Routes.codingJob(jobId)) },
+                                sessionId = sid,
                             )
                         }
                     }
@@ -649,7 +671,8 @@ fun AppNav(
                     ChatScreen(viewModel = vm, activity = activity, onBack = ::goBack,
                         readOnly = entry.arguments?.getString("archive") == "true",
                         onOpenConnectors = { nav.navigate(Routes.CONNECTORS) },
-                        onOpenSetup = { nav.navigate(Routes.executiveSetup()) })
+                        onOpenSetup = { nav.navigate(Routes.executiveSetup()) },
+                        onOpenCodingJob = { jobId -> nav.navigate(Routes.codingJob(jobId)) })
                 }
             }
         }

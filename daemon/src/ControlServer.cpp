@@ -20333,8 +20333,11 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     {
         QString jobText;
         bool jobError = false;
-        if (handleJobGatewayTool(*row, full, args, &jobText, &jobError))
-            return toolText(jobText, jobError);
+        bool jobDeferred = false;
+        // A coding agent on a laptop answers later; the tool call waits for it.
+        const auto jobLater = [reply, toolText](const QString &text, bool isError) { reply(toolText(text, isError)); };
+        if (handleJobGatewayTool(*row, full, args, &jobText, &jobError, jobLater, &jobDeferred))
+            return jobDeferred ? QJsonObject{} : toolText(jobText, jobError);
         if (isTalkerSession(sessionId))
             return toolText(QStringLiteral("You only have the conversation tools. Use start_job for work."), true);
         // A per-device tool: a listed name routes to the device it was listed

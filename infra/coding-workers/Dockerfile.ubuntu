@@ -1,0 +1,65 @@
+# syntax=docker/dockerfile:1
+#
+# Coding workers debug image, Ubuntu 26.04 flavour: the same as Dockerfile.fedora
+# (jarvisd built from this repo + the cindro-coding-provider host + Node), for
+# machines whose network cannot reach the Fedora mirrors. One image, two roles:
+# `entrypoint.sh jarvisd` (Core, server role) and `entrypoint.sh provider`
+# (the laptop side, paired to that Core automatically). See README.md.
+#
+# Build context is the repo root (compose.yml does this):
+#   docker build -f infra/coding-workers/Dockerfile.ubuntu -t cindro-coding-workers:ubuntu .
+#
+# Optional build args (none are needed):
+#   NPM_CLIS="@anthropic-ai/claude-code @openai/codex"  bake the real CLIs in
+#   JOBS=2                                               parallel compile jobs
+FROM mirror.gcr.io/library/ubuntu:26.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+# Build deps for core + jarvisd (the daemon links Qt Core/Gui/Network/Sql/WebSockets,
+# libsodium, qrencode, OpenSSL, optional libsecret), the QSQLITE driver and the
+# offscreen platform plugin jarvisd needs at run time, then Python/Node/git for
+# the provider and the CLIs.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        g++ cmake ninja-build pkg-config git ca-certificates curl file \
+        qt6-base-dev qt6-websockets-dev libqt6sql6-sqlite qt6-qpa-plugins \
+        libsodium-dev libqrencode-dev libsecret-1-dev libssl-dev \
+        python3 python3-venv python3-pip nodejs npm tini procps less \
+    && rm -rf /var/lib/apt/lists/*
+
+# --- jarvisd (standalone daemon build: daemon/CMakeLists.txt pulls in core/) ---
+ARG JOBS=2
+COPY core /src/core
+COPY daemon /src/daemon
+COPY spikes /src/spikes
+COPY design /src/design
+RUN cmake -S /src/daemon -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+    && ninja -C /build -j"${JOBS}" jarvisd \
+    && install -D -m 0755 /build/jarvisd /opt/cindro/bin/jarvisd \
+    && rm -rf /build
+
+# --- the coding provider (same venv recipe as packaging/install.sh) -------------
+COPY packaging/coding-provider-install.sh /src/packaging/coding-provider-install.sh
+COPY computer-use/computer_use_mcp/__init__.py computer-use/computer_use_mcp/device_provider.py \
+     computer-use/computer_use_mcp/action_canon.py /src/computer-use/computer_use_mcp/
+COPY coding-workers /src/coding-workers
+RUN . /src/packaging/coding-provider-install.sh \
+    && coding_provider_venv /src /opt/cindro/coding-venv \
+    && python3 /src/coding-workers/fakes/install_fakes.py /opt/cindro/fake-bin
+
+ARG NPM_CLIS=""
+RUN if [ -n "${NPM_CLIS}" ]; then npm install -g ${NPM_CLIS} && npm cache clean --force; fi
+
+COPY infra/coding-workers/entrypoint.sh infra/coding-workers/core_link.py /opt/cindro/
+COPY infra/coding-workers/provider-cli.sh /usr/local/bin/cindro-coding-provider
+# Ubuntu images ship a uid-1000 "ubuntu" user; replace it so both containers
+# run as the same uid and can share Core's admin token (0600) read-only.
+RUN (userdel -r ubuntu 2>/dev/null || true) \
+    && useradd -m -u 1000 -s /bin/bash cindro \
+    && mkdir -p /repos /home/cindro/.config/jarvis /home/cindro/.local/share/jarvis \
+    && chown -R cindro:cindro /repos /home/cindro \
+    && chmod 0755 /opt/cindro/entrypoint.sh /opt/cindro/core_link.py /usr/local/bin/cindro-coding-provider
+USER cindro
+WORKDIR /home/cindro
+ENV PATH=/home/cindro/.local/bin:/opt/cindro/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/cindro/entrypoint.sh"]
+CMD ["provider"]

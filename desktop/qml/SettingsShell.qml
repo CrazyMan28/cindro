@@ -1068,6 +1068,11 @@ Item {
                         }
                     }
                 }
+                // CLI coding workers (docs/CODING_WORKERS.md): Claude Code / Codex /
+                // Cursor per laptop, installed and signed in here.
+                Text { Layout.fillWidth: true; Layout.topMargin: 10; text: "Coding agents"; color: Tokens.fg
+                       font.family: Theme.fontSans; font.pixelSize: 15; font.weight: Font.DemiBold }
+                CodingAgentsList { Layout.fillWidth: true; demo: set.demo }
                 Opt {
                     title: "Remote machines"
                     desc: "Pair a Windows, Linux or macOS machine with Outpost and run gated commands on it."

@@ -363,6 +363,27 @@ def test_terminal_and_elevation_toggles_reach_save(view):
     assert bridge.calls[-1]["terminal"] is False and bridge.calls[-1]["terminal_elevation"] is False
 
 
+def test_coding_toggle_follows_engine_availability(view):
+    _, sharing, bridge = view
+    coding = sharing.findChild(QObject, "sharing_coding")
+    # older engines don't report coding_available: hidden and never sent
+    assert coding.property("visible") is False
+    assert QMetaObject.invokeMethod(sharing, "save", Q_ARG("QVariant", False))
+    assert "coding" not in bridge.calls[-1]
+    bridge.windowsProviderSetupResult.emit({"enabled": True, "coding_available": True, "coding": False}, "")
+    QTest.qWait(20)
+    assert coding.property("visible") is True and coding.property("checked") is False
+    coding.setProperty("checked", True)
+    assert QMetaObject.invokeMethod(sharing, "save", Q_ARG("QVariant", False))
+    assert bridge.calls[-1]["coding"] is True
+    # turning it on without a folder is the engine's error, shown as is
+    bridge.windowsProviderSetupResult.emit({"enabled": True, "coding_available": True},
+                                           "Choose folders before sharing coding agents.")
+    QTest.qWait(20)
+    assert sharing.property("message") == "Choose folders before sharing coding agents."
+    assert coding.property("checked") is True
+
+
 def test_paired_install_is_not_sent_back_through_first_run_setup():
     # Upgrading a Core-connected Windows install reopened the setup flow: QML asks
     # setupModeChosen() before the first connection has loaded the pairing.

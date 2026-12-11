@@ -570,6 +570,24 @@ public:
     // job.changed event arrives as jobChanged(job). params["_tag"] (not sent)
     // is echoed back as result["_tag"].
     Q_INVOKABLE void jobsCall(const QString &method, const QVariantMap &params = {});
+    // CLI coding workers (docs/CODING_WORKERS.md › Contract for the apps):
+    // jobsCall also routes jobs.respond {id, allow, message?}, jobs.message
+    // {id, text} and coding.agents. coding.changed {device_id} arrives as
+    // codingChanged(deviceId), coding.install as codingInstall(data).
+    // Install / sign-in run LOCALLY (this desktop runs on the laptop) through
+    // `cindro-coding-provider <install|login> <agent>`, found on PATH or in
+    // ~/.local/bin. codingProviderPath() is "" when it is missing.
+    Q_INVOKABLE QString codingProviderPath() const;
+    // Which coding.agents device is THIS laptop: the paired device id (remote
+    // mode; "" when local), and the host name as a fallback match.
+    Q_INVOKABLE QString thisDeviceId() const { return m_remote.deviceId(); }
+    Q_INVOKABLE QString thisHostName() const;
+    // action: install | login. Each stdout/stderr line -> codingProviderLine;
+    // the end -> codingProviderFinished(ok = exit 0). false if it could not start
+    // (already running for that action+agent, or no provider).
+    Q_INVOKABLE bool runCodingProvider(const QString &action, const QString &agent);
+    Q_INVOKABLE bool codingProviderRunning(const QString &action, const QString &agent) const {
+        return m_codingProcs.contains(action + QLatin1Char(':') + agent); }
     Q_INVOKABLE void desktopBudgetCall(const QString &method, const QVariantMap &params = {});
     // E14: profiles / usage / capacity / admission / capabilities / auth health
     // -> intelResult(method, result, error).
@@ -946,6 +964,10 @@ signals:
     void teamResult(const QString &method, const QVariantMap &result, const QString &error);
     void jobsResult(const QString &method, const QVariantMap &result, const QString &error);
     void jobChanged(const QVariantMap &job);
+    void codingChanged(const QString &deviceId);
+    void codingInstall(const QVariantMap &data);
+    void codingProviderLine(const QString &action, const QString &agent, const QString &line);
+    void codingProviderFinished(const QString &action, const QString &agent, bool ok, const QString &message);
     void desktopBudgetResult(const QString &method, const QVariantMap &result, const QString &error);
     void teamChanged();
     void intelResult(const QString &method, const QVariantMap &result, const QString &error);
@@ -1625,6 +1647,7 @@ private:
 
     // ---- Voice dictation (pw-record -> voice.stt; voice.tts -> pw-play) ------
     QString m_recordingState = QStringLiteral("idle");
+    QHash<QString, QProcess *> m_codingProcs;   // "action:agent" -> cindro-coding-provider run
     QProcess *m_recProc = nullptr;      // active pw-record capture
     QString m_recPath;                  // wav path for the active capture
     bool m_recAutoStop = false;         // a duration timer will stop the capture

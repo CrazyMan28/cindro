@@ -239,6 +239,25 @@ class JarvisRepository(
         client.request("jobs.cancel", Params.of("id" to id)).orThrow()
     }
 
+    // ---- CLI coding workers (docs/CODING_WORKERS.md › Contract for the apps) ------
+    /** Answers a CLI job's open permission prompt (the job card's Allow / Deny). */
+    suspend fun respondJob(id: String, allow: Boolean, message: String? = null) {
+        val p = Params.of("id" to id, "allow" to allow)
+        if (!message.isNullOrBlank()) p.addProperty("message", message)
+        client.request("jobs.respond", p).orThrow()
+    }
+
+    /** The big view's composer: text typed into the running CLI session. */
+    suspend fun messageJob(id: String, text: String) {
+        client.request("jobs.message", Params.of("id" to id, "text" to text)).orThrow()
+    }
+
+    /** `coding.agents` → `{devices:[{device_id, name, online, agents:[...], sessions:[...]}]}`. */
+    suspend fun codingAgents(): JsonObject = client.request("coding.agents").orThrow()
+
+    /** `coding.changed` / `coding.install` pushes as (event, data). */
+    val codingEvents: SharedFlow<Pair<String, JsonObject>> get() = client.codingEvents
+
     /** E04.07: devices.changed pushes (refresh the Devices card). */
     val devicesChanged: SharedFlow<Unit> get() = client.devicesChanged
 
@@ -1083,7 +1102,7 @@ class JarvisRepository(
             "memory.get", "memory.revisions", "memory.timeline", "memory.usage", "memory.compactions",
             "memory.expand", "memory.life", "memory.bots", "context.budget", "history.expand",
             "skills.list", "skills.get", "skills.today",
-            "jobs.list", "jobs.get" -> Tier.READ
+            "jobs.list", "jobs.get", "coding.agents" -> Tier.READ
 
             "session.create", "session.send", "session.cancel", "session.delete",
             "task.queue", "push.register", "voice.stt", "voice.tts",
