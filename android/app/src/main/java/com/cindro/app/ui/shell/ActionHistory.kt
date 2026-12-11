@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -39,12 +40,33 @@ internal fun ActionHistoryCard(
     approval: ApprovalCardEvent?,
     connected: Boolean,
     cancelAction: suspend (String) -> Unit,
+    reviewAction: suspend (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var expanded by rememberSaveable(action.id) { mutableStateOf(false) }
     var canceling by remember(action.id) { mutableStateOf(false) }
     var error by remember(action.id) { mutableStateOf<String?>(null) }
+    var reviewing by remember(action.id) { mutableStateOf(false) }
+    if (reviewing) {
+        AlertDialog(
+            onDismissRequest = { reviewing = false },
+            title = { Text("Review action outcome") },
+            text = { Text("Confirm that you reviewed this action's effects and checked any related work has stopped. Its outcome will remain unknown.") },
+            confirmButton = { TextButton(onClick = {
+                reviewing = false
+                scope.launch {
+                    canceling = true
+                    error = null
+                    try { reviewAction(action.id) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { error = e.message ?: "The action review could not be saved." }
+                    finally { canceling = false }
+                }
+            }) { Text("I checked") } },
+            dismissButton = { TextButton(onClick = { reviewing = false }) { Text("Cancel") } },
+        )
+    }
     val stateColor = when {
         action.problem -> JarvisPalette.Error
         action.status == "awaiting_approval" -> JarvisPalette.Warning
@@ -85,6 +107,9 @@ internal fun ActionHistoryCard(
                             }
                         }
                     }) { Text("Cancel action") }
+                }
+                if (action.status == "uncertain") {
+                    OutlinedButton(enabled = connected && !canceling, onClick = { reviewing = true }) { Text("Review outcome") }
                 }
                 TextButton(onClick = { expanded = !expanded }) {
                     Text(if (expanded) "Hide details" else "Details")

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -133,6 +134,11 @@ private fun stateLabel(st: String): String = when (st) {
     "error" -> "Failed"
     "done" -> "Done"
     "cancelled" -> "Cancelled"
+    "stopping_hold" -> "Stopping for hold"
+    "stopping_cancel" -> "Stopping for cancellation"
+    "stop_unconfirmed_hold" -> "Hold unconfirmed · check work"
+    "stop_unconfirmed_cancel" -> "Stop unconfirmed · check work"
+    "execution_unconfirmed" -> "Outcome unconfirmed · check work"
     else -> st
 }
 
@@ -145,6 +151,31 @@ private fun typeLabel(t: String): String = when (t) {
 @Composable
 private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
     val st = task.status.ifEmpty { task.state ?: "queued" }
+    var reviewing by remember(task.id) { mutableStateOf(false) }
+    var revising by remember(task.id) { mutableStateOf(false) }
+    var revisionText by remember(task.id) { mutableStateOf("") }
+    var revisionVersion by remember(task.id) { mutableStateOf(0) }
+    if (revising) {
+        AlertDialog(
+            onDismissRequest = { revising = false },
+            title = { Text("Add a task requirement") },
+            text = { OutlinedTextField(value = revisionText, onValueChange = { if (it.length <= 4000) revisionText = it },
+                label = { Text("What should the task also do?") }) },
+            confirmButton = { TextButton(enabled = revisionText.isNotBlank(), onClick = {
+                revising = false; vm.revise(task.id, revisionVersion, revisionText)
+            }) { Text("Add") } },
+            dismissButton = { TextButton(onClick = { revising = false }) { Text("Cancel") } },
+        )
+    }
+    if (reviewing) {
+        AlertDialog(
+            onDismissRequest = { reviewing = false },
+            title = { Text("Review interrupted work") },
+            text = { Text("Confirm that you checked the external work has stopped and reviewed any effects. Pending or uncertain actions must be settled first.") },
+            confirmButton = { TextButton(onClick = { reviewing = false; vm.reconcile(task.id) }) { Text("I checked") } },
+            dismissButton = { TextButton(onClick = { reviewing = false }) { Text("Cancel") } },
+        )
+    }
     GlowCard(modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -174,10 +205,28 @@ private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
                 style = MaterialTheme.typography.bodySmall,
                 color = JarvisPalette.TextSecondary,
             )
+            val revisionStatus = when (task.revisionDelivery) {
+                "pending" -> "Correction sent; waiting for confirmation."
+                "queued_boundary" -> "Correction saved but not sent. Further tool calls are paused; stop and review the work before resuming."
+                "accepted" -> "Correction received; waiting for earlier work to settle."
+                "unconfirmed" -> "Correction could not be safely applied; stop and review the work."
+                "applied" -> "Correction applied."
+                "reviewed" -> "Correction saved for the next resume."
+                else -> ""
+            }
+            if (revisionStatus.isNotEmpty()) Text(revisionStatus, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+            if (task.revisionAuthorRevoked) Text("A correction or its author could not be verified; this task cannot resume.",
+                style = MaterialTheme.typography.bodySmall, color = JarvisPalette.Warning)
             if (task.result.isNotEmpty()) {
                 Text(task.result, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary, maxLines = 3)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                val unresolved = task.revisionDelivery in setOf("pending", "accepted", "unconfirmed", "queued_boundary")
+                if (!task.revisionAuthorRevoked && ((st == "pending" && task.sessionId.isEmpty()) || (st == "running" && task.type == "user" && !unresolved))) TextButton(onClick = {
+                    revisionText = ""; revisionVersion = task.contextRevision; revising = true
+                }) { Text("Add requirement") }
+                if (st.startsWith("stop_unconfirmed_") || st == "execution_unconfirmed" ||
+                    (st in setOf("held", "cancelled") && (unresolved || (task.revisionAuthorRevoked && task.revisionDelivery.isNotEmpty())))) TextButton(onClick = { reviewing = true }) { Text("Review") }
                 if (st in setOf("pending", "queued", "running", "waiting")) TextButton(onClick = { vm.action("hold", task.id) }) { Text("Hold") }
                 if (st == "held") TextButton(onClick = { vm.action("resume", task.id) }) { Text("Resume") }
                 if (st in setOf("error", "cancelled", "blocked")) TextButton(onClick = { vm.action("retry", task.id) }) { Text("Retry") }
@@ -187,7 +236,7 @@ private fun TaskRow(task: QueuedTask, vm: QueueViewModel) {
                         Text(if (toServer) "Run on server" else "Run anywhere")
                     }
                 }
-                if (task.isOpen) TextButton(onClick = { vm.action("cancel", task.id) }) { Text("Cancel", color = JarvisPalette.Error) }
+                if (task.isOpen && !st.startsWith("stopping_") && !st.startsWith("stop_unconfirmed_") && st != "execution_unconfirmed") TextButton(onClick = { vm.action("cancel", task.id) }) { Text("Cancel", color = JarvisPalette.Error) }
             }
         }
     }

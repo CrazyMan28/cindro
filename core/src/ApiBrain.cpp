@@ -387,6 +387,8 @@ void ApiBrain::send(const QString &text, const QStringList &images)
     m_cancelled = false;
     m_buf.clear();
     m_pendingText.clear();
+    m_streamCompleted = false;
+    m_streamTerminalSuccess = false;
     m_lastUsage = QJsonObject();
     // Reset per-turn tool-loop state (the tools/list catalog + MCP session are
     // cached across turns; the streamed-call accumulator + counters are not).
@@ -914,8 +916,14 @@ void ApiBrain::drainSse()
         if (!line.startsWith("data:"))
             continue; // skip SSE "event:" lines etc.
         QByteArray data = line.mid(5).trimmed();
-        if (data == "[DONE]")
+        if (m_opts.requireStreamCompletion && m_streamCompleted) {
+            emitEvent(NormalizedBrainEvent::error(QStringLiteral("api sent data after stream completion")));
+            return;
+        }
+        if (data == "[DONE]") {
+            m_streamCompleted = true;
             continue;
+        }
         handleSseData(data);
     }
 }
@@ -924,8 +932,11 @@ void ApiBrain::handleSseData(const QByteArray &data)
 {
     QJsonParseError err{};
     const QJsonDocument doc = QJsonDocument::fromJson(data, &err);
-    if (err.error != QJsonParseError::NoError || !doc.isObject())
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (m_opts.requireStreamCompletion)
+            emitEvent(NormalizedBrainEvent::error(QStringLiteral("api returned an invalid stream event")));
         return;
+    }
     const QJsonObject obj = doc.object();
 
     if (m_provider == QStringLiteral("anthropic")) {
@@ -945,9 +956,21 @@ void ApiBrain::handleSseData(const QByteArray &data)
     const QJsonArray choices = obj.value(QStringLiteral("choices")).toArray();
     for (const QJsonValue &cv : choices) {
         const QJsonObject choice = cv.toObject();
+        if (m_opts.requireStreamCompletion) {
+            const QString finish = choice.value(QStringLiteral("finish_reason")).toString();
+            if (finish == QStringLiteral("stop")) m_streamTerminalSuccess = true;
+            else if (!finish.isEmpty() && finish != QStringLiteral("tool_calls") && finish != QStringLiteral("function_call")) {
+                emitEvent(NormalizedBrainEvent::error(QStringLiteral("api reply ended without a complete answer")));
+                return;
+            }
+        }
         const QJsonObject delta = choice.value(QStringLiteral("delta")).toObject();
         const QString content = delta.value(QStringLiteral("content")).toString();
         if (!content.isEmpty()) {
+            if (m_opts.maxResponseChars > 0 && content.size() > m_opts.maxResponseChars - m_pendingText.size()) {
+                emitEvent(NormalizedBrainEvent::error(QStringLiteral("api reply exceeded its response limit")));
+                return;
+            }
             m_anySent = true;
             // Buffer, don't emit (see the anthropic text_delta note above).
             m_pendingText += content;
@@ -961,6 +984,16 @@ void ApiBrain::handleSseData(const QByteArray &data)
             emitEvent(NormalizedBrainEvent::thinking(reasoning));
         // Streamed function calls: accumulate `delta.tool_calls` fragments per
         // index (the agentic loop runs in onFinished when finish_reason fires).
+        const QJsonValue unexpectedCalls = delta.value(QStringLiteral("tool_calls"));
+        if (!m_toolsEnabled && m_opts.failOnUnexpectedTools &&
+            ((!unexpectedCalls.isUndefined() && !unexpectedCalls.isNull() &&
+              (!unexpectedCalls.isArray() || !unexpectedCalls.toArray().isEmpty())) ||
+             delta.value(QStringLiteral("function_call")).isObject() ||
+             choice.value(QStringLiteral("finish_reason")) == QStringLiteral("tool_calls") ||
+             choice.value(QStringLiteral("finish_reason")) == QStringLiteral("function_call"))) {
+            emitEvent(NormalizedBrainEvent::toolCall(QStringLiteral("unexpected"), QStringLiteral("unexpected_tool"), {}));
+            return;
+        }
         if (m_toolsEnabled) {
             const QJsonArray tcs = delta.value(QStringLiteral("tool_calls")).toArray();
             if (!tcs.isEmpty())
@@ -981,6 +1014,14 @@ void ApiBrain::handleAnthropicEvent(const QJsonObject &event)
 {
     const QString type = event.value(QStringLiteral("type")).toString();
     const int index = event.value(QStringLiteral("index")).toInt();
+    if (!m_toolsEnabled && m_opts.failOnUnexpectedTools &&
+        ((type == QStringLiteral("content_block_start") &&
+          event.value(QStringLiteral("content_block")).toObject().value(QStringLiteral("type")) == QStringLiteral("tool_use")) ||
+         (type == QStringLiteral("message_delta") &&
+          event.value(QStringLiteral("delta")).toObject().value(QStringLiteral("stop_reason")) == QStringLiteral("tool_use")))) {
+        emitEvent(NormalizedBrainEvent::toolCall(QStringLiteral("unexpected"), QStringLiteral("unexpected_tool"), {}));
+        return;
+    }
     if (type == QStringLiteral("content_block_start") && m_toolsEnabled) {
         const QJsonObject block = event.value(QStringLiteral("content_block")).toObject();
         m_anthropicBlocks.insert(index, block);
@@ -1009,6 +1050,10 @@ void ApiBrain::handleAnthropicEvent(const QJsonObject &event)
             block.insert(field, block.value(field).toString() + fragment);
         }
         if (field == QStringLiteral("text") && !fragment.isEmpty()) {
+            if (m_opts.maxResponseChars > 0 && fragment.size() > m_opts.maxResponseChars - m_pendingText.size()) {
+                emitEvent(NormalizedBrainEvent::error(QStringLiteral("api reply exceeded its response limit")));
+                return;
+            }
             m_anySent = true;
             m_pendingText += fragment;
             if (m_opts.streamTextDeltas)
@@ -1019,6 +1064,12 @@ void ApiBrain::handleAnthropicEvent(const QJsonObject &event)
         }
     } else if (type == QStringLiteral("message_delta")) {
         const QJsonObject delta = event.value(QStringLiteral("delta")).toObject();
+        if (m_opts.requireStreamCompletion) {
+            const QString stop = delta.value(QStringLiteral("stop_reason")).toString();
+            if (stop == QStringLiteral("end_turn") || stop == QStringLiteral("stop_sequence")) m_streamTerminalSuccess = true;
+            else if (!stop.isEmpty() && stop != QStringLiteral("tool_use"))
+                emitEvent(NormalizedBrainEvent::error(QStringLiteral("api reply ended without a complete answer")));
+        }
         if (delta.value(QStringLiteral("stop_reason")) == QStringLiteral("tool_use"))
             m_finishReason = QStringLiteral("tool_calls");
         const QJsonObject usage = event.value(QStringLiteral("usage")).toObject();
@@ -1033,7 +1084,10 @@ void ApiBrain::handleAnthropicEvent(const QJsonObject &event)
         emitEvent(NormalizedBrainEvent::error(event.value(QStringLiteral("error")).toObject()
             .value(QStringLiteral("message")).toString(QStringLiteral("api error"))));
     } else if (type == QStringLiteral("message_stop")) {
+        m_streamCompleted = true;
         m_anthropicMessageStopped = true;
+        if (m_opts.requireStreamCompletion && !m_streamTerminalSuccess)
+            emitEvent(NormalizedBrainEvent::error(QStringLiteral("api reply ended before a complete answer")));
         if (!m_toolsEnabled || m_finishReason != QStringLiteral("tool_calls"))
             finishTurn();
     }
@@ -1043,7 +1097,7 @@ void ApiBrain::onFinished()
 {
     bool hadError = false;
     if (m_reply) {
-        if (m_reply->error() != QNetworkReply::NoError && !m_anySent && !m_emittedFinal) {
+        if (m_reply->error() != QNetworkReply::NoError && (!m_anySent || m_opts.requireStreamCompletion) && !m_emittedFinal) {
             // Credential-pool rotation (jarvis#76 item 5): on HTTP 429 with
             // untried pool keys left, advance the cursor and re-issue the SAME
             // request instead of failing the turn. The raw Qt error enum never
@@ -1155,6 +1209,11 @@ void ApiBrain::onFinished()
         }
         m_reply->deleteLater();
         m_reply = nullptr;
+    }
+    if (!hadError && !m_cancelled && !m_emittedFinal && m_opts.requireStreamCompletion &&
+        (!m_streamCompleted || !m_streamTerminalSuccess)) {
+        emitEvent(NormalizedBrainEvent::error(QStringLiteral("api reply ended before stream completion")));
+        hadError = true;
     }
     // Function-calling loop: the model asked to call tools. Execute them and
     // re-issue the chat request (handled entirely in runToolCallsAndContinue,

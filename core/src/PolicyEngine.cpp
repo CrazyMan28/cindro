@@ -385,6 +385,8 @@ bool PolicyEngine::isMutation(const QString &tool)
         QStringLiteral("browser.downloads"), QStringLiteral("browser.visual_inspect"), QStringLiteral("bg.status"),
         QStringLiteral("bg.logs"), QStringLiteral("bg.list"), QStringLiteral("bg.wait"),
         QStringLiteral("lsp.diagnostics"), QStringLiteral("lsp.server_status"),
+        // A scoped bot-to-user update is not an action on the user's behalf.
+        QStringLiteral("communication.message"),
         QStringLiteral("browser.windows"), QStringLiteral("browser.history"), QStringLiteral("browser.wait"),
         QStringLiteral("browser.accessibility_snapshot"), QStringLiteral("browser.dialog_status"),
         QStringLiteral("clipboard.formats"), QStringLiteral("clipboard.get_table"), QStringLiteral("mouse.position"),
@@ -602,7 +604,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
          t == QStringLiteral("memory.add") || t == QStringLiteral("memory.edit") ||
          t == QStringLiteral("workspace.write") || t == QStringLiteral("workspace.build.run") ||
          t == QStringLiteral("workspace.test.run") || t == QStringLiteral("github.pr.create") || t == QStringLiteral("checkin.create") ||
-         t == QStringLiteral("reminder.create")));
+         t == QStringLiteral("reminder.create") || t == QStringLiteral("communication.message")));
     const PolicyRule *legacyRule = nullptr;
     const PolicyRule *legacyDeny = nullptr;
     int legacySpecificity = -1;

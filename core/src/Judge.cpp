@@ -112,6 +112,10 @@ QJsonObject IntentEnvelope::toJson(bool withSignature) const
         o.insert(QStringLiteral("routine_operations"), routineOperations);
     if (toolGroups)
         o.insert(QStringLiteral("tool_groups"), QJsonArray::fromStringList(*toolGroups));
+    if (!proactiveScope.isEmpty())
+        o.insert(QStringLiteral("proactive_scope"), proactiveScope);
+    if (!conversationTaskId.isEmpty())
+        o.insert(QStringLiteral("conversation_task_id"), conversationTaskId);
     // Omit absent legacy fields so existing signatures remain verifiable.
     if (!trustedUserRequest.isEmpty() || trustedRequestTruncated) {
         o.insert(QStringLiteral("trusted_user_request"), trustedUserRequest);
@@ -140,6 +144,8 @@ IntentEnvelope IntentEnvelope::fromJson(const QJsonObject &o)
     e.routineOperations = o.value(QStringLiteral("routine_operations")).toObject();
     if (o.contains(QStringLiteral("tool_groups")))
         e.toolGroups = strs(o.value(QStringLiteral("tool_groups")));
+    e.proactiveScope = o.value(QStringLiteral("proactive_scope")).toObject();
+    e.conversationTaskId = o.value(QStringLiteral("conversation_task_id")).toString();
     e.standingAuthorizationId = o.value(QStringLiteral("standing_authorization_id")).toString();
     e.trigger = o.value(QStringLiteral("trigger")).toString(QStringLiteral("user"));
     e.expiresAt = qint64(o.value(QStringLiteral("expires_at")).toDouble());
@@ -256,6 +262,14 @@ QString IntentEnvelope::requestedPullRequestRepository(const QString &request)
 
 std::optional<IntentEnvelope> IntentEnvelope::narrow(const IntentEnvelope &child, QString *why) const
 {
+    if (!proactiveScope.isEmpty() && child.proactiveScope != proactiveScope) {
+        if (why) *why = QStringLiteral("the child changes its parent's proactive scope");
+        return std::nullopt;
+    }
+    if (!conversationTaskId.isEmpty() && child.conversationTaskId != conversationTaskId) {
+        if (why) *why = QStringLiteral("the child changes its parent's conversation task");
+        return std::nullopt;
+    }
     if (!trustedUserRequest.isEmpty() && (child.trustedUserRequest != trustedUserRequest ||
         child.trustedRequestTruncated != trustedRequestTruncated || child.trustedUserHistory != trustedUserHistory)) {
         if (why) *why = QStringLiteral("the child changes its parent's authoritative user request");

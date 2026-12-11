@@ -8,9 +8,12 @@ from datetime import datetime, timedelta, timezone
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import sqlite3
 import threading
+import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from onboarding_smoke import FIXTURE, history, start, turn, until
 from smoke_lib import Daemon, approval_phone, control, find_jarvisd, finish, ok, pair_device
@@ -72,6 +75,20 @@ class Canvas(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.headers.get("Authorization") == "token github-smoke-only-auth":
+            if self.path == "/repos/sample/music/commits/" + "a" * 40 + "/check-runs":
+                payload = {"check_runs": [{"id": 9, "name": "build", "status": "completed", "conclusion": "failure"}]}
+            elif self.path == "/repos/sample/music/issues/12":
+                payload = {"number": 12, "title": "Fix the lag spike", "body": "Reproduce the lag.", "state": "open"}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path != "/api/v1/courses?enrollment_state=active" or self.headers.get("Authorization") != f"Bearer {CANVAS_TOKEN}":
             self.send_error(403)
             return
@@ -350,6 +367,7 @@ async def run(daemon, server):
         thread = await call(specialist, "inbox_thread", {"thread": sent["thread"]})
         ok(any(item["id"] == sent["id"] for item in thread.get("messages", [])),
            "the inbox thread is visible to its recipient")
+        await turn(adm, associated["session_id"], "Please review and respond to the teammate's message.")
         ack = await call(specialist, "inbox_ack", {"id": sent["id"]})
         ok(isinstance(ack, dict) and not ack.get("approval_id"), "teammate acknowledgements run within existing permissions")
         response = await call(specialist, "inbox_send", {"to": "exec", "kind": "result",
@@ -415,18 +433,70 @@ async def run(daemon, server):
        and CANVAS_TOKEN not in json.dumps(courses), "native connector read is live and keeps the bearer server-side", courses)
     await adm.call("connector.github.token.set", {"token": "github-smoke-only-auth"})
     await adm.call("connector.grant", {"bot": "exec", "scope": "github.read"})
+    checks = await call(auth, "github_checks", {"repo": "sample/music", "sha": "a" * 40})
+    issue = await call(auth, "github_issue", {"repo": "sample/music", "number": 12})
+    ok(isinstance(checks, dict) and checks.get("checks", [{}])[0].get("conclusion") == "failure"
+       and isinstance(issue, dict) and issue.get("issue", {}).get("title") == "Fix the lag spike",
+       "GitHub check and issue evidence is fetched through the authorized gateway", (checks, issue))
+    ok(isinstance(await call(auth, "github_checks", {"repo": "sample/music", "sha": "../other"}), str)
+       and isinstance(await call(auth, "github_issue", {"repo": "sample/../other", "number": 12}), str),
+       "malformed commit and repository paths are rejected")
+    await adm.call("connector.ungrant", {"bot": "exec", "scope": "github.read"})
+    ok(isinstance(await call(auth, "github_checks", {"repo": "sample/music", "sha": "a" * 40}), str)
+       and isinstance(await call(auth, "github_issue", {"repo": "sample/music", "number": 12}), str),
+       "revoking the GitHub grant blocks both evidence tools")
+    await adm.call("connector.grant", {"bot": "exec", "scope": "github.read"})
     denied = await adm.call("policy.rules.add", {"rule": {"id": "native-github-deny", "layer": "deny",
         "match": {"tool": "github.*"}}})
     ok("__error__" not in denied and "native__github_pulls" not in await catalog(auth),
        "GitHub-specific policy removes the connected capability from discovery")
     ok(isinstance(await call(auth, "github_pulls", {"repo": "sample/music"}), str),
        "a connected GitHub account does not bypass the tool policy")
+    ok(isinstance(await call(auth, "github_checks", {"repo": "sample/music", "sha": "a" * 40}), str)
+       and isinstance(await call(auth, "github_issue", {"repo": "sample/music", "number": 12}), str),
+       "GitHub policy denial also blocks check and issue evidence")
     server.block = True
     in_flight = asyncio.create_task(call(auth, "canvas_courses"))
     ok(await asyncio.to_thread(server.waiting.wait, 10), "connector request reached the test server")
+    active = await adm.call("mcp.gateway.status")
+    ok(active.get("in_flight_calls", 0) >= 1, "gateway tracks a connector call until its upstream operation completes", active)
+    url = urlsplit(auth["url"])
+    reader, writer = await asyncio.open_connection(url.hostname, url.port)
+    body = json.dumps({"jsonrpc":"2.0", "id":17, "method":"tools/call",
+                       "params":{"name":"native__canvas_courses", "arguments":{}}}).encode()
+    writer.write((f"POST {url.path} HTTP/1.1\r\nHost: {url.netloc}\r\nAuthorization: Bearer {auth['token']}\r\n"
+                  f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode() + body)
+    await writer.drain()
+    async def two_calls():
+        return await adm.call("mcp.gateway.status")
+    ok(bool(await until(two_calls, lambda value: value.get("in_flight_calls", 0) >= 2, 10)),
+       "a second connector call is tracked independently")
+    writer.close()
+    await writer.wait_closed()
+    active = await adm.call("mcp.gateway.status")
+    ok(active.get("in_flight_calls", 0) >= 2, "client disconnect does not declare an upstream call finished", active)
+    pending_task = await adm.call("task.create", {"title":"Gateway hold fixture", "prompt":"Inspect the pending connector call",
+        "spec":{"not_before":int(time.time() * 1000) + 120000}})
+    task_id = pending_task["id"]
+    database = Path(daemon.home, ".local/share/jarvis/jarvis.db")
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE work_queue SET status='execution_unconfirmed',session_id=? WHERE id=?", (sid, task_id))
+        db.execute("INSERT INTO task_revision_delivery(task_id,revision,session_id,thread_id,turn_id,state) VALUES(?,?,?,?,?,?)",
+                   (task_id, 1, sid, "fixture-thread", "fixture-turn", "unconfirmed"))
+    held_review = await adm.call("task.reconcile", {"id":task_id, "confirmed_stopped":True})
+    ok(held_review.get("__error__", {}).get("code") == "actions_unsettled" and
+       "in-flight tool calls" in held_review["__error__"].get("message", ""),
+       "a disconnected but unfinished connector call prevents releasing a revision hold", held_review)
     await adm.call("connector.ungrant", {"bot": "exec", "scope": "canvas.read"})
     server.release.set()
     ok(isinstance(await in_flight, str), "a revoked connector grant blocks an in-flight response")
+    async def no_calls():
+        return await adm.call("mcp.gateway.status")
+    settled = await until(no_calls, lambda value: value.get("in_flight_calls") == 0, 10)
+    ok(bool(settled), "completed gateway calls release their in-flight records", settled)
+    with sqlite3.connect(database) as db:
+        db.execute("DELETE FROM task_revision_delivery WHERE task_id=?", (task_id,))
+        db.execute("UPDATE work_queue SET status='cancelled' WHERE id=?", (task_id,))
     ok("native__canvas_courses" not in await catalog(auth) and isinstance(await call(auth, "canvas_courses"), str),
        "revocation updates both catalog and direct calls")
     await adm.call("onboarding.suspend")
@@ -486,7 +556,7 @@ async def main():
     server.release = threading.Event()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    daemon = Daemon(binary, "cindro-native-", fake_codex=PROVIDER, extra_env={"JARVIS_ROLE": "server"})
+    daemon = Daemon(binary, "cindro-native-", fake_codex=PROVIDER, extra_env={"JARVIS_ROLE": "server", "JARVIS_GITHUB_API": f"http://127.0.0.1:{server.server_port}"})
     try:
         daemon.start()
         await daemon.wait_ready()

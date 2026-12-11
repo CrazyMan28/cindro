@@ -89,6 +89,26 @@ int main(int argc, char **argv)
     check(!scopedParent.narrow(scopedChild), "an explicit empty scope grants no groups");
     const auto durableScope = IntentEnvelope::fromJson(scopedParent.toJson());
     check(durableScope.toolGroups && durableScope.toolGroups->isEmpty(), "empty delegated tool scope survives serialization");
+    IntentEnvelope proactiveParent;
+    proactiveParent.proactiveScope = {{QStringLiteral("event_seq"), 42}, {QStringLiteral("repo"), QStringLiteral("sample/music")}};
+    const auto proactiveRoundTrip = IntentEnvelope::fromJson(proactiveParent.toJson());
+    check(proactiveRoundTrip.proactiveScope == proactiveParent.proactiveScope &&
+          proactiveRoundTrip.canonicalBytes() == proactiveParent.canonicalBytes(), "proactive scope survives signed serialization");
+    IntentEnvelope proactiveChild = proactiveParent;
+    proactiveChild.proactiveScope.insert(QStringLiteral("repo"), QStringLiteral("sample/other"));
+    check(!proactiveParent.narrow(proactiveChild), "a child cannot change its parent's proactive event scope");
+    proactiveChild.proactiveScope = {};
+    check(!proactiveParent.narrow(proactiveChild), "a child cannot remove its parent's proactive event scope");
+    IntentEnvelope taskParent;
+    taskParent.conversationTaskId = QStringLiteral("work_1234");
+    const auto taskRoundTrip = IntentEnvelope::fromJson(taskParent.toJson());
+    check(taskRoundTrip.conversationTaskId == taskParent.conversationTaskId &&
+          taskRoundTrip.canonicalBytes() == taskParent.canonicalBytes(), "conversation task ID survives signed serialization");
+    IntentEnvelope taskChild = taskParent;
+    taskChild.conversationTaskId = QStringLiteral("work_5678");
+    check(!taskParent.narrow(taskChild), "a child cannot change its parent's conversation task ID");
+    taskChild.conversationTaskId.clear();
+    check(!taskParent.narrow(taskChild), "a child cannot remove its parent's conversation task ID");
     IntentEnvelope trustedParent;
     trustedParent.trustedUserRequest = "Fix CI. Do not merge the pull request.";
     IntentEnvelope trustedChild = trustedParent;

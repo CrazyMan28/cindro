@@ -152,6 +152,8 @@ class JarvisRepository(
 
     /** session.opened pushes: a new session was created (any surface) — open its chat. */
     val sessionOpened: SharedFlow<SessionOpened> get() = client.sessionOpened
+    val pendingTurnChanges: SharedFlow<String> get() = client.pendingTurnChanges
+    val taskChanges: SharedFlow<String> get() = client.taskChanges
 
     /** E10: this phone's device id (set once authed). */
     val deviceId: String? get() = client.deviceId
@@ -178,6 +180,10 @@ class JarvisRepository(
 
     suspend fun cancelAction(id: String) {
         client.request("action.cancel", Params.of("action_id" to id)).orThrow()
+    }
+
+    suspend fun reviewUncertainAction(id: String) {
+        client.request("action.reconcile", Params.of("action_id" to id, "confirmed_reviewed" to true)).orThrow()
     }
 
     suspend fun getAction(id: String): ActionRecord? =
@@ -377,7 +383,7 @@ class JarvisRepository(
         sessionId: String, text: String, images: List<Pair<String, String>> = emptyList(),
         messageId: String? = null,
         replaceTaskScope: Boolean = false,
-    ) {
+    ): String? {
         val params = Params.of(
             "session_id" to sessionId, "text" to text,
             "request_id" to messageId, "client_message_id" to messageId,
@@ -400,14 +406,21 @@ class JarvisRepository(
         val rid = outbox.enqueue("session.send", params)
         _outboxCount.value = outbox.size()
         viewed += sessionId
-        val resp = runCatching { client.request("session.send", params) }.getOrNull() ?: return
+        val resp = runCatching { client.request("session.send", params) }.getOrNull() ?: return null
         outbox.ack(rid)
         _outboxCount.value = outbox.size()
-        resp.orThrow()
+        return resp.orThrow().get("disposition")?.takeIf { it.isJsonPrimitive }?.asString
     }
 
     suspend fun cancel(sessionId: String) {
         client.request("session.cancel", Params.of("session_id" to sessionId)).orThrow()
+    }
+
+    suspend fun pendingTurn(sessionId: String): JsonObject =
+        client.request("session.pending.get", Params.of("session_id" to sessionId)).orThrow()
+
+    suspend fun cancelPendingTurn(sessionId: String, token: String) {
+        client.request("session.pending.cancel", Params.of("session_id" to sessionId, "token" to token)).orThrow()
     }
 
     /** Permanently delete a session (daemon cancels/tears it down first, then drops the row). */
@@ -419,6 +432,14 @@ class JarvisRepository(
     suspend fun taskAction(action: String, id: String) {
         require(action in setOf("hold", "resume", "retry", "cancel")) { "bad task action" }
         client.request("task.$action", Params.of("id" to id)).orThrow()
+    }
+
+    suspend fun taskReconcile(id: String) {
+        client.request("task.reconcile", Params.of("id" to id, "confirmed_stopped" to true)).orThrow()
+    }
+
+    suspend fun taskRevise(id: String, revision: Int, text: String) {
+        client.request("task.revise", Params.of("id" to id, "expected_revision" to revision, "text" to text)).orThrow()
     }
 
     /** E06.10: pin a task to a device ("" = anywhere, "server", "laptop"). */
@@ -1015,7 +1036,7 @@ class JarvisRepository(
          * [Tier.BIOMETRIC] methods behind a device BiometricPrompt.
          */
         fun tierOf(method: String): Tier = when (method) {
-            "session.list", "session.history", "task.list",
+            "session.list", "session.history", "session.pending.get", "task.list",
             "settings.get", "model.list", "mcp.list", "mcp.cli_list",
             "plugins.catalog", "plugins.list",
             "models.overview", "auth.chatgpt.status", "auth.chatgpt.limits",
@@ -1024,8 +1045,8 @@ class JarvisRepository(
             "memory.expand", "memory.life", "memory.bots", "context.budget", "history.expand",
             "skills.list", "skills.get", "skills.today" -> Tier.READ
 
-            "session.create", "session.send", "session.cancel", "session.delete",
-            "task.queue", "push.register", "voice.stt", "voice.tts",
+            "session.create", "session.send", "session.cancel", "session.pending.cancel", "session.delete",
+            "task.queue", "task.revise", "push.register", "voice.stt", "voice.tts",
             "plugins.install", "plugins.set_enabled", "plugins.remove",
             "memory.add", "memory.remove",
             "skills.create", "skills.invoke", "skills.remove",

@@ -13,6 +13,7 @@
 // stores. States: pending -> running -> done | error | cancelled.
 
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QSqlDatabase>
 #include <QString>
 #include <QVector>
@@ -58,6 +59,7 @@ struct WorkItem {
     QString location;          // where it runs: server_desktop | laptop | ... (E06.11 label)
     QJsonObject route;         // TaskRouter result that chose the location
     QString ownerAgent;        // the permanent bot that owns it (worker parent)
+    qint64 contextRevision = 0; // durable user-authored task-context version
     QStringList deps;          // task ids that must be done first (filled by get())
 
     QJsonObject toJson() const;
@@ -115,13 +117,23 @@ public:
     std::optional<WorkItem> claimNext(const QString &sessionId = QString());
 
     std::optional<WorkItem> get(const QString &id);
+    // Exact, owner-scoped lookup; two results are enough to detect ambiguity.
+    std::optional<QVector<WorkItem>> matchingOwnedTasks(const QString &ownerAgent, const QString &nameOrId);
     // status filter empty = all; newest first.
     QVector<WorkItem> list(const QString &status = QString(), int limit = 200);
+    // A bounded, text-free snapshot of one bot's task states for conversation.
+    QJsonArray companionTaskStates(const QString &ownerAgent, int limit = 12);
+    std::optional<bool> hasOpenTaskForOwner(const QString &ownerAgent);
     int pendingCount();
 
     bool updateStatus(const QString &id, const QString &status,
                       const QString &sessionId = QString(),
                       const QString &result = QString());
+    bool finishStopping(const QString &id, const QString &expectedStatus);
+    bool markInterruptedStops();
+    // Preserve the outcome of dispatched work when its provider is lost.
+    bool markInterruptedExecutions(qint64 expiredBefore = 0);
+    bool reconcileInterrupted(const QString &id, const QString &expectedStatus, const QString &actor);
     bool setPriority(const QString &id, int priority);
     // Refresh the heartbeat of a running item (worker liveness).
     bool heartbeat(const QString &id);
@@ -142,6 +154,12 @@ public:
     // Idempotent create: a second create with the same idempotencyKey returns the
     // FIRST task's id (*existed=true) instead of a duplicate. Deps must exist.
     QString create(const TaskSpec &spec, bool *existed = nullptr);
+    // Atomically creates already-running, session-bound proactive work. It is
+    // never visible as a pending item to the ordinary queue dispatcher.
+    QString createRunningInvestigation(const TaskSpec &spec, const QString &sessionId, bool *existed = nullptr);
+    // Completes only the still-running matching execution; an unconfirmed
+    // result cannot be silently retried or reported as completed.
+    bool finishRunningInvestigation(const QString &id, const QString &sessionId, const QString &result, bool confirmed);
     // Claim the next READY task: pending, not held, every dep done, affinity in
     // `affinities` ("" always matches). Takes a lease and bumps attempt. A task
     // reclaimed after a crash keeps session_id/thread_id/checkpoint, so the
@@ -153,6 +171,25 @@ public:
     // session/thread/checkpoint. Returns the ids reclaimed.
     QStringList reclaimExpiredLeases(qint64 nowMs = 0);
     bool setCheckpoint(const QString &id, const QJsonObject &checkpoint);
+    // Compare-and-swap revision and its audit entry in one transaction.
+    bool appendContextRevision(const QString &id, qint64 expectedRevision,
+                               const QString &text, const QString &actor, const QString &proof = {});
+    bool stageRunningRevision(const QString &id, qint64 expectedRevision, const QString &sessionId,
+                              const QString &threadId, const QString &turnId, const QString &text, const QString &actor,
+                              const QString &proof = {}, bool queuedBoundary = false);
+    bool acknowledgeRunningRevision(const QString &id, qint64 revision, const QString &sessionId,
+                                    const QString &threadId, const QString &turnId);
+    bool markRevisionDeliveryUnconfirmed(const QString &id, qint64 revision, const QString &sessionId,
+                                         const QString &threadId, const QString &turnId);
+    // Caller must first validate and durably persist the new signed intent and
+    // settle all work under the old authority; this is only the final CAS.
+    bool applyRunningRevision(const QString &id, qint64 revision, const QString &sessionId,
+                              const QString &threadId, const QString &turnId, const QString &signedIntentId);
+    bool recoverRevisionDeliveries();
+    std::optional<QJsonObject> revisionDelivery(const QString &id, qint64 revision);
+    std::optional<bool> hasRevisionHold(const QString &sessionId);
+    bool markRevisionExecutionUnconfirmed(const QString &id, const QString &sessionId);
+    std::optional<QVector<QJsonObject>> contextRevisions(const QString &id);
     bool setThread(const QString &id, const QString &threadId);
     bool setSession(const QString &id, const QString &sessionId);
     bool setLocation(const QString &id, const QString &location, const QJsonObject &route);
@@ -176,6 +213,8 @@ public:
     QVector<TaskEvent> events(const QString &id, int limit = 200);
     std::optional<WorkItem> findByIdempotencyKey(const QString &key);
     std::optional<WorkItem> findBySession(const QString &sessionId);
+    // nullopt means the stop state could not be checked; callers must fail closed.
+    std::optional<bool> hasUnconfirmedStop(const QString &sessionId);
 
 private:
     bool exec(const QString &sql);

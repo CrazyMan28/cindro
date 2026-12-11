@@ -181,6 +181,8 @@ bool DeviceServer::start()
                 const auto row = m_control->devices().get(it.value().deviceId);
                 // Paired phones receive only the admin events their UI consumes.
                 const bool phoneEvent = event == QStringLiteral("approval.requested") || event == QStringLiteral("action.updated")
+                    || event == QStringLiteral("session.pending.changed")
+                    || event == QStringLiteral("task.changed")
                     || event == QStringLiteral("policy.changed")
                     || event == QStringLiteral("profile.changed") || event == QStringLiteral("profile.test.result")
                     || event == QStringLiteral("models.changed") || event == QStringLiteral("bots.changed")
@@ -1009,7 +1011,7 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("device.heartbeat") ||
         method == QStringLiteral("device.capabilities") ||
         method == QStringLiteral("devices.overview") ||
-        method == QStringLiteral("session.search") ||
+        method == QStringLiteral("session.search") || method == QStringLiteral("session.pending.get") ||
         method == QStringLiteral("queue.list") ||
         method == QStringLiteral("queue.get") ||
         method == QStringLiteral("task.list") ||
@@ -1047,6 +1049,7 @@ QString DeviceServer::tierFor(const QString &method)
         // E13 team reads.
         method == QStringLiteral("bots.list") || method == QStringLiteral("bots.get") ||
         method == QStringLiteral("bots.panel") || method == QStringLiteral("bots.propose") ||
+        method == QStringLiteral("bots.preferences.get") ||
         method == QStringLiteral("inbox.list") || method == QStringLiteral("inbox.threads") ||
         method == QStringLiteral("inbox.thread") || method == QStringLiteral("ledger.list") ||
         method == QStringLiteral("team.links.list") ||
@@ -1107,17 +1110,21 @@ QString DeviceServer::tierFor(const QString &method)
     if (method == QStringLiteral("session.create") ||
         method == QStringLiteral("session.send") ||
         method == QStringLiteral("session.cancel") ||
+        method == QStringLiteral("session.pending.cancel") ||
         method == QStringLiteral("session.delete") ||
         method == QStringLiteral("session.set_goals") ||
         method == QStringLiteral("task.queue") ||
         // E06.10 task controls from the phone (create/hold/resume/retry/
         // reassign/cancel are deliberate user actions on the user's own work).
         method == QStringLiteral("task.create") ||
+        method == QStringLiteral("task.revise") ||
         method == QStringLiteral("task.hold") ||
         method == QStringLiteral("task.resume") ||
         method == QStringLiteral("task.retry") ||
         method == QStringLiteral("task.reassign") ||
         method == QStringLiteral("task.cancel") ||
+        method == QStringLiteral("task.reconcile") ||
+        method == QStringLiteral("action.reconcile") ||
         method == QStringLiteral("push.register") ||
         method == QStringLiteral("memory.add") ||
         method == QStringLiteral("memory.remove") ||
@@ -1256,6 +1263,7 @@ QJsonObject DeviceServer::capabilityMap()
     const QStringList methods = {
         QStringLiteral("session.list"),    QStringLiteral("session.create"),
         QStringLiteral("session.send"),    QStringLiteral("session.cancel"),
+        QStringLiteral("session.pending.get"), QStringLiteral("session.pending.cancel"),
         QStringLiteral("session.delete"),
         QStringLiteral("session.history"), QStringLiteral("session.search"), QStringLiteral("session.diagnostics"),
         QStringLiteral("session.subscribe"), QStringLiteral("events.since"),
@@ -1265,13 +1273,13 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("task.queue"),
         QStringLiteral("task.list"),       QStringLiteral("push.register"),
         QStringLiteral("task.get"),        QStringLiteral("task.events"),
-        QStringLiteral("task.route"),      QStringLiteral("task.create"),
+        QStringLiteral("task.route"),      QStringLiteral("task.create"), QStringLiteral("task.revise"),
         QStringLiteral("task.hold"),       QStringLiteral("task.resume"),
         QStringLiteral("task.retry"),      QStringLiteral("task.reassign"),
-        QStringLiteral("task.cancel"),
+        QStringLiteral("task.cancel"),      QStringLiteral("task.reconcile"),
         QStringLiteral("devices.lend.get"), QStringLiteral("devices.lend.set"),
         QStringLiteral("approval.respond"), QStringLiteral("approval.pending"),
-        QStringLiteral("action.list"), QStringLiteral("action.get"), QStringLiteral("action.cancel"),
+        QStringLiteral("action.list"), QStringLiteral("action.get"), QStringLiteral("action.cancel"), QStringLiteral("action.reconcile"),
         QStringLiteral("device.approval_key.challenge"), QStringLiteral("device.approval_key.register"),
         QStringLiteral("desktop.watch"), QStringLiteral("desktop.unwatch"),
         QStringLiteral("desktop.browser"), QStringLiteral("desktop.input"), QStringLiteral("desktop.apps"),
@@ -1326,6 +1334,7 @@ QJsonObject DeviceServer::capabilityMap()
         // E13 the team: roster, panel, standing chats, inbox, stages (raising a
         // stage is itself a fingerprint approval), links, priority holds.
         QStringLiteral("bots.list"), QStringLiteral("bots.get"), QStringLiteral("bots.panel"),
+        QStringLiteral("bots.preferences.get"), QStringLiteral("bots.preferences.set"),
         QStringLiteral("bots.propose"), QStringLiteral("bots.hire"), QStringLiteral("bots.identity.set"),
         QStringLiteral("bots.archive"), QStringLiteral("bots.restore"), QStringLiteral("bots.stage.set"),
         QStringLiteral("bots.standing"), QStringLiteral("bots.suggestion.hide"), QStringLiteral("bots.voice.set"),
@@ -1479,7 +1488,7 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         QStringLiteral("device.approval_key.challenge"), QStringLiteral("device.approval_key.register"),
     };
     const auto selfRow = m_control->devices().get(c.deviceId);
-    if ((m == QStringLiteral("action.list") || m == QStringLiteral("action.get") || m == QStringLiteral("action.cancel")) &&
+    if ((m == QStringLiteral("action.list") || m == QStringLiteral("action.get") || m == QStringLiteral("action.cancel") || m == QStringLiteral("action.reconcile")) &&
         (!selfRow || (selfRow->role != QStringLiteral("client") && selfRow->role != QStringLiteral("phone")))) {
         sendResponse(clientGuard, Response::failure(req.id, QStringLiteral("forbidden"),
                                                     QStringLiteral("Action history is available on your paired apps.")));
@@ -1535,6 +1544,8 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
         resp = devSessionSend(c, req);
     } else if (m == QStringLiteral("session.cancel")) {
         resp = devSessionCancel(req);
+    } else if (m == QStringLiteral("session.pending.get") || m == QStringLiteral("session.pending.cancel")) {
+        resp = m_control->dispatchRequest(nullptr, req);
     } else if (m == QStringLiteral("session.delete")) {
         resp = devSessionDelete(req);
     } else if (m == QStringLiteral("session.history")) {
@@ -1607,7 +1618,7 @@ void DeviceServer::dispatchAuthed(QWebSocket *client, Conn &c, const Request &re
             resp = Response::failure(req.id, QStringLiteral("forbidden"),
                                      QStringLiteral("Security activity and authorization controls require a paired user app."));
         }
-    } else if (m == QStringLiteral("action.list") || m == QStringLiteral("action.get") || m == QStringLiteral("action.cancel")) {
+    } else if (m == QStringLiteral("action.list") || m == QStringLiteral("action.get") || m == QStringLiteral("action.cancel") || m == QStringLiteral("action.reconcile")) {
         resp = m_control->dispatchRequest(nullptr, req);
     } else if (m == QStringLiteral("approval.pending")) {
         resp = m_control->dispatchRequest(nullptr, req);
@@ -1880,8 +1891,10 @@ Response DeviceServer::devSessionSend(Conn &c, const Request &req)
         result.insert(QStringLiteral("message_id"), messageId);
     // The transcript may have committed before the separate ACK cache, for
     // example when the daemon restarted while replying to an Android outbox send.
-    if (m_control->store().hasUserMessage(sessionId, messageId))
+    if (!messageId.isEmpty() && m_control->store().hasUserMessage(sessionId, messageId)) {
+        result.insert(QStringLiteral("disposition"), QStringLiteral("already_recorded"));
         return Response::success(req.id, result);
+    }
 
     // images: [{mime,b64}] -> store + forward as on-disk paths.
     const QStringList images =
@@ -1895,9 +1908,16 @@ Response DeviceServer::devSessionSend(Conn &c, const Request &req)
     // Subscribe before sending because canonical user messages are broadcast
     // synchronously. Do not use the connection reference after dispatch.
     c.subscribedSessions.insert(sessionId);
+    const bool replaceTaskScope = req.params.value(QStringLiteral("replace_task_scope")).toBool();
+    const auto sender = m_control->devices().get(c.deviceId);
+    if (replaceTaskScope && !(sender && (sender->role == QStringLiteral("phone") || sender->role == QStringLiteral("client"))))
+        return Response::failure(req.id, QStringLiteral("forbidden"), QStringLiteral("Only an authenticated user can replace the task scope."));
+    QString disposition;
     if (!m_control->sendToSession(sessionId, text, images, &err, QStringLiteral("user"), {}, false, messageId,
-                                  req.params.value(QStringLiteral("time_zone")).toString()))
+                                  req.params.value(QStringLiteral("time_zone")).toString(), &disposition, false, {}, replaceTaskScope))
         return Response::failure(req.id, QStringLiteral("no_session"), err);
+
+    result.insert(QStringLiteral("disposition"), disposition);
 
     return Response::success(req.id, result);
 }
@@ -2018,6 +2038,7 @@ Response DeviceServer::devTaskQueue(Conn &c, const Request &req)
                                  m_control->kanban().lastError());
     m_control->kanban().logEvent(id, QStringLiteral("device:") + c.deviceId,
                                  QStringLiteral("queued_from_phone"));
+    if (!existed) m_control->announceTaskChanged(id);
     QJsonObject result;
     result.insert(QStringLiteral("task_id"), id);
     result.insert(QStringLiteral("state"), QStringLiteral("queued"));

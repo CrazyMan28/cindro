@@ -3,6 +3,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Effects
 import CindroSidebar
+import "ChatProjection.js" as ChatProjection
 
 // One row in the chat transcript. Renders by `kind`:
 //   message (user right / accent-tinted, assistant left / surface),
@@ -33,6 +34,8 @@ Item {
     property var widgetState: ({})
     property bool connectorOpen: false
     property bool presentationActive: visible
+    property bool filterCompanionActivity: false
+    readonly property bool showRow: !filterCompanionActivity || ChatProjection.showInChat(kind, ok, Theme.detailedChat)
     signal widgetDraftEdited(var values)
     signal connectorToggled(bool open)
 
@@ -79,6 +82,7 @@ Item {
 
     Loader {
         id: loader
+        active: del.showRow
         width: del.kind === "generated_widget" ? Math.min(parent.width, 560) : parent.width
         sourceComponent: {
             switch (del.kind) {
@@ -230,7 +234,8 @@ Item {
                     }
                     Text {
                         Layout.maximumWidth: pill.parent.width - 70
-                        text: (pill.parent.td.l || "").length ? pill.parent.td.l : qsTr("Using a tool")
+                        text: pill.parent.failed ? qsTr("An operation failed")
+                            : (pill.parent.td.l || "").length ? pill.parent.td.l : qsTr("Using a tool")
                         color: pill.parent.failed ? Tokens.red : Tokens.mut
                         elide: Text.ElideRight
                         font.family: Theme.fontSans

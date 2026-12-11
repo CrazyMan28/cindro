@@ -36,6 +36,12 @@ int main(int argc, char **argv)
 
     SessionStore store;
     check(store.open(dbPath, QStringLiteral("sess-test-conn")), "store open + migrate");
+    {
+        SessionStore closed;
+        check(!closed.userMessageExists(QStringLiteral("missing"), QStringLiteral("id")).has_value(),
+              "a failed message lookup is not treated as an absent message");
+        check(!closed.listChecked().has_value(), "a closed session store cannot prove that there are no descendants");
+    }
 
     // --- two sessions with searchable event streams -------------------------
     SessionRow a;
@@ -48,6 +54,7 @@ int main(int argc, char **argv)
     b.id = QStringLiteral("sess-beta");
     b.title = QStringLiteral("Weather widget");
     check(store.create(b), "session beta created");
+    check(store.listChecked() && store.listChecked()->size() == 2, "checked session enumeration returns all persisted sessions");
 
     check(store.appendEvent(a.id, NormalizedBrainEvent::message(
               QStringLiteral("user"),
@@ -258,6 +265,67 @@ int main(int argc, char **argv)
               "seq stays out of the persisted event json");
     }
 
+    // Independent conversation delivery is correlated with the canonical
+    // transcript transactionally; reopening does not replay the provider.
+    {
+        SessionRow r; r.id = QStringLiteral("sess-companion-turn");
+        check(store.create(r), "companion turn session created");
+        auto user = NormalizedBrainEvent::message(QStringLiteral("user"), QStringLiteral("What do you think?"));
+        user.fields.insert(QStringLiteral("message_id"), QStringLiteral("request-1"));
+        check(store.beginCompanionTurn(r.id, QStringLiteral("request-1"), QStringLiteral("admin"), QStringLiteral("signed-proof"), &user) &&
+              user.seq == 0 && user.ts > 0, "companion request and user message commit together");
+        auto duplicate = user;
+        check(!store.beginCompanionTurn(r.id, QStringLiteral("request-1"), QStringLiteral("admin"), QStringLiteral("signed-proof"), &duplicate),
+              "a duplicate request cannot append or dispatch twice");
+        auto concurrent = NormalizedBrainEvent::message(QStringLiteral("user"), QStringLiteral("Another message"));
+        concurrent.fields.insert(QStringLiteral("message_id"), QStringLiteral("request-2"));
+        check(!store.beginCompanionTurn(r.id, QStringLiteral("request-2"), QStringLiteral("admin"), QStringLiteral("signed-proof"), &concurrent) &&
+              store.listEvents(r.id).size() == 1 && store.searchEvents(QStringLiteral("Another message")).isEmpty(),
+              "a second in-flight request rolls back its message and search index");
+        auto reply = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral("The request was interrupted."));
+        reply.fields.insert(QStringLiteral("source"), QStringLiteral("companion_conversation"));
+        reply.fields.insert(QStringLiteral("message_id"), QStringLiteral("companion-response:request-1"));
+        check(!store.finishCompanionTurn(r.id, QStringLiteral("wrong"), QStringLiteral("completed"), &reply) &&
+              store.listEvents(r.id).size() == 1, "a mismatched response cannot close another request");
+        {
+            SessionStore reopened;
+            check(reopened.open(dbPath, QStringLiteral("companion-reopen")), "companion metadata reopens");
+            const auto pending = reopened.runningCompanionTurns();
+            check(pending && pending->size() == 1 && pending->first().requestId == QStringLiteral("request-1") &&
+                  pending->first().proof == QStringLiteral("signed-proof") && pending->first().userSeq == 0,
+                  "interrupted request metadata survives restart without another message");
+            check(reopened.finishCompanionTurn(r.id, QStringLiteral("request-1"), QStringLiteral("interrupted"), &reply) &&
+                  reply.seq == 1 && !reopened.finishCompanionTurn(r.id, QStringLiteral("request-1"), QStringLiteral("completed"), &reply) &&
+                  reopened.runningCompanionTurns()->isEmpty(), "recovery publishes one correlated reply and closes once");
+        }
+        check(store.listEvents(r.id).size() == 2 && store.deleteSession(r.id), "companion transcript and metadata delete together");
+        check(store.runningCompanionTurns()->isEmpty(), "deleted sessions leave no in-flight companion request");
+        SessionRow removed; removed.id = QStringLiteral("sess-deleted-during-companion");
+        check(store.create(removed), "second companion session created");
+        auto pendingUser = NormalizedBrainEvent::message(QStringLiteral("user"), QStringLiteral("Another question"));
+        pendingUser.fields.insert(QStringLiteral("message_id"), QStringLiteral("request-3"));
+        auto late = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral("Late result"));
+        late.fields.insert(QStringLiteral("source"), QStringLiteral("companion_conversation"));
+        late.fields.insert(QStringLiteral("message_id"), QStringLiteral("companion-response:request-3"));
+        check(store.beginCompanionTurn(removed.id, QStringLiteral("request-3"), QStringLiteral("admin"), QStringLiteral("proof"), &pendingUser) &&
+              store.deleteSession(removed.id) &&
+              !store.finishCompanionTurn(removed.id, QStringLiteral("request-3"), QStringLiteral("completed"), &late) &&
+              store.runningCompanionTurns()->isEmpty(), "deleting a session retires an in-flight request and rejects a late reply");
+        bool limited = true;
+        for (int i = 0; i < 33; ++i) {
+            SessionRow session; session.id = QStringLiteral("companion-cap-%1").arg(i);
+            auto message = NormalizedBrainEvent::message(QStringLiteral("user"), QStringLiteral("Question"));
+            message.fields.insert(QStringLiteral("message_id"), QStringLiteral("cap-request"));
+            limited = limited && store.create(session);
+            const bool started = store.beginCompanionTurn(session.id, QStringLiteral("cap-request"), QStringLiteral("admin"),
+                                                          QStringLiteral("proof"), &message);
+            limited = limited && (started == (i < 32)) && (i < 32 || store.listEvents(session.id).isEmpty());
+        }
+        check(limited && store.runningCompanionTurns() && store.runningCompanionTurns()->size() == 32,
+              "global in-flight cap rejects the extra request without a transcript entry");
+        for (int i = 0; i < 33; ++i) store.deleteSession(QStringLiteral("companion-cap-%1").arg(i));
+    }
+
     // The canonical mapping and transcript share one database write. A second
     // connection (or duplicate open) must never leave an extra session behind.
     {
@@ -284,6 +352,46 @@ int main(int argc, char **argv)
         check(store.standingSession(exec) == a.id && store.listEvents(a.id).size() == 4,
               "provider switch preserves the original session and transcript");
         check(store.get(a.id)->standingBotId == exec, "canonical metadata is available to clients");
+    }
+
+    {
+        auto event = NormalizedBrainEvent::message(QStringLiteral("user"), QStringLiteral("queued request"));
+        event.fields.insert(QStringLiteral("message_id"), QStringLiteral("queue:fixture"));
+        check(store.appendEvent(a.id, event) >= 0, "queued request identity saved");
+        check(store.userMessageExists(a.id, QStringLiteral("queue:fixture")) == std::optional<bool>(true) &&
+              store.userMessageExists(b.id, QStringLiteral("queue:fixture")) == std::optional<bool>(false),
+              "queued request identity lookup is scoped to the session");
+        auto update = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral("A useful update"));
+        update.fields.insert(QStringLiteral("source"), QStringLiteral("worker_communication"));
+        update.fields.insert(QStringLiteral("message_id"), QStringLiteral("comm:fixture"));
+        check(store.appendEvent(a.id, update) >= 0 && store.appendEvent(a.id, update) < 0 &&
+              store.userMessageExists(a.id, QStringLiteral("comm:fixture")) == std::optional<bool>(true),
+              "worker communication identities are deduplicated per conversation");
+        auto warning = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral("Queued message needs review"));
+        warning.fields.insert(QStringLiteral("source"), QStringLiteral("queue_recovery"));
+        warning.fields.insert(QStringLiteral("message_id"), QStringLiteral("queue-unverified:fixture"));
+        check(store.appendEvent(a.id, warning) >= 0 && store.appendEvent(a.id, warning) < 0 &&
+              store.userMessageExists(a.id, QStringLiteral("queue-unverified:fixture")) == std::optional<bool>(true),
+              "queued recovery warnings are deduplicated per conversation");
+        auto proactiveWarning = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral("Investigation outcome unconfirmed"));
+        proactiveWarning.fields.insert(QStringLiteral("source"), QStringLiteral("proactive_recovery"));
+        proactiveWarning.fields.insert(QStringLiteral("message_id"), QStringLiteral("proactive-recovery:fixture"));
+        check(store.appendEvent(a.id, proactiveWarning) >= 0 && store.appendEvent(a.id, proactiveWarning) < 0,
+              "interrupted investigation notices are deduplicated per conversation");
+        auto question = NormalizedBrainEvent::message(QStringLiteral("user"), QStringLiteral("How's it going?"));
+        question.fields.insert(QStringLiteral("message_id"), QStringLiteral("progress:fixture"));
+        auto reply = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral("Still working."));
+        reply.fields.insert(QStringLiteral("source"), QStringLiteral("worker_communication"));
+        reply.fields.insert(QStringLiteral("message_id"), QStringLiteral("comm:fixture"));
+        const int beforePair = store.lastSeq(a.id);
+        check(!store.appendEventPair(a.id, &question, &reply) && store.lastSeq(a.id) == beforePair &&
+              store.userMessageExists(a.id, QStringLiteral("progress:fixture")) == std::optional<bool>(false),
+              "a failed second event rolls back the first event and its identity");
+        reply.fields.remove(QStringLiteral("message_id"));
+        reply.fields.insert(QStringLiteral("source"), QStringLiteral("progress_status"));
+        check(store.appendEventPair(a.id, &question, &reply) && question.seq == beforePair + 1 &&
+              reply.seq == question.seq + 1 && question.ts > 0 && reply.ts > 0,
+              "a question and answer commit together with ordered live event identities");
     }
 
     // --- delete clears the FTS mirror ----------------------------------------

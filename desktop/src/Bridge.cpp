@@ -1202,6 +1202,7 @@ void Bridge::onSessionReady()
     // rendered (the daemon replays exactly the missed events), then send what
     // was held in the outbox.
     syncSubscriptions(resumed);
+    refreshPendingTurn();
     for (auto it = m_widgetViewers.cbegin(); it != m_widgetViewers.cend(); ++it)
         sendWidgetViewing(it.key(), true, it.value());
     flushOutbox();
@@ -1671,9 +1672,12 @@ void Bridge::openSession(const QString &sessionId)
     m_pendingImages.clear();
     m_pendingReplaceTaskScope = false;
     m_sessionId = sessionId;
+    m_pendingTurn.clear();
+    emit pendingTurnChanged();
     refreshRemoteMirror();
     emit sessionIdChanged();
     syncSubscriptions();   // start receiving THIS session's events (and only it)
+    refreshPendingTurn();
     setStatus(QStringLiteral("session ready"));
     // Forget the previous chat's paging cursor + brain/model before the reply lands.
     setHistoryPaging(false, false, -1);
@@ -1683,6 +1687,18 @@ void Bridge::openSession(const QString &sessionId)
     // the newest page of render-ready items (older pages stream in on scroll-up).
     m_openingSession = true;
     requestHistoryPage(sessionId, -1, sessionId);
+}
+
+void Bridge::refreshPendingTurn()
+{
+    if (m_connected && !m_sessionId.isEmpty())
+        request(QStringLiteral("session.pending.get"), {{QStringLiteral("session_id"), m_sessionId}}, m_sessionId);
+}
+
+void Bridge::cancelPendingTurn(const QString &token)
+{
+    if (m_connected && !m_sessionId.isEmpty() && !token.isEmpty() && m_pendingTurn.value(QStringLiteral("token")).toString() == token)
+        request(QStringLiteral("session.pending.cancel"), {{QStringLiteral("session_id"), m_sessionId}, {QStringLiteral("token"), token}}, m_sessionId);
 }
 
 // How many render items one history page holds, and the per-field char cap the
@@ -1762,6 +1778,8 @@ void Bridge::newSession()
     setSessionMeta(QString(), QString());
     if (!m_sessionId.isEmpty()) {
         m_sessionId.clear();
+        m_pendingTurn.clear();
+        emit pendingTurnChanged();
         emit sessionIdChanged();
     }
     // Back to a sessionless chat: re-declare our (now empty, unless a coworker/voice
@@ -2911,6 +2929,19 @@ void Bridge::taskReassign(const QString &id, const QString &affinity)
 {
     request(QStringLiteral("task.reassign"),
             QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("device_affinity"), affinity}});
+}
+
+void Bridge::taskReconcile(const QString &id)
+{
+    if (!id.isEmpty())
+        request(QStringLiteral("task.reconcile"), QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("confirmed_stopped"), true}});
+}
+
+void Bridge::taskRevise(const QString &id, int revision, const QString &text)
+{
+    if (!id.isEmpty() && !text.trimmed().isEmpty())
+        request(QStringLiteral("task.revise"), QVariantMap{{QStringLiteral("id"), id},
+                {QStringLiteral("expected_revision"), revision}, {QStringLiteral("text"), text}});
 }
 
 void Bridge::taskCreate(const QString &title, const QString &prompt)
@@ -4919,6 +4950,12 @@ void Bridge::cancelAction(const QString &actionId)
         request(QStringLiteral("action.cancel"), {{QStringLiteral("action_id"), actionId}});
 }
 
+void Bridge::reviewUncertainAction(const QString &actionId)
+{
+    if (m_connected && m_actions.value(actionId).value(QStringLiteral("status")).toString() == QStringLiteral("uncertain"))
+        request(QStringLiteral("action.reconcile"), {{QStringLiteral("action_id"), actionId}, {QStringLiteral("confirmed_reviewed"), true}});
+}
+
 QVariantMap Bridge::cachedAction(const QString &actionId) const
 {
     return m_actions.value(actionId, m_inspectedActions.value(actionId));
@@ -5903,6 +5940,15 @@ void Bridge::onTextMessageReceived(const QString &message)
         surfaceDaemonAsk(obj.value(QStringLiteral("data")).toObject());
         return;
     }
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("session.pending.changed")) {
+        if (obj.value(QStringLiteral("data")).toObject().value(QStringLiteral("session_id")).toString() == m_sessionId)
+            refreshPendingTurn();
+        return;
+    }
+    if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("task.changed")) {
+        taskList();
+        return;
+    }
     if (obj.value(QStringLiteral("event")).toString() == QStringLiteral("action.updated")) {
         const QVariantMap data = obj.value(QStringLiteral("data")).toObject().toVariantMap();
         const auto action = data.value(QStringLiteral("action"), data).toMap();
@@ -6098,6 +6144,16 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     // E05.05: a definite answer (accepted, replayed, or refused) clears the
     // held request; only a lost connection keeps it for the next flush.
     if (const QString rid = m_inflightRequestIds.take(id); !rid.isEmpty()) {
+        if (method == QStringLiteral("session.send")) {
+            for (const auto &item : m_outbox.items()) {
+                if (item.requestId == rid) {
+                    emit sendDisposition(item.params.value(QStringLiteral("session_id")).toString(),
+                                         result.value(QStringLiteral("disposition")).toString(),
+                                         ok ? QString() : error.value(QStringLiteral("message")).toString());
+                    break;
+                }
+            }
+        }
         if (!ok && method == QStringLiteral("session.send") && !m_onboardingSession.isEmpty())
             emit onboardingState({}, error.value(QStringLiteral("message")).toString());
         m_outbox.ack(rid);
@@ -6266,7 +6322,20 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             surfaceDaemonAsk(QJsonObject::fromVariantMap(v.toMap()), false);
         return;
     }
-    if (method == QStringLiteral("action.list") || method == QStringLiteral("action.cancel")) {
+    if (method == QStringLiteral("session.pending.get") || method == QStringLiteral("session.pending.cancel")) {
+        if (ctx == m_sessionId) {
+            if (method == QStringLiteral("session.pending.get")) {
+                m_pendingTurn = ok ? result : QVariantMap();
+                emit pendingTurnChanged();
+            } else {
+                if (!ok)
+                    emit errorOccurred(error.value(QStringLiteral("message")).toString());
+                refreshPendingTurn();
+            }
+        }
+        return;
+    }
+    if (method == QStringLiteral("action.list") || method == QStringLiteral("action.cancel") || method == QStringLiteral("action.reconcile")) {
         QString message;
         if (ok) {
             if (method == QStringLiteral("action.list")) {
@@ -6746,8 +6815,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         const QString sid = result.value(QStringLiteral("session_id")).toString();
         if (!sid.isEmpty()) {
             m_sessionId = sid;
+            m_pendingTurn.clear();
+            emit pendingTurnChanged();
             emit sessionIdChanged();
             syncSubscriptions();   // subscribe to the session we just created
+            refreshPendingTurn();
             setStatus(QStringLiteral("session ready"));
 
             // Flush a message the user typed BEFORE any session existed (the

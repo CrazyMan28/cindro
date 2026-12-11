@@ -39,6 +39,61 @@ int main(int argc, char **argv)
     check(ps.read("briefing", 10).isEmpty(), "replay after ack is idempotent (cursor monotonic)");
     check(ps.read("other", 10).size() == 2, "cursors are per consumer");
 
+    // Autonomous investigations consume a durable, per-bot wake budget only
+    // when actually claimed. A claimed wake is never automatically replayed.
+    const qint64 s2 = r1.last().seq;
+    const qint64 base = 1'800'000'000'000LL;
+    check(ps.initializeInvestigationCursor("new-bot") && ps.cursor("companion:new-bot") == s2,
+          "a new subscriber starts after pre-existing events");
+    check(ps.ack("companion:new-bot", s1) && ps.initializeInvestigationCursor("new-bot") &&
+          ps.cursor("companion:new-bot") == s2, "reinitializing a subscriber never rewinds its cursor");
+    check(ps.reserveInvestigation("exec", s1, base) && ps.reserveInvestigation("exec", s1, base),
+          "reservation is durable and idempotent for an event and bot");
+    check(!ps.reserveInvestigation("exec", 9999999, base), "unknown bus event cannot be reserved");
+    check(ps.claimInvestigation("exec", s1, base, 2, 1000) == ProactiveStore::WakeClaim::Claimed,
+          "the first eligible wake is claimed");
+    check(ps.claimInvestigation("exec", s1, base + 2000, 2, 1000) == ProactiveStore::WakeClaim::AlreadyClaimed,
+          "a previously claimed wake cannot execute again");
+    check(ps.finishInvestigation("exec", s1, true), "a completed wake is durably distinguished from an interrupted wake");
+    check(ps.reserveInvestigation("exec", s2, base + 1) &&
+          ps.claimInvestigation("exec", s2, base + 500, 2, 1000) == ProactiveStore::WakeClaim::Cooldown,
+          "a different event waits for the per-bot cooldown");
+    check(ps.pendingInvestigations("exec") == QVector<qint64>{s2} && ps.event(s2).has_value(),
+          "pending wakes can be recovered with the exact stored event");
+    check(ps.claimInvestigation("exec", s2, base + 1001, 2, 1000) == ProactiveStore::WakeClaim::Claimed,
+          "a pending wake can run after cooldown");
+    const qint64 s3 = ps.publish(BusEvent{0, "github", "github.check.failed", "gh:check:3", "CI failed", {}, 0});
+    check(ps.reserveInvestigation("exec", s3, base + 1002) &&
+          ps.claimInvestigation("exec", s3, base + 2002, 2, 1000) == ProactiveStore::WakeClaim::BudgetExceeded,
+          "the per-bot rolling-day wake budget is enforced");
+    check(ps.reserveInvestigation("other", s3, base + 1002) &&
+          ps.claimInvestigation("other", s3, base + 1002, 2, 1000) == ProactiveStore::WakeClaim::Claimed,
+          "another bot has an independent budget");
+    check(ps.dismissInvestigation("exec", s3) && ps.pendingInvestigations("exec").isEmpty() &&
+          ps.reserveInvestigation("exec", s3, base + 3000) &&
+          ps.claimInvestigation("exec", s3, base + 3000, 2, 1000) == ProactiveStore::WakeClaim::AlreadyClaimed,
+          "a dismissed wake cannot be recreated by event replay");
+    const qint64 s4 = ps.publish(BusEvent{0, "github", "github.check.failed", "gh:check:4", "Another CI failure", {}, 0});
+    check(ps.reserveInvestigation("exec", s4, base + 3000), "another event remains queued until budget is available");
+    check(ps.reserveInvestigation("unused", s4, base) &&
+          ps.claimInvestigation("unused", s4, base, 2, 1000) == ProactiveStore::WakeClaim::Claimed &&
+          ps.abandonInvestigationClaim("unused", s4) && !ps.abandonInvestigationClaim("unused", s4),
+          "a claim withdrawn before provider delivery is dismissed without an interrupted-work notice");
+    {
+        ProactiveStore reopened;
+        check(reopened.open(td.filePath("p.db"), "proactive-reopen") &&
+              reopened.claimInvestigation("exec", s1, base + 3000, 2, 1000) == ProactiveStore::WakeClaim::AlreadyClaimed &&
+              reopened.claimInvestigation("exec", s4, base + 3000, 2, 1000) == ProactiveStore::WakeClaim::BudgetExceeded,
+              "restart preserves both consumed budget and the no-replay claim");
+        const auto interrupted = reopened.recoverInvestigations();
+        check(interrupted.size() == 2 && interrupted.contains(qMakePair(QStringLiteral("exec"), s2)) &&
+              interrupted.contains(qMakePair(QStringLiteral("other"), s3)) && reopened.recoverInvestigations().isEmpty(),
+              "only unfinished claimed wakes are reported unconfirmed once after restart");
+        check(reopened.unreportedInvestigations().size() == 2 && reopened.markInvestigationReported("exec", s2) &&
+              reopened.unreportedInvestigations().size() == 1,
+              "unconfirmed investigation notices remain durable until acknowledged as reported");
+    }
+
     // ---- router -----------------------------------------------------------
     DeliveryPolicy pol;
     pol.quietStartMin = 22 * 60;

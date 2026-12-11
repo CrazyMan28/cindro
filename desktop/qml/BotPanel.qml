@@ -15,6 +15,9 @@ Rectangle {
     property bool choosingVoice: false
     property var voiceOptions: []
     property string voiceError: ""
+    property var communication: ({})
+    property string communicationError: ""
+    property bool savingCommunication: false
     signal openComputer(string sessionId)
     signal say(string text)
 
@@ -28,13 +31,26 @@ Rectangle {
     function roleOf(k) { return k === "executive" ? "Executive" : k === "worker" ? "Worker" : "Specialist" }
 
     function load() { if (bridge.connected && botId.length) bridge.teamCall("bots.panel", { "id": botId }) }
-    onBotIdChanged: { panel = ({}); choosingVoice = false; voiceError = ""; load() }
-    Component.onCompleted: load()
+    function loadCommunication() { if (bridge.connected && botId.length) bridge.teamCall("bots.preferences.get", { "id": botId }) }
+    function setCommunication(key, value) {
+        if (savingCommunication) return
+        savingCommunication = true
+        communicationError = ""
+        var patch = {}; patch[key] = value
+        bridge.teamCall("bots.preferences.set", { "id": botId, "preferences": patch })
+    }
+    onBotIdChanged: { panel = ({}); communication = ({}); choosingVoice = false; voiceError = ""; load(); loadCommunication() }
+    Component.onCompleted: { load(); loadCommunication() }
     Timer { interval: 8000; running: bp.visible && bridge.connected; repeat: true; onTriggered: bp.load() }
     Connections {
         target: bridge
         function onTeamResult(method, result, error) {
             if (method === "bots.panel" && !error && result.bot && result.bot.id === bp.botId) bp.panel = result
+            if (method === "bots.preferences.get" || method === "bots.preferences.set") {
+                if (method === "bots.preferences.set") bp.savingCommunication = false
+                if (error) bp.communicationError = error
+                else if (result.id === bp.botId) { bp.communication = result.preferences || ({}); bp.communicationError = "" }
+            }
             if (method === "bots.voice.set" && bp.choosingVoice) {
                 bp.voiceError = error
                 if (!error && result.id === bp.botId) { bp.choosingVoice = false; bp.load() }
@@ -46,7 +62,7 @@ Rectangle {
         function onVoiceCloneResult(ok, error) {
             if (!ok && bp.choosingVoice) bp.voiceError = error
         }
-        function onTeamChanged() { bp.load() }
+        function onTeamChanged() { bp.load(); bp.loadCommunication() }
         function onIntelChanged() { if (bp.visible) bp.load() }
     }
     function togglePin() {
@@ -157,6 +173,72 @@ Rectangle {
                     visible: bp.tab === "activity"
                     label: "Now"
                     PRow { text: (bp.panel.activity || {}).label || "Idle"; clickable: false }
+                }
+                Section {
+                    visible: bp.tab === "activity" && !!bp.bot.id && bp.bot.kind !== "worker"
+                    label: "Communication"
+                    Text { Layout.fillWidth: true; text: "Proactivity"; color: Tokens.faint }
+                    ComboBox {
+                        objectName: "companionProactivity"
+                        Layout.fillWidth: true
+                        enabled: !!bp.communication.proactivity && !bp.savingCommunication
+                        textRole: "label"; valueRole: "value"
+                        model: [{label: "Reactive", value: "reactive"}, {label: "Proactive", value: "proactive"}, {label: "Highly proactive", value: "highly_proactive"}]
+                        currentIndex: Math.max(0, indexOfValue(bp.communication.proactivity || "proactive"))
+                        onActivated: bp.setCommunication("proactivity", currentValue)
+                    }
+                    Text { Layout.fillWidth: true; text: "GitHub signals"; color: Tokens.faint }
+                    ComboBox {
+                        objectName: "companionGithubEvents"
+                        Layout.fillWidth: true
+                        enabled: !!bp.communication.github_events && !bp.savingCommunication
+                        textRole: "label"; valueRole: "value"
+                        model: [{label: "Off", value: "off"}, {label: "Investigate watched repositories", value: "on"}]
+                        currentIndex: Math.max(0, indexOfValue(bp.communication.github_events || "off"))
+                        onActivated: bp.setCommunication("github_events", currentValue)
+                    }
+                    Text { Layout.fillWidth: true; text: "Uses existing GitHub access and respects quiet hours and wake limits."; color: Tokens.faint; wrapMode: Text.Wrap }
+                    Text { Layout.fillWidth: true; text: "Investigation budget"; color: Tokens.faint }
+                    ComboBox {
+                        objectName: "companionInvestigationBudget"
+                        Layout.fillWidth: true
+                        enabled: !!bp.communication.investigation_budget && !bp.savingCommunication
+                        textRole: "label"; valueRole: "value"
+                        model: [{label: "Low (one wake per day)", value: "low"}, {label: "Standard", value: "standard"}]
+                        currentIndex: Math.max(0, indexOfValue(bp.communication.investigation_budget || "standard"))
+                        onActivated: bp.setCommunication("investigation_budget", currentValue)
+                    }
+                    Text { Layout.fillWidth: true; text: "Conversation while working"; color: Tokens.faint }
+                    ComboBox {
+                        objectName: "companionConversationWhileWorking"
+                        Layout.fillWidth: true
+                        enabled: !!bp.communication.conversation_while_working && !bp.savingCommunication
+                        textRole: "label"; valueRole: "value"
+                        model: [{label: "On", value: "on"}, {label: "Queue messages", value: "off"}]
+                        currentIndex: Math.max(0, indexOfValue(bp.communication.conversation_while_working || "on"))
+                        onActivated: bp.setCommunication("conversation_while_working", currentValue)
+                    }
+                    Text { Layout.fillWidth: true; text: "Progress updates"; color: Tokens.faint }
+                    ComboBox {
+                        objectName: "companionProgress"
+                        Layout.fillWidth: true
+                        enabled: !!bp.communication.progress && !bp.savingCommunication
+                        textRole: "label"; valueRole: "value"
+                        model: [{label: "Minimal", value: "minimal"}, {label: "Milestones", value: "milestones"}, {label: "Frequent", value: "frequent"}]
+                        currentIndex: Math.max(0, indexOfValue(bp.communication.progress || "milestones"))
+                        onActivated: bp.setCommunication("progress", currentValue)
+                    }
+                    Text { Layout.fillWidth: true; text: "Style"; color: Tokens.faint }
+                    ComboBox {
+                        objectName: "companionStyle"
+                        Layout.fillWidth: true
+                        enabled: !!bp.communication.style && !bp.savingCommunication
+                        textRole: "label"; valueRole: "value"
+                        model: [{label: "Natural", value: "natural"}, {label: "Concise", value: "concise"}, {label: "Technical", value: "technical"}, {label: "Casual", value: "casual"}]
+                        currentIndex: Math.max(0, indexOfValue(bp.communication.style || "natural"))
+                        onActivated: bp.setCommunication("style", currentValue)
+                    }
+                    Text { visible: !!bp.communicationError; Layout.fillWidth: true; text: bp.communicationError; color: Tokens.faint; wrapMode: Text.Wrap }
                 }
                 Section {
                     visible: bp.tab === "activity"

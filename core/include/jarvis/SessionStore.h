@@ -55,6 +55,14 @@ struct StoredEvent {
     qint64 ts = 0; // unix ms
 };
 
+// Delivery bookkeeping for a bounded, independent conversational turn. The
+// canonical transcript remains in events; this record must never authorize work.
+struct CompanionTurn {
+    QString sessionId, requestId, author, proof, state;
+    int userSeq = -1;
+    qint64 created = 0;
+};
+
 // One cross-session full-text search hit (jarvis#76 item 1): the matched event
 // plus a small window of surrounding events so callers can read the exchange
 // around the match without a second round-trip.
@@ -157,6 +165,7 @@ public:
     bool restoreStandingExecutiveSession(const QString &setupId, const QString &standingId);
     std::optional<SessionRow> get(const QString &id);
     QVector<SessionRow> list();
+    std::optional<QVector<SessionRow>> listChecked();
     bool updateState(const QString &id, const QString &state);
     bool updateTitle(const QString &id, const QString &title);
     bool updateThreadId(const QString &id, const QString &threadId);
@@ -176,6 +185,18 @@ public:
     // tsOut (optional) receives the unix-ms timestamp stored with the row.
     int appendEvent(const QString &sessionId, const NormalizedBrainEvent &ev,
                     qint64 *tsOut = nullptr);
+    // Atomically append two ordered events; fill their stored sequence/time only
+    // after both inserts commit. A failure leaves neither event in history.
+    bool appendEventPair(const QString &sessionId, NormalizedBrainEvent *first,
+                         NormalizedBrainEvent *second);
+    // The caller must authenticate and sign the author and exact user message
+    // before admission. A running record and its canonical message commit as
+    // one transaction. No provider call is safe until this succeeds.
+    bool beginCompanionTurn(const QString &sessionId, const QString &requestId,
+                            const QString &author, const QString &proof, NormalizedBrainEvent *user);
+    bool finishCompanionTurn(const QString &sessionId, const QString &requestId,
+                             const QString &state, NormalizedBrainEvent *reply);
+    std::optional<QVector<CompanionTurn>> runningCompanionTurns();
     // Events for a session ordered by seq ascending. limit<=0 => all.
     QVector<StoredEvent> listEvents(const QString &sessionId, int limit = 0);
     // E05.01 resume: events with seq > sinceSeq, ascending, at most `limit`
@@ -185,6 +206,8 @@ public:
     // Highest seq stored for the session, -1 when it has no events.
     int lastSeq(const QString &sessionId);
     bool hasUserMessage(const QString &sessionId, const QString &messageId);
+    // Unlike the convenience predicate, distinguishes a failed lookup from a miss.
+    std::optional<bool> userMessageExists(const QString &sessionId, const QString &messageId);
     bool hasTeammateMessage(const QString &sessionId, qint64 messageId);
 
     // Server-authored widget revisions are scoped to a session, with the first

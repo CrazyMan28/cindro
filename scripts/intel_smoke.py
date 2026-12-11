@@ -46,6 +46,8 @@ for line in sys.stdin:
         out({"jsonrpc": "2.0", "id": mid, "result": {"thread": {"id": thread}, "model": "gpt-5.5"}})
     elif meth == "turn/start":
         n += 1
+        with open(os.path.join(home, ".appserver_turns"), "a") as f:
+            f.write(json.dumps({"pid": os.getpid(), "params": m["params"]}) + "\n")
         out({"jsonrpc": "2.0", "id": mid, "result": {"turn": {"id": f"u{n}", "items": [], "status": "inProgress"}}})
         out({"jsonrpc": "2.0", "method": "turn/started", "params": {"threadId": thread, "turn": {"id": f"u{n}", "items": [], "status": "inProgress"}}})
         text = m["params"]["input"][0]["text"]
@@ -116,8 +118,10 @@ async def smoke(d):
     sid = (await adm.call("bots.standing", {"id": fid}))["session_id"]
     await adm.call("session.send", {"session_id": sid, "text": "hello"})
     await asyncio.sleep(2.0)
-    argv = open(os.path.join(d.home, ".codex_args")).read() if os.path.exists(os.path.join(d.home, ".codex_args")) else ""
-    ok('model_reasoning_effort="low"' in argv, "the profile's effort reaches the CLI", argv[-300:])
+    h = await adm.call("session.history", {"session_id": sid, "since_seq": -1})
+    forge_replies = [e["ev"].get("text", "") for e in h.get("events", []) if e["ev"].get("kind") == "message"
+                     and e["ev"].get("role") == "assistant"]
+    ok(any("effort=low" in reply for reply in forge_replies), "the profile's effort reaches the app-server turn", forge_replies)
     r = await adm.call("profile.set", {"profile": {"role_key": f"agent:{fid}", "provider": "api:mistral", "chat_only": False}})
     ok(r.get("ok"), "switch the bot to another provider", r)
     g = await adm.call("bots.get", {"id": fid})
@@ -125,6 +129,8 @@ async def smoke(d):
        "switching provider keeps the bot id, its sessions and its memory scope", g)
 
     # ---- 2b) ChatGPT subscription through the official app-server --------------------
+    starts_file = os.path.join(d.home, ".appserver_starts")
+    initial_starts = len(open(starts_file).read().split()) if os.path.exists(starts_file) else 0
     gpt = (await adm.call("bots.hire", {"bot": {"name": "Herald"}}))["bot"]["id"]
     await adm.call("profile.set", {"profile": {"role_key": f"agent:{gpt}", "provider": "chatgpt", "effort": "medium"}})
     gs = (await adm.call("bots.standing", {"id": gpt}))["session_id"]
@@ -136,7 +142,7 @@ async def smoke(d):
     starts = len(open(os.path.join(d.home, ".appserver_starts")).read().split()) if os.path.exists(os.path.join(d.home, ".appserver_starts")) else 0
     ok(len(replies) == 2 and all("app-server reply" in r for r in replies) and "effort=medium" in replies[0],
        "a ChatGPT-subscription bot answers through app-server (its effort per turn)", replies)
-    ok(starts == 1, "one long-lived app-server for both messages (no codex exec per message)", starts)
+    ok(starts - initial_starts == 1, "one long-lived app-server for both messages (no codex exec per message)", (initial_starts, starts))
 
     # The Models screen distinguishes a live ChatGPT subscription from API auth.
     account = await adm.call("auth.chatgpt.status", {})
@@ -156,14 +162,18 @@ async def smoke(d):
     h = await adm.call("session.history", {"session_id": gs, "since_seq": -1})
     replies = [e["ev"].get("text") for e in h.get("events", []) if e["ev"].get("kind") == "message"
                and e["ev"].get("role") == "assistant"]
-    ok(len(replies) == 3 and replies[2].startswith("reply "),
+    ok(len(replies) == 3 and "app-server reply" in replies[2] and "effort=low" in replies[2],
        "a saved model changes the next turn in the same standing conversation", replies)
     await adm.call("session.switch_brain", {"session_id": gs, "brain": "codex", "model": "gpt-5-codex"})
     await adm.call("session.send", {"session_id": gs, "text": "use my conversation override"})
     await asyncio.sleep(1.0)
-    with open(os.path.join(d.home, ".codex_args")) as fh:
-        args = fh.read().splitlines()[-1]
-    ok("-m gpt-5-codex" in args, "an explicit conversation override still works for a standing chat", args)
+    import json
+    with open(os.path.join(d.home, ".appserver_turns")) as fh:
+        turns = [json.loads(line) for line in fh]
+    override = next((turn for turn in reversed(turns) if "use my conversation override" in
+                     turn.get("params", {}).get("input", [{}])[0].get("text", "")), {})
+    ok(override.get("params", {}).get("model") == "gpt-5-codex",
+       "an explicit conversation override reaches the standing app-server turn", override)
     saved = await adm.call("profile.get", {"role_key": f"agent:{gpt}"})
     ok(saved.get("fallback") == ["fallback.default"], "fallback choice persists", saved.get("fallback"))
     phone, _, _, _ = await pair_device(d, adm, "Models test phone")

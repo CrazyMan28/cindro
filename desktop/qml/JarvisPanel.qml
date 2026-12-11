@@ -5,6 +5,7 @@ import QtQuick.Effects
 import QtQuick.Dialogs
 import CindroSidebar
 import "WidgetState.js" as WidgetState
+import "ChatProjection.js" as ChatProjection
 
 // The full Jarvis content panel: model picker + chat transcript + composer.
 // Instantiated ONCE in Main.qml and reparented between the floating window and
@@ -13,6 +14,8 @@ import "WidgetState.js" as WidgetState
 Item {
     id: panel
     property bool conversationReady: true
+    property string sendNotice: ""
+    Timer { id: sendNoticeTimer; interval: 6000; onTriggered: panel.sendNotice = "" }
     property bool serverEcho: false
     signal requestBotConversation(string id)
     signal returnToBotConversation()
@@ -23,9 +26,17 @@ Item {
     // Timestamp of the last row append -- the delegate entrance animation is gated on
     // it so only a genuinely new row fades in (see ChatDelegate.animateIn).
     property double lastAppendMs: 0
+    property int activityRevision: 0
+    property bool activityExpanded: false
+    readonly property var recentActivity: {
+        var revision = panel.activityRevision
+        if (!panel.activityExpanded || !panel.busy) return []
+        return ChatProjection.recentActivity(chatModel, 5)
+    }
     Connections {
         target: chatModel
-        function onCountChanged() { panel.lastAppendMs = Date.now() }
+        function onCountChanged() { panel.lastAppendMs = Date.now(); panel.activityRevision++ }
+        function onDataChanged() { panel.activityRevision++ }
     }
 
     // recent sessions for the in-chat "Switch" picker (bridge.sessionsListed)
@@ -40,6 +51,7 @@ Item {
     // True while the model's turn is in flight (between a sent message / first live
     // event and the turn's "final"/"error"). Drives the composer's Stop button.
     property bool busy: false
+    onBusyChanged: if (!busy) activityExpanded = false
     property bool loadingConversation: false
     // Bound to the next explicit composer send, never to another session or a
     // later queued message. Core discards old task authorization only on send.
@@ -58,6 +70,8 @@ Item {
     property string openConnectorCardId: ""
     property string pendingConnectorResizeId: ""
     onChatSessionIdChanged: {
+        activityExpanded = false
+        sendNotice = ""
         replaceTaskScope = false
         projectScope = ({})
         projectNotice = ""
@@ -517,7 +531,7 @@ Item {
         }
         case "message":
             var msgRole = ev.role !== undefined ? ev.role : "assistant"
-            var standaloneMessage = msgRole === "teammate" || ev.source === "reminder"
+            var standaloneMessage = msgRole === "teammate" || ev.source === "reminder" || ev.source === "worker_communication" || ev.source === "queue_recovery" || ev.source === "proactive_recovery" || ev.source === "progress_status" || ev.source === "companion_conversation"
             if (!standaloneMessage) {
                 panel.freezeThinkingRow()
                 panel.thinking = false
@@ -731,7 +745,7 @@ Item {
                 break
             }
             case "message":
-                if (ev.role !== "teammate" && ev.source !== "reminder") closeThink(ts)
+                if (ev.role !== "teammate" && ev.source !== "reminder" && ev.source !== "worker_communication" && ev.source !== "queue_recovery" && ev.source !== "proactive_recovery" && ev.source !== "progress_status" && ev.source !== "companion_conversation") closeThink(ts)
                 rows.push(mk("message", ev.role !== undefined ? "" + ev.role : "assistant",
                              cut(ev, ev.text !== undefined ? "" + ev.text : ""),
                              { toolName: ev.role === "teammate" ? (ev.sender_name || "") : "" }))
@@ -1291,6 +1305,16 @@ Item {
                 bridge.voiceSpeak(ev.text)
         }
 
+        function onSendDisposition(sessionId, disposition, error) {
+            if (sessionId !== bridge.sessionId) return
+            if (error) panel.sendNotice = error
+            else if (disposition === "queued") panel.sendNotice = qsTr("Your message was queued.")
+            else if (disposition === "awaiting_approval") panel.sendNotice = qsTr("Your message is awaiting approval.")
+            else if (disposition === "conversing") panel.sendNotice = qsTr("Replying while work continues.")
+            else return
+            sendNoticeTimer.restart()
+        }
+
         // voice dictation: drop the transcript into the input (don't auto-send).
         function onVoiceTranscribed(text) {
             if (text && text.length > 0) {
@@ -1320,6 +1344,14 @@ Item {
         anchors.topMargin: 6
         anchors.bottomMargin: 16
         spacing: 12
+
+        Text {
+            Layout.fillWidth: true
+            visible: panel.sendNotice.length > 0
+            text: panel.sendNotice
+            color: Theme.textMuted
+            wrapMode: Text.Wrap
+        }
 
         // ===== Sub-header: status line + model picker ========================
         RowLayout {
@@ -1858,7 +1890,7 @@ Item {
                 anchors.margins: panel.compact ? 0 : 14
                 anchors.topMargin: panel.compact ? 12 : 14
                 clip: true
-                spacing: panel.compact ? 18 : 12
+                spacing: 0
                 model: chatModel
                 // Animated session switch: fade + slide the transcript in when the
                 // session changes (e.g. opening a subagent or jumping back).
@@ -2042,6 +2074,8 @@ Item {
                 delegate: ChatDelegate {
                     id: chatRow
                     width: chatView.width
+                    filterCompanionActivity: true
+                    height: showRow ? implicitHeight + (panel.compact ? 18 : 12) : 0
                     botName: panel.botName
                     botBody: panel.botBody
                     botColour: panel.botColour
@@ -2088,32 +2122,77 @@ Item {
                 // to the streamed reply when it arrives.
                 footer: Item {
                     width: chatView.width
-                    height: panel.busy ? 58 : 0
+                    height: panel.busy ? activityFooter.implicitHeight + 12 : 0
                     visible: panel.busy
                     Behavior on height { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                    Row {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 2
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 13
-                        BotFace {
-                            anchors.verticalCenter: parent.verticalCenter
-                            size: 46
-                            bodyName: panel.botBody
-                            color: Qt.color(panel.botColour)
-                            state: "thinking"
+                    ColumnLayout {
+                        id: activityFooter
+                        width: parent.width
+                        spacing: 3
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 13
+                            BotFace {
+                                size: 46
+                                bodyName: panel.botBody
+                                color: Qt.color(panel.botColour)
+                                state: "thinking"
+                            }
+                            Text {
+                                text: Theme.detailedChat ? qsTr("Thinking…") : qsTr("Working…")
+                                color: Theme.accent
+                                opacity: 0.92
+                                font.family: Theme.fontDisplay
+                                font.pixelSize: 13
+                                font.letterSpacing: Theme.trackMid
+                            }
+                            Widgets.PillButton {
+                                objectName: "companionActivityToggle"
+                                visible: !Theme.detailedChat
+                                label: panel.activityExpanded ? qsTr("Hide activity") : qsTr("Show activity")
+                                onClicked: panel.activityExpanded = !panel.activityExpanded
+                            }
                         }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("Thinking…")
-                            color: Theme.accent
-                            opacity: 0.92
-                            font.family: Theme.fontDisplay
-                            font.pixelSize: 13
-                            font.letterSpacing: Theme.trackMid
+                        ColumnLayout {
+                            visible: panel.activityExpanded && !Theme.detailedChat
+                            Layout.leftMargin: 59
+                            Text { text: qsTr("Recent activity"); color: Tokens.mut; font.pixelSize: 12 }
+                            Text { visible: panel.recentActivity.length === 0; text: qsTr("No recent activity recorded."); color: Tokens.mut; font.pixelSize: 12 }
+                            Repeater {
+                                model: panel.recentActivity
+                                delegate: Text {
+                                    required property var modelData
+                                    text: modelData.label + " · " + modelData.state
+                                    color: Tokens.mut
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
                         }
                     }
                 }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: panel.chatSessionId === bridge.sessionId && bridge.pendingTurn.pending === true
+            Text {
+                Layout.fillWidth: true
+                text: bridge.pendingTurn.state === "unverified" ? qsTr("Queued message needs review")
+                    : bridge.pendingTurn.state === "unconfirmed" ? qsTr("Message may have started · check work")
+                    : bridge.pendingTurn.state === "held" ? qsTr("Queued message is held")
+                    : bridge.pendingTurn.state === "awaiting_approval" ? qsTr("Queued message awaits approval")
+                    : bridge.pendingTurn.state === "delivering" ? qsTr("Sending queued message…") : qsTr("Message queued")
+                color: Tokens.mut
+                font.family: Theme.fontSans
+                font.pixelSize: 12
+            }
+            Widgets.PillButton {
+                label: qsTr("Discard queued message")
+                enabled: bridge.connected && bridge.pendingTurn.state !== "delivering" && bridge.pendingTurn.state !== "unconfirmed"
+                onClicked: bridge.cancelPendingTurn(bridge.pendingTurn.token || "")
             }
         }
 

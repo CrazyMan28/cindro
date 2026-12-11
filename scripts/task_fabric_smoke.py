@@ -23,33 +23,28 @@ import json
 import os
 import signal
 import sys
+import shlex
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from smoke_lib import Daemon, control, find_jarvisd, finish, ok, pair_device, wait_for  # noqa: E402
+from smoke_lib import Daemon, FAKE_CODEX_APP_SERVER, control, find_jarvisd, finish, ok, pair_device, wait_for  # noqa: E402
 
 # codex stand-in: logs argv per call; a prompt containing SLOWJOB never finishes
 # (until the daemon dies); everything else answers at once on thread fake-thread-<n>.
-FAKE_CODEX = r"""#!/bin/sh
-for a in "$@"; do
-  if [ "$a" = "exec" ]; then
-    prompt=$(cat)
-    printf '%s || %s\n' "$*" "$(printf '%s' "$prompt" | tr '\n' ' ')" >> "$HOME/codex_argv.log"
-    case "$prompt" in
-      *SLOWJOB*) case "$prompt" in *RESUMING*) ;; *)
-        echo '{"type":"thread.started","thread_id":"thread-slow"}'
-        echo '{"type":"turn.started"}'
-        exec sleep 600 ;; esac ;;
-    esac
-    n=$(cat "$HOME/.codex_turns" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$HOME/.codex_turns"
-    echo "{\"type\":\"thread.started\",\"thread_id\":\"thread-$n\"}"
-    echo '{"type":"turn.started"}'
-    echo "{\"type\":\"item.completed\",\"item\":{\"id\":\"m$n\",\"type\":\"agent_message\",\"text\":\"SUMMARY: done $n\"}}"
-    echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
-    exit 0
-  fi
-done
-exit 0
-"""
+TASK_SERVER = FAKE_CODEX_APP_SERVER.replace(
+    'def complete(turn, number, stopped):', 'def complete(turn, number, stopped, delay):'
+).replace(
+    'stopped.wait(float(os.environ.get("FAKE_CODEX_DELAY", "0.2")))', 'stopped.wait(delay)'
+).replace(
+    '    elif method == "turn/start":\n',
+    '    elif method == "turn/start":\n'
+    '        prompt = params["input"][0]["text"]\n'
+    '        with (Path(os.environ["HOME"]) / "codex_argv.log").open("a") as log:\n'
+    '            log.write(prompt.replace("\\n", " ") + "\\n")\n'
+).replace(
+    'args=(turn, number, stopped), daemon=True',
+    'args=(turn, number, stopped, 600 if "SLOWJOB" in prompt else 0.2), daemon=True'
+)
+FAKE_CODEX = '#!/bin/sh\nexec python3 -u -c ' + shlex.quote(TASK_SERVER) + '\n'
 
 
 async def task(rpc, tid):
@@ -80,7 +75,9 @@ async def smoke(d: Daemon):
        "E06.02 same idempotency_key => one task", (a.get("id"), b.get("id")))
     ok(a.get("task", {}).get("type") == "user", "E06.09 a task created by a person is a user task",
        a.get("task", {}).get("type"))
-    se = await eng.call("task.create", {"profile": "coder", "title": "pay", "prompt": "pay the invoice", "type": "side_effect",
+    denied = await eng.call("task.create", {"profile": "coder", "title": "pay", "prompt": "pay the invoice", "type": "side_effect"})
+    ok(denied.get("__error__", {}).get("code") == "forbidden", "legacy engine cannot create tasks", denied)
+    se = await ctl.call("task.create", {"profile": "coder", "title": "pay", "prompt": "pay the invoice", "type": "side_effect",
                                         "idempotency_key": "pay-1"})
     ok(se.get("task", {}).get("type") == "side_effect", "E06.09 side_effect type visible in the API")
     await ctl.call("task.cancel", {"id": se["id"]})
@@ -101,21 +98,21 @@ async def smoke(d: Daemon):
 
     # --- delegation guard ----------------------------------------------------------------
     disp = await eng.call("agents.dispatch", {"task": "help me", "parent_session_id": wsid})
-    ok(disp.get("__error__", {}).get("code") == "delegation_refused",
-       "E06.08 a worker cannot dispatch subagents (depth 1)", disp.get("__error__"))
+    ok(disp.get("__error__", {}).get("code") == "forbidden",
+       "the shared engine cannot impersonate a worker dispatch", disp.get("__error__"))
     promo = await eng.call("queue.add", {"prompt": "spawn more", "created_by_session": wsid})
-    ok(promo.get("__error__", {}).get("code") == "delegation_refused",
-       "E06.08 a worker cannot promote work to new top-level tasks", promo.get("__error__"))
+    ok(promo.get("__error__", {}).get("code") == "forbidden",
+       "the shared engine cannot impersonate a worker's task creation", promo.get("__error__"))
 
-    # --- crash mid-task, resume in the same session + thread -------------------------------
+    # --- crash mid-task: preserve the checkpoint without replaying unknown work -----------
     slow = await ctl.call("task.create", {"profile": "coder", "title": "slow job", "prompt": "SLOWJOB: migrate the db"})
     sid_slow = slow["id"]
     running = await wait_for(lambda: _running_with_thread(ctl, sid_slow), 25, 0.3)
     ok(bool(running), "slow task running with its brain thread recorded",
        running and (running.get("session_id"), running.get("thread_id")))
-    cp = await eng.call("task.checkpoint", {"id": sid_slow, "checkpoint": {
+    cp = await ctl.call("task.checkpoint", {"id": sid_slow, "checkpoint": {
         "step": "schema migrated", "done": ["ALTER TABLE users"]}})
-    ok("__error__" not in cp, "engine records a checkpoint", cp)
+    ok("__error__" not in cp, "the task checkpoint is recorded before interruption", cp)
     first_session = running and running["session_id"]
     first_thread = running and running["thread_id"]
     await ctl.close(); await eng.close()
@@ -125,23 +122,24 @@ async def smoke(d: Daemon):
     d.start()
     await d.wait_ready()
     ctl = await control(d)
-    resumed = await until_status(ctl, sid_slow, ["done"], 30)
-    ok(bool(resumed), "after the crash the task finishes", resumed and resumed.get("status"))
-    ok(resumed and resumed.get("session_id") == first_session,
-       "E06.03 resumed in the SAME session", (first_session, resumed and resumed.get("session_id")))
+    interrupted = await until_status(ctl, sid_slow, ["execution_unconfirmed"], 15)
+    ok(bool(interrupted), "after the crash the task outcome is unconfirmed", interrupted and interrupted.get("status"))
+    ok(interrupted and interrupted.get("session_id") == first_session and interrupted.get("thread_id") == first_thread,
+       "interrupted work retains its session and thread", interrupted)
     argv = open(os.path.join(d.home, "codex_argv.log")).read().splitlines()
     resume_calls = [l for l in argv if "RESUMING TASK" in l]
-    ok(bool(resume_calls) and first_thread in resume_calls[-1],
-       "E06.03 the resumed turn runs on the SAME brain thread", first_thread)
-    ok(bool(resume_calls) and "schema migrated" in resume_calls[-1] and "ALTER TABLE users" in resume_calls[-1],
-       "E06.03 the resume prompt carries the checkpoint (no side effect repeated)")
-    ok(resumed and resumed.get("attempt") == 2, "attempt counted", resumed and resumed.get("attempt"))
+    ok(not resume_calls, "interrupted work is not automatically replayed", resume_calls)
+    ok(interrupted and interrupted.get("checkpoint", {}).get("step") == "schema migrated" and
+       "ALTER TABLE users" in interrupted.get("checkpoint", {}).get("done", []),
+       "the checkpoint is retained for reconciliation")
+    ok(interrupted and interrupted.get("attempt") == 1, "no extra attempt was claimed", interrupted and interrupted.get("attempt"))
     evs = [e["action"] for e in (await ctl.call("task.events", {"id": sid_slow})).get("events", [])]
-    ok("lease_expired" in evs and "resumed_in_session" in evs, "task audit trail shows the reclaim", evs)
+    ok("execution_unconfirmed" in evs, "task audit trail records the uncertain outcome", evs)
 
     # --- phone task.queue runs once ------------------------------------------------------
     phone, _, _, _ = await pair_device(d, ctl, "phone")
     turns_before = int(open(os.path.join(d.home, ".codex_turns")).read())
+    task_event_start = len(phone.events)
     q = await phone.call("task.queue", {"text": "buy milk reminder"})
     tid = q.get("task_id")
     ok(bool(tid), "E06.06 phone task.queue accepted", q)
@@ -153,6 +151,9 @@ async def smoke(d: Daemon):
     pl = await phone.call("task.list")
     ok(any(t.get("id") == tid and t.get("state") == "done" for t in pl.get("tasks", [])),
        "phone task.list shows it done")
+    task_events = [event for event in phone.events[task_event_start:] if event.get("event") == "task.changed" and
+                   event.get("data", {}).get("id") == tid]
+    ok(len(task_events) >= 3, "paired phone receives queued, worker-start and completion changes", task_events)
 
     # --- laptop work waits; device-channel controls ------------------------------------------
     # the user lends a (currently offline) laptop's files: work for it queues

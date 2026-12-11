@@ -54,8 +54,12 @@ public:
     QJsonObject counts(const QString &session);
     QVector<ActionRow> runnable(int limit);
     int outstanding(const QString &session);
+    // Includes uncertain outcomes, which must not be treated as confirmed stops.
+    std::optional<bool> hasUnsettledWork(const QString &session);
+    std::optional<bool> hasAnyUnsettledWork();
     bool hasWaiting(const QString &session, const QString &task = {});
     bool hasContinuationWork(const QString &session);
+    std::optional<bool> continuationWorkExists(const QString &session);
     bool queue(const ActionRow &action, qint64 now);
     bool claim(const ActionRow &action, qint64 now, const QJsonObject &dispatchBinding = {});
     bool recordProgress(const QString &id, const QJsonObject &result, qint64 now);
@@ -66,6 +70,8 @@ public:
     QVector<ActionRow> deliverable(qint64 now, int limit);
     bool startDelivery(const ActionRow &action, qint64 now);
     void acknowledge(const QString &id);
+    bool acknowledgeSession(const QString &session);
+    bool reviewUncertain(const ActionRow &action, qint64 now);
     void prune(qint64 cutoff);
 
 private:

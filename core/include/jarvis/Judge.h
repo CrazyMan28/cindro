@@ -54,6 +54,8 @@ struct IntentEnvelope {
     IntentBounds bounds;
     QJsonObject routineOperations; // exact operations and target IDs resolved by Core
     std::optional<QStringList> toolGroups; // signed delegation cut; absent=legacy/unbounded, empty=none
+    QJsonObject proactiveScope; // Core-derived event authority; absent for other intents
+    QString conversationTaskId; // exact separately requested task, absent for legacy intents
     QString standingAuthorizationId;
     QString trigger = QStringLiteral("user"); // user | schedule | queue | event
     qint64 expiresAt = 0;

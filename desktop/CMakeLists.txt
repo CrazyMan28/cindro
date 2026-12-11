@@ -120,6 +120,7 @@ qt_add_qml_module(cindro-sidebar
         qml/PhonePairingCard.qml
         qml/ModelProfileSheet.qml
         qml/ModelSettings.js
+        qml/ChatProjection.js
         qml/ModeChip.qml
         qml/Icon.qml
         qml/Rail.qml
@@ -229,6 +230,11 @@ set_tests_properties(gui_selftest PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1"
     TIMEOUT 30)
 
+find_program(NODE_EXECUTABLE NAMES node)
+if(NODE_EXECUTABLE)
+    add_test(NAME chat_projection COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_chat_projection.mjs)
+endif()
+
 # Session-reconcile regression test (QtQuick.Test): drives the chat-transcript /
 # session state machine (the onSessionIdChanged reconciler + submit/startNewChat +
 # live/history guards) across every transition that historically desynced —
@@ -236,6 +242,9 @@ set_tests_properties(gui_selftest PROPERTIES
 # first-message-survives-create race. Pure logic, no daemon needed.
 find_program(QMLTESTRUNNER NAMES qmltestrunner-qt6 qmltestrunner)
 if(QMLTESTRUNNER)
+    add_test(NAME chat_projection_qml
+             COMMAND ${QMLTESTRUNNER} -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_chat_projection.qml)
+    set_tests_properties(chat_projection_qml PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
     add_test(NAME session_reconcile
              COMMAND ${QMLTESTRUNNER} -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_session_reconcile.qml)
     set_tests_properties(session_reconcile PROPERTIES

@@ -200,6 +200,7 @@ NATIVE_POLICIES = {
     "Desktop": "Own computer or executive Core metrics scope",
     "Tasks": "Assigned task ownership",
     "Actions": "Originating conversation and live action authorization",
+    "Communication": "Active managed worker and verified parent conversation; scoped, rate-limited updates",
     "Clock": "Authenticated conversation",
     "Permissions": "Authenticated bot with signed authorization for grant changes",
     "Planning": "Own conversation and current signed task; inherited restrictions remain. Plan approval binds the exact task, proposal and policy revision. Checklists grant no authority.",

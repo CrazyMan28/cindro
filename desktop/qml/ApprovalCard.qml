@@ -33,7 +33,7 @@ Item {
         : (record.error || {}).message) || record.result_summary || (!managed ? ask.actionError || "" : "")
     readonly property string approvalOutcome: ask.actionState
         || (ask.id ? bridge.approvalOutcomes[ask.id] || "" : "")
-    readonly property bool problem: ["failed", "uncertain", "uncertain_execution"]
+    readonly property bool problem: ["failed", "uncertain", "uncertain_execution", "reviewed_uncertain"]
         .includes(managed ? record.status : approvalOutcome)
     readonly property color statusColor: problem ? Tokens.red
         : (managed ? record.status : approvalOutcome) === "completed" ? Tokens.green
@@ -63,16 +63,33 @@ Item {
             canceled: qsTr("Canceled"),
             failed: qsTr("Failed"),
             uncertain: qsTr("Execution outcome uncertain"),
+            reviewed_uncertain: qsTr("Reviewed · outcome remains unknown"),
             uncertain_execution: qsTr("Execution outcome uncertain")
         })[state] || qsTr("Status unavailable")
     }
 
     function continuationLabel(mode) {
+        if (record.status === "reviewed_uncertain") return qsTr("Reviewed · no automatic continuation")
         return ({
             wait: record.status === "awaiting_approval" ? qsTr("Task suspended until this action resolves") : qsTr("Resume the task with the outcome"),
             notify: qsTr("Bot can continue · notify it of the outcome"),
             silent: qsTr("Bot can continue · save the outcome without waking it")
         })[mode] || ""
+    }
+
+    Dialog {
+        id: actionReviewDialog
+        title: qsTr("Review action outcome")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: Text {
+            width: 360
+            text: qsTr("Confirm that you reviewed this action's effects and checked any related work has stopped. Its outcome will remain unknown.")
+            color: Tokens.fg
+            wrapMode: Text.WordWrap
+        }
+        onAccepted: bridge.reviewUncertainAction(card.record.action_id)
     }
     function approvalOutcomeLabel(outcome) {
         return ({
@@ -325,6 +342,12 @@ Item {
                 small: true; variant: "danger"; text: qsTr("Cancel action")
                 enabledBtn: bridge.connected
                 onClicked: bridge.cancelAction(card.record.action_id)
+            }
+            Btn {
+                visible: card.record.status === "uncertain"
+                small: true; text: qsTr("Review outcome")
+                enabledBtn: bridge.connected
+                onClicked: actionReviewDialog.open()
             }
             Btn {
                 visible: card.managed || !!card.c.what || !!card.c.detail

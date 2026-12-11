@@ -576,7 +576,7 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
                 complete(failed("desktop_unavailable", error));
                 return;
             }
-            if (m_policy.rev() != currentRevision || m_actionTasks.value(sid, effectiveIntent(sid).intentId) != currentTask) {
+            if (revisionAdmissionBlocked(sid) || m_policy.rev() != currentRevision || m_actionTasks.value(sid, effectiveIntent(sid).intentId) != currentTask) {
                 complete(failed("authorization_changed", QStringLiteral("The task or policy changed while the desktop was waking.")));
                 return;
             }
@@ -625,7 +625,7 @@ Response ControlServer::callGatewayDesktop(const SessionRow &row, const QString 
             const bool ok = reply->error() == QNetworkReply::NoError && state.contains(QStringLiteral("origin"));
             reply->deleteLater();
             const auto desk = m_agentDesktops.info(sid);
-            if (m_policy.rev() != currentRevision || m_actionTasks.value(sid, effectiveIntent(sid).intentId) != currentTask ||
+            if (revisionAdmissionBlocked(sid) || m_policy.rev() != currentRevision || m_actionTasks.value(sid, effectiveIntent(sid).intentId) != currentTask ||
                 !desk.up || desk.ownerKey != owner || desk.bearer != bearer) {
                 complete(failed("authorization_changed", QStringLiteral("The task, policy or desktop changed while identifying the target.")));
                 return;
@@ -1278,6 +1278,8 @@ void ControlServer::gatewayDesktopRpc(const QString &sid, const QString &tool, c
             if (!m_agentDesktops.stopOwner(call->session))
                 outcome = failed("uncertain", QStringLiteral("Core could not confirm computer cancellation. Inspect the computer before retrying."));
         }
+        if (!response.ok && call->phase == 3 && revisionAdmissionBlocked(call->session))
+            outcome = failed("uncertain", QStringLiteral("The computer operation was already dispatched when task changes arrived. Inspect its outcome before retrying."));
         complete(outcome);
     };
     call->watch = new QTimer(this);
@@ -1287,7 +1289,7 @@ void ControlServer::gatewayDesktopRpc(const QString &sid, const QString &tool, c
         const auto bot = row ? desktopBotForSession(*row) : std::nullopt;
         const auto current = m_agentDesktops.info(call->session);
         const auto task = browserContext.value(QStringLiteral("task_id")).toString();
-        return !(!row || !bot || bot->archived || !m_settings.letJarvisUseComputer() || m_emergency.isEngaged() || m_userStopped.contains(call->session) ||
+        return !(!row || !bot || bot->archived || !m_settings.letJarvisUseComputer() || m_emergency.isEngaged() || m_userStopped.contains(call->session) || revisionAdmissionBlocked(call->session) ||
             desktopUserControlled(call->session) || (tool != QStringLiteral("bg_list") && !desktopControlRefusal(*row).isEmpty()) || !current.up || !current.isolated ||
             current.bearer != call->desktop.bearer || current.ownerKey != call->desktop.ownerKey ||
             m_policy.rev() != call->revision || (browserContext.contains(QStringLiteral("task_id")) &&
@@ -1475,6 +1477,15 @@ Response ControlServer::callGatewayWorkerTool(const SessionRow &row, const QStri
     for (const auto &key : schema.value(QStringLiteral("required")).toArray())
         if (!args.contains(key.toString()))
             return failed("bad_arguments", QStringLiteral("Missing required worker argument."));
+    if (tool == QStringLiteral("agent_start") && args.contains(QStringLiteral("workspace_root_id"))) {
+        const auto root = args.value(QStringLiteral("workspace_root_id"));
+        const auto scope = args.value(QStringLiteral("scope")).toArray();
+        if (!root.isString() || root.toString().size() > 96 ||
+            (!root.toString().isEmpty() &&
+             ((!scope.contains(QStringLiteral("workspace")) && !scope.contains(QStringLiteral("files"))) ||
+              !workerWorkspaceRoot(row.id, root.toString()))))
+            return failed("scope_denied", QStringLiteral("Choose an accessible workspace and include workspace in the worker scope."));
+    }
     auto canonical = nativeToolAction(row, desktopPolicyName(tool), args);
     canonical.target = QStringLiteral("bot:") + bot->id;
     canonical.task = execution ? execution->taskId : m_actionTasks.value(row.id, effectiveIntent(row.id).intentId);
@@ -1508,6 +1519,28 @@ Response ControlServer::callGatewayWorkerTool(const SessionRow &row, const QStri
             {QStringLiteral("text"), QStringLiteral("The worker receives exclusive control of the parent's whole private desktop, including its browser sessions. Use a throwaway computer for a narrower workspace task.")}} : QJsonObject();
         return requestNativeAction(row, QStringLiteral("computer_use__") + tool, label,
             args, canonical, decision, QStringLiteral("wait"), true, changes, true, ActionCanon::hash(QJsonArray{tool, args}));
+    } else if (tool == QStringLiteral("agent_start")) {
+        // A lost tool reply must not launch the same worker twice. Persist and
+        // claim the existing Action before dispatch, as for other native work.
+        const auto requested = requestNativeAction(row, QStringLiteral("computer_use__") + tool,
+            QStringLiteral("Start background work"), args, canonical, decision, QStringLiteral("silent"),
+            false, {}, true, ActionCanon::hash(QJsonArray{tool, args}));
+        if (!requested.ok)
+            return requested;
+        auto record = m_actions.get(requested.result.value(QStringLiteral("action_id")).toString());
+        if (!record)
+            return failed("store_error", QStringLiteral("Could not reload the worker dispatch."));
+        if (record->status == QStringLiteral("completed"))
+            return Response::success(0, record->result);
+        if (record->status != QStringLiteral("authorized") ||
+            !m_actions.queue(*record, QDateTime::currentMSecsSinceEpoch()))
+            return requested;
+        record->status = QStringLiteral("queued");
+        m_runningActions.insert(record->id);
+        const auto result = callGatewayWorkerTool(row, tool, args, &*record);
+        if (!result.deferred)
+            finishAction(record->id, result);
+        return result;
     }
     // This private audience already passed gateway authentication. It is not
     // an engine token, and cannot select somebody else's parent conversation.

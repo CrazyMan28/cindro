@@ -48,11 +48,60 @@ int captureProtocol()
                 continue;
             }
         }
+        if (method == "turn/steer") {
+            const auto mode = qEnvironmentVariable("CINDRO_APP_SERVER_STEER_MODE");
+            if (mode == "lost") return 0;
+            if (mode == "completed")
+                send({{"method", "turn/completed"}, {"params", QJsonObject{{"turn", QJsonObject{{"id", "fixture-turn"}, {"status", "completed"}}}}}});
+            if (mode == "rejected") send({{"id", request.value("id")}, {"error", QJsonObject{{"code", -32000}, {"message", "stale turn"}}}});
+            else send({{"id", request.value("id")}, {"result", QJsonObject{{"turnId", mode == "mismatch" ? "different-turn" : "fixture-turn"}}}});
+            continue;
+        }
         send({{"id", request.value("id")}, {"result", result}});
-        if (method == "turn/start")
+        if (method == "turn/start" && !qEnvironmentVariableIsSet("CINDRO_APP_SERVER_STEER_MODE"))
             send({{"method", "turn/completed"}, {"params", QJsonObject{{"turn", QJsonObject{{"id", "fixture-turn"}, {"status", "completed"}}}}}});
     }
     return 0;
+}
+
+void checkSteering(const QString &mode, const QString &expected)
+{
+    QTemporaryDir temp;
+    CodexAppServerBrain::Options options;
+    options.program = QCoreApplication::applicationFilePath();
+    options.forceChatGptLogin = false;
+    options.extraEnv.insert("CINDRO_APP_SERVER_TEST_CAPTURE", temp.filePath("requests.jsonl"));
+    options.extraEnv.insert("CINDRO_APP_SERVER_STEER_MODE", mode);
+    CodexAppServerBrain brain(options);
+    QEventLoop loop;
+    QString outcome;
+    QObject::connect(&brain, &CodexAppServerBrain::steerResult, &loop,
+        [&](const QString &token, const QString &status) { if (token == "revision-1") { outcome = status; loop.quit(); } });
+    check(!brain.steer("revision-1", "fixture-turn", "correction"), "idle turns cannot be steered");
+    brain.send("start work");
+    QTimer timer;
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&] {
+        if (brain.activeTurnId().isEmpty()) return;
+        timer.stop();
+        check(!brain.steer("wrong", "stale-turn", "correction"), "stale turn is never sent");
+        check(brain.steer("revision-1", "fixture-turn", "correction"), "active exact turn accepts a steering request");
+        check(!brain.steer("revision-2", "fixture-turn", "second"), "only one steering acknowledgment can be pending");
+    });
+    timer.start(10);
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    loop.exec();
+    check(outcome == expected, "steering reports accepted, rejected and uncertain outcomes distinctly");
+    QFile log(temp.filePath("requests.jsonl"));
+    check(log.open(QIODevice::ReadOnly), "steering request captured");
+    bool bound = false;
+    while (!log.atEnd()) {
+        const auto rpc = QJsonDocument::fromJson(log.readLine()).object();
+        if (rpc.value("method") != "turn/steer") continue;
+        const auto params = rpc.value("params").toObject();
+        bound = params.value("threadId") == "fixture-thread" && params.value("expectedTurnId") == "fixture-turn" &&
+            params.value("input").toArray().first().toObject().value("text") == "correction";
+    }
+    check(bound, "steering is bound to the exact provider thread and turn");
 }
 void checkEnvironmentAndImages(bool resume)
 {
@@ -135,6 +184,11 @@ int main(int argc, char **argv)
     checkEnvironmentAndImages(true);
     checkCatalogRefresh(false);
     checkCatalogRefresh(true);
+    checkSteering("accepted", "accepted");
+    checkSteering("rejected", "rejected");
+    checkSteering("mismatch", "unconfirmed");
+    checkSteering("lost", "unconfirmed");
+    checkSteering("completed", "unconfirmed");
     auto e = p(R"({"method":"turn/started","params":{"threadId":"t","turn":{"id":"u","items":[],"status":"inProgress"}}})");
     check(e.size() == 1 && e[0].kind == K::TurnStarted, "turn/started");
     e = p(R"({"method":"item/completed","params":{"threadId":"t","turnId":"u","completedAtMs":1,"item":{"type":"agentMessage","id":"m1","text":"hi there"}}})");

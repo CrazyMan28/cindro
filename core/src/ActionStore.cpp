@@ -43,7 +43,8 @@ bool ActionRow::terminal() const
 {
     return status == QStringLiteral("completed") || status == QStringLiteral("denied") ||
            status == QStringLiteral("expired") || status == QStringLiteral("canceled") ||
-           status == QStringLiteral("failed") || status == QStringLiteral("uncertain");
+           status == QStringLiteral("failed") || status == QStringLiteral("uncertain") ||
+           status == QStringLiteral("reviewed_uncertain");
 }
 
 QJsonObject ActionRow::publicJson() const
@@ -257,7 +258,7 @@ QJsonObject ActionStore::counts(const QString &session)
     QSqlQuery q(m_approvals.m_db);
     const QString sql = QStringLiteral(
         "SELECT COUNT(*), COALESCE(SUM(approval_id<>''),0), COALESCE(SUM(deliveries),0),"
-        " COALESCE(SUM(status IN ('completed','denied','expired','failed','canceled','uncertain')),0),"
+        " COALESCE(SUM(status IN ('completed','denied','expired','failed','canceled','uncertain','reviewed_uncertain')),0),"
         " COALESCE(SUM(approval_id='' AND status IN ('completed','denied','expired','failed')),0)"
         " FROM actions WHERE tool<>'core.event'");
     if (!(session.isEmpty() ? execute(q, sql, {}) : execute(q, sql + QStringLiteral(" AND session_id=?"), {session})) ||
@@ -294,6 +295,28 @@ int ActionStore::outstanding(const QString &session)
     return ok && q.next() ? q.value(0).toInt() : 10000;
 }
 
+std::optional<bool> ActionStore::hasUnsettledWork(const QString &session)
+{
+    if (!isOpen() || session.isEmpty())
+        return std::nullopt;
+    QSqlQuery q(m_approvals.m_db);
+    const QString sql = QStringLiteral("SELECT 1 FROM actions WHERE session_id=? AND (status IN ") +
+        QLatin1String(active) + QStringLiteral(" OR status='uncertain') LIMIT 1");
+    if (!execute(q, sql, {session}))
+        return std::nullopt;
+    return q.next();
+}
+
+std::optional<bool> ActionStore::hasAnyUnsettledWork()
+{
+    if (!isOpen()) return std::nullopt;
+    QSqlQuery q(m_approvals.m_db);
+    const QString sql = QStringLiteral("SELECT 1 FROM actions WHERE status IN ") +
+        QLatin1String(active) + QStringLiteral(" OR status='uncertain' LIMIT 1");
+    if (!execute(q, sql, {})) return std::nullopt;
+    return q.next();
+}
+
 bool ActionStore::hasWaiting(const QString &session, const QString &task)
 {
     if (!isOpen())
@@ -307,13 +330,19 @@ bool ActionStore::hasWaiting(const QString &session, const QString &task)
 
 bool ActionStore::hasContinuationWork(const QString &session)
 {
-    if (!isOpen())
-        return false;
+    return continuationWorkExists(session).value_or(false);
+}
+
+std::optional<bool> ActionStore::continuationWorkExists(const QString &session)
+{
+    if (!isOpen() || session.isEmpty())
+        return std::nullopt;
     QSqlQuery q(m_approvals.m_db);
     const QString condition = QStringLiteral("SELECT 1 FROM actions WHERE session_id=? AND (status IN ")
         + QLatin1String(active)
         + QStringLiteral(" OR (continuation<>'silent' AND acknowledged=0 AND deliveries<3)) LIMIT 1");
-    return execute(q, condition, {session}) && q.next();
+    if (!execute(q, condition, {session})) return std::nullopt;
+    return q.next();
 }
 
 bool ActionStore::queue(const ActionRow &a, qint64 now)
@@ -412,6 +441,23 @@ void ActionStore::acknowledge(const QString &id)
 {
     QSqlQuery q(m_approvals.m_db);
     execute(q, QStringLiteral("UPDATE actions SET acknowledged=1 WHERE id=?"), {id});
+}
+
+bool ActionStore::acknowledgeSession(const QString &session)
+{
+    if (!isOpen() || session.isEmpty())
+        return false;
+    QSqlQuery q(m_approvals.m_db);
+    return execute(q, QStringLiteral("UPDATE actions SET acknowledged=1 WHERE session_id=? AND status IN ('completed','denied','expired','canceled','failed')"), {session});
+}
+
+bool ActionStore::reviewUncertain(const ActionRow &action, qint64 now)
+{
+    if (!isOpen() || action.status != QStringLiteral("uncertain"))
+        return false;
+    QSqlQuery q(m_approvals.m_db);
+    return execute(q, QStringLiteral("UPDATE actions SET status='reviewed_uncertain',acknowledged=1,updated_at=MAX(updated_at+1,?) WHERE id=? AND status='uncertain' AND updated_at=?"),
+                   {now, action.id, action.updatedAt}) && q.numRowsAffected() == 1;
 }
 
 void ActionStore::prune(qint64 cutoff)

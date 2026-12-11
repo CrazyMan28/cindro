@@ -123,6 +123,8 @@ public:
     // actor=<actor>, summary = the param KEYS (never values: they can carry
     // secrets). Shared with the DeviceServer.
     void auditRpc(const Request &req, const Response &resp, const QString &actor);
+    // Notify authenticated clients to refresh a task after a durable change.
+    void announceTaskChanged(const QString &id);
 
     // E44.02: who is acting for the request being handled right now
     // ("admin", "engine", "device:<id>", or "daemon" outside any request).
@@ -347,6 +349,7 @@ public:
                        const QStringList &images, QString *err,
                        const QString &turnSource = {}, const QString &scheduleId = {},
                        bool setupRetry = false, const QString &messageId = {}, const QString &clientTimeZone = {},
+                       QString *disposition = nullptr, bool heldDispatch = false, const QString &queueId = {},
                        bool replaceTaskScope = false, const QJsonObject &browserContext = {});
     bool cancelSession(const QString &sessionId, QString *err);
     // Permanently delete a session: cancel/tear down its live brain + nested
@@ -563,6 +566,7 @@ private:
     // their work finishes. Also drives the wake_notify phone behavior.
     Response handleSessionWake(const Request &req);
     Response handleSessionCancel(const Request &req);
+    Response handleSessionPending(const Request &req);
     // plan.enter/plan.exit/plan.status — Plan Mode's self-initiated (ephemeral,
     // per-session) entry path, engine-facing only (see m_selfPlanModeSessions).
     // Distinct from the global, Settings-driven agent_mode == "plan".
@@ -1253,7 +1257,7 @@ private:
     QString m_judgeLastDevice;
     QString m_judgeLastError;
     bool m_judgeLegacyCredential = false;
-    void saveIntents();
+    bool saveIntents();
     void loadIntents();
     QHash<QString, IntentEnvelope> m_intents;           // session -> envelope
     QHash<QString, QString> m_sessionSchedule;          // session -> schedule id (unattended)
@@ -1277,6 +1281,8 @@ private:
     int m_gatewayPort = 0;
     QHash<QString, QString> m_gatewayTokens;            // token -> session id (audience)
     QHash<QString, QString> m_gatewayTokenBySession;
+    QHash<quint64, QString> m_gatewayCallsInFlight; // retained until the operation callback completes
+    quint64 m_nextGatewayCallId = 0;
     QHash<QString, QJsonObject> m_sessionDiagnostics;
     Response handleSessionDiagnostics(const Request &req);
     bool localProviderHost() const;
@@ -1331,6 +1337,7 @@ private:
     bool isManagedNativeWorker(const SessionRow &row) const;
     QString nativeCompanionId(const SessionRow &row);
     std::optional<BotRow> nativeWorkerParent(const SessionRow &row);
+    std::optional<BotRow> conversationTaskParent(const SessionRow &row);
     Decision nativeWorkerParentPolicy(const SessionRow &row, const BotRow &parent, CanonicalAction action);
     std::optional<WorkspaceRoot> nativeWorkerWorkspace(const SessionRow &row, WorkspaceAccess access);
     bool localWorkspaceSession(const SessionRow &row);
@@ -1427,10 +1434,39 @@ private:
     void finishAction(const QString &id, const Response &result, int persistRetry = 0);
     QJsonObject actionForWorker(const ActionRow &action);
     bool claimNativeAction(const ActionRow &action, const QJsonObject &dispatchBinding = {});
+    bool revisionAdmissionBlocked(const QString &sessionId);
+    bool taskRevisionAuthorsValid(const WorkItem &task, bool verifyProof = true);
+    QString signConversationTask(const QString &owner, const QString &title, const QString &prompt,
+                                 const QString &actor, const QString &messageId) const;
+    bool conversationTaskAuthorValid(const WorkItem &task, bool verifyProof = true) const;
+    QString signTaskRevision(const WorkItem &task, qint64 revision, const QString &text, const QString &actor) const;
+    bool verifyTaskRevision(const WorkItem &task, const QJsonObject &revision) const;
+    struct CompanionConversation {
+        QString requestId, author, proof, text, botId, identityHash, brainType, model, provider, authRef, reply;
+        QPointer<Brain> brain;
+        bool failed = false;
+        QJsonObject memoryProofs;
+    };
+    QHash<QString, CompanionConversation> m_companionConversations;
+    QSet<Brain *> m_retiringCompanionBrains;
+    void retireCompanionBrain(Brain *brain);
+    bool startCompanionConversation(const SessionRow &row, const QString &text, const QString &messageId, QString *error);
+    void finishCompanionConversation(const QString &sessionId, bool cancelled = false);
+    bool revisionTreeQuiescent(const QString &root, bool allowRootBusy, QSet<QString> *tree, QString *reason,
+                               bool stoppingRoot = false);
+    struct LiveRevision {
+        QString taskId, sessionId, threadId, turnId, token;
+        qint64 revision = 0;
+    };
+    QHash<QString, LiveRevision> m_liveRevisions; // session -> one pending provider acknowledgment
+    QSet<QString> m_revisionRetryScheduled;
+    void onRevisionSteerResult(const QString &sessionId, const QString &token, const QString &status);
+    void tryApplyLiveRevision(const QString &sessionId, const QString &token, int attempts = 0);
+    void retryLiveRevisions();
     void cancelActionTask(const QString &sessionId);
     bool sendStructuredTurn(const QString &sessionId, const QJsonArray &events, QString *error = nullptr);
     bool enqueueStructuredEvent(const QString &sessionId, const QString &eventId, const QJsonObject &event);
-    bool structuredTurnReady(const QString &sessionId) const;
+    bool structuredTurnReady(const QString &sessionId);
     void finishStructuredTurn(const QString &sessionId);
     QHash<QString, QString> m_actionTasks;
     QHash<QString, QString> m_actionObjectives;
@@ -1577,6 +1613,16 @@ private:
     QTimer *m_queueTimer = nullptr;
     QTimer *m_proxmoxMailboxTimer = nullptr;
     QHash<QString, QString> m_queueItemBySession; // sessionId -> work item id
+    struct PendingTaskStop {
+        QString taskId;
+        QString finalStatus;
+        bool accepted = false;
+        bool providerFinished = false;
+        bool deferredFinal = false;
+    };
+    QHash<QString, PendingTaskStop> m_pendingTaskStops;
+    QHash<QString, QList<qint64>> m_workerCommunicationTimes;
+    void finishTaskStop(const QString &sessionId);
     void tickWorkQueue();
     NotifyService m_notify;
     // Sessions currently BLOCKED awaiting an injection-gate approval, mapped to
@@ -1588,6 +1634,10 @@ private:
         QString scheduleId;
         QString messageId;
         QString clientTimeZone;
+        QString queueId;
+        QString author;
+        QString proof;
+        QStringList imageHashes;
         QString actor; // authenticated sender retained across queue/restart
         bool replaceTaskScope = false;
         QJsonObject browserContext; // untrusted page metadata, separate from user intent
@@ -1596,6 +1646,8 @@ private:
     // Turns the user sent while the brain was still busy; flushed on turnFinished
     // so a fast follow-up is never rejected as "brain is busy".
     QHash<QString, HeldTurn> m_pendingTurns;
+    QSet<QString> m_flushingPendingTurns;
+    QSet<QString> m_recoveryHeldSessions;
     // Tool-loop guardrails (jarvis#76 item 4): the last ToolCall per session
     // (paired with its ToolResult), the per-session repeat window, and a
     // once-per-turn latch so the soft warn doesn't spam. Cleared on turn end /
@@ -1612,6 +1664,9 @@ private:
     // flushed), the deferred cancel must become a no-op — otherwise it would
     // kill the FRESH guardrail-response turn instead of the loop.
     QSet<QString> m_toolLoopStopping;
+    // Safety follow-ups have their own slot so they cannot replace a user's
+    // queued turn. The guardrail runs first, then the user turn is resumed.
+    QHash<QString, QString> m_toolLoopFollowups;
     // Sessions the USER stopped (session.cancel / take_over.cancel). A cancelled turn
     // still emits turnFinished (twice for CLI brains: once from cancel(), once when the
     // killed process reports exit), and onTurnFinished used to treat that like a normal
@@ -1900,7 +1955,15 @@ private:
     QJsonObject botPanel(const BotRow &b);
     QJsonObject botFaceJson(const BotRow &b);
     void syncHeldQueues();
+    bool persistPendingTurn(const QString &sessionId);
+    QJsonObject heldTurnPayload(const QString &sessionId, const HeldTurn &turn) const;
+    bool sealHeldTurn(const QString &sessionId, HeldTurn &turn);
+    std::optional<QString> verifiedHeldTurnActor(const QString &sessionId, const QJsonObject &data) const;
+    void notifyHeldTurnUnverified(const QString &sessionId, const QJsonObject &data);
+    QString pendingTurnToken(const QString &sessionId, const QString &raw) const;
+    void notifyPendingTurnChanged(const QString &sessionId);
     void restoreHeldQueues();
+    void reportStoppedPendingTurns();
     void applyTeamApproval(const QJsonObject &action, const QString &approvalId);
     QString askTeamApproval(const QString &sid, const QString &question, const QJsonObject &action, const QString &tool);
     QJsonArray proposeSpecialists(const QString &answers);
@@ -1963,8 +2026,19 @@ private:
     void noteTurnDone(const QString &sid, const NormalizedBrainEvent &ev);
     QJsonObject runBriefing(const QString &kind, const QString &nativeSession = {});
     Response ingestEvent(const Request &req);
+    qint64 publishTrustedGithubEvent(BusEvent event);
+    bool verifyTrustedGithubEvent(const BusEvent &event) const;
+    bool matchesInvestigationTask(const WorkItem &task, const BusEvent &event) const;
+    bool proactiveToolAllowed(const QString &sessionId, const QString &name, const QJsonObject &args);
     QList<BusEvent> githubWebhookEvents(const QString &ghEvent, const QString &delivery, const QJsonObject &j);
     void onBusPublished();
+    void processCompanionInvestigations();
+    void reportUnconfirmedInvestigations();
+    bool m_processingCompanionInvestigations = false;
+    QHash<QString, QPair<QString, qint64>> m_activeCompanionInvestigations;
+    QHash<QString, QString> m_activeInvestigationTasks;
+    QHash<QString, int> m_investigationStartSeq;
+    QSet<QString> m_investigationEvidenceRead;
     QJsonObject commandCenter();
     std::optional<Response> maybeProposeWrite(const Request &req);
 
@@ -2018,6 +2092,7 @@ public:
     std::optional<WorkspaceProcess> workerWorkspace(const SessionRow &row, const QString &requested,
                                                     const QString &taskId, QString *error);
     WorkspaceAccess approvedWorkerPath(const QString &parentSession, const QString &path);
+    std::optional<QString> workerWorkspaceRoot(const QString &parentSession, const QString &rootId);
     void revalidateWorkerWorkspaces();
     QHash<QString, WorkspaceProcess> m_workerMounts;
     void configureDesktopWorkspaces(const QString &sessionId,

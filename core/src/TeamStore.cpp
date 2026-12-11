@@ -233,6 +233,16 @@ bool TeamStore::migrate()
         // deliberate restriction. Preserve both until the user reviews them.
         QStringLiteral("ALTER TABLE bots ADD COLUMN stage_source TEXT NOT NULL DEFAULT 'legacy'"),
     });
+    // Both features shipped independently as version 4. Version 5 repairs
+    // either prior database shape as well as fresh installations.
+    mig.addStep(5, QStringLiteral("reconcile companion preferences and security stage"), [](QSqlDatabase &db, QString *err) {
+        return SchemaMigrator::addColumnIfMissing(db, QStringLiteral("bots"), QStringLiteral("stage_source"),
+                   QStringLiteral("TEXT NOT NULL DEFAULT 'legacy'"), err)
+            && SchemaMigrator::exec(db, QStringLiteral("CREATE TABLE IF NOT EXISTS companion_preferences (bot_id TEXT PRIMARY KEY, preferences TEXT NOT NULL)"), err);
+    });
+    mig.addStep(6, QStringLiteral("retain emergency-stopped queued turns"), QStringList{
+        QStringLiteral("CREATE TABLE IF NOT EXISTS stopped_pending_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, value TEXT NOT NULL, reported INTEGER NOT NULL DEFAULT 0)")
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -245,6 +255,98 @@ QString TeamStore::newBotId()
     for (char &c : rnd)
         c = char(QRandomGenerator::system()->bounded(256));
     return QStringLiteral("b_") + QString::fromLatin1(rnd.toHex());
+}
+
+QJsonObject TeamStore::companionPreferences(const QString &botId)
+{
+    return companionPreferencesChecked(botId).value_or(QJsonObject{});
+}
+
+std::optional<QJsonObject> TeamStore::companionPreferencesChecked(const QString &botId)
+{
+    const auto owner = bot(botId);
+    if (!owner || owner->kind == QStringLiteral("worker"))
+        return std::nullopt;
+    QJsonObject result{{QStringLiteral("proactivity"), QStringLiteral("proactive")},
+                       {QStringLiteral("progress"), QStringLiteral("milestones")},
+                       {QStringLiteral("style"), QStringLiteral("natural")},
+                       {QStringLiteral("conversation_while_working"), QStringLiteral("on")},
+                       {QStringLiteral("investigation_budget"), QStringLiteral("standard")},
+                       {QStringLiteral("github_events"), owner->kind == QStringLiteral("executive")
+                           ? QStringLiteral("on") : QStringLiteral("off")}};
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT preferences FROM companion_preferences WHERE bot_id=?"));
+    q.addBindValue(owner->id);
+    if (!q.exec()) return std::nullopt;
+    if (q.next()) {
+        QJsonParseError error;
+        const auto document = QJsonDocument::fromJson(q.value(0).toByteArray(), &error);
+        if (error.error != QJsonParseError::NoError || !document.isObject()) return std::nullopt;
+        const auto stored = document.object();
+        for (auto it = stored.begin(); it != stored.end(); ++it)
+            result.insert(it.key(), it.value());
+    }
+    return result;
+}
+
+bool TeamStore::setCompanionPreferences(const QString &botId, const QJsonObject &patch)
+{
+    for (auto it = patch.begin(); it != patch.end(); ++it) {
+        if (!it.value().isString())
+            return false;
+        const QString value = it.value().toString();
+        const QStringList allowed = it.key() == QStringLiteral("proactivity")
+            ? QStringList{QStringLiteral("reactive"), QStringLiteral("proactive"), QStringLiteral("highly_proactive")}
+            : it.key() == QStringLiteral("progress")
+            ? QStringList{QStringLiteral("minimal"), QStringLiteral("milestones"), QStringLiteral("frequent")}
+            : it.key() == QStringLiteral("style")
+            ? QStringList{QStringLiteral("natural"), QStringLiteral("concise"), QStringLiteral("technical"), QStringLiteral("casual")}
+            : (it.key() == QStringLiteral("github_events") || it.key() == QStringLiteral("conversation_while_working"))
+            ? QStringList{QStringLiteral("on"), QStringLiteral("off")}
+            : it.key() == QStringLiteral("investigation_budget")
+            ? QStringList{QStringLiteral("low"), QStringLiteral("standard")}
+            : QStringList{};
+        if (!allowed.contains(value))
+            return false;
+    }
+    if (!QSqlQuery(m_db).exec(QStringLiteral("BEGIN IMMEDIATE")))
+        return false;
+    const auto owner = bot(botId);
+    if (!owner || owner->kind == QStringLiteral("worker")) {
+        m_db.rollback();
+        return false;
+    }
+    const auto current = companionPreferencesChecked(owner->id);
+    if (!current) {
+        m_db.rollback();
+        return false;
+    }
+    QJsonObject merged = *current;
+    for (auto it = patch.begin(); it != patch.end(); ++it)
+        merged.insert(it.key(), it.value());
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT INTO companion_preferences(bot_id,preferences) VALUES(?,?) "
+                             "ON CONFLICT(bot_id) DO UPDATE SET preferences=excluded.preferences"));
+    q.addBindValue(owner->id);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(merged).toJson(QJsonDocument::Compact)));
+    if (!q.exec() || !m_db.commit()) {
+        m_db.rollback();
+        return false;
+    }
+    return true;
+}
+
+QString TeamStore::companionCommunicationGuidance(const QString &botId)
+{
+    const auto prefs = companionPreferences(botId);
+    if (prefs.isEmpty())
+        return {};
+    return QStringLiteral("Communication preferences: progress updates %1; style %2. "
+                          "Communicate naturally in your own personality. Give meaningful results, "
+                          "essential blockers, security warnings and approval requests even when updates are minimal. "
+                          "Avoid narrating routine individual operations. Preferences never grant authority; "
+                          "follow existing policy and task scope.")
+        .arg(prefs.value(QStringLiteral("progress")).toString(), prefs.value(QStringLiteral("style")).toString());
 }
 
 BotRow TeamStore::ensureExecutive()
@@ -333,10 +435,17 @@ bool TeamStore::setArchived(const QString &id, bool archived)
 
 int TeamStore::activeWorkers(const QString &parentId)
 {
+    return activeWorkersChecked(parentId).value_or(0);
+}
+
+std::optional<int> TeamStore::activeWorkersChecked(const QString &parentId)
+{
+    if (!isOpen() || parentId.isEmpty()) return std::nullopt;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("SELECT COUNT(*) FROM bots WHERE kind='worker' AND parent_id=? AND archived=0"));
     q.addBindValue(parentId);
-    return q.exec() && q.next() ? q.value(0).toInt() : 0;
+    if (!q.exec() || !q.next()) return std::nullopt;
+    return q.value(0).toInt();
 }
 
 bool TeamStore::bindSession(const QString &sessionId, const QString &botId, const QString &role)
@@ -709,23 +818,123 @@ QVector<PriorityHold> TeamStore::holds(const QString &target, qint64 nowMs)
     return out;
 }
 
-void TeamStore::putHeld(const QString &kind, const QString &key, const QJsonObject &value)
+bool TeamStore::putHeld(const QString &kind, const QString &key, const QJsonObject &value)
 {
+    if (!isOpen())
+        return false;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("INSERT OR REPLACE INTO held (kind, key, value) VALUES (?,?,?)"));
     q.addBindValue(kind);
     q.addBindValue(key);
     q.addBindValue(QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact)));
-    q.exec();
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return true;
 }
 
-void TeamStore::dropHeld(const QString &kind, const QString &key)
+bool TeamStore::dropHeld(const QString &kind, const QString &key)
 {
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral("DELETE FROM held WHERE kind=? AND key=?"));
     q.addBindValue(kind);
     q.addBindValue(key);
-    q.exec();
+    return q.exec();
+}
+
+bool TeamStore::quarantinePendingTurns()
+{
+    if (!isOpen() || !QSqlQuery(m_db).exec(QStringLiteral("BEGIN IMMEDIATE"))) return false;
+    QSqlQuery q(m_db);
+    if (!q.exec(QStringLiteral("INSERT INTO stopped_pending_turns(session_id,value) SELECT key,value FROM held WHERE kind='pending_turn'")) ||
+        !q.exec(QStringLiteral("DELETE FROM held WHERE kind='pending_turn'")) || !m_db.commit()) {
+        m_db.rollback();
+        return false;
+    }
+    return true;
+}
+
+std::optional<QVector<QPair<qint64, QString>>> TeamStore::unreportedStoppedTurns()
+{
+    if (!isOpen()) return std::nullopt;
+    QSqlQuery q(m_db);
+    if (!q.exec(QStringLiteral("SELECT id,session_id FROM stopped_pending_turns WHERE reported=0 ORDER BY id")))
+        return std::nullopt;
+    QVector<QPair<qint64, QString>> result;
+    while (q.next()) result.append(qMakePair(q.value(0).toLongLong(), q.value(1).toString()));
+    return result;
+}
+
+bool TeamStore::markStoppedTurnReported(qint64 id)
+{
+    if (!isOpen() || id <= 0) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE stopped_pending_turns SET reported=1 WHERE id=? AND reported=0"));
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
+std::optional<bool> TeamStore::heldExists(const QString &kind, const QString &key)
+{
+    if (!isOpen())
+        return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM held WHERE kind=? AND key=?"));
+    q.addBindValue(kind);
+    q.addBindValue(key);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return std::nullopt;
+    }
+    return q.next();
+}
+
+bool TeamStore::heldEquals(const QString &kind, const QString &key, const QJsonObject &expected)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM held WHERE kind=? AND key=? AND value=?"));
+    q.addBindValue(kind);
+    q.addBindValue(key);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(expected).toJson(QJsonDocument::Compact)));
+    return q.exec() && q.next();
+}
+
+bool TeamStore::readHeldRaw(const QString &kind, const QString &key, QString *value, bool *found)
+{
+    if (!isOpen() || !value || !found)
+        return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT value FROM held WHERE kind=? AND key=?"));
+    q.addBindValue(kind);
+    q.addBindValue(key);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    *found = q.next();
+    *value = *found ? q.value(0).toString() : QString();
+    return true;
+}
+
+bool TeamStore::dropHeldIfRawEquals(const QString &kind, const QString &key, const QString &expected)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("DELETE FROM held WHERE kind=? AND key=? AND value=?"));
+    q.addBindValue(kind);
+    q.addBindValue(key);
+    q.addBindValue(expected);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
+bool TeamStore::dropHeldIfEquals(const QString &kind, const QString &key, const QJsonObject &expected)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("DELETE FROM held WHERE kind=? AND key=? AND value=?"));
+    q.addBindValue(kind);
+    q.addBindValue(key);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(expected).toJson(QJsonDocument::Compact)));
+    return q.exec() && q.numRowsAffected() == 1;
 }
 
 QVector<QPair<QString, QJsonObject>> TeamStore::held(const QString &kind)

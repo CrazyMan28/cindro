@@ -54,6 +54,7 @@ class Bridge : public QObject
 
     Q_PROPERTY(bool connected READ isConnected NOTIFY connectedChanged)
     Q_PROPERTY(QString sessionId READ sessionId NOTIFY sessionIdChanged)
+    Q_PROPERTY(QVariantMap pendingTurn READ pendingTurn NOTIFY pendingTurnChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     // E05.05: messages typed while the server is unreachable, held on this device
     // and sent once (same request_id) after reconnecting.
@@ -184,6 +185,7 @@ public:
     QString sessionBrain() const { return m_sessionBrain; }
     QString sessionModel() const { return m_sessionModel; }
     QString sessionId() const { return m_sessionId; }
+    QVariantMap pendingTurn() const { return m_pendingTurn; }
     QString status() const { return m_status; }
     QString agentMode() const { return m_agentMode; }
     bool browserReady() const { return m_connected && !m_sessionId.isEmpty(); }
@@ -236,6 +238,8 @@ public:
     // vision content array).
     Q_INVOKABLE void sendMessageWithImages(const QString &text,
                                            const QVariantList &images);
+    Q_INVOKABLE void refreshPendingTurn();
+    Q_INVOKABLE void cancelPendingTurn(const QString &token);
     // Explicit human scope replacement is attached to this exact outbox item.
     Q_INVOKABLE void sendMessageWithTaskScope(const QString &text, const QVariantList &images,
                                              bool replaceTaskScope);
@@ -606,6 +610,7 @@ public:
     QString actionHistoryError() const { return m_actionHistoryError; }
     Q_INVOKABLE void refreshActionHistory();
     Q_INVOKABLE void cancelAction(const QString &actionId);
+    Q_INVOKABLE void reviewUncertainAction(const QString &actionId);
     Q_INVOKABLE QVariantMap cachedAction(const QString &actionId) const;
     Q_INVOKABLE void inspectAction(const QString &actionId);
     // the effective Simple/Detailed level for one screen (override > global)
@@ -616,6 +621,8 @@ public:
                                    const QString &clientSecret = QString());
     // action: hold | resume | retry | cancel. Refreshes the list after.
     Q_INVOKABLE void taskAction(const QString &action, const QString &id);
+    Q_INVOKABLE void taskReconcile(const QString &id);
+    Q_INVOKABLE void taskRevise(const QString &id, int revision, const QString &text);
     // affinity: "" (any) | server | laptop | phone
     Q_INVOKABLE void taskReassign(const QString &id, const QString &affinity);
     Q_INVOKABLE void taskCreate(const QString &title, const QString &prompt);
@@ -942,11 +949,13 @@ signals:
     void pairingResult(bool ok, const QString &message);
     void outboxChanged();
     void sessionIdChanged();
+    void pendingTurnChanged();
     void statusChanged();
     void agentModeChanged();
 
     // A NormalizedBrainEvent (Contract B) for a session, with session_id folded in.
     void sessionEvent(const QVariantMap &event);
+    void sendDisposition(const QString &sessionId, const QString &disposition, const QString &error);
 
     // Result of model.list.
     void modelsListed(const QString &brain, const QStringList &models);
@@ -1410,6 +1419,7 @@ private:
     bool handleRemoteHandshake(const QJsonObject &obj);
     int m_idCounter = 0;
     QString m_sessionId;
+    QVariantMap m_pendingTurn;
     QString m_onboardingSession;
     QString m_status = QStringLiteral("disconnected");
     // A chat message typed before any session existed; the auto-created session's

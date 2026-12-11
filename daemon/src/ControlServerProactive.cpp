@@ -7,8 +7,10 @@
 #include "ControlServer.h"
 
 #include "jarvis/Brain.h"
+#include "jarvis/ActionCanon.h"
 #include "jarvis/Config.h"
 #include "jarvis/DataPaths.h"
+#include "jarvis/Redactor.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -16,14 +18,27 @@
 #include <QJsonDocument>
 #include <QMessageAuthenticationCode>
 #include <QSaveFile>
+#include <QScopedValueRollback>
+#include <QRegularExpression>
 #include <QTimeZone>
 #include <QTimer>
+#include <sodium.h>
 
 namespace jarvis {
 
 namespace {
 bool isHuman(const QString &a) { return a == QStringLiteral("admin") || a.startsWith(QStringLiteral("device:")); }
 QString str(const QJsonObject &o, const char *k) { return o.value(QString::fromLatin1(k)).toString(); }
+
+QByteArray githubEventAttestation(const BusEvent &event)
+{
+    QJsonObject payload = event.payload;
+    payload.remove(QStringLiteral("_cindro_attestation"));
+    return QJsonDocument(QJsonObject{{QStringLiteral("domain"), QStringLiteral("cindro.github-event.v1")},
+        {QStringLiteral("source"), event.source}, {QStringLiteral("kind"), event.kind},
+        {QStringLiteral("key"), event.key}, {QStringLiteral("subject"), event.subject},
+        {QStringLiteral("payload"), payload}, {QStringLiteral("timestamp"), event.ts}}).toJson(QJsonDocument::Compact);
+}
 
 QString videoResource(const QString &name)
 {
@@ -121,6 +136,9 @@ void ControlServer::initProactive()
         if (!m_proactive.retireSessionlessProposals(QStringLiteral("skill"), legacy))
             qWarning("jarvisd: could not retire legacy video skill seed proposals");
     }
+    // A claimed wake may have reached the provider before a crash. Never retry
+    // it automatically; retain a durable notice until the conversation records it.
+    m_proactive.recoverInvestigations();
     QFile f(Config::configDir() + QStringLiteral("/proactive.json"));
     m_proactiveCfg = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
     // Older Core saved its ambient zone even when the user edited an unrelated
@@ -137,9 +155,14 @@ void ControlServer::initProactive()
     for (auto it = def.begin(); it != def.end(); ++it)
         if (!m_proactiveCfg.contains(it.key()))
             m_proactiveCfg.insert(it.key(), it.value());
+    // Existing events predate this subscriber and must not cause a burst of
+    // unsolicited work when the feature is first enabled.
+    for (const auto &bot : m_team.bots(false, false))
+        m_proactive.initializeInvestigationCursor(bot.id);
+    QTimer::singleShot(0, this, [this] { reportUnconfirmedInvestigations(); });
     auto *t = new QTimer(this);
     t->setInterval(10000);
-    connect(t, &QTimer::timeout, this, [this] { deliverNotifications(); });
+    connect(t, &QTimer::timeout, this, [this] { deliverNotifications(); processCompanionInvestigations(); });
     t->start();
     auto *dg = new QTimer(this);
     dg->setInterval(60000);
@@ -436,6 +459,97 @@ QJsonObject ControlServer::runBriefing(const QString &kind, const QString &nativ
 }
 
 // ---- webhook ingest (E15.08 / E45.11) ------------------------------------------
+qint64 ControlServer::publishTrustedGithubEvent(BusEvent event)
+{
+    if (event.source != QStringLiteral("github") || event.key.isEmpty()) return 0;
+    event.subject = event.subject.left(300);
+    if (event.ts <= 0) event.ts = QDateTime::currentMSecsSinceEpoch();
+    event.payload.remove(QStringLiteral("_cindro_attestation"));
+    const QByteArray signature = m_deviceReg.signWithIdentity(githubEventAttestation(event));
+    if (!signature.isEmpty())
+        event.payload.insert(QStringLiteral("_cindro_attestation"), QString::fromLatin1(signature.toBase64()));
+    // Notifications still work if identity signing is unavailable; an unsigned
+    // event is never allowed to start an autonomous investigation.
+    return m_proactive.publish(event);
+}
+
+bool ControlServer::verifyTrustedGithubEvent(const BusEvent &event) const
+{
+    const QByteArray signature = QByteArray::fromBase64(event.payload.value(QStringLiteral("_cindro_attestation")).toString().toLatin1());
+    const QByteArray key = m_deviceReg.identityPublicKey();
+    const QByteArray bytes = githubEventAttestation(event);
+    return signature.size() == crypto_sign_BYTES && key.size() == crypto_sign_PUBLICKEYBYTES &&
+        crypto_sign_verify_detached(reinterpret_cast<const unsigned char *>(signature.constData()),
+            reinterpret_cast<const unsigned char *>(bytes.constData()), static_cast<unsigned long long>(bytes.size()),
+            reinterpret_cast<const unsigned char *>(key.constData())) == 0;
+}
+
+bool ControlServer::matchesInvestigationTask(const WorkItem &task, const BusEvent &event) const
+{
+    const QJsonObject record = task.spec.value(QStringLiteral("proactive_event")).toObject();
+    return task.type == QStringLiteral("agent") &&
+        task.idempotencyKey == QStringLiteral("companion-event:%1:%2").arg(task.ownerAgent).arg(event.seq) &&
+        record.value(QStringLiteral("source")) == event.source &&
+        record.value(QStringLiteral("sequence")).toInteger() == event.seq &&
+        record.value(QStringLiteral("kind")) == event.kind &&
+        record.value(QStringLiteral("repo")) == event.payload.value(QStringLiteral("repo")) &&
+        record.value(QStringLiteral("sha")) == event.payload.value(QStringLiteral("sha")) &&
+        record.value(QStringLiteral("number")) == event.payload.value(QStringLiteral("number"));
+}
+
+bool ControlServer::proactiveToolAllowed(const QString &sessionId, const QString &name, const QJsonObject &args)
+{
+    const auto intent = effectiveIntent(sessionId);
+    const QJsonObject scope = intent.proactiveScope;
+    const auto active = m_activeCompanionInvestigations.constFind(sessionId);
+    if (scope.isEmpty() && active == m_activeCompanionInvestigations.constEnd()) return true;
+    if (scope.isEmpty() || active == m_activeCompanionInvestigations.constEnd() ||
+        intent.trigger != QStringLiteral("event") || active->first != scope.value(QStringLiteral("bot")).toString() ||
+        active->second != scope.value(QStringLiteral("event_seq")).toInteger() ||
+        m_activeInvestigationTasks.value(sessionId) != scope.value(QStringLiteral("task_id")).toString()) return false;
+    const auto bot = m_team.bot(active->first);
+    const auto session = m_store.get(sessionId);
+    const auto prefs = m_team.companionPreferencesChecked(active->first);
+    const auto event = m_proactive.event(active->second);
+    const auto connection = m_broker.connection(QStringLiteral("github"));
+    const auto task = m_kanban.get(scope.value(QStringLiteral("task_id")).toString());
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!bot || bot->archived || !session || session->standingBotId != bot->id || intent.actor != bot->id ||
+        !task || task->status != QStringLiteral("running") || task->sessionId != sessionId || task->ownerAgent != bot->id ||
+        !event || !matchesInvestigationTask(*task, *event) ||
+        scope.value(QStringLiteral("task_fingerprint")).toString() != ActionCanon::hash(QJsonArray{
+            task->id, task->ownerAgent, task->sessionId, task->title, task->prompt, task->type,
+            task->priority, task->spec, task->budget, task->idempotencyKey}) ||
+        !prefs || !event || !connection || connection->status != QStringLiteral("connected") ||
+        (prefs->value(QStringLiteral("proactivity")) != QStringLiteral("proactive") &&
+         prefs->value(QStringLiteral("proactivity")) != QStringLiteral("highly_proactive")) ||
+        prefs->value(QStringLiteral("github_events")) != QStringLiteral("on") ||
+        !m_broker.refusal(bot->id, QStringLiteral("github.read")).isEmpty() ||
+        connection->account != scope.value(QStringLiteral("account")).toString() ||
+        connection->created != scope.value(QStringLiteral("connection_since")).toInteger() ||
+        event->source != QStringLiteral("github") || event->ts <= 0 || event->ts > now + 60000 ||
+        now - event->ts > 6LL * 60 * 60 * 1000 || !verifyTrustedGithubEvent(*event) ||
+        event->kind != scope.value(QStringLiteral("kind")).toString() ||
+        event->payload.value(QStringLiteral("repo")) != scope.value(QStringLiteral("repo")) ||
+        event->payload.value(QStringLiteral("sha")) != scope.value(QStringLiteral("sha")) ||
+        event->payload.value(QStringLiteral("number")) != scope.value(QStringLiteral("number"))) return false;
+    const QString repo = scope.value(QStringLiteral("repo")).toString();
+    bool watched = false;
+    for (const auto &entry : connection->config.value(QStringLiteral("watch_repos")).toArray())
+        if (entry.isString() && entry.toString().compare(repo, Qt::CaseInsensitive) == 0) watched = true;
+    if (!watched || args.value(QStringLiteral("repo")).toString() != repo) return false;
+    if (event->kind == QStringLiteral("github.check.failed") && name == QStringLiteral("native__github_checks")) {
+        static const QRegularExpression sha(QStringLiteral(R"(\A[0-9a-f]{40}\z)"));
+        const QString head = scope.value(QStringLiteral("sha")).toString();
+        return sha.match(head).hasMatch() && args.value(QStringLiteral("sha")).toString() == head;
+    }
+    if (event->kind == QStringLiteral("github.issue.assigned") && name == QStringLiteral("native__github_issue")) {
+        const qint64 number = scope.value(QStringLiteral("number")).toInteger();
+        return number > 0 && args.value(QStringLiteral("number")).toInteger() == number;
+    }
+    return false;
+}
+
 Response ControlServer::ingestEvent(const Request &req)
 {
     const QJsonObject p = req.params;
@@ -471,7 +585,7 @@ Response ControlServer::ingestEvent(const Request &req)
         const QList<BusEvent> evs = githubWebhookEvents(ghEvent, delivery, j);
         int fresh = 0;
         for (const BusEvent &e : evs)
-            if (m_proactive.publish(e) > 0)
+            if (publishTrustedGithubEvent(e) > 0)
                 ++fresh;
         onBusPublished();
         return Response::success(req.id, QJsonObject{{QStringLiteral("accepted"), true},
@@ -507,7 +621,7 @@ QList<BusEvent> ControlServer::githubWebhookEvents(const QString &ghEvent, const
         if (concl == QStringLiteral("failure") || concl == QStringLiteral("timed_out"))
             out << BusEvent{0, QStringLiteral("github"), QStringLiteral("github.check.failed"),
                             QStringLiteral("gh:check:%1:%2").arg(cr.value(QStringLiteral("id")).toVariant().toString(), concl),
-                            str(cr, "name"), QJsonObject{{QStringLiteral("repo"), repo}, {QStringLiteral("conclusion"), concl},
+                            str(cr, "name"), QJsonObject{{QStringLiteral("repo"), repo}, {QStringLiteral("sha"), cr.value(QStringLiteral("head_sha"))}, {QStringLiteral("conclusion"), concl},
                                                          {QStringLiteral("url"), cr.value(QStringLiteral("html_url"))}}, 0};
     }
     if (out.isEmpty() && !delivery.isEmpty())
@@ -530,6 +644,182 @@ void ControlServer::onBusPublished()
             notifyUser(QStringLiteral("exec"), QStringLiteral("events"), QStringLiteral("low"), e.subject,
                        e.payload.value(QStringLiteral("repo")).toString(), e.toJson(), QStringLiteral("bus:%1").arg(e.key));
         m_proactive.ack(QStringLiteral("notifier"), e.seq);
+    }
+    processCompanionInvestigations();
+}
+
+void ControlServer::processCompanionInvestigations()
+{
+    if (m_processingCompanionInvestigations || m_shuttingDown || !m_proactive.isOpen() ||
+        !m_team.isOpen() || !m_kanban.isOpen() || !m_actions.isOpen())
+        return;
+    QScopedValueRollback processing(m_processingCompanionInvestigations, true);
+    reportUnconfirmedInvestigations();
+    if (m_emergency.isEngaged()) return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const bool quiet = ProactiveStore::quietUntil(deliveryPolicy(), now) > now;
+    const auto allowedEvent = [this](const BotRow &bot, const QJsonObject &prefs, const BusEvent &event) {
+        const QString level = prefs.value(QStringLiteral("proactivity")).toString();
+        const qint64 currentTime = QDateTime::currentMSecsSinceEpoch();
+        if ((level != QStringLiteral("proactive") && level != QStringLiteral("highly_proactive")) ||
+            prefs.value(QStringLiteral("github_events")).toString() != QStringLiteral("on") ||
+            event.ts <= 0 || event.ts > currentTime + 60000 || currentTime - event.ts > 6LL * 60 * 60 * 1000 ||
+            event.source != QStringLiteral("github") ||
+            (event.kind != QStringLiteral("github.check.failed") && event.kind != QStringLiteral("github.issue.assigned")) ||
+            !verifyTrustedGithubEvent(event) ||
+            !m_broker.refusal(bot.id, QStringLiteral("github.read")).isEmpty())
+            return false;
+        const QString repo = event.payload.value(QStringLiteral("repo")).toString();
+        static const QRegularExpression validRepo(QStringLiteral("\\A[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}\\z"));
+        const auto connection = m_broker.connection(QStringLiteral("github"));
+        if (!connection || !validRepo.match(repo).hasMatch()) return false;
+        for (const auto &entry : connection->config.value(QStringLiteral("watch_repos")).toArray())
+            if (entry.isString() && entry.toString().compare(repo, Qt::CaseInsensitive) == 0)
+                return true;
+        return false;
+    };
+    for (const BotRow &bot : m_team.bots(false, false)) {
+        if (!m_proactive.initializeInvestigationCursor(bot.id)) continue;
+        const QString consumer = QStringLiteral("companion:") + bot.id;
+        const auto checkedPrefs = m_team.companionPreferencesChecked(bot.id);
+        if (!checkedPrefs) continue;
+        const QJsonObject prefs = *checkedPrefs;
+        for (const BusEvent &event : m_proactive.read(consumer, 32)) {
+            if (allowedEvent(bot, prefs, event) && !m_proactive.reserveInvestigation(bot.id, event.seq, now))
+                break; // full or unavailable: leave the cursor for a later retry
+            if (!m_proactive.ack(consumer, event.seq)) break;
+        }
+        for (qint64 sequence : m_proactive.pendingInvestigations(bot.id)) {
+            const auto event = m_proactive.event(sequence);
+            if (!event) break; // unavailable or corrupt: fail closed without consuming it
+            if (!allowedEvent(bot, prefs, *event)) {
+                m_proactive.dismissInvestigation(bot.id, sequence);
+                continue;
+            }
+            if (quiet) break;
+            QString err;
+            const QString sid = ensureStanding(bot.id, &err);
+            const auto session = m_store.get(sid);
+            const auto workers = m_team.activeWorkersChecked(bot.id);
+            const auto tasks = m_kanban.hasOpenTaskForOwner(bot.id);
+            const auto continuations = m_actions.continuationWorkExists(sid);
+            if (sid.isEmpty() || !session || session->standingBotId != bot.id || session->state != QStringLiteral("idle") ||
+                !workers || *workers != 0 || !tasks || *tasks || !continuations || *continuations ||
+                !structuredTurnReady(sid) ||
+                !admitWork(QStringLiteral("background"), bot.id, QStringLiteral("Proactive investigation"), nullptr).admit)
+                break;
+            const auto policyPermits = [this, &sid, &event](const SessionRow &row) {
+                const QString method = event->kind == QStringLiteral("github.check.failed")
+                    ? QStringLiteral("github.checks.read") : QStringLiteral("github.issues.read");
+                const QString repo = event->payload.value(QStringLiteral("repo")).toString();
+                auto action = nativeToolAction(row, method, {{QStringLiteral("repo"), repo}});
+                action.source = QStringLiteral("event");
+                action.target = QStringLiteral("repo:") + repo;
+                action.verifiedNativeScope = false;
+                return decideAction(action, sid, true).decision == QStringLiteral("allow");
+            };
+            if (!policyPermits(*session)) {
+                m_proactive.dismissInvestigation(bot.id, sequence);
+                continue;
+            }
+            const bool highly = prefs.value(QStringLiteral("proactivity")).toString() == QStringLiteral("highly_proactive");
+            const QString budget = prefs.value(QStringLiteral("investigation_budget")).toString();
+            if (budget != QStringLiteral("low") && budget != QStringLiteral("standard")) break;
+            const int dailyLimit = budget == QStringLiteral("low") ? 1 : (highly ? 8 : 3);
+            const auto claim = m_proactive.claimInvestigation(bot.id, sequence, now, dailyLimit,
+                highly ? 15LL * 60 * 1000 : 60LL * 60 * 1000);
+            if (claim != ProactiveStore::WakeClaim::Claimed) break;
+            // Claim is durable before the provider call. A crash or ambiguous
+            // send is never automatically replayed as another investigation.
+            const auto freshBot = m_team.bot(bot.id);
+            const auto freshPrefs = m_team.companionPreferencesChecked(bot.id);
+            const auto liveWorkers = m_team.activeWorkersChecked(bot.id);
+            const auto liveTasks = m_kanban.hasOpenTaskForOwner(bot.id);
+            const auto liveContinuations = m_actions.continuationWorkExists(sid);
+            const auto liveSession = m_store.get(sid);
+            if (!freshBot || freshBot->archived || !freshPrefs || !allowedEvent(*freshBot, *freshPrefs, *event) ||
+                freshPrefs->value(QStringLiteral("investigation_budget")) != prefs.value(QStringLiteral("investigation_budget")) ||
+                freshPrefs->value(QStringLiteral("proactivity")) != prefs.value(QStringLiteral("proactivity")) ||
+                !liveSession || liveSession->standingBotId != bot.id || liveSession->state != QStringLiteral("idle") ||
+                !liveWorkers || *liveWorkers || !liveTasks || *liveTasks || !liveContinuations || *liveContinuations ||
+                ProactiveStore::quietUntil(deliveryPolicy(), QDateTime::currentMSecsSinceEpoch()) > QDateTime::currentMSecsSinceEpoch() ||
+                !structuredTurnReady(sid) || !policyPermits(*liveSession)) {
+                m_audit.record(QStringLiteral("companion.investigation"), false, QStringLiteral("low"),
+                               QStringLiteral("Event claim held because authorization or work changed"), sid);
+                m_proactive.abandonInvestigationClaim(bot.id, sequence);
+                break;
+            }
+            QJsonObject data{{QStringLiteral("type"), QStringLiteral("companion.investigation")},
+                             {QStringLiteral("source"), QStringLiteral("github")},
+                             {QStringLiteral("kind"), event->kind},
+                             {QStringLiteral("body"), Redactor::redact(event->subject).left(300)},
+                             {QStringLiteral("repo"), event->payload.value(QStringLiteral("repo"))}};
+            static const QRegularExpression sha(QStringLiteral(R"(\A[0-9a-f]{40}\z)"));
+            const QString head = event->payload.value(QStringLiteral("sha")).toString();
+            if (sha.match(head).hasMatch()) data.insert(QStringLiteral("sha"), head);
+            const int number = event->payload.value(QStringLiteral("number")).toInt();
+            if (number > 0) data.insert(QStringLiteral("number"), number);
+            TaskSpec task;
+            task.title = event->kind == QStringLiteral("github.check.failed")
+                ? QStringLiteral("Investigate failed GitHub check") : QStringLiteral("Investigate assigned GitHub issue");
+            task.prompt = QStringLiteral("Retrieve the authorized GitHub event evidence and report the finding or any limitation.");
+            task.ownerAgent = bot.id;
+            task.idempotencyKey = QStringLiteral("companion-event:%1:%2").arg(bot.id).arg(sequence);
+            task.spec = {{QStringLiteral("proactive_event"), QJsonObject{
+                {QStringLiteral("source"), QStringLiteral("github")}, {QStringLiteral("sequence"), sequence},
+                {QStringLiteral("kind"), event->kind}, {QStringLiteral("repo"), event->payload.value(QStringLiteral("repo"))},
+                {QStringLiteral("sha"), event->payload.value(QStringLiteral("sha"))},
+                {QStringLiteral("number"), event->payload.value(QStringLiteral("number"))}}},
+                {QStringLiteral("completion_criteria"), QStringLiteral("Retrieve the authorized evidence and report the finding; otherwise the outcome is unconfirmed.")}};
+            task.budget = {{QStringLiteral("provider_turns"), 1}, {QStringLiteral("wake_limit"), dailyLimit}};
+            bool existed = false;
+            const QString taskId = m_kanban.createRunningInvestigation(task, sid, &existed);
+            if (taskId.isEmpty() || existed) {
+                m_proactive.finishInvestigation(bot.id, sequence, false);
+                reportUnconfirmedInvestigations();
+                break;
+            }
+            broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), taskId}});
+            data.insert(QStringLiteral("task_id"), taskId);
+            data.insert(QStringLiteral("objective"), task.prompt);
+            data.insert(QStringLiteral("completion_criteria"), task.spec.value(QStringLiteral("completion_criteria")));
+            m_activeCompanionInvestigations.insert(sid, qMakePair(bot.id, sequence));
+            m_activeInvestigationTasks.insert(sid, taskId);
+            const bool sent = sendStructuredTurn(sid, QJsonArray{data}, &err);
+            if (!sent && m_activeCompanionInvestigations.remove(sid)) {
+                m_activeInvestigationTasks.remove(sid);
+                m_investigationStartSeq.remove(sid);
+                m_investigationEvidenceRead.remove(sid);
+                if (m_kanban.finishRunningInvestigation(taskId, sid, {}, false))
+                    broadcastAdminEvent(QStringLiteral("task.changed"), {{QStringLiteral("id"), taskId}});
+                m_proactive.finishInvestigation(bot.id, sequence, false);
+                reportUnconfirmedInvestigations();
+            }
+            m_audit.record(QStringLiteral("companion.investigation"), sent, QStringLiteral("low"),
+                sent ? QStringLiteral("Started a bounded GitHub event investigation") : Redactor::redact(err).left(160), sid);
+            break; // at most one per bot per pass; the durable budget governs later passes
+        }
+    }
+}
+
+void ControlServer::reportUnconfirmedInvestigations()
+{
+    if (!m_proactive.isOpen() || !m_team.isOpen() || !m_store.isOpen()) return;
+    for (const auto &[bot, sequence] : m_proactive.unreportedInvestigations()) {
+        QString sid = m_team.standingSession(bot);
+        if (sid.isEmpty() || !m_store.get(sid)) sid = m_team.standingSession(QStringLiteral("exec"));
+        if (sid.isEmpty() || !m_store.get(sid)) continue;
+        const QString id = QStringLiteral("proactive-recovery:") + bot + QLatin1Char(':') + QString::number(sequence);
+        const auto exists = m_store.userMessageExists(sid, id);
+        if (!exists) continue;
+        if (!*exists) {
+            auto event = NormalizedBrainEvent::message(QStringLiteral("assistant"), QStringLiteral(
+                "A background investigation was interrupted. Its outcome is unconfirmed; check the work before retrying."));
+            event.fields.insert(QStringLiteral("source"), QStringLiteral("proactive_recovery"));
+            event.fields.insert(QStringLiteral("message_id"), id);
+            if (publishLifecycleEvent(sid, event) < 0) continue;
+        }
+        m_proactive.markInvestigationReported(bot, sequence);
     }
 }
 

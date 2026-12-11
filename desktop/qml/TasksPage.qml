@@ -15,6 +15,39 @@ Item {
     ListModel { id: taskModel }
     property string filter: "open"   // open | done | all
     property string lastError: ""
+    property string reviewTaskId: ""
+    property string reviseTaskId: ""
+    property int reviseVersion: 0
+
+    Dialog {
+        id: reviseDialog
+        title: "Add a task requirement"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: CindroTextField {
+            id: revisionText
+            width: 400
+            placeholderText: "What should the task also do?"
+            maximumLength: 4000
+        }
+        onAccepted: bridge.taskRevise(page.reviseTaskId, page.reviseVersion, revisionText.text)
+    }
+
+    Dialog {
+        id: reviewDialog
+        title: "Review interrupted work"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: Text {
+            text: "Confirm that you checked the external work has stopped and reviewed any effects. Pending or uncertain actions must be settled first."
+            color: Theme.text
+            wrapMode: Text.WordWrap
+            width: 360
+        }
+        onAccepted: bridge.taskReconcile(page.reviewTaskId)
+    }
 
     function refresh() { if (bridge.connected) bridge.taskList() }
     Component.onCompleted: refresh()
@@ -29,7 +62,9 @@ Item {
     function stateLabel(st) {
         return ({ pending: "Ready", running: "Running", waiting: "Waiting for a device",
                   held: "On hold", blocked: "Blocked", error: "Failed", done: "Done",
-                  cancelled: "Cancelled" })[st] || st
+                  cancelled: "Cancelled", stopping_hold: "Stopping for hold", stopping_cancel: "Stopping for cancellation",
+                  stop_unconfirmed_hold: "Hold unconfirmed · check work", stop_unconfirmed_cancel: "Stop unconfirmed · check work",
+                  execution_unconfirmed: "Outcome unconfirmed · check work" })[st] || st
     }
     function typeLabel(t) {
         return ({ user: "You asked", agent: "Bot's own", side_effect: "Side effect" })[t] || t
@@ -50,8 +85,10 @@ Item {
             for (var i = 0; i < tasks.length; i++) {
                 var t = tasks[i]
                 var st = "" + t.status
-                if (page.filter === "open" && !page.isOpen(st)) continue
-                if (page.filter === "done" && page.isOpen(st)) continue
+                var unresolvedCancellation = st === "cancelled" && (["pending", "accepted", "unconfirmed", "queued_boundary"].indexOf(t.revision_delivery || "") >= 0 ||
+                    ((t.revision_author_revoked === true || t.revision_unverified === true) && !!t.revision_delivery))
+                if (page.filter === "open" && !page.isOpen(st) && !unresolvedCancellation) continue
+                if (page.filter === "done" && (page.isOpen(st) || unresolvedCancellation)) continue
                 taskModel.append({
                     "tid": "" + t.id, "title": "" + (t.title || ""),
                     "status": st, "type": "" + (t.type || "agent"),
@@ -59,7 +96,10 @@ Item {
                     "reason": t.route && t.route.reason ? ("" + t.route.reason) : "",
                     "attempt": t.attempt || 0,
                     "result": "" + (t.result || ""),
-                    "affinity": "" + (t.device_affinity || "")
+                    "affinity": "" + (t.device_affinity || ""),
+                    "sessionId": "" + (t.session_id || ""),
+                    "revision": t.context_revision || 0,
+                    "revisionDelivery": "" + (t.revision_delivery || ""), "revisionAuthorRevoked": t.revision_author_revoked === true || t.revision_unverified === true
                 })
             }
         }
@@ -155,6 +195,8 @@ Item {
                 required property int attempt
                 required property string result
                 required property string affinity
+                required property string sessionId
+                required property int revision
 
                 width: ListView.view.width
                 implicitHeight: col.implicitHeight + 20
@@ -202,6 +244,24 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
+                        visible: row.revisionDelivery.length > 0
+                        text: ({ pending: "Correction sent; waiting for confirmation.",
+                                 queued_boundary: "Correction saved but not sent. Further tool calls are paused; stop and review the work before resuming.",
+                                 accepted: "Correction received; waiting for earlier work to settle.",
+                                 unconfirmed: "Correction could not be safely applied; stop and review the work.",
+                                 applied: "Correction applied.", reviewed: "Correction saved for the next resume." })[row.revisionDelivery] || ""
+                        color: Theme.textMuted; wrapMode: Text.WordWrap
+                        font.family: Theme.fontSans; font.pixelSize: 12
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: row.revisionAuthorRevoked
+                        text: "A correction or its author could not be verified; this task cannot resume."
+                        color: Theme.amber; wrapMode: Text.WordWrap
+                        font.family: Theme.fontSans; font.pixelSize: 12
+                    }
+                    Text {
+                        Layout.fillWidth: true
                         visible: row.result.length > 0
                         text: row.result
                         color: Theme.textFaint; wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight
@@ -210,6 +270,17 @@ Item {
                     RowLayout {
                         spacing: 6
                         visible: page.isOpen(row.status) || row.status === "error" || row.status === "cancelled"
+                        Widgets.PillButton {
+                            label: "Add requirement"; visible: !row.revisionAuthorRevoked && ((row.status === "pending" && row.sessionId.length === 0) ||
+                                (row.status === "running" && row.type === "user" && ["pending", "accepted", "unconfirmed", "queued_boundary"].indexOf(row.revisionDelivery) < 0))
+                            onClicked: { page.reviseTaskId = row.tid; page.reviseVersion = row.revision; revisionText.text = ""; reviseDialog.open() }
+                        }
+                        Widgets.PillButton {
+                            label: "Review"; visible: row.status.indexOf("stop_unconfirmed_") === 0 || row.status === "execution_unconfirmed" ||
+                                (["held", "cancelled"].indexOf(row.status) >= 0 && (["pending", "accepted", "unconfirmed", "queued_boundary"].indexOf(row.revisionDelivery) >= 0 ||
+                                 (row.revisionAuthorRevoked && row.revisionDelivery.length > 0)))
+                            onClicked: { page.reviewTaskId = row.tid; reviewDialog.open() }
+                        }
                         Widgets.PillButton {
                             label: "Hold"; visible: ["pending", "running", "waiting"].indexOf(row.status) >= 0
                             onClicked: bridge.taskAction("hold", row.tid)
@@ -229,7 +300,7 @@ Item {
                         }
                         Widgets.PillButton {
                             label: "Cancel"; danger: true
-                            visible: page.isOpen(row.status)
+                            visible: page.isOpen(row.status) && row.status.indexOf("stopping_") !== 0 && row.status.indexOf("stop_unconfirmed_") !== 0 && row.status !== "execution_unconfirmed"
                             onClicked: bridge.taskAction("cancel", row.tid)
                         }
                     }

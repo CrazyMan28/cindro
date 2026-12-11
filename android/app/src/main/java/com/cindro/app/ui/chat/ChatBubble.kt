@@ -550,7 +550,9 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
                     )
                 }
                 // Simple: the server's label; Detailed: label + the real tool name.
-                val lbl = item.label?.takeIf { it.isNotBlank() } ?: "Used a tool"
+                val lbl = if (!detailed && item.ok == false) "An operation failed"
+                          else if (!detailed && item.images.isNotEmpty()) "Image"
+                          else item.label?.takeIf { it.isNotBlank() } ?: "Used a tool"
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = "  $lbl",

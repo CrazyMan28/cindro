@@ -204,7 +204,7 @@ fun InboxTab(repo: JarvisRepository, onOpenBot: (String) -> Unit) {
                 if (connected && actionError == null && actions.isEmpty())
                     item { Text("No actions yet.", color = JarvisPalette.TextFaint, fontSize = 13.sp) }
                 items(actions, key = { it.id }) { action ->
-                    ActionHistoryCard(action, approvals[action.approvalId], connected, repo::cancelAction)
+                    ActionHistoryCard(action, approvals[action.approvalId], connected, repo::cancelAction, repo::reviewUncertainAction)
                 }
                 return@LazyColumn
             }
@@ -214,7 +214,7 @@ fun InboxTab(repo: JarvisRepository, onOpenBot: (String) -> Unit) {
                 items(approvals.values.toList(), key = { it.approvalId }) { approval ->
                     val action = actionsByApproval[approval.approvalId]
                     if (action != null) {
-                        ActionHistoryCard(action, approval, connected, repo::cancelAction)
+                        ActionHistoryCard(action, approval, connected, repo::cancelAction, repo::reviewUncertainAction)
                     } else {
                         RowCard(approval.title, "Review approval") {
                             if (connected) context.startActivity(ApprovalActivity.intent(context, approval))

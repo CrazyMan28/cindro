@@ -947,7 +947,7 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool()
     def agent_start(name: str, task: str, brain: str = "", model: str = "",
                     system_prompt: str = "", scope: list[str] | None = None,
-                    desktop_mode: str = "none") -> str:
+                    desktop_mode: str = "none", workspace_root_id: str = "") -> str:
         """DISPATCH a sub-task to a SUBAGENT — spawns a child session that runs the
         `task` on its own and reports back (shows under this session in the
         sub-agent tree). Returns {session_id} — pass it to agent_stop to cancel.
@@ -975,6 +975,10 @@ def register(mcp: FastMCP) -> None:
         groups, e.g. ["github", "files"]. Its permissions are then YOUR grant
         intersected with that scope — it can never do more than you can.
 
+        For workspace work, pass a workspace_root_id returned by the parent's
+        workspace list and include "workspace" in scope. Core checks the
+        parent's current access; do not pass a filesystem path.
+
         `desktop_mode` is none, throwaway or borrow. Computer workers require
         explicit scope ["desktop", "browser"] (add terminal/files only when
         needed). Throwaway gives the worker a private temporary computer. Borrow
@@ -994,6 +998,8 @@ def register(mcp: FastMCP) -> None:
                 params["scope"] = [str(g) for g in scope]
             if desktop_mode != "none":
                 params["desktop_mode"] = desktop_mode
+            if workspace_root_id:
+                params["workspace_root_id"] = workspace_root_id
             parent = os.environ.get("JARVIS_AGENT_SESSION")
             if parent:
                 params["parent_session_id"] = parent

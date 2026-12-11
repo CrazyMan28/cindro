@@ -16,6 +16,7 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QPair>
 #include <QSqlDatabase>
 #include <QString>
 #include <QStringList>
@@ -75,6 +76,7 @@ struct Proposal {
 
 class ProactiveStore {
 public:
+    enum class WakeClaim { Claimed, AlreadyClaimed, Cooldown, BudgetExceeded, Unavailable };
     ~ProactiveStore();
     bool open(const QString &dbPath, const QString &conn = QStringLiteral("jarvis-proactive"));
     bool isOpen() const { return m_db.isValid() && m_db.isOpen(); }
@@ -86,6 +88,22 @@ public:
     QVector<BusEvent> read(const QString &consumer, int limit = 200);
     bool ack(const QString &consumer, qint64 seq); // monotonic; never moves backwards
     qint64 cursor(const QString &consumer);
+
+    // Reserve a bus event once per bot, then claim it at most once after the
+    // caller checks current preferences, grants and quiet hours. Claim budgets
+    // count actual claims over the preceding 24 hours and survive restart.
+    bool reserveInvestigation(const QString &botId, qint64 eventSeq, qint64 nowMs);
+    WakeClaim claimInvestigation(const QString &botId, qint64 eventSeq, qint64 nowMs,
+                                 int maxPerDay, qint64 cooldownMs);
+    bool initializeInvestigationCursor(const QString &botId);
+    QVector<qint64> pendingInvestigations(const QString &botId, int limit = 20);
+    std::optional<BusEvent> event(qint64 eventSeq);
+    bool dismissInvestigation(const QString &botId, qint64 eventSeq);
+    bool abandonInvestigationClaim(const QString &botId, qint64 eventSeq);
+    bool finishInvestigation(const QString &botId, qint64 eventSeq, bool completed);
+    QVector<QPair<QString, qint64>> recoverInvestigations();
+    QVector<QPair<QString, qint64>> unreportedInvestigations(int limit = 100);
+    bool markInvestigationReported(const QString &botId, qint64 eventSeq);
 
     // ---- notifications ---------------------------------------------------------------
     // Routes a new notification: computes deliver_after from the policy; a dup

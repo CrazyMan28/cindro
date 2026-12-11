@@ -14,6 +14,7 @@ import com.cindro.app.protocol.BrainEvent
 import com.cindro.app.ui.util.Haptics
 import com.cindro.app.voice.VoiceController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +38,9 @@ data class ChatUiState(
     val completedAt: Long? = null,
     val busy: Boolean = false, // a turn is in flight (between turn_started and final)
     val error: String? = null,
+    val sendNotice: String? = null,
+    val queuedTurnToken: String = "",
+    val queuedTurnState: String = "",
     /** Multi-select mode in the message list (long-press a bubble to enter). */
     val selecting: Boolean = false,
     val selected: Set<String> = emptySet(),
@@ -73,6 +77,7 @@ class ChatViewModel(
     private val _uiState get() = replayState ?: liveState
     val uiState: StateFlow<ChatUiState> = liveState.asStateFlow()
     private var lastSeenSeq = -1
+    private var sendNoticeJob: Job? = null
     private var beforeSeq: Int? = null
     private var sessionEcho = serverEcho
     private val pendingCards = mutableMapOf<String, ApprovalCardEvent>()
@@ -92,6 +97,7 @@ class ChatViewModel(
     fun onStreamReveal() = haptics.streamTick(appPrefs.hapticsEnabled)
 
     private val seq = AtomicLong(0)
+    private val pendingTurnRequest = AtomicLong(0)
     private fun nextId() = "item-${seq.incrementAndGet()}"
 
     /** Buffers the latest assistant message of the in-flight turn for spoken read-back. */
@@ -290,6 +296,7 @@ class ChatViewModel(
         viewModelScope.launch {
             repo.connectionState.collect { connection ->
                 if (connection != DeviceClient.State.CONNECTED) return@collect
+                refreshPendingTurn()
                 liveState.value.items.filterIsInstance<ChatItem.Approval>().forEach { item ->
                     if (item.action == null) inspectApprovalAction(item.card)
                 }
@@ -309,6 +316,11 @@ class ChatViewModel(
                     }
                     active.forEach(::showPendingApproval)
                 }
+            }
+        }
+        viewModelScope.launch {
+            repo.pendingTurnChanges.collect { sid ->
+                if (sid == liveState.value.sessionId) refreshPendingTurn()
             }
         }
         // Canvases/widgets the model renders (widget.render). Same id replaces in
@@ -477,7 +489,8 @@ class ChatViewModel(
         val bubbleId = "message-$messageId"
         // Busy from the moment we send (Stop shows immediately), not only once the
         // brain's first event arrives.
-        _uiState.update { it.copy(sending = true, busy = true, pending = emptyList(), error = null) }
+        sendNoticeJob?.cancel()
+        _uiState.update { it.copy(sending = true, busy = true, pending = emptyList(), error = null, sendNotice = null) }
 
         viewModelScope.launch {
             historyReady.await()
@@ -493,6 +506,20 @@ class ChatViewModel(
                         messageId = messageId,
                         replaceTaskScope = replaceTaskScope,
                     )
+                }
+            }.onSuccess { disposition ->
+                val notice = when (disposition) {
+                    "queued" -> "Your message was queued."
+                    "awaiting_approval" -> "Your message is awaiting approval."
+                    "conversing" -> "Replying while work continues."
+                    else -> null
+                }
+                if (notice != null) {
+                    _uiState.update { it.copy(sendNotice = notice) }
+                    sendNoticeJob = viewModelScope.launch {
+                        delay(6000)
+                        _uiState.update { it.copy(sendNotice = null) }
+                    }
                 }
             }.onFailure { e ->
                 _uiState.update { state ->
@@ -513,6 +540,33 @@ class ChatViewModel(
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { repo.cancel(_uiState.value.sessionId) } }
                 .onFailure { e -> _uiState.update { it.copy(error = "Stop failed: ${e.message}") } }
+        }
+    }
+
+    private fun refreshPendingTurn() {
+        val sid = liveState.value.sessionId
+        if (sid.isBlank()) return
+        val requestId = pendingTurnRequest.incrementAndGet()
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.pendingTurn(sid) } }
+                .onSuccess { result ->
+                    if (requestId != pendingTurnRequest.get() || sid != liveState.value.sessionId) return@onSuccess
+                    val pending = result.get("pending")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+                    val token = if (pending) result.get("token")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty() else ""
+                    val state = if (pending) result.get("state")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty() else ""
+                    liveState.update { it.copy(queuedTurnToken = token, queuedTurnState = state) }
+                }
+        }
+    }
+
+    fun cancelPendingTurn() {
+        val sid = liveState.value.sessionId
+        val token = liveState.value.queuedTurnToken
+        if (sid.isBlank() || token.isBlank()) return
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.cancelPendingTurn(sid, token) } }
+                .onFailure { e -> liveState.update { it.copy(error = e.message ?: "Could not discard the queued message.") } }
+            refreshPendingTurn()
         }
     }
 
@@ -591,7 +645,8 @@ class ChatViewModel(
 
     private fun fold(ev: BrainEvent) {
         val live = historyReplayed && replayState == null
-        val standaloneMessage = ev.kind == "message" && (ev.role == "teammate" || ev.str("source") == "reminder")
+        val standaloneMessage = ev.kind == "message" &&
+            (ev.role == "teammate" || ev.str("source") in setOf("reminder", "worker_communication", "queue_recovery", "proactive_recovery", "progress_status", "companion_conversation"))
         // Any live, non-terminal event means the model is working — don't rely on
         // turn_started alone (older daemons never sent one for Claude brains).
         if (live && !standaloneMessage && ev.kind != "final" && ev.kind != "error" && ev.kind !in listOf("usage", "chat_card", "widget_state", "attachment")

@@ -253,7 +253,11 @@ fun ChatScreen(
         if (micGranted) viewModel.startRecording() else requestMic.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    val newestId = state.items.lastOrNull()?.id
+    val visibleItems = remember(state.items, state.detailed) { state.items.filter { showChatItem(it, state.detailed) } }
+    val activityLines = remember(state.items) { recentActivity(state.items) }
+    var activityExpanded by remember(state.sessionId) { mutableStateOf(false) }
+    LaunchedEffect(state.busy) { if (!state.busy) activityExpanded = false }
+    val newestId = visibleItems.lastOrNull()?.id
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     var follow by remember(state.sessionId) { mutableStateOf(true) }
     LaunchedEffect(dragged) {
@@ -262,9 +266,9 @@ fun ChatScreen(
     LaunchedEffect(follow, dragged) {
         if (!follow && !dragged && !listState.canScrollForward) follow = true
     }
-    LaunchedEffect(newestId, state.busy, state.partial.length, state.historyLoading) {
+    LaunchedEffect(newestId, state.detailed, state.busy, state.partial.length, state.historyLoading) {
         if (!follow || dragged || state.historyLoading) return@LaunchedEffect
-        val last = state.items.lastIndex + (if (state.hasOlder) 1 else 0) + (if (state.busy || state.partial.isNotEmpty()) 1 else 0)
+        val last = visibleItems.lastIndex + (if (state.hasOlder) 1 else 0) + (if (state.busy || state.partial.isNotEmpty()) 1 else 0)
         if (last >= 0) listState.scrollToItem(last)
     }
     val colors = MaterialTheme.colorScheme
@@ -377,7 +381,7 @@ fun ChatScreen(
                         Text(if (state.loadingOlder) "Loading history…" else "Load earlier messages")
                     }
                 }
-                items(state.items, key = { it.id }) { item ->
+                items(visibleItems, key = { it.id }) { item ->
                     // Each new bubble fades + slides in as it's added (and animates
                     // out of the way on delete) instead of just popping into place.
                     // A streaming assistant bubble's height keeps growing every
@@ -435,8 +439,22 @@ fun ChatScreen(
                 }
                 if (state.partial.isNotEmpty() || state.busy) {
                     item(key = "typing") {
-                        if (state.partial.isNotEmpty()) ChatMarkdown(state.partial, Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
-                        else TypingIndicator(label = if (activeTool) latestTool?.label ?: "Using a tool…" else "Preparing a response…")
+                        Column {
+                            if (state.partial.isNotEmpty()) ChatMarkdown(state.partial, Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
+                            else TypingIndicator(label = if (!state.detailed) "Working…" else if (activeTool) latestTool?.label ?: "Using a tool…" else "Preparing a response…")
+                            if (state.busy && !state.detailed) {
+                                TextButton(onClick = { activityExpanded = !activityExpanded }) {
+                                    Text(if (activityExpanded) "Hide activity" else "Show activity")
+                                }
+                                if (activityExpanded) {
+                                    Text("Recent activity", color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelMedium)
+                                    if (activityLines.isEmpty()) Text("No recent activity recorded.", color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                                    activityLines.forEach { activity ->
+                                        Text(activity, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -462,6 +480,19 @@ fun ChatScreen(
             // input to the top. The model chip lives HERE (part of the chat bar,
             // ChatGPT-style) rather than the top app bar.
             Column(Modifier.imePadding().navigationBarsPadding()) {
+                if (!readOnly && state.queuedTurnToken.isNotBlank()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(when (state.queuedTurnState) {
+                            "unverified" -> "Queued message needs review"
+                            "unconfirmed" -> "Message may have started · check work"
+                            "held" -> "Queued message is held"
+                            "awaiting_approval" -> "Queued message awaits approval"
+                            "delivering" -> "Sending queued message…"
+                            else -> "Message queued"
+                        }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = viewModel::cancelPendingTurn, enabled = connection == DeviceClient.State.CONNECTED && state.queuedTurnState !in setOf("delivering", "unconfirmed")) { Text("Discard") }
+                    }
+                }
                 if (!readOnly) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     ChatModelChip(
@@ -470,6 +501,10 @@ fun ChatScreen(
                         onClick = { showModelInfo = true },
                     )
                     TextButton(onClick = { viewModel.loadMemInfo(); showMemInfo = true }) { Text("Context") }
+                }
+                state.sendNotice?.let { notice ->
+                    Text(notice, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall)
                 }
                 state.error?.let { err ->
                     Surface(color = JarvisPalette.Error.copy(alpha = 0.15f), modifier = Modifier.fillMaxWidth()) {

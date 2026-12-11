@@ -18,6 +18,17 @@ class ProtocolTest {
     private fun obj(json: String) = JsonParser.parseString(json).asJsonObject
 
     @Test
+    fun pendingTaskDecodesRevisionAndWorkerSession() {
+        val task = QueuedTask.from(obj("""{"id":"work_1","status":"pending","session_id":"sess_1","context_revision":2}"""))
+        assertEquals(2, task.contextRevision)
+        assertEquals("sess_1", task.sessionId)
+        assertEquals(Tier.ACTION, JarvisRepository.tierOf("task.revise"))
+        val older = QueuedTask.from(obj("""{"id":"work_2","status":"pending"}"""))
+        assertEquals(0, older.contextRevision)
+        assertEquals("", older.sessionId)
+    }
+
+    @Test
     fun decodesSuccessResponse() {
         val resp = WsResponse.from(
             obj("""{"v":1,"id":7,"ok":true,"result":{"session_id":"abc"}}"""),

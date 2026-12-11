@@ -99,6 +99,14 @@ public:
     QVector<BotRow> bots(bool includeArchived = false, bool includeWorkers = true);
     bool setArchived(const QString &id, bool archived);
     int activeWorkers(const QString &parentId);
+    std::optional<int> activeWorkersChecked(const QString &parentId);
+
+    // Per-standing-bot communication settings. A patch changes only the
+    // supplied keys; invalid values or unknown bots are rejected.
+    QJsonObject companionPreferences(const QString &botId);
+    std::optional<QJsonObject> companionPreferencesChecked(const QString &botId);
+    bool setCompanionPreferences(const QString &botId, const QJsonObject &patch);
+    QString companionCommunicationGuidance(const QString &botId);
 
     // ---- sessions -----------------------------------------------------------------------
     bool bindSession(const QString &sessionId, const QString &botId, const QString &role);
@@ -141,8 +149,17 @@ public:
     QVector<PriorityHold> holds(const QString &target = QString(), qint64 nowMs = 0);
 
     // ---- held daemon queues --------------------------------------------------------
-    void putHeld(const QString &kind, const QString &key, const QJsonObject &value);
-    void dropHeld(const QString &kind, const QString &key);
+    bool putHeld(const QString &kind, const QString &key, const QJsonObject &value);
+    bool dropHeld(const QString &kind, const QString &key);
+    // Atomically retire every queued user turn without discarding its evidence.
+    bool quarantinePendingTurns();
+    std::optional<QVector<QPair<qint64, QString>>> unreportedStoppedTurns();
+    bool markStoppedTurnReported(qint64 id);
+    std::optional<bool> heldExists(const QString &kind, const QString &key);
+    bool heldEquals(const QString &kind, const QString &key, const QJsonObject &expected);
+    bool readHeldRaw(const QString &kind, const QString &key, QString *value, bool *found);
+    bool dropHeldIfRawEquals(const QString &kind, const QString &key, const QString &expected);
+    bool dropHeldIfEquals(const QString &kind, const QString &key, const QJsonObject &expected);
     QVector<QPair<QString, QJsonObject>> held(const QString &kind);
 
 private:

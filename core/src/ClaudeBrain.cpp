@@ -126,7 +126,7 @@ QString ClaudeBrain::writeSystemPromptFile(const QString &text)
 {
     clearSystemPromptFile(); // never leave the previous turn's file behind
 
-    const QString dir = m_opts.workspace.enabled() ? m_opts.workspace.privateState
+    const QString dir = !m_opts.promptDir.isEmpty() ? m_opts.promptDir : m_opts.workspace.enabled() ? m_opts.workspace.privateState
         : QStandardPaths::writableLocation(QStandardPaths::TempLocation);
     const QString path = dir + QStringLiteral("/jarvis-claude-sysprompt-") +
                          m_claudeSessionId + QStringLiteral(".txt");
@@ -211,6 +211,8 @@ QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &ima
     if (m_opts.conversationOnly)
         args << QStringLiteral("--tools=") << QStringLiteral("--setting-sources=")
              << QStringLiteral("--include-partial-messages");
+    if (m_opts.noSessionPersistence)
+        args << QStringLiteral("--no-session-persistence");
     if (!m_opts.permissionMode.isEmpty())
         args << QStringLiteral("--permission-mode") << m_opts.permissionMode;
     if (!m_opts.disallowedTools.isEmpty())
@@ -312,6 +314,8 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
 
     m_stdoutBuf.clear();
     m_sawFinal = false;
+    m_outputBytes = 0;
+    m_outputLimitHit = false;
     m_busy = true;
 
     m_proc = new QProcess(this);
@@ -390,7 +394,7 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
 void ClaudeBrain::cancel()
 {
     jarvis::killProcessTree(m_proc);
-    if (m_busy) {
+    if (m_busy && (!m_proc || m_proc->state() == QProcess::NotRunning)) {
         m_busy = false;
         emit turnFinished(m_sessionId);
     }
@@ -400,7 +404,17 @@ void ClaudeBrain::onReadyReadStdout()
 {
     if (!m_proc)
         return;
-    m_stdoutBuf += m_proc->readAllStandardOutput();
+    const QByteArray chunk = m_proc->readAllStandardOutput();
+    if (m_opts.maxOutputBytes > 0 && chunk.size() > m_opts.maxOutputBytes - m_outputBytes) {
+        if (!m_outputLimitHit) {
+            m_outputLimitHit = true;
+            emitEvent(NormalizedBrainEvent::error(QStringLiteral("claude reply exceeded its output limit")));
+            jarvis::killProcessTree(m_proc);
+        }
+        return;
+    }
+    m_outputBytes += chunk.size();
+    m_stdoutBuf += chunk;
     drainBuffer(/*flushIncomplete=*/false);
 }
 
@@ -462,10 +476,12 @@ void ClaudeBrain::onFinished(int exitCode, QProcess::ExitStatus status)
         emitEvent(NormalizedBrainEvent::error(
             QStringLiteral("claude crashed (exit ") + QString::number(exitCode) +
             QStringLiteral(")")));
-    } else if (exitCode != 0 && !m_sawFinal) {
+    } else if (exitCode != 0 && (!m_sawFinal || m_opts.requireSuccessfulResult)) {
         emitEvent(NormalizedBrainEvent::error(
             QStringLiteral("claude exited with code ") + QString::number(exitCode)));
     }
+    if (m_opts.requireSuccessfulResult && !m_sawFinal && status != QProcess::CrashExit && exitCode == 0)
+        emitEvent(NormalizedBrainEvent::error(QStringLiteral("claude ended without a successful result")));
 
     // Guarantee a terminal final even if the stream ended without a result line.
     if (!m_sawFinal)
