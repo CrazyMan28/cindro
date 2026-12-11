@@ -21,8 +21,12 @@ data class ChatJob(
     val created: Long = 0,
     val question: String = "",
     val active: Boolean = true,
+    /** Set on CLI coding jobs (docs/CODING_WORKERS.md): claude_code | codex | cursor. */
+    val agent: String = "",
 ) {
     val needsInput: Boolean get() = state == "needs_input"
+    /** A Claude Code / Codex / Cursor session on a laptop: tapping it opens its big view. */
+    val isCoding: Boolean get() = agent.isNotBlank()
 
     companion object {
         private val ACTIVE_STATES = setOf("queued", "running", "needs_input")
@@ -45,6 +49,7 @@ data class ChatJob(
                 question = o.text("question").orEmpty(),
                 active = o.get("active")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asBoolean }.getOrNull() }
                     ?: (state in ACTIVE_STATES),
+                agent = o.text("agent").orEmpty(),
             )
         }
 
@@ -83,6 +88,8 @@ data class StatusLineState(
     val needsYou: Boolean,
     val startedMs: Long,
     val focusJobId: String?,
+    /** The focused job is a CLI coding job (tap opens its terminal instead of Detailed). */
+    val focusIsCoding: Boolean = false,
 )
 
 /** The job the line is about: the first one waiting on the user, else the latest status. */
@@ -115,6 +122,7 @@ fun statusLine(jobs: List<ChatJob>, busy: Boolean, turnLabel: String, since: Lon
         needsYou = running.any { it.needsInput },
         startedMs = if (focus != null) focus.started.takeIf { it > 0 } ?: focus.created else since,
         focusJobId = focus?.id,
+        focusIsCoding = focus?.isCoding == true,
     )
 }
 

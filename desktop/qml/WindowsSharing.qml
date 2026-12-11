@@ -15,6 +15,10 @@ ColumnLayout {
     property var core: ({})
     property var selectedBots: []
     property var folders: []
+    // The engine's `coding` environment (Claude Code / Codex / Cursor, see
+    // docs/CODING_WORKERS.md). Older engines don't report coding_available:
+    // missing = unavailable, and then `coding` is never sent (they'd reject it).
+    property bool codingAvailable: false
     property string message: ""
     readonly property var device: (core.devices || []).filter(row => row.device_id === local.device_id)[0] || ({})
     readonly property var authorizedBots: Object.keys(device.grants || {}).filter(id => device.grants[id] === "a" || device.grants[id] === "y")
@@ -57,12 +61,14 @@ ColumnLayout {
         busy = true
         message = ""
         const urls = origins.text.trim()
-        bridge.windowsProviderSetup({enabled: enabledSharing.checked, inventory: inventory.checked,
+        const settings = {enabled: enabledSharing.checked, inventory: inventory.checked,
             real: real.checked, origins: urls.length ? urls.split(/\s+/) : [],
             files: files.checked, office: office.checked, uploads: uploads.checked,
             downloads: downloads.checked, terminal: terminal.checked, terminal_elevation: terminal.checked && terminalElevation.checked,
             directories: folders, bots: selectedBots, rotate_key: rotateKey === true,
-            chrome_access: chromeAccess})
+            chrome_access: chromeAccess}
+        if (codingAvailable) settings.coding = coding.checked
+        bridge.windowsProviderSetup(settings)
     }
     Component.onCompleted: if (bridge.connected) refresh()
     Connections {
@@ -75,6 +81,7 @@ ColumnLayout {
             if (error && !Object.keys(status).length) return
             sharing.local = status
             sharing.core = status.core || sharing.core
+            sharing.codingAvailable = status.coding_available === true
             if (preserveEdits) return
             sharing.applyingState = true
             enabledSharing.checked = status.enabled === true
@@ -88,6 +95,7 @@ ColumnLayout {
             downloads.checked = status.downloads === true
             terminal.checked = status.terminal === true
             terminalElevation.checked = status.terminal_elevation === true
+            coding.checked = sharing.codingAvailable && status.coding === true
             sharing.folders = status.directories || []
             // Current Core grants are authoritative after a remote revocation.
             const device = sharing.device
@@ -177,6 +185,12 @@ ColumnLayout {
         CindroCheckBox { id: office; objectName: "sharing_office"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapText: true; text: qsTr("Use installed Excel, Word and PowerPoint in the folders below (desktop consent required)"); onCheckedChanged: { if (!sharing.applyingState) { sharing.edited = true; if (checked) real.checked = true } } }
         CindroCheckBox { id: uploads; objectName: "sharing_uploads"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapText: true; text: qsTr("Upload files from these folders in the shared Chrome profile"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
         CindroCheckBox { id: downloads; objectName: "sharing_downloads"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapText: true; text: qsTr("Download bounded files into Chrome’s Cindro Downloads folder"); onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
+        CindroCheckBox { id: coding; objectName: "sharing_coding"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapText: true
+                         visible: sharing.codingAvailable; enabled: sharing.codingAvailable
+                         text: qsTr("Coding agents (Claude Code, Codex, Cursor) in the folders below")
+                         onCheckedChanged: if (!sharing.applyingState) sharing.edited = true }
+        Text { Layout.fillWidth: true; Layout.leftMargin: 24; wrapMode: Text.WordWrap; visible: sharing.codingAvailable; color: Tokens.faint
+               text: qsTr("Needs at least one shared folder: the agents only work inside the folders you choose.") }
         RowLayout {
             Layout.fillWidth: true
             Btn { text: qsTr("Choose folder"); onClicked: folderPicker.open() }

@@ -41,6 +41,15 @@ struct JobRow {
     int stepCount = 0;
     qint64 waitingSince = 0;  // when the open needs_input wait began (0 = not waiting)
     qint64 waitedMs = 0;      // needs_input time already finished
+    // CLI coding worker (docs/CODING_WORKERS.md): empty agent = an in-daemon worker.
+    QString agent;            // claude_code | codex | cursor
+    QString deviceId;         // the laptop's device-provider id
+    QString externalSession;  // the CLI session id on that laptop
+    QString mode;             // plan | ask | edit | full
+    QString repo;
+    QString worktree;
+
+    bool isCli() const { return !agent.isEmpty(); }
     QString origin = QStringLiteral("user"); // user | schedule | event | standing_order (E46)
     QString originRef;        // e.g. the standing order id
 
@@ -128,6 +137,14 @@ public:
     QVector<JobRow> jobsForChat(const QString &chatSessionId, bool activeOnly = false, int limit = 50);
     QVector<JobRow> activeJobs();
     bool markStarted(const QString &id, const QString &workerSessionId);
+    // A CLI coding worker: which laptop, which agent, which CLI session.
+    bool setCliWorker(const QString &id, const QString &agent, const QString &deviceId,
+                      const QString &mode, const QString &repo);
+    bool setCliSession(const QString &id, const QString &externalSession,
+                       const QString &worktree, const QString &repo = QString());
+    std::optional<JobRow> jobForExternal(const QString &deviceId, const QString &externalSession);
+    // Active CLI jobs on one laptop (to mark them when it goes offline).
+    QVector<JobRow> activeCliJobs(const QString &deviceId = QString());
     bool setStatusLine(const QString &id, const QString &status);
     // needs_input with an open question; clearNeedsInput() returns the job to running.
     bool setNeedsInput(const QString &id, const QString &question, const QStringList &options);

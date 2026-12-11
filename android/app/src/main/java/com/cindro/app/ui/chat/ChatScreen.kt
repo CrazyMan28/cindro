@@ -151,6 +151,8 @@ fun ChatScreen(
     autoStartVoice: Boolean = false,
     onOpenConnectors: (() -> Unit)? = null,
     onOpenSetup: (() -> Unit)? = null,
+    /** Opens a CLI coding job's big view (docs/CODING_WORKERS.md); null keeps the Detailed toggle. */
+    onOpenCodingJob: ((String) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val appearance = LocalAppearance.current
@@ -598,7 +600,11 @@ fun ChatScreen(
                 ChatStatusLine(
                     line = statusRow,
                     bot = botLook,
-                    onOpen = { if (!state.detailed) viewModel.toggleDetailed() },
+                    onOpen = {
+                        val codingJob = statusRow.focusJobId?.takeIf { statusRow.focusIsCoding }
+                        if (codingJob != null && onOpenCodingJob != null) onOpenCodingJob(codingJob)
+                        else if (!state.detailed) viewModel.toggleDetailed()
+                    },
                 )
                 if (!readOnly) InputRow(
                     draft = draft,

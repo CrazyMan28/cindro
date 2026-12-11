@@ -186,7 +186,8 @@ bool DeviceServer::start()
                     || event == QStringLiteral("models.changed") || event == QStringLiteral("bots.changed")
                     || event == QStringLiteral("auth.health") || event == QStringLiteral("auth.chatgpt.login") || event == QStringLiteral("auth.claude.login")
                     || event == QStringLiteral("usage.chatgpt.limits")
-                    || event == QStringLiteral("job.changed") || event == QStringLiteral("notes.changed");
+                    || event == QStringLiteral("job.changed") || event == QStringLiteral("notes.changed")
+                    || event == QStringLiteral("coding.changed") || event == QStringLiteral("coding.install");
                 if (row && (row->role == QStringLiteral("client")
                             || (phoneEvent && row->role == QStringLiteral("phone"))))
                     it.key()->sendTextMessage(payload);
@@ -862,7 +863,10 @@ void DeviceServer::handleProviderProof(QWebSocket *client, Conn &c, const QJsonO
     if (generation.isEmpty() || !acceptedDevice || !sendProvider(socket, {{QStringLiteral("type"), QStringLiteral("accepted")},
             {QStringLiteral("device_id"), deviceId}, {QStringLiteral("generation"), generation},
             {QStringLiteral("credential_revision"), acceptedDevice->credentialRevision},
-            {QStringLiteral("heartbeat_ms"), heartbeatMs()}}))
+            {QStringLiteral("heartbeat_ms"), heartbeatMs()},
+            // Protocol 1.1 (docs/CODING_WORKERS.md): this Core accepts "event"
+            // frames. A provider sends them only when it sees the feature.
+            {QStringLiteral("features"), QJsonArray{QStringLiteral("events")}}}))
         reject();
 }
 
@@ -1301,6 +1305,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("workspace.mobile.read"), QStringLiteral("workspace.mobile.upload"),
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
         QStringLiteral("ui.prefs.get"),    QStringLiteral("ui.prefs.set"),
+        QStringLiteral("jobs.respond"), QStringLiteral("jobs.message"), QStringLiteral("coding.agents"),
         QStringLiteral("jobs.list"), QStringLiteral("jobs.get"), QStringLiteral("jobs.cancel"),
         QStringLiteral("notes.list"), QStringLiteral("notes.put"), QStringLiteral("notes.remove"),
         QStringLiteral("home.summary"),    QStringLiteral("devices.status"),

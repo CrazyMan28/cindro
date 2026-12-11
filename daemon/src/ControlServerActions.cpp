@@ -224,6 +224,7 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
 
 void ControlServer::publishAction(const ActionRow &a)
 {
+    codingActionSettled(a); // a laptop coding call Core is waiting on
     if (isInternalEvent(a))
         return;
     broadcastAdminEvent(QStringLiteral("action.updated"), a.publicJson());

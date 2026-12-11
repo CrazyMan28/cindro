@@ -230,6 +230,17 @@ if [ -d "${REPO_ROOT}/outpost-mcp" ]; then
   cp -r "${REPO_ROOT}/outpost-mcp/agent-bin/." "${OUTPOST_AGENT_BIN_DIR}/" 2>/dev/null || true
 fi
 
+# --- 6.7 Coding workers provider (cindro-coding-provider) --------------------
+# Shares this laptop's Claude Code / Codex / Cursor with cindro-core as job
+# workers (docs/CODING_WORKERS.md). Own venv under the data dir (same pattern as
+# the CLI and outpost-mcp above), `cindro-coding-provider` on PATH, and its
+# systemd --user unit — enabled and restarted only if this laptop is already
+# paired (an unpaired provider has nothing to serve). See
+# packaging/coding-provider-install.sh.
+# shellcheck source=packaging/coding-provider-install.sh
+. "${PKG_DIR}/coding-provider-install.sh"
+install_coding_provider "${REPO_ROOT}" "${BIN_DIR}" "${SYSTEMD_USER_DIR}"
+
 # --- 7. Next steps -----------------------------------------------------------
 cat <<EOF
 
@@ -253,6 +264,15 @@ Next steps:
        systemctl --user enable --now outpost-mcp
      Without this the Outpost page shows "outpost-mcp (:8798) unreachable"
      for every action. See docs/OUTPOST.md for details.
+
+  1c. Coding workers (Claude Code / Codex / Cursor on this laptop as Cindro job
+      workers): pair once with the code Core shows (Settings → Devices → Pair a
+      computer), share a folder, then start the service:
+       cindro-coding-provider pair --url ws://cindro-core:8796/device/ws --code CODE --fingerprint FP
+       cindro-coding-provider folders add ~/src
+       cindro-coding-provider agents            # installed / signed in?
+       systemctl --user enable --now cindro-coding-provider
+     See coding-workers/README.md.
 
   Chrome/Edge extension (optional — for the in-browser agent + side panel):
        open chrome://extensions  →  enable "Developer mode"  →  "Load unpacked"

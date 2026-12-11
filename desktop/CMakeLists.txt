@@ -180,6 +180,10 @@ qt_add_qml_module(cindro-sidebar
         qml/ToastHost.qml
         qml/StatusLine.qml
         qml/JobCard.qml
+        qml/CodingJobCard.qml
+        qml/CodingPermission.qml
+        qml/CodingBigView.qml
+        qml/CodingAgentsList.qml
         qml/SuggestedReplies.qml
         qml/BotFace.qml
         qml/BotAppearance.qml

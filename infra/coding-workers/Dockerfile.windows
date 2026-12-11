@@ -1,0 +1,97 @@
+# escape=`
+#
+# Cindro coding workers in a Windows container (Windows Docker host only).
+#
+# Runs the shared coding-workers provider (`cindro-coding-provider`, package
+# cindro_coding) with Python 3.12, Node LTS and Git for Windows, so Claude Code,
+# Codex and Cursor can run as Cindro job workers on Windows without a laptop.
+# It pairs with a Core like any computer and serves only the `coding`
+# environment; the full Windows edition (desktop, Chrome, Office) needs a real
+# Windows session -- use compose.windows-vm.yml for that.
+#
+# Build from the repository root on a Windows host in Windows-containers mode
+# (a fresh clone: there is no .dockerignore, so a local build/ tree would be sent too):
+#
+#   docker build -f infra\coding-workers\Dockerfile.windows -t cindro-coding-windows .
+#
+# Build arguments:
+#   WINDOWS_VERSION  servercore tag matching the host kernel (ltsc2022, ltsc2025)
+#   FAKE_CLIS=1      put the fake claude/codex/cursor-agent (coding-workers/fakes) first on PATH
+#   INSTALL_CLIS=1   npm-install the real Claude Code and Codex CLIs into the image
+#   ENGINE_TESTS=1   also install the Windows engine's Python deps to run windows\engine\tests
+#
+# See README.windows.md for pairing, folders and pointing it at a Core.
+
+ARG WINDOWS_VERSION=ltsc2022
+FROM mcr.microsoft.com/windows/servercore:${WINDOWS_VERSION}
+
+SHELL ["powershell", "-NoLogo", "-NoProfile", "-Command", "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';"]
+
+# Bump these to the current releases when rebuilding (Node: the active LTS line).
+ARG PYTHON_VERSION=3.12.10
+ARG NODE_VERSION=24.11.0
+ARG GIT_VERSION=2.47.1
+ARG FAKE_CLIS=0
+ARG INSTALL_CLIS=0
+ARG ENGINE_TESTS=0
+
+# Python 3.12 (all users, on PATH, no tests/docs).
+RUN $url = ('https://www.python.org/ftp/python/{0}/python-{0}-amd64.exe' -f $env:PYTHON_VERSION); `
+    Invoke-WebRequest -UseBasicParsing $url -OutFile C:\python.exe; `
+    Start-Process C:\python.exe -Wait -ArgumentList '/quiet', 'InstallAllUsers=1', 'PrependPath=1', `
+        'Include_test=0', 'Include_doc=0', 'Include_launcher=0', 'TargetDir=C:\Python312'; `
+    Remove-Item C:\python.exe; `
+    C:\Python312\python.exe --version
+
+# Node.js LTS (npm is how Claude Code and Codex install on Windows).
+RUN $url = ('https://nodejs.org/dist/v{0}/node-v{0}-win-x64.zip' -f $env:NODE_VERSION); `
+    Invoke-WebRequest -UseBasicParsing $url -OutFile C:\node.zip; `
+    Expand-Archive C:\node.zip -DestinationPath C:\; `
+    Rename-Item ('C:\node-v{0}-win-x64' -f $env:NODE_VERSION) C:\node; `
+    Remove-Item C:\node.zip
+
+# Git for Windows (portable, includes bash.exe, which Claude Code needs on Windows).
+RUN $url = ('https://github.com/git-for-windows/git/releases/download/v{0}.windows.1/PortableGit-{0}-64-bit.7z.exe' -f $env:GIT_VERSION); `
+    Invoke-WebRequest -UseBasicParsing $url -OutFile C:\git.exe; `
+    Start-Process C:\git.exe -Wait -ArgumentList '-o', 'C:\git', '-y'; `
+    Remove-Item C:\git.exe
+
+# PATH for this and every later layer/process. C:\node holds npm's global CLIs too.
+RUN [Environment]::SetEnvironmentVariable('Path', `
+        'C:\fake-bin;C:\Python312;C:\Python312\Scripts;C:\node;C:\git\cmd;C:\git\bin;' + `
+        [Environment]::GetEnvironmentVariable('Path', 'Machine'), 'Machine')
+
+# Where the provider keeps its pairing key/config and its sessions + worktrees
+# (mount volumes here so a re-created container keeps its pairing). Projects the
+# agents may work in go under C:\work (share them with `folders add`).
+ENV CINDRO_CODING_CONFIG=C:\cindro\config `
+    CINDRO_CODING_STATE=C:\cindro\state `
+    CLAUDE_CODE_GIT_BASH_PATH=C:\git\bin\bash.exe `
+    PYTHONUNBUFFERED=1 `
+    PYTHONPATH=
+RUN New-Item -ItemType Directory -Force C:\cindro\config, C:\cindro\state, C:\work, C:\fake-bin | Out-Null; `
+    git config --system --add safe.directory '*'
+
+# The provider SDK (computer_use_mcp.device_provider) and the coding workers.
+# --no-deps: computer-use's own deps include Linux-only packages; the provider
+# needs only cryptography + websockets.
+COPY computer-use C:\src\computer-use
+COPY coding-workers C:\src\coding-workers
+COPY windows\engine C:\src\windows\engine
+RUN python -m pip install --no-cache-dir --upgrade pip; `
+    python -m pip install --no-cache-dir 'cryptography>=44' 'websockets>=15' 'pytest>=8'; `
+    python -m pip install --no-cache-dir --no-deps C:\src\computer-use C:\src\coding-workers; `
+    python -c 'import cindro_coding.environment, computer_use_mcp.device_provider'; `
+    if ($env:ENGINE_TESTS -eq '1') { `
+        python -m pip install --no-cache-dir -r C:\src\windows\engine\requirements-windows.txt pytest `
+    }; `
+    if ($env:FAKE_CLIS -eq '1') { python C:\src\coding-workers\fakes\install_fakes.py C:\fake-bin }; `
+    if ($env:INSTALL_CLIS -eq '1') { npm install -g --prefix C:\node @anthropic-ai/claude-code @openai/codex }
+
+VOLUME ["C:/cindro/config", "C:/cindro/state"]
+WORKDIR C:\work
+
+# `docker run IMAGE pair --url ws://CORE:8796/device/ws --code CODE --fingerprint FP`,
+# `docker run IMAGE folders add C:\work\repo`, then `docker run -d IMAGE` (serve).
+ENTRYPOINT ["python", "-m", "cindro_coding.host"]
+CMD ["serve"]

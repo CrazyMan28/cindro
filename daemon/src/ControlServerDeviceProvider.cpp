@@ -55,6 +55,10 @@ bool knownDesktopTool(const QString &name)
         // run/start/input/cancel stay terminal-group mutations (PolicyEngine).
         for (const auto *shell : {"shell_list", "shell_run", "shell_start", "shell_status", "shell_logs", "shell_input", "shell_cancel"})
             result.insert(QLatin1String(shell));
+        // coding: CLI coding workers (docs/CODING_WORKERS.md); only Core calls them.
+        for (const auto *coding : {"coding_agents", "coding_sessions", "coding_start", "coding_send", "coding_allow",
+                                   "coding_deny", "coding_stop", "coding_install", "coding_login"})
+            result.insert(QLatin1String(coding));
         return result;
     }();
     return names.contains(name);
@@ -75,6 +79,8 @@ QString environmentLabel(const QString &environmentId)
         return QStringLiteral("shared folders on your Windows PC");
     if (environmentId == QStringLiteral("windows_inventory"))
         return QStringLiteral("app and Office inventory of your Windows PC");
+    if (environmentId == QStringLiteral("coding"))
+        return QStringLiteral("coding agents (Claude Code, Codex, Cursor) on your computer");
     return environmentId;
 }
 
@@ -259,6 +265,7 @@ void ControlServer::disconnectDeviceProvider(const QString &deviceId, const QStr
     revokeRemoteLeases(deviceId);
     revokeRemoteCalls(deviceId);
     m_deviceProviders.remove(deviceId);
+    codingDeviceOffline(deviceId);
     remoteDeviceChanged(deviceId);
 }
 
@@ -337,6 +344,8 @@ bool ControlServer::deviceProviderFrame(const QString &deviceId, const QString &
         scheduleActionPump();
         return true;
     }
+    if (type == QStringLiteral("event")) // protocol 1.1 (DeviceServer advertises features:["events"])
+        return codingEventFrame(deviceId, frame.value(QStringLiteral("event")).toObject());
     if (type != QStringLiteral("result") && type != QStringLiteral("progress"))
         return false;
     const QString id = frame.value(QStringLiteral("operation_id")).toString();
@@ -551,6 +560,8 @@ QJsonArray ControlServer::remoteDeviceInventory(const SessionRow *row)
             auto environment = entry.toObject();
             const auto environmentId = environment.value(QStringLiteral("id")).toString();
             const auto target = QStringLiteral("device:") + id + QLatin1Char('/') + environmentId;
+            if (row && environmentId == QLatin1String(kCodingEnvironment))
+                continue; // only Core drives coding agents (start_job with agent)
             if (row) {
                 auto access = nativeToolAction(*row, QStringLiteral("device.status.read"), {});
                 access.target = target;
@@ -758,7 +769,8 @@ Response ControlServer::configureOwnDeviceProvider(const Request &req)
     static const QSet<QString> required{QStringLiteral("windows_inventory"), QStringLiteral("windows_real"),
         QStringLiteral("windows_chrome"), QStringLiteral("windows_workspace")};
     // Optional native environments: older Windows apps omit them, newer ones add them.
-    static const QSet<QString> known = required + QSet<QString>{QStringLiteral("windows_terminal")};
+    static const QSet<QString> known = required + QSet<QString>{QStringLiteral("windows_terminal"),
+        QString::fromLatin1(kCodingEnvironment)}; // CLI coding workers (docs/CODING_WORKERS.md)
     QSet<QString> reported;
     for (const auto &value : report->value(QStringLiteral("environments")).toArray()) {
         const auto environment = value.toObject();
@@ -1023,9 +1035,13 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         execution->details.value(QStringLiteral("changes")).toObject().value(QStringLiteral("addressing")) ==
             QStringLiteral("device_name"));
     const auto bot = deviceBotFor(row);
+    // Stopping a laptop coding session is always allowed, even after the user
+    // pressed Stop in the chat (that Stop is what asks for it).
+    const bool codingStop = tool == QStringLiteral("coding_stop") &&
+        args.value(QStringLiteral("environment")).toString() == QLatin1String(kCodingEnvironment);
     if (!hostsDeviceProviders() || !bot || (!flatAddressing && row.standingBotId.isEmpty()) ||
         m_sessionProfile.value(row.id).chatOnly || m_emergency.isEngaged() || m_shuttingDown ||
-        m_userStopped.contains(row.id))
+        (m_userStopped.contains(row.id) && !codingStop))
         return remoteError("forbidden", "Remote devices are unavailable for this conversation.");
     const auto desktop = m_agentDesktops.info(row.id);
     const QString personal = !m_settings.letJarvisUseComputer() ? QStringLiteral("denied") :
@@ -1133,6 +1149,8 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     }
     const auto id = args.value(QStringLiteral("device_id")).toString();
     const auto environmentId = args.value(QStringLiteral("environment")).toString();
+    if (environmentId == QLatin1String(kCodingEnvironment) && !m_codingInternalCall && !execution)
+        return remoteError("permission_denied", "Coding agents are started with start_job (agent), not device tools.");
     const auto grant = remoteDeviceGrant(row, id);
     const auto device = m_deviceReg.get(id);
     if (grant.isEmpty() || !device || device->role != QStringLiteral("provider"))
@@ -1279,9 +1297,14 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     action.classifierMayAllow = true; // enrolled identity + explicit bot grant + current lending + schema pin
     // Windows providers enforce task leases locally before desktop/Chrome tools
     // run. This attests that boundary exists, never that consent was granted.
-    action.localConsentEnforced = report.value(QStringLiteral("provider")) == QStringLiteral("windows") &&
+    action.localConsentEnforced = (report.value(QStringLiteral("provider")) == QStringLiteral("windows") &&
         (environment.value(QStringLiteral("type")) != QStringLiteral("real") ||
-         environmentId == QStringLiteral("windows_real") || environmentId == QStringLiteral("windows_chrome"));
+         environmentId == QStringLiteral("windows_real") || environmentId == QStringLiteral("windows_chrome"))) ||
+        // The coding provider enforces its own local boundary: the laptop's
+        // sharing switch, folders confined to the shared roots, and the CLI's
+        // permission prompts, which only the user's own answer allows.
+        (environmentId == QLatin1String(kCodingEnvironment) &&
+         environment.value(QStringLiteral("type")) == QStringLiteral("native"));
     bool reviewPending = false;
     const bool explicitDeviceAsk = grant == QStringLiteral("a");
     auto decision = decideRemoteDeviceOperation(action, row.id, explicitDeviceAsk, &reviewPending);
@@ -1297,8 +1320,10 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         operation.args = action.args.value(QStringLiteral("arguments")).toObject();
         operation.args.insert(QStringLiteral("device_authorization_binding"), action.hash());
         const QString reviewKey = judgeKey(operation.hash(), decision.policyRev, row.id);
-        return deferSecurityReview(reviewKey, row.id, complete, [this, row, tool, originalArgs, complete, flatAddressing] {
+        return deferSecurityReview(reviewKey, row.id, complete, [this, row, tool, originalArgs, complete, flatAddressing,
+                                                                 codingInternal = m_codingInternalCall] {
             QScopedValueRollback<bool> flat(m_flatDeviceCall, flatAddressing);
+            QScopedValueRollback<bool> internal(m_codingInternalCall, codingInternal);
             return callRemoteDevice(row, tool, originalArgs, nullptr, complete);
         });
     }
@@ -1597,7 +1622,8 @@ QJsonArray ControlServer::flatDeviceTools(const SessionRow &row)
         for (const auto &envEntry : live.report.value(QStringLiteral("environments")).toArray()) {
             const auto environment = envEntry.toObject();
             const QString environmentId = environment.value(QStringLiteral("id")).toString();
-            if (!lendAllows(lend, environment, m_settings.letJarvisUseComputer()))
+            if (environmentId == QLatin1String(kCodingEnvironment) ||
+                !lendAllows(lend, environment, m_settings.letJarvisUseComputer()))
                 continue;
             for (const auto &entry : environment.value(QStringLiteral("tools")).toArray()) {
                 const auto tool = entry.toObject();

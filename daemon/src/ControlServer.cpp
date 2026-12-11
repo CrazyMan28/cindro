@@ -20250,6 +20250,17 @@ QJsonArray ControlServer::gatewayCatalog(const SessionRow &row, bool talker)
             for (const auto &t : flatDeviceTools(row))
                 rawTools.append(t);
         }
+    // Lane label (docs/CODING_WORKERS.md): a talker only gets tools that answer
+    // in a few seconds; everything a worker sees is worker-lane. Clients ignore
+    // `_meta`; scripts/coding_worker_smoke.py checks it.
+    const QString lane = talker ? QStringLiteral("talker") : QStringLiteral("worker");
+    for (qsizetype i = 0; i < rawTools.size(); ++i) {
+        QJsonObject t = rawTools.at(i).toObject();
+        QJsonObject meta = t.value(QStringLiteral("_meta")).toObject();
+        meta.insert(QStringLiteral("cindro/lane"), lane);
+        t.insert(QStringLiteral("_meta"), meta);
+        rawTools[i] = t;
+    }
     return rawTools;
 }
 
@@ -20336,8 +20347,11 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     {
         QString jobText;
         bool jobError = false;
-        if (handleJobGatewayTool(*row, full, args, &jobText, &jobError))
-            return toolText(jobText, jobError);
+        bool jobDeferred = false;
+        // A coding agent on a laptop answers later; the tool call waits for it.
+        const auto jobLater = [reply, toolText](const QString &text, bool isError) { reply(toolText(text, isError)); };
+        if (handleJobGatewayTool(*row, full, args, &jobText, &jobError, jobLater, &jobDeferred))
+            return jobDeferred ? QJsonObject{} : toolText(jobText, jobError);
         if (isTalkerSession(sessionId))
             return toolText(QStringLiteral("You only have the conversation tools. Use start_job for work."), true);
         // A per-device tool: a listed name routes to the device it was listed

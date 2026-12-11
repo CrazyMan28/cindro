@@ -1,0 +1,31 @@
+[Unit]
+Description=Cindro coding workers (Claude Code, Codex, Cursor on this computer as Cindro job workers)
+# Talks to Cindro Core over the device WebSocket (tailnet), so start once the
+# network is up. Reconnects by itself when Core is briefly away.
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+# Runs from the venv install.sh creates at ~/.local/share/jarvis/coding-venv
+# (packaging/coding-provider-install.sh). Pair first:
+#   cindro-coding-provider pair --url ws://cindro-core:8796/device/ws --code CODE --fingerprint FP
+# install.sh enables this unit only once it is paired; `serve` exits 2 when it
+# is not, and that never restarts in a loop. PYTHONPATH is unset because the
+# host exports a 3.14 PYTHONPATH that breaks venvs.
+Environment=PYTHONPATH=
+# The CLIs live where their installers put them (npm --prefix ~/.local, the
+# vendor installers' ~/.local/bin); the provider also searches those itself.
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env -u PYTHONPATH %h/.local/bin/cindro-coding-provider serve
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2
+# Running CLI sessions are children; stopping the unit stops them (they can be
+# resumed later from their saved session ids).
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

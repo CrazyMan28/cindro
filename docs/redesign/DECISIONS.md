@@ -239,5 +239,5 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
 - **Instant mail is Pub/Sub pull, not a webhook.** A home server has no public HTTPS endpoint. For the same reason Calendar is a 60-second diff poll instead of push channels.
 - **Standing orders need a signed approval of their exact text.** Any edit resets the order to pending. Only issues labelled by a trusted login are taken.
 - **Mail and page text is data.** It cannot start a job, create a rule or propose an order; those need the user's own words in the turn.
-- **Coding agents (E27) plug in later.** Orders and jobs already carry `agent` and `origin`; until E27 lands a non-Cindro agent runs as a Cindro worker.
+- **Coding agents on standing orders come later.** Orders already carry `agent`; until they are wired to the coding workers (`docs/CODING_WORKERS.md`), a non-Cindro agent runs as a Cindro worker.
 - **Details:** `docs/PROACTIVE.md`.

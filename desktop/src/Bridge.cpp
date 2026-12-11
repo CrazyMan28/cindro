@@ -33,6 +33,7 @@
 #include <QNetworkReply>
 #include <QFileSystemWatcher>
 #include <QProcess>
+#include <memory>
 #include <QStandardPaths>
 #include <QDateTime>
 #include <QTimeZone>
@@ -2939,7 +2940,10 @@ void Bridge::teamCall(const QString &method, const QVariantMap &params)
 static bool isJobsRpc(const QString &method)
 {
     return method == QStringLiteral("jobs.list") || method == QStringLiteral("jobs.get")
-        || method == QStringLiteral("jobs.cancel") || method == QStringLiteral("bots.architecture.get");
+        || method == QStringLiteral("jobs.cancel") || method == QStringLiteral("bots.architecture.get")
+        // CLI coding workers (docs/CODING_WORKERS.md)
+        || method == QStringLiteral("jobs.respond") || method == QStringLiteral("jobs.message")
+        || method == QStringLiteral("coding.agents");
 }
 
 void Bridge::jobsCall(const QString &method, const QVariantMap &params)
@@ -2953,6 +2957,125 @@ void Bridge::jobsCall(const QString &method, const QVariantMap &params)
     QVariantMap p = params;
     const QString tag = p.take(QStringLiteral("_tag")).toString();
     request(method, p, tag.isEmpty() ? QStringLiteral("__jobs__") : QStringLiteral("__jobs__:") + tag);
+}
+
+QString Bridge::codingProviderPath() const
+{
+    const QString name = QStringLiteral("cindro-coding-provider");
+    QString exe = QStandardPaths::findExecutable(name);
+    if (exe.isEmpty())
+        exe = QStandardPaths::findExecutable(name, {QDir::homePath() + QStringLiteral("/.local/bin")});
+    return exe;
+}
+
+QString Bridge::thisHostName() const
+{
+    return QSysInfo::machineHostName();
+}
+
+bool Bridge::runCodingProvider(const QString &action, const QString &agent)
+{
+    static const QStringList actions = {QStringLiteral("install"), QStringLiteral("login")};
+    static const QStringList agents = {QStringLiteral("claude_code"), QStringLiteral("codex"), QStringLiteral("cursor")};
+    const QString key = action + QLatin1Char(':') + agent;
+    if (!actions.contains(action) || !agents.contains(agent) || m_codingProcs.contains(key))
+        return false;
+    const QString exe = codingProviderPath();
+    if (exe.isEmpty()) {
+        emit codingProviderFinished(action, agent, false,
+                                    tr("Install Cindro coding provider first (packaging/install.sh)"));
+        return false;
+    }
+    auto *proc = new QProcess(this);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    // The provider is a Python tool: the host's Python 3.14 PYTHONPATH breaks
+    // its venv (the same reason the systemd units clear it).
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove(QStringLiteral("PYTHONPATH"));
+    proc->setProcessEnvironment(env);
+    m_codingProcs.insert(key, proc);
+    auto pending = std::make_shared<QByteArray>();
+    auto lastLine = std::make_shared<QString>();
+    connect(proc, &QProcess::readyRead, this, [this, proc, action, agent, pending, lastLine] {
+        pending->append(proc->readAll());
+        qsizetype nl;
+        while ((nl = pending->indexOf('\n')) >= 0) {
+            const QString line = QString::fromUtf8(pending->left(nl)).trimmed();
+            pending->remove(0, nl + 1);
+            if (line.isEmpty())
+                continue;
+            *lastLine = line;
+            emit codingProviderLine(action, agent, line);
+        }
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc, key, action, agent](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart || !m_codingProcs.contains(key))
+            return;
+        m_codingProcs.remove(key);
+        proc->deleteLater();
+        emit codingProviderFinished(action, agent, false, tr("Couldn't start cindro-coding-provider: %1").arg(proc->errorString()));
+    });
+    connect(proc, &QProcess::finished, this,
+            [this, proc, key, action, agent, pending, lastLine](int code, QProcess::ExitStatus status) {
+        if (!m_codingProcs.contains(key))
+            return;
+        m_codingProcs.remove(key);
+        const QString tail = QString::fromUtf8(*pending).trimmed();
+        if (!tail.isEmpty()) {
+            *lastLine = tail;
+            emit codingProviderLine(action, agent, tail);
+        }
+        const bool ok = status == QProcess::NormalExit && code == 0;
+        proc->deleteLater();
+        emit codingProviderFinished(action, agent, ok,
+                                    ok ? QString() : (lastLine->isEmpty() ? tr("Exited with code %1").arg(code) : *lastLine));
+        // The laptop's agents changed: views re-read coding.agents.
+        emit codingChanged(QString());
+    });
+    proc->start(exe, {action, agent});
+    return true;
+}
+
+bool Bridge::codingProviderCommand(const QStringList &args)
+{
+    const QString cmd = args.value(0);
+    const bool allowed =
+        (cmd == QStringLiteral("status") && args == QStringList{cmd, QStringLiteral("--json")}) ||
+        (cmd == QStringLiteral("folders") && args.size() == 3 &&
+         (args.at(1) == QStringLiteral("add") || args.at(1) == QStringLiteral("remove")) &&
+         QDir::isAbsolutePath(args.at(2))) ||
+        (cmd == QStringLiteral("sharing") && args.size() == 2 &&
+         (args.at(1) == QStringLiteral("on") || args.at(1) == QStringLiteral("off")));
+    const QString key = QStringLiteral("cmd:") + cmd;
+    if (!allowed || m_codingProcs.contains(key))
+        return false;
+    const QString exe = codingProviderPath();
+    if (exe.isEmpty())
+        return false;
+    auto *proc = new QProcess(this);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove(QStringLiteral("PYTHONPATH"));
+    env.insert(QStringLiteral("CINDRO_LOG"), QStringLiteral("WARNING"));
+    proc->setProcessEnvironment(env);
+    m_codingProcs.insert(key, proc);
+    connect(proc, &QProcess::errorOccurred, this, [this, proc, key, cmd](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart || !m_codingProcs.contains(key))
+            return;
+        m_codingProcs.remove(key);
+        proc->deleteLater();
+        emit codingProviderResult(cmd, false, tr("Couldn't start cindro-coding-provider: %1").arg(proc->errorString()));
+    });
+    connect(proc, &QProcess::finished, this, [this, proc, key, cmd](int code, QProcess::ExitStatus status) {
+        if (!m_codingProcs.contains(key))
+            return;
+        m_codingProcs.remove(key);
+        const QString out = QString::fromUtf8(proc->readAll()).trimmed();
+        proc->deleteLater();
+        emit codingProviderResult(cmd, status == QProcess::NormalExit && code == 0, out);
+    });
+    proc->start(exe, args);
+    return true;
 }
 
 void Bridge::policyCall(const QString &method, const QVariantMap &params)
@@ -5870,6 +5993,14 @@ void Bridge::onTextMessageReceived(const QString &message)
         }
         if (evn == QStringLiteral("job.changed")) {
             emit jobChanged(obj.value(QStringLiteral("data")).toObject().toVariantMap());
+            return;
+        }
+        if (evn == QStringLiteral("coding.changed")) {
+            emit codingChanged(obj.value(QStringLiteral("data")).toObject().value(QStringLiteral("device_id")).toString());
+            return;
+        }
+        if (evn == QStringLiteral("coding.install")) {
+            emit codingInstall(obj.value(QStringLiteral("data")).toObject().toVariantMap());
             return;
         }
         if (evn == QStringLiteral("bots.changed") || evn == QStringLiteral("inbox.message")

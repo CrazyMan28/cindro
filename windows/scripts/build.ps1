@@ -140,6 +140,10 @@ $engineJob = Start-Job -Name "engine" -ArgumentList @("$repo","$win","$build","$
     Where-Object { $_.FullName -notmatch '\\(tests|\.venv[^\\]*|__pycache__|\.pytest_cache|\.mypy_cache|node_modules)\\' -and $_.Extension -in '.py','.toml','.txt','.json','.yaml','.yml' }
   $hashInputs += Get-ChildItem (Join-Path $win "engine") -File -ErrorAction SilentlyContinue |
     Where-Object { $_.Extension -in '.py','.txt' }
+  # Coding workers (Claude Code/Codex/Cursor as job workers, docs/CODING_WORKERS.md):
+  # the shared cindro_coding package is frozen into the engine for its `coding` environment.
+  $hashInputs += Get-ChildItem (Join-Path $repo "coding-workers\cindro_coding") -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Extension -eq '.py' }
   $hashInputs += Get-Item (Join-Path $win "scripts\build.ps1")
   $sha = [System.Security.Cryptography.SHA256]::Create()
   $manifest = (($hashInputs | Sort-Object FullName | ForEach-Object {
@@ -171,6 +175,11 @@ $engineJob = Start-Job -Name "engine" -ArgumentList @("$repo","$win","$build","$
   if ($LASTEXITCODE -ne 0) { throw "pip install engine (--no-deps) failed" }
   & $venvPy -m pip install -r (Join-Path $win "engine\requirements-windows.txt")
   if ($LASTEXITCODE -ne 0) { throw "pip install windows requirements failed" }
+  # Coding workers: pure Python; its deps (cryptography, websockets) are already above.
+  & $venvPy -m pip install -e (Join-Path $repo "coding-workers") --no-deps
+  if ($LASTEXITCODE -ne 0) { throw "pip install coding-workers (--no-deps) failed" }
+  & $venvPy -c "import cindro_coding.environment"
+  if ($LASTEXITCODE -ne 0) { throw "coding workers import probe failed (cindro_coding)" }
   # Fail FAST if a video-understanding wheel is broken for this Python — a bad
   # ctranslate2/av wheel would otherwise only surface after the (slow) freeze.
   & $venvPy -c "import faster_whisper, ctranslate2, av, yt_dlp, huggingface_hub, onnxruntime"
@@ -206,6 +215,7 @@ $engineJob = Start-Job -Name "engine" -ArgumentList @("$repo","$win","$build","$
     --hidden-import win32clipboard --hidden-import pythoncom `
     --hidden-import win32com --hidden-import win32com.client --collect-submodules win32com `
     --collect-all uiautomation --collect-submodules comtypes `
+    --collect-submodules cindro_coding --paths (Join-Path $repo "coding-workers") `
     --paths (Join-Path $win "engine") (Join-Path $win "engine\server_windows.py")
   if ($LASTEXITCODE -ne 0) { throw "PyInstaller (engine) failed" }
 

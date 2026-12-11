@@ -2534,3 +2534,45 @@ Spec: `docs/PROACTIVE.md`. Epic #811.
 - Android: MVVM, `StateFlow<UiState>`, Room/DataStore (not raw SharedPreferences for new code),
   one `@Composable` screen per file. After any Android change, build the APK and push it to the phone.
 - Bump `versionCode`/`versionName` on every shippable Android change.
+
+## New subsystems (2026-12-11) — CLI coding workers on the laptop (Claude Code, Codex, Cursor)
+
+Spec and app contract: `docs/CODING_WORKERS.md` (epic #162 / E27). The talker's `start_job{agent, repo, mode,
+device, resume_session}` runs a coding CLI **directly** as the job's worker on the user's laptop, no in-daemon
+worker session in between. The server never runs these CLIs.
+
+**Pieces**
+- **Laptop:** `coding-workers/` (`cindro_coding`): adapters per CLI (`adapters.py`), sessions/worktrees
+  (`sessions.py`), the `coding` device-provider environment (`environment.py`). Linux runs it as
+  `cindro-coding-provider` (`host.py`, systemd user unit); the Windows engine composes the same environment into
+  `WindowsProvider` (`windows/engine/device_provider_windows.py`). Fakes for every CLI: `coding-workers/fakes`.
+- **Protocol 1.1:** provider `event` frames, only when Core's `accepted` advertises `features:["events"]`
+  (`DeviceServer.cpp`). SDK hook: optional `attach(emit)`/`detach()` on the provider.
+- **Core:** `daemon/src/ControlServerCodingWorkers.cpp` — `codingCall` (each laptop call is an ordinary Action
+  through `callRemoteDevice`; `codingActionSettled` in `publishAction` delivers the outcome and acknowledges the
+  Action so it never also wakes the talker), `codingEventFrame` (events → job steps/status/needs_input/result),
+  `startCodingJob`, `messageCodingJob`, `stopCodingSession`, `decorateJob` (job JSON extras). JobStore migration
+  step 3 adds `agent, device_id, external_session, mode, repo, worktree`.
+- **RPCs/events:** `coding.agents`, `jobs.respond`, `jobs.message` (also on the phone socket); `coding.changed`,
+  `coding.install`. Talker tool `list_worker_sessions`.
+
+**Gotchas**
+- **`ControlServerCoding.cpp` is something else** (GitHub/workspace coding). The CLI-worker code is
+  `ControlServerCodingWorkers.cpp`.
+- **Only Core calls `coding_*`.** The `coding` environment is filtered out of flat device tools and
+  `remote__` inventories, and `callRemoteDevice` refuses it unless `m_codingInternalCall` is set (the security
+  review re-entry carries that flag). Never expose these tools to a model.
+- **Ask mode asks for every laptop call** (`R-ask-device`). In Auto / Run Everything the coding environment
+  attests local consent (`localConsentEnforced`) like Windows native environments, so routine coding operations
+  run without a card. The smoke sets Auto.
+- **Talker-relayed "allow" needs a newer user message** (`m_talkerUserAt` > the prompt's `raisedAt`); the job
+  card's `jobs.respond` is the user's own answer. Anything but an explicit allow is a deny with guidance.
+- **The talker must have had one turn** before it can start a CLI job: device Actions bind to the session's task
+  (`m_actionTasks`), set when a turn starts.
+- **CLI jobs:** 4 h budget, no 200-step cap; laptop offline keeps the job running ("Laptop offline: …"); a
+  sessions snapshot after a provider restart fails jobs whose session stopped, with a `resume_session` hint.
+- **`coding_stop` is allowed even after the user pressed Stop in the chat** (that Stop is what asks for it).
+- **Dev image:** the Ubuntu `cindro-dev` image needs `libqt6sql6-sqlite`, or every DB-backed test and jarvisd
+  fail with "can not load requested driver 'QSQLITE'".
+- **Verify:** `coding-workers/tests`, `job_store_test`, `scripts/coding_worker_smoke.py --jarvisd
+  build/daemon/jarvisd` (real jarvisd + provider + fake CLIs; asserts every talker tool returns in < 5 s).

@@ -90,6 +90,10 @@ int main(int argc, char **argv)
     QCommandLineOption bigviewOpt(QStringLiteral("bigview"),
                                   QStringLiteral("Open the bot BigView (design preview)."));
     parser.addOption(bigviewOpt);
+    // Design QA: open the bot's first CLI coding job full size (CodingBigView).
+    QCommandLineOption codingBigOpt(QStringLiteral("coding-big"),
+                                    QStringLiteral("Open a CLI coding job's big view (design preview)."));
+    parser.addOption(codingBigOpt);
     // Design QA: open Settings on a given panel (read via Qt.application.arguments).
     QCommandLineOption settingsOpt(QStringLiteral("settings"),
                                    QStringLiteral("Open Settings on a panel (design preview)."),

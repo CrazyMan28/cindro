@@ -104,7 +104,8 @@ owner/repo") and `prompt` (a fixed instruction on a schedule).
 - Jobs are created with `origin: standing_order`. Their results go into the
   ledger and reach you at the level triage gives them, not straight into chat.
 - An order whose `agent` is not `cindro` (Claude Code, Codex, Cursor) runs as a
-  Cindro worker for now, with a note. The coding-worker epic (E27) plugs in at `startOrderJob`; the order and job
+  Cindro worker for now, with a note. Coding workers (`docs/CODING_WORKERS.md`) are not wired
+  to standing orders yet; they plug in at `startOrderJob`; the order and job
   records do not change.
 
 ## Google
@@ -182,4 +183,4 @@ timers with `JARVIS_FAST_POLL_SECONDS` and `JARVIS_CHIEF_TICK_SECONDS`.
 - A merged pull request does not close a loop yet; sent mail and your own
   "Done" do.
 - Calendar uses a diff poll, not `syncToken` or push channels.
-- Non-Cindro agents on standing orders wait for E27.
+- Standing orders do not start coding workers (Claude Code, Codex, Cursor) yet.
