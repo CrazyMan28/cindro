@@ -60,6 +60,10 @@ steps as RPCs.
 Coding sessions only run inside folders you share. A repo can be a shared folder or any
 folder inside one.
 
+On Linux, Cindro desktop's **Settings → Devices → Coding agents → Coding on this laptop**
+does the same (share or remove folders, turn coding on or off) by running the commands
+below. On Windows, the folders come from the Windows sharing settings.
+
 ```bash
 cindro-coding-provider folders add ~/src
 cindro-coding-provider folders list
