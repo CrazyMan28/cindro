@@ -101,7 +101,7 @@ need a signed-in model and native device evidence.
 |---|---|---|---|---|---|
 | V1 | Computer big: the bot's desktop streamed from cindro-core; pause bot / take over / hand back | `ui-panel.js` `BigView`, `DeskDetail` | [ ] | [ ] | [ ] |
 | V2 | App big: the bot's workspace full screen with drill-down and back stack | `BigView` → `ui-workspace.js` `Workspace` | [ ] | [ ] | [ ] |
-| V3 | Claude Code big: full CLI with session tabs, input box, Stop; streams from the laptop | `ui-panel.js` `CCBig`, `CCPhone` | [ ] | [ ] | [ ] |
+| V3 | Claude Code big: full CLI with session tabs, input box, Stop; streams from the laptop | `ui-panel.js` `CCBig`, `CCPhone` | [x] | [ ] | [ ] |
 | V4 | Switch between Computer / App / Claude Code; Close and Esc (desktop), back (Android) | `BigView` `.bv-head` | [ ] | [ ] | [ ] |
 
 ## Inbox and Search
