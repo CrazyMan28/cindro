@@ -37,17 +37,106 @@ QtObject {
     readonly property int radiusR2: 12
     readonly property int radiusR3: 18
     readonly property int radiusPill: 999
+    readonly property int radiusTile: 16
+    readonly property int radiusModal: 20
+    readonly property int radiusSheet: 28
     readonly property int spaceS1: 4
     readonly property int spaceS2: 8
     readonly property int spaceS3: 12
     readonly property int spaceS4: 16
     readonly property int spaceS5: 24
     readonly property int spaceS6: 32
+    readonly property int spaceRow: 14
+    readonly property int spaceThread: 18
     readonly property int motionFast: 150
     readonly property int motionBase: 300
     readonly property int motionSlow: 450
     readonly property int motionPage: 420
+    readonly property int motionPush: 380
+    readonly property int motionMessage: 450
+    readonly property int motionSeg: 420
+    readonly property int motionSegSize: 320
+    readonly property int motionCollapse: 180
+    readonly property int motionRise: 550
+    readonly property int motionStaggerFirst: 20
+    readonly property int motionStaggerStep: 40
+    readonly property int motionStaggerCap: 340
+    readonly property int motionToastIn: 450
+    readonly property int motionToastHold: 2800
+    readonly property int motionShimmer: 1600
+    readonly property int motionSpinner: 800
+    readonly property int motionGlow: 3200
+    readonly property int motionCaretBlink: 1000
+    readonly property int motionCrossfade: 200
+    readonly property real motionPressScale: 0.95
+    readonly property real motionRowPressScale: 0.99
+    readonly property real motionModalFrom: 0.96
+    readonly property real motionToastFrom: 0.9
+    readonly property real motionMessageFrom: 0.98
+    readonly property real motionPageFrom: 0.995
+    readonly property int motionPageRise: 10
+    readonly property int motionPushShift: 34
+    readonly property int motionMessageRise: 14
+    readonly property int motionRiseShift: 12
+    readonly property int motionToastRise: 16
+    readonly property int motionPageBlur: 6
+    readonly property int motionTileLift: 3
     readonly property var curveEase: [0.2, 0.8, 0.2, 1.0]
     readonly property var curveSpring: [0.34, 1.56, 0.64, 1.0]
     readonly property var curveSoft: [0.4, 0.0, 0.2, 1.0]
+    readonly property real typeH1Size: 26.0
+    readonly property int typeH1Weight: 600
+    readonly property real typeH1Tracking: -0.65
+    readonly property real typeH1Line: 1.2
+    readonly property real typeH2Size: 15.0
+    readonly property int typeH2Weight: 600
+    readonly property real typeH2Tracking: 0.0
+    readonly property real typeH2Line: 1.3
+    readonly property real typeLabelSize: 12.0
+    readonly property int typeLabelWeight: 500
+    readonly property real typeLabelTracking: 0.84
+    readonly property real typeLabelLine: 1.3
+    readonly property real typeBodySize: 14.0
+    readonly property int typeBodyWeight: 400
+    readonly property real typeBodyTracking: 0.0
+    readonly property real typeBodyLine: 1.55
+    readonly property real typeSmallSize: 12.5
+    readonly property int typeSmallWeight: 400
+    readonly property real typeSmallTracking: 0.0
+    readonly property real typeSmallLine: 1.45
+    readonly property real typeMetaSize: 11.0
+    readonly property int typeMetaWeight: 400
+    readonly property real typeMetaTracking: 0.0
+    readonly property real typeMetaLine: 1.3
+    readonly property real typeChipSize: 11.5
+    readonly property int typeChipWeight: 500
+    readonly property real typeChipTracking: 0.0
+    readonly property real typeChipLine: 1.2
+    readonly property real typeButtonSize: 13.0
+    readonly property int typeButtonWeight: 500
+    readonly property real typeButtonTracking: 0.0
+    readonly property real typeButtonLine: 1.2
+    readonly property real typeButtonSmSize: 12.0
+    readonly property int typeButtonSmWeight: 500
+    readonly property real typeButtonSmTracking: 0.0
+    readonly property real typeButtonSmLine: 1.2
+    readonly property real typeMonoSize: 11.5
+    readonly property int typeMonoWeight: 400
+    readonly property real typeMonoTracking: 0.0
+    readonly property real typeMonoLine: 1.5
+    readonly property real typeStatusSize: 13.0
+    readonly property int typeStatusWeight: 400
+    readonly property real typeStatusTracking: 0.0
+    readonly property real typeStatusLine: 1.3
+    readonly property real typeTimerSize: 12.0
+    readonly property int typeTimerWeight: 400
+    readonly property real typeTimerTracking: 0.0
+    readonly property real typeTimerLine: 1.3
+    readonly property real tintFill: 0.12
+    readonly property real tintBorder: 0.3
+    readonly property real tintDangerBorder: 0.35
+    readonly property real tintScrim: 0.6
+    readonly property real tintSheetScrim: 0.55
+    readonly property int tintBlur: 10
+    readonly property int tintGlassBlur: 12
 }

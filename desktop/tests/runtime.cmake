@@ -29,11 +29,11 @@ if(WIN32)
 endif()
 foreach(_file BigView.qml BotDeskThumb.qml AgentPeek.qml BotFace.qml Seg.qml Btn.qml Icon.qml
         CindroComboBox.qml CindroPopup.qml CindroItemDelegate.qml CindroScrollBar.qml
-        Tokens.qml Theme.qml FaceSpec.js FaceMotion.js Icons.js)
+        Tokens.qml Theme.qml Motion.qml FaceSpec.js FaceMotion.js Icons.js)
     set(_copy "${_runtime_qml_dir}/${_file}")
     configure_file("${_runtime_root}/desktop/qml/${_file}" "${_copy}" COPYONLY)
     set_source_files_properties("${_copy}" PROPERTIES QT_RESOURCE_ALIAS "${_file}")
-    if(_file STREQUAL "Tokens.qml" OR _file STREQUAL "Theme.qml")
+    if(_file STREQUAL "Tokens.qml" OR _file STREQUAL "Theme.qml" OR _file STREQUAL "Motion.qml")
         set_source_files_properties("${_copy}" PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
     endif()
     list(APPEND _runtime_qml "${_copy}")
