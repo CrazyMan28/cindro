@@ -18,7 +18,7 @@ Item {
     readonly property var c: ask.card || ({})
     readonly property bool managed: !!record.action_id
     readonly property bool canRespond: bridge.connected && actionable && !!ask.id
-        && (!managed || record.status === "awaiting_approval")
+        && (!managed || record.status === "awaiting_approval") && !(sessionAsk && sessionChoice.length)
     readonly property bool waiting: canRespond && ask.waiting === true
     readonly property string risk: record.risk || c.risk || ask.risk || (managed ? "" : "medium")
     readonly property var choices: c.choices || ["once", "deny"]
@@ -38,6 +38,20 @@ Item {
     readonly property color statusColor: problem ? Tokens.red
         : (managed ? record.status : approvalOutcome) === "completed" ? Tokens.green
         : canRespond ? Tokens.amber : Tokens.mut
+    // A transcript ask the daemon did not announce as an approval card (an older
+    // brain approval row): answer it through the session's approval.respond.
+    property bool sessionAsk: false
+    signal sessionAnswered(string decision)
+    property string sessionChoice: ""
+    function decide(choice, note) {
+        if (sessionAsk) {
+            const decision = choice === "deny" ? "deny" : choice === "standing" ? "always" : "allow"
+            card.sessionChoice = decision
+            card.sessionAnswered(decision)
+            return
+        }
+        bridge.decideApproval(card.ask.id, choice, note || "")
+    }
     property string responseMessage: ""
     property bool recoveryPin: false
     onOpenChanged: if (open && !managed && c.action_id) bridge.inspectAction(c.action_id)
@@ -110,12 +124,25 @@ Item {
         }
     }
 
+    // M4 `.need`: amber .28 border, a .07→.02 amber wash over s1, r16, and the
+    // breathing needGlow while it waits for you.
     Rectangle {
         anchors.fill: parent
-        radius: 16
-        color: card.canRespond ? Qt.tint(Tokens.s1, Tokens.amberDim) : Tokens.s1
+        radius: Tokens.radiusTile
+        color: Tokens.s1
         border.color: card.problem ? Tokens.redDim : card.canRespond
-            ? Qt.rgba(Tokens.amber.r, Tokens.amber.g, Tokens.amber.b, 0.36) : Tokens.line
+            ? Qt.rgba(Tokens.amber.r, Tokens.amber.g, Tokens.amber.b, 0.28) : Tokens.line
+        NeedGlow { active: card.canRespond && !card.compact; radius: parent.radius }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: parent.radius - 1
+            visible: card.canRespond
+            gradient: Gradient {
+                GradientStop { position: 0; color: Qt.rgba(Tokens.amber.r, Tokens.amber.g, Tokens.amber.b, 0.07) }
+                GradientStop { position: 1; color: Qt.rgba(Tokens.amber.r, Tokens.amber.g, Tokens.amber.b, 0.02) }
+            }
+        }
     }
 
     ColumnLayout {
@@ -295,13 +322,13 @@ Item {
                 visible: card.canRespond
                 small: true; variant: "amber"; icon: "fingerprint"
                 text: card.waiting ? qsTr("Resend to phone") : qsTr("Allow once")
-                onClicked: bridge.decideApproval(card.ask.id, "once")
+                onClicked: card.decide("once")
             }
             Btn {
                 objectName: "approvalTask"
                 visible: card.canRespond && !card.waiting && card.risk !== "high" && card.choices.includes("task")
                 small: true; text: qsTr("For this task")
-                onClicked: bridge.decideApproval(card.ask.id, "task")
+                onClicked: card.decide("task")
             }
             Btn {
                 objectName: "approvalReusable"
@@ -313,12 +340,12 @@ Item {
                 objectName: "approvalDeny"
                 visible: card.canRespond
                 small: true; text: qsTr("Deny")
-                onClicked: bridge.decideApproval(card.ask.id, "deny")
+                onClicked: card.decide("deny")
             }
             Btn {
                 visible: !card.managed && card.canRespond && !card.waiting && (card.c.safer || []).length > 0
                 small: true; variant: "ghost"; text: (card.c.safer || [])[0] || ""
-                onClicked: bridge.decideApproval(card.ask.id, "deny", "Do the safer option instead: " + card.c.safer[0])
+                onClicked: card.decide("deny", "Do the safer option instead: " + card.c.safer[0])
             }
             Btn {
                 visible: card.record.can_cancel === true
@@ -377,7 +404,7 @@ Item {
                     objectName: "approveReusablePermission"
                     text: qsTr("Approve reusable permission"); variant: "pri"
                     enabledBtn: card.canRespond && !card.waiting && card.choices.includes("standing")
-                    onClicked: { reusablePermission.close(); bridge.decideApproval(card.ask.id, "standing") }
+                    onClicked: { reusablePermission.close(); card.decide("standing") }
                 }
             }
         }

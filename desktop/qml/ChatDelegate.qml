@@ -917,128 +917,24 @@ Item {
     }
 
     // ===== Approval / AUTHORIZE panel ========================================
+    // The in-chat approval row uses the shared ApprovalCard: the same look,
+    // actions and outcome as Home and the transcript cards.
     Component {
         id: approvalComp
-        Rectangle {
+        ApprovalCard {
             anchors.left: parent.left
             anchors.right: parent.right
-            radius: Theme.radius
-            implicitHeight: apprCol.implicitHeight + 24
-            color: Qt.rgba(1.0, 0.706, 0.329, 0.06)
-            border.color: Theme.amberDim
-            border.width: 1
-
-            // pulsing amber top edge (glowing) — demands attention
-            Rectangle {
-                id: apprEdge
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.leftMargin: 14
-                anchors.rightMargin: 14
-                anchors.topMargin: 1
-                height: 2; radius: 1
-                color: Theme.amber
-                // Only run the GPU blur layer + pulse while the app is focused — no
-                // sense burning frames on a glow no one is looking at.
-                layer.enabled: Qt.application.active
-                layer.effect: MultiEffect { blurEnabled: true; blur: 0.6; blurMax: 12; brightness: 0.2 }
-                SequentialAnimation on opacity {
-                    running: Qt.application.active
-                    loops: Animation.Infinite
-                    NumberAnimation { from: 1.0; to: 0.45; duration: 900; easing.type: Easing.InOutSine }
-                    NumberAnimation { from: 0.45; to: 1.0; duration: 900; easing.type: Easing.InOutSine }
-                }
-            }
-
-            ColumnLayout {
-                id: apprCol
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.leftMargin: 14
-                anchors.rightMargin: 14
-                anchors.topMargin: 14
-                spacing: 11
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    Text {
-                        text: "⚠ AUTHORIZE REQUIRED"
-                        color: Theme.amber
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: Theme.trackMid
-                        font.pixelSize: 11
-                        font.family: Theme.fontDisplay
-                    }
-                    Item { Layout.fillWidth: true }
-                    Rectangle {
-                        visible: del.risk.length > 0
-                        radius: 6
-                        implicitWidth: riskText.implicitWidth + 14
-                        implicitHeight: riskText.implicitHeight + 7
-                        color: "transparent"
-                        border.color: del.risk === "high" ? Theme.danger : Theme.warn
-                        border.width: 1
-                        Text {
-                            id: riskText
-                            anchors.centerIn: parent
-                            text: del.risk
-                            color: del.risk === "high" ? Theme.danger : Theme.warn
-                            font.pixelSize: 10
-                            font.letterSpacing: 0.8
-                            font.family: Theme.fontSans
-                            font.weight: Font.Medium
-                        }
-                    }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    text: del.text
-                    color: Theme.text
-                    wrapMode: Text.Wrap
-                    font.pixelSize: 13
-                    font.family: Theme.fontSans
-                    lineHeight: 1.4
-                    textFormat: Text.PlainText
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    ApprovalButton {
-                        label: "Authorize"; primary: true
-                        onClicked: del.allow(del.approvalId)
-                    }
-                    // E10.06: this app forwards Authorize to the phone.
-                    Text {
-                        id: fwdNote
-                        visible: text.length > 0
-                        text: ""
-                        color: Theme.textMuted
-                        font.pixelSize: 11
-                        font.family: Theme.fontSans
-                        Connections {
-                            target: bridge
-                            function onApprovalForwarded(approvalId, code, message) {
-                                if (approvalId === del.approvalId)
-                                    fwdNote.text = code === "forwarded_to_phone"
-                                                   ? "📱 Sent to your phone — approve there" : ("🔑 " + message)
-                            }
-                        }
-                    }
-                    ApprovalButton {
-                        label: "Always"
-                        onClicked: del.always(del.approvalId)
-                    }
-                    ApprovalButton {
-                        label: "Deny"; danger: true
-                        onClicked: del.deny(del.approvalId)
-                    }
-                }
+            compact: false
+            readonly property bool announced: (bridge.pendingApprovals || []).some(a => a.id === del.approvalId)
+            sessionAsk: !announced
+            ask: ({ "id": del.approvalId, "question": del.text, "risk": del.risk, "at": 0,
+                    "card": { "risk": del.risk, "choices": ["once", "standing", "deny"] },
+                    "waiting": (bridge.pendingApprovals || []).some(a => a.id === del.approvalId && a.waiting) })
+            bot: ({ name: del.botName, body: del.botBody, colour: del.botColour })
+            onSessionAnswered: function(decision) {
+                if (decision === "deny") del.deny(del.approvalId)
+                else if (decision === "always") del.always(del.approvalId)
+                else del.allow(del.approvalId)
             }
         }
     }
