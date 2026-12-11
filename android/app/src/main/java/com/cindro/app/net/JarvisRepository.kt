@@ -223,6 +223,22 @@ class JarvisRepository(
     /** E08.09: bound policy asks with the structured card. */
     val approvalCards: SharedFlow<com.cindro.app.protocol.ApprovalCardEvent> get() = client.approvalCards
 
+    // ---- talker jobs (docs/TALKER_WORKER.md) --------------------------------------
+    /** `job.changed` pushes: the job row (no instructions) plus `active`. */
+    val jobEvents: SharedFlow<JsonObject> get() = client.jobEvents
+
+    /** `jobs.list` → `{jobs:[...]}`; [activeOnly] keeps queued/running/needs_input jobs. */
+    suspend fun listJobs(sessionId: String, activeOnly: Boolean = true): JsonObject =
+        client.request("jobs.list", Params.of("session_id" to sessionId, "active_only" to activeOnly)).orThrow()
+
+    /** `jobs.get` → `{job:{..., steps:[...]}}`. */
+    suspend fun getJob(id: String): JsonObject =
+        client.request("jobs.get", Params.of("id" to id)).orThrow()
+
+    suspend fun cancelJob(id: String) {
+        client.request("jobs.cancel", Params.of("id" to id)).orThrow()
+    }
+
     /** E04.07: devices.changed pushes (refresh the Devices card). */
     val devicesChanged: SharedFlow<Unit> get() = client.devicesChanged
 
@@ -302,7 +318,12 @@ class JarvisRepository(
         viewed += sessionId
         val session = r.getAsJsonObject("session")
         return ChatHistoryPage(
-            rows.map { BrainEvent.from(it.getAsJsonObject("ev") ?: it) },
+            rows.map { row ->
+                // The row's unix-ms `ts` rides along as `_ts` (the who-line time).
+                BrainEvent.from(row.getAsJsonObject("ev") ?: row).also { ev ->
+                    row.get("ts")?.takeIf { it.isJsonPrimitive }?.let { ev.fields.add("_ts", it) }
+                }
+            },
             r.get("oldest_seq")?.asInt?.takeIf { it >= 0 && r.get("has_more")?.asBoolean == true },
             latest,
             session?.get("state")?.asString,
@@ -1022,7 +1043,8 @@ class JarvisRepository(
             "memory.list", "memory.search",
             "memory.get", "memory.revisions", "memory.timeline", "memory.usage", "memory.compactions",
             "memory.expand", "memory.life", "memory.bots", "context.budget", "history.expand",
-            "skills.list", "skills.get", "skills.today" -> Tier.READ
+            "skills.list", "skills.get", "skills.today",
+            "jobs.list", "jobs.get" -> Tier.READ
 
             "session.create", "session.send", "session.cancel", "session.delete",
             "task.queue", "push.register", "voice.stt", "voice.tts",
