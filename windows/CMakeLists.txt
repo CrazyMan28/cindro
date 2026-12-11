@@ -140,6 +140,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/InjectionGuard.cpp
     ${CORE_DIR}/src/ToolLoopGuard.cpp
     ${CORE_DIR}/src/KanbanStore.cpp
+    ${CORE_DIR}/src/JobStore.cpp       # talker/worker jobs (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/OsvAdvisory.cpp
     ${CORE_DIR}/src/NotifyService.cpp
     ${CORE_DIR}/src/WidgetLeaseRegistry.cpp
@@ -182,6 +183,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/VaultStore.cpp     # M2 E12
     ${CORE_DIR}/src/TeamStore.cpp      # M3 E13
     ${CORE_DIR}/src/ToolLabeler.cpp    # M3 E13
+    ${CORE_DIR}/src/ToolStatus.cpp     # required tool `status` arg
     ${CORE_DIR}/src/Intelligence.cpp   # M3 E14
     ${CORE_DIR}/src/CodexAppServerBrain.cpp # M3 E14.14
     ${CORE_DIR}/src/Proactive.cpp      # M3 E15
@@ -291,6 +293,7 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/ControlServerSecurity.cpp
     ${DAEMON_DIR}/src/ControlServerSecurityApproval.cpp
     ${DAEMON_DIR}/src/ControlServerDeviceProvider.cpp
+    ${DAEMON_DIR}/src/ControlServerJobs.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h
     ${DAEMON_DIR}/src/DeviceServer.h
