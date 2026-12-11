@@ -11,7 +11,8 @@
 #       (Re)install the coding-workers package into its own venv, plus the
 #       three stdlib+cryptography files of the provider SDK it needs
 #       (computer_use_mcp.device_provider), so the venv does not depend on this
-#       checkout staying where it is.
+#       checkout staying where it is. CODING_VENV_SYSTEM_PACKAGES=1 uses the
+#       distro's python3-{cryptography,websockets,hatchling} instead of PyPI.
 #   install_coding_provider REPO_ROOT BIN_DIR SYSTEMD_USER_DIR
 #       The install.sh step: venv under ~/.local/share/jarvis/coding-venv,
 #       `cindro-coding-provider` linked into BIN_DIR, the systemd --user unit
@@ -26,9 +27,17 @@ fi
 
 coding_provider_venv() {
     local repo="$1" venv="$2" site file
-    env -u PYTHONPATH python3 -m venv "${venv}" || return 1
-    env -u PYTHONPATH "${venv}/bin/pip" install -q --disable-pip-version-check --upgrade \
-        "${repo}/coding-workers" || return 1
+    if [ "${CODING_VENV_SYSTEM_PACKAGES:-0}" = 1 ]; then
+        # No PyPI: cryptography, websockets and hatchling come from the distro
+        # (the Docker images; python3-{cryptography,websockets,hatchling}).
+        env -u PYTHONPATH python3 -m venv --system-site-packages "${venv}" || return 1
+        env -u PYTHONPATH "${venv}/bin/pip" install -q --disable-pip-version-check --no-index \
+            --no-build-isolation --no-deps --upgrade "${repo}/coding-workers" || return 1
+    else
+        env -u PYTHONPATH python3 -m venv "${venv}" || return 1
+        env -u PYTHONPATH "${venv}/bin/pip" install -q --disable-pip-version-check --upgrade \
+            "${repo}/coding-workers" || return 1
+    fi
     site="$(env -u PYTHONPATH "${venv}/bin/python3" -c \
         'import sysconfig; print(sysconfig.get_paths()["purelib"])')" || return 1
     mkdir -p "${site}/computer_use_mcp" || return 1

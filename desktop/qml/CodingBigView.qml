@@ -327,7 +327,11 @@ Rectangle {
                     ScrollBar.vertical: CindroScrollBar {}
                     property bool pinned: true
                     onMovementEnded: pinned = atYEnd
-                    onCountChanged: if (pinned) Qt.callLater(positionViewAtEnd)
+                    onCountChanged: if (pinned) repin.restart()
+                    // variable-height lines: position again once the delegates have sized
+                    Timer { id: repin; interval: 30; repeat: true; property int n: 0
+                            onRunningChanged: if (running) n = 0
+                            onTriggered: { term.positionViewAtEnd(); if (++n >= 3) stop() } }
                     delegate: Text {
                         required property var model
                         readonly property string kind: model.kind

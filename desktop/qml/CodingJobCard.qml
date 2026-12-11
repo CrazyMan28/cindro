@@ -98,7 +98,7 @@ Rectangle {
                     color: Tokens.faint
                     font.family: Theme.fontSans
                     font.pixelSize: 11
-                    elide: Text.ElideMiddle
+                    elide: Text.ElideRight
                 }
             }
             Chip { text: cc.chipText; kind: cc.chipKind; visible: text.length > 0; Layout.alignment: Qt.AlignTop }
