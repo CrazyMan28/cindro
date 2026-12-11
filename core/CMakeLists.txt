@@ -110,6 +110,8 @@ add_library(jarvis-core STATIC
     src/InjectionGuard.cpp
     src/ToolLoopGuard.cpp
     src/KanbanStore.cpp
+    # Talker/worker records: jobs, steps, inbox, chat event queue, shared notes.
+    src/JobStore.cpp
     src/ApprovalStore.cpp
     src/ActionStore.cpp
     src/EventLog.cpp
@@ -361,6 +363,10 @@ add_test(NAME model_catalog_test COMMAND model_catalog_test)
 add_executable(task_store_test tests/task_store_test.cpp)
 target_link_libraries(task_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
 add_test(NAME task_store_test COMMAND task_store_test)
+
+add_executable(job_store_test tests/job_store_test.cpp)
+target_link_libraries(job_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME job_store_test COMMAND job_store_test)
 
 add_executable(kanban_store_test tests/kanban_store_test.cpp)
 target_link_libraries(kanban_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
