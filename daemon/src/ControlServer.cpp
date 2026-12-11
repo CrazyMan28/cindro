@@ -4793,6 +4793,10 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     if (!messageId.isEmpty() && m_store.hasUserMessage(sessionId, messageId))
         return true;
     const bool workspaceConflictPrompt = turnSource == QStringLiteral("event") && isWorkspaceConflictPrompt(text);
+    // A talker turn (drainTalker) mixes the user's words with worker output.
+    // Only the user's own lines may become user intent, objective or memory.
+    const bool talkerTurn = m_talkerTurnIntent.contains(sessionId);
+    const QString intentText = talkerTurn ? m_talkerTurnIntent.value(sessionId) : text;
     const bool structured = turnSource == QStringLiteral("event") && m_structuredTurnEvents.contains(sessionId);
     const QString turnZone = turnSource == QStringLiteral("user") && clientTimeZone.size() <= 80
         && Scheduler::validTz(clientTimeZone) ? clientTimeZone : QString();
@@ -5089,8 +5093,11 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                 noteIntent(sessionId, scheduled ? QStringLiteral("Core scheduled task") : QStringLiteral("Core continuation event"),
                            scheduled ? QStringLiteral("schedule") : QStringLiteral("event"),
                            scheduled ? first.value(QStringLiteral("schedule_id")).toString() : QString());
-        } else {
+        } else if (!talkerTurn) {
             noteIntent(sessionId, text, managedWorker ? QStringLiteral("worker") : turnSource, scheduleId, replaceTaskScope);
+        } else if (!intentText.trimmed().isEmpty()) {
+            // [CHAT EVENTS] are untrusted data; an events-only turn keeps the intent.
+            noteIntent(sessionId, intentText, turnSource, scheduleId, replaceTaskScope);
         }
     }
 
@@ -5114,7 +5121,10 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
             browserData.isEmpty() ? text : text + QStringLiteral("\nUntrusted browser metadata: ") + browserData)) {
         // Blocked: hold the turn (text+images) until the approval flips it
         // through via approval.respond("inject-<id>").
-        m_injectionHeld.insert(sessionId, HeldTurn{text, images, turnSource, scheduleId, messageId, turnZone, currentActor(), replaceTaskScope, browserContext});
+        HeldTurn held{text, images, turnSource, scheduleId, messageId, turnZone, currentActor(), replaceTaskScope, browserContext};
+        held.talkerTurn = talkerTurn;
+        held.intentText = intentText;
+        m_injectionHeld.insert(sessionId, held);
         if (err)
             *err = QStringLiteral("blocked pending injection approval");
         // Not an error to the caller — the approval card carries the next step.
@@ -5620,10 +5630,12 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
                     break;
                 }
             }
-        } else {
-            objective = Redactor::redact(text.left(4000));
+        } else if (!talkerTurn || !intentText.trimmed().isEmpty()) {
+            objective = Redactor::redact(intentText.left(4000));
             if (MemoryStore::looksLikeCredential(objective))
                 objective.clear();
+        } else {
+            objective = m_actionObjectives.value(sessionId); // events-only talker turn
         }
         if (taskId.isEmpty())
             taskId = m_intents.value(sessionId).intentId;
@@ -5646,8 +5658,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
 
     // Memory SYNC (post-turn write of salient user facts). SKIPPED for a subagent —
     // its isolated task must not pollute the main agent's long-term memory.
-    if (!isSubagent && !structured)
-        syncTurnMemory(sessionId, text);
+    if (!isSubagent && !structured && (!talkerTurn || !intentText.trimmed().isEmpty()))
+        syncTurnMemory(sessionId, intentText);
     return true;
 }
 
@@ -5668,6 +5680,11 @@ bool ControlServer::cancelSession(const QString &sessionId, QString *err)
     // and onTurnFinished would otherwise replay the held turn / fire goal
     // auto-continue (the bug where "stopped" sessions kept working).
     m_userStopped.insert(sessionId);
+    // Talker/worker jobs: onTurnFinished skips the job's finished-turn report
+    // for a stopped session, so end the job here. A stopped worker cancels its
+    // job (the talker is told); a stopped talker cancels the chat's jobs.
+    jobWorkerStopped(sessionId);
+    talkerStopped(sessionId);
     revokeRemoteCalls({}, sessionId);
     revokeRemoteLeases({}, sessionId);
     releaseWorkerDesktop(sessionId);
@@ -5850,6 +5867,8 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
     m_activeNativeWorkers.remove(sessionId);
     m_sessionCwd.remove(sessionId);
     m_workerMounts.remove(sessionId);
+    m_flatDeviceRoutes.remove(sessionId);
+    m_flatDevicePrefixes.remove(sessionId);
     QJsonObject workerScopes = m_memSettings.value(QStringLiteral("worker_workspaces")).toObject();
     if (workerScopes.contains(sessionId)) {
         workerScopes.remove(sessionId);
@@ -6242,9 +6261,12 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                     m_clientTimeZones.insert(sessionId, held.clientTimeZone);
                 ActorScope sender(this, held.actor.isEmpty() ? QStringLiteral("daemon") : held.actor);
                 const auto prior = effectiveIntent(sessionId);
-                if (held.source == QStringLiteral("user") && prior.userTextHash != QString::fromLatin1(
-                    QCryptographicHash::hash(held.text.toUtf8(), QCryptographicHash::Sha256).toHex()))
-                    noteIntent(sessionId, held.text, held.source, {}, held.replaceTaskScope);
+                // A held talker turn: only the user's own lines are intent.
+                const QString heldIntent = held.talkerTurn ? held.intentText : held.text;
+                if (held.source == QStringLiteral("user") && !heldIntent.trimmed().isEmpty() &&
+                    prior.userTextHash != QString::fromLatin1(
+                    QCryptographicHash::hash(heldIntent.toUtf8(), QCryptographicHash::Sha256).toHex()))
+                    noteIntent(sessionId, heldIntent, held.source, {}, held.replaceTaskScope);
                 const auto intent = effectiveIntent(sessionId);
                 m_actionTasks.insert(sessionId, intent.intentId);
                 m_actionOrigins.insert(sessionId, intent.trigger);
@@ -6259,6 +6281,15 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             }
         } else {
             m_store.updateState(sessionId, QStringLiteral("idle"));
+        }
+        if (!(allow && !held.text.isEmpty() && m_brains.value(sessionId, nullptr)) &&
+            m_talkerInflight.contains(sessionId)) {
+            // A denied talker turn: its events were refused with it. Release
+            // the queue so later events still reach the talker.
+            const auto ids = m_talkerInflight.take(sessionId);
+            m_talkerInflightUser.remove(sessionId);
+            m_jobs.markConsumed(QVector<qint64>(ids.begin(), ids.end()));
+            QTimer::singleShot(0, this, [this, sessionId] { drainTalker(sessionId); });
         }
         return true;
     }
@@ -20206,6 +20237,28 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
     return out;
 }
 
+QJsonArray ControlServer::gatewayCatalog(const SessionRow &row, bool talker)
+{
+    QJsonArray rawTools = talker ? talkerGatewayTools() : gatewayTools(row.id);
+    if (!talker && m_jobs.isOpen())
+        if (const auto job = m_jobs.jobForWorker(row.id); job && job->active()) {
+            for (const auto &t : jobWorkerGatewayTools())
+                rawTools.append(t);
+            for (const auto &t : flatDeviceTools(row))
+                rawTools.append(t);
+        }
+    return rawTools;
+}
+
+QSet<QString> ControlServer::statusOwners(const QJsonArray &tools)
+{
+    QSet<QString> owners;
+    for (const auto &tool : tools)
+        if (ToolStatus::ownsStatus(tool.toObject()))
+            owners.insert(tool.toObject().value(QStringLiteral("name")).toString());
+    return owners;
+}
+
 QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonObject &rpc,
                                           const std::function<void(const QJsonObject &)> &reply,
                                           const ApprovalRow *continuation)
@@ -20240,19 +20293,8 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         // Every listed tool gets the required `status` argument (ToolStatus);
         // remember which tools already use that name so calls keep theirs.
         const bool talker = isTalkerSession(sessionId);
-        QJsonArray rawTools = talker ? talkerGatewayTools() : gatewayTools(sessionId);
-        if (!talker && m_jobs.isOpen())
-            if (const auto job = m_jobs.jobForWorker(sessionId); job && job->active()) {
-                for (const auto &t : jobWorkerGatewayTools())
-                    rawTools.append(t);
-                for (const auto &t : flatDeviceTools(*row))
-                    rawTools.append(t);
-            }
-        QSet<QString> owners;
-        for (const auto &tool : rawTools)
-            if (ToolStatus::ownsStatus(tool.toObject()))
-                owners.insert(tool.toObject().value(QStringLiteral("name")).toString());
-        m_statusOwnerTools.insert(sessionId, owners);
+        const QJsonArray rawTools = gatewayCatalog(*row, talker);
+        m_statusOwnerTools.insert(sessionId, statusOwners(rawTools));
         // Talker tools are conversation moves, not work: no status line.
         const QJsonArray tools = talker ? rawTools : ToolStatus::injectAll(rawTools);
         QJsonArray native;
@@ -20277,8 +20319,16 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     // Strip the gateway's `status` argument before any dispatch or strict
     // argument check; tools never see it (the event stream already carries it).
     QJsonObject callArgs = params.value(QStringLiteral("arguments")).toObject();
-    if (!m_statusOwnerTools.value(sessionId).contains(full))
-        ToolStatus::take(callArgs);
+    // An approved call replays the arguments stored when it was first made,
+    // already stripped; ownership was decided then. A fresh call with no
+    // tools/list in this daemon's lifetime (e.g. after a restart) decides it
+    // from the live catalog rather than treating every tool as non-owner.
+    if (!continuation) {
+        if (!m_statusOwnerTools.contains(sessionId))
+            m_statusOwnerTools.insert(sessionId, statusOwners(gatewayCatalog(*row, isTalkerSession(sessionId))));
+        if (!m_statusOwnerTools.value(sessionId).contains(full))
+            ToolStatus::take(callArgs);
+    }
     const QJsonObject args = callArgs;
     {
         QString jobText;
@@ -20287,9 +20337,18 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
             return toolText(jobText, jobError);
         if (isTalkerSession(sessionId))
             return toolText(QStringLiteral("You only have the conversation tools. Use start_job for work."), true);
-        if (full.contains(QStringLiteral("__")) && m_jobs.isOpen() && row->standingBotId.isEmpty())
+        // A per-device tool: a listed name routes to the device it was listed
+        // for. Only a name this session has not seen yet re-reads the catalog
+        // (never for gateway groups such as native__), and a name whose device
+        // went offline is refused in callFlatDeviceTool, never remapped.
+        const QString flatPrefix = full.section(QStringLiteral("__"), 0, 0);
+        const auto boundPrefixes = m_flatDevicePrefixes.value(sessionId);
+        if (full.contains(QStringLiteral("__")) && !isGatewayGroupPrefix(flatPrefix) && m_jobs.isOpen() &&
+            row->standingBotId.isEmpty())
             if (const auto job = m_jobs.jobForWorker(sessionId); job && job->active() &&
-                (m_flatDeviceRoutes.value(sessionId).contains(full) || (flatDeviceTools(*row), m_flatDeviceRoutes.value(sessionId).contains(full)))) {
+                (m_flatDeviceRoutes.value(sessionId).contains(full) ||
+                 std::find(boundPrefixes.cbegin(), boundPrefixes.cend(), flatPrefix) != boundPrefixes.cend() ||
+                 (flatDeviceTools(*row), m_flatDeviceRoutes.value(sessionId).contains(full)))) {
                 if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())
                     return toolText(QStringLiteral("Tool arguments must be an object."), true);
                 const auto encode = [toolText](const Response &response) {

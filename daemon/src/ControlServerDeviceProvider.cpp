@@ -1542,6 +1542,14 @@ std::optional<BotRow> ControlServer::deviceBotFor(const SessionRow &row)
     return nativeWorkerParent(row);
 }
 
+bool ControlServer::isGatewayGroupPrefix(const QString &prefix)
+{
+    static const QStringList reserved{QStringLiteral("native"), QStringLiteral("team"), QStringLiteral("computer_use"),
+        QStringLiteral("real_screen"), QStringLiteral("remote"), QStringLiteral("setup"), QStringLiteral("render_widget"),
+        QStringLiteral("fleet"), QStringLiteral("notes"), QStringLiteral("ask_user")};
+    return reserved.contains(prefix);
+}
+
 QJsonArray ControlServer::flatDeviceTools(const SessionRow &row)
 {
     QJsonArray tools;
@@ -1552,10 +1560,12 @@ QJsonArray ControlServer::flatDeviceTools(const SessionRow &row)
         m_flatDeviceRoutes.remove(row.id);
         return tools;
     }
-    static const QStringList reserved{QStringLiteral("native"), QStringLiteral("team"), QStringLiteral("computer_use"),
-        QStringLiteral("real_screen"), QStringLiteral("remote"), QStringLiteral("setup"), QStringLiteral("render_widget"),
-        QStringLiteral("fleet"), QStringLiteral("notes"), QStringLiteral("ask_user")};
+    // Names already handed out in this session stay with their device, online
+    // or not; a new device never takes one (docs/TALKER_WORKER.md).
+    auto &bound = m_flatDevicePrefixes[row.id];
     QSet<QString> prefixes;
+    for (auto it = bound.constBegin(); it != bound.constEnd(); ++it)
+        prefixes.insert(it.value());
     QStringList ids = m_deviceProviders.keys();
     std::sort(ids.begin(), ids.end()); // stable names across turns
     for (const QString &id : ids) {
@@ -1565,20 +1575,24 @@ QJsonArray ControlServer::flatDeviceTools(const SessionRow &row)
             remoteDeviceGrant(row, id).isEmpty() ||
             m_toolPins.value(pinKey(id)).toObject().value(QStringLiteral("schema_hash")) != deviceProviderManifestHash(live.report))
             continue;
-        // laptop, windows_pc, phone ... : lower-case, no "__", never a gateway group.
-        QString prefix = device->name.toLower();
-        prefix.replace(QRegularExpression(QStringLiteral("[^a-z0-9]+")), QStringLiteral("_"));
-        prefix = prefix.left(24);
-        while (prefix.startsWith(QLatin1Char('_'))) prefix.remove(0, 1);
-        while (prefix.endsWith(QLatin1Char('_'))) prefix.chop(1);
-        if (prefix.isEmpty())
-            prefix = QStringLiteral("device");
-        if (reserved.contains(prefix))
-            prefix += QStringLiteral("_device");
-        const QString base = prefix;
-        for (int n = 2; prefixes.contains(prefix); ++n)
-            prefix = base + QLatin1Char('_') + QString::number(n);
-        prefixes.insert(prefix);
+        QString prefix = bound.value(id);
+        if (prefix.isEmpty()) {
+            // laptop, windows_pc, phone ... : lower-case, no "__", never a gateway group.
+            prefix = device->name.toLower();
+            prefix.replace(QRegularExpression(QStringLiteral("[^a-z0-9]+")), QStringLiteral("_"));
+            prefix = prefix.left(24);
+            while (prefix.startsWith(QLatin1Char('_'))) prefix.remove(0, 1);
+            while (prefix.endsWith(QLatin1Char('_'))) prefix.chop(1);
+            if (prefix.isEmpty())
+                prefix = QStringLiteral("device");
+            if (isGatewayGroupPrefix(prefix))
+                prefix += QStringLiteral("_device");
+            const QString base = prefix;
+            for (int n = 2; prefixes.contains(prefix); ++n)
+                prefix = base + QLatin1Char('_') + QString::number(n);
+            prefixes.insert(prefix);
+            bound.insert(id, prefix);
+        }
         const auto lend = m_lend.get(id);
         for (const auto &envEntry : live.report.value(QStringLiteral("environments")).toArray()) {
             const auto environment = envEntry.toObject();
@@ -1626,8 +1640,21 @@ Response ControlServer::callFlatDeviceTool(const SessionRow &row, const QString 
         flatDeviceTools(row); // the catalog may have changed since the brain listed it
         route = m_flatDeviceRoutes.value(row.id).value(name);
     }
-    if (route.deviceId.isEmpty())
+    if (route.deviceId.isEmpty()) {
+        const QString prefix = name.section(QStringLiteral("__"), 0, 0);
+        const auto bound = m_flatDevicePrefixes.value(row.id);
+        const auto routes = m_flatDeviceRoutes.value(row.id);
+        for (auto it = bound.constBegin(); it != bound.constEnd(); ++it) {
+            if (it.value() != prefix)
+                continue;
+            for (auto r = routes.constBegin(); r != routes.constEnd(); ++r)
+                if (r.value().deviceId == it.key())
+                    return remoteError("unavailable", "That device has no such tool available now.");
+            return remoteError("device_offline", "That device went offline or is no longer shared, so its tools "
+                               "are unavailable now. Its name is not given to another device.");
+        }
         return remoteError("unavailable", "That device tool is not available now. The device may be offline or no longer shared.");
+    }
     QScopedValueRollback<bool> flat(m_flatDeviceCall, true);
     return callRemoteDevice(row, route.tool, {{QStringLiteral("device_id"), route.deviceId},
         {QStringLiteral("environment"), route.environment}, {QStringLiteral("arguments"), args},

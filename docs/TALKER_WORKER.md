@@ -67,6 +67,12 @@ and devices never see it, and attaches it to the `tool_call` event. When a tool
 call has no status (for example Claude CLI built-ins), `ToolLabeler` supplies a
 phrase from the tool name and arguments.
 
+A tool whose own schema already has a `status` property keeps it. Ownership is
+read from the live catalog (`tools/list`, or the catalog itself on a call that
+comes before any listing, e.g. after a restart). An approved call replays the
+arguments stored when it was first made, which were already stripped, so a
+replay never strips again.
+
 ## Device tools
 
 Each device client connects outbound and reports its tools. Every turn the
@@ -86,6 +92,13 @@ As built:
 - Names:
   - The prefix is the sanitized device name. Reserved gateway group names get
     `_device`, and duplicate names get `_2`, `_3`, ….
+  - A prefix is bound to its device id for the rest of the session the first
+    time the session sees the device. A same-named device that appears later
+    gets the next free suffix, and a name never moves to another device: when
+    a device goes offline its tools leave the list, and a call to one of its
+    names is refused ("went offline"), never routed to a different device.
+  - A call re-reads the catalog only on a name the session has not seen yet,
+    and never for gateway groups such as `native__`.
   - If two environments on one device have the same tool, the name becomes
     `<prefix>__<env>_<tool>`.
   - Names are capped at 64 characters.
@@ -112,16 +125,38 @@ As built:
 - `session.send` to a talker never waits: while the talker is busy (or has
   queued events) the message is published at once and joins the event queue.
   Queued events reach the talker as one turn; job-only turns add no user bubble.
+- A talker turn's prompt carries `[CHAT EVENTS]` (job results and questions:
+  untrusted data) and `[THE USER SAID]`. Only the user's own lines become the
+  turn's user intent (`trustedUserRequest`, routine grants), objective and
+  memory; an events-only turn keeps the current intent.
 
 ## Limits and recovery
 
-- A talker turn may make at most 8 tool calls; more cancel the turn.
+- A talker turn may make at most 8 tool calls; more end that turn only. Its
+  jobs keep running and the talker is not marked as stopped.
+- Events reach the talker at least once: a talker turn that fails, errors or
+  hits the tool cap (or a drain whose send fails) leaves its events queued and
+  retries them after 2 s, 4 s, …; after 3 attempts they are dropped, so a
+  permanently failing session cannot loop. A retried turn is told an earlier
+  attempt was interrupted.
+- Stop:
+  - Stopping the chat (the talker) cancels the chat's active jobs, running or
+    waiting for input, and stops their workers. What the user said in the
+    stopped turn is withdrawn; job results and questions in it stay queued.
+    The talker is told which jobs were cancelled at its next turn. Stop itself
+    starts no turn, but later events (another message, a timer) drain as usual.
+  - Stopping a worker's session cancels its job ("The worker was stopped.") and
+    wakes the talker with the result.
+  - Cancelling a job always stops its worker session, even a managed worker
+    with no live provider, and revokes its approvals, remote calls and leases.
 - A job may take at most 200 steps and 45 minutes of running time
   (`needs_input` time does not count); beyond that it fails and the talker is told.
 - Workers do not survive a daemon restart: their jobs are reported as failed
   on boot, and leftover queued events are drained.
 - A worker that fails to start or ends a turn with an error fails its job,
   even if the failure happened before `start_job` linked the worker to the job.
+- `start_job` binds the job to its worker before the worker's first turn is
+  sent, so that turn already has the `[WORKER]` preamble and the worker tools.
 - Messages to a worker (`message_job`) are delivered at its next turn boundary;
   an answer to `ask_user` is delivered at once.
 

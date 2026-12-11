@@ -1282,11 +1282,20 @@ private:
     // Per session: gateway tools whose own schema already defines `status`
     // (forwarded as-is instead of being stripped; see ToolStatus).
     QHash<QString, QSet<QString>> m_statusOwnerTools;
+    QJsonArray gatewayCatalog(const SessionRow &row, bool talker); // raw tools before ToolStatus
+    static QSet<QString> statusOwners(const QJsonArray &tools);
     // Talker/worker architecture (docs/TALKER_WORKER.md).
     JobStore m_jobs;
     QHash<QString, QList<qint64>> m_talkerInflight; // talker sid -> chat_events in its running turn
     QSet<QString> m_talkerSilentTurn;               // the next sendToSession adds no user bubble
     QHash<QString, int> m_talkerToolCalls;          // talker sid -> tool calls this turn
+    QHash<QString, QList<qint64>> m_talkerInflightUser; // the user_message subset of m_talkerInflight
+    QSet<QString> m_talkerTurnErrored;              // the talker's running turn reported an error
+    QHash<qint64, int> m_talkerEventAttempts;       // chat_event id -> talker turns that did not finish it
+    // Set only while drainTalker calls sendToSession: the user's own lines,
+    // the only text allowed to become user intent (empty = keep the intent).
+    QHash<QString, QString> m_talkerTurnIntent;
+    QString m_pendingJobDispatch;                   // job id start_job is dispatching a worker for
     Response handleSessionDiagnostics(const Request &req);
     bool localProviderHost() const;
     bool hostsDeviceProviders() const;
@@ -1385,6 +1394,11 @@ private:
     Response callFlatDeviceTool(const SessionRow &row, const QString &name, const QJsonObject &args,
                                 const std::function<void(const Response &)> &complete);
     QHash<QString, QHash<QString, FlatDeviceRoute>> m_flatDeviceRoutes;
+    // Per session: device id -> its flat-name prefix, fixed the first time the
+    // session sees the device. A name never moves to another device, even
+    // when its device goes offline and a same-named one remains.
+    QHash<QString, QHash<QString, QString>> m_flatDevicePrefixes;
+    static bool isGatewayGroupPrefix(const QString &prefix);
     bool m_flatDeviceCall = false;
     void releaseRemoteTarget(const SessionRow &row);
     Decision decideRemoteDeviceOperation(const CanonicalAction &transport, const QString &sessionId,
@@ -1609,6 +1623,8 @@ private:
         QString actor; // authenticated sender retained across queue/restart
         bool replaceTaskScope = false;
         QJsonObject browserContext; // untrusted page metadata, separate from user intent
+        bool talkerTurn = false;    // a talker turn: only `intentText` is user intent
+        QString intentText;
     };
     QHash<QString, HeldTurn> m_injectionHeld;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
@@ -2029,6 +2045,13 @@ public:
     bool cancelJob(const QString &jobId, const QString &reason, QString *error);
     void deliverJobInbox(const QString &jobId);
     void failJob(const QString &jobId, const QString &error);
+    // A job's worker session was stopped (cancelSession): end its job.
+    void jobWorkerStopped(const QString &workerSid);
+    // The user stopped the talker: cancel the chat's jobs.
+    void talkerStopped(const QString &sid);
+    // The talker's tool cap: end only the talker's current turn.
+    void interruptTalkerTurn(const QString &sid);
+    int retryTalkerEvents(const QString &sid, const QList<qint64> &ids);
     // E21.02: the first-run conversation's resumable state (ControlServerOnboarding.cpp)
     static bool isOnboardingMethod(const QString &m);
     // E21.09: a bot's server workspace, synced both ways with a laptop folder.

@@ -5,7 +5,10 @@ A standing bot switched to the talker architecture gets only conversation
 tools; start_job runs a worker (a fake Codex), its result lands in the chat's
 event queue and wakes the talker without a user bubble; ask_user/message_job
 round-trip a question; cancel_job stops a worker for good; a user message sent
-while the talker is busy appears at once and is handled after the turn.
+while the talker is busy appears at once and is handled after the turn. A
+worker's first turn already carries the [WORKER] preamble; Stop in the chat
+cancels the chat's jobs (running and waiting) and the talker still drains
+later events; stopping a worker session cancels its job and tells the talker.
 
 env -u PYTHONPATH uv run --with 'websockets,pynacl' python scripts/job_worker_smoke.py --jarvisd build/daemon/jarvisd
 """
@@ -14,10 +17,25 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
+import shlex
 import time
 
 from chat_widgets_smoke import mcp
-from smoke_lib import Daemon, control, find_jarvisd, finish, ok, wait_for
+from smoke_lib import (FAKE_CODEX_APP_SERVER, FAKE_CODEX_LEGACY_ECHO, Daemon, control, find_jarvisd, finish,
+                       ok, wait_for)
+
+# The standard fake Codex, but every app-server request is also logged per
+# process, so the smoke can see the instructions a worker's first turn got.
+LOGGING_APP_SERVER = FAKE_CODEX_APP_SERVER.replace(
+    "    request = json.loads(line)\n",
+    "    request = json.loads(line)\n"
+    "    with open(os.path.join(os.environ[\"HOME\"], \".codex_requests\"), \"a\") as log:\n"
+    "        log.write(json.dumps({\"pid\": os.getpid(), \"request\": request}) + \"\\n\")\n", 1)
+assert LOGGING_APP_SERVER != FAKE_CODEX_APP_SERVER
+LOGGING_CODEX = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + (
+    'case " $* " in *" app-server "*) exec python3 -u -c '
+    + shlex.quote(LOGGING_APP_SERVER) + ';; esac\nexit 0\n')
 
 TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "notes_read", "notes_append"}
 
@@ -50,6 +68,31 @@ def messages(events, role):
 
 async def job(rpc, job_id):
     return (await rpc.call("jobs.get", {"id": job_id}))["job"]
+
+
+def codex_requests(daemon):
+    try:
+        with open(os.path.join(daemon.home, ".codex_requests")) as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def first_turn_instructions(daemon, marker):
+    """The thread instructions in force for the first turn whose input has `marker`."""
+    reqs = codex_requests(daemon)
+    for i, entry in enumerate(reqs):
+        req = entry["request"]
+        if req.get("method") == "turn/start" and marker in json.dumps(req):
+            for prior in reversed(reqs[:i]):
+                if prior["pid"] == entry["pid"] and prior["request"].get("method") in ("thread/start", "thread/resume"):
+                    return json.dumps(prior["request"].get("params", {}))
+            return ""
+    return None
+
+
+def aside_messages(events):
+    return [m for m in messages(events, "assistant") if m.get("aside")]
 
 
 async def run(daemon):
@@ -109,6 +152,10 @@ async def run(daemon):
            [m.get("text", "")[:40] for m in users])
         text, err = await call_tool(auth, "check_job", {"job_id": first})
         ok(not err and json.loads(text)[0]["state"] == "done", "check_job reads the job record", text[:120])
+        instructions = first_turn_instructions(daemon, f"[JOB {first}]")
+        ok(instructions is not None and "[WORKER]" in instructions,
+           "the worker's first turn already has the [WORKER] preamble",
+           None if instructions is None else instructions[-160:])
 
         # --- ask_user / message_job round trip
         text, err = await call_tool(auth, "start_job", {"title": "Pick a colour", "instructions": "Ask which colour."})
@@ -196,6 +243,55 @@ async def run(daemon):
         again = await desktop.call("notes.remove", {"id": nid})
         ok(again.get("__error__", {}).get("code") == "not_found", "notes.remove of a missing note is not_found", again)
 
+        # --- Stop in the chat cancels the chat's jobs, running or waiting
+        await until(lambda: desktop.call("session.get", {"session_id": sid}),
+                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        text, err = await call_tool(auth, "start_job", {"title": "Wait then stop", "instructions": "Ask first."})
+        waiting_job = json.loads(text)["job_id"]
+        waiter = (await until(lambda: job(desktop, waiting_job), lambda j: j["worker_session_id"], 10))["worker_session_id"]
+        wauth = await desktop.call("mcp.gateway.token", {"session_id": waiter})
+        text, err = await call_tool(wauth, "ask_user", {"status": "Asking", "question": "Go on?"})
+        ok(not err and (await job(desktop, waiting_job))["state"] == "needs_input", "a job waits for input", text)
+        text, err = await call_tool(auth, "start_job", {"title": "Stop me", "instructions": "Work slowly."})
+        running_job = json.loads(text)["job_id"]
+        ok((await job(desktop, running_job))["state"] == "running", "another job is running")
+        stopped = await desktop.call("session.cancel", {"session_id": sid})
+        ok("__error__" not in stopped, "the user stops the chat", stopped)
+        rows = [await until(lambda j=j: job(desktop, j), lambda r: r["state"] != "running" and r["state"] != "needs_input", 10)
+                for j in (running_job, waiting_job)]
+        ok(all(r["state"] == "cancelled" for r in rows), "Stop in the chat cancels its running and waiting jobs",
+           [(r["state"], r["error"]) for r in rows])
+        await asyncio.sleep(4)  # the workers wind down; their turn ends must not revive or re-finish the jobs
+        rows = [await job(desktop, j) for j in (running_job, waiting_job)]
+        ok(all(r["state"] == "cancelled" and not r["active"] for r in rows), "the stopped jobs stay cancelled",
+           [r["state"] for r in rows])
+        text, err = await call_tool(wauth, "notes_read", {})
+        ok(err, "a stopped job's worker has no job tools any more", text[:80])
+
+        before = len(aside_messages(await history(desktop, sid)))
+        sent = await desktop.call("session.send", {"session_id": sid, "text": "What happened?"})
+        ok("__error__" not in sent, "the user can talk again after Stop", sent)
+        events = await until(lambda: history(desktop, sid), lambda h: len(aside_messages(h)) > before, 30)
+        ok(len(aside_messages(events)) > before, "the talker takes its next turn after Stop", len(aside_messages(events)))
+
+        # --- stopping a job's worker session cancels the job and tells the talker
+        await until(lambda: desktop.call("session.get", {"session_id": sid}),
+                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        await asyncio.sleep(1)
+        text, err = await call_tool(auth, "start_job", {"title": "Worker stop", "instructions": "Work slowly."})
+        lone = json.loads(text)["job_id"]
+        worker = (await until(lambda: job(desktop, lone), lambda j: j["worker_session_id"], 10))["worker_session_id"]
+        before = len(aside_messages(await history(desktop, sid)))
+        stopped = await desktop.call("session.cancel", {"session_id": worker})
+        ok("__error__" not in stopped, "the user stops the worker's session", stopped)
+        row = await until(lambda: job(desktop, lone), lambda r: not r["active"], 10)
+        ok(row["state"] == "cancelled" and "stopped" in row["error"], "a stopped worker cancels its job",
+           (row["state"], row["error"]))
+        events = await until(lambda: history(desktop, sid), lambda h: len(aside_messages(h)) > before, 30)
+        ok(len(aside_messages(events)) > before, "the talker is woken to report the stopped job", len(aside_messages(events)))
+        await asyncio.sleep(3)
+        ok((await job(desktop, lone))["state"] == "cancelled", "the job stays cancelled after the worker winds down")
+
         # --- back to classic restores the normal tool list
         await desktop.call("bots.architecture.set", {"id": "exec", "architecture": "classic"})
         status, listed = await mcp(auth, "tools/list")
@@ -217,7 +313,7 @@ if __name__ == "__main__":
 
     async def main():
         # Slow fake turns so the smoke can act while a worker or the talker runs.
-        daemon = Daemon(binary, "cindro-jobs-", extra_env={"FAKE_CODEX_DELAY": "2"})
+        daemon = Daemon(binary, "cindro-jobs-", fake_codex=LOGGING_CODEX, extra_env={"FAKE_CODEX_DELAY": "2"})
         daemon.start()
         try:
             await daemon.wait_ready()
