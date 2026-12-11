@@ -24,6 +24,8 @@ Item {
     id: shell
 
     property int currentIndex: 0
+    // talker/worker jobs, one feed for Home, Bots and the bot panel
+    JobsFeed { id: shellJobs }
 
     // ---- M4 / E18.05: keyed routing ------------------------------------------
     // The rail speaks keys (home · bots · inbox · settings, + search = palette);
@@ -340,6 +342,7 @@ Item {
     Component {
         id: homeComp
         HomePage {
+            jobsFeed: shellJobs
             onOpenSession: function(sid) {
                 if (sid.length === 0) { shell.currentIndex = 7; return }  // "All sessions"
                 shell.currentIndex = shell.replayIndex
@@ -363,6 +366,7 @@ Item {
         // JarvisPanel inside is still THE chat (shell.chatPanel).
         BotsPage {
             id: botsPage
+            jobsFeed: shellJobs
             Component.onCompleted: shell.chatPanel = botsPage.chat
             onRequestComputerPage: shell.currentIndex = shell.computerIndex
             onRequestVoice: shell.currentIndex = 2

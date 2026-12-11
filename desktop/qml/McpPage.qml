@@ -118,9 +118,10 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
-            Item { visible: page.embedded; Layout.fillWidth: true }
+            Item { visible: page.embedded || mcpHeader.inSettings; Layout.fillWidth: true }
             PageHeader {
-                visible: !page.embedded
+                id: mcpHeader
+                visible: !page.embedded && !inSettings
                 Layout.fillWidth: true
                 title: qsTr("Tool Studio")
                 subtitle: qsTr("See what companions can do and manage additional tool servers.")

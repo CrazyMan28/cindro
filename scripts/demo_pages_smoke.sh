@@ -8,11 +8,14 @@ BIN="${1:-build/desktop/cindro-sidebar}"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 echo '{"screens":[{"name":"shot","x":0,"y":0,"width":1920,"height":1200,"logicalDpi":96}]}' > "$OUT/screen.json"
+# narrow window: the Bots overlay panel and the collapsed Settings list (8i/8k)
+echo '{"screens":[{"name":"shot","x":0,"y":0,"width":1000,"height":800,"logicalDpi":96}]}' > "$OUT/narrow.json"
+SCREEN="screen.json"
 fail=0
 run() {  # name, args...
   local name="$1"; shift
   local log="$OUT/$name.log"
-  QT_QPA_PLATFORM="offscreen:configfile=$OUT/screen.json" QT_FORCE_STDERR_LOGGING=1 \
+  QT_QPA_PLATFORM="offscreen:configfile=$OUT/$SCREEN" QT_FORCE_STDERR_LOGGING=1 \
     timeout 40 "$BIN" --demo "$@" --shot "$OUT/$name.png" >"$log" 2>&1
   local rc=$?
   # Qt's own locale notice is not ours; everything QML-ish is.
@@ -27,6 +30,8 @@ run() {  # name, args...
 run home        --page home
 run bots        --page bots
 run bigview     --page bots --bigview
+run bots-detailed --page bots --detailed
+run bots-tasks  --page bots --bot-tab tasks
 run inbox       --page inbox
 run plans       --page plans
 run files       --page files
@@ -40,5 +45,10 @@ for p in appearance connections bots models permissions devices desktops files c
   run "settings-$p" --page settings --settings "$p"
 done
 run palette     --page home --palette plan
+SCREEN="narrow.json"
+run narrow-home --page home
+run narrow-bots --page bots --bot-panel --bot-tab tasks
+run narrow-settings --page settings --settings devices
+SCREEN="screen.json"
 [ $fail -eq 0 ] && echo "ALL PASS"
 exit $fail

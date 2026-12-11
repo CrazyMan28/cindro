@@ -567,7 +567,8 @@ public:
     Q_INVOKABLE void teamCall(const QString &method, const QVariantMap &params = {});
     // Talker/worker jobs (docs/TALKER_WORKER.md): jobs.list/get/cancel and
     // bots.architecture.get -> jobsResult(method, result, error). The daemon's
-    // job.changed event arrives as jobChanged(job).
+    // job.changed event arrives as jobChanged(job). params["_tag"] (not sent)
+    // is echoed back as result["_tag"].
     Q_INVOKABLE void jobsCall(const QString &method, const QVariantMap &params = {});
     Q_INVOKABLE void desktopBudgetCall(const QString &method, const QVariantMap &params = {});
     // E14: profiles / usage / capacity / admission / capabilities / auth health

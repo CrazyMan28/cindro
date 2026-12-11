@@ -2948,7 +2948,11 @@ void Bridge::jobsCall(const QString &method, const QVariantMap &params)
         emit jobsResult(method, {}, QStringLiteral("not a jobs method"));
         return;
     }
-    request(method, params, QStringLiteral("__jobs__"));
+    // An optional "_tag" is not sent; it comes back as result["_tag"] so a
+    // caller can tell its own reply from another view's (all share jobsResult).
+    QVariantMap p = params;
+    const QString tag = p.take(QStringLiteral("_tag")).toString();
+    request(method, p, tag.isEmpty() ? QStringLiteral("__jobs__") : QStringLiteral("__jobs__:") + tag);
 }
 
 void Bridge::policyCall(const QString &method, const QVariantMap &params)
@@ -6454,8 +6458,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
             emit desktopBudgetResult(method, {}, msg);
             return;
         }
-        if (ctx == QStringLiteral("__jobs__")) {
-            emit jobsResult(method, {}, msg);
+        if (ctx == QStringLiteral("__jobs__") || ctx.startsWith(QStringLiteral("__jobs__:"))) {
+            QVariantMap tagged;
+            if (ctx.size() > 9)
+                tagged.insert(QStringLiteral("_tag"), ctx.mid(9));
+            emit jobsResult(method, tagged, msg);
             return;
         }
         if (method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
@@ -7278,8 +7285,11 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         emit tasksListed(result.value(QStringLiteral("tasks")).toList());
     } else if (desktopBudgetMethod(method)) {
         emit desktopBudgetResult(method, result, QString());
-    } else if (ctx == QStringLiteral("__jobs__")) {
-        emit jobsResult(method, result, QString());
+    } else if (ctx == QStringLiteral("__jobs__") || ctx.startsWith(QStringLiteral("__jobs__:"))) {
+        QVariantMap tagged = result;
+        if (ctx.size() > 9)
+            tagged.insert(QStringLiteral("_tag"), ctx.mid(9));
+        emit jobsResult(method, tagged, QString());
     } else if (method.startsWith(QStringLiteral("bots.")) || method.startsWith(QStringLiteral("inbox."))
                || method.startsWith(QStringLiteral("ledger.")) || method.startsWith(QStringLiteral("team."))) {
         if (ctx == QStringLiteral("__voice_conversation__")) {

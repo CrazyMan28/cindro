@@ -10,17 +10,12 @@ import CindroSidebar
 // (on / · asks / · off, paused while the device is down). "Lend…" opens the
 // lend switches — the one lend UI on every desktop (Linux and Windows); the
 // server refuses a bot (devices.lend.set is the user's).
-Rectangle {
+Card {
     id: card
     property bool demo: false
     property var overview: ({})
     property string expanded: ""
-
-    implicitHeight: col.implicitHeight + 32
-    radius: 18
-    color: Tokens.s1
-    border.width: 1
-    border.color: Tokens.line
+    title: qsTr("Devices")
 
     function refresh() { if (bridge.connected) bridge.devicesOverview() }
     Component.onCompleted: refresh()
@@ -61,10 +56,8 @@ Rectangle {
 
     ColumnLayout {
         id: col
-        anchors.fill: parent
-        anchors.margins: 16
+        Layout.fillWidth: true
         spacing: 4
-        Text { text: qsTr("DEVICES"); color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
         Text {
             Layout.fillWidth: true
             visible: card.rows().length === 0

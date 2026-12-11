@@ -9,6 +9,7 @@ import CindroSidebar
 //   cindro-core." · Talk to Cindro
 //   NEEDS YOU      approvals (E18.02: bridge.pendingApprovals — the same asks
 //                  the chat shows, no second listing) + decisions (review queue)
+//   Handled just now (8l): jobs that finished in the last ~2 h (JobsFeed)
 //   Morning briefing (latest briefing) | Bots (every bot, face + state + line)
 //   Devices (E18.03: devices.overview) | More (Plans, Files)
 //   Detailed: technical activity
@@ -32,6 +33,9 @@ Item {
     property var proposals: []
     property var mode: ({})
     property var nowDate: new Date()
+    // AppShell's JobsFeed (talker/worker jobs); null when hosted elsewhere
+    property var jobsFeed: null
+    readonly property var handled: jobsFeed ? jobsFeed.finished.filter(function (j) { return j.state === "done" || j.state === "failed" }).slice(0, 6) : []
     readonly property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
 
     readonly property var execBot: {
@@ -212,6 +216,7 @@ Item {
                                 ask: modelData
                                 bot: home.botForAsk(modelData)
                                 compact: true
+                                NeedGlow { radius: Tokens.radiusTile }
                             }
                         }
                         Repeater {
@@ -225,6 +230,7 @@ Item {
                                 note: modelData.note
                                 options: modelData.options
                                 bot: modelData.demoBot || home.botById(modelData.bot)
+                                NeedGlow { radius: parent.radius }
                                 onPicked: function (i, o) {
                                     if (home.demo) return
                                     bridge.intelCall(i === 0 ? "review.approve" : "review.reject", { "id": modelData.id })
@@ -235,9 +241,58 @@ Item {
                 }
             }
 
-            // ---- briefing | bots -------------------------------------------------
+            // ---- handled just now (8l) ------------------------------------------
             Rise {
                 order: 2
+                Layout.fillWidth: true
+                visible: home.jobsFeed !== null
+                implicitHeight: handledCard.implicitHeight
+                Card {
+                    id: handledCard
+                    width: parent.width
+                    title: "Handled just now"
+                    note: home.handled.length ? "last 2 hours" : ""
+                    Text {
+                        Layout.fillWidth: true
+                        visible: home.handled.length === 0
+                        text: bridge.connected || home.demo ? "Nothing finished in the last two hours." : "Connect to Cindro Core to see finished work."
+                        color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
+                        wrapMode: Text.WordWrap
+                    }
+                    Repeater {
+                        model: home.handled
+                        delegate: Item {
+                            id: hrow
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            implicitHeight: 44
+                            Rectangle { visible: hrow.index > 0; anchors.top: parent.top; width: parent.width; height: 1; color: Tokens.line }
+                            RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 4; anchors.rightMargin: 4; spacing: 12
+                                Icon { name: hrow.modelData.state === "done" ? "check" : "alert"; size: 15
+                                       color: hrow.modelData.state === "done" ? Tokens.green : Tokens.red }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 0
+                                    Text { Layout.fillWidth: true; text: hrow.modelData.title || "Job"; color: Tokens.fg; elide: Text.ElideRight
+                                           font.family: Theme.fontSans; font.pixelSize: 13 }
+                                    Text { Layout.fillWidth: true; visible: text.length > 0; elide: Text.ElideRight
+                                           text: hrow.modelData.state === "failed" ? (hrow.modelData.error || "") : ""
+                                           color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                                }
+                                Chip { kind: home.jobsFeed.kindOf(hrow.modelData.state); text: home.jobsFeed.labelOf(hrow.modelData.state) }
+                                Text { Layout.preferredWidth: 86; horizontalAlignment: Text.AlignRight
+                                       text: home.jobsFeed.ago(hrow.modelData.ended || hrow.modelData.status_at || 0)
+                                       color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- briefing | bots -------------------------------------------------
+            Rise {
+                order: 3
                 Layout.fillWidth: true
                 implicitHeight: row2.implicitHeight
                 GridLayout {
@@ -320,7 +375,7 @@ Item {
 
             // ---- devices | more ---------------------------------------------------
             Rise {
-                order: 3
+                order: 4
                 Layout.fillWidth: true
                 implicitHeight: row3.implicitHeight
                 GridLayout {
