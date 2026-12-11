@@ -32,6 +32,39 @@ from windows_workspace_files import ENVIRONMENT as WORKSPACE_ENVIRONMENT, Window
 from windows_terminal_provider import ENVIRONMENT as TERMINAL_ENVIRONMENT, WindowsTerminal
 
 _ENVIRONMENT = "windows_inventory"
+CODING_ENVIRONMENT = "coding"
+_LOG = logging.getLogger(__name__)
+
+
+def _import_coding():
+    """The shared coding-workers package (docs/CODING_WORKERS.md), or None.
+
+    The frozen engine bundles ``cindro_coding`` (windows/scripts/build.ps1); a
+    source checkout finds it next to this edition. Without it the ``coding``
+    environment is simply absent and every other environment works as before.
+    """
+    try:
+        from cindro_coding import environment
+        return environment
+    except ImportError:
+        pass
+    if not getattr(sys, "frozen", False):
+        checkout = Path(__file__).resolve().parents[2] / "coding-workers"
+        if (checkout / "cindro_coding" / "environment.py").is_file():
+            sys.path.append(str(checkout))
+            try:
+                from cindro_coding import environment
+                return environment
+            except ImportError:
+                pass
+    return None
+
+
+try:
+    _CODING = _import_coding()
+except Exception:  # a damaged bundle must never take the other environments down
+    _LOG.warning("Coding workers are unavailable", exc_info=True)
+    _CODING = None
 
 
 def _load_identity(config: dict) -> Identity:
@@ -169,11 +202,16 @@ class WindowsInventory:
 
 
 class WindowsProvider(WindowsInventory):
-    def __init__(self, config_path: Path, engine: Path | None, terminal: WindowsTerminal | None = None):
+    def __init__(self, config_path: Path, engine: Path | None, terminal: WindowsTerminal | None = None,
+                 coding=None):
         super().__init__(config_path)
         # The long-running provider passes one reconciled terminal that outlives
         # reconnects; catalog-only instances get an inert one (no disk changes).
         self.terminal = terminal or _terminal(config_path)
+        # Likewise one coding environment outlives reconnects, so a running CLI
+        # session keeps working while Core is briefly unreachable.
+        self.coding = coding if coding is not None else _coding(config_path)
+        self._coding_watch: asyncio.Task | None = None
         self.real = WindowsRealDesktop(lambda: self._policy("lend_real"),
             office_paths=lambda: office.roots(self._config().get("office_directories")) if self._policy("lend_office")[0] else ())
         self.chrome = WindowsChrome(config_path.parent, _extension_assets(engine), lambda: self._policy("lend_chrome"),
@@ -188,7 +226,7 @@ class WindowsProvider(WindowsInventory):
     async def report(self) -> dict:
         report = await super().report()
         report["environments"].extend([await self.real.report(), await self.chrome.report(), self.workspace.report(),
-                                       self.terminal.report()])
+                                       self.terminal.report(), *self.coding_reports()])
         from computer_use_mcp.browser_bridge import bridge
         _save_config(self.config_path.parent / "status.json", {"updated": time.time(), "pid": os.getpid(), "chrome_connected": bridge.ready,
                      "chrome_state": self.chrome.state(), "chrome_profile_pinned": self.chrome.channel.profile_pinned(),
@@ -206,6 +244,9 @@ class WindowsProvider(WindowsInventory):
             return await self.workspace.invoke(authorization, progress)
         if authorization["args"]["environment"] == TERMINAL_ENVIRONMENT:
             return await self.terminal.invoke(authorization, progress)
+        if authorization["args"]["environment"] == CODING_ENVIRONMENT and self.coding is not None:
+            # CodingEnvironment re-checks lending, revision and expiry itself.
+            return await self.coding.invoke(authorization, progress)
         raise ValueError("Unknown Windows provider environment")
 
     async def cancel(self, authorization: dict) -> bool:
@@ -215,6 +256,8 @@ class WindowsProvider(WindowsInventory):
             return await self.chrome.cancel(authorization)
         if authorization["args"]["environment"] == TERMINAL_ENVIRONMENT:
             return await self.terminal.cancel(authorization)
+        if authorization["args"]["environment"] == CODING_ENVIRONMENT and self.coding is not None:
+            return await self.coding.cancel(authorization)
         return False
 
     async def disconnected(self) -> None:
@@ -225,6 +268,91 @@ class WindowsProvider(WindowsInventory):
         await self.real.revoked(session_id)
         await self.chrome.revoked(session_id)
         await self.terminal.revoked(session_id)
+        if self.coding is not None:
+            await self.coding.revoked(session_id)
+
+    # ------------------------------------------------------------ coding workers
+    def coding_lent(self) -> bool:
+        """The user chose to share coding (paused or not): the catalog lists it.
+
+        Only then is ``coding`` part of the catalog, so a Core that predates
+        coding workers keeps accepting this computer's registration.
+        """
+        return self.coding is not None and self._config().get("lend_coding") is True
+
+    def coding_reports(self) -> list[dict]:
+        return [self.coding.report()] if self.coding_lent() else []
+
+    def attach(self, emit) -> None:
+        """Protocol 1.1 events (only when Core accepts them): coding progress."""
+        if self.coding is None:
+            return
+
+        def sink(event: dict) -> None:
+            # Nothing about the CLIs or their sessions leaves while coding is not lent.
+            if self.coding_lent():
+                emit(event)
+
+        self.coding.attach(sink)
+        if self._coding_watch is None or self._coding_watch.done():
+            self._coding_watch = asyncio.ensure_future(self._watch_coding())
+
+    def detach(self) -> None:
+        if self.coding is not None:
+            self.coding.detach()
+        if self._coding_watch is not None:
+            self._coding_watch.cancel()
+            self._coding_watch = None
+
+    async def _watch_coding(self, interval: float = 5.0, refresh: float = 60.0) -> None:
+        """Send a fresh snapshot when coding becomes lent, and re-check the CLIs
+        now and then (an install or sign-in outside Cindro)."""
+        lent, waited = self.coding_lent(), 0.0
+        while True:
+            await asyncio.sleep(interval)
+            waited += interval
+            try:
+                now = self.coding_lent()
+                if now and not lent:
+                    await asyncio.to_thread(self.coding.catalog.all)  # probe the CLIs off the event loop
+                    self.coding.push_agents(force=True)
+                    self.coding.sessions.emit_sessions()
+                elif now and waited >= refresh:
+                    waited = 0.0
+                    self.coding.catalog.invalidate()
+                    await asyncio.to_thread(self.coding.catalog.all)
+                    self.coding.push_agents()
+                lent = now
+            except Exception:
+                _LOG.warning("Coding agent refresh failed", exc_info=True)
+
+
+def _coding(config_path: Path):
+    """The ``coding`` environment, or None when cindro_coding is not bundled.
+
+    State (sessions.json, worktrees) lives under the provider's own folder,
+    %LOCALAPPDATA%\\Cindro\\device-provider\\coding, apart from the standalone
+    ``cindro-coding-provider`` (%LOCALAPPDATA%\\Cindro\\coding) so both never
+    share one session store.
+    """
+    if _CODING is None:
+        return None
+
+    def config() -> dict:
+        return WindowsInventory(config_path)._config()
+
+    def roots() -> list[str]:
+        return [str(folder) for folder in office.roots(config().get("coding_directories"))]
+
+    def policy() -> tuple[bool, int]:
+        enabled, revision = WindowsInventory(config_path)._policy("lend_coding")
+        return enabled and bool(roots()), revision
+
+    try:
+        return _CODING.CodingEnvironment(config_path.parent / "coding", policy, roots)
+    except Exception:
+        _LOG.warning("Could not prepare coding workers", exc_info=True)
+        return None
 
 
 def _terminal(config_path: Path, reconcile: bool = False) -> WindowsTerminal:
@@ -283,6 +411,14 @@ async def _test_inventory() -> None:
             raise RuntimeError("The packaged provider did not register its execution environments.")
         if any(tool["available"] for item in reported.values() for tool in item["tools"]):
             raise RuntimeError("The packaged provider enabled execution without local lending.")
+        if getattr(sys, "frozen", False) and full.coding is None:
+            raise RuntimeError("The packaged provider did not bundle the coding workers (cindro_coding).")
+        if full.coding is not None:
+            _save_config(config_path, {"lend_inventory": False, "lend_coding": True, "permission_revision": 3,
+                                       "coding_directories": [str(Path(directory).resolve())]})
+            coding = {item["id"]: item for item in (await full.report())["environments"]}.get(CODING_ENVIRONMENT)
+            if not coding or not all(tool["available"] for tool in coding["tools"]):
+                raise RuntimeError("The packaged provider did not offer coding in a shared folder.")
         staged = Path(directory) / "staged-extension"
         staged.mkdir()
         stage_extension(_extension_assets(engine), staged)
@@ -421,7 +557,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
         if settings is not None:
             fields = {"enabled", "inventory", "real", "origins", "files", "office", "uploads", "downloads", "directories", "bots"}
             # Optional so an older paired app's settings (without them) still validate.
-            optional = {"rotate_key", "chrome_access", "terminal", "terminal_elevation"}
+            optional = {"rotate_key", "chrome_access", "terminal", "terminal_elevation", "coding"}
             if (not client_id or not isinstance(settings, dict) or not fields <= set(settings) or
                     set(settings) - fields - optional):
                 raise ValueError("Choose what to share and which bots may use it.")
@@ -444,6 +580,14 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
                 raise ValueError("Choose existing local folders with absolute paths.")
             if any(settings[k] for k in ("files", "office", "uploads")) and not paths:
                 raise ValueError("Choose folders before sharing files, Office documents or Chrome uploads.")
+            # Coding agents (Claude Code, Codex, Cursor) work only inside the chosen
+            # folders. An older app that does not send the switch keeps the saved
+            # choice while folders remain.
+            if settings.get("coding") is True and not paths:
+                raise ValueError("Choose folders before sharing coding agents.")
+            if settings.get("coding") is True and _CODING is None:
+                raise ValueError("This Windows app was installed without coding agents. Update Cindro.")
+            coding = settings.get("coding", config.get("lend_coding") is True if config else False) and bool(paths)
             if settings["office"] and not settings["real"]:
                 raise ValueError("Office automation needs desktop control with local consent. Enable desktop control before sharing Office.")
             # Optional so older desktop apps still validate; "sites" is the original behavior.
@@ -478,6 +622,7 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
                           lend_chrome_uploads=settings["uploads"], chrome_upload_directories=directories,
                           lend_chrome_downloads=settings["downloads"], bots=sorted(set(settings["bots"])),
                           lend_terminal=terminal, terminal_elevation=elevation,
+                          lend_coding=coding, coding_directories=directories if coding else [],
                           setup_pending=True, setup_revision=config.get("setup_revision", config.get("permission_revision", 0)) + 1,
                           permission_revision=config.get("permission_revision", 0) + 1)
             _save_config(path, config)
@@ -526,8 +671,9 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
               "uploads": config.get("lend_chrome_uploads") is True, "downloads": config.get("lend_chrome_downloads") is True,
               "terminal": config.get("lend_terminal") is True,
               "terminal_elevation": config.get("lend_terminal") is True and config.get("terminal_elevation") is True,
+              "coding": config.get("lend_coding") is True and _CODING is not None, "coding_available": _CODING is not None,
               "directories": sorted(set(config.get("workspace_directories", []) + config.get("office_directories", []) +
-                                        config.get("chrome_upload_directories", []))),
+                                        config.get("chrome_upload_directories", []) + config.get("coding_directories", []))),
               "bots": config.get("bots", []), "device_id": config["device_id"],
               "revision": config.get("permission_revision", 0), "setup_revision": config.get("setup_revision", config.get("permission_revision", 0)), "pending": config.get("setup_pending", False) or rotation_pending,
               "extension_path": str(target) if (target / "manifest.json").is_file() else ""}
@@ -555,13 +701,18 @@ def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict
             provider = WindowsProvider(path, engine)
             report = await WindowsInventory.report(provider)
             report["environments"].extend([await provider.real.report(), await provider.chrome.report(start_bridge=False),
-                                           provider.workspace.report(), provider.terminal.report()])
+                                           provider.workspace.report(), provider.terminal.report(),
+                                           *provider.coding_reports()])
             return report
         environments = {"windows_inventory": "ask" if result["inventory"] else "off",
                         "windows_real": "ask" if result["real"] else "off",
                         "windows_chrome": "ask" if result["chrome"] else "off",
                         "windows_workspace": "ask" if result["files"] else "off",
                         "windows_terminal": "ask" if result["terminal"] else "off"}
+        if result["coding"]:
+            # Listed only while lent, exactly like the catalog: a Core without
+            # coding workers never sees the unknown environment.
+            environments["coding"] = "ask"
         result["registration"] = {"device_id": identity.device_id,
             "public_key": base64.b64encode(identity.private_key.public_key().public_bytes_raw()).decode(),
             "proof": base64.b64encode(identity.private_key.sign(b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode())).decode(),
@@ -601,6 +752,9 @@ def main(argv: list[str]) -> None:
     mode.add_argument("--disable-office", action="store_true", help="Stop Windows Office automation lending")
     mode.add_argument("--enable-terminal", action="store_true", help="Lend PowerShell, CMD and installed shells")
     mode.add_argument("--disable-terminal", action="store_true", help="Stop Windows terminal lending")
+    mode.add_argument("--enable-coding", nargs="+", metavar="FOLDER",
+                      help="Lend Claude Code, Codex and Cursor in exact folders (the paired app then syncs the catalog)")
+    mode.add_argument("--disable-coding", action="store_true", help="Stop lending coding agents")
     mode.add_argument("--forget", action="store_true")
     mode.add_argument("--self-test", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
@@ -690,7 +844,8 @@ def main(argv: list[str]) -> None:
     if (options.pause or options.resume or options.enable_real or
             options.disable_real or options.enable_chrome or options.disable_chrome or options.enable_office or options.disable_office or
             options.enable_chrome_uploads or options.disable_chrome_uploads or options.enable_chrome_downloads or options.disable_chrome_downloads or
-            options.enable_files or options.disable_files or options.enable_terminal or options.disable_terminal):
+            options.enable_files or options.disable_files or options.enable_terminal or options.disable_terminal or
+            options.enable_coding or options.disable_coding):
         if options.pause or options.resume:
             category, enabled = "paused", options.pause
         elif options.enable_real or options.disable_real:
@@ -705,16 +860,20 @@ def main(argv: list[str]) -> None:
             category, enabled = "lend_workspace", bool(options.enable_files)
         elif options.enable_terminal or options.disable_terminal:
             category, enabled = "lend_terminal", options.enable_terminal
+        elif options.enable_coding or options.disable_coding:
+            if options.enable_coding and _CODING is None:
+                parser.error("This engine was built without coding agents (cindro_coding)")
+            category, enabled = "lend_coding", bool(options.enable_coding)
         else:
             category, enabled = "lend_office", bool(options.enable_office)
         changes = {category: enabled}
-        folders = options.enable_office or options.enable_chrome_uploads or options.enable_files
+        folders = options.enable_office or options.enable_chrome_uploads or options.enable_files or options.enable_coding
         if folders:
             paths = office.roots(folders)
             if len(paths) != len(folders):
                 parser.error("Specify existing local folders with canonical absolute paths")
             key = {"lend_office": "office_directories", "lend_chrome_uploads": "chrome_upload_directories",
-                   "lend_workspace": "workspace_directories"}[category]
+                   "lend_workspace": "workspace_directories", "lend_coding": "coding_directories"}[category]
             changes[key] = sorted({str(directory) for directory in paths})
         if options.enable_chrome:
             try:
@@ -750,10 +909,11 @@ def main(argv: list[str]) -> None:
                 await asyncio.sleep(5)
 
         terminal = _terminal(path, reconcile=True)
+        coding = _coding(path)
 
         async def run_connection(current: dict) -> bool:
             identity = _load_identity(current)
-            device = WindowsProvider(path, engine, terminal)
+            device = WindowsProvider(path, engine, terminal, coding)
             runner = asyncio.create_task(serve(current["core_url"], identity, device, journal))
             try:
                 while not runner.done():
@@ -779,6 +939,8 @@ def main(argv: list[str]) -> None:
             finally:
                 recovery.cancel()
                 await asyncio.gather(recovery, return_exceptions=True)
+                if coding is not None:
+                    await coding.shutdown()  # end the CLI processes this provider started
 
         try:
             asyncio.run(run())

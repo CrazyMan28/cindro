@@ -352,4 +352,21 @@ class ChatStatusTest {
         val again = mergeQuestionSnapshot(listOf(old), asked = listOf(newer), resolvedIds = emptySet())
         assertEquals(listOf("Newer?"), again.map { it.question })
     }
+
+    // ------------------------------------------------------------ CLI coding jobs
+
+    @Test
+    fun codingJobsCarryTheirAgentAndTheLineKnows() {
+        val coding = ChatJob.from(JsonParser.parseString(
+            """{"id":"c1","session_id":"s1","state":"needs_input","question":"Allow?","agent":"claude_code"}""",
+        ).asJsonObject)!!
+        assertTrue(coding.isCoding)
+        assertEquals("claude_code", coding.agent)
+        val plain = job("p1")
+        assertFalse(plain.isCoding)
+        val line = statusLine(listOf(plain, coding), busy = false, turnLabel = "", since = 0)
+        assertEquals("c1", line.focusJobId)
+        assertTrue(line.focusIsCoding)
+        assertFalse(statusLine(listOf(plain), busy = false, turnLabel = "", since = 0).focusIsCoding)
+    }
 }

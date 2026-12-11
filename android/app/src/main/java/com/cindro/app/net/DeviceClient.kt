@@ -178,6 +178,12 @@ class DeviceClient(
     private val _questionResolved = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val questionResolved: SharedFlow<String> = _questionResolved.asSharedFlow()
 
+    // CLI coding workers (docs/CODING_WORKERS.md): `coding.changed` {device_id} and
+    // `coding.install` {device_id, agent, state, message?} as (event, data). Own flow for
+    // the same reason as jobEvents: modelEvents listeners refresh on unknown events.
+    private val _codingEvents = MutableSharedFlow<Pair<String, JsonObject>>(extraBufferCapacity = 16)
+    val codingEvents: SharedFlow<Pair<String, JsonObject>> = _codingEvents.asSharedFlow()
+
     private val _devicesChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val devicesChanged: SharedFlow<Unit> = _devicesChanged.asSharedFlow()
     private val _policyGeneration = MutableStateFlow(0L)
@@ -485,6 +491,11 @@ class DeviceClient(
             if (obj.stringField("event") == "question.resolved") {
                 obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.stringField("question_id")
                     ?.takeIf { it.isNotBlank() }?.let { _questionResolved.tryEmit(it) }
+                return
+            }
+            val codingEvent = obj.stringField("event").orEmpty()
+            if (codingEvent == "coding.changed" || codingEvent == "coding.install") {
+                _codingEvents.tryEmit(codingEvent to (obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()))
                 return
             }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "onboarding.changed") {

@@ -15,6 +15,8 @@ Item {
     property bool conversationReady: true
     property bool serverEcho: false
     signal requestBotConversation(string id)
+    // A CLI coding job's card / status line asks the host for its big view.
+    signal openCodingJob(string jobId)
     signal returnToBotConversation()
 
 
@@ -2273,21 +2275,26 @@ Item {
         }
 
         // ---- Detailed: one card per running job (Duet's Tasks tab, inline) ----
+        // Simple mode still shows a CLI coding job's card while it waits for an
+        // Allow / Deny (docs/CODING_WORKERS.md): that prompt has no other place.
         ColumnLayout {
             Layout.fillWidth: true
             Layout.leftMargin: panel.compact ? 0 : 14
             Layout.rightMargin: panel.compact ? 0 : 14
             spacing: 6
-            visible: Theme.detailedChat && panel.chatJobs.length > 0
+            visible: panel.chatJobs.length > 0
+                     && (Theme.detailedChat || panel.chatJobs.some(j => !!j.agent && !!j.permission))
             Repeater {
-                model: Theme.detailedChat ? jobCardsModel : null
+                model: Theme.detailedChat || panel.chatJobs.some(j => !!j.agent) ? jobCardsModel : null
                 delegate: JobCard {
                     required property string jobId
                     Layout.fillWidth: true
+                    visible: Theme.detailedChat || (!!job.agent && !!job.permission)
                     job: panel.jobById(jobId)
                     expanded: !!panel.expandedJobs[jobId]
                     onToggleRequested: panel.setJobExpanded(jobId, !expanded)
                     onStopRequested: function(id) { bridge.jobsCall("jobs.cancel", { "id": id }) }
+                    onOpenRequested: function(id) { panel.openCodingJob(id) }
                 }
             }
         }
@@ -2306,6 +2313,7 @@ Item {
             botBody: panel.botBody
             botColour: Qt.color(panel.botColour)
             onOpened: function(jobId) {
+                if (jobId && panel.jobById(jobId).agent) { panel.openCodingJob(jobId); return }
                 panel.openJobId = jobId || ""
                 if (jobId) panel.setJobExpanded(jobId, true)
                 if (!Theme.detailedChat) bridge.setUiPrefs({ "detail": "detailed" })

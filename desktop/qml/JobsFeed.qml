@@ -88,7 +88,19 @@ Item {
                 { id: "demo-j2", session_id: "demo-exec", title: "Draft the spring invoices", state: "needs_input", active: true,
                   status: "Waiting: send to all six customers?", question: "Send to all six customers?", started: t - 412000, created: t - 420000 },
                 { id: "demo-j3", session_id: "demo-forge", title: "Check voidcraft's disk", state: "queued", active: true,
-                  status: "Queued", created: t - 20000 }]
+                  status: "Queued", created: t - 20000 },
+                // CLI coding jobs on the laptop (docs/CODING_WORKERS.md)
+                { id: "demo-cc1", session_id: "demo-exec", title: "Fix the flaky checkout test", state: "running", active: true,
+                  status: "Bash: npm test", started: t - 300000, created: t - 305000,
+                  agent: "claude_code", agent_label: "Claude Code", device_id: "d1", device_name: "Victus laptop", device_online: true,
+                  external_session: "cs_7f3a", mode: "edit", repo: "family-shop", worktree: "cindro/flaky-checkout",
+                  tail: ["$ npm test", "✓ cart totals (38 ms)", "✓ applies the coupon (41 ms)"] },
+                { id: "demo-cc2", session_id: "demo-exec", title: "Bump the Android target SDK", state: "needs_input", active: true,
+                  status: "Waiting for an OK", question: "Allow?", options: ["Allow", "Deny"], started: t - 120000, created: t - 125000,
+                  agent: "codex", agent_label: "Codex", device_id: "d1", device_name: "Victus laptop", device_online: true,
+                  external_session: "cs_91c2", mode: "ask", repo: "cindro", worktree: "cindro/target-sdk",
+                  tail: ["$ ./gradlew assembleDebug", "BUILD SUCCESSFUL in 41s"],
+                  permission: { summary: "run git push origin cindro/target-sdk", tool: "shell" } }]
             finished = [
                 { id: "demo-j4", session_id: "demo-exec", title: "Summarised the overnight PR reviews", state: "done", active: false,
                   status: "", started: t - 26 * 60000, ended: t - 23 * 60000 },

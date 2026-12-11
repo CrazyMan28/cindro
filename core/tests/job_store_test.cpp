@@ -209,6 +209,38 @@ int main(int argc, char **argv)
         check(st.removeNote(n1) && st.notes().isEmpty(), "removeNote deletes");
     }
 
+    // --- CLI coding workers (docs/CODING_WORKERS.md) ---------------------------
+    {
+        JobStore st;
+        check(st.open(db, QStringLiteral("jobs_cli")), "open for CLI jobs");
+        const QString j = st.createJob(QStringLiteral("chat9"), QStringLiteral("Fix the tests"),
+                                       QStringLiteral("make ctest pass"));
+        auto r = st.job(j);
+        check(r && !r->isCli() && !r->toJson().contains(QStringLiteral("agent")),
+              "an ordinary job is not a CLI job and hides the CLI fields");
+        check(st.setCliWorker(j, QStringLiteral("claude_code"), QStringLiteral("dev_laptop"),
+                              QStringLiteral("edit"), QStringLiteral("cindro")),
+              "setCliWorker records the agent and laptop");
+        check(st.setCliSession(j, QStringLiteral("cs_1"), QStringLiteral("/w/cindro-job"), QString()),
+              "setCliSession records the CLI session");
+        r = st.job(j);
+        check(r && r->isCli() && r->agent == QStringLiteral("claude_code")
+                  && r->deviceId == QStringLiteral("dev_laptop") && r->mode == QStringLiteral("edit")
+                  && r->repo == QStringLiteral("cindro") && r->worktree == QStringLiteral("/w/cindro-job"),
+              "the CLI fields round-trip, and an empty repo keeps the old one");
+        check(r && r->toJson().value(QStringLiteral("external_session")).toString() == QStringLiteral("cs_1"),
+              "toJson carries the CLI session");
+        auto e = st.jobForExternal(QStringLiteral("dev_laptop"), QStringLiteral("cs_1"));
+        check(e && e->id == j, "jobForExternal finds the job by laptop and CLI session");
+        check(!st.jobForExternal(QStringLiteral("other"), QStringLiteral("cs_1")),
+              "another laptop's session id does not match");
+        check(st.activeCliJobs(QStringLiteral("dev_laptop")).size() == 1
+                  && st.activeCliJobs(QStringLiteral("other")).isEmpty(),
+              "activeCliJobs filters by laptop");
+        st.finish(j, QStringLiteral("done"), QStringLiteral("ok"));
+        check(st.activeCliJobs().isEmpty(), "a finished CLI job is no longer active");
+    }
+
     // --- restart: state survives a reopen --------------------------------------
     {
         JobStore st;

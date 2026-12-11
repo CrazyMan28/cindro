@@ -10,7 +10,9 @@ import "ModelSettings.js" as Models
 // Tasks shows this chat's talker/worker jobs live (jobs.list + job.changed)
 // with state chips and an m:ss timer; Now adds the current job's status and
 // its last 3 steps (jobs.get). `overlay` (narrow windows) adds the left-edge
-// shadow and a close button.
+// shadow and a close button. "Coding on your laptop" lists the chat's CLI
+// coding jobs (job.agent set, docs/CODING_WORKERS.md) as CodingJobCards; a card
+// asks the host for the big view (openCodingJob).
 Rectangle {
     id: bp
     property string botId: "exec"
@@ -23,20 +25,33 @@ Rectangle {
     signal openComputer(string sessionId)
     signal say(string text)
     signal closeRequested()
+    signal openCodingJob(string jobId)
     property bool overlay: false
     property var jobsFeed: null
     property string sessionId: ""          // this bot's standing chat
     property var fetchedJobs: []           // jobs.list for sessionId (active + recent)
     property var nowJob: null              // jobs.get of the job "Now" follows
     // this chat's jobs: the live feed wins over the fetched list; newest first
-    readonly property var jobs: {
+    readonly property var allJobs: {
         var byId = {}, out = []
         var live = jobsFeed ? jobsFeed.forSession(sessionId) : []
         for (var i = 0; i < live.length; i++) { byId[live[i].id] = true; out.push(live[i]) }
         for (var j = 0; j < fetchedJobs.length; j++) if (!byId[fetchedJobs[j].id]) out.push(fetchedJobs[j])
         var rank = function (x) { return x.state === "needs_input" ? 0 : x.active ? 1 : 2 }
         out.sort(function (a, b) { return rank(a) - rank(b) || (b.started || b.created || 0) - (a.started || a.created || 0) })
-        return out.slice(0, 12)
+        return out
+    }
+    readonly property var jobs: allJobs.slice(0, 12)
+    // the CLI coding jobs (Claude Code / Codex / Cursor on the laptop), active first
+    readonly property var cliJobs: allJobs.filter(function (j) { return !!j.agent }).slice(0, 8)
+    readonly property int cliRunning: cliJobs.filter(function (j) { return j.active }).length
+    readonly property string cliFooter: {
+        var labels = []
+        for (var i = 0; i < cliJobs.length; i++) {
+            var l = cliJobs[i].agent_label || ""
+            if (l.length && labels.indexOf(l) < 0) labels.push(l)
+        }
+        return labels.length === 1 ? labels[0] + " never runs on the server." : "Coding agents never run on the server."
     }
     readonly property var focusJob: jobs.length && jobs[0].active ? jobs[0] : null
     readonly property var nowSteps: nowJob && focusJob && nowJob.id === focusJob.id ? (nowJob.steps || []).slice(-3) : []
@@ -252,6 +267,30 @@ Rectangle {
                             clickable: false
                         }
                     }
+                }
+                // CLI coding jobs on the laptop (the prototype's CCSection)
+                ColumnLayout {
+                    visible: bp.tab === "activity" && bp.cliJobs.length > 0
+                    Layout.fillWidth: true
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { text: "Coding on your laptop"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                        Item { Layout.fillWidth: true }
+                        Text { text: bp.cliRunning + " running"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11 }
+                    }
+                    Repeater {
+                        model: bp.cliJobs
+                        delegate: CodingJobCard {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            job: modelData
+                            onOpenRequested: function (id) { bp.openCodingJob(id) }
+                            onStopRequested: function (id) { if (String(id).indexOf("demo-") !== 0) bridge.jobsCall("jobs.cancel", { "id": id }) }
+                        }
+                    }
+                    Text { Layout.fillWidth: true; text: bp.cliFooter; wrapMode: Text.Wrap
+                           color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11 }
                 }
                 Section {
                     visible: bp.tab === "activity"

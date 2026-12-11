@@ -1296,6 +1296,24 @@ private:
     // the only text allowed to become user intent (empty = keep the intent).
     QHash<QString, QString> m_talkerTurnIntent;
     QString m_pendingJobDispatch;                   // job id start_job is dispatching a worker for
+    // CLI coding workers (ControlServerCoding.cpp)
+    struct CodingDevice {
+        QJsonArray agents;            // the laptop's latest agents snapshot
+        QJsonArray sessions;          // the laptop's latest sessions snapshot
+        bool sessionsKnown = false;
+        qint64 windowStart = 0;       // event rate limit
+        int windowEvents = 0;
+    };
+    QHash<QString, CodingDevice> m_codingDevices;
+    struct CodingPermission {
+        QString requestId, sessionId, summary;
+        qint64 raisedAt = 0;
+    };
+    QHash<QString, CodingPermission> m_codingPermissions;   // job id -> the open CLI permission prompt
+    QHash<QString, QStringList> m_codingTails;             // job id -> the last terminal lines
+    QHash<QString, std::function<void(const Response &)>> m_codingCalls; // action id -> waiter
+    QHash<QString, qint64> m_talkerUserAt;                 // talker session -> last user message
+    bool m_codingInternalCall = false;
     Response handleSessionDiagnostics(const Request &req);
     bool localProviderHost() const;
     bool hostsDeviceProviders() const;
@@ -2032,8 +2050,12 @@ public:
     bool isTalkerSession(const QString &sid);
     QJsonArray talkerGatewayTools() const;
     QJsonArray jobWorkerGatewayTools() const;
+    // later/deferred: a tool that waits on a laptop (a CLI coding worker)
+    // answers through later and sets *deferred; the gateway replies then.
     bool handleJobGatewayTool(const SessionRow &row, const QString &name, const QJsonObject &args,
-                              QString *text, bool *isError);
+                              QString *text, bool *isError,
+                              const std::function<void(const QString &, bool)> &later = {},
+                              bool *deferred = nullptr);
     // ask_user question cards (ControlServerJobs.cpp): a talker's or a job
     // worker's question is shown to the user as a card on every app and the
     // answer (a tapped option or typed text) goes back to whoever asked.
@@ -2053,6 +2075,28 @@ public:
     QJsonObject questionJson(const PendingQuestion &q);
     Response answerQuestion(const Request &req);
     QHash<QString, PendingQuestion> m_pendingQuestions;
+    // CLI coding workers on a laptop (ControlServerCoding.cpp, docs/CODING_WORKERS.md).
+    // Claude Code, Codex and Cursor run on the user's computer under its
+    // device provider's "coding" environment; Core drives them with signed
+    // device calls and maps their streamed events onto the job.
+    static constexpr const char *kCodingEnvironment = "coding";
+    bool codingEventFrame(const QString &deviceId, const QJsonObject &event);
+    void codingDeviceOffline(const QString &deviceId);
+    // Run one coding_* tool on a laptop as the talker's bot. Core-only: a
+    // model never names these tools. done always runs exactly once.
+    void codingCall(const SessionRow &row, const QString &deviceId, const QString &tool,
+                    const QJsonObject &arguments, std::function<void(const Response &)> done);
+    void codingActionSettled(const ActionRow &a);
+    // Online laptops that share a coding environment with this conversation's bot.
+    QStringList codingDevicesFor(const SessionRow &row);
+    QJsonArray codingInventory(const SessionRow *row);
+    bool startCodingJob(const SessionRow &row, const QJsonObject &args, QString *text, bool *isError,
+                        const std::function<void(const QString &, bool)> &later, bool *deferred);
+    bool messageCodingJob(const SessionRow &row, const JobRow &job, const QString &text, bool fromUser,
+                          QString *reply, bool *isError, const std::function<void(const QString &, bool)> &later,
+                          bool *deferred, std::optional<bool> decision = std::nullopt);
+    void stopCodingSession(const JobRow &job, const QString &how);
+    QJsonObject decorateJob(const JobRow &job, QJsonObject o) const;
     void recordJobEvent(const QString &sid, const NormalizedBrainEvent &ev);
     bool finishJobWorkerTurn(const QString &childSid);
     bool queueTalkerUserMessage(const QString &sid, const QString &text, const QString &messageId);

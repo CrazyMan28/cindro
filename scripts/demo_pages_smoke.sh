@@ -30,6 +30,8 @@ run() {  # name, args...
 run home        --page home
 run bots        --page bots
 run bigview     --page bots --bigview
+run coding-big  --page bots --coding-big
+run coding-big-detailed --page bots --coding-big --detailed
 run bots-detailed --page bots --detailed
 run bots-tasks  --page bots --bot-tab tasks
 run inbox       --page inbox

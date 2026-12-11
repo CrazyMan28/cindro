@@ -6,6 +6,8 @@ import CindroSidebar
 // m:ss timer, device chip. Expanding fetches jobs.get and lists the job's steps
 // as .tool cards: the step's status phrase + the raw tool name, then args/result
 // in mono. Steps carry over between refreshes; job.changed re-fetches when open.
+// A CLI coding job (job.agent set, docs/CODING_WORKERS.md) renders as the
+// CodingJobCard variant instead; clicking it asks the host to open its big view.
 Rectangle {
     id: card
     property var job: ({})
@@ -16,6 +18,8 @@ Rectangle {
     property int fetchedSteps: -1
     signal stopRequested(string jobId)
     signal toggleRequested()
+    signal openRequested(string jobId)
+    readonly property bool cli: !!job.agent
 
     readonly property string state_: "" + (job.state || "")
     readonly property bool active: job.active === true
@@ -48,9 +52,9 @@ Rectangle {
         var s = typeof v === "string" ? v : JSON.stringify(v, null, 1)
         return s.length > 1500 ? s.substring(0, 1500) + "\n…" : s
     }
-    onExpandedChanged: if (expanded) fetch()
+    onExpandedChanged: if (expanded && !cli) fetch()
     // Re-fetch only when the job gained steps, not on every status tick.
-    onJobChanged: if (expanded && (job.step_count || 0) !== fetchedSteps) fetch()
+    onJobChanged: if (expanded && !cli && (job.step_count || 0) !== fetchedSteps) fetch()
 
     Connections {
         target: bridge
@@ -67,28 +71,38 @@ Rectangle {
         }
     }
 
-    implicitHeight: col.implicitHeight + 2
+    implicitHeight: cli ? cliCard.implicitHeight : col.implicitHeight + 2
     radius: Tokens.radiusTile - 4
-    color: Tokens.s1
-    border.width: 1
+    color: cli ? "transparent" : Tokens.s1
+    border.width: cli ? 0 : 1
     border.color: activeFocus ? Theme.accent : needsYou ? Qt.rgba(Tokens.amber.r, Tokens.amber.g, Tokens.amber.b, Tokens.tintBorder) : Tokens.line
     Behavior on implicitHeight {
         NumberAnimation { duration: Theme.animatedDuration(Tokens.motionCollapse); easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.ease }
     }
-    NeedGlow { anchors.fill: parent; active: card.needsYou; radius: card.radius; z: -1 }
+    NeedGlow { anchors.fill: parent; active: card.needsYou && !card.cli; radius: card.radius; z: -1 }
 
     Accessible.role: Accessible.Button
     Accessible.name: (job.title || qsTr("Job")) + ", " + stateText
     Accessible.description: expanded ? qsTr("Hide steps") : qsTr("Show steps")
-    Accessible.onPressAction: card.toggleRequested()
-    activeFocusOnTab: true
+    Accessible.onPressAction: card.cli ? card.openRequested(card.job.id) : card.toggleRequested()
+    activeFocusOnTab: !cli          // the CLI card takes focus itself
     Keys.onReturnPressed: card.toggleRequested()
     Keys.onSpacePressed: card.toggleRequested()
+
+    CodingJobCard {
+        id: cliCard
+        visible: card.cli
+        width: parent.width
+        job: card.cli ? card.job : ({})
+        onOpenRequested: function (id) { card.openRequested(id) }
+        onStopRequested: function (id) { card.stopRequested(id) }
+    }
 
     // Content clips (the height animates); the NeedGlow above stays outside it.
     Item {
     anchors.fill: parent
     clip: true
+    visible: !card.cli
     ColumnLayout {
         id: col
         anchors.left: parent.left
