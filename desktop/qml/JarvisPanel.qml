@@ -94,7 +94,7 @@ Item {
     Connections {
         target: bridge
         function onJobsResult(method, result, error) {
-            if (method === "jobs.list")
+            if (method === "jobs.list" && !(result && result._tag))   // tagged = another view's call
                 panel.chatJobs = error ? [] : (result.jobs || []).filter(j => j.session_id === panel.chatSessionId && j.active)
         }
         function onConnectedChanged() {
