@@ -106,6 +106,7 @@ val SETTINGS_ICONS: Map<String, String> = mapOf(
     "agents" to "team",
     "canvas" to "panel",
     "phone_permissions" to "lock",
+    "phone_calls" to "phone",
     "computer" to "laptop",
     "settings" to "server",
 )
@@ -119,6 +120,7 @@ val SETTINGS_ROWS = listOf(
     SettingsRow("executive_setup", "Executive setup", "Continue your setup conversation"),
     SettingsRow("brains", "Models", "Choose how your bots think"),
     SettingsRow("connectors", "Connect accounts", "Manage Google, GitHub and connected services"),
+    SettingsRow("phone_calls", "Phone calls", "Call your bots, and let them call you"),
     SettingsRow("phone", "Phone tools", "What the phone lets bots do"),
     SettingsRow("files", "Files", "Bot folders on cindro-core"),
     SettingsRow("memory", "Memory", "What your bots remember"),

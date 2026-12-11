@@ -2533,6 +2533,10 @@ Plan and status: `docs/PHONE_CALLS_PLAN.md`. Smoke: `scripts/phone_call_bridge_s
 - **`phone.setup`** writes `~/.config/jarvis/phone.env` (0600) and is control-only, like `phone.config`. `phone.calls.list` / `phone.call.place` / `phone.call.end` are config methods (desktop, device channel). `PhoneEnv.h` is the single phone.env parser.
 - **Reconnects:** `schedulePhoneWsReconnect` lets a sooner retry supersede a pending later one; otherwise the boot-time 60 s retry swallowed setup's quick reconnect.
 - **Install:** `packaging/install.sh` builds `phone/server` into `~/.local/share/jarvis/phone/server`; `npm ci --omit=dev` cannot build (tsc is a dev dep) — build, then `npm prune --omit=dev`.
+- **Phone agent in front of the talker.** Every answered call starts a short-lived session (`agent "phone"`, model role `phone`, default `api:mistral`/`mistral-small-latest`). `m_phoneAgents` maps it to its call; `gatewayCatalog` gives it ONLY `say`/`check_job`/`hand_off`/`end_call` (`phoneAgentGatewayTools`, `handlePhoneAgentTool`). `hand_off` queues the caller's OWN words via `queueTalkerUserMessage` (the trusted user path) — never the agent's paraphrase. Barge-in = `cancelSession` + re-pump; an interrupted turn's `say` is dropped. `JARVIS_PHONE_AGENT=off` restores talker-answers-directly.
+- **Model roles:** `ProfileStore::roleKeys()` starts `executive, talker, phone, worker.default`. `talkerProfileFor(bot)` = bot's own profile → `talker` role (talker bots only) → `profileForBot`. Add a role in `Intelligence.cpp` AND `desktop/qml/ModelSettings.js` AND Android `BrainsScreen.kt`.
+- **No systemd (Windows):** `restartPhoneServer()` uses the unit if installed, else jarvisd's own `QProcess` (`startManagedPhoneServer`). The Windows launcher no longer starts the phone server. `phone-server.log` is in the data dir.
+- **Call settings** (`phone.calls.settings`, `phone-calls.json`): `answer_calls`, `bots_off`. Device-channel events `phone.call.changed` / `phone.calls.settings.changed` are in `DeviceServer`'s `phoneEvent` list — Android's Calls screen depends on them.
 
 ## Conventions
 

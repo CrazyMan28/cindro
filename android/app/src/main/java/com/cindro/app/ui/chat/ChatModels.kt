@@ -86,6 +86,17 @@ sealed interface ChatItem {
         val purpose: String = "",
     ) : ChatItem
 
+    /** A phone call with a bot that ended (docs/PHONE_CALLS_PLAN.md): one card with the transcript. */
+    @Immutable
+    data class Call(
+        override val id: String,
+        val botName: String,
+        val inbound: Boolean,
+        val outcome: String,
+        val durationS: Int,
+        val transcript: List<String>,
+    ) : ChatItem
+
     @Immutable
     data class SetupReview(override val id: String, val name: String?, val specialistCardId: String? = null) : ChatItem
 

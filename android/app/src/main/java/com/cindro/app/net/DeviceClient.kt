@@ -172,6 +172,10 @@ class DeviceClient(
     private val _jobEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 32)
     val jobEvents: SharedFlow<JsonObject> = _jobEvents.asSharedFlow()
 
+    /** `phone.call.changed` / `phone.calls.settings.changed` (docs/PHONE_CALLS_PLAN.md): the event name. */
+    private val _phoneCallEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val phoneCallEvents: SharedFlow<String> = _phoneCallEvents.asSharedFlow()
+
     /** `question.asked` / `question.resolved`: a talker's or worker's ask_user card. */
     private val _questionAsked = MutableSharedFlow<JsonObject>(extraBufferCapacity = 32)
     val questionAsked: SharedFlow<JsonObject> = _questionAsked.asSharedFlow()
@@ -482,6 +486,10 @@ class DeviceClient(
             ActionRecord.parseEvent(obj)?.let { applyAction(it); return }
             if (obj.stringField("event") == "job.changed") {
                 obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.let { _jobEvents.tryEmit(it) }
+                return
+            }
+            obj.stringField("event")?.takeIf { it == "phone.call.changed" || it == "phone.calls.settings.changed" }?.let {
+                _phoneCallEvents.tryEmit(it)
                 return
             }
             if (obj.stringField("event") == "question.asked") {

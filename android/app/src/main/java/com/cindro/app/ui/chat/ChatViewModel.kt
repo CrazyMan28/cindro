@@ -830,6 +830,23 @@ class ChatViewModel(
                             "card-$id", card?.str("service").orEmpty(), card?.str("bot_id").orEmpty(), card?.str("purpose").orEmpty(),
                         ))
                     }
+                    "call" -> {
+                        val card = ev.obj("card") ?: return
+                        val item = ChatItem.Call(
+                            "call-$id",
+                            card.get("bot_name")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                            card.get("direction")?.takeIf { it.isJsonPrimitive }?.asString == "inbound",
+                            card.get("outcome")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                            card.get("duration_s")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
+                            card.getAsJsonArray("transcript")?.mapNotNull { it.takeIf { e -> e.isJsonPrimitive }?.asString }
+                                ?: emptyList(),
+                        )
+                        _uiState.update { state ->
+                            val index = state.items.indexOfFirst { it.id == item.id }
+                            state.copy(items = if (index < 0) state.items + item else
+                                state.items.toMutableList().apply { set(index, item) })
+                        }
+                    }
                     "setup_review", "specialist_review" -> {
                         val name = ev.obj("card")?.get("name")?.asString?.takeIf { it.isNotBlank() }
                         val reviewId = id.takeIf { ev.str("card_type") == "specialist_review" }

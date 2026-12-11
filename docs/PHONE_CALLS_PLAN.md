@@ -47,9 +47,10 @@ out. iOS stays frozen.
                                     ▼
                     jarvisd  PhoneCallBridge (one WS per bot extension, role "agent")
                         │ incoming_call → gate → call_accept
-                        │ transcript_final ──► sendToSession(bot standing chat, role user)
-                        │                          talker turn ([ON A PHONE CALL] preamble)
-                        │ send_message ◄──────────  talker reply  ──► call_message → TTS
+                        │ transcript_final ──► PHONE AGENT (small fast model, 4 tools)
+                        │                        say ──► call_message → TTS
+                        │                        hand_off ──► chat_events + user turn ──► TALKER
+                        │ talker send_message ──► spoken on the live call
                         │ start_job → worker; job_result → talker → send_message → spoken
                         ▼
                  chat card "call" + admin event phone.call.changed → UIs
@@ -59,11 +60,22 @@ out. iOS stays frozen.
   `daemon/src/ControlServerPhoneCalls.cpp`) opens one agent socket for each provisioned bot
   extension, using `AGENT_TOKEN`. The phone server does the audio (VAD, Mistral STT, Mistral
   TTS, Twilio media). The daemon only sees text, so `phone/server` stays unedited.
-- **One conversation.** A call goes into the bot's standing chat, the same canonical
-  conversation as text. Each final transcript is a user turn. The talker answers with
-  `send_message`, and while a call is live that text is also spoken. Long work becomes a job.
-  When the job finishes, the talker hears about it through `chat_events` and says the result
-  if the call is still up. If the call has ended, the result appears in chat as usual.
+- **A thin phone agent in front of the talker.** Each call gets its own short-lived session
+  (`agent: "phone"`, title "Phone call · Name"). It runs on the **phone** model role (default
+  `api:mistral` / `mistral-small-latest` when a Mistral key exists, else the bot's own model)
+  and has exactly four tools: `say` (one or two spoken sentences), `check_job`, `hand_off` and
+  `end_call`. It never starts jobs itself.
+- **Same Cindro, same memory.** Each phone-agent turn gets the standing chat's last messages,
+  the bot's jobs and notes, and this call's transcript as context. `hand_off` enqueues a
+  `phone_handoff` event and queues the **caller's own words** as a user message in the
+  standing chat ("(on the phone) …"), so the talker starts jobs exactly as it does for text.
+  The talker's `send_message` is spoken while the call is live; job results reach the call the
+  same way, or come back as a callback (`call_user`) once the call has ended.
+- **Barge-in.** If the caller speaks while the phone agent is still thinking, its turn is
+  cancelled and restarted with the new words, and a late `say` from the cancelled turn is dropped.
+  (The phone server has no "stop speaking" message, so audio already playing finishes.)
+- **Transcript in the chat.** When the call ends, the call card with the whole transcript is
+  posted into the bot's chat. `JARVIS_PHONE_AGENT=off` falls back to the talker answering directly.
 - **Talker preamble.** While a call is live, the talker turn gets an `[ON A PHONE CALL]` block:
   speak in one or two short sentences, no markdown, use jobs for real work, and say so before
   starting one.
@@ -71,8 +83,11 @@ out. iOS stays frozen.
   `card_type: "call"` (direction, peer, duration, outcome, transcript lines). The admin event
   `phone.call.changed` drives the Calls tab and the chat status line ("On a call · 1:42").
 - **Bot calls the user.** The talker tool `call_user{reason, urgency}` (and `phone.call.place`
-  for the UI) sends `dial` from the bot's extension to 100. When the user answers, the
-  daemon speaks `reason` as the opening line.
+  for the UI) sends `dial` from the bot's extension to 100. When the user answers, the phone
+  agent speaks `reason` as the opening line and takes the call from there. `end_call` hangs up.
+- **Per-role models.** The model roles `talker`, `phone` and `worker.default` (Settings → Models
+  → Conversation roles, on desktop and Android) pick provider and model separately. A bot's own
+  profile still wins for its talker.
 - **Proactive (compatible, not built).** `PhoneCallGate` takes `origin`
   (`user | bot | proactive`) and `urgency` (`low | normal | high | critical`). E46's alert
   pipeline (#811, #815, #816) will call the same gate with `origin: "proactive"`, so quiet
@@ -109,11 +124,18 @@ Packaging:
 
 - `jarvis-phone.service` is installed by `install.sh`, with the checkout path filled in.
 - `bootstrap-install.sh` runs `npm ci`, then `npm run build`, then `npm prune --omit=dev`.
-- On Windows, `build.ps1` already bundles Node. The service there is started by the launcher
-  (Phase 3).
+- On Windows (and Linux without the systemd unit), **jarvisd starts the phone server
+  itself** (`node dist/main.js`, `AGENT_PHONE_ENV_FILE` pointing at `phone.env`, log in
+  `phone-server.log` in the data folder) once `phone.env` exists, and restarts it after setup or
+  config changes. `build.ps1` bundles Node and runs `npm ci`, build, then `npm prune --omit=dev`.
 
 Real-world steps for the user: add a Mistral key (Settings → API keys), then open Phone →
-Calls → **Set up calling**. PSTN is optional: add the Twilio fields in Phone → Settings and
+Calls → **Set up calling** (the first-chat setup offers the same step as a `calls` card).
+
+Call settings (`phone.calls.settings{action:"get"|"set"}`, stored in `phone-calls.json`):
+`answer_calls` (off → calls are logged as missed), per-bot phone lines (`bot_id`, `enabled`;
+turning a line off hangs up its live calls and stops answering that extension), and the call
+voice (the default Mistral TTS voice). PSTN is optional: add the Twilio fields in Phone → Settings and
 point a Tailscale Funnel at `/twilio`, as `docs/PHONE.md` describes.
 
 ## 5. UI per platform
@@ -130,15 +152,16 @@ point a Tailscale Funnel at `/twilio`, as `docs/PHONE.md` describes.
   duration and an expandable transcript). Bot call requests use the existing approval card.
 - The existing call overlay keeps handling ringing calls on the Phone page.
 
-**Android** (Phase 3, Compose, redesign tokens):
-- Calls screen as the root of the Phone destination: live calls, "Call me" per bot, recents,
-  and setup status. The vendored `com.agentphone` app stays as the in-call surface
-  (Incoming/Outgoing activities, ConnectionService, VAD, playback).
-- Pairing hands the phone its phone-server URL and a **per-device token** (issued through
-  `AuthTokenService`, `owner_type: device`, bound to ext 100) over the device channel, so no
-  manual URL or token entry is needed.
-- A Call button on the bot profile and conversation header (`phone.call.place`), and the
-  `call` card in chat.
+**Android** (Compose, redesign tokens) ✅:
+- Settings → **Phone calls** (`PhoneCallsScreen`): live calls (Answer/Open phone, End or
+  Decline), "Bots answer calls", a line per bot with **Call me** and an on/off switch, and
+  recents with transcripts. It refreshes on `phone.call.changed` /
+  `phone.calls.settings.changed`. Setting calling up stays on the desktop (`phone.setup` is
+  control-only). The vendored `com.agentphone` app stays the in-call surface.
+- The `call` card in chat (`CallBubble`), tap for the transcript.
+- Models → Conversation roles: Talker, Phone agent, Worker.
+- Later: zero-touch provisioning of the phone-server URL and a per-device token over the device
+  channel.
 
 ## 6. Phases and GitHub issue changes (proposed, not applied)
 
@@ -146,7 +169,7 @@ point a Tailscale Funnel at `/twilio`, as `docs/PHONE.md` describes.
 |---|---|---|
 | 1 ✅ | `phone.setup`, packaging fixes, `PhoneCallGate` + tests, `PhoneCallBridge`, talker `call_user`, `phone.calls.list` / `phone.call.place` / `phone.call.end`, `phone.call.changed`, call card event | Narrow **#733** to the custom path (drop "without Twilio" verification wording only where it implies Willow) and link this plan. |
 | 2 ✅ | Desktop Calls tab, setup checklist, Call me, live calls, call card in chat (Linux and Windows) | New: "Desktop Calls tab and call card (custom path)" under M8 (#351). |
-| 3 | Android Calls screen, device-channel provisioning of the phone URL and per-device token, Call button on bot profile and header, Windows service launcher | New: "Android Calls screen + zero-touch phone provisioning". Add a Windows launcher item to E22. |
+| 3 ✅ (part) | Phone agent, per-role models, call settings, first-chat step, Android Calls screen and call card, Windows: jarvisd launches the phone server. Still open: device-channel provisioning of the phone URL and a per-device token | New: "Android Calls screen + zero-touch phone provisioning". Add a Windows launcher item to E22. |
 | 4 | Device-channel audio relay (the phone server stays on loopback), desktop mic/speaker in calls, Mistral streaming STT, barge-in | Keep **#734** and point it at this bridge. |
 | Later | E46 proactive alerts call `PhoneCallGate` with `origin: "proactive"` | Add a note to **#815** / **#816**: "urgent → `call_user` via `PhoneCallGate`". |
 
@@ -155,11 +178,13 @@ Willow: no issue changes. Leave it out until it is asked for.
 ## 7. Verification
 
 - `ctest -R phone_call_gate`: gate rules (origins, policy, quiet hours, rate limits).
-- `scripts/phone_call_bridge_smoke.py` (31 checks, passing) runs the real phone server
+- `scripts/phone_call_bridge_smoke.py` (45 checks, passing) runs the real phone server
   (`phone/server/dist`, text-only with `MISTRAL_REAL_AUDIO=false`) against a real `jarvisd`:
   `phone.setup` status → apply (0600 `phone.env`, strong tokens, no spawnable agents), the
-  bridge answering ext 101, a call from ext 100 being greeted, caller text becoming a user turn
-  in the exec's chat, the talker's `send_message` being spoken back (without markdown or
+  daemon starting the server itself, the talker/phone/worker roles, call settings, the
+  bridge answering ext 101, a call from ext 100 being greeted, the phone agent (exactly four
+  tools; it answers, `start_job` is refused, `hand_off` lands the caller's words in the talker's
+  chat), line off → "Call me" refused, answering off → missed, the talker's `send_message` being spoken back (without markdown or
   links), `phone.calls.list`, the `call` chat card on hang-up, "Call me" ringing ext 100 with
   the reason, `call_user` waiting for approval and ringing only after **allow**, and a call
   from another agent extension being refused. It needs Node and a built `phone/server`:

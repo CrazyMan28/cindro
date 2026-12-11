@@ -188,7 +188,8 @@ bool DeviceServer::start()
                     || event == QStringLiteral("usage.chatgpt.limits")
                     || event == QStringLiteral("job.changed") || event == QStringLiteral("notes.changed")
                     || event == QStringLiteral("coding.changed") || event == QStringLiteral("coding.install")
-                    || event == QStringLiteral("question.asked") || event == QStringLiteral("question.resolved");
+                    || event == QStringLiteral("question.asked") || event == QStringLiteral("question.resolved")
+                    || event == QStringLiteral("phone.call.changed") || event == QStringLiteral("phone.calls.settings.changed");
                 if (row && (row->role == QStringLiteral("client")
                             || (phoneEvent && row->role == QStringLiteral("phone"))))
                     it.key()->sendTextMessage(payload);
