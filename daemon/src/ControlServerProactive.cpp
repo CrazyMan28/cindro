@@ -68,6 +68,20 @@ QJsonObject defaultProactive()
                        {QStringLiteral("digest_every_min"), 120},
                        {QStringLiteral("background_budget_tokens"), 0},
                        {QStringLiteral("wake_signal"), false},
+                       // E46: the chief of staff (docs/PROACTIVE.md)
+                       {QStringLiteral("briefing_follow_quiet"), true},
+                       {QStringLiteral("checkin_every_min"), 180},
+                       {QStringLiteral("alert_levels"), QJsonObject{{QStringLiteral("mail"), QStringLiteral("important")},
+                                                                    {QStringLiteral("calendar"), QStringLiteral("important")},
+                                                                    {QStringLiteral("code"), QStringLiteral("important")},
+                                                                    {QStringLiteral("jobs"), QStringLiteral("important")}}},
+                       {QStringLiteral("vips"), QJsonArray()},
+                       {QStringLiteral("break_quiet"), QStringLiteral("vips")},
+                       {QStringLiteral("max_alerts_per_hour"), 4},
+                       {QStringLiteral("max_auto_jobs"), 2},
+                       {QStringLiteral("max_auto_jobs_per_day"), 8},
+                       {QStringLiteral("daily_token_budget"), 200000},
+                       {QStringLiteral("paused"), false},
                        // every rule can be paused (from the phone too)
                        {QStringLiteral("rules"), QJsonObject{{QStringLiteral("briefing"), true},
                                                              {QStringLiteral("recap"), false},
@@ -155,6 +169,7 @@ void ControlServer::initProactive()
         }
     });
     dg->start();
+    initChief();
 }
 
 void ControlServer::saveProactiveCfg()
@@ -223,6 +238,10 @@ void ControlServer::syncBriefingSchedules()
     for (const char *k : {"briefing", "recap", "prep"}) {
         const QString kind = QString::fromLatin1(k);
         QString when = str(m_proactiveCfg, (kind + QStringLiteral("_time")).toLatin1().constData());
+        // E46: the morning brief arrives when quiet hours end.
+        if (kind == QStringLiteral("briefing") && m_proactiveCfg.value(QStringLiteral("briefing_follow_quiet")).toBool(true)
+            && hhmmToMin(str(m_proactiveCfg, "quiet_end")) >= 0)
+            when = str(m_proactiveCfg, "quiet_end");
         if (kind == QStringLiteral("briefing") && str(m_proactiveCfg, "briefing_days") == QStringLiteral("weekdays")
             && hhmmToMin(when) >= 0) {
             const int minutes = hhmmToMin(when);
@@ -355,7 +374,7 @@ void ControlServer::noteTurnDone(const QString &sid, const NormalizedBrainEvent 
 }
 
 // ---- briefings -----------------------------------------------------------------
-QJsonObject ControlServer::runBriefing(const QString &kind, const QString &nativeSession)
+QJsonObject ControlServer::runBriefing(const QString &kind, const QString &nativeSession, const QString &lead)
 {
     const bool native = !nativeSession.isEmpty();
     const QString nativeBot = native ? botOf(nativeSession) : QString();
@@ -409,6 +428,32 @@ QJsonObject ControlServer::runBriefing(const QString &kind, const QString &nativ
         for (auto it = rl.begin(); it != rl.end(); ++it)
             in.capacity.append(QJsonObject{{QStringLiteral("provider"), it.key()}, {QStringLiteral("note"), QStringLiteral("rate-limited")}});
     }
+    // E46: what waited for this brief, what is still open, and the lead.
+    QList<qint64> briefed;
+    if (!native && m_chief.isOpen()) {
+        const bool morning = in.kind == QStringLiteral("morning");
+        for (const ProactiveItem &it : m_chief.items(QStringLiteral("held"), 80)) {
+            const bool fyi = it.level == QStringLiteral("brief");
+            if (fyi && !morning)
+                continue; // the low-priority pile belongs to the morning brief
+            briefed << it.id;
+            if (it.source == QStringLiteral("gmail")) {
+                if (fyi)
+                    ++in.mailFyi;
+                else
+                    in.mail.append(QJsonObject{{QStringLiteral("from"), it.sender}, {QStringLiteral("subject"), it.subject},
+                                               {QStringLiteral("summary"), it.summary}, {QStringLiteral("reason"), it.reason},
+                                               {QStringLiteral("item_id"), it.id}});
+            } else if (!fyi || in.updates.size() < 8) {
+                in.updates.append(QJsonObject{{QStringLiteral("title"), it.subject}, {QStringLiteral("summary"), it.summary},
+                                              {QStringLiteral("source"), it.source}, {QStringLiteral("item_id"), it.id}});
+            }
+        }
+        for (const OpenLoop &l : m_chief.loops(QStringLiteral("open"), 8))
+            in.loops.append(QJsonObject{{QStringLiteral("title"), l.title}, {QStringLiteral("due_at"), double(l.dueAt)},
+                                        {QStringLiteral("loop_id"), l.id}});
+        in.lead = lead;
+    }
     QJsonObject b = BriefingBuilder::build(in);
     if (native)
         b.insert(QStringLiteral("native_session"), nativeSession);
@@ -423,6 +468,10 @@ QJsonObject ControlServer::runBriefing(const QString &kind, const QString &nativ
     if (!sid.isEmpty()) {
         NormalizedBrainEvent ev = NormalizedBrainEvent::message(QStringLiteral("assistant"), b.value(QStringLiteral("text")).toString());
         ev.fields.insert(QStringLiteral("briefing_id"), id);
+        // E46: clients draw this message as a brief card.
+        ev.fields.insert(QStringLiteral("briefing"), QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("kind"), in.kind},
+            {QStringLiteral("title"), b.value(QStringLiteral("title"))}, {QStringLiteral("lead"), lead},
+            {QStringLiteral("sections"), b.value(QStringLiteral("sections"))}});
         publishLifecycleEvent(sid, ev);
         b.insert(QStringLiteral("session_id"), sid);
     }
@@ -431,6 +480,10 @@ QJsonObject ControlServer::runBriefing(const QString &kind, const QString &nativ
                b.value(QStringLiteral("text")).toString().section(QLatin1Char('\n'), 1, 8).trimmed(),
                QJsonObject{{QStringLiteral("briefing_id"), id}, {QStringLiteral("session_id"), sid}},
                QStringLiteral("briefing:%1:%2:%3").arg(in.kind, day).arg(id));
+    for (const qint64 itemId : briefed)
+        m_chief.markTold(itemId, QStringLiteral("brief:%1").arg(id), in.nowMs);
+    if (!briefed.isEmpty())
+        chiefChanged(QStringLiteral("items"));
     m_audit.record(QStringLiteral("briefing.run"), true, QStringLiteral("low"), QStringLiteral("%1 briefing #%2").arg(in.kind).arg(id));
     return b;
 }
@@ -520,8 +573,14 @@ QList<BusEvent> ControlServer::githubWebhookEvents(const QString &ghEvent, const
 // briefing unless they are failures that block work).
 void ControlServer::onBusPublished()
 {
+    // E46: with the ledger open, triage decides how loudly each of these is
+    // mentioned; the direct notifications below remain as the fallback.
+    const bool triaged = m_chief.isOpen();
+    chiefPump();
     for (const BusEvent &e : m_proactive.read(QStringLiteral("notifier"), 100)) {
-        if (e.kind == QStringLiteral("github.check.failed"))
+        if (triaged)
+            ;
+        else if (e.kind == QStringLiteral("github.check.failed"))
             notifyUser(QStringLiteral("exec"), QStringLiteral("events"), QStringLiteral("normal"),
                        QStringLiteral("CI failed: ") + e.subject, e.payload.value(QStringLiteral("repo")).toString(), e.toJson(),
                        QStringLiteral("bus:%1").arg(e.key));
@@ -584,6 +643,8 @@ Response ControlServer::dispatchProactive(const Request &req)
 {
     const QString &m = req.method;
     const QJsonObject p = req.params;
+    if (isChiefMethod(m))
+        return dispatchChief(req);
     const bool human = isHuman(currentActor());
     auto ok = [&](const QJsonObject &o) { return Response::success(req.id, o); };
     auto fail = [&](const QString &c, const QString &w) { return Response::failure(req.id, c, w); };
@@ -611,6 +672,10 @@ Response ControlServer::dispatchProactive(const Request &req)
         if (!QStringList{QStringLiteral("briefing"), QStringLiteral("morning"), QStringLiteral("recap"), QStringLiteral("prep"),
                          QStringLiteral("checkin")}.contains(kind))
             return fail(QStringLiteral("bad_request"), QStringLiteral("kind: briefing | recap | prep | checkin"));
+        if (p.value(QStringLiteral("lead")).toBool()) {
+            runBriefingWithLead(kind); // E46: published when the lead is written (or after 20 s without one)
+            return ok(QJsonObject{{QStringLiteral("started"), true}});
+        }
         return ok(runBriefing(kind));
     }
     if (m == QStringLiteral("briefing.list"))
@@ -714,6 +779,47 @@ Response ControlServer::dispatchProactive(const Request &req)
                 c.insert(QString::fromLatin1(k), qMax(0, p.value(QString::fromLatin1(k)).toInt()));
         if (p.contains(QStringLiteral("wake_signal")))
             c.insert(QStringLiteral("wake_signal"), p.value(QStringLiteral("wake_signal")).toBool());
+        // ---- E46: alert levels, check-ins, guardrails ----
+        for (const char *k : {"briefing_follow_quiet", "paused"})
+            if (p.contains(QString::fromLatin1(k)))
+                c.insert(QString::fromLatin1(k), p.value(QString::fromLatin1(k)).toBool());
+        if (p.value(QStringLiteral("alert_levels")).isObject()) {
+            QJsonObject levels = c.value(QStringLiteral("alert_levels")).toObject();
+            const QJsonObject in = p.value(QStringLiteral("alert_levels")).toObject();
+            for (auto it = in.begin(); it != in.end(); ++it) {
+                if (!QStringList{QStringLiteral("mail"), QStringLiteral("calendar"), QStringLiteral("code"), QStringLiteral("jobs")}.contains(it.key())
+                    || !QStringList{QStringLiteral("off"), QStringLiteral("urgent"), QStringLiteral("important"), QStringLiteral("everything")}
+                            .contains(it.value().toString()))
+                    return fail(QStringLiteral("bad_request"),
+                                QStringLiteral("alert_levels: mail|calendar|code|jobs = off|urgent|important|everything"));
+                levels.insert(it.key(), it.value().toString());
+            }
+            c.insert(QStringLiteral("alert_levels"), levels);
+        }
+        if (p.contains(QStringLiteral("vips"))) {
+            QJsonArray vips;
+            for (const QJsonValue &v : p.value(QStringLiteral("vips")).toArray()) {
+                const QString x = v.toString().trimmed().toLower();
+                if (!x.isEmpty() && x.size() <= 200 && vips.size() < 50 && !vips.contains(x))
+                    vips.append(x);
+            }
+            c.insert(QStringLiteral("vips"), vips);
+        }
+        if (p.contains(QStringLiteral("break_quiet"))) {
+            const QString v = str(p, "break_quiet");
+            if (!QStringList{QStringLiteral("none"), QStringLiteral("vips"), QStringLiteral("urgent")}.contains(v))
+                return fail(QStringLiteral("bad_request"), QStringLiteral("break_quiet: none | vips | urgent"));
+            c.insert(QStringLiteral("break_quiet"), v);
+        }
+        const auto bounded = [&](const char *k, int lo, int hi) {
+            if (p.contains(QString::fromLatin1(k)))
+                c.insert(QString::fromLatin1(k), qBound(lo, p.value(QString::fromLatin1(k)).toInt(), hi));
+        };
+        bounded("checkin_every_min", 0, 24 * 60);
+        bounded("max_alerts_per_hour", 1, 30);
+        bounded("max_auto_jobs", 1, 8);
+        bounded("max_auto_jobs_per_day", 1, 100);
+        bounded("daily_token_budget", 0, 20000000);
         if (p.value(QStringLiteral("rules")).isObject()) {
             QJsonObject r = c.value(QStringLiteral("rules")).toObject();
             const QJsonObject in = p.value(QStringLiteral("rules")).toObject();
@@ -735,6 +841,7 @@ Response ControlServer::dispatchProactive(const Request &req)
             m_capacity.insert(QStringLiteral("agent_budgets"), b);
         }
         m_audit.record(m, true, QStringLiteral("low"), QString::fromUtf8(QJsonDocument(p).toJson(QJsonDocument::Compact)).left(300));
+        chiefChanged(QStringLiteral("settings"));
         return ok(c);
     }
     if (m == QStringLiteral("events.list")) {

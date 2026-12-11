@@ -36,7 +36,7 @@ const char *kOrderCols = "id, title, kind, every_min, instructions, repo, label,
 QJsonObject ProactiveItem::toJson() const
 {
     return QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("source"), source}, {QStringLiteral("kind"), kind},
-                       {QStringLiteral("ref"), ref}, {QStringLiteral("sender"), sender}, {QStringLiteral("subject"), subject},
+                       {QStringLiteral("ref"), ref}, {QStringLiteral("fingerprint"), fingerprint}, {QStringLiteral("sender"), sender}, {QStringLiteral("subject"), subject},
                        {QStringLiteral("summary"), summary}, {QStringLiteral("level"), level},
                        {QStringLiteral("urgency"), urgency}, {QStringLiteral("reason"), reason},
                        {QStringLiteral("needs_by"), double(needsBy)}, {QStringLiteral("state"), state},
@@ -645,6 +645,16 @@ QString ProactiveLedger::putOrder(const StandingOrder &order)
     return id;
 }
 
+bool ProactiveLedger::setOrderApproval(const QString &id, const QString &approvalId, const QString &note)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE standing_orders SET approval_id=?, last_note=? WHERE id=?"));
+    q.addBindValue(nn(approvalId));
+    q.addBindValue(nn(note));
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
 std::optional<StandingOrder> ProactiveLedger::order(const QString &id)
 {
     QSqlQuery q(m_db);
@@ -1014,7 +1024,7 @@ QJsonObject Triage::modelPayload(const ProactiveItem &item, const QJsonObject &c
 {
     QJsonObject it{{QStringLiteral("source"), item.source}, {QStringLiteral("kind"), item.kind},
                    {QStringLiteral("from"), oneLine(item.sender, 120)}, {QStringLiteral("subject"), oneLine(item.subject, 200)},
-                   {QStringLiteral("snippet"), oneLine(item.payload.value(QStringLiteral("snippet")).toString(), 300)}};
+                   {QStringLiteral("snippet"), oneLine(item.payload.value(QStringLiteral("snippet")).toString(item.summary), 300)}};
     if (item.source == QStringLiteral("calendar")) {
         it.insert(QStringLiteral("change"), item.payload.value(QStringLiteral("change")));
         it.insert(QStringLiteral("start"), item.payload.value(QStringLiteral("start")));

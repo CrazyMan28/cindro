@@ -167,6 +167,8 @@ public:
     QVector<StandingOrder> orders();
     bool removeOrder(const QString &id);
     bool setOrderState(const QString &id, const QString &state, const QString &approvalId = QString());
+    // The approval a pending order waits on ("" = none) and the note the UI shows.
+    bool setOrderApproval(const QString &id, const QString &approvalId, const QString &note);
     bool noteOrderTick(const QString &id, qint64 lastRun, qint64 nextRun, const QString &note);
     QVector<StandingOrder> ordersDue(qint64 nowMs);
     // False when the occurrence already ran (UNIQUE key).
