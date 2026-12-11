@@ -352,7 +352,9 @@ async def verify_teammate_message(admin, device, sender_session, sender_name, re
                 lambda reply: any(row["ev"].get("role") == "teammate" and row["ev"].get("text") == message
                                   and row["ev"].get("sender_name") == sender_name for row in reply.get("events", [])))
     await device.wait(message, scroll=True)
-    await device.wait(sender_name)
+    # The bubble's who-line reads "<name> · <time>" (redesign); match the name part.
+    await device.wait_matching(f"who-line for {sender_name!r}",
+                               lambda node: device.label(node).split(" · ")[0] == sender_name)
     await device.capture("17-teammate-message")
     print("Android rendered the teammate's identity and literal message in the specialist's permanent conversation.")
 
