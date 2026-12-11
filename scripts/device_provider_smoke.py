@@ -530,18 +530,17 @@ async def exercise_job_device_tools(admin, phone, sid, auth, fixture):
                            lambda r: r["job"]["worker_session_id"], timeout=20))["job"]
         worker = job["worker_session_id"]
 
-        async def worker_text():
+        async def progress():
             events = (await admin.call("session.history", {"session_id": worker}))["events"]
-            return " ".join(e["ev"].get("text", "") for e in events if e["ev"].get("role") == "assistant")
-        try:
-            text = await until(worker_text, lambda t: "FLAT_RESULT " in t or "FLAT_ERROR " in t, timeout=60)
-        except (AssertionError, AttributeError):
-            events = (await admin.call("session.history", {"session_id": worker}))["events"]
-            print("worker events:", [(e["ev"].get("kind"), str(e["ev"].get("text") or e["ev"].get("message") or "")[:200])
-                                     for e in events][-12:])
-            print("job:", await admin.call("jobs.get", {"id": job_id}))
-            print("session:", await admin.call("session.get", {"session_id": worker}))
-            raise
+            text = " ".join(e["ev"].get("text", "") for e in events if e["ev"].get("role") == "assistant")
+            return {"text": text, "job": (await admin.call("jobs.get", {"id": job_id}))["job"]}
+        state = await until(progress, lambda p: "FLAT_RESULT " in p["text"] or "FLAT_ERROR " in p["text"]
+                            or not p["job"]["active"], timeout=60)
+        text = state["text"]
+        if "FLAT_RESULT " not in text and "FLAT_ERROR " not in text:
+            # The worker never got a turn (e.g. no usable bubblewrap sandbox): say why.
+            raise AssertionError(f"job worker ended before calling the device tool: "
+                                 f"{state['job']['state']}: {state['job'].get('result') or state['job'].get('error')}")
         ok("FLAT_RESULT " in text, "the worker sees the device's tools by name and calls one directly", text[:300])
         action = json.loads(text.split("FLAT_RESULT ", 1)[1].split("\n", 1)[0].strip())
         ok(action.get("status") == "awaiting_approval" and fixture.executions == before,
