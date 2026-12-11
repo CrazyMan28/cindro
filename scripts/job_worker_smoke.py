@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Talker/worker jobs over the real Cindro control and MCP gateway protocols.
+
+A standing bot switched to the talker architecture gets only conversation
+tools; start_job runs a worker (a fake Codex), its result lands in the chat's
+event queue and wakes the talker without a user bubble; ask_user/message_job
+round-trip a question; cancel_job stops a worker for good; a user message sent
+while the talker is busy appears at once and is handled after the turn.
+
+env -u PYTHONPATH uv run --with 'websockets,pynacl' python scripts/job_worker_smoke.py --jarvisd build/daemon/jarvisd
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import time
+
+from chat_widgets_smoke import mcp
+from smoke_lib import Daemon, control, find_jarvisd, finish, ok
+
+TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "notes_read", "notes_append"}
+
+
+async def until(call, predicate, timeout=30.0):
+    deadline = time.monotonic() + timeout
+    result = None
+    while time.monotonic() < deadline:
+        result = await call()
+        if predicate(result):
+            return result
+        await asyncio.sleep(0.2)
+    return result
+
+
+async def call_tool(auth, name, arguments):
+    status, reply = await mcp(auth, "tools/call", {"name": name, "arguments": arguments})
+    assert status == 200, reply
+    result = reply["result"]
+    return result["content"][0]["text"], bool(result.get("isError"))
+
+
+async def history(rpc, sid):
+    return (await rpc.call("session.history", {"session_id": sid}))["events"]
+
+
+def messages(events, role):
+    return [e["ev"] for e in events if e["ev"].get("kind") == "message" and e["ev"].get("role") == role]
+
+
+async def job(rpc, job_id):
+    return (await rpc.call("jobs.get", {"id": job_id}))["job"]
+
+
+async def run(daemon):
+    desktop = await control(daemon)
+    engine = await control(daemon, daemon.engine_token())
+    try:
+        standing = await desktop.call("bots.standing", {"id": "exec"})
+        sid = standing["session_id"]
+        await desktop.call("session.subscribe", {"session_ids": [sid]})
+
+        got = await desktop.call("bots.architecture.get", {"id": "exec"})
+        ok(got.get("architecture") == "classic", "bots start on the classic architecture", got)
+        ok("__error__" in await engine.call("bots.architecture.set", {"id": "exec", "architecture": "talker"}),
+           "an engine token cannot switch a bot's architecture")
+        ok("__error__" in await desktop.call("bots.architecture.set", {"id": "exec", "architecture": "bogus"}),
+           "unknown architectures are refused")
+        got = await desktop.call("bots.architecture.set", {"id": "exec", "architecture": "talker"})
+        ok(got.get("architecture") == "talker", "the bot switches to the talker architecture", got)
+
+        auth = await desktop.call("mcp.gateway.token", {"session_id": sid})
+        status, listed = await mcp(auth, "tools/list")
+        names = {t["name"] for t in listed["result"]["tools"]}
+        ok(names == TALKER_TOOLS, "the talker lists only conversation tools", sorted(names))
+        send = next(t for t in listed["result"]["tools"] if t["name"] == "send_message")
+        ok("status" not in send["inputSchema"]["properties"], "talker tools carry no status argument")
+
+        text, err = await call_tool(auth, "render_widget", {"id": "x", "spec": {"type": "text", "text": "hi"}})
+        ok(err, "the talker cannot call work tools", text)
+
+        text, err = await call_tool(auth, "send_message", {"text": "Hello there.", "suggested_replies": ["Hi", "Not now"]})
+        ok(not err, "send_message succeeds", text)
+        said = messages(await history(desktop, sid), "assistant")
+        ok(said and said[-1].get("text") == "Hello there." and said[-1].get("suggested_replies") == ["Hi", "Not now"]
+           and said[-1].get("via") == "send_message", "send_message posts a message with suggested replies",
+           said[-1] if said else None)
+        text, err = await call_tool(auth, "send_message", {"text": "x", "suggested_replies": ["a", "b", "c", "d", "e"]})
+        ok(err, "more than 4 suggested replies are refused", text)
+
+        # --- a job runs to completion and reports into the chat's event queue
+        text, err = await call_tool(auth, "start_job", {"title": "Count files", "instructions": "Count the files."})
+        ok(not err, "start_job starts a worker", text)
+        first = json.loads(text)["job_id"] if not err else ""
+        row = await until(lambda: job(desktop, first), lambda j: j["state"] in ("done", "failed"), 40)
+        ok(row["state"] == "done" and "reply" in row["result"], "the worker's answer becomes the job result", row)
+        ok(row["worker_session_id"] and not row["active"], "the job records its worker and ends", row["worker_session_id"])
+        listed = await desktop.call("jobs.list", {"session_id": sid})
+        ok(any(j["id"] == first for j in listed["jobs"]), "jobs.list shows the chat's jobs")
+        changed = [e for e in desktop.events if e.get("event") == "job.changed" and e["data"]["id"] == first]
+        ok(changed and changed[-1]["data"]["state"] == "done", "clients receive job.changed", len(changed))
+
+        events = await until(lambda: history(desktop, sid),
+                             lambda h: any(m.get("aside") for m in messages(h, "assistant")), 30)
+        asides = [m for m in messages(events, "assistant") if m.get("aside")]
+        ok(bool(asides), "the job result wakes the talker; its free text is marked as an aside", len(asides))
+        users = messages(events, "user")
+        ok(not any("[CHAT EVENTS]" in m.get("text", "") for m in users), "event turns add no user bubble",
+           [m.get("text", "")[:40] for m in users])
+        text, err = await call_tool(auth, "check_job", {"job_id": first})
+        ok(not err and json.loads(text)[0]["state"] == "done", "check_job reads the job record", text[:120])
+
+        # --- ask_user / message_job round trip
+        text, err = await call_tool(auth, "start_job", {"title": "Pick a colour", "instructions": "Ask which colour."})
+        second = json.loads(text)["job_id"]
+        worker = (await until(lambda: job(desktop, second), lambda j: j["worker_session_id"], 10))["worker_session_id"]
+        wauth = await desktop.call("mcp.gateway.token", {"session_id": worker})
+        status, wlisted = await mcp(wauth, "tools/list")
+        wnames = {t["name"] for t in wlisted["result"]["tools"]}
+        ok({"ask_user", "notes_read", "notes_append"} <= wnames and "start_job" not in wnames,
+           "a worker gets ask_user and the notes, not the talker tools", sorted(wnames & (TALKER_TOOLS | {"ask_user"})))
+        text, err = await call_tool(wauth, "ask_user", {"status": "Asking about colour",
+                                                        "question": "Red or blue?", "options": ["Red", "Blue"]})
+        ok(not err, "ask_user is accepted", text)
+        row = await job(desktop, second)
+        ok(row["state"] == "needs_input" and row["question"] == "Red or blue?" and row["options"] == ["Red", "Blue"],
+           "the job waits for the user's answer", row["state"])
+        await asyncio.sleep(4)  # the worker's turn ends; the job must keep waiting
+        row = await job(desktop, second)
+        ok(row["state"] == "needs_input", "a finished worker turn does not end a job that awaits input", row["state"])
+        text, err = await call_tool(auth, "message_job", {"job_id": second, "text": "Blue"})
+        ok(not err, "message_job passes the answer", text)
+        row = await until(lambda: job(desktop, second), lambda j: j["state"] in ("done", "failed"), 40)
+        ok(row["state"] == "done", "the worker continues with the answer and finishes", row["state"])
+        wh = await history(desktop, worker)
+        ok(any("Blue" in m.get("text", "") for m in messages(wh, "user")), "the worker received the answer as a turn")
+
+        # --- cancel stops the worker for good
+        text, err = await call_tool(auth, "start_job", {"title": "Long task", "instructions": "Take your time."})
+        third = json.loads(text)["job_id"]
+        text, err = await call_tool(auth, "cancel_job", {"job_id": third})
+        ok(not err, "cancel_job stops a job", text)
+        await asyncio.sleep(4)
+        row = await job(desktop, third)
+        ok(row["state"] == "cancelled", "a cancelled job stays cancelled after its worker winds down", row["state"])
+        text, err = await call_tool(auth, "message_job", {"job_id": third, "text": "more"})
+        ok(err, "an ended job takes no messages", text)
+
+        # --- the user is never blocked by a busy talker
+        await until(lambda: desktop.call("session.get", {"session_id": sid}),
+                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        a = await desktop.call("session.send", {"session_id": sid, "text": "First question"})
+        b = await desktop.call("session.send", {"session_id": sid, "text": "Second question"})
+        ok("__error__" not in a and "__error__" not in b, "two quick messages are both accepted", (a, b))
+        quick = messages(await history(desktop, sid), "user")
+        ok([m["text"] for m in quick][-2:] == ["First question", "Second question"],
+           "a message sent while the talker is busy shows at once", [m["text"] for m in quick][-2:])
+        events = await until(lambda: history(desktop, sid),
+                             lambda h: sum(1 for m in messages(h, "assistant") if m.get("aside")) >= len(asides) + 2, 40)
+        later = [m for m in messages(events, "assistant") if m.get("aside")]
+        ok(len(later) >= len(asides) + 2, "the queued message is handled in a later talker turn", len(later))
+        ok(sum(1 for m in messages(events, "user") if m["text"] == "Second question") == 1,
+           "the queued message is not duplicated")
+
+        # --- shared notes
+        text, err = await call_tool(auth, "notes_append", {"title": "Prefs", "text": "Likes blue."})
+        ok(not err, "notes_append adds a note", text)
+        text, err = await call_tool(auth, "notes_read", {})
+        ok("Likes blue." in text and "SHARED NOTES" in text, "notes_read returns the notes block", text[:80])
+        notes = await desktop.call("notes.list")
+        ok(notes["notes"] and notes["notes"][0]["title"] == "Prefs", "notes.list shows the note")
+        text, err = await call_tool(auth, "notes_append", {"title": "Key", "text": "token ghp_" + "a" * 36})
+        ok(err, "notes refuse credentials", text)
+
+        # --- back to classic restores the normal tool list
+        await desktop.call("bots.architecture.set", {"id": "exec", "architecture": "classic"})
+        status, listed = await mcp(auth, "tools/list")
+        names = {t["name"] for t in listed["result"]["tools"]}
+        ok("send_message" not in names and "setup__computer_card" in names, "classic restores the normal tools")
+    finally:
+        await desktop.close()
+        await engine.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jarvisd")
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args()
+    binary = find_jarvisd(args.jarvisd)
+    if not binary:
+        parser.error("no built jarvisd found; pass --jarvisd")
+
+    async def main():
+        # Slow fake turns so the smoke can act while a worker or the talker runs.
+        daemon = Daemon(binary, "cindro-jobs-", extra_env={"FAKE_CODEX_DELAY": "2"})
+        daemon.start()
+        try:
+            await daemon.wait_ready()
+            await run(daemon)
+        except Exception as error:
+            import traceback
+            traceback.print_exc()
+            ok(False, f"smoke raised {type(error).__name__}: {error}")
+        return finish(daemon, args.keep)
+
+    raise SystemExit(asyncio.run(main()))

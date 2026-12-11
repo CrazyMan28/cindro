@@ -76,12 +76,31 @@ time out; a device going offline fails its pending calls at once.
 
 ## Protocol additions (Contract A/C, additive)
 
-- `message` events from `send_message` may carry `suggested_replies: [string]`.
-- New `status` session event: `{job_id, text, started_at, cleared}`.
-- New `job.changed` event; RPCs `jobs.list{session_id}`, `jobs.get{id}`,
-  `jobs.cancel{id}`.
-- Worker tool events are mirrored into the chat transcript tagged `job_id`.
-- `session.send` only enqueues, so it always succeeds while work runs.
+- `message` events from `send_message` carry `via: "send_message"` and may
+  carry `suggested_replies: [string]` (at most 4). Talker text written outside
+  `send_message` carries `aside: true`; Simple mode hides it.
+- `job.changed` admin event (desktop and phones): the job row without its
+  instructions, plus `active`. Its `status` is the live status line and
+  `started` the timer origin; a job that is no longer `active` clears the line.
+- RPCs (user clients only, never engine or gateway tokens):
+  `jobs.list{session_id?, active_only?}`, `jobs.get{id, last?}` (with steps),
+  `jobs.cancel{id}`, `bots.architecture.get{id}`,
+  `bots.architecture.set{id, architecture: "talker"|"classic"}`,
+  `notes.list`, `notes.put{id?, title, body}`, `notes.remove{id}`, and the
+  `notes.changed{version}` event.
+- `session.send` to a talker never waits: while the talker is busy (or has
+  queued events) the message is published at once and joins the event queue.
+  Queued events reach the talker as one turn; job-only turns add no user bubble.
+
+## Limits and recovery
+
+- A talker turn may make at most 8 tool calls; more cancel the turn.
+- A job may take at most 200 steps and 45 minutes of running time
+  (`needs_input` time does not count); beyond that it fails and the talker is told.
+- Workers do not survive a daemon restart: their jobs are reported as failed
+  on boot, and leftover queued events are drained.
+- Messages to a worker (`message_job`) are delivered at its next turn boundary;
+  an answer to `ask_user` is delivered at once.
 
 ## UI
 
