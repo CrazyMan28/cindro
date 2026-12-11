@@ -5,18 +5,24 @@ import CindroSidebar
 
 // E17.04: the active personal mode on every page — label, why, when it changes
 // next, and a one-click override (focus / sleep / ... / back to normal).
-Rectangle {
+// M4 (8h): a standard pill chip (Chip, 11.5px, moon icon): neutral while
+// "Normal", the info tint while another mode is on.
+Chip {
     id: chip
     property var active: ({})
     property var modes: []
+    readonly property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
     readonly property string mode: active.mode || "normal"
-    visible: bridge.connected
-    implicitWidth: chipTxt.implicitWidth + 18
-    implicitHeight: 22
-    radius: Theme.radiusXs
-    color: mode === "normal" ? "transparent" : Theme.accentDim
-    border.width: 1
-    border.color: mode === "normal" ? Theme.hairlineSoft : Theme.accent
+    readonly property string label: chip.mode === "normal" ? "Normal" : (chip.active.label || chip.mode)
+    visible: bridge.connected || demo
+    icon: "moon"
+    text: label.length ? label.charAt(0).toUpperCase() + label.slice(1) : ""
+    kind: chip.mode === "normal" ? "" : "info"
+    clickable: true
+    border.color: chip.kind === "" ? (hover.hovered ? Tokens.s4 : Tokens.line2)
+                                   : Qt.rgba(chip.ink.r, chip.ink.g, chip.ink.b, hover.hovered ? 0.5 : Tokens.tintBorder)
+    Accessible.role: Accessible.Button
+    Accessible.name: "Mode: " + chip.label
 
     function load() {
         if (!bridge.connected) return
@@ -24,7 +30,7 @@ Rectangle {
         bridge.intelCall("mode.list", {})
     }
     Component.onCompleted: load()
-    Timer { interval: 60000; running: true; repeat: true; onTriggered: chip.load() }
+    Timer { interval: 60000; running: bridge.connected; repeat: true; onTriggered: chip.load() }
     Connections {
         target: bridge
         function onConnectedChanged() { chip.load() }
@@ -41,23 +47,11 @@ Rectangle {
         var d = new Date(t)
         return " · " + (chip.active.next_mode || "normal") + " at " + d.toLocaleTimeString(Qt.locale(), "HH:mm")
     }
-    Text {
-        id: chipTxt
-        anchors.centerIn: parent
-        text: (chip.active.label || chip.mode).toUpperCase()
-        color: chip.mode === "normal" ? Theme.textFaint : Theme.accentBright
-        font.family: Theme.fontDisplay; font.pixelSize: 9; font.letterSpacing: 1.0
-    }
-    ToolTip.visible: ma.containsMouse
-    ToolTip.text: (chip.mode === "normal" ? "Normal" : (chip.active.label || chip.mode) + " — " + (chip.active.reason || ""))
+    HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+    ToolTip.visible: hover.hovered
+    ToolTip.text: (chip.mode === "normal" ? "Normal" : chip.label + " — " + (chip.active.reason || ""))
                   + chip.nextText()
-    MouseArea {
-        id: ma
-        anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onClicked: menu.popup()
-    }
+    onClicked: if (chip.modes.length) menu.popup()
     CindroMenu {
         id: menu
         Repeater {
