@@ -37,8 +37,15 @@ LOGGING_CODEX = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + (
     'case " $* " in *" app-server "*) exec python3 -u -c '
     + shlex.quote(LOGGING_APP_SERVER) + ';; esac\nexit 0\n')
 
-TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "notes_read", "notes_append",
-                "proactive_act", "loop_add", "loop_close", "order_propose", "list_worker_sessions"}
+TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "ask_user",
+                "notes_read", "notes_append", "list_worker_sessions",
+                "proactive_act", "loop_add", "loop_close", "order_propose"}
+
+
+def question_events(rpc, kind, **match):
+    """The question.asked / question.resolved pushes a client received, filtered by data fields."""
+    return [e["data"] for e in rpc.events if e.get("event") == kind
+            and all(e["data"].get(k) == v for k, v in match.items())]
 
 
 async def until(call, predicate, timeout=30.0):
@@ -177,11 +184,29 @@ async def run(daemon):
         row = await job(desktop, second)
         ok(row["state"] == "needs_input" and row["question"] == "Red or blue?" and row["options"] == ["Red", "Blue"],
            "the job waits for the user's answer", row["state"])
+        ok(await wait_for(lambda: question_events(desktop, "question.asked", job_id=second), 5),
+           "a worker's ask_user pushes a question card to the apps")
+        card = question_events(desktop, "question.asked", job_id=second)[-1]
+        ok(card["question"] == "Red or blue?" and card["options"] == ["Red", "Blue"] and card["session_id"] == sid
+           and card["title"] == "Pick a colour" and card["question_id"], "the card carries the question, options and job", card)
+        listed_q = await desktop.call("question.list", {"session_id": sid})
+        ok([q["question_id"] for q in listed_q["questions"]] == [card["question_id"]],
+           "question.list replays the open card to an app that connects later", listed_q)
+        ok(not (await desktop.call("question.list", {"session_id": "no-such-chat"}))["questions"],
+           "question.list is scoped to a chat")
+        ok("__error__" in await engine.call("question.answer", {"question_id": card["question_id"], "answer": "Red"}),
+           "an engine token cannot answer a question")
+        ok("__error__" in await engine.call("question.list", {}), "an engine token cannot read the open questions")
+        bad = await desktop.call("question.answer", {"question_id": card["question_id"], "answer": "  "})
+        ok(bad.get("__error__", {}).get("code") == "bad_request", "an empty answer is refused", bad)
         await asyncio.sleep(4)  # the worker's turn ends; the job must keep waiting
         row = await job(desktop, second)
         ok(row["state"] == "needs_input", "a finished worker turn does not end a job that awaits input", row["state"])
         text, err = await call_tool(auth, "message_job", {"job_id": second, "text": "Blue"})
         ok(not err, "message_job passes the answer", text)
+        ok(await wait_for(lambda: question_events(desktop, "question.resolved", question_id=card["question_id"]), 5),
+           "answering through the talker closes the worker's card on every app")
+        ok(not (await desktop.call("question.list", {"session_id": sid}))["questions"], "no card stays open")
         row = await until(lambda: job(desktop, second), lambda j: j["state"] in ("done", "failed"), 40)
         ok(row["state"] == "done", "the worker continues with the answer and finishes", row["state"])
         wh = await history(desktop, worker)
@@ -197,6 +222,74 @@ async def run(daemon):
         ok(row["state"] == "cancelled", "a cancelled job stays cancelled after its worker winds down", row["state"])
         text, err = await call_tool(auth, "message_job", {"job_id": third, "text": "more"})
         ok(err, "an ended job takes no messages", text)
+
+        # --- question cards: the answer goes straight back to whoever asked
+        await until(lambda: desktop.call("session.get", {"session_id": sid}),
+                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        text, err = await call_tool(auth, "ask_user", {"question": "Which folder?", "options": ["Docs", "Desk"]})
+        ok(not err, "the talker has ask_user", text)
+        ok(await wait_for(lambda: [q for q in question_events(desktop, "question.asked") if not q.get("job_id")
+                                   and q["question"] == "Which folder?"], 5), "the talker's ask_user opens a card")
+        tcard = [q for q in question_events(desktop, "question.asked") if q["question"] == "Which folder?"][-1]
+        ok(tcard["session_id"] == sid and tcard["options"] == ["Docs", "Desk"] and not tcard.get("job_id"),
+           "the talker's card belongs to its chat and has no job", tcard)
+        text, err = await call_tool(auth, "ask_user", {"question": "x" * 1001})
+        ok(err, "an over-long question is refused", text[:60])
+        text, err = await call_tool(auth, "ask_user", {"question": "Pick", "options": ["a", "b", "c", "d", "e"]})
+        ok(err, "more than 4 options are refused", text[:60])
+        before_users = len(messages(await history(desktop, sid), "user"))
+        before_asides = len(aside_messages(await history(desktop, sid)))
+        got = await desktop.call("question.answer", {"question_id": tcard["question_id"], "answer": "Docs"})
+        ok("__error__" not in got and got.get("answered"), "the user answers the talker's card", got)
+        ok(await wait_for(lambda: question_events(desktop, "question.resolved", question_id=tcard["question_id"]), 5),
+           "the card closes once answered")
+        again = await desktop.call("question.answer", {"question_id": tcard["question_id"], "answer": "Desk"})
+        ok(again.get("__error__", {}).get("code") == "stale", "a second answer loses the race", again)
+        users = messages(await history(desktop, sid), "user")
+        ok(len(users) == before_users + 1 and users[-1]["text"] == "Docs",
+           "the answer reaches the talker as the user's message", [m["text"] for m in users][-2:])
+        events = await until(lambda: history(desktop, sid),
+                             lambda h: len(aside_messages(h)) > before_asides, 30)
+        ok(len(aside_messages(events)) > before_asides, "the talker takes a turn on the answer")
+        await until(lambda: desktop.call("session.get", {"session_id": sid}),
+                    lambda s: s.get("state") not in ("running", "starting"), 30)
+
+        # typing in the chat instead of tapping the card also answers the talker's question
+        text, err = await call_tool(auth, "ask_user", {"question": "Tea or coffee?"})
+        ok(not err, "the talker asks again", text)
+        ok(await wait_for(lambda: [q for q in question_events(desktop, "question.asked")
+                                   if q["question"] == "Tea or coffee?"], 5), "the second card opens")
+        qid = [q for q in question_events(desktop, "question.asked") if q["question"] == "Tea or coffee?"][-1]["question_id"]
+        sent = await desktop.call("session.send", {"session_id": sid, "text": "Coffee please"})
+        ok("__error__" not in sent, "the user types an answer in the chat", sent)
+        ok(await wait_for(lambda: question_events(desktop, "question.resolved", question_id=qid), 5),
+           "typing in the chat closes the talker's card")
+        await until(lambda: desktop.call("session.get", {"session_id": sid}),
+                    lambda s: s.get("state") not in ("running", "starting"), 30)
+
+        # a worker's card, answered with question.answer (no talker relay)
+        text, err = await call_tool(auth, "start_job", {"title": "Card job", "instructions": "Ask which size."})
+        qjob = json.loads(text)["job_id"]
+        qworker = (await until(lambda: job(desktop, qjob), lambda j: j["worker_session_id"], 10))["worker_session_id"]
+        qauth = await desktop.call("mcp.gateway.token", {"session_id": qworker})
+        text, err = await call_tool(qauth, "ask_user", {"status": "Asking about size", "question": "Small or large?",
+                                                        "options": ["Small", "Large"]})
+        ok(not err, "the worker asks", text)
+        ok(await wait_for(lambda: question_events(desktop, "question.asked", job_id=qjob), 5), "its card opens")
+        wcard = question_events(desktop, "question.asked", job_id=qjob)[-1]
+        got = await desktop.call("question.answer", {"question_id": wcard["question_id"], "answer": "Large"})
+        ok("__error__" not in got and got.get("answered"), "the user answers the worker's card", got)
+        ok(await wait_for(lambda: question_events(desktop, "question.resolved", question_id=wcard["question_id"]), 5),
+           "the worker's card closes")
+        row = await until(lambda: job(desktop, qjob), lambda j: j["state"] in ("done", "failed"), 40)
+        ok(row["state"] == "done", "the worker continues with the answer and finishes", row["state"])
+        wh = await history(desktop, qworker)
+        ok(any("Large" in m.get("text", "") for m in messages(wh, "user")), "the worker received the answer as a turn")
+        users = messages(await history(desktop, sid), "user")
+        ok(any(m.get("text") == "Large" and m.get("via") == "question_answer" for m in users),
+           "the chat shows what the user answered", [m.get("text") for m in users][-3:])
+        again = await desktop.call("question.answer", {"question_id": wcard["question_id"], "answer": "Small"})
+        ok(again.get("__error__", {}).get("code") == "stale", "an answered worker card cannot be answered twice", again)
 
         # --- the user is never blocked by a busy talker
         await until(lambda: desktop.call("session.get", {"session_id": sid}),
@@ -259,6 +352,8 @@ async def run(daemon):
         wauth = await desktop.call("mcp.gateway.token", {"session_id": waiter})
         text, err = await call_tool(wauth, "ask_user", {"status": "Asking", "question": "Go on?"})
         ok(not err and (await job(desktop, waiting_job))["state"] == "needs_input", "a job waits for input", text)
+        ok(any(q.get("job_id") == waiting_job for q in (await desktop.call("question.list", {"session_id": sid}))["questions"]),
+           "the waiting job has an open card")
         text, err = await call_tool(auth, "start_job", {"title": "Stop me", "instructions": "Work slowly."})
         running_job = json.loads(text)["job_id"]
         ok((await job(desktop, running_job))["state"] == "running", "another job is running")
@@ -268,6 +363,8 @@ async def run(daemon):
                 for j in (running_job, waiting_job)]
         ok(all(r["state"] == "cancelled" for r in rows), "Stop in the chat cancels its running and waiting jobs",
            [(r["state"], r["error"]) for r in rows])
+        ok(not any(q.get("job_id") == waiting_job for q in (await desktop.call("question.list", {"session_id": sid}))["questions"]),
+           "Stop closes the cards of the jobs it cancelled")
         await asyncio.sleep(4)  # the workers wind down; their turn ends must not revive or re-finish the jobs
         rows = [await job(desktop, j) for j in (running_job, waiting_job)]
         ok(all(r["state"] == "cancelled" and not r["active"] for r in rows), "the stopped jobs stay cancelled",

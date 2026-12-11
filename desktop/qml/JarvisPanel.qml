@@ -1226,6 +1226,9 @@ Item {
             // Restore the widgets THIS session rendered (they live on a separate bus,
             // not in the event history) so reopening a session brings them back.
             bridge.replaySessionWidgets(sessionId)
+            // The history has no question cards (they are not transcript events):
+            // bring back this chat's open ask_user questions.
+            bridge.surfaceQuestions()
             panel.scrollChatToEnd()
             if (panel.visible) chatSwitchAnim.restart()
             // A short page that doesn't fill the view: keep pulling older ones.
@@ -1313,6 +1316,13 @@ Item {
         // ChatDelegate.qml; a single explicit tag from the source of truth is
         // more robust against a future relabeling.
         function onAgentQuestion(id, question, options, kind) {
+            // Idempotent: a re-surfaced daemon question (reconnect, history reload)
+            // must not stack a second card.
+            for (var qi = 0; qi < chatModel.count; qi++) {
+                var qr = chatModel.get(qi)
+                if (qr.kind === "question" && qr.approvalId === id)
+                    return
+            }
             chatModel.append({
                 "kind": "question", "role": "system",
                 "text": JSON.stringify({ "q": question, "options": options || [],
@@ -1328,6 +1338,19 @@ Item {
                 panel.planDocText = question
                 panel.planDocSession = "" + bridge.sessionId
                 panel.planDocOpen = true
+            }
+        }
+
+        // A daemon question (talker / job worker ask_user) was answered on another
+        // app, or its asker ended: drop the card. An answer given here keeps its
+        // row (it shows the chosen option).
+        function onQuestionResolved(id) {
+            for (var i = chatModel.count - 1; i >= 0; i--) {
+                var r = chatModel.get(i)
+                if (r.kind === "question" && r.approvalId === id) {
+                    chatModel.remove(i)
+                    break
+                }
             }
         }
 

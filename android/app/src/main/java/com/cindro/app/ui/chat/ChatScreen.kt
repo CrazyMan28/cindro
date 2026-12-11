@@ -484,6 +484,15 @@ fun ChatScreen(
                         }
                     }
                 }
+                // Open ask_user questions (talker or worker): a card to tap or type an answer.
+                items(state.questions, key = { "question-${it.id}" }) { q ->
+                    ChatQuestionCard(
+                        question = q,
+                        enabled = !readOnly,
+                        onAnswer = { viewModel.answerQuestion(q, it) },
+                        modifier = Modifier.padding(start = BOT_TEXT_INDENT, top = 6.dp, bottom = 2.dp),
+                    )
+                }
                 // The reply streaming in (message_delta), on the page like any bot message.
                 // "Working…" lives in the status line above the composer now.
                 if (state.partial.isNotEmpty()) {

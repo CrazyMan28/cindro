@@ -257,6 +257,101 @@ class ChatStatusTest {
         assertEquals(items, projectChat(items, detailed = true))
         assertEquals(items.size, projectChat(projectChat(items, true), true).size)
     }
+    // ------------------------------------------------------------ ask_user question cards
+
+    private fun questionJson(
+        id: String = "q-1", session: String = "s1", question: String = "Red or blue?",
+        options: String = "[\"Red\",\"Blue\"]", job: String? = "j1", at: Long = 10,
+    ) = JsonParser.parseString(
+        """{"question_id":"$id","session_id":"$session","question":"$question","options":$options,""" +
+            (if (job != null) """"job_id":"$job","title":"Pick a colour",""" else "") +
+            """"created_at":$at}"""
+    ).asJsonObject
+
+    @Test
+    fun questionParsesAWorkersCard() {
+        val q = ChatQuestion.from(questionJson())!!
+        assertEquals("q-1", q.id)
+        assertEquals("s1", q.sessionId)
+        assertEquals("Red or blue?", q.question)
+        assertEquals(listOf("Red", "Blue"), q.options)
+        assertEquals("j1", q.jobId)
+        assertEquals("Pick a colour", q.title)
+        assertEquals(10L, q.createdAt)
+    }
+
+    @Test
+    fun aTalkersQuestionHasNoJob() {
+        val q = ChatQuestion.from(questionJson(job = null))!!
+        assertEquals("", q.jobId)
+        assertEquals("", q.title)
+    }
+
+    @Test
+    fun questionWithoutIdOrTextIsDropped() {
+        assertNull(ChatQuestion.from(null))
+        assertNull(ChatQuestion.from(JsonParser.parseString("""{"question":"?"}""").asJsonObject))
+        assertNull(ChatQuestion.from(JsonParser.parseString("""{"question_id":"q"}""").asJsonObject))
+        assertNull(ChatQuestion.from(JsonParser.parseString("""{"question_id":"q","question":" "}""").asJsonObject))
+    }
+
+    @Test
+    fun questionOptionsAreCappedAndBlanksDropped() {
+        val q = ChatQuestion.from(questionJson(options = "[\"a\",\"\",\"b\",\"c\",\"d\",\"e\"]"))!!
+        assertEquals(listOf("a", "b", "c", "d"), q.options)
+        assertEquals(emptyList<String>(), ChatQuestion.from(questionJson(options = "[]"))!!.options)
+    }
+
+    @Test
+    fun questionListKeepsThisChatOldestFirst() {
+        val result = JsonParser.parseString(
+            """{"questions":[
+                {"question_id":"b","session_id":"s1","question":"Second","created_at":20},
+                {"question_id":"x","session_id":"other","question":"Elsewhere","created_at":5},
+                {"question_id":"a","session_id":"s1","question":"First","created_at":10}]}"""
+        ).asJsonObject
+        assertEquals(listOf("a", "b"), ChatQuestion.listFrom(result, "s1").map { it.id })
+        assertEquals(emptyList<ChatQuestion>(), ChatQuestion.listFrom(null, "s1"))
+    }
+
+    @Test
+    fun askedQuestionJoinsThisChatOnly() {
+        val mine = ChatQuestion.from(questionJson(id = "q1"))!!
+        val other = ChatQuestion.from(questionJson(id = "q2", session = "s2"))!!
+        assertEquals(listOf("q1"), questionsAfterAsked(emptyList(), mine, "s1").map { it.id })
+        assertEquals(emptyList<ChatQuestion>(), questionsAfterAsked(emptyList(), other, "s1"))
+    }
+
+    @Test
+    fun aRepeatedQuestionReplacesItsCardInPlace() {
+        val first = ChatQuestion.from(questionJson(id = "q1", question = "Old?"))!!
+        val again = ChatQuestion.from(questionJson(id = "q1", question = "New?"))!!
+        val open = questionsAfterAsked(listOf(first), again, "s1")
+        assertEquals(1, open.size)
+        assertEquals("New?", open[0].question)
+    }
+
+    @Test
+    fun resolvedQuestionLeavesOthersOpen() {
+        val a = ChatQuestion.from(questionJson(id = "a", at = 1))!!
+        val b = ChatQuestion.from(questionJson(id = "b", at = 2))!!
+        assertEquals(listOf("b"), questionsAfterResolved(listOf(a, b), "a").map { it.id })
+        assertEquals(listOf("a", "b"), questionsAfterResolved(listOf(a, b), "missing").map { it.id })
+    }
+
+    @Test
+    fun snapshotKeepsPushesThatArrivedInFlight() {
+        val old = ChatQuestion.from(questionJson(id = "old", at = 1))!!
+        val closed = ChatQuestion.from(questionJson(id = "closed", at = 2))!!
+        val fresh = ChatQuestion.from(questionJson(id = "fresh", at = 3))!!
+        // The snapshot still lists "closed", which was resolved after it was taken; "fresh" was pushed after.
+        val merged = mergeQuestionSnapshot(listOf(old, closed), asked = listOf(fresh), resolvedIds = setOf("closed"))
+        assertEquals(listOf("old", "fresh"), merged.map { it.id })
+        // A question both in the snapshot and pushed shows once, with the pushed version.
+        val newer = ChatQuestion.from(questionJson(id = "old", question = "Newer?", at = 1))!!
+        val again = mergeQuestionSnapshot(listOf(old), asked = listOf(newer), resolvedIds = emptySet())
+        assertEquals(listOf("Newer?"), again.map { it.question })
+    }
 
     // ------------------------------------------------------------ E46 source line
 

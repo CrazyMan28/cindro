@@ -1226,6 +1226,7 @@ void Bridge::onSessionReady()
         }
     }
     request(QStringLiteral("approval.list"), {});
+    request(QStringLiteral("question.list"), {}, QStringLiteral("__question__"));
     refreshActionHistory();
     setStatus(QStringLiteral("connected"));
     // Liveness check per Contract A.
@@ -5229,6 +5230,36 @@ void Bridge::surfaceDaemonAsk(const QJsonObject &data, bool announce)
                                                       : QStringLiteral("approval"));
 }
 
+void Bridge::noteOpenQuestion(const QJsonObject &q)
+{
+    const QString id = q.value(QStringLiteral("question_id")).toString();
+    if (id.isEmpty())
+        return;
+    m_openQuestions.insert(id, q);
+    if (q.value(QStringLiteral("session_id")).toString() == m_sessionId)
+        surfaceQuestions();
+}
+
+void Bridge::surfaceQuestions()
+{
+    // Oldest first, so a chat with two open questions keeps their order.
+    QList<QJsonObject> open;
+    for (const QJsonObject &q : std::as_const(m_openQuestions))
+        if (q.value(QStringLiteral("session_id")).toString() == m_sessionId &&
+            !m_answeringQuestions.contains(q.value(QStringLiteral("question_id")).toString()))
+            open << q;
+    std::sort(open.begin(), open.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        return a.value(QStringLiteral("created_at")).toDouble() < b.value(QStringLiteral("created_at")).toDouble();
+    });
+    for (const QJsonObject &q : std::as_const(open)) {
+        QStringList options;
+        for (const QJsonValue &v : q.value(QStringLiteral("options")).toArray())
+            options << v.toString();
+        emit agentQuestion(q.value(QStringLiteral("question_id")).toString(),
+                           q.value(QStringLiteral("question")).toString(), options, QString());
+    }
+}
+
 void Bridge::answerQuestion(const QString &id, const QString &answer)
 {
     if (id.isEmpty())
@@ -5257,6 +5288,15 @@ void Bridge::answerQuestion(const QString &id, const QString &answer)
             m_daemonAsks[id].waitingFinger = true;
         emit approvalsChanged();
         request(QStringLiteral("approval.respond"), params, QStringLiteral("__approve__:") + id);
+        return;
+    }
+    if (m_openQuestions.contains(id)) {
+        // A talker/worker question: the daemon routes the answer to whoever asked.
+        // Stays known until the daemon confirms, so a refusal can bring the card back.
+        m_answeringQuestions.insert(id);
+        request(QStringLiteral("question.answer"),
+                QVariantMap{{QStringLiteral("question_id"), id}, {QStringLiteral("answer"), answer}},
+                QStringLiteral("__question_answer__:") + id);
         return;
     }
     QDir d(questionsDir());
@@ -5991,6 +6031,18 @@ void Bridge::onTextMessageReceived(const QString &message)
             emit proactiveChanged(obj.value(QStringLiteral("data")).toObject().value(QStringLiteral("what")).toString());
             return;
         }
+        if (evn == QStringLiteral("question.asked")) {
+            noteOpenQuestion(obj.value(QStringLiteral("data")).toObject());
+            return;
+        }
+        if (evn == QStringLiteral("question.resolved")) {
+            const QString id = obj.value(QStringLiteral("data")).toObject().value(QStringLiteral("question_id")).toString();
+            const bool open = m_openQuestions.remove(id);
+            // Answered here: its card keeps showing the chosen option.
+            if (!m_answeringQuestions.remove(id) && open)
+                emit questionResolved(id);
+            return;
+        }
         if (evn == QStringLiteral("job.changed")) {
             emit jobChanged(obj.value(QStringLiteral("data")).toObject().toVariantMap());
             return;
@@ -6493,6 +6545,36 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
         return;
     }
 
+    if (ctx == QStringLiteral("__question__")) {
+        // question.list after a (re)connect: rebuild the open set, then show this chat's.
+        if (ok) {
+            const QSet<QString> before = QSet<QString>(m_openQuestions.keyBegin(), m_openQuestions.keyEnd());
+            m_openQuestions.clear();
+            for (const QVariant &v : result.value(QStringLiteral("questions")).toList())
+                noteOpenQuestion(QJsonObject::fromVariantMap(v.toMap()));
+            for (const QString &id : before)
+                if (!m_openQuestions.contains(id))
+                    emit questionResolved(id);
+        }
+        return;
+    }
+    if (ctx.startsWith(QStringLiteral("__question_answer__:"))) {
+        const QString qid = ctx.mid(QStringLiteral("__question_answer__:").size());
+        m_answeringQuestions.remove(qid);
+        if (ok) {
+            m_openQuestions.remove(qid);
+            return;
+        }
+        // The daemon refused: the card must not stay stuck on the chosen option.
+        const QString code = error.value(QStringLiteral("code")).toString();
+        if (code == QStringLiteral("stale") || code == QStringLiteral("job_ended") || code == QStringLiteral("not_found"))
+            m_openQuestions.remove(qid); // gone for good (answered elsewhere, or its asker ended)
+        else
+            emit errorOccurred(error.value(QStringLiteral("message")).toString());
+        emit questionResolved(qid);
+        surfaceQuestions(); // a question the daemon still has open comes back as a fresh card
+        return;
+    }
     if (method == QStringLiteral("approval.list") && ok) {
         for (const QVariant &v : result.value(QStringLiteral("approvals")).toList())
             surfaceDaemonAsk(QJsonObject::fromVariantMap(v.toMap()), false);

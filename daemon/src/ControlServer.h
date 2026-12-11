@@ -2112,6 +2112,25 @@ public:
                               QString *text, bool *isError,
                               const std::function<void(const QString &, bool)> &later = {},
                               bool *deferred = nullptr);
+    // ask_user question cards (ControlServerJobs.cpp): a talker's or a job
+    // worker's question is shown to the user as a card on every app and the
+    // answer (a tapped option or typed text) goes back to whoever asked.
+    struct PendingQuestion {
+        QString id;
+        QString chatSessionId; // the conversation the card belongs to
+        QString jobId;         // empty: the talker itself asked
+        QString question;
+        QStringList options;
+        qint64 createdAt = 0;
+    };
+    QString openQuestion(const QString &chatSessionId, const QString &jobId, const QString &question,
+                         const QStringList &options);
+    // Close the open question(s) of a job (jobId set) or of the talker itself
+    // (jobId empty) and tell the apps so the card goes away.
+    void closeQuestions(const QString &chatSessionId, const QString &jobId, const QString &reason);
+    QJsonObject questionJson(const PendingQuestion &q);
+    Response answerQuestion(const Request &req);
+    QHash<QString, PendingQuestion> m_pendingQuestions;
     // CLI coding workers on a laptop (ControlServerCoding.cpp, docs/CODING_WORKERS.md).
     // Claude Code, Codex and Cursor run on the user's computer under its
     // device provider's "coding" environment; Core drives them with signed

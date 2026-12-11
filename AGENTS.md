@@ -2438,7 +2438,7 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
 **What it is**
 - **Talker is the default for every standing bot.** A bot is classic only if `bots.architecture.set` switched it. `JARVIS_DEFAULT_BOT_ARCHITECTURE=classic` is a test hook: `smoke_lib.Daemon` sets it so the older smokes keep testing the classic path; `job_worker_smoke.py` clears it to test the real default.
 - **Talker.** A chat whose bot runs `architecture: talker` gets a short, tool-light turn loop. It only speaks through `send_message`, which can carry up to 4 `suggested_replies`. It delegates real work with `start_job` / `check_job` / `cancel_job` / `message_job`.
-- **Workers.** Each job runs in its own child session with the full toolset, plus `ask_user`.
+- **Workers.** Each job runs in its own child session with the full toolset, plus `ask_user`. The talker has `ask_user` too.
 - **Storage.** `core/src/JobStore.cpp` holds five tables: `jobs`, `job_steps`, `job_inbox`, `chat_events` and `shared_notes`.
 - **Clients.** They see the `job.changed` event and the `jobs.list` / `jobs.get` / `jobs.cancel` RPCs.
 
@@ -2465,6 +2465,12 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
   - The catalog is re-read only on a name miss, never for `native__*`.
   - The classic `remote__*` gateway tools still exist for classic sessions and the Windows lending path; removing them is a follow-up.
 - **Job budget.** It excludes time spent in `needs_input`, which is tracked in `jobs`.
+- **Question cards (`ask_user` from the talker or a worker).**
+  - The gateway `ask_user` opens a card through `ControlServer::openQuestion` (`question.asked` event, `question.list` / `question.answer` RPCs). Before this, a worker's question only became a `job_needs_input` chat event, so no card ever opened and the job waited on the talker to relay it.
+  - It is **not** an approval. Do not route it through `registerAsk` / `approval.respond`: those require a structured allow/deny and a phone signature, and a typed answer can never approve.
+  - Closing is centralised: `announceJob` closes a job's card whenever the job is not `needs_input`; `queueTalkerUserMessage` closes the talker's own card; `talkerStopped` closes it on Stop. Add new job-ending paths through `announceJob` and they close the card for free.
+  - Desktop re-shows open cards with `bridge.surfaceQuestions()` after every history load (history never contains them); the chat dedupes by id. Android keeps them in `ChatUiState.questions` and replays `question.list` on every connect.
+  - The file-bus `ask_user` of the computer-use engine (`ask_bus.ask`) is unchanged and still drives the desktop card for classic bots. The gateway tool and the engine tool share a name, not a path.
 
 **Desktop**
 - **Fractional `font.pixelSize` literal = app-wide segfault.**

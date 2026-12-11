@@ -251,6 +251,9 @@ public:
     // FRIENDLY notice instead of a silent drop. Mirrors the daemon's brains.
     Q_INVOKABLE bool supportsVision(const QString &brain, const QString &model) const;
 
+    // Re-show the open daemon questions of the current session (ask_user from the
+    // talker or a job worker). Idempotent: the chat skips a card it already has.
+    Q_INVOKABLE void surfaceQuestions();
     // Answer a model ask_user question (writes the answer file the engine polls).
     Q_INVOKABLE void answerQuestion(const QString &id, const QString &answer);
 
@@ -1312,6 +1315,8 @@ signals:
     // review (PR #132): QML used to detect a plan card by string-matching the
     // exact "Approve & Build"/"Request Changes" option labels in TWO separate
     // files; a single explicit tag from the source of truth is more robust.
+    // A daemon question was answered somewhere else, or its asker ended: drop its card.
+    void questionResolved(const QString &id);
     void agentQuestion(const QString &id, const QString &question,
                        const QStringList &options, const QString &kind);
 
@@ -1632,6 +1637,11 @@ private:
         bool waitingFinger = false; // E10.06: allowed here, waiting for the phone
     };
     QHash<QString, DaemonAsk> m_daemonAsks;
+    // ask_user questions from the daemon (talker or job worker): id -> {session_id,
+    // question, options}. Answered with question.answer, never approval.respond.
+    QHash<QString, QJsonObject> m_openQuestions;
+    QSet<QString> m_answeringQuestions; // answered here, waiting for the daemon to confirm
+    void noteOpenQuestion(const QJsonObject &q);
     QVariantMap m_approvalOutcomes;
     void surfaceDaemonAsk(const QJsonObject &data, bool announce = true);
     QHash<QString, QVariantMap> m_actions;

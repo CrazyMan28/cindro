@@ -8,6 +8,7 @@ import com.cindro.app.data.AppPrefs
 import com.cindro.app.data.VoiceSettings
 import com.cindro.app.net.DeviceClient
 import com.cindro.app.net.JarvisRepository
+import com.cindro.app.net.JarvisRpcException
 import com.cindro.app.protocol.ApprovalCardEvent
 import com.cindro.app.protocol.ActionRecord
 import com.cindro.app.protocol.BrainEvent
@@ -52,6 +53,8 @@ data class ChatUiState(
     val loadingOlder: Boolean = false,
     /** This chat's active talker jobs (jobs.list on open + job.changed), for the status line. */
     val jobs: List<ChatJob> = emptyList(),
+    /** Open ask_user questions of this chat (a talker's or a worker's), shown as cards under the messages. */
+    val questions: List<ChatQuestion> = emptyList(),
     /** The running turn's latest tool_call status ("what I'm doing"), reset at turn start. */
     val turnStatus: String = "",
     /** Suggested-reply chips under the latest talker message. */
@@ -293,6 +296,20 @@ class ChatViewModel(
                 }
             }
         }
+        // ask_user question cards: pushed live, replayed from question.list on every (re)connect.
+        viewModelScope.launch {
+            repo.questionAsked.collect { obj ->
+                val q = ChatQuestion.from(obj) ?: return@collect
+                if (q.sessionId == liveState.value.sessionId) questionsAskedInFlight?.add(q)
+                liveState.update { it.copy(questions = questionsAfterAsked(it.questions, q, it.sessionId)) }
+            }
+        }
+        viewModelScope.launch {
+            repo.questionResolved.collect { id ->
+                questionsResolvedInFlight?.add(id)
+                liveState.update { it.copy(questions = questionsAfterResolved(it.questions, id)) }
+            }
+        }
         // Talker jobs: one live row per job (job.changed) for the status line.
         viewModelScope.launch {
             repo.jobEvents.collect { obj ->
@@ -305,6 +322,7 @@ class ChatViewModel(
             repo.connectionState.collect { connection ->
                 if (connection != DeviceClient.State.CONNECTED) return@collect
                 refreshJobs()
+                refreshQuestions()
                 liveState.value.items.filterIsInstance<ChatItem.Approval>().forEach { item ->
                     if (item.action == null) inspectApprovalAction(item.card)
                 }
@@ -351,6 +369,50 @@ class ChatViewModel(
                     }
                 }
             }
+        }
+    }
+
+    private fun refreshQuestions() {
+        val sid = liveState.value.sessionId
+        if (sid.isBlank()) return
+        // Only the latest request's reply counts, and pushes that arrived while it was in
+        // flight are newer than its snapshot: merge them instead of overwriting.
+        val gen = ++questionFetchGen
+        val asked = mutableListOf<ChatQuestion>().also { questionsAskedInFlight = it }
+        val resolved = mutableSetOf<String>().also { questionsResolvedInFlight = it }
+        viewModelScope.launch {
+            // An older daemon has no question.list: nothing to replay.
+            val result = runCatching { withContext(Dispatchers.IO) { repo.listQuestions(sid) } }
+            if (gen != questionFetchGen) return@launch
+            result.onSuccess { r ->
+                liveState.update {
+                    it.copy(questions = mergeQuestionSnapshot(ChatQuestion.listFrom(r, sid), asked, resolved))
+                }
+            }
+            questionsAskedInFlight = null
+            questionsResolvedInFlight = null
+        }
+    }
+
+    private var questionsAskedInFlight: MutableList<ChatQuestion>? = null
+    private var questionsResolvedInFlight: MutableSet<String>? = null
+    private var questionFetchGen = 0
+
+    /** A question card was answered (an option or typed text): the daemon routes it back to whoever asked. */
+    fun answerQuestion(question: ChatQuestion, answer: String) {
+        val text = answer.trim()
+        if (text.isEmpty()) return
+        // First answer wins: the card goes away now; a failure puts it back with the error.
+        liveState.update { it.copy(questions = questionsAfterResolved(it.questions, question.id)) }
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.answerQuestion(question.id, text) } }
+                .onFailure { e ->
+                    val stale = (e as? JarvisRpcException)?.code in setOf("stale", "job_ended", "not_found")
+                    if (!stale) liveState.update {
+                        it.copy(questions = questionsAfterAsked(it.questions, question, it.sessionId),
+                            error = "Answer failed: ${e.message}")
+                    }
+                }
         }
     }
 
