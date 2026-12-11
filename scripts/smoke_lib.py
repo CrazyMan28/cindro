@@ -208,6 +208,9 @@ class Daemon:
             "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9",
             "https_proxy": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9",
             "NO_PROXY": "127.0.0.1,localhost",
+            # Bots default to the talker architecture; most smokes test the
+            # classic single-agent path. Talker smokes override this.
+            "JARVIS_DEFAULT_BOT_ARCHITECTURE": "classic",
         })
         keep.update(self.extra_env)
         return keep

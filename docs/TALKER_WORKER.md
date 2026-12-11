@@ -119,7 +119,8 @@ As built:
 - RPCs (user clients only, never engine or gateway tokens):
   `jobs.list{session_id?, active_only?}`, `jobs.get{id, last?}` (with steps),
   `jobs.cancel{id}`, `bots.architecture.get{id}`,
-  `bots.architecture.set{id, architecture: "talker"|"classic"}`,
+  `bots.architecture.set{id, architecture: "talker"|"classic"}` (every bot is a talker
+  unless switched to classic),
   `notes.list`, `notes.put{id?, title, body}`, `notes.remove{id}`, and the
   `notes.changed{version}` event.
 - `session.send` to a talker never waits: while the talker is busy (or has
