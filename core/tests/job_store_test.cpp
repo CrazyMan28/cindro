@@ -5,8 +5,10 @@
 #include "jarvis/JobStore.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QJsonArray>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include <cstdio>
 
@@ -103,6 +105,36 @@ int main(int argc, char **argv)
         check(st.clearNeedsInput(j1), "clearNeedsInput returns to running");
         r = st.job(j1);
         check(r && r->state == QStringLiteral("running") && r->question.isEmpty(), "question cleared");
+
+        // --- needs_input time is not running time (the job budget) -------------
+        {
+            JobRow pure;
+            pure.started = 1000;
+            pure.waitedMs = 300;
+            check(pure.runningMs(2000) == 700, "runningMs subtracts finished waits");
+            pure.waitingSince = 1800;
+            check(pure.runningMs(2000) == 500, "runningMs subtracts the open wait too");
+            check(JobRow{}.runningMs(2000) == 0, "a job that never started has no running time");
+        }
+        const qint64 waitedBefore = r ? r->waitedMs : 0;
+        check(st.setNeedsInput(j1, QStringLiteral("Again?"), {}), "ask a second question");
+        const qint64 since = st.job(j1)->waitingSince;
+        check(since > 0, "entering needs_input records when the wait began");
+        QThread::msleep(30);
+        check(st.setNeedsInput(j1, QStringLiteral("Still?"), {}) && st.job(j1)->waitingSince == since,
+              "a repeated question keeps the wait's start");
+        QThread::msleep(120);
+        check(st.clearNeedsInput(j1), "answer the second question");
+        r = st.job(j1);
+        check(r && r->waitingSince == 0 && r->waitedMs - waitedBefore >= 140,
+              "leaving needs_input banks the waiting time");
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        check(r && r->runningMs(now) <= now - r->started - 140,
+              "the banked wait is excluded from the job's running time");
+        check(r && r->toJson().value(QStringLiteral("waited_ms")).toInteger() == r->waitedMs,
+              "toJson reports waited_ms");
+        check(!st.clearNeedsInput(j1), "clearNeedsInput on a running job changes nothing");
+        check(st.job(j1)->waitedMs == r->waitedMs, "a stray clear does not bank time twice");
 
         // --- inbox -----------------------------------------------------------
         check(st.addInbox(j1, QStringLiteral("also check spam")) == 1, "inbox seq 1");

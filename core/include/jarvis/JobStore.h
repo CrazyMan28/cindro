@@ -39,8 +39,13 @@ struct JobRow {
     qint64 started = 0;
     qint64 ended = 0;
     int stepCount = 0;
+    qint64 waitingSince = 0;  // when the open needs_input wait began (0 = not waiting)
+    qint64 waitedMs = 0;      // needs_input time already finished
 
     bool active() const;      // queued | running | needs_input
+    // Running time since `started`, excluding every needs_input wait (the
+    // job budget counts only time the worker could actually work).
+    qint64 runningMs(qint64 nowMs) const;
     QJsonObject toJson() const;
 };
 
