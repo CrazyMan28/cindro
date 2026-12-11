@@ -39,6 +39,24 @@ def argb_hex(c: str) -> str:
 
 
 
+def cap(k: str) -> str:
+    return k[0].upper() + k[1:]
+
+
+def num(v) -> str:
+    """JSON number -> QML/Kotlin literal without a trailing .0 on whole values."""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(int(v)) if float(v).is_integer() and not isinstance(v, float) else repr(float(v))
+
+
+MOTION_CURVES = ("ease", "spring", "soft")
+
+
+def motion_scalars(m):
+    return [(k, v) for k, v in m.items() if k not in MOTION_CURVES and not isinstance(v, str)]
+
+
 def gen_qml(t) -> str:
     c = t["color"]
     lines = [f"// {HEADER}", "pragma Singleton", "import QtQuick", "", "QtObject {"]
@@ -63,10 +81,19 @@ def gen_qml(t) -> str:
     for k, v in t["space"].items():
         lines.append(f"    readonly property int space{k[0].upper()}{k[1:]}: {v}")
     m = t["motion"]
-    for k in ("fast", "base", "slow", "page"):
-        lines.append(f"    readonly property int motion{k[0].upper()}{k[1:]}: {m[k]}")
-    for k in ("ease", "spring", "soft"):
-        lines.append(f"    readonly property var curve{k[0].upper()}{k[1:]}: {json.dumps(m[k])}")
+    for k, v in motion_scalars(m):
+        kind = "int" if isinstance(v, int) else "real"
+        lines.append(f"    readonly property {kind} motion{cap(k)}: {num(v)}")
+    for k in MOTION_CURVES:
+        lines.append(f"    readonly property var curve{cap(k)}: {json.dumps(m[k])}")
+    for name, style in t["type"].items():
+        lines.append(f"    readonly property real type{cap(name)}Size: {num(float(style['size']))}")
+        lines.append(f"    readonly property int type{cap(name)}Weight: {style['weight']}")
+        lines.append(f"    readonly property real type{cap(name)}Tracking: {num(float(style['tracking']))}")
+        lines.append(f"    readonly property real type{cap(name)}Line: {num(float(style['line']))}")
+    for k, v in t["tint"].items():
+        kind = "int" if isinstance(v, int) else "real"
+        lines.append(f"    readonly property {kind} tint{cap(k)}: {num(v)}")
     lines.append("}")
     return "\n".join(lines) + "\n"
 
@@ -97,11 +124,21 @@ def gen_kotlin(t) -> str:
     out.append(f'    const val fontMono = "{t["font"]["mono"][0]}"')
     for k, v in t["radius"].items():
         out.append(f"    const val radius{k[0].upper()}{k[1:]} = {v}")
+    for k, v in t["space"].items():
+        out.append(f"    const val space{cap(k)} = {v}")
     m = t["motion"]
-    for k in ("fast", "base", "slow", "page"):
-        out.append(f"    const val motion{k[0].upper()}{k[1:]} = {m[k]}")
-    for k in ("ease", "spring", "soft"):
-        out.append(f"    val curve{k[0].upper()}{k[1:]} = floatArrayOf({', '.join(str(x) + 'f' for x in m[k])})")
+    for k, v in motion_scalars(m):
+        lit = str(v) if isinstance(v, int) else f"{v}f"
+        out.append(f"    const val motion{cap(k)} = {lit}")
+    for k in MOTION_CURVES:
+        out.append(f"    val curve{cap(k)} = floatArrayOf({', '.join(str(x) + 'f' for x in m[k])})")
+    out.append("    data class TypeStyle(val size: Float, val weight: Int, val tracking: Float, val line: Float)")
+    for name, style in t["type"].items():
+        out.append(f"    val type{cap(name)} = TypeStyle({float(style['size'])}f, {style['weight']}, "
+                   f"{float(style['tracking'])}f, {float(style['line'])}f)")
+    for k, v in t["tint"].items():
+        lit = str(v) if isinstance(v, int) else f"{v}f"
+        out.append(f"    const val tint{cap(k)} = {lit}")
     out.append("}")
     return "\n".join(out) + "\n"
 
