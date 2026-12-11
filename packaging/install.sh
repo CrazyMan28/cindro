@@ -82,6 +82,34 @@ if [ -f "${PKG_DIR}/outpost-mcp.service" ]; then
   install -m 0644 "${PKG_DIR}/outpost-mcp.service" "${SYSTEMD_USER_DIR}/outpost-mcp.service"
 fi
 
+# --- 5b2. Phone server (calls, custom path) ----------------------------------
+# Built in a staging copy (so the checkout keeps its dev dependencies) and
+# installed at ~/.local/share/jarvis/phone/server, where jarvis-phone.service
+# runs it. Optional: without Node the rest of Cindro works and Phone › Calls
+# shows what is missing. Settings are written later by "Set up calling".
+PHONE_DST="${HOME}/.local/share/jarvis/phone/server"
+if [ -d "${REPO_ROOT}/phone/server" ] && command -v npm >/dev/null 2>&1; then
+  log "Building the phone server into ${PHONE_DST}..."
+  PHONE_STAGE="$(mktemp -d)"
+  cp -r "${REPO_ROOT}/phone/server/." "${PHONE_STAGE}/"
+  rm -rf "${PHONE_STAGE}/node_modules" "${PHONE_STAGE}/dist"
+  if ( cd "${PHONE_STAGE}" && npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null \
+         && npm prune --omit=dev --no-audit --no-fund >/dev/null ); then
+    mkdir -p "$(dirname "${PHONE_DST}")"
+    rm -rf "${PHONE_DST}.old"
+    if [ -d "${PHONE_DST}" ]; then mv "${PHONE_DST}" "${PHONE_DST}.old"; fi
+    mv "${PHONE_STAGE}" "${PHONE_DST}"
+    chmod 0755 "${PHONE_DST}"
+    rm -rf "${PHONE_DST}.old"
+    install -m 0644 "${PKG_DIR}/jarvis-phone.service" "${SYSTEMD_USER_DIR}/jarvis-phone.service"
+  else
+    log "WARNING: phone server build failed; calls stay unavailable (see Phone › Calls)"
+    rm -rf "${PHONE_STAGE}"
+  fi
+else
+  log "Skipping the phone server (needs Node.js and npm)."
+fi
+
 # --- 5c. Watchdog + nightly encrypted backup (E07.03/E07.04, no LLM) ---------
 # Stdlib-only Python scripts + their oneshot services/timers, and the alert unit
 # jarvisd.service names in OnFailure=. Timers are NOT enabled here (see "Next
@@ -253,6 +281,10 @@ Next steps:
        systemctl --user enable --now outpost-mcp
      Without this the Outpost page shows "outpost-mcp (:8798) unreachable"
      for every action. See docs/OUTPOST.md for details.
+
+  1c. Phone calls (optional): start the phone server, then open the app's
+      Phone › Calls and press "Set up calling" (needs a Mistral key):
+       systemctl --user enable --now jarvis-phone
 
   Chrome/Edge extension (optional — for the in-browser agent + side panel):
        open chrome://extensions  →  enable "Developer mode"  →  "Load unpacked"

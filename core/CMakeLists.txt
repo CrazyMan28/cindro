@@ -80,6 +80,8 @@ add_library(jarvis-core STATIC
     # ~/.config/jarvis/phone_policy.json, consulted by the daemon phone.mcp choke
     # point + the computer-use gate. Mirrors TrustPolicyStore's file conventions.
     src/PhonePolicyStore.cpp
+    # Who may ring the user's phone and when (origin, policy, quiet hours, rate limits).
+    src/PhoneCallGate.cpp
     src/AgentStore.cpp
     src/DeviceRegistry.cpp
     src/DeviceProvider.cpp
@@ -536,6 +538,11 @@ add_test(NAME voice_library_test COMMAND voice_library_test)
 add_executable(phone_policy_test tests/phone_policy_test.cpp)
 target_link_libraries(phone_policy_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME phone_policy_test COMMAND phone_policy_test)
+
+# PhoneCallGate: bot/proactive call rules (docs/PHONE_CALLS_PLAN.md).
+add_executable(phone_call_gate_test tests/phone_call_gate_test.cpp)
+target_link_libraries(phone_call_gate_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME phone_call_gate_test COMMAND phone_call_gate_test)
 
 # SettingsStore: auth-lock is ON by default (no-brick) on a FRESH config; the
 # default + an explicit user OFF round-trip through saveConfig->load against a

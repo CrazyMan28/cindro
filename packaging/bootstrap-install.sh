@@ -82,7 +82,8 @@ say "Setting up the computer-use engine venv…"
 # --- Node phone server -------------------------------------------------------
 if [ -d "$REPO_ROOT/phone/server" ]; then
   say "Building the phone server…"
-  ( cd "$REPO_ROOT/phone/server" && npm ci --omit=dev && npm run build ) || \
+  # tsc is a dev dependency: install everything, build, then drop dev deps.
+  ( cd "$REPO_ROOT/phone/server" && npm ci && npm run build && npm prune --omit=dev ) || \
     warn "phone server build skipped/failed (optional subsystem)."
 fi
 

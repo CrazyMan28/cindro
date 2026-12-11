@@ -1083,6 +1083,8 @@ QString DeviceServer::tierFor(const QString &method)
         // Phone Permissions reads/previews (mutations are biometric, below).
         method == QStringLiteral("phone.policy.list") ||
         method == QStringLiteral("phone.policy.test") ||
+        // Live and recent calls (custom path). place/end are action tier.
+        method == QStringLiteral("phone.calls.list") ||
         // Full config surface — reads are read tier.
         method == QStringLiteral("settings.get") ||
         method == QStringLiteral("model.list") ||
@@ -1410,6 +1412,9 @@ QJsonObject DeviceServer::capabilityMap()
         // biometric-tier per tierFor(); list/test are read tier.
         QStringLiteral("phone.policy.list"),  QStringLiteral("phone.policy.set"),
         QStringLiteral("phone.policy.reset"), QStringLiteral("phone.policy.test"),
+        // Calls (custom path, docs/PHONE_CALLS_PLAN.md).
+        QStringLiteral("phone.calls.list"), QStringLiteral("phone.call.place"),
+        QStringLiteral("phone.call.end"),
         QStringLiteral("file.push"),       QStringLiteral("file.get"), QStringLiteral("attachment.get"),
         // Live-widget viewer leases + home-screen widget pin/unpin.
         QStringLiteral("widget.viewing"),  QStringLiteral("widget.pin"),

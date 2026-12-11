@@ -37,7 +37,8 @@ LOGGING_CODEX = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + (
     'case " $* " in *" app-server "*) exec python3 -u -c '
     + shlex.quote(LOGGING_APP_SERVER) + ';; esac\nexit 0\n')
 
-TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "notes_read", "notes_append"}
+TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "call_user", "notes_read",
+                "notes_append"}
 
 
 async def until(call, predicate, timeout=30.0):

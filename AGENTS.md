@@ -2495,6 +2495,17 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
 **Windows**
 - New core/daemon `.cpp` files must also be listed in `windows/CMakeLists.txt`. It keeps its own source list; the jobs sources once broke the Windows link with unresolved externals.
 
+## New subsystems (2026-12-11) — phone calls, custom path (no Willow)
+
+Plan and status: `docs/PHONE_CALLS_PLAN.md`. Smoke: `scripts/phone_call_bridge_smoke.py` (real phone server + real `jarvisd`).
+
+- **The daemon IS each bot's phone agent.** `ControlServerPhoneCalls.cpp` keeps one `/ws` agent socket per bot extension (101 = exec, 2000+ = specialists). A call lands in the bot's **standing chat**: caller text → `sendToSession(…, "user")`; the talker's `send_message` is spoken back (`call_message{synthesize:true}`, markdown/links stripped). `phone-agents.json` is written empty so the phone server's AgentRunner never spawns a second brain (the old codex-bridge on 101 bypassed the daemon).
+- **Who may call a bot:** only ext 100 (the user's device) and 700 (PSTN, after screening). Anything else is rejected and audited.
+- **The bot never rings the user without approval.** `PhoneCallGate` (core) returns Ask for every `bot`/`proactive` origin, even when Phone Permissions `outbound_calls` is `allow` (that default exists for computer-use and its tests depend on it — don't flip it). Quiet hours, 3/hour cap, 10-minute spacing. "Call me" (`phone.call.place`) is `origin: user` and dials straight away.
+- **`phone.setup`** writes `~/.config/jarvis/phone.env` (0600) and is control-only, like `phone.config`. `phone.calls.list` / `phone.call.place` / `phone.call.end` are config methods (desktop, device channel). `PhoneEnv.h` is the single phone.env parser.
+- **Reconnects:** `schedulePhoneWsReconnect` lets a sooner retry supersede a pending later one; otherwise the boot-time 60 s retry swallowed setup's quick reconnect.
+- **Install:** `packaging/install.sh` builds `phone/server` into `~/.local/share/jarvis/phone/server`; `npm ci --omit=dev` cannot build (tsc is a dev dep) — build, then `npm prune --omit=dev`.
+
 ## Conventions
 
 - C++: match surrounding Qt style; logic in `core` with a `core/tests` ctest; daemon/desktop stay thin.

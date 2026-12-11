@@ -3098,6 +3098,20 @@ void Bridge::phoneHttp(const QString &callId, const QString &method,
     request(QStringLiteral("phone.http"), params, callId);
 }
 
+// ---- Phone calls, custom path (docs/PHONE_CALLS_PLAN.md) -------------------
+static bool isPhoneCallsMethod(const QString &method)
+{
+    return method == QStringLiteral("phone.setup") || method == QStringLiteral("phone.calls.list")
+        || method == QStringLiteral("phone.call.place") || method == QStringLiteral("phone.call.end");
+}
+
+void Bridge::phoneCalls(const QString &callId, const QString &method, const QVariantMap &params)
+{
+    if (!isPhoneCallsMethod(method))
+        return;
+    request(method, params, callId);
+}
+
 // ---- Phone/Twilio config (Contract A phone.config, CONTROL channel) --------
 // All three actions land back in handleResponse tagged with ctx = the action, so
 // the reply can be routed to the right signal without sniffing the result shape.
@@ -5864,6 +5878,10 @@ void Bridge::onTextMessageReceived(const QString &message)
             emit teamChanged();
             return;
         }
+        if (evn == QStringLiteral("phone.call.changed")) {
+            emit phoneCallChanged(obj.value(QStringLiteral("data")).toObject().toVariantMap());
+            return;
+        }
         if (evn == QStringLiteral("job.changed")) {
             emit jobChanged(obj.value(QStringLiteral("data")).toObject().toVariantMap());
             return;
@@ -6664,6 +6682,10 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
                 return;
             }
         }
+        if (isPhoneCallsMethod(method)) {
+            emit phoneCallsResult(ctx, false, {}, msg.isEmpty() ? code : msg);
+            return;
+        }
         // phone.mcp errors: surface through phoneResult (never a generic toast).
         if (method == QStringLiteral("phone.mcp")) {
             QVariantMap r;
@@ -7433,6 +7455,8 @@ void Bridge::handleResponse(int id, bool ok, const QVariantMap &result, const QV
     } else if (method == QStringLiteral("devices.revoke")) {
         emit devicesChanged();
         devicesList(); // refresh the paired-device list after a revoke
+    } else if (isPhoneCallsMethod(method)) {
+        emit phoneCallsResult(ctx, true, result, QString());
     } else if (method == QStringLiteral("phone.mcp")) {
         // Echo the result back to QML tagged with the caller's callId (ctx).
         // result is already the parsed { tool, data, text, error? } payload.

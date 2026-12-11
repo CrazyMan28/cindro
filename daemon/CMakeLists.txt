@@ -41,6 +41,7 @@ add_executable(jarvisd
     src/ControlServerWidgets.cpp
     skills.qrc
     src/ControlServerPhoneIdentity.cpp
+    src/ControlServerPhoneCalls.cpp
     src/ControlServerWorkspace.cpp
     src/DesktopRelay.cpp
     src/ControlServerDesktop.cpp

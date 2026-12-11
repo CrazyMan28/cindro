@@ -67,6 +67,7 @@
 #include "jarvis/ToolLoopGuard.h"
 #include "jarvis/TrustPolicyStore.h"
 #include "jarvis/PhonePolicyStore.h"
+#include "jarvis/PhoneCallGate.h"
 #include "jarvis/Updater.h"
 #include "jarvis/VoiceProvider.h"
 #include "jarvis/VoiceService.h"
@@ -648,6 +649,8 @@ private:
     Response handlePhoneEventSubscribe(QWebSocket *client, const Request &req);
     QWebSocket *m_phoneWs = nullptr;
     bool m_phoneWsReconnectPending = false;
+    qint64 m_phoneWsReconnectDueMs = 0;   // when the pending retry fires
+    quint64 m_phoneWsReconnectSeq = 0;    // a sooner retry supersedes a later one
     QSet<QWebSocket *> m_phoneEventClients;
     bool m_phoneAuthenticated = false;
     bool m_phoneIdentitySyncPending = false;
@@ -659,6 +662,66 @@ private:
     QJsonObject nativePhoneStatus();
     void schedulePhoneIdentitySync(int delayMs = 0);
     void syncPhoneIdentities();
+
+    // --- Phone calls, custom path (ControlServerPhoneCalls.cpp) ---------------
+    // The daemon is the "custom extension": one agent socket per provisioned bot
+    // extension on the vendored phone server. The server does the audio (Mistral
+    // STT/TTS); the daemon sees text, routes each spoken turn into the bot's
+    // standing chat and speaks the talker's send_message replies back.
+    // See docs/PHONE_CALLS_PLAN.md.
+    struct PhoneCall {
+        QString id;
+        QString extension;   // the bot's extension
+        QString botId;
+        QString sessionId;   // the bot's standing chat
+        QString peer;        // 100 (user device) or 700 (PSTN)
+        QString direction;   // inbound | outbound
+        QString state;       // ringing | active | ended
+        QString reason;
+        QString origin;      // user | bot | proactive (outbound only)
+        QString outcome;
+        bool screening = false;
+        int screeningTurns = 0;
+        qint64 startedAt = 0;
+        qint64 answeredAt = 0;
+        qint64 endedAt = 0;
+        QStringList transcript;
+        QJsonObject toJson(const QString &botName) const;
+    };
+    struct PendingPhoneDial {
+        QString botId;
+        QString sessionId;
+        QString reason;
+        QString urgency;
+        QString origin;
+    };
+    // phone.setup{action:"status"|"apply", expose_tailnet?} — control channel only.
+    Response handlePhoneSetup(const Request &req);
+    // phone.calls.list / phone.call.place{bot_id?, reason?} / phone.call.end{call_id}.
+    Response handlePhoneCallsList(const Request &req);
+    Response handlePhoneCallPlace(const Request &req);
+    Response handlePhoneCallEnd(const Request &req);
+    void connectPhoneCallAgents();
+    void disconnectPhoneCallAgents();
+    void onPhoneAgentMessage(const QString &extension, const QString &raw);
+    bool dialFromBot(const PendingPhoneDial &dial, QString *err);
+    void speakOnCall(const QString &callId, const QString &text);
+    void finishPhoneCall(const QString &callId, const QString &outcome);
+    void announcePhoneCall(const PhoneCall &call);
+    QString phoneBotForExtension(const QString &extension) const;
+    QString phoneCallPreamble(const QString &sid) const;
+    void speakTalkerMessageOnCall(const QString &sid, const QString &text);
+    bool handleTalkerCallUser(const SessionRow &row, const QJsonObject &args, QString *text, bool *isError);
+    void onPhoneCallApprovalResolved(const QJsonObject &ev);
+    QHash<QString, QWebSocket *> m_phoneAgentSockets;   // extension -> agent socket
+    QSet<QString> m_phoneAgentOnline;                   // extensions authenticated as agents
+    QHash<QString, PhoneCall> m_phoneCalls;             // live calls by phone-server call id
+    QHash<QString, QString> m_phoneCallBySession;       // standing chat -> live call id
+    QHash<QString, PendingPhoneDial> m_phoneDialApprovals; // approval id -> dial waiting for the user
+    QHash<QString, PendingPhoneDial> m_phoneDialsInFlight; // bot extension -> dial sent, no dial_result yet
+    QList<QJsonObject> m_phoneRecentCalls;              // newest first, at most 20
+    PhoneCallGate m_phoneCallGate;
+    bool m_phoneAgentReconnectPending = false;
     // Session manager (Contract A): a client declares which session ids it is
     // currently viewing; the daemon then fans session.event frames ONLY for those
     // ids to it. Needs the socket, so it is dispatched with `client` (unlike the
