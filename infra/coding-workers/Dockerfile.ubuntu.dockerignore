@@ -1,0 +1,17 @@
+# Build context is the repo root; send only what the image uses.
+*
+!core
+!daemon
+!spikes
+!design
+!coding-workers
+!computer-use/computer_use_mcp/__init__.py
+!computer-use/computer_use_mcp/device_provider.py
+!computer-use/computer_use_mcp/action_canon.py
+!packaging/coding-provider-install.sh
+!infra/coding-workers/entrypoint.sh
+!infra/coding-workers/core_link.py
+!infra/coding-workers/provider-cli.sh
+**/__pycache__
+**/.venv
+**/.pytest_cache

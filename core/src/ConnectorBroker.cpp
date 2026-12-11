@@ -41,7 +41,8 @@ QJsonObject Connection::toJson() const
 const QStringList &ConnectorBroker::knownScopes()
 {
     static const QStringList k = {QStringLiteral("calendar.read"), QStringLiteral("calendar.write"),
-                                  QStringLiteral("gmail.read"),    QStringLiteral("drive.read"),
+                                  QStringLiteral("gmail.read"),    QStringLiteral("gmail.write"),
+                                  QStringLiteral("drive.read"),
                                   QStringLiteral("github.read"),   QStringLiteral("github.write"),
                                   QStringLiteral("canvas.read")};
     return k;
@@ -417,6 +418,10 @@ QStringList ConnectorBroker::googleScopesFor(const QStringList &services)
             out << QStringLiteral("https://www.googleapis.com/auth/calendar.events"); // read + (approved) writes
         else if (sv == QStringLiteral("gmail"))
             out << QStringLiteral("https://www.googleapis.com/auth/gmail.readonly");
+        else if (sv == QStringLiteral("gmail_compose")) // E46: reply drafts (sending still asks)
+            out << QStringLiteral("https://www.googleapis.com/auth/gmail.compose");
+        else if (sv == QStringLiteral("gmail_push"))    // E46: Gmail watch -> Pub/Sub pull
+            out << QStringLiteral("https://www.googleapis.com/auth/pubsub");
         else if (sv == QStringLiteral("drive"))
             out << QStringLiteral("https://www.googleapis.com/auth/drive.metadata.readonly");
     }

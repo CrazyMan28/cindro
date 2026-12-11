@@ -27,6 +27,8 @@ sealed interface ChatItem {
         val via: String? = null,
         /** When it was said (epoch ms; 0 = unknown), for the who-line. */
         val atMs: Long = 0,
+        /** E46: where a proactive message came from ("Email · Dana"); blank otherwise. */
+        val source: String = "",
     ) : ChatItem
 
     /** Streaming reasoning ("thinking") — shown dimmed, collapsible. [endedAtMs]

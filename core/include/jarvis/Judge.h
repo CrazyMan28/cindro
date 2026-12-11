@@ -102,6 +102,7 @@ struct JudgeVerdict {
     qint64 latencyMs = -1;
     qint64 inputTokens = -1;
     qint64 outputTokens = -1;
+    QString raw;        // the model's text as returned (other tool-less reviewers reuse the transport)
     QJsonObject toJson() const;
 };
 

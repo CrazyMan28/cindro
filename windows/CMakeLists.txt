@@ -188,6 +188,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/Intelligence.cpp   # M3 E14
     ${CORE_DIR}/src/CodexAppServerBrain.cpp # M3 E14.14
     ${CORE_DIR}/src/Proactive.cpp      # M3 E15
+    ${CORE_DIR}/src/ProactiveLedger.cpp # E46 (must match core/CMakeLists.txt)
     ${CORE_DIR}/src/ConnectorBroker.cpp # M3 E45
     ${CORE_DIR}/src/Modes.cpp          # M3 E17
     ${CORE_DIR}/src/ContextCompiler.cpp # M3 E16
@@ -276,6 +277,7 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/ControlServerIntel.cpp
     ${DAEMON_DIR}/src/ControlServerReviewerModels.cpp
     ${DAEMON_DIR}/src/ControlServerProactive.cpp
+    ${DAEMON_DIR}/src/ControlServerChief.cpp
     ${DAEMON_DIR}/src/ControlServerConnectors.cpp
     ${DAEMON_DIR}/src/ControlServerModes.cpp
     ${DAEMON_DIR}/src/ControlServerUi.cpp
@@ -296,6 +298,7 @@ qt_add_executable(jarvisd
     ${DAEMON_DIR}/src/ControlServerSecurityApproval.cpp
     ${DAEMON_DIR}/src/ControlServerDeviceProvider.cpp
     ${DAEMON_DIR}/src/ControlServerJobs.cpp
+    ${DAEMON_DIR}/src/ControlServerCodingWorkers.cpp
     ${DAEMON_DIR}/src/DeviceServer.cpp
     ${DAEMON_DIR}/src/ControlServer.h
     ${DAEMON_DIR}/src/DeviceServer.h

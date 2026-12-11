@@ -46,6 +46,7 @@
 #include "jarvis/WorkspaceProcess.h"
 #include "jarvis/Intelligence.h"
 #include "jarvis/Proactive.h"
+#include "jarvis/ProactiveLedger.h"
 #include "jarvis/ConnectorBroker.h"
 #include "jarvis/Modes.h"
 #include <optional>
@@ -1359,6 +1360,24 @@ private:
     // the only text allowed to become user intent (empty = keep the intent).
     QHash<QString, QString> m_talkerTurnIntent;
     QString m_pendingJobDispatch;                   // job id start_job is dispatching a worker for
+    // CLI coding workers (ControlServerCoding.cpp)
+    struct CodingDevice {
+        QJsonArray agents;            // the laptop's latest agents snapshot
+        QJsonArray sessions;          // the laptop's latest sessions snapshot
+        bool sessionsKnown = false;
+        qint64 windowStart = 0;       // event rate limit
+        int windowEvents = 0;
+    };
+    QHash<QString, CodingDevice> m_codingDevices;
+    struct CodingPermission {
+        QString requestId, sessionId, summary;
+        qint64 raisedAt = 0;
+    };
+    QHash<QString, CodingPermission> m_codingPermissions;   // job id -> the open CLI permission prompt
+    QHash<QString, QStringList> m_codingTails;             // job id -> the last terminal lines
+    QHash<QString, std::function<void(const Response &)>> m_codingCalls; // action id -> waiter
+    QHash<QString, qint64> m_talkerUserAt;                 // talker session -> last user message
+    bool m_codingInternalCall = false;
     Response handleSessionDiagnostics(const Request &req);
     bool localProviderHost() const;
     bool hostsDeviceProviders() const;
@@ -2058,7 +2077,7 @@ private:
                       const QString &body, const QJsonObject &payload, const QString &dedupe);
     void deliverNotifications();
     void noteTurnDone(const QString &sid, const NormalizedBrainEvent &ev);
-    QJsonObject runBriefing(const QString &kind, const QString &nativeSession = {});
+    QJsonObject runBriefing(const QString &kind, const QString &nativeSession = {}, const QString &lead = {});
     Response ingestEvent(const Request &req);
     QList<BusEvent> githubWebhookEvents(const QString &ghEvent, const QString &delivery, const QJsonObject &j);
     void onBusPublished();
@@ -2082,6 +2101,61 @@ private:
     Response connectorQuery(const Request &req);
     Response connectorAction(const Request &req);
 
+    // ---- E46 chief of staff (ControlServerChief.cpp, docs/PROACTIVE.md) -----------------
+public:
+    static bool isChiefMethod(const QString &m);
+private:
+    ProactiveLedger m_chief;
+    QJsonObject m_chiefState;                 // gmail cursor, watch, last check-in (chief_state.json)
+    QList<qint64> m_chiefQueue;               // items waiting for triage, oldest first
+    bool m_chiefBusy = false;                 // one model call at a time
+    QList<qint64> m_chiefAlertTimes;          // when alerts were delivered (rate limit)
+    QSet<QString> m_orderBusy;                // standing orders with a pick in flight
+    bool m_gmailSyncing = false;
+    bool m_gmailPulling = false;
+    bool m_calendarBaselined = false;
+    // What a talker turn was shown, so send_message can mark it told.
+    QHash<QString, QList<qint64>> m_talkerTurnItems;
+    QHash<QString, QString> m_talkerTurnVia;  // alert | checkin
+    QSet<QString> m_talkerTurnUser;           // the turn carries the user's own words
+    void initChief();
+    void saveChiefState();
+    Response dispatchChief(const Request &req);
+    TriageSettings triageSettings() const;
+    QString chiefDay() const;
+    qint64 chiefDayStart() const;
+    qint64 chiefIngest(ProactiveItem item);
+    void chiefPump();
+    void chiefTriageNext();
+    void chiefApply(qint64 itemId, TriageDecision d);
+    void chiefDeliver(const ProactiveItem &item);
+    void chiefTellDirect(const QList<qint64> &itemIds, const QString &via);
+    void chiefTold(const QString &sid, const QString &text, NormalizedBrainEvent *ev);
+    void chiefTalkerTurnEnded(const QString &sid, bool completed);
+    QString chiefTalkerBlock(const QString &sid);
+    bool handleChiefTalkerTool(const SessionRow &row, const QString &name, const QJsonObject &args,
+                               QString *text, bool *isError);
+    void chiefTick();
+    void chiefCheckin(bool force);
+    void chiefChanged(const QString &what);
+    void runChiefModel(const QString &system, const QJsonObject &payload,
+                       std::function<void(bool ok, const QString &text)> done);
+    void runBriefingWithLead(const QString &kind);
+    void chiefJobEnded(const JobRow &job, const QString &state, const QString &detail);
+    QString startJob(const QString &chatSid, const QString &title, const QString &instructions,
+                     const QString &hint, const QString &origin, const QString &originRef, QString *err);
+    CanonicalAction orderAction(const StandingOrder &o) const;
+    void ordersTick();
+    void runOrder(const StandingOrder &o, bool manual);
+    void startOrderJob(const StandingOrder &o, const QString &occurrence, const QString &targetRef,
+                       const QString &title, const QString &instructions);
+    void syncGoogle();
+    void gmailSync();
+    void gmailFetch(QStringList ids, const QString &cursor);
+    void gmailPull();
+    void gmailWatchRenew();
+    Response chiefGoogleWatch(const Request &req);
+
     // ---- E17 personal modes (ControlServerModes.cpp) ----------------------------------
     ModeStore m_modes;
     // ---- M4 / E18.01 ui.prefs (ControlServerUi.cpp) ----
@@ -2095,8 +2169,53 @@ public:
     bool isTalkerSession(const QString &sid);
     QJsonArray talkerGatewayTools() const;
     QJsonArray jobWorkerGatewayTools() const;
+    // later/deferred: a tool that waits on a laptop (a CLI coding worker)
+    // answers through later and sets *deferred; the gateway replies then.
     bool handleJobGatewayTool(const SessionRow &row, const QString &name, const QJsonObject &args,
-                              QString *text, bool *isError);
+                              QString *text, bool *isError,
+                              const std::function<void(const QString &, bool)> &later = {},
+                              bool *deferred = nullptr);
+    // ask_user question cards (ControlServerJobs.cpp): a talker's or a job
+    // worker's question is shown to the user as a card on every app and the
+    // answer (a tapped option or typed text) goes back to whoever asked.
+    struct PendingQuestion {
+        QString id;
+        QString chatSessionId; // the conversation the card belongs to
+        QString jobId;         // empty: the talker itself asked
+        QString question;
+        QStringList options;
+        qint64 createdAt = 0;
+    };
+    QString openQuestion(const QString &chatSessionId, const QString &jobId, const QString &question,
+                         const QStringList &options);
+    // Close the open question(s) of a job (jobId set) or of the talker itself
+    // (jobId empty) and tell the apps so the card goes away.
+    void closeQuestions(const QString &chatSessionId, const QString &jobId, const QString &reason);
+    QJsonObject questionJson(const PendingQuestion &q);
+    Response answerQuestion(const Request &req);
+    QHash<QString, PendingQuestion> m_pendingQuestions;
+    // CLI coding workers on a laptop (ControlServerCoding.cpp, docs/CODING_WORKERS.md).
+    // Claude Code, Codex and Cursor run on the user's computer under its
+    // device provider's "coding" environment; Core drives them with signed
+    // device calls and maps their streamed events onto the job.
+    static constexpr const char *kCodingEnvironment = "coding";
+    bool codingEventFrame(const QString &deviceId, const QJsonObject &event);
+    void codingDeviceOffline(const QString &deviceId);
+    // Run one coding_* tool on a laptop as the talker's bot. Core-only: a
+    // model never names these tools. done always runs exactly once.
+    void codingCall(const SessionRow &row, const QString &deviceId, const QString &tool,
+                    const QJsonObject &arguments, std::function<void(const Response &)> done);
+    void codingActionSettled(const ActionRow &a);
+    // Online laptops that share a coding environment with this conversation's bot.
+    QStringList codingDevicesFor(const SessionRow &row);
+    QJsonArray codingInventory(const SessionRow *row);
+    bool startCodingJob(const SessionRow &row, const QJsonObject &args, QString *text, bool *isError,
+                        const std::function<void(const QString &, bool)> &later, bool *deferred);
+    bool messageCodingJob(const SessionRow &row, const JobRow &job, const QString &text, bool fromUser,
+                          QString *reply, bool *isError, const std::function<void(const QString &, bool)> &later,
+                          bool *deferred, std::optional<bool> decision = std::nullopt);
+    void stopCodingSession(const JobRow &job, const QString &how);
+    QJsonObject decorateJob(const JobRow &job, QJsonObject o) const;
     void recordJobEvent(const QString &sid, const NormalizedBrainEvent &ev);
     bool finishJobWorkerTurn(const QString &childSid);
     bool queueTalkerUserMessage(const QString &sid, const QString &text, const QString &messageId);

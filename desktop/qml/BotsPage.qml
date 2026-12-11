@@ -95,6 +95,9 @@ Item {
         if (args.indexOf("--bigview") >= 0) openBig("desk")
         // design QA: --bot-panel opens the overlay panel, --bot-tab <tab> picks its tab
         if (args.indexOf("--bot-panel") >= 0) overlayOpen = true
+        // design QA: --coding-big opens the bot's first CLI coding job full size
+        if (args.indexOf("--coding-big") >= 0)
+            Qt.callLater(function () { if (botPanel.cliJobs.length) codingView.show(botPanel.cliJobs[0].id) })
         var t = args.indexOf("--bot-tab")
         if (t >= 0 && t + 1 < args.length) botPanel.tab = args[t + 1]
     }
@@ -353,6 +356,7 @@ Item {
                 serverEcho: page.hasStandingChat
                 visible: conversationReady
                 onRequestBotConversation: function(id) { page.pick(id) }
+                onOpenCodingJob: function(id) { codingView.show(id) }
                 onReturnToBotConversation: page.pick(page.botId)
                 botName: page.botOf(page.botId).name
                 botBody: page.botOf(page.botId).body
@@ -409,8 +413,16 @@ Item {
                               voice_brain: { voice: "Default 1.0×", brain: "claude" } }) : ({})
         onOpenComputer: function (sid) { page.openBig("desk") }
         onSay: function (text) { page.pick(page.botId, text) }
+        onOpenCodingJob: function (id) { codingView.show(id) }
     }
 
     // E18.08: the bot's computer / app, full size over the page; Esc closes.
     BigView { id: bigView; anchors.fill: parent }
+    // A CLI coding job (Claude Code / Codex / Cursor on the laptop), full size.
+    CodingBigView {
+        id: codingView
+        anchors.fill: parent
+        jobs: botPanel.cliJobs
+        botName: page.botOf(page.botId).name
+    }
 }

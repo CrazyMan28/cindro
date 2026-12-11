@@ -672,7 +672,9 @@ Item {
                     Layout.maximumWidth: msgRow.width * 0.86
                     spacing: 3
                     Text {
-                        text: del.isAssistant ? del.botName : del.role === "teammate"
+                        // E46: a message Cindro sent on its own names its source (toolName).
+                        text: del.isAssistant ? (del.toolName.length ? del.botName + " · " + del.toolName : del.botName)
+                            : del.role === "teammate"
                             ? (del.toolName.length ? qsTr("%1 · Teammate").arg(del.toolName) : qsTr("Teammate"))
                             : (del.role.length ? del.role : "note")
                         color: Tokens.mut

@@ -80,6 +80,9 @@
         <receiver
             android:name=".approvals.ApprovalActionReceiver"
             android:exported="false" />
+        <receiver
+            android:name=".fcm.ProactiveActionReceiver"
+            android:exported="false" />
 
         <activity
             android:name=".ui.PreviewActivity"

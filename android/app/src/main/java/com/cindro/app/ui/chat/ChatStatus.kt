@@ -21,8 +21,12 @@ data class ChatJob(
     val created: Long = 0,
     val question: String = "",
     val active: Boolean = true,
+    /** Set on CLI coding jobs (docs/CODING_WORKERS.md): claude_code | codex | cursor. */
+    val agent: String = "",
 ) {
     val needsInput: Boolean get() = state == "needs_input"
+    /** A Claude Code / Codex / Cursor session on a laptop: tapping it opens its big view. */
+    val isCoding: Boolean get() = agent.isNotBlank()
 
     companion object {
         private val ACTIVE_STATES = setOf("queued", "running", "needs_input")
@@ -45,6 +49,7 @@ data class ChatJob(
                 question = o.text("question").orEmpty(),
                 active = o.get("active")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asBoolean }.getOrNull() }
                     ?: (state in ACTIVE_STATES),
+                agent = o.text("agent").orEmpty(),
             )
         }
 
@@ -83,6 +88,8 @@ data class StatusLineState(
     val needsYou: Boolean,
     val startedMs: Long,
     val focusJobId: String?,
+    /** The focused job is a CLI coding job (tap opens its terminal instead of Detailed). */
+    val focusIsCoding: Boolean = false,
 )
 
 /** The job the line is about: the first one waiting on the user, else the latest status. */
@@ -115,6 +122,7 @@ fun statusLine(jobs: List<ChatJob>, busy: Boolean, turnLabel: String, since: Lon
         needsYou = running.any { it.needsInput },
         startedMs = if (focus != null) focus.started.takeIf { it > 0 } ?: focus.created else since,
         focusJobId = focus?.id,
+        focusIsCoding = focus?.isCoding == true,
     )
 }
 
@@ -139,6 +147,100 @@ data class SuggestionSlot(val messageId: String? = null, val replies: List<Strin
         const val MAX = 4
     }
 }
+
+/**
+ * E46: where a proactive message came from, for the who-line ("Cindro · Email ·
+ * Dana"). Blank for an ordinary reply. Same rule as the desktop chat.
+ */
+fun proactiveSourceLabel(fields: JsonObject): String {
+    fun JsonObject.s(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+    fields.get("briefing")?.takeIf { it.isJsonObject }?.asJsonObject?.let {
+        return if (it.s("kind") == "morning") "Morning brief" else "Brief"
+    }
+    val items = fields.get("proactive")?.takeIf { it.isJsonObject }?.asJsonObject
+        ?.get("items")?.takeIf { it.isJsonArray }?.asJsonArray
+        ?.mapNotNull { e -> e.takeIf { it.isJsonObject }?.asJsonObject }
+        .orEmpty()
+    val first = items.firstOrNull() ?: return ""
+    val source = when (first.s("source")) {
+        "gmail" -> "Email"
+        "calendar" -> "Calendar"
+        "github" -> "GitHub"
+        "job" -> "Job"
+        else -> "Heads-up"
+    }
+    if (items.size > 1) return "$source and ${items.size - 1} more"
+    val who = if (first.s("source") == "gmail")
+        first.s("sender").replace(Regex("<.*>"), "").replace("\"", "").trim() else ""
+    return if (who.isEmpty()) source else "$source · $who"
+}
+
+/**
+ * An ask_user question card (talker or job worker) as `question.asked` / `question.list`
+ * carry it. [jobId] is empty when the talker itself asked. Answered with `question.answer`.
+ */
+data class ChatQuestion(
+    val id: String,
+    val sessionId: String,
+    val question: String,
+    val options: List<String> = emptyList(),
+    val jobId: String = "",
+    val title: String = "",
+    val createdAt: Long = 0,
+) {
+    companion object {
+        fun from(o: JsonObject?): ChatQuestion? {
+            if (o == null) return null
+            val id = o.str("question_id")?.takeIf { it.isNotBlank() } ?: return null
+            val question = o.str("question")?.takeIf { it.isNotBlank() } ?: return null
+            return ChatQuestion(
+                id = id,
+                sessionId = o.str("session_id").orEmpty(),
+                question = question,
+                options = o.get("options")?.takeIf { it.isJsonArray }?.asJsonArray
+                    ?.mapNotNull { e -> e.takeIf { it.isJsonPrimitive }?.asString?.takeIf(String::isNotBlank) }
+                    ?.take(SuggestionSlot.MAX).orEmpty(),
+                jobId = o.str("job_id").orEmpty(),
+                title = o.str("title").orEmpty(),
+                createdAt = o.get("created_at")?.takeIf { it.isJsonPrimitive }
+                    ?.let { runCatching { it.asDouble.toLong() }.getOrNull() } ?: 0L,
+            )
+        }
+
+        /** The `questions` array of a `question.list` result, kept to [sessionId]. */
+        fun listFrom(result: JsonObject?, sessionId: String): List<ChatQuestion> =
+            result?.get("questions")?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.mapNotNull { it.takeIf(JsonElement::isJsonObject)?.asJsonObject?.let(::from) }
+                ?.filter { it.sessionId == sessionId }
+                ?.sortedBy { it.createdAt }
+                .orEmpty()
+
+        private fun JsonObject.str(key: String): String? =
+            get(key)?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }
+    }
+}
+
+/** A pushed question joins [open] (same id: replaced in place); other chats' questions are ignored. */
+fun questionsAfterAsked(open: List<ChatQuestion>, asked: ChatQuestion, sessionId: String): List<ChatQuestion> =
+    if (asked.sessionId != sessionId) open
+    else (open.filterNot { it.id == asked.id } + asked).sortedBy { it.createdAt }
+
+/**
+ * A `question.list` snapshot taken while pushes kept arriving: questions pushed meanwhile
+ * ([asked]) stay, and ones resolved meanwhile ([resolvedIds]) do not come back from an older snapshot.
+ */
+fun mergeQuestionSnapshot(
+    snapshot: List<ChatQuestion>,
+    asked: List<ChatQuestion>,
+    resolvedIds: Set<String>,
+): List<ChatQuestion> =
+    (snapshot.filterNot { s -> asked.any { it.id == s.id } } + asked)
+        .filterNot { it.id in resolvedIds }
+        .sortedBy { it.createdAt }
+
+/** `question.resolved` (answered here or elsewhere, or its asker ended): the card goes away. */
+fun questionsAfterResolved(open: List<ChatQuestion>, id: String): List<ChatQuestion> =
+    open.filterNot { it.id == id }
 
 /** `suggested_replies` from a message event: strings only, blank ones dropped, at most 4. */
 fun parseSuggestedReplies(fields: JsonObject): List<String> =

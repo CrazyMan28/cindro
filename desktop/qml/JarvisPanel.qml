@@ -15,6 +15,8 @@ Item {
     property bool conversationReady: true
     property bool serverEcho: false
     signal requestBotConversation(string id)
+    // A CLI coding job's card / status line asks the host for its big view.
+    signal openCodingJob(string jobId)
     signal returnToBotConversation()
 
 
@@ -47,6 +49,20 @@ Item {
     property var suggestions: []
     property string suggestionsKey: ""
     function clearSuggestions() { suggestions = []; suggestionsKey = "" }
+    // E46: where a message Cindro sent on its own came from ("Email · Dana Lee",
+    // "Morning brief"). "" for an ordinary reply.
+    function proactiveSource(ev) {
+        if (!ev) return ""
+        if (ev.briefing) return ev.briefing.kind === "morning" ? qsTr("Morning brief") : qsTr("Brief")
+        var p = ev.proactive
+        if (!p || !Array.isArray(p.items) || !p.items.length) return ""
+        var it = p.items[0]
+        var names = { "gmail": qsTr("Email"), "calendar": qsTr("Calendar"), "github": qsTr("GitHub"), "job": qsTr("Job") }
+        var src = names[it.source] || qsTr("Heads-up")
+        if (p.items.length > 1) return qsTr("%1 and %2 more").arg(src).arg(p.items.length - 1)
+        var who = it.source === "gmail" ? ("" + (it.sender || "")).replace(/<.*>/, "").replace(/"/g, "").trim() : ""
+        return who.length ? src + " · " + who : src
+    }
     function suggestionReplies(ev) {
         var r = ev && ev.suggested_replies
         return Array.isArray(r) ? r.filter(x => typeof x === "string" && x.trim().length).slice(0, 4) : []
@@ -643,7 +659,8 @@ Item {
                 "kind": "message",
                 "role": msgRole,
                 "text": ev.text !== undefined ? ev.text : "",
-                "callId": suggKey, "toolName": msgRole === "teammate" ? (ev.sender_name || "") : "",
+                "callId": suggKey, "toolName": msgRole === "teammate" ? (ev.sender_name || "")
+                    : msgRole === "assistant" ? panel.proactiveSource(ev) : "",
                 "approvalId": "", "risk": ev.aside === true ? "aside" : "", "ok": true,
                 "streaming": false
             })
@@ -850,7 +867,8 @@ Item {
                 var hKey = hReplies.length ? "sugg-h" + i + "-" + ts : ""
                 rows.push(mk("message", hRole,
                              cut(ev, ev.text !== undefined ? "" + ev.text : ""),
-                             { toolName: ev.role === "teammate" ? (ev.sender_name || "") : "",
+                             { toolName: ev.role === "teammate" ? (ev.sender_name || "")
+                                   : hRole === "assistant" ? panel.proactiveSource(ev) : "",
                                risk: ev.aside === true ? "aside" : "", callId: hKey }))
                 if (hReplies.length) suggest = { "key": hKey, "replies": hReplies }
                 else if (hRole === "user" || (hRole === "assistant" && ev.aside !== true)) suggest = null
@@ -1208,6 +1226,9 @@ Item {
             // Restore the widgets THIS session rendered (they live on a separate bus,
             // not in the event history) so reopening a session brings them back.
             bridge.replaySessionWidgets(sessionId)
+            // The history has no question cards (they are not transcript events):
+            // bring back this chat's open ask_user questions.
+            bridge.surfaceQuestions()
             panel.scrollChatToEnd()
             if (panel.visible) chatSwitchAnim.restart()
             // A short page that doesn't fill the view: keep pulling older ones.
@@ -1295,6 +1316,13 @@ Item {
         // ChatDelegate.qml; a single explicit tag from the source of truth is
         // more robust against a future relabeling.
         function onAgentQuestion(id, question, options, kind) {
+            // Idempotent: a re-surfaced daemon question (reconnect, history reload)
+            // must not stack a second card.
+            for (var qi = 0; qi < chatModel.count; qi++) {
+                var qr = chatModel.get(qi)
+                if (qr.kind === "question" && qr.approvalId === id)
+                    return
+            }
             chatModel.append({
                 "kind": "question", "role": "system",
                 "text": JSON.stringify({ "q": question, "options": options || [],
@@ -1310,6 +1338,19 @@ Item {
                 panel.planDocText = question
                 panel.planDocSession = "" + bridge.sessionId
                 panel.planDocOpen = true
+            }
+        }
+
+        // A daemon question (talker / job worker ask_user) was answered on another
+        // app, or its asker ended: drop the card. An answer given here keeps its
+        // row (it shows the chosen option).
+        function onQuestionResolved(id) {
+            for (var i = chatModel.count - 1; i >= 0; i--) {
+                var r = chatModel.get(i)
+                if (r.kind === "question" && r.approvalId === id) {
+                    chatModel.remove(i)
+                    break
+                }
             }
         }
 
@@ -2250,21 +2291,26 @@ Item {
         }
 
         // ---- Detailed: one card per running job (Duet's Tasks tab, inline) ----
+        // Simple mode still shows a CLI coding job's card while it waits for an
+        // Allow / Deny (docs/CODING_WORKERS.md): that prompt has no other place.
         ColumnLayout {
             Layout.fillWidth: true
             Layout.leftMargin: panel.compact ? 0 : 14
             Layout.rightMargin: panel.compact ? 0 : 14
             spacing: 6
-            visible: Theme.detailedChat && panel.chatJobs.length > 0
+            visible: panel.chatJobs.length > 0
+                     && (Theme.detailedChat || panel.chatJobs.some(j => !!j.agent && !!j.permission))
             Repeater {
-                model: Theme.detailedChat ? jobCardsModel : null
+                model: Theme.detailedChat || panel.chatJobs.some(j => !!j.agent) ? jobCardsModel : null
                 delegate: JobCard {
                     required property string jobId
                     Layout.fillWidth: true
+                    visible: Theme.detailedChat || (!!job.agent && !!job.permission)
                     job: panel.jobById(jobId)
                     expanded: !!panel.expandedJobs[jobId]
                     onToggleRequested: panel.setJobExpanded(jobId, !expanded)
                     onStopRequested: function(id) { bridge.jobsCall("jobs.cancel", { "id": id }) }
+                    onOpenRequested: function(id) { panel.openCodingJob(id) }
                 }
             }
         }
@@ -2283,6 +2329,7 @@ Item {
             botBody: panel.botBody
             botColour: Qt.color(panel.botColour)
             onOpened: function(jobId) {
+                if (jobId && panel.jobById(jobId).agent) { panel.openCodingJob(jobId); return }
                 panel.openJobId = jobId || ""
                 if (jobId) panel.setJobExpanded(jobId, true)
                 if (!Theme.detailedChat) bridge.setUiPrefs({ "detail": "detailed" })

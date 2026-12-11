@@ -1,0 +1,72 @@
+# Coding workers on Linux, in Docker: a Core (jarvisd, server role) and a "laptop"
+# (cindro-coding-provider) paired to it automatically. See README.md.
+#
+#   cd infra/coding-workers
+#   docker compose up --build            # Fedora 44 image, fake CLIs
+#   CW_DOCKERFILE=Dockerfile.ubuntu docker compose up --build    # where Fedora mirrors are unreachable
+#   FAKE_CLIS=0 docker compose up --build                       # real CLIs (install + sign in, README)
+#
+# Core's sockets are loopback-only, so the provider joins the jarvisd
+# container's network namespace and reaches it on 127.0.0.1:8795/8796.
+name: cindro-coding-workers
+
+x-image: &image
+  image: cindro-coding-workers:${CW_TAG:-local}
+  build:
+    context: ${CINDRO_SRC:-../..}
+    dockerfile: infra/coding-workers/${CW_DOCKERFILE:-Dockerfile.fedora}
+    args:
+      NPM_CLIS: ${NPM_CLIS:-}
+      JOBS: ${JOBS:-2}
+
+services:
+  jarvisd:
+    <<: *image
+    command: ["jarvisd"]
+    hostname: cindro-core
+    environment:
+      JARVIS_ROLE: server
+    volumes:
+      - core-config:/home/cindro/.config/jarvis
+      - core-data:/home/cindro/.local/share/jarvis
+      - repos:/repos
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /home/cindro/.config/jarvis/control_token || test -s /home/cindro/.config/jarvis/admin/admin_token"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+    restart: unless-stopped
+
+  provider:
+    <<: *image
+    command: ["provider"]
+    network_mode: service:jarvisd
+    depends_on:
+      jarvisd:
+        condition: service_healthy
+    environment:
+      - FAKE_CLIS=${FAKE_CLIS:-1}
+      - CODING_FOLDERS=/repos
+      - CODING_DEVICE_NAME=${CODING_DEVICE_NAME:-Docker coding worker}
+      - CINDRO_GRANT_AGENTS=${CINDRO_GRANT_AGENTS:-exec}
+      - CINDRO_LOG=${CINDRO_LOG:-INFO}
+      # Real CLIs can sign in with keys instead of `login` (README); passed
+      # through only when set on the host.
+      - ANTHROPIC_API_KEY
+      - OPENAI_API_KEY
+      - CURSOR_API_KEY
+    volumes:
+      - core-config:/core-config:ro
+      # Pairing key, shared-folder list, sessions, and the real CLIs' installs
+      # (~/.local) and sign-ins (~/.claude, ~/.codex, ~/.cursor) survive restarts.
+      - provider-home:/home/cindro
+      - repos:/repos
+    stdin_open: true
+    tty: true
+    restart: unless-stopped
+
+volumes:
+  core-config:
+  core-data:
+  provider-home:
+  repos:

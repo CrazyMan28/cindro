@@ -151,6 +151,8 @@ fun ChatScreen(
     autoStartVoice: Boolean = false,
     onOpenConnectors: (() -> Unit)? = null,
     onOpenSetup: (() -> Unit)? = null,
+    /** Opens a CLI coding job's big view (docs/CODING_WORKERS.md); null keeps the Detailed toggle. */
+    onOpenCodingJob: ((String) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val appearance = LocalAppearance.current
@@ -482,6 +484,15 @@ fun ChatScreen(
                         }
                     }
                 }
+                // Open ask_user questions (talker or worker): a card to tap or type an answer.
+                items(state.questions, key = { "question-${it.id}" }) { q ->
+                    ChatQuestionCard(
+                        question = q,
+                        enabled = !readOnly,
+                        onAnswer = { viewModel.answerQuestion(q, it) },
+                        modifier = Modifier.padding(start = BOT_TEXT_INDENT, top = 6.dp, bottom = 2.dp),
+                    )
+                }
                 // The reply streaming in (message_delta), on the page like any bot message.
                 // "Working…" lives in the status line above the composer now.
                 if (state.partial.isNotEmpty()) {
@@ -598,7 +609,11 @@ fun ChatScreen(
                 ChatStatusLine(
                     line = statusRow,
                     bot = botLook,
-                    onOpen = { if (!state.detailed) viewModel.toggleDetailed() },
+                    onOpen = {
+                        val codingJob = statusRow.focusJobId?.takeIf { statusRow.focusIsCoding }
+                        if (codingJob != null && onOpenCodingJob != null) onOpenCodingJob(codingJob)
+                        else if (!state.detailed) viewModel.toggleDetailed()
+                    },
                 )
                 if (!readOnly) InputRow(
                     draft = draft,

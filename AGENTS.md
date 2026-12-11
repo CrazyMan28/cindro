@@ -2438,7 +2438,7 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
 **What it is**
 - **Talker is the default for every standing bot.** A bot is classic only if `bots.architecture.set` switched it. `JARVIS_DEFAULT_BOT_ARCHITECTURE=classic` is a test hook: `smoke_lib.Daemon` sets it so the older smokes keep testing the classic path; `job_worker_smoke.py` clears it to test the real default.
 - **Talker.** A chat whose bot runs `architecture: talker` gets a short, tool-light turn loop. It only speaks through `send_message`, which can carry up to 4 `suggested_replies`. It delegates real work with `start_job` / `check_job` / `cancel_job` / `message_job`.
-- **Workers.** Each job runs in its own child session with the full toolset, plus `ask_user`.
+- **Workers.** Each job runs in its own child session with the full toolset, plus `ask_user`. The talker has `ask_user` too.
 - **Storage.** `core/src/JobStore.cpp` holds five tables: `jobs`, `job_steps`, `job_inbox`, `chat_events` and `shared_notes`.
 - **Clients.** They see the `job.changed` event and the `jobs.list` / `jobs.get` / `jobs.cancel` RPCs.
 
@@ -2465,6 +2465,12 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
   - The catalog is re-read only on a name miss, never for `native__*`.
   - The classic `remote__*` gateway tools still exist for classic sessions and the Windows lending path; removing them is a follow-up.
 - **Job budget.** It excludes time spent in `needs_input`, which is tracked in `jobs`.
+- **Question cards (`ask_user` from the talker or a worker).**
+  - The gateway `ask_user` opens a card through `ControlServer::openQuestion` (`question.asked` event, `question.list` / `question.answer` RPCs). Before this, a worker's question only became a `job_needs_input` chat event, so no card ever opened and the job waited on the talker to relay it.
+  - It is **not** an approval. Do not route it through `registerAsk` / `approval.respond`: those require a structured allow/deny and a phone signature, and a typed answer can never approve.
+  - Closing is centralised: `announceJob` closes a job's card whenever the job is not `needs_input`; `queueTalkerUserMessage` closes the talker's own card; `talkerStopped` closes it on Stop. Add new job-ending paths through `announceJob` and they close the card for free.
+  - Desktop re-shows open cards with `bridge.surfaceQuestions()` after every history load (history never contains them); the chat dedupes by id. Android keeps them in `ChatUiState.questions` and replays `question.list` on every connect.
+  - The file-bus `ask_user` of the computer-use engine (`ask_bus.ask`) is unchanged and still drives the desktop card for classic bots. The gateway tool and the engine tool share a name, not a path.
 
 **Desktop**
 - **Fractional `font.pixelSize` literal = app-wide segfault.**
@@ -2495,6 +2501,28 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
 **Windows**
 - New core/daemon `.cpp` files must also be listed in `windows/CMakeLists.txt`. It keeps its own source list; the jobs sources once broke the Windows link with unresolved externals.
 
+## New subsystems (2026-12-11, later) — E46 proactive chief of staff
+
+Spec: `docs/PROACTIVE.md`. Epic #811.
+
+**What it is**
+- **Ledger.** `core/src/ProactiveLedger.cpp` (`proactive.db`): items with a unique fingerprint, open loops, triage rules, standing orders, order runs, daily usage. `Triage` and the Google helpers (`GoogleSync`) live in the same file.
+- **Daemon.** `daemon/src/ControlServerChief.cpp` holds everything: ingest from the bus, triage, delivery through the exec talker, check-ins, standing orders, Gmail history sync and the Pub/Sub pull loop. Small state lives in `dataDir()/chief_state.json`.
+- **RPCs are all under `proactive.`** (plus `connector.google.watch.*`), so the existing `isProactiveMethod` routing reaches them. They are human-only.
+- **Clients.** `desktop/qml/ChiefCard.qml`, `desktop/qml/ProactiveFeed.qml`; Android `ui/proactive/ChiefSections.kt`, `fcm/ProactiveActionReceiver.kt`.
+
+**Gotchas**
+- **An item is told only by `send_message`.** `chiefTold` runs from the send_message handler for the items of the current talker turn (`m_talkerTurnItems`). If the turn ends without one, `chiefTalkerTurnEnded` makes Core tell directly. Don't mark items told anywhere else.
+- **User words gate creation.** `m_talkerTurnUser` is true only when the drained turn had the user's own text. `start_job`, rule creation and `order_propose` are refused in a proactive-only turn. Keep that check when adding talker tools that create things.
+- **`putOrder` always resets to pending** and clears the approval. Use `setOrderApproval` to attach an approval id; an UPDATE through `putOrder` would wipe it.
+- **Order activation is asynchronous.** After the signed approval is redeemable, a 2 s timer activates the order. Tests must wait for `state: active`, not assume it right after approving.
+- **`onBusPublished` skips the legacy notifications when the ledger is open.** Otherwise mail and calendar events would notify twice.
+- **Baselines are silent.** The first Gmail sync stores the history id and the first calendar sync stores the snapshot; neither alerts. A test that wants an alert must add the mail or event after the first sync.
+- **The alert rate limit is in memory** and resets on restart.
+- **`draftRaw` sanitizes; `connectorAction` validates.** CR/LF in `to`, `subject` or `in_reply_to` is rejected up front.
+- **New talker tools must be added to `TALKER_TOOLS` in `scripts/job_worker_smoke.py`**, which checks the exact tool set.
+- **Test hooks:** `JARVIS_PUBSUB_API`, `JARVIS_FAST_POLL_SECONDS`, `JARVIS_CHIEF_TICK_SECONDS`.
+
 ## New subsystems (2026-12-11) — phone calls, custom path (no Willow)
 
 Plan and status: `docs/PHONE_CALLS_PLAN.md`. Smoke: `scripts/phone_call_bridge_smoke.py` (real phone server + real `jarvisd`).
@@ -2523,3 +2551,45 @@ Plan and status: `docs/PHONE_CALLS_PLAN.md`. Smoke: `scripts/phone_call_bridge_s
 - Android: MVVM, `StateFlow<UiState>`, Room/DataStore (not raw SharedPreferences for new code),
   one `@Composable` screen per file. After any Android change, build the APK and push it to the phone.
 - Bump `versionCode`/`versionName` on every shippable Android change.
+
+## New subsystems (2026-12-11) — CLI coding workers on the laptop (Claude Code, Codex, Cursor)
+
+Spec and app contract: `docs/CODING_WORKERS.md` (epic #162 / E27). The talker's `start_job{agent, repo, mode,
+device, resume_session}` runs a coding CLI **directly** as the job's worker on the user's laptop, no in-daemon
+worker session in between. The server never runs these CLIs.
+
+**Pieces**
+- **Laptop:** `coding-workers/` (`cindro_coding`): adapters per CLI (`adapters.py`), sessions/worktrees
+  (`sessions.py`), the `coding` device-provider environment (`environment.py`). Linux runs it as
+  `cindro-coding-provider` (`host.py`, systemd user unit); the Windows engine composes the same environment into
+  `WindowsProvider` (`windows/engine/device_provider_windows.py`). Fakes for every CLI: `coding-workers/fakes`.
+- **Protocol 1.1:** provider `event` frames, only when Core's `accepted` advertises `features:["events"]`
+  (`DeviceServer.cpp`). SDK hook: optional `attach(emit)`/`detach()` on the provider.
+- **Core:** `daemon/src/ControlServerCodingWorkers.cpp` — `codingCall` (each laptop call is an ordinary Action
+  through `callRemoteDevice`; `codingActionSettled` in `publishAction` delivers the outcome and acknowledges the
+  Action so it never also wakes the talker), `codingEventFrame` (events → job steps/status/needs_input/result),
+  `startCodingJob`, `messageCodingJob`, `stopCodingSession`, `decorateJob` (job JSON extras). JobStore migration
+  step 3 adds `agent, device_id, external_session, mode, repo, worktree`.
+- **RPCs/events:** `coding.agents`, `jobs.respond`, `jobs.message` (also on the phone socket); `coding.changed`,
+  `coding.install`. Talker tool `list_worker_sessions`.
+
+**Gotchas**
+- **`ControlServerCoding.cpp` is something else** (GitHub/workspace coding). The CLI-worker code is
+  `ControlServerCodingWorkers.cpp`.
+- **Only Core calls `coding_*`.** The `coding` environment is filtered out of flat device tools and
+  `remote__` inventories, and `callRemoteDevice` refuses it unless `m_codingInternalCall` is set (the security
+  review re-entry carries that flag). Never expose these tools to a model.
+- **Ask mode asks for every laptop call** (`R-ask-device`). In Auto / Run Everything the coding environment
+  attests local consent (`localConsentEnforced`) like Windows native environments, so routine coding operations
+  run without a card. The smoke sets Auto.
+- **Talker-relayed "allow" needs a newer user message** (`m_talkerUserAt` > the prompt's `raisedAt`); the job
+  card's `jobs.respond` is the user's own answer. Anything but an explicit allow is a deny with guidance.
+- **The talker must have had one turn** before it can start a CLI job: device Actions bind to the session's task
+  (`m_actionTasks`), set when a turn starts.
+- **CLI jobs:** 4 h budget, no 200-step cap; laptop offline keeps the job running ("Laptop offline: …"); a
+  sessions snapshot after a provider restart fails jobs whose session stopped, with a `resume_session` hint.
+- **`coding_stop` is allowed even after the user pressed Stop in the chat** (that Stop is what asks for it).
+- **Dev image:** the Ubuntu `cindro-dev` image needs `libqt6sql6-sqlite`, or every DB-backed test and jarvisd
+  fail with "can not load requested driver 'QSQLITE'".
+- **Verify:** `coding-workers/tests`, `job_store_test`, `scripts/coding_worker_smoke.py --jarvisd
+  build/daemon/jarvisd` (real jarvisd + provider + fake CLIs; asserts every talker tool returns in < 5 s).

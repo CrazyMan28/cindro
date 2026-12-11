@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import hashlib
@@ -26,6 +27,8 @@ from .action_canon import action_hash
 
 _LOG = logging.getLogger(__name__)
 _MAX_FRAME = 2 * 1024 * 1024
+_MAX_QUEUED_EVENTS = 512
+_EVENT_INTERVAL = 0.025  # at most 40 events a second; Core accepts 50
 class OperationUncertain(RuntimeError):
     """An adapter could not verify the outcome of a dispatched operation."""
 
@@ -61,6 +64,11 @@ class Provider(Protocol):
     async def cancel(self, authorization: dict) -> bool:
         """Return True only if the adapter verified that the operation stopped."""
         ...
+
+    # Optional (protocol 1.1, when Core's accepted frame lists "events"):
+    #   attach(emit) is called once per connection; emit(dict) may be called from
+    #   any thread and sends {"type": "event", "event": ...} to Core.
+    #   detach() is called when the connection ends.
 
 
 def _b64(value: bytes) -> str:
@@ -360,6 +368,31 @@ async def serve_connection(url: str, identity: Identity, provider: Provider, jou
         if receipts := journal.receipts():
             await send({"type": "receipts", "receipts": receipts})
         tasks = [asyncio.create_task(advertise()), asyncio.create_task(receive())]
+        # Protocol 1.1: unsolicited events (e.g. a coding session's progress).
+        # Only when Core says it accepts them; an older Core closes on them.
+        attach = getattr(provider, "attach", None)
+        if attach is not None and "events" in (accepted.get("features") or []):
+            events: asyncio.Queue = asyncio.Queue(maxsize=_MAX_QUEUED_EVENTS)
+            loop = asyncio.get_running_loop()
+
+            def put(event: dict) -> None:
+                if events.full():
+                    with contextlib.suppress(asyncio.QueueEmpty):
+                        events.get_nowait()  # drop the oldest; snapshots repair the gap
+                events.put_nowait(event)
+
+            def emit(event: dict) -> None:
+                if isinstance(event, dict):
+                    loop.call_soon_threadsafe(put, event)
+
+            async def pump():
+                while True:
+                    event = await events.get()
+                    await send({"type": "event", "event": event})
+                    await asyncio.sleep(_EVENT_INTERVAL)
+
+            tasks.append(asyncio.create_task(pump()))
+            attach(emit)
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
@@ -372,6 +405,9 @@ async def serve_connection(url: str, identity: Identity, provider: Provider, jou
                 operation.canceled = await cancel(operation)
                 operation.task.cancel()
                 await asyncio.gather(operation.task, return_exceptions=True)
+            detach = getattr(provider, "detach", None)
+            if detach is not None:
+                detach()
             disconnected = getattr(provider, "disconnected", None)
             if disconnected is not None:
                 await disconnected()

@@ -105,6 +105,7 @@ fun ProactiveScreen(repo: JarvisRepository, onBack: () -> Unit, onConnectors: ()
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             error?.let { Text(it, color = JarvisPalette.Error, style = MaterialTheme.typography.bodySmall) }
+            ChiefSections(repo, cfg, tick) { method, params, confirm -> call(method, params, confirm) }
             Section("Mode") {
                 val m = mode
                 Text(

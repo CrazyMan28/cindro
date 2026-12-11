@@ -107,6 +107,17 @@ The `workspace.files` permission requires the device's existing Core file-lendin
 - A Core invocation contains a signed Action ID, bot, session, task, device, generation, exact tool and arguments, policy and lending revisions, schema pin and expiry. The device locally validates the signature and its current report. The Python SDK journals the operation before calling the adapter and refuses to execute a duplicate Action ID.
 - The Action Manager keeps work queued while the device is offline or busy. Once sent, work interrupted by a lost connection becomes uncertain. Reconnection sends authenticated journal receipts for recently completed operations. Core reconciles a receipt only if it matches the original dispatch digest, device and generation and access is still valid. The journal does not retain private result bodies. Unconfirmed operations stay uncertain.
 
+## Protocol version 1.1: provider events (additive)
+
+- Core's `accepted` frame carries `features: ["events"]`. Only then may a provider send
+  unsolicited `{"type":"event","event":{...}}` frames; an older Core closes the connection on an
+  unknown frame type, so the SDK (`serve_connection`) only enables them when advertised.
+- A provider opts in by implementing `attach(emit)` / `detach()`. `emit(event)` is thread-safe;
+  the SDK queues at most 512 events (dropping the oldest) and paces them.
+- Core accepts events only on the current generation of a provider whose report has an
+  environment that defines events (today: `coding`, see [CODING_WORKERS.md](CODING_WORKERS.md)),
+  drops frames over 16 KB or beyond 50 per second, and treats every field as untrusted data.
+
 ## Windows and Chrome boundaries
 
 The inventory environment probes Office installation. Document-level Office COM automation requires workspace-scoped authorization. Documents open read-only, and supported edits can be exported to a new approved path. Export never replaces a file at the destination. Real Windows control is tied to an active interactive Windows session and an exclusive task lease. The user consents to the visible desktop and clipboard. Bind the active window with `real_desktop_bind_window` before keyboard, pointer, spreadsheet and semantic UI operations. Pointer actions stay within that window, so use `window_activate` before switching apps. Resolve launch candidates with `app_list` and use the returned `app_ref`. Windows launches packaged apps or a direct executable under a machine installation directory. If Chrome disconnects during hand-back, native bot control stays paused until the enrolled profile reconnects and confirms quiescence. Desktop and browser actions require signed Core authorization and a current local lease.

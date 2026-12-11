@@ -161,6 +161,8 @@ qt_add_qml_module(cindro-sidebar
         qml/ContextMeter.qml
         qml/CommandCenter.qml
         qml/ProactiveCard.qml
+        qml/ChiefCard.qml
+        qml/ProactiveFeed.qml
         qml/ConnectionsCard.qml
         qml/DevicesCard.qml
         qml/BrowserPage.qml
@@ -180,6 +182,10 @@ qt_add_qml_module(cindro-sidebar
         qml/ToastHost.qml
         qml/StatusLine.qml
         qml/JobCard.qml
+        qml/CodingJobCard.qml
+        qml/CodingPermission.qml
+        qml/CodingBigView.qml
+        qml/CodingAgentsList.qml
         qml/SuggestedReplies.qml
         qml/BotFace.qml
         qml/BotAppearance.qml

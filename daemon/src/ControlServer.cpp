@@ -12419,8 +12419,11 @@ QString ControlServer::fireScheduledJob(const ScheduleRow &row)
     }
     // E15.06: briefing / recap / prep need no brain (they work with the laptop off).
     if (row.kind == QStringLiteral("briefing") || row.kind == QStringLiteral("recap") || row.kind == QStringLiteral("prep")) {
-        const QJsonObject b = runBriefing(row.kind);
-        return b.value(QStringLiteral("session_id")).toString();
+        // E46: the scheduled brief may open with a model-written lead; it is
+        // published into the executive's standing chat either way.
+        runBriefingWithLead(row.kind);
+        QString standingError;
+        return ensureStanding(QStringLiteral("exec"), &standingError);
     }
     // E14.04: a schedule that can't be admitted now (rate limit, expired auth,
     // no free non-interactive slot) is QUEUED instead of dropped; the queue
@@ -20258,6 +20261,17 @@ QJsonArray ControlServer::gatewayCatalog(const SessionRow &row, bool talker)
             for (const auto &t : flatDeviceTools(row))
                 rawTools.append(t);
         }
+    // Lane label (docs/CODING_WORKERS.md): a talker only gets tools that answer
+    // in a few seconds; everything a worker sees is worker-lane. Clients ignore
+    // `_meta`; scripts/coding_worker_smoke.py checks it.
+    const QString lane = talker ? QStringLiteral("talker") : QStringLiteral("worker");
+    for (qsizetype i = 0; i < rawTools.size(); ++i) {
+        QJsonObject t = rawTools.at(i).toObject();
+        QJsonObject meta = t.value(QStringLiteral("_meta")).toObject();
+        meta.insert(QStringLiteral("cindro/lane"), lane);
+        t.insert(QStringLiteral("_meta"), meta);
+        rawTools[i] = t;
+    }
     return rawTools;
 }
 
@@ -20344,8 +20358,11 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
     {
         QString jobText;
         bool jobError = false;
-        if (handleJobGatewayTool(*row, full, args, &jobText, &jobError))
-            return toolText(jobText, jobError);
+        bool jobDeferred = false;
+        // A coding agent on a laptop answers later; the tool call waits for it.
+        const auto jobLater = [reply, toolText](const QString &text, bool isError) { reply(toolText(text, isError)); };
+        if (handleJobGatewayTool(*row, full, args, &jobText, &jobError, jobLater, &jobDeferred))
+            return jobDeferred ? QJsonObject{} : toolText(jobText, jobError);
         if (isTalkerSession(sessionId))
             return toolText(QStringLiteral("You only have the conversation tools. Use start_job for work."), true);
         // A per-device tool: a listed name routes to the device it was listed

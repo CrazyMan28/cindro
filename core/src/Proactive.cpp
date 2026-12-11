@@ -575,9 +575,36 @@ QJsonObject BriefingBuilder::build(const BriefingInputs &in)
         iss << QStringLiteral("%1: %2").arg(v.toObject().value(QStringLiteral("repo")).toString(),
                                              v.toObject().value(QStringLiteral("title")).toString());
 
+    // E46: what the proactive filter held back, and what is still open.
+    QStringList mail;
+    for (const QJsonValue &v : in.mail) {
+        const QJsonObject e = v.toObject();
+        const QString summary = e.value(QStringLiteral("summary")).toString();
+        const QString subject = e.value(QStringLiteral("subject")).toString();
+        mail << QStringLiteral("%1: %2").arg(e.value(QStringLiteral("from")).toString(),
+                                              summary.isEmpty() || summary == subject ? subject : subject + QStringLiteral(" — ") + summary);
+    }
+    if (in.mailFyi > 0)
+        mail << QStringLiteral("%1 more that can wait (newsletters, receipts, notifications)").arg(in.mailFyi);
+    QStringList updates;
+    for (const QJsonValue &v : in.updates)
+        updates << v.toObject().value(QStringLiteral("title")).toString();
+    QStringList loops;
+    for (const QJsonValue &v : in.loops) {
+        const QJsonObject e = v.toObject();
+        const qint64 due = qint64(e.value(QStringLiteral("due")).toDouble());
+        loops << e.value(QStringLiteral("title")).toString()
+                     + (due > 0 ? QStringLiteral(" (due %1)").arg(QDateTime::fromMSecsSinceEpoch(due).toTimeZone(now.timeZone())
+                                                                         .toString(QStringLiteral("ddd HH:mm")))
+                                : QString());
+    }
+
     const bool evening = in.kind == QStringLiteral("recap") || in.kind == QStringLiteral("prep");
     section(evening ? QStringLiteral("Tomorrow") : QStringLiteral("Today"), cal);
     section(QStringLiteral("Needs you"), appr);
+    section(QStringLiteral("Mail"), mail);
+    section(QStringLiteral("While you were away"), updates);
+    section(QStringLiteral("Still open"), loops);
     section(evening ? QStringLiteral("Done today") : QStringLiteral("Done overnight"), done);
     section(QStringLiteral("Didn't work"), failed);
     section(QStringLiteral("CI"), ci);
@@ -593,6 +620,8 @@ QJsonObject BriefingBuilder::build(const BriefingInputs &in)
                                                                     : QStringLiteral("Good evening");
     const QString title = hello + (in.userName.isEmpty() ? QString() : QStringLiteral(", ") + in.userName);
     QStringList text{title + QStringLiteral(" — ") + now.toString(QStringLiteral("dddd d MMMM"))};
+    if (!in.lead.trimmed().isEmpty())
+        text << QString() << in.lead.trimmed();
     for (const QJsonValue &v : sections) {
         const QJsonObject s = v.toObject();
         text << QString() << s.value(QStringLiteral("title")).toString();
