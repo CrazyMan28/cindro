@@ -118,7 +118,8 @@ QString rasterPreview(const QByteArray &base64, int maxEncodedSize)
 
 } // namespace
 
-QString Bridge::formatChatMarkdown(const QString &markdown, const QColor &linkColor) const
+QString Bridge::formatChatMarkdown(const QString &markdown, const QColor &linkColor,
+                                  const QColor &codeBackground, const QColor &codeInk) const
 {
     constexpr int maxDisplayChars = 12000;
     QTextDocument document;
@@ -179,6 +180,42 @@ QString Bridge::formatChatMarkdown(const QString &markdown, const QColor &linkCo
             cursor.setCharFormat(it->format);
         else
             cursor.insertText(it->replacement, it->format);
+    }
+    // The prototype's code styling: fenced blocks as a quiet mono panel, inline
+    // code on a tinted chip. Only when the caller passes the palette.
+    if (codeBackground.isValid()) {
+        QList<Rewrite> codeRuns;
+        QList<int> fencedBlocks;
+        for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
+            const bool fenced = block.blockFormat().hasProperty(QTextFormat::BlockCodeFence)
+                || block.blockFormat().hasProperty(QTextFormat::BlockCodeLanguage);
+            if (fenced)
+                fencedBlocks.push_back(block.position());
+            for (auto it = block.begin(); !it.atEnd(); ++it) {
+                const QTextFragment fragment = it.fragment();
+                QTextCharFormat format = fragment.charFormat();
+                if (!fenced && !format.fontFixedPitch())
+                    continue;
+                if (!fenced)
+                    format.setBackground(codeBackground);
+                if (codeInk.isValid())
+                    format.setForeground(codeInk);
+                codeRuns.push_back({fragment.position(), fragment.length(), format, {}});
+            }
+        }
+        for (const int position : fencedBlocks) {
+            QTextCursor cursor(&document);
+            cursor.setPosition(position);
+            QTextBlockFormat bf = cursor.blockFormat();
+            bf.setBackground(codeBackground);
+            cursor.setBlockFormat(bf);
+        }
+        for (const auto &run : codeRuns) {
+            QTextCursor cursor(&document);
+            cursor.setPosition(run.start);
+            cursor.setPosition(run.start + run.length, QTextCursor::KeepAnchor);
+            cursor.setCharFormat(run.format);
+        }
     }
     if (markdown.size() > maxDisplayChars) {
         QTextCursor cursor(&document);

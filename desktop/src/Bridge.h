@@ -588,7 +588,9 @@ public:
     Q_INVOKABLE void onboarding(const QString &method, const QVariantMap &params = {});
     Q_INVOKABLE void watchOnboarding(const QString &sessionId);
     Q_INVOKABLE void onboardingHistory(int sinceSeq);
-    Q_INVOKABLE QString formatChatMarkdown(const QString &markdown, const QColor &linkColor) const;
+    Q_INVOKABLE QString formatChatMarkdown(const QString &markdown, const QColor &linkColor,
+                                           const QColor &codeBackground = QColor(),
+                                           const QColor &codeInk = QColor()) const;
     Q_INVOKABLE void loadChatAttachment(const QString &sessionId, const QString &fileId);
     Q_INVOKABLE void sendOnboarding(const QString &text);
     Q_INVOKABLE void stopOnboarding();

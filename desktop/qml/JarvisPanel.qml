@@ -53,6 +53,8 @@ Item {
     }
     // Talker jobs for this chat (jobs.list + job.changed), for the status line.
     property var chatJobs: []
+    // The job the status line opened (expanded in Detailed mode).
+    property string openJobId: ""
     // The running turn's latest tool status (classic bots) for the status line.
     property string turnStatus: ""
     function refreshJobs() {
@@ -1380,6 +1382,33 @@ Item {
         anchors.bottomMargin: 16
         spacing: 12
 
+        // ===== Offline banner (the prototype's .offline) ======================
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: offlineText.implicitHeight + 16
+            visible: !bridge.connected
+            radius: 10
+            color: Tokens.redDim
+            Rectangle {
+                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                height: 1
+                color: Qt.rgba(Tokens.red.r, Tokens.red.g, Tokens.red.b, 0.3)
+            }
+            Text {
+                id: offlineText
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: parent.left; anchors.right: parent.right
+                anchors.leftMargin: 16; anchors.rightMargin: 16
+                text: qsTr("Can't reach Cindro core. Messages you send will go out when it's back.")
+                color: Tokens.light ? Tokens.red : "#ffc2c4"
+                font.family: Theme.fontSans
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+            }
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: offlineText.text
+        }
+
         // ===== Sub-header: status line + model picker ========================
         RowLayout {
             Layout.fillWidth: true
@@ -2035,7 +2064,7 @@ Item {
 
                         BotFace {
                             Layout.alignment: Qt.AlignHCenter
-                            size: 132
+                            size: 80
                             bodyName: panel.botBody
                             color: Qt.color(panel.botColour)
                             state: bridge.connected ? "idle" : "offline"
@@ -2044,11 +2073,10 @@ Item {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
                             text: bridge.connected ? qsTr("How can I help?") : qsTr("Connecting to Cindro")
-                            color: Theme.accentBright
-                            font.family: Theme.fontDisplay
-                            font.pixelSize: 17
+                            color: Tokens.fg
+                            font.family: Theme.fontSans
+                            font.pixelSize: Tokens.typeH2Size
                             font.weight: Font.DemiBold
-                            font.letterSpacing: Theme.trackMid
                         }
                         Text {
                             Layout.fillWidth: true
@@ -2057,10 +2085,20 @@ Item {
                             text: bridge.connected
                                   ? qsTr("Send a message to start a conversation.")
                                   : qsTr("Your conversation will be available when the connection returns.")
-                            color: Theme.textFaint
+                            color: Tokens.mut
                             font.family: Theme.fontSans
                             font.pixelSize: 13
                             lineHeight: 1.35
+                        }
+                        // starter chips (.sugg), same component as a talker's replies
+                        SuggestedReplies {
+                            Layout.fillWidth: true
+                            visible: bridge.connected
+                            replies: [qsTr("What can you do?"), qsTr("What's on my plate today?"), qsTr("Check my devices")]
+                            onPicked: function(text) {
+                                inputArea.text = text
+                                panel.submit()
+                            }
                         }
 
                         // TODAY // BRIEFING — skills.today digest, refreshed on connect.
@@ -2086,14 +2124,15 @@ Item {
                             required property int index
                             width: parent.width
                             spacing: 12
-                            Rectangle { width: 30; height: 30; radius: 12; color: Theme.surfaceStrong }
+                            Rectangle { width: 30; height: 30; radius: 12; color: Tokens.s2; clip: true; Shimmer {} }
                             Column {
                                 width: parent.width - 52
                                 spacing: 8
-                                Rectangle { width: 82; height: 10; radius: 5; color: Theme.surfaceStrong }
+                                Rectangle { width: 82; height: 10; radius: 5; color: Tokens.s2; clip: true; Shimmer {} }
                                 Rectangle {
                                     width: parent.width * (index % 2 ? 0.61 : 0.8)
-                                    height: 12; radius: 6; color: Theme.surface
+                                    height: 12; radius: 6; color: Tokens.s2; clip: true
+                                    Shimmer {}
                                 }
                             }
                         }
@@ -2156,6 +2195,25 @@ Item {
             }
         }
 
+        // ---- Detailed: one card per running job (Duet's Tasks tab, inline) ----
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: panel.compact ? 0 : 14
+            Layout.rightMargin: panel.compact ? 0 : 14
+            spacing: 6
+            visible: Theme.detailedChat && panel.chatJobs.length > 0
+            Repeater {
+                model: Theme.detailedChat ? panel.chatJobs : []
+                delegate: JobCard {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    job: modelData
+                    expanded: modelData.id === panel.openJobId
+                    onStopRequested: function(jobId) { bridge.jobsCall("jobs.cancel", { "id": jobId }) }
+                }
+            }
+        }
+
         // ---- the status line (docs/TALKER_WORKER.md › UI) ---------------------
         // One live row while anything runs: the chat's talker jobs, or the classic
         // turn's latest tool status. Tapping a job opens Detailed mode.
@@ -2170,6 +2228,7 @@ Item {
             botBody: panel.botBody
             botColour: Qt.color(panel.botColour)
             onOpened: function(jobId) {
+                panel.openJobId = jobId || ""
                 if (!Theme.detailedChat) bridge.setUiPrefs({ "detail": "detailed" })
             }
         }
@@ -2375,7 +2434,7 @@ Item {
                     id: micWrap
                     Layout.alignment: Qt.AlignBottom
                     Layout.bottomMargin: 2
-                    width: 38; height: 38
+                    width: 34; height: 34
                     readonly property bool recording: bridge.recordingState === "recording"
                     readonly property bool transcribing: bridge.recordingState === "transcribing"
                     visible: bridge.voiceAvailable()
@@ -2397,13 +2456,12 @@ Item {
                     }
                     Rectangle {
                         anchors.fill: parent
-                        radius: 19
+                        radius: 17
+                        // the prototype's ghost mic: no fill or border at rest
                         color: micWrap.recording ? Theme.dangerDim
-                               : (micMa.containsMouse ? Theme.surfaceStrong : Theme.surface)
-                        border.width: 1
-                        border.color: micWrap.recording ? Theme.danger
-                                      : micWrap.transcribing ? Theme.accent
-                                      : (micMa.containsMouse ? Theme.accentDim : Theme.hairlineSoft)
+                               : (micMa.containsMouse ? Tokens.s3 : "transparent")
+                        border.width: micWrap.recording || micWrap.transcribing ? 1 : 0
+                        border.color: micWrap.recording ? Theme.danger : Theme.accent
                         Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
 
                         // transcribing spinner ring
@@ -2463,7 +2521,7 @@ Item {
                 Rectangle {
                     Layout.alignment: Qt.AlignBottom
                     Layout.bottomMargin: 6
-                    visible: panel.busy && !sendWrap.stop
+                    visible: (panel.busy || panel.chatJobs.length > 0) && !sendWrap.stop
                     Layout.preferredWidth: 32; Layout.preferredHeight: 32; radius: 16
                     color: stopMa.containsMouse ? Theme.danger : "transparent"
                     border.width: 1
@@ -2481,7 +2539,7 @@ Item {
                         onClicked: panel.stopTurn()
                     }
                     ToolTip.visible: stopMa.containsMouse
-                    ToolTip.text: "Stop the current turn"
+                    ToolTip.text: panel.chatJobs.length ? qsTr("Stop the running work") : qsTr("Stop the current turn")
                 }
 
                 // glowing circular send button — becomes a red STOP button while the
@@ -2494,26 +2552,19 @@ Item {
                     // Busy with an EMPTY composer -> the button stops the turn. Busy with
                     // text typed -> it SENDS (the daemon queues it behind the running
                     // turn), and the separate stop button beside it stays available.
-                    readonly property bool stop: panel.busy && inputArea.text.trim().length === 0
+                    readonly property bool stop: (panel.busy || panel.chatJobs.length > 0) && inputArea.text.trim().length === 0
                                                  && panel.pendingImages.length === 0
                     property bool ready: stop || (bridge.connected && inputArea.text.trim().length > 0)
 
                     Rectangle {  // halo (only while Stop is available)
                         visible: sendWrap.stop
                         anchors.centerIn: parent
-                        width: 48; height: 48; radius: 24
+                        width: 42; height: 42; radius: 21
                         color: "transparent"
-                        border.color: sendWrap.stop ? Theme.danger : Theme.accentGlow
-                        border.width: 2
-                        opacity: sendWrap.ready ? 0.55 : 0.0
-                        Behavior on opacity { NumberAnimation { duration: 160 } }
-                        // pulse the halo while stopping is available, to read as "live"
-                        SequentialAnimation on scale {
-                            running: sendWrap.stop
-                            loops: Animation.Infinite
-                            NumberAnimation { from: 0.9; to: 1.1; duration: 700; easing.type: Easing.InOutSine }
-                            NumberAnimation { from: 1.1; to: 0.9; duration: 700; easing.type: Easing.InOutSine }
-                        }
+                        border.color: Theme.danger
+                        border.width: 4
+                        opacity: sendWrap.ready ? 0.22 : 0.0
+                        Behavior on opacity { NumberAnimation { duration: Theme.animatedDuration(200) } }
                     }
                     Rectangle {
                         id: sendCircle
@@ -2566,6 +2617,17 @@ Item {
                     }
                 }
             }
+        }
+        // the prototype's hint under the composer: where this chat runs
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            visible: !panel.compact && bridge.connected && text.length > 0
+            text: bridge.serverLabel.length ? qsTr("Runs on %1 · Enter to send, Shift+Enter for a new line").arg(bridge.serverLabel) : ""
+            color: Tokens.faint
+            font.family: Theme.fontSans
+            font.pixelSize: 12
+            elide: Text.ElideRight
         }
     }
 
@@ -3154,7 +3216,10 @@ Item {
     // Cancel the model mid-turn (Stop button). Sends session.cancel and clears the
     // in-flight state locally so the composer flips back to the send arrow at once.
     function stopTurn() {
-        bridge.cancelSession()
+        // Stop also ends this chat's running jobs (a talker's workers).
+        for (var i = 0; i < panel.chatJobs.length; ++i)
+            bridge.jobsCall("jobs.cancel", { "id": panel.chatJobs[i].id })
+        if (panel.busy || !panel.chatJobs.length) bridge.cancelSession()
         panel.freezeThinkingRow()
         panel.busy = false
         panel.thinking = false
