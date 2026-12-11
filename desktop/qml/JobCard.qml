@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import CindroSidebar
 
 // Detailed-mode job card (docs/TALKER_WORKER.md › UI). Header: title, state chip,
 // m:ss timer, device chip. Expanding fetches jobs.get and lists the job's steps
@@ -37,7 +38,7 @@ Rectangle {
         card.loading = card.steps.length === 0
         bridge.jobsCall("jobs.get", { "id": card.job.id, "last": 40 })
     }
-    function text(v) {
+    function shown(v) {
         if (v === undefined || v === null) return ""
         var s = typeof v === "string" ? v : JSON.stringify(v, null, 1)
         return s.length > 1500 ? s.substring(0, 1500) + "\n…" : s
@@ -132,7 +133,7 @@ Rectangle {
                 : card.active ? (card.job.status || "") : (card.job.error || card.job.result || "")
             color: card.needsYou ? Tokens.amber : Tokens.mut
             font.family: Theme.fontSans
-            font.pixelSize: 12.5
+            font.pixelSize: 13
             wrapMode: Text.Wrap
             maximumLineCount: card.expanded ? 6 : 2
             elide: Text.ElideRight
@@ -156,7 +157,7 @@ Rectangle {
             text: qsTr("No steps yet.")
             color: Tokens.faint
             font.family: Theme.fontSans
-            font.pixelSize: 12.5
+            font.pixelSize: 13
         }
         ColumnLayout {
             Layout.fillWidth: true
@@ -211,7 +212,7 @@ Rectangle {
                                     text: step.modelData.status || step.modelData.tool || ""
                                     color: Tokens.fg
                                     font.family: Theme.fontSans
-                                    font.pixelSize: 12.5
+                                    font.pixelSize: 13
                                     elide: Text.ElideRight
                                     Layout.maximumWidth: parent.width * 0.55
                                 }
@@ -236,11 +237,11 @@ Rectangle {
                                 Layout.topMargin: 6
                                 Layout.bottomMargin: 4
                                 spacing: 2
-                                visible: card.text(modelData[1]).length > 0
+                                visible: card.shown(modelData[1]).length > 0
                                 Text { text: modelData[0]; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11 }
                                 Text {
                                     Layout.fillWidth: true
-                                    text: card.text(modelData[1])
+                                    text: card.shown(modelData[1])
                                     color: "#c9c9cf"
                                     font.family: Theme.fontMono
                                     font.pixelSize: Tokens.typeMonoSize

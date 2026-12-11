@@ -33,13 +33,13 @@ TextEdit {
         width: 7
         height: 15
         color: Tokens.fg
-        property bool on: true
-        opacity: on || Motion.reduced ? 1 : 0
+        property bool lit: true
+        opacity: lit || Motion.reduced ? 1 : 0
         Timer {
             interval: Tokens.motionCaretBlink / 2
             repeat: true
             running: caret.visible && !Motion.reduced
-            onTriggered: caret.on = !caret.on
+            onTriggered: caret.lit = !caret.lit
         }
     }
 
