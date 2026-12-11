@@ -148,6 +148,73 @@ data class SuggestionSlot(val messageId: String? = null, val replies: List<Strin
     }
 }
 
+/**
+ * An ask_user question card (talker or job worker) as `question.asked` / `question.list`
+ * carry it. [jobId] is empty when the talker itself asked. Answered with `question.answer`.
+ */
+data class ChatQuestion(
+    val id: String,
+    val sessionId: String,
+    val question: String,
+    val options: List<String> = emptyList(),
+    val jobId: String = "",
+    val title: String = "",
+    val createdAt: Long = 0,
+) {
+    companion object {
+        fun from(o: JsonObject?): ChatQuestion? {
+            if (o == null) return null
+            val id = o.str("question_id")?.takeIf { it.isNotBlank() } ?: return null
+            val question = o.str("question")?.takeIf { it.isNotBlank() } ?: return null
+            return ChatQuestion(
+                id = id,
+                sessionId = o.str("session_id").orEmpty(),
+                question = question,
+                options = o.get("options")?.takeIf { it.isJsonArray }?.asJsonArray
+                    ?.mapNotNull { e -> e.takeIf { it.isJsonPrimitive }?.asString?.takeIf(String::isNotBlank) }
+                    ?.take(SuggestionSlot.MAX).orEmpty(),
+                jobId = o.str("job_id").orEmpty(),
+                title = o.str("title").orEmpty(),
+                createdAt = o.get("created_at")?.takeIf { it.isJsonPrimitive }
+                    ?.let { runCatching { it.asDouble.toLong() }.getOrNull() } ?: 0L,
+            )
+        }
+
+        /** The `questions` array of a `question.list` result, kept to [sessionId]. */
+        fun listFrom(result: JsonObject?, sessionId: String): List<ChatQuestion> =
+            result?.get("questions")?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.mapNotNull { it.takeIf(JsonElement::isJsonObject)?.asJsonObject?.let(::from) }
+                ?.filter { it.sessionId == sessionId }
+                ?.sortedBy { it.createdAt }
+                .orEmpty()
+
+        private fun JsonObject.str(key: String): String? =
+            get(key)?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }
+    }
+}
+
+/** A pushed question joins [open] (same id: replaced in place); other chats' questions are ignored. */
+fun questionsAfterAsked(open: List<ChatQuestion>, asked: ChatQuestion, sessionId: String): List<ChatQuestion> =
+    if (asked.sessionId != sessionId) open
+    else (open.filterNot { it.id == asked.id } + asked).sortedBy { it.createdAt }
+
+/**
+ * A `question.list` snapshot taken while pushes kept arriving: questions pushed meanwhile
+ * ([asked]) stay, and ones resolved meanwhile ([resolvedIds]) do not come back from an older snapshot.
+ */
+fun mergeQuestionSnapshot(
+    snapshot: List<ChatQuestion>,
+    asked: List<ChatQuestion>,
+    resolvedIds: Set<String>,
+): List<ChatQuestion> =
+    (snapshot.filterNot { s -> asked.any { it.id == s.id } } + asked)
+        .filterNot { it.id in resolvedIds }
+        .sortedBy { it.createdAt }
+
+/** `question.resolved` (answered here or elsewhere, or its asker ended): the card goes away. */
+fun questionsAfterResolved(open: List<ChatQuestion>, id: String): List<ChatQuestion> =
+    open.filterNot { it.id == id }
+
 /** `suggested_replies` from a message event: strings only, blank ones dropped, at most 4. */
 fun parseSuggestedReplies(fields: JsonObject): List<String> =
     fields.get("suggested_replies")?.takeIf { it.isJsonArray }?.asJsonArray

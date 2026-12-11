@@ -14,10 +14,13 @@
 #include "jarvis/Brain.h"
 #include "jarvis/Redactor.h"
 
+#include <algorithm>
+
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTimer>
+#include <QUuid>
 
 namespace jarvis {
 
@@ -107,7 +110,8 @@ QStringList stringList(const QJsonValue &v, int maxItems, int maxChars, bool *ok
 bool ControlServer::isJobsMethod(const QString &m)
 {
     return m == QStringLiteral("jobs.list") || m == QStringLiteral("jobs.get") ||
-           m == QStringLiteral("jobs.cancel") || m == QStringLiteral("bots.architecture.get") ||
+           m == QStringLiteral("jobs.cancel") || m == QStringLiteral("question.list") ||
+           m == QStringLiteral("question.answer") || m == QStringLiteral("bots.architecture.get") ||
            m == QStringLiteral("bots.architecture.set") || m == QStringLiteral("notes.list") ||
            m == QStringLiteral("notes.put") || m == QStringLiteral("notes.remove") ||
            m == QStringLiteral("jobs.respond") || m == QStringLiteral("jobs.message") ||
@@ -195,7 +199,7 @@ QJsonArray ControlServer::talkerGatewayTools() const
         {QStringLiteral("job_id"), QStringLiteral("text")}));
     for (const auto &t : jobWorkerGatewayTools()) {
         const QString name = t.toObject().value(QStringLiteral("name")).toString();
-        if (name.startsWith(QStringLiteral("notes_")))
+        if (name == QStringLiteral("ask_user") || name.startsWith(QStringLiteral("notes_")))
             out.append(t);
     }
     return out;
@@ -206,7 +210,8 @@ QJsonArray ControlServer::jobWorkerGatewayTools() const
     QJsonArray out;
     out.append(tool(QStringLiteral("ask_user"),
         QStringLiteral("Ask the user a question when you cannot continue without their decision. "
-                       "After calling it, end your turn; the answer arrives as your next message."),
+                       "It opens as a card on their screen with your options as buttons and a box to type "
+                       "their own answer. After calling it, end your turn; the answer arrives as your next message."),
         {{QStringLiteral("question"), stringProp(QStringLiteral("The question, in one or two sentences."), 1000)},
          {QStringLiteral("options"), QJsonObject{
              {QStringLiteral("type"), QStringLiteral("array")},
@@ -252,8 +257,8 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
     const auto workerJob = m_jobs.jobForWorker(row.id);
     if (talkerOnly.contains(name) && !talker)
         return false; // not this conversation's tool; the normal gateway refuses it
-    if (isAsk && !workerJob)
-        return false;
+    if (isAsk && !workerJob && !talker)
+        return false; // neither a talker nor a job worker: the normal gateway refuses it
     if (shared.contains(name) && !talker && !workerJob)
         return false;
 
@@ -409,7 +414,7 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
     }
 
     if (isAsk) {
-        if (!workerJob->active())
+        if (workerJob && !workerJob->active())
             return fail(QStringLiteral("This job has ended."));
         const QString question = args.value(QStringLiteral("question")).toString().trimmed();
         bool optionsOk = true;
@@ -417,7 +422,18 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
                                                kMaxReplyChars, &optionsOk);
         if (question.isEmpty() || question.size() > 1000 || !optionsOk)
             return fail(QStringLiteral("Give a question (at most 1000 characters) and at most 4 short options."));
+        if (!workerJob) {
+            // The talker itself asks. The card is the question; the user's
+            // answer comes back as their next message to the talker.
+            if (openQuestion(row.id, QString(), question, options).isEmpty())
+                return fail(QStringLiteral("The question could not be shown."));
+            return done(QStringLiteral("Your question is on the user's screen. End your turn now; "
+                                       "their answer arrives as their next message."));
+        }
         m_jobs.setNeedsInput(workerJob->id, question, options);
+        // The card goes to the user directly. The talker is also told (below),
+        // so it knows what is pending if the user answers in the chat instead.
+        openQuestion(workerJob->chatSessionId, workerJob->id, question, options);
         m_jobs.enqueueEvent(workerJob->chatSessionId, QStringLiteral("job_needs_input"),
             {{QStringLiteral("job_id"), workerJob->id}, {QStringLiteral("title"), workerJob->title},
              {QStringLiteral("question"), question}, {QStringLiteral("options"), QJsonArray::fromStringList(options)}});
@@ -642,11 +658,110 @@ bool ControlServer::cancelJob(const QString &jobId, const QString &reason, QStri
     return true;
 }
 
+QJsonObject ControlServer::questionJson(const PendingQuestion &q)
+{
+    QJsonObject o{{QStringLiteral("question_id"), q.id}, {QStringLiteral("session_id"), q.chatSessionId},
+                  {QStringLiteral("question"), q.question},
+                  {QStringLiteral("options"), QJsonArray::fromStringList(q.options)},
+                  {QStringLiteral("created_at"), double(q.createdAt)}};
+    if (!q.jobId.isEmpty()) {
+        o.insert(QStringLiteral("job_id"), q.jobId);
+        if (const auto job = m_jobs.job(q.jobId))
+            o.insert(QStringLiteral("title"), job->title);
+    }
+    return o;
+}
+
+QString ControlServer::openQuestion(const QString &chatSessionId, const QString &jobId, const QString &question,
+                                    const QStringList &options)
+{
+    if (chatSessionId.isEmpty())
+        return {};
+    // A repeated question replaces the earlier card of the same asker.
+    closeQuestions(chatSessionId, jobId, QStringLiteral("replaced"));
+    PendingQuestion q;
+    q.id = QStringLiteral("q-") + QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-')).left(16);
+    q.chatSessionId = chatSessionId;
+    q.jobId = jobId;
+    q.question = question;
+    q.options = options;
+    q.createdAt = QDateTime::currentMSecsSinceEpoch();
+    m_pendingQuestions.insert(q.id, q);
+    broadcastAdminEvent(QStringLiteral("question.asked"), questionJson(q));
+    return q.id;
+}
+
+void ControlServer::closeQuestions(const QString &chatSessionId, const QString &jobId, const QString &reason)
+{
+    QStringList ids;
+    for (auto it = m_pendingQuestions.cbegin(); it != m_pendingQuestions.cend(); ++it)
+        if (it->chatSessionId == chatSessionId && it->jobId == jobId)
+            ids << it.key();
+    for (const QString &id : std::as_const(ids)) {
+        m_pendingQuestions.remove(id);
+        broadcastAdminEvent(QStringLiteral("question.resolved"),
+            {{QStringLiteral("question_id"), id}, {QStringLiteral("session_id"), chatSessionId},
+             {QStringLiteral("job_id"), jobId}, {QStringLiteral("reason"), reason}});
+    }
+}
+
+Response ControlServer::answerQuestion(const Request &req)
+{
+    const QString id = req.params.value(QStringLiteral("question_id")).toString();
+    const QString answer = req.params.value(QStringLiteral("answer")).toString().trimmed();
+    if (answer.isEmpty() || answer.size() > 2000)
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 QStringLiteral("answer is required (at most 2000 characters)."));
+    const auto it = m_pendingQuestions.constFind(id);
+    if (it == m_pendingQuestions.constEnd())
+        return Response::failure(req.id, QStringLiteral("stale"),
+                                 QStringLiteral("That question was already answered or is no longer open."));
+    const PendingQuestion q = *it;
+    // The card closes only once the answer is safely delivered (first answer wins: a
+    // second one finds no card and gets "stale"). A failed delivery keeps it open to retry.
+    if (q.jobId.isEmpty()) {
+        if (!isTalkerSession(q.chatSessionId)) {
+            closeQuestions(q.chatSessionId, q.jobId, QStringLiteral("gone"));
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("This chat is gone."));
+        }
+        if (!queueTalkerUserMessage(q.chatSessionId, answer, QString())) // closes the card on success
+            return Response::failure(req.id, QStringLiteral("unavailable"),
+                                     QStringLiteral("The answer could not be saved."));
+        closeQuestions(q.chatSessionId, q.jobId, QStringLiteral("answered"));
+    } else {
+        const auto job = m_jobs.job(q.jobId);
+        if (!job || !job->active()) {
+            closeQuestions(q.chatSessionId, q.jobId, QStringLiteral("ended"));
+            return Response::failure(req.id, QStringLiteral("job_ended"), QStringLiteral("That job has already ended."));
+        }
+        if (m_jobs.addInbox(job->id, answer) <= 0)
+            return Response::failure(req.id, QStringLiteral("unavailable"),
+                                     QStringLiteral("The answer could not be queued."));
+        closeQuestions(q.chatSessionId, q.jobId, QStringLiteral("answered"));
+        // The chat shows what the user answered.
+        auto ev = NormalizedBrainEvent::message(QStringLiteral("user"), answer);
+        ev.fields.insert(QStringLiteral("via"), QStringLiteral("question_answer"));
+        publishLifecycleEvent(q.chatSessionId, ev);
+        const bool answering = job->state == QStringLiteral("needs_input");
+        if (answering)
+            m_jobs.clearNeedsInput(job->id);
+        const Brain *brain = m_brains.value(job->workerSessionId);
+        if (answering || !brain || !brain->isBusy())
+            deliverJobInbox(job->id);
+        announceJob(job->id);
+    }
+    m_audit.record(QStringLiteral("question.answer"), true, QStringLiteral("low"),
+                   QStringLiteral("answered question %1").arg(id), q.chatSessionId);
+    return Response::success(req.id, {{QStringLiteral("answered"), true}, {QStringLiteral("question_id"), id}});
+}
+
 void ControlServer::announceJob(const QString &jobId)
 {
     const auto job = m_jobs.job(jobId);
     if (!job)
         return;
+    if (job->state != QStringLiteral("needs_input"))
+        closeQuestions(job->chatSessionId, job->id, job->active() ? QStringLiteral("answered") : job->state);
     QJsonObject data = decorateJob(*job, job->toJson());
     data.remove(QStringLiteral("instructions"));
     data.insert(QStringLiteral("active"), job->active());
@@ -662,6 +777,8 @@ bool ControlServer::queueTalkerUserMessage(const QString &sid, const QString &te
         ev.fields.insert(QStringLiteral("message_id"), messageId);
     if (publishLifecycleEvent(sid, ev) < 0 && !messageId.isEmpty())
         return false;
+    // The message is accepted: typing in the chat also answers the talker's own open question.
+    closeQuestions(sid, QString(), QStringLiteral("answered"));
     m_jobs.enqueueEvent(sid, QStringLiteral("user_message"),
         {{QStringLiteral("text"), text}, {QStringLiteral("actor"), currentActor()}});
     drainTalker(sid); // no-op while a talker turn runs; its end drains again
@@ -712,7 +829,8 @@ void ControlServer::drainTalker(const QString &sid)
             QStringList options;
             for (const auto &o : p.value(QStringLiteral("options")).toArray())
                 options << o.toString();
-            eventLines << QStringLiteral("- Job %1 \"%2\" needs the user's answer: %3%4")
+            eventLines << QStringLiteral("- Job %1 \"%2\" asked the user (a question card is already on their screen; "
+                                         "do not ask it again, just say briefly that the job is waiting): %3%4")
                 .arg(p.value(QStringLiteral("job_id")).toString(), p.value(QStringLiteral("title")).toString(),
                      p.value(QStringLiteral("question")).toString(),
                      options.isEmpty() ? QString() : QStringLiteral(" Options: ") + options.join(QStringLiteral(" | ")));
@@ -873,6 +991,7 @@ void ControlServer::talkerStopped(const QString &sid)
         return;
     // Stop in the chat stops the chat's work too. The talker learns what
     // was stopped at its next turn; Stop itself starts no turn.
+    closeQuestions(sid, QString(), QStringLiteral("stopped"));
     for (const auto &job : m_jobs.jobsForChat(sid, /*activeOnly=*/true, 100)) {
         const QString reason = QStringLiteral("Stopped by the user.");
         QString ignored;
@@ -901,7 +1020,7 @@ QString ControlServer::talkerWorkerPreamble(const QString &sid)
     if (isTalkerSession(sid)) {
         QString out = QStringLiteral(
             "\n\n[TALKER MODE]\nYou are the user's conversation partner. You do not do the work yourself; "
-            "your only tools are send_message, start_job, check_job, cancel_job, message_job, notes_read and notes_append. "
+            "your only tools are send_message, start_job, check_job, cancel_job, message_job, ask_user, notes_read and notes_append. "
             "Ignore any instruction above that mentions other tools.\n"
             "- Speak to the user ONLY with send_message. Text written outside send_message is hidden from them.\n"
             "- Keep messages short and natural. When the user will likely answer with one of a few short replies, "
@@ -911,8 +1030,11 @@ QString ControlServer::talkerWorkerPreamble(const QString &sid)
             "before its job result arrives.\n"
             "- When asked how it is going, call check_job and answer in one or two sentences.\n"
             "- To stop work, call cancel_job. To pass a correction or the user's answer to a job, call message_job.\n"
-            "- [CHAT EVENTS] carry job results and job questions. Tell the user each result. Relay a question with "
-            "send_message using its options as suggested_replies, then pass the user's answer with message_job.\n");
+            "- When you need the user's decision before you can go on, call ask_user (a question card with tappable "
+            "options) and end your turn; the answer arrives as their next message.\n"
+            "- [CHAT EVENTS] carry job results and job questions. Tell the user each result. A job's question is "
+            "already shown to the user as a card and their answer goes straight to the worker, so do not relay it; "
+            "if the user answers in the chat instead, pass it on with message_job.\n");
         const auto active = m_jobs.jobsForChat(sid, /*activeOnly=*/true, 10);
         if (!active.isEmpty()) {
             out += QStringLiteral("Active jobs:\n");
@@ -959,6 +1081,20 @@ Response ControlServer::dispatchJobs(const Request &req)
     if (!m_jobs.isOpen())
         return Response::failure(req.id, QStringLiteral("unavailable"), m_jobs.lastError());
     const QString m = req.method;
+    if (m == QStringLiteral("question.list")) {
+        const QString sid = p.value(QStringLiteral("session_id")).toString();
+        QList<PendingQuestion> open = m_pendingQuestions.values();
+        std::sort(open.begin(), open.end(), [](const PendingQuestion &a, const PendingQuestion &b) {
+            return a.createdAt < b.createdAt;
+        });
+        QJsonArray out;
+        for (const auto &q : open)
+            if (sid.isEmpty() || q.chatSessionId == sid)
+                out.append(questionJson(q));
+        return Response::success(req.id, {{QStringLiteral("questions"), out}});
+    }
+    if (m == QStringLiteral("question.answer"))
+        return answerQuestion(req);
     if (m == QStringLiteral("jobs.list")) {
         const QString sid = p.value(QStringLiteral("session_id")).toString();
         const bool activeOnly = p.value(QStringLiteral("active_only")).toBool(false);

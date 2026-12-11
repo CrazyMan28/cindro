@@ -50,14 +50,40 @@ construction:
 | `check_job{job_id?}` | state, status line, elapsed time, last steps, latest output (all active jobs by default) |
 | `cancel_job{job_id}` | stops the worker and marks the job cancelled |
 | `message_job{job_id, text}` | adds a correction or extra information to the job inbox |
+| `ask_user{question, options?}` | opens a question card for the user; their answer arrives as their next message |
 | `notes_read` / `notes_append` | shared notes |
 
 Free text the talker writes outside `send_message` is shown only in Detailed
 mode.
 
-Workers additionally get `ask_user{question, options?}`, which sets the job to
-`needs_input` and queues a `job_needs_input` event; the talker relays it with
-the options as reply chips.
+Workers get the same `ask_user{question, options?}`. It sets the job to
+`needs_input` and opens a question card for the user (see Question cards). The
+talker is also sent a `job_needs_input` event so it knows what is pending, but
+it is told not to repeat the question.
+
+## Question cards
+
+`ask_user` from the talker or from a worker opens a **question card** in the
+chat on every app (desktop, phone): the question, one button per option (at
+most 4) and a box for the user's own words. It is a plain question, not an
+approval: no fingerprint, and typed text is just an answer. Approvals stay on
+the approval registry (`approval.request` / `approval.respond`).
+
+- The daemon keeps the open questions in memory (`ControlServer::m_pendingQuestions`):
+  one open card per asker (the talker, or one job). A new question from the same
+  asker replaces the old card.
+- Answering (`question.answer`) closes the card on every app (first answer wins;
+  a late one gets `stale`) and routes the answer to whoever asked:
+  - a **worker's** question: into the job's inbox, like `message_job`. The job
+    leaves `needs_input`, the worker gets it at once, and the chat shows the
+    user's answer as a bubble (`via: "question_answer"`);
+  - the **talker's** question: as the user's next message to the talker.
+- The card also closes without an answer when the job leaves `needs_input`
+  (the talker passed the answer on with `message_job`, the job ended, was
+  cancelled or failed), when the user presses Stop, and, for the talker's own
+  question, when the user types in the chat instead.
+- Questions are not persisted: a daemon restart drops open cards. Workers do
+  not survive a restart either (their jobs fail on boot).
 
 ## Status field
 
@@ -116,7 +142,13 @@ As built:
 - `job.changed` admin event (desktop and phones): the job row without its
   instructions, plus `active`. Its `status` is the live status line and
   `started` the timer origin; a job that is no longer `active` clears the line.
+- `question.asked{question_id, session_id, job_id?, title?, question, options, created_at}`
+  and `question.resolved{question_id, session_id, job_id, reason}` admin events
+  (desktop and phones).
 - RPCs (user clients only, never engine or gateway tokens):
+  `question.list{session_id?}` (open cards, oldest first; apps call it on every
+  connect), `question.answer{question_id, answer}` (at most 2000 characters;
+  the phone tier is action, not biometric),
   `jobs.list{session_id?, active_only?}`, `jobs.get{id, last?}` (with steps),
   `jobs.cancel{id}`, `bots.architecture.get{id}`,
   `bots.architecture.set{id, architecture: "talker"|"classic"}` (every bot is a talker
@@ -159,7 +191,7 @@ As built:
 - `start_job` binds the job to its worker before the worker's first turn is
   sent, so that turn already has the `[WORKER]` preamble and the worker tools.
 - Messages to a worker (`message_job`) are delivered at its next turn boundary;
-  an answer to `ask_user` is delivered at once.
+  an answer to `ask_user` (card or `message_job`) is delivered at once.
 
 ## UI
 

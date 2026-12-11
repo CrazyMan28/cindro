@@ -239,6 +239,21 @@ class JarvisRepository(
         client.request("jobs.cancel", Params.of("id" to id)).orThrow()
     }
 
+    /** `question.asked` pushes: an ask_user question card (talker or job worker). */
+    val questionAsked: SharedFlow<JsonObject> get() = client.questionAsked
+
+    /** `question.resolved` pushes: the question id whose card should go away. */
+    val questionResolved: SharedFlow<String> get() = client.questionResolved
+
+    /** `question.list` → `{questions:[...]}` for [sessionId]. */
+    suspend fun listQuestions(sessionId: String): JsonObject =
+        client.request("question.list", Params.of("session_id" to sessionId)).orThrow()
+
+    /** Answer a question card with a tapped option or typed text. */
+    suspend fun answerQuestion(questionId: String, answer: String) {
+        client.request("question.answer", Params.of("question_id" to questionId, "answer" to answer)).orThrow()
+    }
+
     // ---- CLI coding workers (docs/CODING_WORKERS.md › Contract for the apps) ------
     /** Answers a CLI job's open permission prompt (the job card's Allow / Deny). */
     suspend fun respondJob(id: String, allow: Boolean, message: String? = null) {
@@ -1102,7 +1117,7 @@ class JarvisRepository(
             "memory.get", "memory.revisions", "memory.timeline", "memory.usage", "memory.compactions",
             "memory.expand", "memory.life", "memory.bots", "context.budget", "history.expand",
             "skills.list", "skills.get", "skills.today",
-            "jobs.list", "jobs.get", "coding.agents" -> Tier.READ
+            "jobs.list", "jobs.get", "coding.agents", "question.list" -> Tier.READ
 
             "session.create", "session.send", "session.cancel", "session.delete",
             "task.queue", "push.register", "voice.stt", "voice.tts",

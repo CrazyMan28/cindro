@@ -172,6 +172,12 @@ class DeviceClient(
     private val _jobEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 32)
     val jobEvents: SharedFlow<JsonObject> = _jobEvents.asSharedFlow()
 
+    /** `question.asked` / `question.resolved`: a talker's or worker's ask_user card. */
+    private val _questionAsked = MutableSharedFlow<JsonObject>(extraBufferCapacity = 32)
+    val questionAsked: SharedFlow<JsonObject> = _questionAsked.asSharedFlow()
+    private val _questionResolved = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val questionResolved: SharedFlow<String> = _questionResolved.asSharedFlow()
+
     // CLI coding workers (docs/CODING_WORKERS.md): `coding.changed` {device_id} and
     // `coding.install` {device_id, agent, state, message?} as (event, data). Own flow for
     // the same reason as jobEvents: modelEvents listeners refresh on unknown events.
@@ -476,6 +482,15 @@ class DeviceClient(
             ActionRecord.parseEvent(obj)?.let { applyAction(it); return }
             if (obj.stringField("event") == "job.changed") {
                 obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.let { _jobEvents.tryEmit(it) }
+                return
+            }
+            if (obj.stringField("event") == "question.asked") {
+                obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.let { _questionAsked.tryEmit(it) }
+                return
+            }
+            if (obj.stringField("event") == "question.resolved") {
+                obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.stringField("question_id")
+                    ?.takeIf { it.isNotBlank() }?.let { _questionResolved.tryEmit(it) }
                 return
             }
             val codingEvent = obj.stringField("event").orEmpty()
