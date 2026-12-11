@@ -38,12 +38,16 @@ RUN cmake -S /src/daemon -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_T
     && rm -rf /build
 
 # --- the coding provider (same venv recipe as packaging/install.sh) -------------
+# Its Python deps come from the distro, so the image build needs no PyPI access.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3-cryptography python3-websockets python3-hatchling \
+    && rm -rf /var/lib/apt/lists/*
 COPY packaging/coding-provider-install.sh /src/packaging/coding-provider-install.sh
 COPY computer-use/computer_use_mcp/__init__.py computer-use/computer_use_mcp/device_provider.py \
      computer-use/computer_use_mcp/action_canon.py /src/computer-use/computer_use_mcp/
 COPY coding-workers /src/coding-workers
 RUN . /src/packaging/coding-provider-install.sh \
-    && coding_provider_venv /src /opt/cindro/coding-venv \
+    && CODING_VENV_SYSTEM_PACKAGES=1 coding_provider_venv /src /opt/cindro/coding-venv \
     && python3 /src/coding-workers/fakes/install_fakes.py /opt/cindro/fake-bin
 
 ARG NPM_CLIS=""
