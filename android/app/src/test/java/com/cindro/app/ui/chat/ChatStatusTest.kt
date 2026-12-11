@@ -149,6 +149,16 @@ class ChatStatusTest {
         assertEquals(listOf("a"), jobs.map { it.id })
     }
 
+    @Test
+    fun snapshotKeepsChangesThatArrivedDuringTheFetch() {
+        // The list was read before "a" finished and "c" started.
+        val snapshot = listOf(job("a", status = "old"), job("b", status = "b"))
+        val changes = listOf(job("a", state = "done", active = false), job("c", status = "new"))
+        val merged = mergeJobSnapshot(snapshot, changes, "s1")
+        assertEquals(listOf("b", "c"), merged.map { it.id })
+        assertEquals(snapshot, mergeJobSnapshot(snapshot, emptyList(), "s1"))
+    }
+
     // ------------------------------------------------------------ suggested replies
 
     @Test

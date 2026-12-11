@@ -384,7 +384,8 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
         const QString body = args.value(QStringLiteral("text")).toString().trimmed();
         if (title.isEmpty() || body.isEmpty())
             return fail(QStringLiteral("title and text are required."));
-        if (Redactor::redact(body) != body || MemoryStore::looksLikeCredential(body))
+        if (Redactor::redact(body) != body || MemoryStore::looksLikeCredential(body)
+            || Redactor::redact(title) != title || MemoryStore::looksLikeCredential(title))
             return fail(QStringLiteral("Notes cannot hold credentials or secrets."));
         const auto bot = botRowOf(row.id);
         const QString by = bot ? bot->name : row.id;
@@ -920,8 +921,16 @@ Response ControlServer::dispatchJobs(const Request &req)
     if (m == QStringLiteral("jobs.cancel")) {
         QString error;
         const QString id = p.value(QStringLiteral("id")).toString();
-        if (!cancelJob(id, QStringLiteral("Stopped by the user."), &error))
+        const auto before = m_jobs.job(id);
+        const QString reason = QStringLiteral("Stopped by the user.");
+        if (!cancelJob(id, reason, &error))
             return Response::failure(req.id, QStringLiteral("not_found"), error);
+        // Like talkerStopped: the talker learns what was stopped at its next
+        // turn, even when the Stop came from a job card while it was idle.
+        if (before && before->active() && isTalkerSession(before->chatSessionId))
+            m_jobs.enqueueEvent(before->chatSessionId, QStringLiteral("job_result"),
+                {{QStringLiteral("job_id"), id}, {QStringLiteral("title"), before->title},
+                 {QStringLiteral("state"), QStringLiteral("cancelled")}, {QStringLiteral("error"), reason}});
         return Response::success(req.id, {{QStringLiteral("cancelled"), true}, {QStringLiteral("id"), id}});
     }
     if (m == QStringLiteral("bots.architecture.get") || m == QStringLiteral("bots.architecture.set")) {
@@ -960,7 +969,8 @@ Response ControlServer::dispatchJobs(const Request &req)
         const QString body = p.value(QStringLiteral("body")).toString();
         if (title.isEmpty())
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("title is required"));
-        if (MemoryStore::looksLikeCredential(body))
+        if (Redactor::redact(body) != body || MemoryStore::looksLikeCredential(body)
+            || Redactor::redact(title) != title || MemoryStore::looksLikeCredential(title))
             return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("Notes cannot hold credentials."));
         const QString id = m_jobs.putNote(p.value(QStringLiteral("id")).toString(), title, body, QStringLiteral("user"));
         if (id.isEmpty())

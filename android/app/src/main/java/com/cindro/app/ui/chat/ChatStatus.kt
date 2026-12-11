@@ -71,6 +71,11 @@ fun applyJobChange(jobs: List<ChatJob>, job: ChatJob, sessionId: String): List<C
     return if (job.active) rest + job else rest
 }
 
+/** A `jobs.list` snapshot with the `job.changed` rows that arrived during the fetch
+ *  folded on top, in arrival order, so a slow list never undoes a live update. */
+fun mergeJobSnapshot(snapshot: List<ChatJob>, changes: List<ChatJob>, sessionId: String): List<ChatJob> =
+    changes.fold(snapshot) { jobs, job -> applyJobChange(jobs, job, sessionId) }
+
 /** What the status line shows. [startedMs] is the timer origin (0 = no timer). */
 data class StatusLineState(
     val shown: Boolean,
