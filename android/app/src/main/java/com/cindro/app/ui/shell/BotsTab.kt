@@ -1,6 +1,5 @@
 package com.cindro.app.ui.shell
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,9 +12,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,8 +46,12 @@ import com.cindro.app.ui.brains.providerName
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotFace
 import com.cindro.app.ui.face.FaceSpecLoader
-import com.cindro.app.ui.theme.LocalAppearance
-import androidx.compose.animation.core.tween
+import com.cindro.app.ui.face.parseFaceColor
+import com.cindro.app.ui.design.CindroIcon
+import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.design.Seg
+import com.cindro.app.ui.design.cindroColors
+import com.cindro.app.ui.design.shimmer
 import androidx.compose.ui.platform.LocalContext
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -74,10 +79,14 @@ fun BotSwitcher(repo: JarvisRepository, selected: String, onSelect: (String) -> 
     ) {
         bots.sortedWith(compareBy<Bot> { it.id !in pins }.thenBy { it.kind != "executive" }).forEach { bot ->
             val selectedBot = selected == bot.id
+            // Prototype PhChat header: the selected face gets a 1.5dp ring in the bot's own
+            // colour; the others keep the space with a transparent ring so nothing shifts.
+            val ring = if (selectedBot) parseFaceColor(bot.colour)?.let { Color(it) } ?: JarvisPalette.TextSecondary
+                else Color.Transparent
             Box(
-                Modifier.border(1.dp, if (selectedBot) JarvisPalette.TextSecondary else JarvisPalette.Outline, RoundedCornerShape(24.dp))
+                Modifier.border(1.5.dp, ring, CircleShape)
                     .clickable(onClickLabel = "Talk to ${bot.name}") { onSelect(bot.id) }
-                    .padding(5.dp),
+                    .padding(2.dp),
             ) {
                 BotFace(body = bot.body, color = bot.colour, personality = bot.personality,
                     state = bot.faceState, size = 30.dp, name = bot.name)
@@ -196,7 +205,16 @@ fun BotPanelDialog(
         BotModelSheet(repo, bot.id, bot.name, onDismiss = onDismiss)
     } else {
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = JarvisPalette.BackgroundElevated) {
+        val c = cindroColors()
+        // The prototype .bp-sheet: r28 top corners, a 38x4 line2 grab handle, .55 scrim.
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheet,
+            shape = RoundedCornerShape(topStart = DesignTokens.radiusSheet.dp, topEnd = DesignTokens.radiusSheet.dp),
+            containerColor = c.s1,
+            scrimColor = Color.Black.copy(alpha = DesignTokens.tintSheetScrim),
+            dragHandle = { SheetHandle() },
+        ) {
             BotPanelSheet(
                 repo = repo,
                 b = bot,
@@ -232,7 +250,6 @@ private fun BotPanelSheet(
     val context = LocalContext.current
     val faceSpec = remember(context) { FaceSpecLoader.spec(context) }
     val state = faceSpec.resolveState(b.faceState)
-    val motion = LocalAppearance.current.duration(160)
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             BotFace(body = face?.s("body")?.ifBlank { null } ?: b.body, color = face?.s("colour")?.ifBlank { null } ?: b.colour,
@@ -241,17 +258,14 @@ private fun BotPanelSheet(
             Text((if (b.kind == "executive") "Executive" else "Specialist") + " · " + faceSpec.label(state),
                 color = JarvisPalette.TextFaint, fontSize = 12.sp)
             onUnpin?.let { SmallPill("Unpin", it) }
-            Row(Modifier.background(JarvisPalette.Surface, RoundedCornerShape(99.dp)).padding(3.dp)) {
-                listOf("activity" to "Activity", "tasks" to "Tasks", "library" to "Library").forEach { (k, l) ->
-                    val bg by animateColorAsState(if (tab == k) JarvisPalette.Accent else Color.Transparent,
-                        animationSpec = tween(motion), label = "seg")
-                    Text(l, color = if (tab == k) JarvisPalette.OnAccent else JarvisPalette.TextSecondary, fontSize = 12.sp,
-                        modifier = Modifier.background(bg, RoundedCornerShape(99.dp)).clickable { tab = k }.padding(horizontal = 12.dp, vertical = 6.dp))
-                }
-            }
+            Seg(listOf("activity" to "Activity", "tasks" to "Tasks", "library" to "Library"), tab, { tab = it })
         }
         val pp = p
-        if (pp == null) { Text(if (error) "Couldn’t load the bot panel." else "Loading…", color = JarvisPalette.TextFaint, fontSize = 13.sp); return@Column }
+        if (pp == null) {
+            if (error) Text("Couldn’t load the bot panel.", color = JarvisPalette.TextFaint, fontSize = 13.sp)
+            else PanelSkeleton()
+            return@Column
+        }
         when (tab) {
             "activity" -> {
                 val sugg = pp.a("suggestions").mapNotNull { it.takeIf { it.isJsonObject }?.asJsonObject }
@@ -318,7 +332,34 @@ private fun PanelRow(text: String, sub: String = "", chevron: Boolean = false, o
             Text(text, color = JarvisPalette.TextPrimary, fontSize = 13.sp)
             if (sub.isNotBlank()) Text(sub, color = JarvisPalette.TextFaint, fontSize = 12.sp)
         }
-        if (chevron) Text("›", color = JarvisPalette.TextFaint)
+        if (chevron) CindroIcon("right", 14.dp, JarvisPalette.TextFaint)
+    }
+}
+
+/** The sheet's grab handle: 38x4dp in line2, centred. */
+@Composable
+private fun SheetHandle() {
+    Box(
+        Modifier.padding(top = 10.dp, bottom = 12.dp).size(width = 38.dp, height = 4.dp)
+            .background(cindroColors().line2, CircleShape),
+    )
+}
+
+/** While bots.panel loads: shimmering placeholder rows in the PanelRow shape. */
+@Composable
+private fun PanelSkeleton() {
+    val c = cindroColors()
+    val shape = RoundedCornerShape(12.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(0.35f, 1f, 1f, 0.3f, 1f).forEachIndexed { i, w ->
+            val label = w < 0.5f
+            Box(
+                Modifier.padding(top = if (label && i > 0) 4.dp else 0.dp)
+                    .fillMaxWidth(w).height(if (label) 10.dp else 42.dp)
+                    .background(if (label) c.s3 else c.s2, shape)
+                    .shimmer(shape = shape),
+            )
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 package com.cindro.app.ui.canvas
 
-import android.widget.Toast
+import com.cindro.app.ui.design.Toasts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -115,12 +115,11 @@ fun CanvasScreen(viewModel: CanvasViewModel, onBack: () -> Unit) {
                                 PinChip {
                                     val ok = WidgetPinHelper.pinToHome(
                                         context, item.id, item.specJson, item.title.ifBlank { "Cindro" })
-                                    Toast.makeText(
-                                        context,
+                                    Toasts.show(
                                         if (ok) "Confirm to add the widget to your home screen"
                                         else "Add it from your home-screen widget list",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
+                                        "grid",
+                                    )
                                 }
                             }
                             Spacer(Modifier.height(12.dp))
