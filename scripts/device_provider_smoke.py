@@ -68,8 +68,34 @@ FROZEN_CATALOG_CALL = r'''
                 action = invoke("remote__execute_tool", dict(supplied, tool="echo"))
                 response = "REMOTE_RESULT " + json.dumps(action)
 '''
+FLAT_DEVICE_CALL = r'''
+        if "FLAT_DEVICE_ECHO" in actual and "Cindro Core event delivery" not in actual:
+            import os, urllib.request
+            try:
+                url = next(arg.split("=", 1)[1].strip('"') for arg in sys.argv
+                           if arg.startswith("mcp_servers.cindro_gateway.url="))
+                def rpc(method, params):
+                    req = urllib.request.Request(url, data=json.dumps({"jsonrpc":"2.0", "id":1,
+                        "method":method, "params":params}).encode(), headers={"Content-Type":"application/json",
+                        "Authorization":"Bearer " + os.environ["CINDRO_GATEWAY_TOKEN"]})
+                    with urllib.request.urlopen(req, timeout=30) as reply:
+                        return json.load(reply)["result"]
+                listed = rpc("tools/list", {})["tools"]
+                names = [t["name"] for t in listed]
+                assert "victus_fixture__echo" in names, names
+                assert not any(n.startswith("remote__") for n in names), names
+                echo = next(t for t in listed if t["name"] == "victus_fixture__echo")
+                assert "status" in echo["inputSchema"]["required"], echo
+                assert "value" in echo["inputSchema"]["properties"], echo
+                result = rpc("tools/call", {"name": "victus_fixture__echo",
+                                            "arguments": {"status": "Echoing on the laptop", "value": "flat echo"}})
+                assert not result.get("isError"), result
+                response = "FLAT_RESULT " + result["content"][0]["text"]
+            except Exception as error:
+                response = "FLAT_ERROR " + repr(error)[:1500]
+'''
 PROVIDER = NATIVE_PROVIDER.replace("        emit(id=rid, result=result)",
-                                  FROZEN_CATALOG_CALL + "        emit(id=rid, result=result)")
+                                  FROZEN_CATALOG_CALL + FLAT_DEVICE_CALL + "        emit(id=rid, result=result)")
 
 
 def fixture_png():
@@ -489,6 +515,49 @@ async def exercise_one_pair_setup(daemon, admin, sid, phone):
         await other.close()
 
 
+async def exercise_job_device_tools(admin, phone, sid, auth, fixture):
+    """A talker's job worker calls a device tool by name: <device>__<tool>."""
+    assert (await admin.call("bots.architecture.set", {"id": "exec", "architecture": "talker"}))["architecture"] == "talker"
+    try:
+        names = await catalog(auth)
+        ok("start_job" in names and not any("__echo" in n for n in names),
+           "a talker lists only conversation tools, no device tools", sorted(names)[:8])
+        before = fixture.executions
+        status, reply = await asyncio.to_thread(mcp_request, auth, "tools/call", {"name": "start_job",
+            "arguments": {"title": "Echo on the laptop", "instructions": "FLAT_DEVICE_ECHO"}})
+        job_id = json.loads(reply["content"][0]["text"])["job_id"]
+        job = (await until(lambda: admin.call("jobs.get", {"id": job_id}),
+                           lambda r: r["job"]["worker_session_id"], timeout=20))["job"]
+        worker = job["worker_session_id"]
+
+        async def worker_text():
+            events = (await admin.call("session.history", {"session_id": worker}))["events"]
+            return " ".join(e["ev"].get("text", "") for e in events if e["ev"].get("role") == "assistant")
+        try:
+            text = await until(worker_text, lambda t: "FLAT_RESULT " in t or "FLAT_ERROR " in t, timeout=60)
+        except (AssertionError, AttributeError):
+            events = (await admin.call("session.history", {"session_id": worker}))["events"]
+            print("worker events:", [(e["ev"].get("kind"), str(e["ev"].get("text") or e["ev"].get("message") or "")[:200])
+                                     for e in events][-12:])
+            print("job:", await admin.call("jobs.get", {"id": job_id}))
+            print("session:", await admin.call("session.get", {"session_id": worker}))
+            raise
+        ok("FLAT_RESULT " in text, "the worker sees the device's tools by name and calls one directly", text[:300])
+        action = json.loads(text.split("FLAT_RESULT ", 1)[1].split("\n", 1)[0].strip())
+        ok(action.get("status") == "awaiting_approval" and fixture.executions == before,
+           "a per-device call still needs the bot's device approval before anything runs", action.get("status"))
+        assert "__error__" not in await phone.approve(action["approval_id"], session_id=worker)
+        outcome = await action_outcome(admin, action["action_id"])
+        ok(outcome["status"] == "completed" and "flat echo" in json.dumps(outcome) and
+           fixture.executions == before + 1,
+           "the approved call runs on the named device without a selected target", outcome.get("status"))
+        finished = await until(lambda: admin.call("jobs.get", {"id": job_id}),
+                               lambda r: not r["job"]["active"], timeout=60)
+        ok(finished["job"]["state"] == "done", "the job finishes after its device result", finished["job"]["state"])
+    finally:
+        await admin.call("bots.architecture.set", {"id": "exec", "architecture": "classic"})
+
+
 async def run(daemon):
     admin = await control(daemon)
     sid = await prepare_conversation(admin)
@@ -638,6 +707,7 @@ async def run(daemon):
         assert not (await call_raw(auth, "remote__list_tools"))["tools"]
         assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
         ok(True, "stable dispatcher preserves schema pins; target and personal-Core switches revoke provider authority and cancel queued approvals without revival")
+        await exercise_job_device_tools(admin, phone, sid, auth, fixture)
 
         capture_spec = next(tool for tool in (await studio())["environments"][0]["tools"] if tool["name"] == "capture_fixture")
         capture = await call_raw(auth, "remote__capture_fixture", target | {"schema_hash": capture_spec["schema_hash"],

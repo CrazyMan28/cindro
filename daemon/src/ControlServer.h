@@ -1377,6 +1377,15 @@ private:
     void revokeRemoteLeases(const QString &deviceId = {}, const QString &sessionId = {});
     QJsonArray remoteDeviceTools(const SessionRow &row);
     QJsonArray selectedRemoteDeviceTools(const SessionRow &row);
+    // Per-turn device tools (docs/TALKER_WORKER.md "Device tools"): every
+    // granted, online, pinned and lent device tool as <device>__<tool>.
+    struct FlatDeviceRoute { QString deviceId; QString environment; QString tool; };
+    std::optional<BotRow> deviceBotFor(const SessionRow &row);
+    QJsonArray flatDeviceTools(const SessionRow &row);
+    Response callFlatDeviceTool(const SessionRow &row, const QString &name, const QJsonObject &args,
+                                const std::function<void(const Response &)> &complete);
+    QHash<QString, QHash<QString, FlatDeviceRoute>> m_flatDeviceRoutes;
+    bool m_flatDeviceCall = false;
     void releaseRemoteTarget(const SessionRow &row);
     Decision decideRemoteDeviceOperation(const CanonicalAction &transport, const QString &sessionId,
                                          bool dryRun, bool *judgePending = nullptr);
@@ -2019,6 +2028,7 @@ public:
     void checkJobBudgets();
     bool cancelJob(const QString &jobId, const QString &reason, QString *error);
     void deliverJobInbox(const QString &jobId);
+    void failJob(const QString &jobId, const QString &error);
     // E21.02: the first-run conversation's resumable state (ControlServerOnboarding.cpp)
     static bool isOnboardingMethod(const QString &m);
     // E21.09: a bot's server workspace, synced both ways with a laptop folder.

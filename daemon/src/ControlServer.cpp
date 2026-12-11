@@ -4380,6 +4380,11 @@ void ControlServer::wakeParentForSubagent(const QString &childSid)
     // A talker's job worker reports into the chat's event queue instead.
     if (finishJobWorkerTurn(childSid))
         return;
+    // A worker that finished before start_job bound it to its job (a launch
+    // failure inside dispatch) must not wake the talker with a classic report:
+    // the job's error path fails it through the event queue instead.
+    if (row && !row->parentSessionId.isEmpty() && isTalkerSession(row->parentSessionId))
+        return;
     const QString parentSid = managed ? row->parentSessionId : m_subagentPendingWake.take(childSid);
     if (managed) {
         QJsonArray outcomes;
@@ -4495,9 +4500,12 @@ void ControlServer::onTurnFinished(const QString &sessionId)
     // A suspended Action retains its task's lease until the continuation.
     // Once the task has no outstanding work, hand the real device back even
     // if the model omitted its explicit end tool.
-    if (!m_actions.hasContinuationWork(sessionId))
+    if (!m_actions.hasContinuationWork(sessionId)) {
         if (const auto row = m_store.get(sessionId); row && !row->providerDeviceId.isEmpty())
             revokeRemoteLeases(row->providerDeviceId, sessionId);
+        else if (m_flatDeviceRoutes.contains(sessionId))
+            revokeRemoteLeases({}, sessionId); // per-device tools may hold leases on any device
+    }
     scheduleActionPump();
     // The user hit Stop: this turn-end is the cancellation itself, not completion.
     // Do NOT wake a parent, replay a held turn, auto-continue a goal, or resolve a
@@ -20234,9 +20242,12 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         const bool talker = isTalkerSession(sessionId);
         QJsonArray rawTools = talker ? talkerGatewayTools() : gatewayTools(sessionId);
         if (!talker && m_jobs.isOpen())
-            if (const auto job = m_jobs.jobForWorker(sessionId); job && job->active())
+            if (const auto job = m_jobs.jobForWorker(sessionId); job && job->active()) {
                 for (const auto &t : jobWorkerGatewayTools())
                     rawTools.append(t);
+                for (const auto &t : flatDeviceTools(*row))
+                    rawTools.append(t);
+            }
         QSet<QString> owners;
         for (const auto &tool : rawTools)
             if (ToolStatus::ownsStatus(tool.toObject()))
@@ -20276,6 +20287,19 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
             return toolText(jobText, jobError);
         if (isTalkerSession(sessionId))
             return toolText(QStringLiteral("You only have the conversation tools. Use start_job for work."), true);
+        if (full.contains(QStringLiteral("__")) && m_jobs.isOpen() && row->standingBotId.isEmpty())
+            if (const auto job = m_jobs.jobForWorker(sessionId); job && job->active() &&
+                (m_flatDeviceRoutes.value(sessionId).contains(full) || (flatDeviceTools(*row), m_flatDeviceRoutes.value(sessionId).contains(full)))) {
+                if (params.contains(QStringLiteral("arguments")) && !params.value(QStringLiteral("arguments")).isObject())
+                    return toolText(QStringLiteral("Tool arguments must be an object."), true);
+                const auto encode = [toolText](const Response &response) {
+                    return toolText(response.ok ? QString::fromUtf8(QJsonDocument(response.result).toJson(QJsonDocument::Compact))
+                        : response.errorCode + QStringLiteral(": ") + response.errorMessage, !response.ok);
+                };
+                const auto response = callFlatDeviceTool(*row, full, args,
+                    [reply, encode](const Response &result) { reply(encode(result)); });
+                return response.deferred ? QJsonObject{} : encode(response);
+            }
     }
     if (isManagedNativeWorker(*row) && !full.startsWith(QStringLiteral("native__")) &&
         !(full.startsWith(QStringLiteral("computer_use__")) && desktopBotForSession(*row)))
