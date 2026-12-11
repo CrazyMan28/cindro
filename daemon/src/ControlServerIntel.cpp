@@ -403,7 +403,7 @@ std::optional<ModelProfile> ControlServer::profileForNewSession(const QString &a
     }
     if (parentSid.isEmpty())
         if (auto row = m_team.bot(bot))
-            return profileForBot(*row);
+            return standingBotId.isEmpty() ? profileForBot(*row) : talkerProfileFor(*row);
     if (bot == QStringLiteral("exec"))
         role = QStringLiteral("executive");
     return m_modelProfiles.resolve(bot, role);
@@ -472,7 +472,7 @@ bool ControlServer::syncStandingModel(const QString &sid, QString *error)
     const QJsonValue stored = sessions.value(sid);
     const auto previous = m_sessionProfile.contains(sid)
         ? std::optional<ModelProfile>(m_sessionProfile.value(sid)) : ModelProfile::fromJson(stored.toObject());
-    const auto next = profileForBot(*bot);
+    const auto next = talkerProfileFor(*bot); // the talker role applies to talker bots
     const auto manual = stored.toObject().value(QStringLiteral("manual"));
     if (manual.isObject() && manual.toObject() == (next ? next->toJson() : QJsonObject()))
         return true;

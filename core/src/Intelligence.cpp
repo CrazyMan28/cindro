@@ -16,7 +16,8 @@ namespace jarvis {
 // ---- profiles ----------------------------------------------------------------------
 const QStringList &ProfileStore::roleKeys()
 {
-    static const QStringList k = {QStringLiteral("executive"), QStringLiteral("worker.default"), QStringLiteral("coding"),
+    static const QStringList k = {QStringLiteral("executive"), QStringLiteral("talker"), QStringLiteral("phone"),
+                                  QStringLiteral("worker.default"), QStringLiteral("coding"),
                                   QStringLiteral("review"), QStringLiteral("classifier"), QStringLiteral("escalation"),
                                   QStringLiteral("memory"), QStringLiteral("stt"), QStringLiteral("tts"),
                                   QStringLiteral("fallback.default")};

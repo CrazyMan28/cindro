@@ -688,8 +688,32 @@ private:
         qint64 answeredAt = 0;
         qint64 endedAt = 0;
         QStringList transcript;
+        QString agentSid;    // the phone agent's session for this call ("" = talker direct)
         QJsonObject toJson(const QString &botName) const;
     };
+    // The thin phone agent in front of the talker (docs/PHONE_CALLS_PLAN.md):
+    // one session per live call on the `phone` model role, with only say,
+    // check_job, hand_off and end_call. Real work goes to the talker's queue.
+    struct PhoneAgentState {
+        QString callId;
+        QString standingSid;
+        QStringList pending;    // caller lines not yet given to the agent
+        QStringList unhanded;   // caller lines since the last hand_off
+        QString lastText;       // the turn's plain reply, spoken if it never used say
+        bool said = false;
+        bool interrupted = false; // barge-in: the running turn's output is stale
+    };
+    QHash<QString, PhoneAgentState> m_phoneAgents; // agent session -> state
+    std::optional<ModelProfile> phoneAgentProfile(const QString &standingSid);
+    std::optional<ModelProfile> talkerProfileFor(const BotRow &bot) const;
+    QString startPhoneAgent(const QString &callId);
+    void stopPhoneAgent(const QString &callId);
+    void phoneAgentHear(const QString &callId, const QString &text);
+    void pumpPhoneAgent(const QString &agentSid);
+    QJsonArray phoneAgentGatewayTools() const;
+    bool handlePhoneAgentTool(const SessionRow &row, const QString &name, const QJsonObject &args,
+                              QString *text, bool *isError);
+    void notePhoneAgentEvent(const QString &sid, const NormalizedBrainEvent &ev);
     struct PendingPhoneDial {
         QString botId;
         QString sessionId;

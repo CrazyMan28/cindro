@@ -16055,6 +16055,7 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
     if (ev.kind == NormalizedBrainEvent::Kind::Message &&
         ev.fields.value(QStringLiteral("role")).toString() == QStringLiteral("assistant") && isTalkerSession(sessionId))
         ev.fields.insert(QStringLiteral("aside"), true);
+    notePhoneAgentEvent(sessionId, ev); // speaks a phone agent's plain-text reply
     noteFaceEvent(sessionId, ev);
     annotateToolEvent(sessionId, ev); // E13.07 activity label + E13.10 detail record
     recordJobEvent(sessionId, ev);
@@ -20259,6 +20260,8 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
 
 QJsonArray ControlServer::gatewayCatalog(const SessionRow &row, bool talker)
 {
+    if (m_phoneAgents.contains(row.id))
+        return phoneAgentGatewayTools(); // the phone agent: say, check_job, hand_off, end_call only
     QJsonArray rawTools = talker ? talkerGatewayTools() : gatewayTools(row.id);
     if (!talker && m_jobs.isOpen())
         if (const auto job = m_jobs.jobForWorker(row.id); job && job->active()) {
@@ -20327,7 +20330,7 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         const QJsonArray rawTools = gatewayCatalog(*row, talker);
         m_statusOwnerTools.insert(sessionId, statusOwners(rawTools));
         // Talker tools are conversation moves, not work: no status line.
-        const QJsonArray tools = talker ? rawTools : ToolStatus::injectAll(rawTools);
+        const QJsonArray tools = talker || m_phoneAgents.contains(sessionId) ? rawTools : ToolStatus::injectAll(rawTools);
         QJsonArray native;
         for (const auto &tool : tools) {
             const QString name = tool.toObject().value(QStringLiteral("name")).toString();
@@ -20361,6 +20364,12 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
             ToolStatus::take(callArgs);
     }
     const QJsonObject args = callArgs;
+    if (m_phoneAgents.contains(sessionId)) {
+        QString agentText;
+        bool agentError = false;
+        handlePhoneAgentTool(*row, full, args, &agentText, &agentError);
+        return toolText(agentText, agentError);
+    }
     {
         QString jobText;
         bool jobError = false;

@@ -126,20 +126,28 @@ async def run(daemon: Daemon, phone_port: int, logs: list):
     again = await desktop.call("phone.setup", {"action": "apply"})
     ok(read_env(env_path)["AGENT_TOKEN"] == env["AGENT_TOKEN"], "a second apply keeps strong tokens", again.get("note"))
 
-    # Start the real phone server on the generated settings (text-only audio).
-    with open(env_path, "a") as fh:
-        fh.write("MISTRAL_REAL_AUDIO=false\nDATABASE_URL=file:" + os.path.join(daemon.home, "phone.sqlite") + "\n")
-    log = open(os.path.join(daemon.home, "phone-server.log"), "ab")
-    server = subprocess.Popen(["node", "dist/main.js"], cwd=PHONE_SERVER, stdout=log, stderr=subprocess.STDOUT,
-                              env={"PATH": os.environ["PATH"], "HOME": daemon.home,
-                                   "AGENT_PHONE_ENV_FILE": env_path, "NO_PROXY": "*"})
-    logs.append(server)
-
+    # The daemon runs the phone server itself here (no systemd unit: the
+    # Windows path). MISTRAL_REAL_AUDIO=false comes from the daemon's env,
+    # which overrides phone.env, so typed call text stands in for speech.
+    ok(applied.get("managed") is True, "without a systemd unit the daemon runs the phone server", applied.get("managed"))
     status = await until(lambda: desktop.call("phone.setup", {"action": "status"}),
                          lambda s: any(b.get("online") for b in s.get("bots", [])), 60)
     bots = {b["bot_id"]: b for b in status.get("bots", [])}
     ok(bots.get("exec", {}).get("extension") == "101" and bots["exec"]["online"],
        "the daemon answers the exec's extension 101", status.get("bots"))
+
+    roles = await desktop.call("profile.list", {})
+    ok({"talker", "phone", "worker.default"} <= set(roles.get("roles", [])),
+       "talker, phone and worker models are separate roles", roles.get("roles"))
+    # The phone agent runs on the fake Codex here (no network to Mistral).
+    setp = await desktop.call("profile.set", {"profile": {"role_key": "phone", "provider": "codex",
+                                                          "model": "gpt-5.5"}, "force": True})
+    ok("__error__" not in setp, "the phone agent's provider and model can be set", setp)
+
+    settings = await desktop.call("phone.calls.settings", {"action": "get"})
+    lines = {b["bot_id"]: b for b in settings.get("bots", [])}
+    ok(settings.get("answer_calls") is True and lines.get("exec", {}).get("extension") == "101"
+       and lines["exec"]["enabled"], "call settings list the exec's line on ext 101", settings)
 
     standing = await desktop.call("bots.standing", {"id": "exec"})
     sid = standing["session_id"]
@@ -162,8 +170,32 @@ async def run(daemon: Daemon, phone_port: int, logs: list):
     ok(len(live) == 1 and live[0]["call_id"] == call_id and live[0]["state"] == "active"
        and live[0]["session_id"] == sid, "phone.calls.list shows the live call in the exec's chat", live)
 
+    agent_sid = live[0].get("agent_session_id", "") if live else ""
+    ok(bool(agent_sid), "a phone agent answers the call", live[:1])
+    await desktop.call("session.subscribe", {"session_ids": [sid, agent_sid]})
+
     await dev.send(type="call_message", callId=call_id, fromExtension="100", toExtension="101",
                    content="What is on my calendar today?", synthesize=False)
+    # The fake model answers in plain text: the phone agent speaks it.
+    first = await dev.wait(lambda f: f.get("type") == "call_message" and f.get("fromExtension") == "101"
+                           and f.get("content", "").startswith("reply"), 30)
+    ok(first is not None, "the phone agent answers on the call", first)
+    talker_heard = any(e.get("ev", {}).get("role") == "user" and "calendar" in e.get("ev", {}).get("text", "")
+                       for e in desktop.session_events(sid))
+    ok(not talker_heard, "small talk stays with the phone agent until it hands off")
+
+    aauth = await desktop.call("mcp.gateway.token", {"session_id": agent_sid})
+    status_code, atools = await mcp(aauth, "tools/list")
+    anames = sorted(t["name"] for t in atools["result"]["tools"])
+    ok(anames == ["check_job", "end_call", "hand_off", "say"], "the phone agent only has its four tools", anames)
+    status_code, r = await mcp(aauth, "tools/call", {"name": "say", "arguments": {"text": "Let me check."}})
+    said = await dev.wait(lambda f: f.get("type") == "call_message" and f.get("content") == "Let me check.")
+    ok(said is not None and not r["result"].get("isError"), "say speaks on the call", r)
+    status_code, r = await mcp(aauth, "tools/call", {"name": "start_job", "arguments": {"title": "x", "instructions": "y"}})
+    ok(r["result"].get("isError"), "the phone agent cannot start work itself", r)
+    status_code, r = await mcp(aauth, "tools/call", {"name": "hand_off",
+                                                    "arguments": {"request": "Read out today's calendar."}})
+    ok(not r["result"].get("isError"), "hand_off passes the request on", r)
 
     def user_said():
         for e in desktop.session_events(sid):
@@ -175,7 +207,7 @@ async def run(daemon: Daemon, phone_port: int, logs: list):
     if not heard:
         history = await desktop.call("session.history", {"session_id": sid})
         heard = "calendar today" in json.dumps(history)
-    ok(heard, "what the caller says becomes a user turn in the bot's chat")
+    ok(heard, "the caller's own words reach the talker's chat as their message")
 
     auth = await desktop.call("mcp.gateway.token", {"session_id": sid})
     status_code, listed_tools = await mcp(auth, "tools/list")
@@ -199,6 +231,22 @@ async def run(daemon: Daemon, phone_port: int, logs: list):
              if e.get("ev", {}).get("kind") == "chat_card" and e["ev"].get("card_type") == "call"]
     ok(cards and any("meetings" in line for line in cards[-1]["card"]["transcript"]),
        "the chat gets a call card with the transcript", cards[-1:] if cards else history.get("events", [])[-3:])
+
+    # --- call settings: a bot's line off refuses calls; answering off misses them
+    off = await desktop.call("phone.calls.settings", {"action": "set", "bot_id": "exec", "enabled": False})
+    ok(not [b for b in off.get("bots", []) if b["bot_id"] == "exec"][0]["enabled"], "a bot's phone line can be turned off")
+    nope = await desktop.call("phone.call.place", {"bot_id": "exec"})
+    ok("__error__" in nope, "a bot without a line cannot call", nope)
+    await desktop.call("phone.calls.settings", {"action": "set", "bot_id": "exec", "enabled": True})
+    await until(lambda: desktop.call("phone.calls.settings", {"action": "get"}),
+                lambda r: any(b["bot_id"] == "exec" and b["online"] for b in r.get("bots", [])), 20)
+    await desktop.call("phone.calls.settings", {"action": "set", "answer_calls": False})
+    await dev.send(type="dial", fromExtension="100", toExtension="101", reason="smoke2")
+    missed = await until(lambda: desktop.call("phone.calls.list", {}),
+                         lambda r: r.get("recent") and r["recent"][0].get("reason") == "smoke2", 15)
+    ok(missed.get("recent") and missed["recent"][0]["outcome"] == "missed",
+       "with answering off a call is recorded as missed", (missed.get("recent") or [None])[0])
+    await desktop.call("phone.calls.settings", {"action": "set", "answer_calls": True})
 
     # --- "Call me": the bot rings the user and opens with the reason
     placed = await desktop.call("phone.call.place", {"bot_id": "exec", "reason": "Your build finished."})
@@ -263,11 +311,17 @@ if __name__ == "__main__":
 
     async def main():
         port = free_port()
+        node = shutil.which("node")
         daemon = Daemon(binary, "cindro-phone-", fake_codex=FAKE_CODEX,
                         extra_env={"JARVIS_DEFAULT_BOT_ARCHITECTURE": "",
-                                   "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")})
+                                   "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", ""),
+                                   "JARVIS_PHONE_SERVER_DIR": PHONE_SERVER,
+                                   "MISTRAL_REAL_AUDIO": "false"})
         with open(os.path.join(daemon.cfg, "mistral_api_key"), "w") as fh:
             fh.write("test-mistral-key\n")
+        # The daemon starts the phone server with Node from its PATH.
+        daemon.extra_env["PATH"] = ":".join([os.path.join(daemon.home, "bin"), os.path.dirname(node),
+                                             "/usr/local/bin", "/usr/bin", "/bin"])
         with open(os.path.join(daemon.cfg, "phone.env"), "w") as fh:
             fh.write(f"SERVER_PORT={port}\n")
         os.chmod(os.path.join(daemon.cfg, "phone.env"), 0o600)
