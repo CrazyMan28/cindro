@@ -2075,7 +2075,7 @@ public:
                         const std::function<void(const QString &, bool)> &later, bool *deferred);
     bool messageCodingJob(const SessionRow &row, const JobRow &job, const QString &text, bool fromUser,
                           QString *reply, bool *isError, const std::function<void(const QString &, bool)> &later,
-                          bool *deferred);
+                          bool *deferred, std::optional<bool> decision = std::nullopt);
     void stopCodingSession(const JobRow &job, const QString &how);
     QJsonObject decorateJob(const JobRow &job, QJsonObject o) const;
     void recordJobEvent(const QString &sid, const NormalizedBrainEvent &ev);
