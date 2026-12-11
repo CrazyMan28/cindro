@@ -71,10 +71,12 @@ Item {
     }
     ParallelAnimation {
         id: appear
-        // the prototype msgIn: .45s on the spring curve
-        NumberAnimation { target: del; property: "opacity"; from: 0; to: 1; duration: Theme.animatedDuration(165); easing.type: Easing.OutCubic }
-        NumberAnimation { target: slide; property: "y"; from: 12; to: 0; duration: Theme.animatedDuration(230)
-                          easing.type: Easing.BezierSpline; easing.bezierCurve: [0.34, 1.56, 0.64, 1, 1, 1] }
+        // the prototype msgIn: .45s on the spring curve, rising 14px from .98
+        NumberAnimation { target: del; property: "opacity"; from: 0; to: 1; duration: Motion.base; easing.type: Easing.OutCubic }
+        NumberAnimation { target: slide; property: "y"; from: Motion.messageRise; to: 0; duration: Motion.message
+                          easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.spring }
+        NumberAnimation { target: del; property: "scale"; from: Motion.messageFrom; to: 1; duration: Motion.message
+                          easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.spring }
     }
 
     Loader {

@@ -161,21 +161,12 @@ Item {
         color: Tokens.bg
     }
 
+    // The prototype's `pgIn`: every page rises 10px from .995 over .42s on the
+    // ease curve. The voice stage still opens around its centre.
     function routeMotion(index) {
-        switch (index) {
-        case 1: return [12, 0, 1, 180]       // conversation enters along the rail
-        case 2: return [0, 0, 0.97, 210]     // voice stage opens around its center
-        case 3:
-        case 4: return [0, 0, 0.985, 185]    // desktop surface settles in place
-        case 5:
-        case 6: return [0, 8, 0.985, 190]    // cards rise into the canvas
-        case 9:
-        case 14: return [-8, 0, 1, 170]      // keep search and explorer aligned
-        case 13:
-        case 23: return [0, -9, 1, 155]      // recent activity arrives from above
-        case 22: return [10, 0, 1, 165]      // settings open beside their navigation
-        default: return [0, 6, 1, 165]
-        }
+        if (index === 2)
+            return [0, 0, Motion.reduced ? 1 : 0.97, Tokens.motionPage]
+        return [0, Motion.pageRise, Motion.pageFrom, Tokens.motionPage]
     }
 
     RowLayout {
@@ -246,7 +237,7 @@ Item {
                     Behavior on enterT {
                         NumberAnimation {
                             duration: Theme.animatedDuration(pageWrap.active ? pageWrap.motion[3] : 95)
-                            easing.type: Easing.OutCubic
+                            easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.ease
                         }
                     }
                     transform: [

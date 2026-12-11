@@ -28,7 +28,7 @@ Rectangle {
         width: 44; height: 44; radius: 12
         color: Tokens.s3
         visible: rail.topIndex >= 0
-        Behavior on y { NumberAnimation { duration: Theme.reducedMotion ? 0 : 450; easing.type: Easing.OutBack; easing.overshoot: 1.7 } }
+        Behavior on y { NumberAnimation { duration: Motion.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.spring } }
         Rectangle { x: -10; y: 12; width: 3; height: 20; radius: 1.5; color: Tokens.fg }
         Rectangle { anchors.fill: parent; radius: 12; color: "transparent"; border.width: 0
             Rectangle { anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter; width: parent.width - 8; height: 1; color: Qt.rgba(1, 1, 1, 0.06) } }
@@ -47,17 +47,17 @@ Rectangle {
             anchors.fill: parent
             radius: 12
             color: (ma.containsMouse && !rb.current) ? Tokens.s2 : "transparent"
-            Behavior on color { ColorAnimation { duration: 200 } }
+            Behavior on color { ColorAnimation { duration: Theme.animatedDuration(200) } }
         }
         Icon {
             anchors.centerIn: parent
             name: rb.icon
             size: 20
             color: (rb.current || ma.containsMouse) ? Tokens.fg : Tokens.faint
-            Behavior on color { ColorAnimation { duration: 200 } }
+            Behavior on color { ColorAnimation { duration: Theme.animatedDuration(200) } }
         }
-        scale: ma.containsMouse ? 1.06 : 1
-        Behavior on scale { NumberAnimation { duration: 250; easing.type: Easing.OutBack; easing.overshoot: 1.7 } }
+        scale: ma.containsMouse && !Motion.reduced ? 1.06 : 1
+        Behavior on scale { NumberAnimation { duration: Theme.animatedDuration(250); easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.spring } }
         Rectangle {
             visible: rb.badge > 0
             anchors.top: parent.top; anchors.right: parent.right
