@@ -17,6 +17,8 @@ Item {
                                                 .slice(0, 4)
     property bool spent: false
     onRepliesChanged: spent = false
+    // Static starter chips never change `replies`: re-arm when shown again.
+    onVisibleChanged: if (visible) spent = false
 
     visible: items.length > 0
     implicitHeight: visible ? flow.implicitHeight : 0

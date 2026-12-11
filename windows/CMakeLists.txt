@@ -369,7 +369,7 @@ foreach(_q IN LISTS _jarvis_qml)
     configure_file("${_q}" "${_dst}" COPYONLY)
     # Same in-module path the Linux build uses, so loadFromModule("CindroSidebar","Main") is identical.
     set_source_files_properties("${_dst}" PROPERTIES QT_RESOURCE_ALIAS "qml/${_qn}")
-    if(_qn STREQUAL "Theme.qml" OR _qn STREQUAL "Widgets.qml" OR _qn STREQUAL "Tokens.qml")
+    if(_qn STREQUAL "Theme.qml" OR _qn STREQUAL "Widgets.qml" OR _qn STREQUAL "Tokens.qml" OR _qn STREQUAL "Motion.qml")
         set_source_files_properties("${_dst}" PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
     endif()
     list(APPEND _jarvis_qml_copied "${_dst}")

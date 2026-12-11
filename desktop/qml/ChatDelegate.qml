@@ -926,11 +926,19 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             compact: false
-            readonly property bool announced: (bridge.pendingApprovals || []).some(a => a.id === del.approvalId)
-            sessionAsk: !announced
+            readonly property var pending: (bridge.pendingApprovals || []).find(a => a.id === del.approvalId) || null
+            // Frozen at creation: once the daemon announced this ask, resolving it
+            // (which drops it from pendingApprovals) must not turn the card back
+            // into a clickable session ask.
+            property bool wasAnnounced: false
+            Component.onCompleted: wasAnnounced = !!pending
+            onPendingChanged: if (pending) wasAnnounced = true
+            sessionAsk: !wasAnnounced && !pending
+            actionable: sessionAsk || !!pending
             ask: ({ "id": del.approvalId, "question": del.text, "risk": del.risk, "at": 0,
-                    "card": { "risk": del.risk, "choices": ["once", "standing", "deny"] },
-                    "waiting": (bridge.pendingApprovals || []).some(a => a.id === del.approvalId && a.waiting) })
+                    "card": pending && pending.card ? pending.card
+                          : { "risk": del.risk, "choices": ["once", "standing", "deny"] },
+                    "waiting": !!(pending && pending.waiting) })
             bot: ({ name: del.botName, body: del.botBody, colour: del.botColour })
             onSessionAnswered: function(decision) {
                 if (decision === "deny") del.deny(del.approvalId)
