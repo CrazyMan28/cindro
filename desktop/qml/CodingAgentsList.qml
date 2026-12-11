@@ -1,0 +1,251 @@
+import QtQuick
+import QtQuick.Layouts
+import CindroSidebar
+
+// Settings → Devices → Coding agents (and the first-run setup's optional step):
+// per laptop, Claude Code / Codex / Cursor with installed + version, signed in,
+// and Install / Sign in (docs/CODING_WORKERS.md › Installing a CLI from
+// Settings). The rows come from coding.agents; Install and Sign in run LOCALLY
+// through `cindro-coding-provider` (Bridge.runCodingProvider) because this app
+// runs on the laptop, so only THIS laptop's rows get the buttons. Progress lines
+// stream into the row; afterwards coding.agents is re-read.
+ColumnLayout {
+    id: ca
+    property bool demo: false
+    spacing: 10
+
+    property var devices: []
+    property bool loaded: false
+    property string loadError: ""
+    property string providerPath: ""
+    // "action:agent" -> {state: running|done|failed, line}
+    property var runs: ({})
+    // "device:agent" -> coding.install event (an install started through Core)
+    property var remoteInstalls: ({})
+
+    readonly property var agentNames: [["claude_code", "Claude Code"], ["codex", "Codex"], ["cursor", "Cursor"]]
+    readonly property string thisId: bridge.thisDeviceId()
+    readonly property string thisHost: String(bridge.thisHostName() || "").toLowerCase()
+
+    function isLocal(d) {
+        if (ca.demo) return d.device_id === "d1"
+        if (thisId.length) return d.device_id === thisId
+        var laptops = shown.filter(function (x) { return !x.placeholder })
+        return laptops.length === 1 || String(d.name || "").toLowerCase() === thisHost
+    }
+    // coding.agents, or — when no laptop reports yet — this laptop with all three
+    // agents unknown, so Install still works before the provider registers.
+    readonly property var shown: {
+        var src = ca.demo ? [
+            { device_id: "d1", name: "Victus laptop", online: true, agents: [
+                { agent: "claude_code", label: "Claude Code", installed: true, version: "2.1.4", signed_in: true },
+                { agent: "codex", label: "Codex", installed: true, version: "0.48.0", signed_in: false },
+                { agent: "cursor", label: "Cursor", installed: false, signed_in: false }] },
+            { device_id: "d3", name: "Office PC", online: false, agents: [
+                { agent: "claude_code", label: "Claude Code", installed: true, version: "2.0.9", signed_in: true }] }]
+            : ca.devices
+        if (src.length) return src
+        return [{ device_id: "", name: qsTr("This laptop"), online: true, placeholder: true,
+                  agents: ca.agentNames.map(function (a) { return { agent: a[0], label: a[1], unknown: true } }) }]
+    }
+
+    function load() {
+        ca.providerPath = ca.demo ? "/usr/bin/cindro-coding-provider" : bridge.codingProviderPath()
+        if (!ca.demo && bridge.connected) bridge.jobsCall("coding.agents", { "_tag": "coding-agents" })
+    }
+    function run(action, agent) {
+        if (ca.demo) return
+        var key = action + ":" + agent
+        var m = Object.assign({}, ca.runs)
+        m[key] = { state: "running", line: "" }
+        ca.runs = m
+        if (!bridge.runCodingProvider(action, agent) && !bridge.codingProviderRunning(action, agent)) {
+            // codingProviderFinished already said why (no provider); keep its message
+            if (ca.runs[key] && ca.runs[key].state === "running") {
+                var m2 = Object.assign({}, ca.runs)
+                m2[key] = { state: "failed", line: qsTr("Couldn't start cindro-coding-provider.") }
+                ca.runs = m2
+            }
+        }
+    }
+    function setRun(action, agent, patch) {
+        var key = action + ":" + agent
+        var m = Object.assign({}, ca.runs)
+        m[key] = Object.assign({}, m[key] || { state: "running", line: "" }, patch)
+        ca.runs = m
+    }
+    Component.onCompleted: load()
+    Connections {
+        target: bridge
+        function onConnectedChanged() { if (bridge.connected) ca.load() }
+        function onJobsResult(method, result, error) {
+            if (method !== "coding.agents" || !result || result._tag !== "coding-agents") return
+            ca.loaded = true
+            ca.loadError = error ? "" + error : ""
+            if (!error) ca.devices = result.devices || []
+        }
+        function onCodingChanged(deviceId) { ca.load() }
+        function onCodingInstall(data) {
+            var m = Object.assign({}, ca.remoteInstalls)
+            m[(data.device_id || "") + ":" + (data.agent || "")] = data
+            ca.remoteInstalls = m
+            if (data.state === "done" || data.state === "failed") ca.load()
+        }
+        function onCodingProviderLine(action, agent, line) { ca.setRun(action, agent, { line: line }) }
+        function onCodingProviderFinished(action, agent, ok, message) {
+            ca.setRun(action, agent, { state: ok ? "done" : "failed", line: ok ? "" : message })
+        }
+    }
+
+    Text {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        color: Tokens.mut
+        font.family: Theme.fontSans
+        font.pixelSize: 13
+        text: qsTr("Bots can start Claude Code, Codex or Cursor on your laptop as a job and stream it into Cindro. They never run on the server.")
+    }
+    Text {
+        Layout.fillWidth: true
+        visible: !ca.demo && ca.providerPath.length === 0
+        wrapMode: Text.Wrap
+        color: Tokens.amber
+        font.family: Theme.fontSans
+        font.pixelSize: 12
+        text: qsTr("Install Cindro coding provider first (packaging/install.sh)")
+    }
+    Text {
+        Layout.fillWidth: true
+        visible: ca.loadError.length > 0
+        wrapMode: Text.Wrap
+        color: Tokens.faint
+        font.family: Theme.fontSans
+        font.pixelSize: 12
+        text: qsTr("Couldn't read the laptops' coding agents: %1").arg(ca.loadError)
+    }
+
+    Repeater {
+        model: ca.shown
+        delegate: Rectangle {
+            id: dev
+            required property var modelData
+            readonly property bool local: ca.isLocal(modelData)
+            Layout.fillWidth: true
+            implicitHeight: devCol.implicitHeight
+            radius: 14
+            color: Tokens.s1
+            border.width: 1
+            border.color: Tokens.line
+            ColumnLayout {
+                id: devCol
+                width: parent.width
+                spacing: 0
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.margins: 14
+                    Layout.bottomMargin: 8
+                    spacing: 8
+                    Icon { name: "laptop"; size: 15; color: dev.modelData.online ? Tokens.fg : Tokens.faint }
+                    Text { text: dev.modelData.name || qsTr("Laptop"); color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                    Text { visible: dev.local; text: qsTr("this laptop"); color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                    Item { Layout.fillWidth: true }
+                    LiveDot { visible: !dev.modelData.placeholder; live: !!dev.modelData.online; color: Tokens.green }
+                    Text { visible: !dev.modelData.placeholder; text: dev.modelData.online ? qsTr("Online") : qsTr("Offline")
+                           color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                }
+                Repeater {
+                    model: dev.modelData.agents || []
+                    delegate: Item {
+                        id: ag
+                        required property var modelData
+                        readonly property string name: modelData.agent || ""
+                        readonly property var installRun: ca.runs["install:" + name] || null
+                        readonly property var loginRun: ca.runs["login:" + name] || null
+                        readonly property var liveRun: installRun && installRun.state !== "done" ? installRun
+                                                     : loginRun && loginRun.state !== "done" ? loginRun : null
+                        readonly property var remote: ca.remoteInstalls[(dev.modelData.device_id || "") + ":" + name] || null
+                        readonly property bool installed: modelData.installed === true || (installRun && installRun.state === "done")
+                        readonly property bool running: (liveRun && liveRun.state === "running") || (remote && remote.state === "running")
+                        readonly property bool canAct: dev.local && (ca.demo || ca.providerPath.length > 0)
+                        readonly property string progress: liveRun ? (liveRun.line || (liveRun.state === "running"
+                                                                     ? (liveRun === installRun ? qsTr("Installing…") : qsTr("Opening sign-in…")) : ""))
+                                                         : remote && remote.state !== "done" ? (remote.message || (remote.state === "running" ? qsTr("Installing…") : ""))
+                                                         : ""
+                        Layout.fillWidth: true
+                        implicitHeight: agCol.implicitHeight + 18
+                        Rectangle { anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+                                    anchors.leftMargin: 14; anchors.rightMargin: 14; height: 1; color: Tokens.line }
+                        ColumnLayout {
+                            id: agCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.leftMargin: 14
+                            anchors.rightMargin: 14
+                            spacing: 4
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Rectangle {
+                                    width: 24; height: 24; radius: 7; color: "#000000"
+                                    border.width: Tokens.light ? 1 : 0; border.color: Tokens.line
+                                    Icon { anchors.centerIn: parent; name: "term"; size: 13; color: "#e8a26a" }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    Text { text: ag.modelData.label || ag.name; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13 }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: ag.modelData.unknown && !ag.installed ? qsTr("Not checked yet")
+                                            : ag.installed ? (ag.modelData.version ? qsTr("Installed · %1").arg(ag.modelData.version) : qsTr("Installed"))
+                                            : qsTr("Not installed")
+                                        color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; elide: Text.ElideRight
+                                    }
+                                }
+                                Chip {
+                                    visible: ag.installed && !ag.modelData.unknown
+                                    text: ag.modelData.signed_in ? qsTr("Signed in") : qsTr("Not signed in")
+                                    kind: ag.modelData.signed_in ? "ok" : "warn"
+                                }
+                                Btn {
+                                    visible: ag.canAct && !ag.installed
+                                    small: true
+                                    icon: "plus"
+                                    text: ag.installRun && ag.installRun.state === "running" ? qsTr("Installing…") : qsTr("Install")
+                                    enabledBtn: !ag.running
+                                    onClicked: ca.run("install", ag.name)
+                                }
+                                Btn {
+                                    visible: ag.canAct && ag.installed && ag.modelData.signed_in !== true
+                                    small: true
+                                    icon: "key"
+                                    text: qsTr("Sign in")
+                                    enabledBtn: !ag.running
+                                    onClicked: ca.run("login", ag.name)
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 34
+                                visible: text.length > 0
+                                text: ag.progress
+                                color: (ag.liveRun && ag.liveRun.state === "failed") || (ag.remote && ag.remote.state === "failed") ? Tokens.red : Tokens.mut
+                                font.family: Theme.fontMono
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 34
+                                visible: !dev.local && !ag.installed && !ag.running
+                                text: qsTr("Install from that laptop's Cindro Settings.")
+                                color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

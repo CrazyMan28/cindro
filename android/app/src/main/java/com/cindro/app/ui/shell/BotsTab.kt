@@ -43,6 +43,7 @@ import com.cindro.app.protocol.Bot
 import com.cindro.app.ui.brains.BotModelSheet
 import com.cindro.app.ui.brains.modelName
 import com.cindro.app.ui.brains.providerName
+import com.cindro.app.ui.coding.CodingSection
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotFace
 import com.cindro.app.ui.face.FaceSpecLoader
@@ -111,6 +112,7 @@ fun BotsTab(
     onOpenComputer: (String) -> Unit,
     onOpenApp: (String) -> Unit,
     onSay: (botId: String, text: String) -> Unit,
+    onOpenCodingJob: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var bots by remember { mutableStateOf<List<Bot>>(emptyList()) }
@@ -185,6 +187,7 @@ fun BotsTab(
             onOpenApp = { onOpenApp(b.id) },
             onSay = { onSay(b.id, it) },
             onUnpin = if (b.id in pins) ({ togglePin(b.id) }) else null,
+            onOpenCodingJob = onOpenCodingJob,
         )
     }
 }
@@ -199,6 +202,10 @@ fun BotPanelDialog(
     onOpenApp: () -> Unit,
     onSay: (String) -> Unit,
     onUnpin: (() -> Unit)? = null,
+    /** Opens a CLI coding job's big view (the panel's "Coding on your laptop" cards). */
+    onOpenCodingJob: (String) -> Unit = {},
+    /** The bot's standing chat, whose jobs the coding section lists. */
+    sessionId: String = bot.standingSessionId,
 ) {
     var showModel by remember(bot.id) { mutableStateOf(false) }
     if (showModel) {
@@ -223,6 +230,8 @@ fun BotPanelDialog(
                 onModel = { showModel = true },
                 onSay = { onDismiss(); onSay(it) },
                 onUnpin = onUnpin,
+                sessionId = sessionId,
+                onOpenCodingJob = { onDismiss(); onOpenCodingJob(it) },
             )
         }
     }
@@ -238,6 +247,8 @@ private fun BotPanelSheet(
     onModel: () -> Unit,
     onSay: (String) -> Unit,
     onUnpin: (() -> Unit)?,
+    sessionId: String,
+    onOpenCodingJob: (String) -> Unit,
 ) {
     var p by remember { mutableStateOf<JsonObject?>(null) }
     var error by remember { mutableStateOf(false) }
@@ -283,6 +294,8 @@ private fun BotPanelSheet(
                     onClick = if (sid.isNotBlank()) ({ onOpenComputer(sid) }) else null,
                 )
                 PanelRow("Application", chevron = true, onClick = onOpenApp)
+                // CLI coding workers (docs/CODING_WORKERS.md): hidden while the bot has none.
+                CodingSection(repo, sessionId, onOpenJob = onOpenCodingJob)
                 SectionLabel("Now")
                 PanelRow(pp.o("activity").s("label").ifBlank { "Idle" })
                 SectionLabel("Voice & brain")

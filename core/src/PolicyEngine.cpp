@@ -365,8 +365,8 @@ QString PolicyEngine::toolGroup(const QString &t)
         return QStringLiteral("browser");
     if (t.startsWith(QStringLiteral("shell")) || t.startsWith(QStringLiteral("terminal")) || t.startsWith(QStringLiteral("bg.")) || t == QStringLiteral("exec"))
         return QStringLiteral("terminal");
-    if (t.startsWith(QStringLiteral("claude")))
-        return QStringLiteral("claude");
+    if (t.startsWith(QStringLiteral("claude")) || t.startsWith(QStringLiteral("coding.")))
+        return QStringLiteral("claude"); // Claude Code sessions and CLI coding workers (docs/CODING_WORKERS.md)
     if (t.startsWith(QStringLiteral("phone")))
         return QStringLiteral("phone");
     if (t.startsWith(QStringLiteral("proxmox")))
@@ -439,7 +439,7 @@ bool PolicyEngine::isRoutine(const QString &t)
     return has("^laptop\\.files\\.(read|list)$|^laptop\\.desktop\\.open$|^file\\.read$|"
                "\\.(read|list|get|logs|metrics|search|status|diff)$|^phone\\.torch|^tests\\.run|"
                "^github\\.actions\\.rerun|^github\\.review\\.request|^worktree\\.edit|^skill\\.draft|"
-               "^browser\\.(open|read)|^claude_session_(start|send)|^memory\\.(add|search)|"
+               "^browser\\.(open|read)|^claude_session_(start|send)|^coding\\.(agents|sessions|start|send|stop|allow|deny)$|^memory\\.(add|search)|"
                "^file\\.write$|^vault\\.autofill$|^memory\\.(timeline|expand)$|^context\\.budget$|^agent\\.(status|result)$|"
                "^inbox\\.thread$|^workspace\\.sync_status$|^calendar\\.event\\.suggest$|^widget\\.render$|^fleet\\.route$|"
                "^browser\\.(windows|history|wait|accessibility_snapshot|dialog_status)$|"

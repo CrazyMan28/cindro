@@ -80,6 +80,14 @@ QJsonObject JobRow::toJson() const
         {QStringLiteral("step_count"), stepCount},
         {QStringLiteral("waited_ms"), waitedMs},
     };
+    if (!agent.isEmpty()) {
+        o.insert(QStringLiteral("agent"), agent);
+        o.insert(QStringLiteral("device_id"), deviceId);
+        o.insert(QStringLiteral("external_session"), externalSession);
+        o.insert(QStringLiteral("mode"), mode);
+        o.insert(QStringLiteral("repo"), repo);
+        o.insert(QStringLiteral("worktree"), worktree);
+    }
     if (!question.isEmpty()) {
         o.insert(QStringLiteral("question"), question);
         o.insert(QStringLiteral("options"), questionOptions.value(QStringLiteral("options")));
@@ -251,6 +259,16 @@ bool JobStore::migrate()
         QStringLiteral("ALTER TABLE jobs ADD COLUMN waiting_since INTEGER NOT NULL DEFAULT 0"),
         QStringLiteral("ALTER TABLE jobs ADD COLUMN waited_ms INTEGER NOT NULL DEFAULT 0"),
     });
+    mig.addStep(3, QStringLiteral("jobs: CLI coding workers on a laptop (Claude Code, Codex, Cursor)"),
+                QStringList{
+        QStringLiteral("ALTER TABLE jobs ADD COLUMN agent TEXT NOT NULL DEFAULT ''"),
+        QStringLiteral("ALTER TABLE jobs ADD COLUMN device_id TEXT NOT NULL DEFAULT ''"),
+        QStringLiteral("ALTER TABLE jobs ADD COLUMN external_session TEXT NOT NULL DEFAULT ''"),
+        QStringLiteral("ALTER TABLE jobs ADD COLUMN mode TEXT NOT NULL DEFAULT ''"),
+        QStringLiteral("ALTER TABLE jobs ADD COLUMN repo TEXT NOT NULL DEFAULT ''"),
+        QStringLiteral("ALTER TABLE jobs ADD COLUMN worktree TEXT NOT NULL DEFAULT ''"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_jobs_external ON jobs(device_id, external_session)"),
+    });
     const SchemaMigrator::Result r = mig.run();
     if (!r.ok)
         m_lastError = r.error;
@@ -277,7 +295,8 @@ QString JobStore::truncate(const QString &s, int max)
 static const char *kJobCols =
     "id, chat_session_id, worker_session_id, title, instructions, state, status_line,"
     " status_at, latest_output, result, error, question, question_json, device_hint,"
-    " created, started, ended, step_count, waiting_since, waited_ms";
+    " created, started, ended, step_count, waiting_since, waited_ms,"
+    " agent, device_id, external_session, mode, repo, worktree";
 
 JobRow JobStore::rowFrom(QSqlQuery &q)
 {
@@ -302,6 +321,12 @@ JobRow JobStore::rowFrom(QSqlQuery &q)
     r.stepCount = q.value(17).toInt();
     r.waitingSince = q.value(18).toLongLong();
     r.waitedMs = q.value(19).toLongLong();
+    r.agent = q.value(20).toString();
+    r.deviceId = q.value(21).toString();
+    r.externalSession = q.value(22).toString();
+    r.mode = q.value(23).toString();
+    r.repo = q.value(24).toString();
+    r.worktree = q.value(25).toString();
     return r;
 }
 
@@ -399,6 +424,74 @@ bool JobStore::markStarted(const QString &id, const QString &workerSessionId)
         return false;
     }
     return q.numRowsAffected() == 1;
+}
+
+bool JobStore::setCliWorker(const QString &id, const QString &agent, const QString &deviceId,
+                            const QString &mode, const QString &repo)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE jobs SET agent = ?, device_id = ?, mode = ?, repo = ? WHERE id = ?"));
+    q.addBindValue(nn(agent));
+    q.addBindValue(nn(deviceId));
+    q.addBindValue(nn(mode));
+    q.addBindValue(nn(repo));
+    q.addBindValue(id);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return q.numRowsAffected() == 1;
+}
+
+bool JobStore::setCliSession(const QString &id, const QString &externalSession,
+                             const QString &worktree, const QString &repo)
+{
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral(
+        "UPDATE jobs SET external_session = ?, worktree = ?,"
+        " repo = CASE WHEN ? = '' THEN repo ELSE ? END WHERE id = ?"));
+    q.addBindValue(nn(externalSession));
+    q.addBindValue(nn(worktree));
+    q.addBindValue(nn(repo));
+    q.addBindValue(nn(repo));
+    q.addBindValue(id);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return q.numRowsAffected() == 1;
+}
+
+std::optional<JobRow> JobStore::jobForExternal(const QString &deviceId, const QString &externalSession)
+{
+    if (deviceId.isEmpty() || externalSession.isEmpty())
+        return std::nullopt;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT %1 FROM jobs WHERE device_id = ? AND external_session = ?"
+                             " ORDER BY created DESC LIMIT 1").arg(QLatin1String(kJobCols)));
+    q.addBindValue(nn(deviceId));
+    q.addBindValue(nn(externalSession));
+    if (q.exec() && q.next())
+        return rowFrom(q);
+    return std::nullopt;
+}
+
+QVector<JobRow> JobStore::activeCliJobs(const QString &deviceId)
+{
+    QVector<JobRow> out;
+    QSqlQuery q(m_db);
+    QString sql = QStringLiteral("SELECT %1 FROM jobs WHERE agent != ''"
+                                 " AND state IN ('queued','running','needs_input')").arg(QLatin1String(kJobCols));
+    if (!deviceId.isEmpty())
+        sql += QStringLiteral(" AND device_id = ?");
+    sql += QStringLiteral(" ORDER BY created ASC");
+    q.prepare(sql);
+    if (!deviceId.isEmpty())
+        q.addBindValue(nn(deviceId));
+    if (q.exec())
+        while (q.next())
+            out.append(rowFrom(q));
+    return out;
 }
 
 bool JobStore::setStatusLine(const QString &id, const QString &status)

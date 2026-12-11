@@ -1,0 +1,47 @@
+# A Windows 11 VM inside Docker (dockur/windows, QEMU + KVM) for debugging the
+# full Windows edition of Cindro -- the engine's device provider with its
+# `coding` environment, the desktop app, Chrome, Office -- from a Linux machine.
+#
+# Needs a Linux host with hardware virtualisation exposed as /dev/kvm (it will
+# not start in a container or VM without nested KVM). See README.windows.md.
+#
+#   docker compose -f infra/coding-workers/compose.windows-vm.yml up -d
+#   open http://localhost:8006      (browser console; RDP on localhost:3389 once installed)
+#
+# The first start downloads Windows and installs it unattended (15-30 minutes);
+# the disk image persists in ~/.local/share/cindro-windows-vm (WINDOWS_VM_STORAGE),
+# outside the repository so a 100 GB image can never be committed.
+name: cindro-windows-vm
+
+services:
+  windows:
+    image: dockurr/windows:${DOCKUR_TAG:-latest}
+    container_name: cindro-windows
+    environment:
+      VERSION: "${WINDOWS_VM_VERSION:-11}"   # 11, 11l (LTSC), 10, ...
+      RAM_SIZE: "${WINDOWS_VM_RAM:-8G}"
+      CPU_CORES: "${WINDOWS_VM_CPUS:-4}"
+      DISK_SIZE: "${WINDOWS_VM_DISK:-96G}"
+      # Local test account only: change both before exposing ports beyond localhost.
+      USERNAME: "${WINDOWS_VM_USER:-cindro}"
+      PASSWORD: "${WINDOWS_VM_PASSWORD:-cindro}"
+      LANGUAGE: "English"
+    devices:
+      - /dev/kvm
+      - /dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    ports:
+      # Bound to localhost: the console and RDP use the weak default account above.
+      - "127.0.0.1:8006:8006"      # web console (noVNC)
+      - "127.0.0.1:3389:3389/tcp"  # RDP
+      - "127.0.0.1:3389:3389/udp"
+    extra_hosts:
+      # Lets the VM's NAT reach a Core published on this Linux host.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${WINDOWS_VM_STORAGE:-~/.local/share/cindro-windows-vm}:/storage
+      # The repository, read-only, as \\host.lan\Data (the "Shared" desktop shortcut).
+      - ../..:/data:ro
+    restart: "no"
+    stop_grace_period: 2m
