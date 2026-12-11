@@ -161,7 +161,11 @@ class JarvisConnectionService : Service() {
                     JarvisNotifier.notifyRouted(applicationContext, id, str("urgency"), str("title"), str("body"),
                         obj("payload")?.get("session_id")?.takeIf { it.isJsonPrimitive }?.asString,
                         face?.get("body")?.asString, face?.get("colour")?.asString,
-                        str("bot_id").ifBlank { null }, created = created)
+                        str("bot_id").ifBlank { null }, created = created,
+                        kind = str("kind"),
+                        level = obj("payload")?.get("level")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                        itemIds = obj("payload")?.get("item_ids")?.takeIf { it.isJsonArray }?.asJsonArray
+                            ?.mapNotNull { e -> runCatching { e.asLong }.getOrNull() }.orEmpty())
                 } else {
                     JarvisNotifier.markSeen(applicationContext, id, created)
                     true

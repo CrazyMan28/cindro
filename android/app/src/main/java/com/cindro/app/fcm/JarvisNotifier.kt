@@ -27,6 +27,10 @@ object JarvisNotifier {
     // regular update, low lands quietly in one grouped digest.
     const val CHANNEL_URGENT = "cindro_urgent"
     const val CHANNEL_DIGEST = "cindro_digest"
+    // E46: what Cindro noticed on its own. Urgent alerts use CHANNEL_URGENT;
+    // a check-in or a held alert is "Important"; the morning brief is quiet.
+    const val CHANNEL_IMPORTANT = "cindro_important"
+    const val CHANNEL_BRIEFS = "cindro_briefs"
     private const val DIGEST_GROUP = "cindro.digest"
     private const val DIGEST_SUMMARY_ID = 0x0D16E57
 
@@ -57,6 +61,14 @@ object JarvisNotifier {
         mgr.createNotificationChannel(
             NotificationChannel(CHANNEL_DIGEST, "Digest", NotificationManager.IMPORTANCE_LOW)
                 .apply { description = "Low-urgency updates, grouped quietly" },
+        )
+        mgr.createNotificationChannel(
+            NotificationChannel(CHANNEL_IMPORTANT, "Important", NotificationManager.IMPORTANCE_DEFAULT)
+                .apply { description = "Check-ins and things Cindro thinks you should see today" },
+        )
+        mgr.createNotificationChannel(
+            NotificationChannel(CHANNEL_BRIEFS, "Briefs", NotificationManager.IMPORTANCE_LOW)
+                .apply { description = "The morning brief and other summaries" },
         )
         mgr.createNotificationChannel(
             NotificationChannel(
@@ -155,13 +167,19 @@ object JarvisNotifier {
         context: Context, id: Long, urgency: String, title: String, body: String,
         sessionId: String?, faceBody: String?, faceColour: String?, botId: String? = null,
         created: Long = 0,
+        kind: String = "", level: String = "", itemIds: List<Long> = emptyList(),
     ): Boolean {
         if (id <= 0 || title.isBlank()) return false
         if (routedKey(id, created) in seenNotifications(context)) return true
         val nm = NotificationManagerCompat.from(context)
         if (!nm.areNotificationsEnabled()) return false
         ensureChannels(context)
-        val channel = when (urgency) {
+        val channel = when {
+            kind == "briefing" -> CHANNEL_BRIEFS
+            kind == "alert" && level == "urgent" -> CHANNEL_URGENT
+            kind == "alert" || kind == "checkin" -> CHANNEL_IMPORTANT
+            else -> null
+        } ?: when (urgency) {
             "critical", "high", "urgent" -> CHANNEL_URGENT
             "low", "digest" -> CHANNEL_DIGEST
             else -> CHANNEL_UPDATES
@@ -195,10 +213,25 @@ object JarvisNotifier {
             .setContentIntent(pending)
             .setPriority(when (channel) {
                 CHANNEL_URGENT -> NotificationCompat.PRIORITY_HIGH
-                CHANNEL_DIGEST -> NotificationCompat.PRIORITY_LOW
+                CHANNEL_DIGEST, CHANNEL_BRIEFS -> NotificationCompat.PRIORITY_LOW
                 else -> NotificationCompat.PRIORITY_DEFAULT
             })
         if (channel == CHANNEL_DIGEST) b.setGroup(DIGEST_GROUP)
+        // E46: answer an alert from the shade. Neither action sends, pays or
+        // accepts anything, so neither needs a fingerprint.
+        if (kind == "alert" && itemIds.isNotEmpty()) {
+            b.addAction(0, "Open", pending)
+            for ((label, act) in listOf("Later" to "later", "Not important" to "not_important")) {
+                val intent = Intent(context, ProactiveActionReceiver::class.java).apply {
+                    action = ProactiveActionReceiver.ACTION
+                    putExtra(ProactiveActionReceiver.EXTRA_ITEM_IDS, itemIds.toLongArray())
+                    putExtra(ProactiveActionReceiver.EXTRA_ACTION, act)
+                    putExtra(ProactiveActionReceiver.EXTRA_NOTIFICATION, ("n" + id).hashCode())
+                }
+                b.addAction(0, label, PendingIntent.getBroadcast(context, (act + id).hashCode(), intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            }
+        }
         try {
             nm.notify(("n" + id).hashCode(), b.build())
             if (channel == CHANNEL_DIGEST) {

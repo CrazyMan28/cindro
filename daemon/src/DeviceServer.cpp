@@ -224,6 +224,17 @@ bool DeviceServer::start()
                 // E19.09: the phone picks the channel + face from these
                 msg.data.insert(QStringLiteral("urgency"), n.value(QStringLiteral("urgency")).toString());
                 msg.data.insert(QStringLiteral("agent"), n.value(QStringLiteral("agent")).toString());
+                // E46: the phone picks Urgent / Important / Briefs and the
+                // Later / Not important actions from these.
+                msg.data.insert(QStringLiteral("notify_kind"), n.value(QStringLiteral("kind")).toString());
+                {
+                    const QJsonObject pl = n.value(QStringLiteral("payload")).toObject();
+                    msg.data.insert(QStringLiteral("level"), pl.value(QStringLiteral("level")).toString());
+                    QStringList ids;
+                    for (const QJsonValue &v : pl.value(QStringLiteral("item_ids")).toArray())
+                        ids << QString::number(v.toInteger());
+                    msg.data.insert(QStringLiteral("item_ids"), ids.join(QLatin1Char(',')));
+                }
                 msg.data.insert(QStringLiteral("bot_id"), n.value(QStringLiteral("bot_id")).toString());
                 const QJsonObject face = n.value(QStringLiteral("face")).toObject();
                 msg.data.insert(QStringLiteral("face_body"), face.value(QStringLiteral("body")).toString());

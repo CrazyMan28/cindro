@@ -140,6 +140,33 @@ data class SuggestionSlot(val messageId: String? = null, val replies: List<Strin
     }
 }
 
+/**
+ * E46: where a proactive message came from, for the who-line ("Cindro · Email ·
+ * Dana"). Blank for an ordinary reply. Same rule as the desktop chat.
+ */
+fun proactiveSourceLabel(fields: JsonObject): String {
+    fun JsonObject.s(k: String) = get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+    fields.get("briefing")?.takeIf { it.isJsonObject }?.asJsonObject?.let {
+        return if (it.s("kind") == "morning") "Morning brief" else "Brief"
+    }
+    val items = fields.get("proactive")?.takeIf { it.isJsonObject }?.asJsonObject
+        ?.get("items")?.takeIf { it.isJsonArray }?.asJsonArray
+        ?.mapNotNull { e -> e.takeIf { it.isJsonObject }?.asJsonObject }
+        .orEmpty()
+    val first = items.firstOrNull() ?: return ""
+    val source = when (first.s("source")) {
+        "gmail" -> "Email"
+        "calendar" -> "Calendar"
+        "github" -> "GitHub"
+        "job" -> "Job"
+        else -> "Heads-up"
+    }
+    if (items.size > 1) return "$source and ${items.size - 1} more"
+    val who = if (first.s("source") == "gmail")
+        first.s("sender").replace(Regex("<.*>"), "").replace("\"", "").trim() else ""
+    return if (who.isEmpty()) source else "$source · $who"
+}
+
 /** `suggested_replies` from a message event: strings only, blank ones dropped, at most 4. */
 fun parseSuggestedReplies(fields: JsonObject): List<String> =
     fields.get("suggested_replies")?.takeIf { it.isJsonArray }?.asJsonArray

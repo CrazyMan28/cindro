@@ -40,7 +40,9 @@ class FcmService : FirebaseMessagingService() {
         if (kind == "notify") {
             JarvisNotifier.notifyRouted(applicationContext, data["notification_id"]?.toLongOrNull() ?: 0L,
                 data["urgency"].orEmpty(), title, body, sessionId, data["face_body"], data["face_colour"], data["bot_id"],
-                created = data["notification_created"]?.toLongOrNull() ?: 0L)
+                created = data["notification_created"]?.toLongOrNull() ?: 0L,
+                kind = data["notify_kind"].orEmpty(), level = data["level"].orEmpty(),
+                itemIds = data["item_ids"].orEmpty().split(',').mapNotNull { it.trim().toLongOrNull() })
             return
         }
         JarvisNotifier.notify(applicationContext, kind, title, body, sessionId, challengeId)
