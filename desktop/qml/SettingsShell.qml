@@ -6,6 +6,10 @@ import QtQuick.Controls.Basic
 // plain rows (icon, title, one-line description); each opens a focused panel.
 // Settings links to existing feature pages and provides dedicated panels for
 // preferences that belong to the current Core.
+// M4 (8k): a fixed 300px list (a section picker under ~800px), rows 10/12 with
+// a 30px r9 icon box, 13.5/500 title and 12px faint subtitle; one header for
+// every pane (hosted pages' own PageHeaders hide themselves here), panes
+// padded 28/36, option descriptions 12.5px mut, CindroSwitch for every toggle.
 Item {
     id: set
     property string cur: "appearance"
@@ -21,7 +25,7 @@ Item {
         ["bots", "spark", "Bot Studio", "Looks and personalities"],
         ["models", "brain", "Models", "Who thinks with what, where"],
         ["permissions", "shield", "Security & Permissions", "Approval modes, rules, access and activity"],
-        ["devices", "wifi", "Devices", "Server, laptop, phone over Tailscale"],
+        ["devices", "wifi", "Devices", "Who is online and the tools each reports"],
         ["desktops", "desk", "Bot desktops", "Own desktop per bot, caps, profiles"],
         ["files", "folder", "Files & sync", "Folders each bot can use"],
         ["computer", "laptop", "This computer", "What bots may use here"],
@@ -89,7 +93,8 @@ Item {
         if (bridge.connected && !(bridge.uiManifest || {}).pages) bridge.loadUiManifest()
     }
 
-    readonly property bool narrow: width < 620
+    readonly property bool narrow: width < 800
+    readonly property int padX: narrow ? 18 : 36
 
     component SectionButton: AbstractButton {
         id: sectionButton
@@ -98,11 +103,10 @@ Item {
         required property string glyph
         required property bool current
         required property Flickable viewport
-        implicitHeight: 52
         leftPadding: 12
         rightPadding: 12
-        topPadding: 0
-        bottomPadding: 0
+        topPadding: 10
+        bottomPadding: 10
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         Accessible.name: title
@@ -139,7 +143,7 @@ Item {
                     color: Tokens.fg
                     elide: Text.ElideRight
                     font.family: Theme.fontSans
-                    font.pixelSize: 13
+                    font.pointSize: 10.125   // 13.5px at 96 dpi (pixelSize is whole pixels)
                     font.weight: Font.Medium
                 }
                 Text {
@@ -178,7 +182,7 @@ Item {
         // ---- .set-list ----
         Rectangle {
             visible: !set.narrow
-            Layout.preferredWidth: Math.max(150, Math.min(260, set.width * 0.3))
+            Layout.preferredWidth: 300
             Layout.fillHeight: true
             color: Tokens.bg
             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Tokens.line }
@@ -231,6 +235,8 @@ Item {
         // ---- .set-pane ----
         Item {
             id: paneT
+            // PageHeader looks for this and hides itself: the shell draws the header
+            readonly property bool settingsPaneHost: true
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -240,24 +246,23 @@ Item {
             NumberAnimation { id: paneIn; target: paneT; property: "t"; to: 1; duration: Theme.animatedDuration(210)
                               easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0.8, 0.2, 1, 1, 1] }
 
-            // header — only for native panels; hosted pages bring their own
-            readonly property bool hosted: ["models", "usage", "permissions", "devices", "memory", "skills", "mcp", "automations", "phone", "server"].indexOf(set.cur) >= 0
+            // hosted pages pad themselves; the header is the same for every pane
+            readonly property bool hosted: ["models", "usage", "permissions", "memory", "skills", "mcp", "automations", "phone", "server"].indexOf(set.cur) >= 0
             ColumnLayout {
                 id: head
-                visible: !paneT.hosted
-                height: visible ? implicitHeight : 0
-                x: set.narrow ? 14 : 32; y: paneT.hosted ? 0 : 20
+                x: set.padX; y: 28
                 width: Math.min(780, parent.width - 2 * x)
-                spacing: 2
-                Text { text: set.meta(set.cur)[2]; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 24
-                       font.weight: Font.DemiBold; font.letterSpacing: -0.6 }
-                Text { text: set.meta(set.cur)[3]; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13 }
+                spacing: 4
+                Text { Layout.fillWidth: true; text: set.meta(set.cur)[2]; color: Tokens.fg; font.family: Theme.fontSans
+                       font.pixelSize: Tokens.typeH1Size; font.weight: Font.DemiBold; font.letterSpacing: Tokens.typeH1Tracking; elide: Text.ElideRight }
+                Text { Layout.fillWidth: true; text: set.meta(set.cur)[3]; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
+                       wrapMode: Text.WordWrap }
             }
             Loader {
                 id: paneLoader
                 onLoaded: set.applyTarget()
                 anchors.top: head.bottom
-                anchors.topMargin: paneT.hosted ? 0 : 16
+                anchors.topMargin: paneT.hosted ? 4 : 18
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
@@ -270,7 +275,7 @@ Item {
                     case "models":
                     case "usage": return brainsPage
                     case "permissions": return policyPage
-                    case "devices": return outpostPage
+                    case "devices": return devicesComp
                     case "memory": return memoryPage
                     case "skills": return skillsPage
                     case "mcp": return mcpPage
@@ -311,8 +316,8 @@ Item {
                 id: optCol
                 Layout.fillWidth: true; spacing: 3
                 Text { text: title; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.Medium }
-                Text { Layout.fillWidth: true; visible: desc.length > 0; text: desc; color: Tokens.faint; wrapMode: Text.Wrap
-                       font.family: Theme.fontSans; font.pixelSize: 12; lineHeight: 1.35 }
+                Text { Layout.fillWidth: true; visible: desc.length > 0; text: desc; color: Tokens.mut; wrapMode: Text.Wrap
+                       font.family: Theme.fontSans; font.pixelSize: Tokens.typeSmallSize; lineHeight: 1.35 }
             }
             Item { id: slot; implicitWidth: childrenRect.width; implicitHeight: childrenRect.height }
         }
@@ -334,8 +339,8 @@ Item {
             clip: true
             contentWidth: availableWidth
             ColumnLayout {
-                width: Math.max(0, Math.min(780, parent.width - 48))
-                x: 24
+                width: Math.max(0, Math.min(780, parent.width - 2 * set.padX))
+                x: set.padX
                 ConnectionsCard { Layout.fillWidth: true }
             }
         }
@@ -358,7 +363,7 @@ Item {
             onVisibleChanged: if (!visible) Tokens.preview = ({})
             ColumnLayout {
                 id: apCol
-                x: set.narrow ? 14 : 32
+                x: set.padX
                 width: Math.min(780, parent.width - 2 * x)
                 spacing: 0
                 Flow {
@@ -570,7 +575,7 @@ Item {
             }
             ColumnLayout {
                 id: bsCol
-                x: set.narrow ? 14 : 32
+                x: set.padX
                 width: Math.min(780, parent.width - 2 * x)
                 spacing: 16
                 Text { visible: bs.bots.length === 0; text: bridge.connected ? "Loading your team…" : "Bot Studio needs cindro-core. It isn’t reachable right now."
@@ -781,7 +786,7 @@ Item {
             }
             ColumnLayout {
                 id: dkCol
-                x: set.narrow ? 14 : 32
+                x: set.padX
                 width: Math.min(780, parent.width - 2 * x)
                 spacing: 14
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12
@@ -943,7 +948,135 @@ Item {
             }
         }
     }
-    Component { id: outpostPage; OutpostPage {} }
+
+    // ---- Devices (8k): each device as workers see it. The name is the tool
+    // prefix (`<prefix>__<tool>`, the same sanitising as the gateway), with its
+    // live presence and the tools it reports (devices.overview + devices.changed).
+    Component {
+        id: devicesComp
+        Flickable {
+            id: dv
+            contentHeight: dvCol.implicitHeight + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            property var overview: ({})
+            function refresh() { if (bridge.connected) bridge.devicesOverview() }
+            Component.onCompleted: refresh()
+            Connections {
+                target: bridge
+                function onConnectedChanged() { dv.refresh() }
+                function onDevicesOverviewLoaded(ov) { dv.overview = ov }
+                function onDevicesChanged() { dv.refresh() }
+            }
+            // mirrors ControlServer::flatDeviceTools: lower-case, [^a-z0-9]+ -> _,
+            // 24 chars, trimmed, reserved gateway names get _device, repeats _2, _3
+            readonly property var reserved: ["native", "team", "computer_use", "real_screen", "remote", "setup",
+                                             "render_widget", "fleet", "notes", "ask_user"]
+            readonly property var devices: {
+                var src = set.demo ? [
+                    { id: "d1", name: "Victus laptop", kind: "laptop", online: true, platform: "linux",
+                      tools: [{ tool: "files_read", mode: "on" }, { tool: "shell_exec", mode: "asks" }, { tool: "screenshot", mode: "on" }, { tool: "claude_code", mode: "on" }] },
+                    { id: "d2", name: "Galaxy", kind: "phone", online: true, platform: "android",
+                      tools: [{ tool: "notify", mode: "on" }, { tool: "location", mode: "asks" }] },
+                    { id: "d3", name: "Office PC", kind: "pc", online: false, platform: "windows",
+                      tools: [{ tool: "powershell", mode: "off" }] }] : (dv.overview.devices || [])
+                var ids = src.map(function (d) { return d.id }).sort(), seen = {}, prefixOf = {}
+                for (var i = 0; i < ids.length; i++) {
+                    var d = src.filter(function (x) { return x.id === ids[i] })[0]
+                    var p = String(d.name || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 24).replace(/^_+|_+$/g, "")
+                    if (!p.length) p = "device"
+                    if (dv.reserved.indexOf(p) >= 0) p += "_device"
+                    var base = p
+                    for (var n = 2; seen[p]; ++n) p = base + "_" + n
+                    seen[p] = true
+                    prefixOf[d.id] = p
+                }
+                return src.map(function (d) { return Object.assign({}, d, { prefix: prefixOf[d.id] }) })
+            }
+            ColumnLayout {
+                id: dvCol
+                x: set.padX
+                width: Math.min(780, parent.width - 2 * x)
+                spacing: 12
+                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
+                       text: "Workers call a device's tools by its name: the prefix below, then two underscores and the tool. Offline devices drop out of the list until they reconnect." }
+                Text { visible: dv.devices.length === 0; Layout.fillWidth: true; wrapMode: Text.Wrap
+                       text: bridge.connected || set.demo ? "No devices paired yet." : "Devices needs cindro-core. It isn’t reachable right now."
+                       color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 13 }
+                Rectangle {
+                    visible: dv.devices.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: dvList.implicitHeight
+                    radius: 14; color: Tokens.s1; border.width: 1; border.color: Tokens.line
+                    ColumnLayout {
+                        id: dvList
+                        width: parent.width
+                        spacing: 0
+                        Repeater {
+                            model: dv.devices
+                            delegate: Item {
+                                id: drow
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                implicitHeight: drCol.implicitHeight + 24
+                                Rectangle { visible: drow.index > 0; anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+                                            anchors.leftMargin: 14; anchors.rightMargin: 14; height: 1; color: Tokens.line }
+                                RowLayout {
+                                    id: drCol
+                                    anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                    anchors.leftMargin: 14; anchors.rightMargin: 14
+                                    spacing: 12
+                                    Rectangle {
+                                        Layout.alignment: Qt.AlignTop
+                                        width: 30; height: 30; radius: 9
+                                        color: Tokens.s2; border.width: 1; border.color: Tokens.line
+                                        Icon { anchors.centerIn: parent; size: 15; color: drow.modelData.online ? Tokens.fg : Tokens.faint
+                                               name: drow.modelData.kind === "phone" ? "phone" : drow.modelData.kind === "server" ? "server" : "laptop" }
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 4
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Text { text: drow.modelData.prefix; color: Tokens.fg; font.family: Theme.fontMono; font.pixelSize: 13; font.weight: Font.Medium }
+                                            Text { Layout.fillWidth: true; text: drow.modelData.name; color: Tokens.faint; elide: Text.ElideRight
+                                                   font.family: Theme.fontSans; font.pixelSize: 12 }
+                                            LiveDot { live: !!drow.modelData.online; color: Tokens.green }
+                                            Text { text: drow.modelData.online ? "Online" : "Offline"; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                                        }
+                                        Text { Layout.fillWidth: true; visible: (drow.modelData.tools || []).length === 0
+                                               text: "Reports no tools."; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            spacing: 4
+                                            visible: (drow.modelData.tools || []).length > 0
+                                            Repeater {
+                                                model: drow.modelData.tools || []
+                                                delegate: Chip {
+                                                    required property var modelData
+                                                    kind: !drow.modelData.online || modelData.mode === "off" ? "faint" : modelData.mode === "asks" ? "warn" : ""
+                                                    text: String(modelData.tool || "").replace(/^(laptop|phone)\./, "")
+                                                          + (modelData.mode === "asks" ? " · asks" : modelData.mode === "off" ? " · off" : "")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Opt {
+                    title: "Remote machines"
+                    desc: "Pair a Windows, Linux or macOS machine with Outpost and run gated commands on it."
+                    Btn { small: true; text: "Open Outpost"
+                          onClicked: { var p = set.parent; while (p && p.go === undefined) p = p.parent; if (p) p.go("outpost") } }
+                }
+            }
+        }
+    }
     Component { id: memoryPage; MemoryPage {} }
     Component { id: skillsPage; SkillsPage {} }
     Component { id: mcpPage; McpPage {} }
@@ -978,7 +1111,7 @@ Item {
             }
             ColumnLayout {
                 id: tcCol
-                x: set.narrow ? 14 : 32
+                x: set.padX
                 width: Math.min(780, parent.width - 2 * x)
                 spacing: 10
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
@@ -1042,9 +1175,8 @@ Item {
                                 ColumnLayout { Layout.fillWidth: true; spacing: 1
                                     Text { Layout.fillWidth: true; text: modelData[1]; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14 }
                                     Text { Layout.fillWidth: true; text: modelData[2]; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 } }
-                                Btn { small: true; variant: parent.on ? "pri" : ""
-                                      text: parent.isReal ? (parent.on ? "Ask" : "Never") : (parent.on ? "On" : "Off")
-                                      onClicked: tc.flip(modelData[0]) }
+                                Toggle { label: modelData[1]; on: parent.on
+                                         onToggled: tc.flip(modelData[0]) }
                             }
                         }
                     }
@@ -1073,7 +1205,7 @@ Item {
             }
             ColumnLayout {
                 id: fsCol
-                x: set.narrow ? 14 : 32
+                x: set.padX
                 width: Math.min(780, parent.width - 2 * x)
                 spacing: 10
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
@@ -1179,7 +1311,7 @@ Item {
 
             ColumnLayout {
                 id: ntCol
-                x: set.narrow ? 14 : 32
+                x: set.padX
                 width: Math.min(780, parent.width - 2 * x)
                 spacing: 14
                 Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13

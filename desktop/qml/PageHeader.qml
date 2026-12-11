@@ -1,10 +1,20 @@
 import QtQuick
 import QtQuick.Layouts
 
+// A page's title block. Inside Settings the shell draws one header for every
+// pane (8k), so a hosted page's own header hides itself there.
 ColumnLayout {
     id: header
     property string title: ""
     property string subtitle: ""
+    property bool inSettings: false
+    function hostedInSettings() {
+        for (var p = header.parent; p; p = p.parent)
+            if (p.settingsPaneHost === true) return true
+        return false
+    }
+    Component.onCompleted: { inSettings = hostedInSettings(); if (!inSettings) Qt.callLater(function () { header.inSettings = header.hostedInSettings() }) }
+    visible: !inSettings
     Layout.fillWidth: true
     spacing: Theme.gapSm
 
