@@ -490,7 +490,8 @@ class DeviceClient(
             }
             when (val event = obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString) {
                 "profile.changed", "profile.test.result", "models.changed", "bots.changed",
-                "auth.health", "auth.chatgpt.login", "usage.chatgpt.limits", "desktop.changed" -> {
+                "auth.health", "auth.chatgpt.login", "usage.chatgpt.limits", "desktop.changed",
+                "notes.changed" -> {
                     _modelEvents.tryEmit(event to (obj.getAsJsonObject("data") ?: JsonObject()))
                     return
                 }

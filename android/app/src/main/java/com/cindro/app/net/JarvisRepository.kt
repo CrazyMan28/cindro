@@ -810,6 +810,45 @@ class JarvisRepository(
     // ---- E14 brains ---------------------------------------------------------------
     val modelEvents get() = client.modelEvents
 
+    // ---- Shared notes: short facts every agent reads at the start of a task ----
+    /** notes.list: every note, plus the used size and the cap in characters. */
+    suspend fun listNotes(): NotesSnapshot {
+        val r = client.request("notes.list").orThrow()
+        val notes = r.getAsJsonArray("notes")?.toObjects().orEmpty().map { o ->
+            SharedNote(
+                id = o.get("id")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                title = o.get("title")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                body = o.get("body")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                updated = o.get("updated")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
+                updatedBy = o.get("updated_by")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            )
+        }
+        return NotesSnapshot(
+            notes = notes,
+            size = r.get("size")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
+            max = r.get("max")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
+        )
+    }
+
+    /**
+     * notes.put: creates a note when [id] is null, else replaces it. Returns the
+     * note id. Throws [JarvisRpcException] with code "too_large" when the notes
+     * would go over the cap, "bad_request" for a missing title or text that
+     * looks like a credential.
+     */
+    suspend fun putNote(id: String?, title: String, body: String): String {
+        val params = Params.of("title" to title, "body" to body)
+        if (!id.isNullOrEmpty()) params.addProperty("id", id)
+        return client.request("notes.put", params).orThrow().get("id")?.takeIf { it.isJsonPrimitive }?.asString ?: id.orEmpty()
+    }
+
+    suspend fun removeNote(id: String) {
+        client.request("notes.remove", Params.of("id" to id)).orThrow()
+    }
+
+    /** Fires when any client or agent changes the shared notes. */
+    val notesChanged: Flow<Unit> get() = client.modelEvents.filter { it.first == "notes.changed" }.map { }
+
     suspend fun modelsOverview(refresh: Boolean = false): JsonObject =
         client.request("models.overview", Params.of("refresh" to refresh)).orThrow()
 
@@ -1076,3 +1115,8 @@ data class ChatHistoryPage(
 data class BotConversation(val sessionId: String, val bot: com.cindro.app.protocol.Bot, val serverEcho: Boolean)
 
 class JarvisRpcException(val code: String, message: String) : Exception(message)
+
+/** One shared note (notes.list). [updatedBy] is "user" for notes written in Settings. */
+data class SharedNote(val id: String, val title: String, val body: String, val updated: Long, val updatedBy: String)
+
+data class NotesSnapshot(val notes: List<SharedNote>, val size: Int, val max: Int)
