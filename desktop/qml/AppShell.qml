@@ -563,4 +563,8 @@ Item {
             }
         }
     }
+
+    // Shared toasts (Theme.toast): above every page, inside the panel so they
+    // follow it between the floating window and the dock.
+    ToastHost { }
 }

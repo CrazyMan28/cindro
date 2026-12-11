@@ -35,6 +35,9 @@ QtObject {
     property int onboardingReplays: 0
     signal onboardingReviewRequested()
     signal specialistReviewRequested(string cardId)
+    // In-app toasts (ToastHost listens): kind "" | ok | warn | bad.
+    signal toastRequested(string text, string icon, string kind)
+    function toast(text, icon, kind) { toastRequested(text, icon || "", kind || "") }
     property bool reducedMotion: (typeof reducedMotionDefault !== "undefined" && reducedMotionDefault === true)
                                  || (typeof bridge !== "undefined" && bridge && bridge.uiPrefs
                                      && preference("motion", "full") === "reduced")

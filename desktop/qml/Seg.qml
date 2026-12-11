@@ -3,7 +3,8 @@ import QtQuick.Layouts
 import QtQuick.Controls.Basic
 
 // M4 prototype `.seg`: a pill group whose white indicator springs to the
-// selected option (transform .42s spring, size .32s ease).
+// selected option (transform .42s spring, size .32s ease) with a soft
+// `0 2px 10px rgba(255,255,255,.12)` glow; labels recolour over .3s.
 Rectangle {
     id: seg
     property var options: []          // [[value, label], ...]
@@ -18,6 +19,24 @@ Rectangle {
     border.width: 1
     border.color: Tokens.line
 
+    // the indicator's glow, riding under it
+    Rectangle {
+        x: ind.x - 3; y: ind.y - 1
+        width: ind.width + 6; height: ind.height + 6
+        radius: height / 2
+        visible: ind.visible && !Tokens.light
+        color: "transparent"
+        border.width: 3
+        border.color: Qt.rgba(1, 1, 1, 0.05)
+        Rectangle {
+            anchors.fill: parent; anchors.margins: 2
+            radius: height / 2
+            color: "transparent"
+            border.width: 2
+            border.color: Qt.rgba(1, 1, 1, 0.07)
+        }
+    }
+
     // the sliding pill
     Rectangle {
         id: ind
@@ -29,8 +48,8 @@ Rectangle {
         width: target ? target.width : 0
         height: target ? target.height : 0
         visible: target !== null
-        Behavior on x { NumberAnimation { duration: Theme.animatedDuration(220); easing.type: Easing.OutBack; easing.overshoot: 1.6 } }
-        Behavior on width { NumberAnimation { duration: Theme.animatedDuration(180); easing.type: Easing.OutCubic } }
+        Behavior on x { NumberAnimation { duration: Motion.seg; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.spring } }
+        Behavior on width { NumberAnimation { duration: Motion.segSize; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.ease } }
     }
 
     RowLayout {
@@ -60,7 +79,7 @@ Rectangle {
                     font.family: Theme.fontSans
                     font.pixelSize: seg.small ? 12 : 13
                     font.weight: opt.on ? Font.Medium : Font.Normal
-                    Behavior on color { ColorAnimation { duration: Theme.animatedDuration(140) } }
+                    Behavior on color { ColorAnimation { duration: Theme.animatedDuration(300) } }
                 }
                 background: Rectangle {
                     color: "transparent"
