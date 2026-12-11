@@ -50,6 +50,12 @@ data class ChatUiState(
     val detailed: Boolean = false,
     val hasOlder: Boolean = false,
     val loadingOlder: Boolean = false,
+    /** This chat's active talker jobs (jobs.list on open + job.changed), for the status line. */
+    val jobs: List<ChatJob> = emptyList(),
+    /** The running turn's latest tool_call status ("what I'm doing"), reset at turn start. */
+    val turnStatus: String = "",
+    /** Suggested-reply chips under the latest talker message. */
+    val suggestions: SuggestionSlot = SuggestionSlot.NONE,
 )
 
 /**
@@ -287,9 +293,17 @@ class ChatViewModel(
                 }
             }
         }
+        // Talker jobs: one live row per job (job.changed) for the status line.
+        viewModelScope.launch {
+            repo.jobEvents.collect { obj ->
+                val job = ChatJob.from(obj) ?: return@collect
+                liveState.update { it.copy(jobs = applyJobChange(it.jobs, job, it.sessionId)) }
+            }
+        }
         viewModelScope.launch {
             repo.connectionState.collect { connection ->
                 if (connection != DeviceClient.State.CONNECTED) return@collect
+                refreshJobs()
                 liveState.value.items.filterIsInstance<ChatItem.Approval>().forEach { item ->
                     if (item.action == null) inspectApprovalAction(item.card)
                 }
@@ -336,6 +350,17 @@ class ChatViewModel(
                     }
                 }
             }
+        }
+    }
+
+    /** `jobs.list` for this chat (on open and every reconnect). Older daemons have no
+     *  jobs RPCs; that just leaves the list empty. */
+    private fun refreshJobs() {
+        val sid = liveState.value.sessionId
+        if (sid.isBlank()) return
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.listJobs(sid, activeOnly = true) } }
+                .onSuccess { result -> liveState.update { it.copy(jobs = ChatJob.listFrom(result, sid)) } }
         }
     }
 
@@ -477,7 +502,9 @@ class ChatViewModel(
         val bubbleId = "message-$messageId"
         // Busy from the moment we send (Stop shows immediately), not only once the
         // brain's first event arrives.
-        _uiState.update { it.copy(sending = true, busy = true, pending = emptyList(), error = null) }
+        _uiState.update {
+            it.copy(sending = true, busy = true, pending = emptyList(), error = null, suggestions = SuggestionSlot.NONE)
+        }
 
         viewModelScope.launch {
             historyReady.await()
@@ -501,6 +528,25 @@ class ChatViewModel(
             }
             _uiState.update { it.copy(sending = false) }
         }
+    }
+
+    /** A suggested-reply chip was tapped: send its text (send() clears the chips). */
+    fun pickSuggestion(text: String) {
+        if (_uiState.value.suggestions.replies.none { it == text }) return
+        send(text)
+    }
+
+    /** Stop: cancel every active job of this chat (jobs.cancel) and, if a turn is
+     *  running, the existing turn stop. */
+    fun stopAll() {
+        val jobs = liveState.value.jobs.filter { it.active }
+        jobs.forEach { job ->
+            viewModelScope.launch {
+                runCatching { withContext(Dispatchers.IO) { repo.cancelJob(job.id) } }
+                    .onFailure { e -> _uiState.update { it.copy(error = "Stop failed: ${e.message}") } }
+            }
+        }
+        if (liveState.value.busy || jobs.isEmpty()) cancel()
     }
 
     fun cancel() {
@@ -604,7 +650,9 @@ class ChatViewModel(
                 // one is somehow still open, leave that item's endedAtMs untouched
                 // (don't fabricate a freeze time for it here).
                 currentThinkingId = null
-                _uiState.update { it.copy(busy = true, partial = "", completedAt = null) }
+                _uiState.update {
+                    it.copy(busy = true, partial = "", completedAt = null, turnStatus = if (live) "" else it.turnStatus)
+                }
             }
             "message_delta" -> if (live && !ev.text.isNullOrEmpty()) {
                 freezeThinking()
@@ -615,29 +663,47 @@ class ChatViewModel(
                 val role = ev.role ?: "assistant"
                 val turnReply = role == "assistant" && !standaloneMessage
                 if (!standaloneMessage) freezeThinking()
-                if (turnReply) lastAssistantText = ev.text
+                // Asides are Detailed-only notes, never read back.
+                if (turnReply && ev.bool("aside") != true) lastAssistantText = ev.text
                 // Live assistant replies stream in with a typewriter reveal; the
                 // history replay (and user echoes) render fully at once.
                 val streaming = live && turnReply && _uiState.value.partial.isEmpty()
                 val messageId = ev.str("message_id")?.takeIf { it.isNotBlank() }
+                val aside = ev.bool("aside") == true
+                val at = ev.fields.get("_ts")?.takeIf { it.isJsonPrimitive }
+                    ?.let { runCatching { it.asLong }.getOrNull() }
+                    ?: if (live) System.currentTimeMillis() else 0L
                 val item = ChatItem.Message(
                     id = messageId?.let { "message-$it" } ?: nextId(),
                     role = role,
                     text = ev.text.orEmpty(),
-                    streaming = streaming,
+                    streaming = streaming && !aside,
                     senderName = ev.str("sender_name").orEmpty(),
+                    aside = aside,
+                    via = ev.str("via"),
+                    atMs = at,
                 )
+                val replies = if (role == "assistant") parseSuggestedReplies(ev.fields) else emptyList()
                 _uiState.update { state ->
                     val index = if (messageId == null) -1 else state.items.indexOfFirst { it.id == item.id }
                     state.copy(
                         partial = if (turnReply) "" else state.partial,
                         items = if (index < 0) state.items + item else
                             state.items.toMutableList().apply { set(index, item) },
+                        suggestions = suggestionsAfterMessage(
+                            state.suggestions, role, aside, standaloneMessage, item.id, replies,
+                        ),
                     )
                 }
             }
             "tool_call" -> {
                 freezeThinking()
+                // The status line's turn source: the model's "what I'm doing" phrase,
+                // falling back to the tool's label.
+                if (live) {
+                    val status = ev.str("status")?.trim()?.takeIf { it.isNotEmpty() } ?: ev.label?.trim().orEmpty()
+                    _uiState.update { it.copy(turnStatus = status) }
+                }
                 appendItem(
                     ChatItem.ToolCall(
                         id = ev.callId ?: nextId(),
@@ -734,7 +800,7 @@ class ChatViewModel(
                 freezeThinking()
                 appendItem(ChatItem.Error(nextId(), ev.message ?: "error"))
                 finishStreaming(hapticComplete = false)
-                _uiState.update { it.copy(busy = false, partial = "") }
+                _uiState.update { it.copy(busy = false, partial = "", turnStatus = "") }
             }
             "final" -> {
                 freezeThinking()
@@ -742,7 +808,8 @@ class ChatViewModel(
                 _uiState.update { st ->
                     val completed = live && ev.bool("cancelled") != true && ev.bool("success") != false &&
                         st.items.lastOrNull() !is ChatItem.Error
-                    st.copy(busy = false, partial = "", completedAt = if (completed) System.currentTimeMillis() else null)
+                    st.copy(busy = false, partial = "", turnStatus = "",
+                        completedAt = if (completed) System.currentTimeMillis() else null)
                 }
                 // Speak the turn's final assistant message if read-back is on.
                 val reply = lastAssistantText

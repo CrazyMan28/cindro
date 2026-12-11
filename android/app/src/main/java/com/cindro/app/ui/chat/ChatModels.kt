@@ -21,6 +21,12 @@ sealed interface ChatItem {
         /** True while this assistant reply is still arriving — drives the typewriter reveal. */
         val streaming: Boolean = false,
         val senderName: String = "",
+        /** Talker text written outside send_message (`aside: true`): Detailed mode only. */
+        val aside: Boolean = false,
+        /** "send_message" for a talker message; null for classic replies. */
+        val via: String? = null,
+        /** When it was said (epoch ms; 0 = unknown), for the who-line. */
+        val atMs: Long = 0,
     ) : ChatItem
 
     /** Streaming reasoning ("thinking") — shown dimmed, collapsible. [endedAtMs]
@@ -136,3 +142,14 @@ data class PendingImage(val mime: String, val b64: String, val previewUri: Strin
 
 /** E13.10 Simple / Detailed chat (Detailed shows tool names + the detail record). */
 val LocalDetailedChat = androidx.compose.runtime.compositionLocalOf { false }
+
+/** The chat's bot as the message rows draw it (face + who-line name). */
+@Immutable
+data class ChatBotLook(
+    val name: String = "Cindro",
+    val body: String = com.cindro.app.ui.face.ExecutiveFace.BODY,
+    val colour: String = com.cindro.app.ui.face.ExecutiveFace.COLOR,
+    val personality: String = com.cindro.app.ui.face.ExecutiveFace.PERSONALITY,
+)
+
+val LocalChatBot = androidx.compose.runtime.compositionLocalOf { ChatBotLook() }

@@ -66,6 +66,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cindro.app.JarvisApp
+import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.design.cindroColors
+import com.cindro.app.ui.design.toTextStyle
+import com.cindro.app.ui.face.BotFace
+import com.cindro.app.ui.face.FaceStates
 import com.cindro.app.ui.theme.GlowCard
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.theme.LocalAppearance
@@ -90,6 +95,8 @@ fun ChatBubble(
     onOpenContextualConnector: ((ChatItem.ConnectorSettings) -> Unit)? = null,
     onOpenSetup: (() -> Unit)? = null,
     onReviewSpecialist: ((String) -> Unit)? = null,
+    /** The turn is still running after this (latest) bot message: its face thinks. */
+    botThinking: Boolean = false,
 ) {
     // Long-press anywhere on a bubble enters / toggles selection; in selecting
     // mode a plain tap toggles too. The selected bubble dims slightly.
@@ -99,7 +106,7 @@ fun ChatBubble(
         .alpha(if (selecting && !selected) 0.55f else 1f)
     Box(selectable) {
         when (item) {
-            is ChatItem.Message -> MessageBubble(item, selected, onStreamReveal)
+            is ChatItem.Message -> MessageBubble(item, selected, onStreamReveal, botThinking)
             is ChatItem.Thinking -> {
                 if (LocalDetailedChat.current) ThinkingBubble(item)
                 else if (item.endedAtMs == null) Text(
@@ -319,11 +326,11 @@ private fun MessageBubble(
     item: ChatItem.Message,
     selected: Boolean = false,
     onStreamReveal: () -> Unit = {},
+    botThinking: Boolean = false,
 ) {
     val appearance = LocalAppearance.current
     val isUser = item.role == "user"
     val isTeammate = item.role == "teammate"
-    val align = if (isUser) Alignment.End else Alignment.Start
 
     // Typewriter reveal: while streaming, animate the number of visible characters
     // up to the accumulated text length (~ a few hundred chars/sec). When the
@@ -376,41 +383,100 @@ private fun MessageBubble(
     val truncation = "This message has ${item.text.length} characters. Long-press to copy the full text."
         .takeIf { shown.length > MAX_MESSAGE_RENDER_CHARS }
 
-    val shape = RoundedCornerShape(
-        topStart = 18.dp, topEnd = 18.dp,
-        bottomStart = if (isUser) 18.dp else 5.dp,
-        bottomEnd = if (isUser) 5.dp else 18.dp,
-    )
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = align) {
-        Box(
-            modifier = Modifier
-                .widthIn(max = 320.dp)
-                .clip(shape)
-                .then(
-                    // Black-first (prototype `.msg.me .bubble`): user = raised s3 card
-                    // with a line2 hairline; assistant = a quieter s2 card, line hairline.
-                    if (isUser) Modifier.background(JarvisPalette.SurfaceVariant)
-                        .border(1.dp, JarvisPalette.Outline2, shape)
-                    else Modifier.background(JarvisPalette.Surface)
-                        .border(1.dp, JarvisPalette.Outline, shape)
-                )
-                .alpha(if (selected) 0.8f else 1f),
+    val streamingNow = item.streaming && revealed < item.text.length
+    val scale = appearance.chatScale / 100f
+    val style = DesignTokens.typeBody.toTextStyle().let {
+        it.copy(fontSize = it.fontSize * scale, lineHeight = it.lineHeight * scale)
+    }
+    if (isUser) {
+        UserBubble(display, truncation, style, selected)
+    } else {
+        val bot = LocalChatBot.current
+        val face = when {
+            isTeammate -> null
+            streamingNow -> FaceStates.TALKING
+            botThinking -> FaceStates.THINKING
+            else -> FaceStates.IDLE
+        }
+        BotMessageRow(
+            name = if (isTeammate) item.senderName.ifBlank { "Teammate" } else bot.name,
+            atMs = item.atMs,
+            faceState = face,
+            aside = item.aside,
+            modifier = Modifier.alpha(if (selected) 0.8f else 1f),
         ) {
-            val streamingNow = item.streaming && revealed < item.text.length
-            val modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp)
-                .alpha(if (streamingNow) 0.92f else 1f)
-            val style = MaterialTheme.typography.bodyLarge.let {
-                it.copy(fontSize = it.fontSize * (appearance.chatScale / 100f),
-                    lineHeight = it.lineHeight * (appearance.chatScale / 100f))
+            val ink = if (item.aside) cindroColors().mut else cindroColors().fg
+            if (isTeammate) Text(display, color = ink, style = style)
+            else ChatMarkdown(display, style = style, color = ink)
+            if (truncation != null) Text(truncation, color = cindroColors().mut, style = DesignTokens.typeSmall.toTextStyle())
+        }
+    }
+}
+
+/** The user's bubble: s3 with a line2 hairline, corners 18/18/4/18, padding 14×9, at most 72% wide. */
+@Composable
+private fun UserBubble(text: String, truncation: String?, style: androidx.compose.ui.text.TextStyle, selected: Boolean) {
+    val c = cindroColors()
+    val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 4.dp, bottomStart = 18.dp)
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val max = maxWidth * 0.72f
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .widthIn(max = max)
+                .clip(shape)
+                .background(c.s3)
+                .border(1.dp, c.line2, shape)
+                .alpha(if (selected) 0.8f else 1f)
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(text, color = c.fg, style = style)
+                if (truncation != null) Text(truncation, color = c.mut, style = DesignTokens.typeSmall.toTextStyle())
             }
-            Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (isTeammate) Text(item.senderName.ifBlank { "Teammate" }, color = JarvisPalette.Accent,
-                    style = MaterialTheme.typography.labelMedium)
-                if (isUser) Text(display, color = JarvisPalette.TextPrimary, style = style, fontWeight = FontWeight.Medium)
-                else if (isTeammate) Text(display, color = JarvisPalette.TextPrimary, style = style)
-                else ChatMarkdown(display, style = style, color = JarvisPalette.TextPrimary)
-                if (truncation != null) Text(truncation, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
-            }
+        }
+    }
+}
+
+/** Width of the face column plus its gap: text and chips start here. */
+internal val BOT_TEXT_INDENT = 36.dp
+
+/**
+ * A bot message with no box: a 26dp face with live state, then a who-line
+ * (12sp mut: name · time) and the text sitting on the page. [faceState] null leaves
+ * the face column empty (teammates).
+ */
+@Composable
+internal fun BotMessageRow(
+    name: String,
+    atMs: Long,
+    faceState: String?,
+    modifier: Modifier = Modifier,
+    aside: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val c = cindroColors()
+    val bot = LocalChatBot.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val time = remember(atMs) {
+        if (atMs <= 0) "" else android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(atMs))
+    }
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Box(Modifier.width(BOT_TEXT_INDENT)) {
+            if (faceState != null) BotFace(
+                body = bot.body, color = bot.colour, personality = bot.personality,
+                state = faceState, size = 26.dp,
+            )
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                listOf(name, if (aside) "aside" else "", time).filter { it.isNotBlank() }.joinToString(" · "),
+                color = c.mut,
+                style = DesignTokens.typeTimer.toTextStyle(),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            content()
         }
     }
 }

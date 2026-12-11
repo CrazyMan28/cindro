@@ -167,6 +167,11 @@ class DeviceClient(
     private val _modelEvents = MutableSharedFlow<Pair<String, JsonObject>>(extraBufferCapacity = 24)
     val modelEvents = _modelEvents.asSharedFlow()
 
+    // Talker jobs (docs/TALKER_WORKER.md): `job.changed` carries the job row plus `active`.
+    // Its own flow, not modelEvents: jobs change often and modelEvents listeners refresh.
+    private val _jobEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 32)
+    val jobEvents: SharedFlow<JsonObject> = _jobEvents.asSharedFlow()
+
     private val _devicesChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val devicesChanged: SharedFlow<Unit> = _devicesChanged.asSharedFlow()
     private val _policyGeneration = MutableStateFlow(0L)
@@ -463,6 +468,10 @@ class DeviceClient(
                 return
             }
             ActionRecord.parseEvent(obj)?.let { applyAction(it); return }
+            if (obj.stringField("event") == "job.changed") {
+                obj.get("data")?.takeIf { it.isJsonObject }?.asJsonObject?.let { _jobEvents.tryEmit(it) }
+                return
+            }
             if (obj.get("event")?.takeIf { it.isJsonPrimitive }?.asString == "onboarding.changed") {
                 _onboarding.value = obj.getAsJsonObject("data")
                 return

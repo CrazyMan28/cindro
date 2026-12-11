@@ -37,6 +37,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.SolidColor
+import com.cindro.app.ui.design.CindroIcon
+import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.design.cindroColors
+import com.cindro.app.ui.design.toTextStyle
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -253,7 +266,10 @@ fun ChatScreen(
         if (micGranted) viewModel.startRecording() else requestMic.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    val newestId = state.items.lastOrNull()?.id
+    // Simple shows only messages, approvals/cards/errors; Detailed shows everything.
+    // A view over state.items, so switching never drops history.
+    val shownItems = remember(state.items, state.detailed) { projectChat(state.items, state.detailed) }
+    val newestId = shownItems.lastOrNull()?.id
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     var follow by remember(state.sessionId) { mutableStateOf(true) }
     LaunchedEffect(dragged) {
@@ -262,11 +278,30 @@ fun ChatScreen(
     LaunchedEffect(follow, dragged) {
         if (!follow && !dragged && !listState.canScrollForward) follow = true
     }
-    LaunchedEffect(newestId, state.busy, state.partial.length, state.historyLoading) {
+    LaunchedEffect(newestId, state.busy, state.partial.length, state.historyLoading, state.suggestions) {
         if (!follow || dragged || state.historyLoading) return@LaunchedEffect
-        val last = state.items.lastIndex + (if (state.hasOlder) 1 else 0) + (if (state.busy || state.partial.isNotEmpty()) 1 else 0)
+        val last = shownItems.lastIndex + (if (state.hasOlder) 1 else 0) + (if (state.partial.isNotEmpty()) 1 else 0)
         if (last >= 0) listState.scrollToItem(last)
     }
+    // msgIn only for rows appended live: not the history load, not older pages, not
+    // rows recreated by scrolling or by switching Simple/Detailed.
+    val seenIds = remember(state.sessionId) { HashSet<String>() }
+    var primed by remember(state.sessionId) { mutableStateOf(false) }
+    LaunchedEffect(state.sessionId, state.historyLoading) { if (!state.historyLoading) primed = true }
+    remember(state.sessionId, state.detailed) { seenIds.addAll(state.items.map { it.id }) }
+    // The status line: the chat's active jobs, else the running turn since it started.
+    var busySince by remember(state.sessionId) { mutableStateOf(0L) }
+    LaunchedEffect(state.busy) { busySince = if (state.busy) System.currentTimeMillis() else 0L }
+    val statusRow = statusLine(state.jobs, state.busy && !readOnly, state.turnStatus, busySince)
+    val jobsRunning = state.jobs.any { it.active }
+    val botLook = remember(bot) {
+        if (bot == null) ChatBotLook() else ChatBotLook(
+            name = bot.name.ifBlank { "Cindro" }, body = bot.body, colour = bot.colour,
+            personality = bot.personality.ifBlank { com.cindro.app.ui.face.ExecutiveFace.PERSONALITY },
+        )
+    }
+    val lastBotId = shownItems.lastOrNull { it is ChatItem.Message && it.role == "assistant" && !it.aside }?.id
+    val turnStillRunning = state.busy && state.partial.isEmpty() && shownItems.lastOrNull()?.id == lastBotId
     val colors = MaterialTheme.colorScheme
     val header = if (appearance.ambient) lerp(colors.background, colors.primary, 0.075f) else colors.background
     var recentlyCompleted by remember(state.sessionId) { mutableStateOf(false) }
@@ -342,8 +377,8 @@ fun ChatScreen(
                         TextButton(onClick = viewModel::toggleDetailed) {
                             Text(if (state.detailed) "Simple" else "Detailed", style = MaterialTheme.typography.labelSmall)
                         }
-                        if (state.busy && !readOnly) {
-                            HapticIconButton(onClick = viewModel::cancel) {
+                        if ((state.busy || jobsRunning) && !readOnly) {
+                            HapticIconButton(onClick = viewModel::stopAll) {
                                 Icon(Icons.Filled.Stop, contentDescription = "Cancel turn", tint = JarvisPalette.Error)
                             }
                         }
@@ -356,6 +391,7 @@ fun ChatScreen(
             }
         },
     ) { padding ->
+      androidx.compose.runtime.CompositionLocalProvider(LocalChatBot provides botLook) {
         Column(Modifier.fillMaxSize().padding(padding)) {
           botSwitcher()
           Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -370,26 +406,32 @@ fun ChatScreen(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(appearance.messageGap.dp),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.spaceThread.dp),
             ) {
                 if (state.hasOlder) item(key = "older") {
                     TextButton(onClick = viewModel::loadOlder, enabled = !state.loadingOlder) {
                         Text(if (state.loadingOlder) "Loading history…" else "Load earlier messages")
                     }
                 }
-                items(state.items, key = { it.id }) { item ->
+                itemsIndexed(shownItems, key = { _, it -> it.id }) { index, item ->
                     // Each new bubble fades + slides in as it's added (and animates
                     // out of the way on delete) instead of just popping into place.
                     // A streaming assistant bubble's height keeps growing every
                     // ~20ms via ChatBubble's own typewriter reveal — animating ITS
                     // placement too would have the list-item spring fighting that
                     // growth for the whole reveal, so placement animation is
-                    // skipped until the bubble finishes (fade in/out still apply).
+                    // skipped until the bubble finishes. New rows enter with msgIn
+                    // (messageIn) instead of the list's own fade-in.
                     val streaming = item is ChatItem.Message && item.streaming
-                    Box(
-                        if (appearance.reducedMotion) Modifier else Modifier.animateItem(
+                    val fresh = remember(item.id) {
+                        primed && item.id !in seenIds && index >= shownItems.size - 2
+                    }
+                    androidx.compose.runtime.SideEffect { seenIds.add(item.id) }
+                    Column(
+                        (if (appearance.reducedMotion) Modifier else Modifier.animateItem(
+                            fadeInSpec = null,
                             placementSpec = if (streaming) null else DefaultBubblePlacementSpec,
-                        ),
+                        )).messageIn(fresh),
                     ) {
                         androidx.compose.runtime.CompositionLocalProvider(LocalDetailedChat provides state.detailed) {
                         ChatBubble(
@@ -411,6 +453,7 @@ fun ChatScreen(
                                 else viewModel.startSelection(item.id)
                             },
                             onStreamReveal = viewModel::onStreamReveal,
+                            botThinking = turnStillRunning && item.id == lastBotId,
                             onWidgetAction = widget@{ action ->
                                 if (readOnly) return@widget
                                 val open = action.get("open")?.asString
@@ -431,27 +474,67 @@ fun ChatScreen(
                             },
                         )
                         }
+                        // Reply chips under the latest talker message.
+                        if (!readOnly && item.id == state.suggestions.messageId) {
+                            SuggestedReplies(
+                                replies = state.suggestions.replies,
+                                onPick = viewModel::pickSuggestion,
+                                modifier = Modifier.padding(start = BOT_TEXT_INDENT, top = 4.dp),
+                            )
+                        }
                     }
                 }
-                if (state.partial.isNotEmpty() || state.busy) {
+                // The reply streaming in (message_delta), on the page like any bot message.
+                // "Working…" lives in the status line above the composer now.
+                if (state.partial.isNotEmpty()) {
                     item(key = "typing") {
-                        if (state.partial.isNotEmpty()) ChatMarkdown(state.partial, Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
-                        else TypingIndicator(label = if (activeTool) latestTool?.label ?: "Using a tool…" else "Preparing a response…")
+                        BotMessageRow(
+                            name = botLook.name,
+                            atMs = 0,
+                            faceState = FaceStates.TALKING,
+                        ) {
+                            ChatMarkdown(
+                                state.partial,
+                                style = DesignTokens.typeBody.toTextStyle(),
+                                color = cindroColors().fg,
+                            )
+                        }
                     }
                 }
             }
             if (!follow && listState.canScrollForward) {
                 val scrollScope = rememberCoroutineScope()
-                androidx.compose.material3.FilledTonalButton(
-                    onClick = {
-                        follow = true
-                        scrollScope.launch {
-                            val last = listState.layoutInfo.totalItemsCount - 1
-                            if (last >= 0) listState.scrollToItem(last)
-                        }
-                    },
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
-                ) { Text("Latest messages") }
+                val c = cindroColors()
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 4.dp)
+                        .heightIn(min = 48.dp)
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Button,
+                        ) {
+                            follow = true
+                            scrollScope.launch {
+                                val last = listState.layoutInfo.totalItemsCount - 1
+                                if (last >= 0) listState.scrollToItem(last)
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        Modifier
+                            .background(c.s2, CircleShape)
+                            .border(1.dp, c.line, CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CindroIcon("down", 13.dp, c.mut)
+                        Text("Latest messages", color = c.fg, style = DesignTokens.typeSmall.toTextStyle())
+                    }
+                }
             }
           }
 
@@ -514,6 +597,11 @@ fun ChatScreen(
                     )
                     if (replaceTaskScope) Text("Restate the full task in your next message. This replaces the current task scope without granting new resource access.", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
                 }
+                ChatStatusLine(
+                    line = statusRow,
+                    bot = botLook,
+                    onOpen = { if (!state.detailed) viewModel.toggleDetailed() },
+                )
                 if (!readOnly) InputRow(
                     draft = draft,
                     onDraftChange = {
@@ -522,7 +610,8 @@ fun ChatScreen(
                         if (it.startsWith("/") && !it.contains(" ")) viewModel.loadSlashCatalog()
                     },
                     sending = state.sending,
-                    busy = state.busy,
+                    busy = state.busy || jobsRunning,
+                    botName = botLook.name,
                     hasAttachment = state.pending.isNotEmpty(),
                     voicePhase = voicePhase,
                     voiceLevel = viewModel.voiceLevel,
@@ -561,7 +650,7 @@ fun ChatScreen(
                         replaceTaskScope = false
                         draft = ""
                     },
-                    onStop = { viewModel.cancel() },
+                    onStop = { viewModel.stopAll() },
                     onMicDown = {
                         if (!micGranted) {
                             requestMic.launch(Manifest.permission.RECORD_AUDIO)
@@ -579,6 +668,7 @@ fun ChatScreen(
                 )
             }
         }
+      }
     }
 
     if (showModelInfo) {
@@ -748,6 +838,7 @@ fun InputRow(
     onDraftChange: (String) -> Unit,
     sending: Boolean,
     busy: Boolean,
+    botName: String = "Cindro",
     // Whether a photo is already attached — a picture-only message (no typed
     // text) is valid and must still be sendable, not just gated on draft text.
     hasAttachment: Boolean = false,
@@ -809,8 +900,27 @@ fun InputRow(
             onPick = onSlashPick,
         )
 
+        // The composer: a bordered r20 row (s1, line2 border, fg-ish when focused), no
+        // Material underline. Attach and mic are ghost icons; send is a 34dp fg disc
+        // (s4/faint while empty). Never disabled: while a turn or job runs, Stop sits
+        // beside Send, so you can interrupt or queue a follow-up.
+        val c = cindroColors()
+        val m = com.cindro.app.ui.design.cindroMotion()
+        val fieldInteraction = remember { MutableInteractionSource() }
+        val focused by fieldInteraction.collectIsFocusedAsState()
+        val edge by androidx.compose.animation.animateColorAsState(
+            if (focused) c.fg.copy(alpha = 0.45f) else c.line2, m.tween(m.fast), label = "composerEdge",
+        )
+        val composerShape = RoundedCornerShape(DesignTokens.radiusModal.dp)
+        val canSend = draft.isNotBlank() || hasAttachment
         Row(
-            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp)
+                .clip(composerShape)
+                .background(c.s1)
+                .border(1.dp, edge, composerShape)
+                .padding(horizontal = 2.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Tap = gallery picker; LONG-PRESS = paste an image from the
@@ -821,7 +931,7 @@ fun InputRow(
             val pasteImg by rememberUpdatedState(onPasteImage)
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(44.dp, 48.dp)
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onTap = { attach() },
@@ -838,71 +948,120 @@ fun InputRow(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Filled.Image, contentDescription = "Attach photo (long-press: paste from clipboard)", tint = JarvisPalette.Accent)
+                CindroIcon("plus", 20.dp, c.mut, contentDescription = "Attach photo (long-press: paste from clipboard)")
             }
+            BasicTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 12.dp)
+                    .semantics { testTagsAsResourceId = true }
+                    .testTag("conversation-composer"),
+                textStyle = DesignTokens.typeBody.toTextStyle().copy(color = c.fg),
+                cursorBrush = SolidColor(c.fg),
+                maxLines = 5,
+                interactionSource = fieldInteraction,
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (draft.isEmpty()) Text(
+                            "Message $botName",
+                            color = c.faint,
+                            style = DesignTokens.typeBody.toTextStyle(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        inner()
+                    }
+                },
+            )
             // Push-to-talk: hold to record, release to transcribe + drop into the draft.
             val micUp by rememberUpdatedState(onMicUp)
             val micDown by rememberUpdatedState(onMicDown)
             val micCancel by rememberUpdatedState(onMicCancel)
-            IconButton(
-                onClick = {},
-                modifier = Modifier.pointerInput(Unit) {
-                    detectTapGestures(
-                        onPress = {
-                            micDown()
-                            val released = tryAwaitRelease()
-                            if (released) micUp() else micCancel()
-                        },
-                    )
-                },
+            Box(
+                modifier = Modifier
+                    .size(44.dp, 48.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onPress = {
+                                micDown()
+                                val released = tryAwaitRelease()
+                                if (released) micUp() else micCancel()
+                            },
+                        )
+                    }
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        onClick(label = "Hold to talk") { true }
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    Icons.Filled.Mic,
-                    contentDescription = "Hold to talk",
-                    tint = if (recording) JarvisPalette.Error else JarvisPalette.Accent,
+                CindroIcon("mic", 20.dp, if (recording) c.red else c.mut, contentDescription = "Hold to talk")
+            }
+            if (busy) {
+                ComposerDisc(
+                    icon = "stop",
+                    contentDescription = "Stop",
+                    fill = c.s3,
+                    ink = c.fg,
+                    border = c.line2,
+                    onClick = onStop,
                 )
             }
-            TextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                modifier = Modifier.weight(1f).semantics { testTagsAsResourceId = true }
-                    .testTag("conversation-composer"),
-                placeholder = { Text("Message Cindro…") },
-                maxLines = 5,
-                shape = RoundedCornerShape(14.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = JarvisPalette.Surface,
-                    unfocusedContainerColor = JarvisPalette.Surface,
-                    focusedIndicatorColor = JarvisPalette.Accent,
-                    unfocusedIndicatorColor = JarvisPalette.Outline,
-                ),
+            ComposerDisc(
+                icon = "send",
+                contentDescription = "Send",
+                fill = if (canSend) c.fg else c.s4,
+                ink = if (canSend) c.bg else c.faint,
+                border = null,
+                onClick = { if (canSend && !sending) onSend() },
             )
-            Spacer(Modifier.width(6.dp))
-            // While a turn is in flight, Stop sits NEXT TO Send instead of replacing
-            // it: you can interrupt the model, or type a follow-up and send it (the
-            // daemon queues it behind the running turn) — previously Send vanished
-            // for the whole turn, and with a Claude brain busy never even turned on.
-            if (busy) {
-                HapticIconButton(onClick = onStop) {
-                    Icon(
-                        Icons.Filled.Stop,
-                        contentDescription = "Stop",
-                        tint = JarvisPalette.Error,
-                    )
+        }
+    }
+}
+
+/** A 34dp round composer button inside a 44×48dp touch target; presses spring to .95. */
+@Composable
+private fun ComposerDisc(
+    icon: String,
+    contentDescription: String,
+    fill: androidx.compose.ui.graphics.Color,
+    ink: androidx.compose.ui.graphics.Color,
+    border: androidx.compose.ui.graphics.Color?,
+    onClick: () -> Unit,
+) {
+    val m = com.cindro.app.ui.design.cindroMotion()
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) m.pressScale else 1f, m.tween(m.fast, com.cindro.app.ui.design.Motion.Spring), label = "discPress")
+    val haptics = com.cindro.app.ui.util.LocalHaptics.current
+    Box(
+        Modifier
+            .size(44.dp, 48.dp)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = contentDescription,
+            ) {
+                if (icon == "stop") haptics?.tap() // Send ticks in ChatViewModel.send()
+                onClick()
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(34.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
                 }
-            }
-            if (!busy || draft.isNotBlank() || hasAttachment) {
-                HapticIconButton(
-                    onClick = onSend,
-                    enabled = !sending && (draft.isNotBlank() || hasAttachment),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Send",
-                        tint = if (draft.isNotBlank() || hasAttachment) JarvisPalette.Accent else JarvisPalette.TextSecondary,
-                    )
-                }
-            }
+                .background(fill, CircleShape)
+                .then(if (border != null) Modifier.border(1.dp, border, CircleShape) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            CindroIcon(icon, 16.dp, ink, contentDescription = contentDescription)
         }
     }
 }

@@ -1,0 +1,250 @@
+package com.cindro.app.ui.chat
+
+import com.google.gson.JsonParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatStatusTest {
+
+    private fun job(
+        id: String,
+        state: String = "running",
+        status: String = "",
+        statusAt: Long = 0,
+        started: Long = 0,
+        question: String = "",
+        title: String = "",
+        session: String = "s1",
+        active: Boolean = true,
+    ) = ChatJob(id, session, title, state, status, statusAt, started, 0, question, active)
+
+    // ------------------------------------------------------------ clock
+
+    @Test
+    fun clockFormatsMinutesAndHours() {
+        assertEquals("0:00", clock(0))
+        assertEquals("0:00", clock(-5_000))
+        assertEquals("0:09", clock(9_999))
+        assertEquals("1:05", clock(65_000))
+        assertEquals("59:59", clock(3_599_000))
+        assertEquals("1:00:00", clock(3_600_000))
+        assertEquals("2:03:04", clock((2 * 3600 + 3 * 60 + 4) * 1000L))
+    }
+
+    // ------------------------------------------------------------ status text
+
+    @Test
+    fun noJobsUsesTurnLabelElseThinking() {
+        assertEquals("Reading your calendar", statusLineText(emptyList(), "  Reading your calendar "))
+        assertEquals("Thinking", statusLineText(emptyList(), ""))
+    }
+
+    @Test
+    fun oneJobShowsItsStatusThenTitleThenWorking() {
+        assertEquals("Searching flights", statusLineText(listOf(job("a", status = "Searching flights")), "ignored"))
+        assertEquals("Book a trip", statusLineText(listOf(job("a", title = "Book a trip")), ""))
+        assertEquals("Working", statusLineText(listOf(job("a")), ""))
+    }
+
+    @Test
+    fun severalJobsCountAndShowTheLatestStatus() {
+        val jobs = listOf(
+            job("a", status = "Older", statusAt = 10),
+            job("b", status = "Newest", statusAt = 30),
+            job("c", status = "Middle", statusAt = 20),
+        )
+        assertEquals("3 tasks · Newest", statusLineText(jobs, ""))
+    }
+
+    @Test
+    fun inactiveJobsAreIgnored() {
+        val jobs = listOf(job("a", status = "Running", statusAt = 1), job("b", status = "Gone", statusAt = 9, active = false))
+        assertEquals("Running", statusLineText(jobs, ""))
+    }
+
+    @Test
+    fun needsInputWinsAndReadsNeedsYou() {
+        val jobs = listOf(
+            job("a", status = "Newest", statusAt = 50),
+            job("b", state = "needs_input", question = "Which date?", statusAt = 1),
+        )
+        assertEquals("2 tasks · Needs you · Which date?", statusLineText(jobs, ""))
+        val line = statusLine(jobs, busy = false, turnLabel = "", since = 0)
+        assertTrue(line.needsYou)
+        assertEquals("b", line.focusJobId)
+        // No question: fall back to the title.
+        assertEquals("Needs you · Pick", statusLineText(listOf(job("x", state = "needs_input", title = "Pick")), ""))
+    }
+
+    @Test
+    fun lineShowsForJobsOrBusyTurnAndPicksTheTimerOrigin() {
+        val idle = statusLine(emptyList(), busy = false, turnLabel = "x", since = 5)
+        assertFalse(idle.shown)
+
+        val turn = statusLine(emptyList(), busy = true, turnLabel = "Opening the page", since = 1234)
+        assertTrue(turn.shown)
+        assertEquals("Opening the page", turn.text)
+        assertEquals(1234L, turn.startedMs)
+        assertNull(turn.focusJobId)
+        assertFalse(turn.needsYou)
+
+        val withJob = statusLine(listOf(job("a", status = "Working on it", started = 777)), busy = false, turnLabel = "", since = 0)
+        assertTrue(withJob.shown)
+        assertEquals(777L, withJob.startedMs)
+        // A job that has not started yet times from its creation.
+        val queued = ChatJob("q", "s1", state = "queued", created = 555)
+        assertEquals(555L, statusLine(listOf(queued), busy = true, turnLabel = "", since = 1).startedMs)
+    }
+
+    // ------------------------------------------------------------ jobs
+
+    @Test
+    fun parsesJobsAndDerivesActive() {
+        val o = JsonParser.parseString(
+            """{"id":"j1","session_id":"s1","worker_session_id":"w","title":"Plan",
+               "state":"needs_input","status":"Waiting","status_at":42,"started":40,
+               "created":39,"question":"OK?","options":["yes","no"]}""",
+        ).asJsonObject
+        val j = ChatJob.from(o)!!
+        assertEquals("j1", j.id)
+        assertEquals("s1", j.sessionId)
+        assertEquals(42L, j.statusAt)
+        assertEquals(40L, j.started)
+        assertTrue(j.needsInput)
+        assertTrue(j.active) // derived from state
+        val done = ChatJob.from(JsonParser.parseString("""{"id":"j2","state":"done"}""").asJsonObject)!!
+        assertFalse(done.active)
+        val explicit = ChatJob.from(JsonParser.parseString("""{"id":"j3","state":"running","active":false}""").asJsonObject)!!
+        assertFalse(explicit.active)
+        assertNull(ChatJob.from(JsonParser.parseString("""{"state":"running"}""").asJsonObject))
+        assertNull(ChatJob.from(null))
+    }
+
+    @Test
+    fun listKeepsThisChatsActiveJobs() {
+        val result = JsonParser.parseString(
+            """{"jobs":[{"id":"a","session_id":"s1","state":"running","active":true},
+                        {"id":"b","session_id":"s2","state":"running","active":true},
+                        {"id":"c","session_id":"s1","state":"done","active":false},
+                        "junk"]}""",
+        ).asJsonObject
+        assertEquals(listOf("a"), ChatJob.listFrom(result, "s1").map { it.id })
+        assertTrue(ChatJob.listFrom(null, "s1").isEmpty())
+    }
+
+    @Test
+    fun jobChangesUpsertAndRemove() {
+        var jobs = emptyList<ChatJob>()
+        jobs = applyJobChange(jobs, job("a", status = "one"), "s1")
+        jobs = applyJobChange(jobs, job("b", status = "two"), "s1")
+        jobs = applyJobChange(jobs, job("other", session = "s2"), "s1")
+        assertEquals(listOf("a", "b"), jobs.map { it.id })
+        jobs = applyJobChange(jobs, job("a", status = "one again"), "s1")
+        assertEquals(listOf("b", "a"), jobs.map { it.id })
+        assertEquals("one again", jobs.last().status)
+        jobs = applyJobChange(jobs, job("b", state = "done", active = false), "s1")
+        assertEquals(listOf("a"), jobs.map { it.id })
+    }
+
+    // ------------------------------------------------------------ suggested replies
+
+    @Test
+    fun parsesAtMostFourNonBlankStrings() {
+        val f = JsonParser.parseString(
+            """{"suggested_replies":["Yes"," ",3,"No","Later",{"x":1},"Maybe","Too many"]}""",
+        ).asJsonObject
+        assertEquals(listOf("Yes", "No", "Later", "Maybe"), parseSuggestedReplies(f))
+        assertTrue(parseSuggestedReplies(JsonParser.parseString("""{"suggested_replies":"Yes"}""").asJsonObject).isEmpty())
+        assertTrue(parseSuggestedReplies(JsonParser.parseString("{}").asJsonObject).isEmpty())
+    }
+
+    /** One message row as the ViewModel folds it. */
+    private data class Msg(
+        val id: String,
+        val role: String,
+        val replies: List<String> = emptyList(),
+        val aside: Boolean = false,
+        val standalone: Boolean = false,
+    )
+
+    private fun fold(rows: List<Msg>): SuggestionSlot = rows.fold(SuggestionSlot.NONE) { slot, m ->
+        suggestionsAfterMessage(slot, m.role, m.aside, m.standalone, m.id, m.replies)
+    }
+
+    @Test
+    fun talkerMessageWithRepliesShowsThem() {
+        val slot = fold(listOf(Msg("u1", "user"), Msg("a1", "assistant", listOf("Yes", "No"))))
+        assertEquals("a1", slot.messageId)
+        assertEquals(listOf("Yes", "No"), slot.replies)
+        assertFalse(slot.isEmpty)
+    }
+
+    @Test
+    fun userMessageAfterClearsThemOnReload() {
+        val slot = fold(listOf(Msg("a1", "assistant", listOf("Yes")), Msg("u2", "user")))
+        assertTrue(slot.isEmpty)
+    }
+
+    @Test
+    fun onlyTheLastMessagesChipsSurviveAReload() {
+        val slot = fold(
+            listOf(
+                Msg("a1", "assistant", listOf("Old")),
+                Msg("u1", "user"),
+                Msg("a2", "assistant", listOf("New one", "New two")),
+            ),
+        )
+        assertEquals("a2", slot.messageId)
+        assertEquals(listOf("New one", "New two"), slot.replies)
+    }
+
+    @Test
+    fun newerAssistantReplyWithoutChipsClearsThem() {
+        val slot = fold(listOf(Msg("a1", "assistant", listOf("Yes")), Msg("a2", "assistant")))
+        assertTrue(slot.isEmpty)
+    }
+
+    @Test
+    fun asidesAndStandaloneMessagesKeepThem() {
+        val slot = fold(
+            listOf(
+                Msg("a1", "assistant", listOf("Yes")),
+                Msg("x1", "assistant", aside = true),
+                Msg("t1", "teammate", standalone = true),
+                Msg("r1", "assistant", standalone = true),
+            ),
+        )
+        assertEquals("a1", slot.messageId)
+        assertEquals(listOf("Yes"), slot.replies)
+    }
+
+    @Test
+    fun repliesAreCappedAtFour() {
+        val slot = fold(listOf(Msg("a1", "assistant", listOf("1", "2", "3", "4", "5"))))
+        assertEquals(4, slot.replies.size)
+    }
+
+    // ------------------------------------------------------------ simple projection
+
+    @Test
+    fun simpleHidesToolRowsReasoningDiffsAndAsides() {
+        val items = listOf(
+            ChatItem.Message("u", "user", "hi"),
+            ChatItem.Thinking("t", "hmm", startedAtMs = 0),
+            ChatItem.ToolCall("c", "search", null),
+            ChatItem.Message("x", "assistant", "note to self", aside = true),
+            ChatItem.Diff("d", "a.txt", "+x"),
+            ChatItem.Message("a", "assistant", "Done", via = "send_message"),
+            ChatItem.Approval("p", "ap1", "Send it?", "medium"),
+            ChatItem.Error("e", "boom"),
+            ChatItem.Message("m", "teammate", "fyi"),
+        )
+        assertEquals(listOf("u", "a", "p", "e", "m"), projectChat(items, detailed = false).map { it.id })
+        // Detailed shows everything; switching back and forth never drops rows.
+        assertEquals(items, projectChat(items, detailed = true))
+        assertEquals(items.size, projectChat(projectChat(items, true), true).size)
+    }
+}
