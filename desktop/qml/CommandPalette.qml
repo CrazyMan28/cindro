@@ -132,10 +132,10 @@ Item {
         anchors.fill: parent
         color: Qt.rgba(0, 0, 0, 0.6)
         opacity: palette.open ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Behavior on opacity { NumberAnimation { duration: Theme.animatedDuration(180) } }
         MouseArea { anchors.fill: parent; onClicked: palette.hide() }
     }
-    NumberAnimation { id: fadeOut; target: card; property: "opacity"; to: 0; duration: 140 }
+    NumberAnimation { id: fadeOut; target: card; property: "opacity"; to: 0; duration: Math.max(1, Theme.animatedDuration(140)) }
 
     // ---- .palette card ----
     Rectangle {

@@ -137,9 +137,9 @@ Item {
         ]
         ParallelAnimation {
             id: introAnim
-            NumberAnimation { target: cardScale; properties: "xScale,yScale"; from: 0.97; to: 1; duration: 180; easing.type: Easing.OutCubic }
-            NumberAnimation { target: cardSlide; property: "y"; from: 12; to: 0; duration: 200; easing.type: Easing.OutCubic }
-            NumberAnimation { target: card; property: "opacity"; from: 0; to: 1; duration: 150 }
+            NumberAnimation { target: cardScale; properties: "xScale,yScale"; from: Motion.modalFrom; to: 1; duration: Motion.base; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.spring }
+            NumberAnimation { target: cardSlide; property: "y"; from: Motion.riseShift; to: 0; duration: Motion.base; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.ease }
+            NumberAnimation { target: card; property: "opacity"; from: 0; to: 1; duration: Theme.animatedDuration(150) }
         }
         layer.enabled: true
         layer.effect: MultiEffect { shadowEnabled: true; shadowColor: "#000000"; shadowBlur: 1.0; shadowVerticalOffset: -8 }
