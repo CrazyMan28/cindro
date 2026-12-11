@@ -983,20 +983,10 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handlePolicyTest(req);
     else if (m == QStringLiteral("phone.mcp"))
         resp = handlePhoneMcp(req);
-    else if (m == QStringLiteral("phone.http"))
-        resp = handlePhoneHttp(req);
-    else if (m == QStringLiteral("phone.config"))
-        resp = handlePhoneConfig(req);
-    else if (m == QStringLiteral("phone.setup"))
-        resp = handlePhoneSetup(req);
-    else if (m == QStringLiteral("phone.calls.list"))
-        resp = handlePhoneCallsList(req);
-    else if (m == QStringLiteral("phone.call.place"))
-        resp = handlePhoneCallPlace(req);
-    else if (m == QStringLiteral("phone.call.end"))
-        resp = handlePhoneCallEnd(req);
-    else if (m == QStringLiteral("phone.calls.settings"))
-        resp = handlePhoneCallSettings(req);
+    // One branch for the phone server's control methods: MSVC rejects this else-if
+    // chain once it nests too deeply (C1061), so group new methods in a helper.
+    else if (isPhoneControlMethod(m))
+        resp = dispatchPhoneControl(req);
     else if (m == QStringLiteral("phone.native.status"))
         resp = Response::success(req.id, nativePhoneStatus());
     else if (m == QStringLiteral("phone.policy.list"))

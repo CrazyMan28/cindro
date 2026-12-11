@@ -723,6 +723,9 @@ private:
     };
     // phone.setup{action:"status"|"apply", expose_tailnet?} — control channel only.
     Response handlePhoneSetup(const Request &req);
+    // phone.http / phone.config / phone.setup / phone.calls.* / phone.call.* on the control socket.
+    static bool isPhoneControlMethod(const QString &m);
+    Response dispatchPhoneControl(const Request &req);
     // phone.calls.list / phone.call.place{bot_id?, reason?} / phone.call.end{call_id}.
     Response handlePhoneCallsList(const Request &req);
     Response handlePhoneCallPlace(const Request &req);

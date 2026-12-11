@@ -17,10 +17,13 @@
 #include "ControlServer.h"
 #include "PhoneEnv.h"
 
+#include <QSet>
+
 #include "jarvis/Config.h"
 #include "jarvis/DataPaths.h"
 #include "jarvis/VoiceService.h"
 
+#include <QSet>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -822,6 +825,35 @@ void ControlServer::onPhoneCallApprovalResolved(const QJsonObject &ev)
 // ---------------------------------------------------------------------------
 // RPCs used by the apps
 // ---------------------------------------------------------------------------
+
+bool ControlServer::isPhoneControlMethod(const QString &m)
+{
+    static const QSet<QString> methods{
+        QStringLiteral("phone.http"),       QStringLiteral("phone.config"),
+        QStringLiteral("phone.setup"),      QStringLiteral("phone.calls.list"),
+        QStringLiteral("phone.call.place"), QStringLiteral("phone.call.end"),
+        QStringLiteral("phone.calls.settings"),
+    };
+    return methods.contains(m);
+}
+
+Response ControlServer::dispatchPhoneControl(const Request &req)
+{
+    const QString &m = req.method;
+    if (m == QStringLiteral("phone.http"))
+        return handlePhoneHttp(req);
+    if (m == QStringLiteral("phone.config"))
+        return handlePhoneConfig(req);
+    if (m == QStringLiteral("phone.setup"))
+        return handlePhoneSetup(req);
+    if (m == QStringLiteral("phone.calls.list"))
+        return handlePhoneCallsList(req);
+    if (m == QStringLiteral("phone.call.place"))
+        return handlePhoneCallPlace(req);
+    if (m == QStringLiteral("phone.call.end"))
+        return handlePhoneCallEnd(req);
+    return handlePhoneCallSettings(req);
+}
 
 Response ControlServer::handlePhoneCallsList(const Request &req)
 {
