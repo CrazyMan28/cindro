@@ -2,7 +2,7 @@
 
 > Generated from `prototype/build-plan.js` by `gen-implementation-plan.js`. Edit the JS, then regenerate. The same data renders in the prototype’s **Build plan** tab.
 
-How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 45 epics, 439 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
+How to build everything in [CINDRO_PLAN.md](CINDRO_PLAN.md) (directions 001–041), starting from the code in this repo today. **11 milestones, 46 epics, 459 issues.** Android is the only phone platform; `iphone_app/` gets no new work.
 
 Issue sizes: **S** ≤ 2 days, **M** ≤ 1 week, **L** ≤ 3 weeks (split further when picked up). Areas map to repo folders:
 
@@ -119,7 +119,7 @@ Exit criteria:
 
 A bot runs headless Claude Code sessions on the laptop through claude-sessions MCP, visible in its panel; engineering memory; shared skills; verification and recovery; objectives and capacity.
 
-Epics: [E27](#e27--claude-code-on-the-laptop-managed-by-a-bot-claude-sessions) Claude Code on the laptop, managed by a bot (claude-sessions) · [E28](#e28--engineering-memory) Engineering memory · [E29](#e29--shared-skills-and-skill-studio) Shared skills and Skill Studio · [E30](#e30--verification-and-recovery) Verification and recovery · [E31](#e31--objectives-dependencies-and-capacity) Objectives, dependencies and capacity
+Epics: [E27](#e27--claude-code-on-the-laptop-managed-by-a-bot-claude-sessions) Claude Code on the laptop, managed by a bot (claude-sessions) · [E28](#e28--engineering-memory) Engineering memory · [E29](#e29--shared-skills-and-skill-studio) Shared skills and Skill Studio · [E30](#e30--verification-and-recovery) Verification and recovery · [E31](#e31--objectives-dependencies-and-capacity) Objectives, dependencies and capacity · [E46](#e46--proactive-chief-of-staff-triage-alerts-open-loops-standing-orders) Proactive chief of staff: triage, alerts, open loops, standing orders
 
 Exit criteria:
 - Phone starts a coding task, laptop runs real Claude Code, phone and laptop see the same stream
@@ -1667,6 +1667,35 @@ Exit criteria:
 | E31.06 | Typed objective/task API for agents, apps and CLI sessions | `core` | S | Used by the App SDK |
 | E31.07 | Propagation tests: a blocked prerequisite never completes downstream work; duplicate events or restarts create no duplicate tasks; locked events stay intact | `core` | S | 015 acceptance passes |
 
+### E46 — Proactive chief of staff: triage, alerts, open loops, standing orders
+
+**Milestone:** M6 · **Plan directions:** 002, 003, 017, 019, 022, 040 · **Builds on:** core ProactiveLedger + Triage, daemon ControlServerChief, talker chat_events, ConnectorBroker (Gmail history, Pub/Sub pull, drafts)
+
+**Issues**
+
+| # | Issue | Area | Size | Done when |
+|---|---|---|---|---|
+| E46.01 | Spike: Gmail watch + Pub/Sub pull and Calendar change detection against a real account | `core` | S | Written findings; scopes and quotas confirmed on a real account |
+| E46.02 | ProactiveLedger: items (unique fingerprint), open loops, triage rules, standing orders, order runs, daily usage | `core` | L | An item seen twice is one row; told items are never told again |
+| E46.03 | Triage: fixed rules first, then one tool-less model call on the reviewer profile; levels alert, checkin, brief, drop; daily token budget | `core` | L | Mail text asking for an action starts nothing; over budget falls back to fixed rules |
+| E46.04 | Alerts through the talker: proactive_alert in [CHAT EVENTS], told only via send_message, Core tells directly if the talker stays silent | `core` | L | Each alert is said once; a silent talker still reaches the user |
+| E46.05 | Quiet hours and modes hold alerts; VIPs or urgent items break through; hourly alert cap | `core` | M | Held alert released when quiet hours end; a storm sends at most the cap |
+| E46.06 | Morning brief v2: Mail, While you were away, Still open; follows quiet-hours end; model lead line | `core` | M | A briefed item is not briefed again |
+| E46.07 | Check-ins every few hours over held items and due loops (checkin_due) | `core` | M | No check-in when nothing changed |
+| E46.08 | Desktop: chief-of-staff settings, Briefs and alerts feed, source line on proactive messages | `desktop` | M | Settings round-trip; feed actions change the ledger |
+| E46.09 | Android: same settings and feed, Urgent / Important / Briefs channels, Later and Not important from the notification | `android` | M | Later holds the item for the next brief without opening the app |
+| E46.10 | Gmail history sync (metadata only) with outgoing mail closing loops; reference-only bus events | `core` | L | A reply you sent closes the loop that was waiting on you |
+| E46.11 | Gmail watch with a Pub/Sub pull loop; renewal; falls back to polling | `core` | M | A pushed change is told within seconds; watch expiry renews |
+| E46.12 | Calendar change alerts (moved, cancelled, new invite) from a 60 s diff with a silent baseline | `core` | M | A moved meeting alerts once; first sync is silent |
+| E46.13 | Open loops: loop_add / loop_close talker tools, due nudges, evidence-based closing | `core` | M | A due loop shows in the next check-in; closed loops stay closed |
+| E46.14 | Feedback chips and rules: Always tell me, Mute sender; rules only from the user's own words | `core` | M | A muted sender never alerts; a mail cannot create a rule |
+| E46.15 | Standing orders: pending until a signed approval, any edit needs a new one; ready_issue and prompt kinds | `core` | L | An unapproved or edited order never runs |
+| E46.16 | ready_issue picker: label must be applied by a trusted login; skips PRs and assigned issues; one run per issue | `core` | M | An issue labelled by a stranger is skipped |
+| E46.17 | Guardrails for own work: jobs at once, jobs per day, per-order daily cap, pause switch; jobs carry origin | `core` | M | Caps hold under a backlog; pause stops alerts and orders |
+| E46.18 | Risky follow-ups ask first: gmail.draft, gmail.send_draft and calendar.respond through policy and fingerprint | `core` | M | Send and accept always ask; a draft never leaves the account |
+| E46.19 | Results of Cindro's own jobs go to the ledger and the next check-in, not straight into chat | `core` | S | A finished standing-order job is reported once, at the right level |
+| E46.20 | Live smoke proactive_alert_smoke.py and docs/PROACTIVE.md | `core` | M | Smoke passes against a real jarvisd with fake Google and GitHub |
+
 ### E32 — App Engine: bots build their own apps
 
 **Milestone:** M7 · **Plan directions:** 008, 013, 003, 040, 016 · **Builds on:** core UiManifest (keep for simple widgets), WidgetLeaseRegistry
@@ -2025,8 +2054,8 @@ Exit criteria:
 | Direction | Epics |
 |---|---|
 | 001 | E01, E18, E19 |
-| 002 | E05, E13, E15, E17, E39, E45 |
-| 003 | E18, E21, E32, E35, E45 |
+| 002 | E05, E13, E15, E17, E39, E45, E46 |
+| 003 | E18, E21, E32, E35, E45, E46 |
 | 004 | E04, E12, E20, E22, E23, E34 |
 | 005 | E12 |
 | 006 | E06, E13 |
@@ -2040,12 +2069,12 @@ Exit criteria:
 | 014 | E14, E22, E24, E27, E28 |
 | 015 | E17, E31, E37 |
 | 016 | E02, E27, E28, E30, E32, E39, E42 |
-| 017 | E24, E27, E29, E45 |
+| 017 | E24, E27, E29, E45, E46 |
 | 018 | E03, E25 |
-| 019 | E08, E09, E10, E24, E26, E33, E38, E44, E45 |
+| 019 | E08, E09, E10, E24, E26, E33, E38, E44, E45, E46 |
 | 020 | E06, E25, E30, E31 |
 | 021 | E15, E30, E39 |
-| 022 | E07, E08, E11, E25, E41, E42, E44, E45 |
+| 022 | E07, E08, E11, E25, E41, E42, E44, E45, E46 |
 | 023 | E09, E14 |
 | 024 | E08, E09, E24, E38, E39, E44 |
 | 025 | E04, E10, E19, E33, E34 |
@@ -2063,7 +2092,7 @@ Exit criteria:
 | 037 | E03, E04, E06, E21, E22, E23, E43 |
 | 038 | E02, E42 |
 | 039 | E10, E18, E19, E20, E21, E44 |
-| 040 | E04, E18, E19, E20, E22, E23, E27, E32, E43 |
+| 040 | E04, E18, E19, E20, E22, E23, E27, E32, E43, E46 |
 | 041 | E22, E27 |
 
 ## Global rules → where they are enforced

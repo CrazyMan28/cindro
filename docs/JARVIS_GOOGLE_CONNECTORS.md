@@ -1,5 +1,10 @@
 # Cindro — Google connectors (Calendar / Docs / Drive / Gmail)
 
+> **Superseded.** Calendar, Gmail and Drive now connect through the connector
+> broker (`docs/CONNECTORS.md`), and proactive mail and calendar alerts are in
+> `docs/PROACTIVE.md`. This page only still applies if you add a Google MCP
+> server by hand for something the broker does not cover (for example Docs).
+
 Status: **framework ready, needs YOUR Google OAuth credentials to activate.**
 
 Cindro reaches Google services the same way it reaches any tool: as **MCP servers**

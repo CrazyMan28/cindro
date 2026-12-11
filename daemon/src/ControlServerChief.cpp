@@ -1253,7 +1253,7 @@ Response ControlServer::chiefGoogleWatch(const Request &req)
     if (!GoogleSync::validProject(project))
         return fail(QStringLiteral("bad_request"), QStringLiteral("project must be a Google Cloud project id"));
     if (!g->scopes.contains(QStringLiteral("gmail_push")))
-        return fail(QStringLiteral("not_connected"), QStringLiteral("Reconnect Google with \"Instant mail\" turned on first."));
+        return fail(QStringLiteral("not_connected"), QStringLiteral("Reconnect Google with \"Tell me about new mail as it arrives\" turned on first."));
     if (!m_replyCtx.socket)
         return fail(QStringLiteral("unavailable"), QStringLiteral("needs a live connection"));
     const ReplyCtx rc = m_replyCtx;

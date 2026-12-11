@@ -51,6 +51,9 @@ construction:
 | `cancel_job{job_id}` | stops the worker and marks the job cancelled |
 | `message_job{job_id, text}` | adds a correction or extra information to the job inbox |
 | `notes_read` / `notes_append` | shared notes |
+| `proactive_act{item_id, action}` | mark a noticed item done, later or not important (E46) |
+| `loop_add{title, due_in_minutes?, item_id?}` / `loop_close{loop_id}` | track or close a loose end (E46) |
+| `order_propose{...}` | propose a standing order; the user still approves it (E46) |
 
 Free text the talker writes outside `send_message` is shown only in Detailed
 mode.
@@ -130,6 +133,15 @@ As built:
   untrusted data) and `[THE USER SAID]`. Only the user's own lines become the
   turn's user intent (`trustedUserRequest`, routine grants), objective and
   memory; an events-only turn keeps the current intent.
+
+- E46 (`docs/PROACTIVE.md`) adds two chat event kinds: `proactive_alert`
+  (things Cindro noticed) and `checkin_due`. Both are data inside
+  `[CHAT EVENTS]`. A turn that carries them but none of the user's own words
+  cannot start a job, create a rule or propose a standing order. A message sent
+  in such a turn carries `proactive: {items}`; a brief carries `briefing`.
+- Jobs have an `origin` (`user` by default, `standing_order` for Cindro's own
+  work) and `origin_ref`. Results of own-origin jobs go to the proactive ledger
+  instead of the chat.
 
 ## Limits and recovery
 

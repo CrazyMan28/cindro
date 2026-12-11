@@ -230,3 +230,14 @@ None needing the user. Technical spikes (E00.01, .07, .14, .15, .16) need no use
   - the connect setup's lend step
   - **Settings › This computer**, a persistent page shared by the laptop and the PC that reads and writes the device's own `devices.lend.*`
 - **The lend agent.** On Windows it is the existing Outpost agent, which runs at the Limited run level (E04.04).
+
+## E46 Proactive chief of staff
+
+- **One path to the user.** Proactive alerts use the talker's `chat_events` queue and `send_message`. There is no second message channel; Core only speaks directly when the talker stays silent.
+- **Triage model.** One tool-less call on the reviewer profile, after fixed rules, under a daily token budget. The laptop profile is never used for it.
+- **Google connects through the broker (OAuth), not an MCP server.** Tokens stay in Core; Gmail is read as metadata only.
+- **Instant mail is Pub/Sub pull, not a webhook.** A home server has no public HTTPS endpoint. For the same reason Calendar is a 60-second diff poll instead of push channels.
+- **Standing orders need a signed approval of their exact text.** Any edit resets the order to pending. Only issues labelled by a trusted login are taken.
+- **Mail and page text is data.** It cannot start a job, create a rule or propose an order; those need the user's own words in the turn.
+- **Coding agents (E27) plug in later.** Orders and jobs already carry `agent` and `origin`; until E27 lands a non-Cindro agent runs as a Cindro worker.
+- **Details:** `docs/PROACTIVE.md`.

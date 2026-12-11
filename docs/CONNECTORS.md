@@ -18,6 +18,19 @@ wipes its secrets and every grant on it.
 
 The setup wizard and Settings → Connections only offer wave 1.
 
+## Optional Google scopes for proactive work (E46)
+
+Two opt-in switches in Settings → Connections add services when you connect
+Google. Neither is asked for by default.
+
+| Service | Google scope | What it is for |
+|---|---|---|
+| `gmail_push` ("Tell me about new mail as it arrives") | `https://www.googleapis.com/auth/pubsub` | Gmail watch with a Pub/Sub pull loop in your own Cloud project (`connector.google.watch.setup`) |
+| `gmail_compose` ("Let Cindro save reply drafts") | `https://www.googleapis.com/auth/gmail.compose` | `gmail.draft`, `gmail.send_draft` |
+
+Actions: `gmail.draft` writes a draft into the account. `gmail.send_draft` and
+`calendar.respond` always ask first. See `docs/PROACTIVE.md`.
+
 ## GitHub App: minimum permissions (E45.13)
 
 Register the app at <https://github.com/settings/apps/new> with exactly the
