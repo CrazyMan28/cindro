@@ -23,8 +23,10 @@ QtObject {
     // E13.10: Detailed chat (tool names + the per-tool detail record) vs Simple.
     // E18.01: follows ui.prefs (the server-side, cross-device Simple/Detailed);
     // a local toggle writes through bridge.setUiPrefs.
-    property bool detailedChat: typeof bridge !== "undefined" && bridge && bridge.uiPrefs
-                                && bridge.detailFor("chat") === "detailed"
+    // `--detailed` (design QA) starts in Detailed without a server.
+    property bool detailedChat: (typeof bridge !== "undefined" && bridge && bridge.uiPrefs
+                                 && bridge.detailFor("chat") === "detailed")
+                                || Qt.application.arguments.indexOf("--detailed") >= 0
     // E18.11 Settings › Appearance: faces follow the pointer (ui.prefs.track),
     // and "Replay start-up" / "First-run setup" (Main.qml watches the counters).
     property bool trackPointer: !(typeof bridge !== "undefined" && bridge && bridge.uiPrefs

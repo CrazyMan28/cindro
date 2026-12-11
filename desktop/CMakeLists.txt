@@ -48,6 +48,7 @@ qt_add_qml_module(cindro-sidebar
         qml/Main.qml
         qml/AppShell.qml
         qml/HomePage.qml
+        qml/JobsFeed.qml
         qml/AgentPeek.qml
         qml/NavRail.qml
         qml/CommandPalette.qml
