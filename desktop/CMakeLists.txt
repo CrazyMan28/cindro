@@ -175,6 +175,8 @@ qt_add_qml_module(cindro-sidebar
         qml/Shimmer.qml
         qml/NeedGlow.qml
         qml/ToastHost.qml
+        qml/StatusLine.qml
+        qml/SuggestedReplies.qml
         qml/BotFace.qml
         qml/BotAppearance.qml
         qml/ColorSwatches.qml

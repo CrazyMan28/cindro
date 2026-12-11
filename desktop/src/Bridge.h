@@ -557,6 +557,10 @@ public:
     Q_INVOKABLE void policyCall(const QString &method, const QVariantMap &params = {});
     // E13 the team: bots.* / inbox.* / ledger.* / team.* -> teamResult(method, result, error).
     Q_INVOKABLE void teamCall(const QString &method, const QVariantMap &params = {});
+    // Talker/worker jobs (docs/TALKER_WORKER.md): jobs.list/get/cancel and
+    // bots.architecture.get -> jobsResult(method, result, error). The daemon's
+    // job.changed event arrives as jobChanged(job).
+    Q_INVOKABLE void jobsCall(const QString &method, const QVariantMap &params = {});
     Q_INVOKABLE void desktopBudgetCall(const QString &method, const QVariantMap &params = {});
     // E14: profiles / usage / capacity / admission / capabilities / auth health
     // -> intelResult(method, result, error).
@@ -918,6 +922,8 @@ signals:
     void policyResult(const QString &method, const QVariantMap &result, const QString &error);
     void securityConfigurationApplied(const QString &method, bool ok, const QString &error, const QString &approvalId);
     void teamResult(const QString &method, const QVariantMap &result, const QString &error);
+    void jobsResult(const QString &method, const QVariantMap &result, const QString &error);
+    void jobChanged(const QVariantMap &job);
     void desktopBudgetResult(const QString &method, const QVariantMap &result, const QString &error);
     void teamChanged();
     void intelResult(const QString &method, const QVariantMap &result, const QString &error);

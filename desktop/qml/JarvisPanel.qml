@@ -40,6 +40,39 @@ Item {
     // True while the model's turn is in flight (between a sent message / first live
     // event and the turn's "final"/"error"). Drives the composer's Stop button.
     property bool busy: false
+    onBusyChanged: if (busy) busySince = Date.now()
+    property double busySince: 0
+    // Suggested replies (send_message): shown under the message row whose callId
+    // is suggestionsKey, until anything is sent.
+    property var suggestions: []
+    property string suggestionsKey: ""
+    function clearSuggestions() { suggestions = []; suggestionsKey = "" }
+    function suggestionReplies(ev) {
+        var r = ev && ev.suggested_replies
+        return Array.isArray(r) ? r.filter(x => typeof x === "string" && x.trim().length).slice(0, 4) : []
+    }
+    // Talker jobs for this chat (jobs.list + job.changed), for the status line.
+    property var chatJobs: []
+    // The running turn's latest tool status (classic bots) for the status line.
+    property string turnStatus: ""
+    function refreshJobs() {
+        if (panel.chatSessionId.length && bridge.connected)
+            bridge.jobsCall("jobs.list", { "session_id": panel.chatSessionId, "active_only": true })
+        else
+            panel.chatJobs = []
+    }
+    Connections {
+        target: bridge
+        function onJobsResult(method, result, error) {
+            if (method === "jobs.list" && !error)
+                panel.chatJobs = (result.jobs || []).filter(j => j.session_id === panel.chatSessionId && j.active)
+        }
+        function onJobChanged(job) {
+            if (!job || job.session_id !== panel.chatSessionId) return
+            var rest = panel.chatJobs.filter(j => j.id !== job.id)
+            panel.chatJobs = job.active ? rest.concat([job]) : rest
+        }
+    }
     property bool loadingConversation: false
     // Bound to the next explicit composer send, never to another session or a
     // later queued message. Core discards old task authorization only on send.
@@ -58,6 +91,8 @@ Item {
     property string openConnectorCardId: ""
     property string pendingConnectorResizeId: ""
     onChatSessionIdChanged: {
+        clearSuggestions()
+        refreshJobs()
         replaceTaskScope = false
         projectScope = ({})
         projectNotice = ""
@@ -441,6 +476,14 @@ Item {
         chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"path\":\"src/auth/token.ts\"}", o: "", d: false, l: "Editing src/auth/token.ts" }),"callId":"c2","toolName":"write_file","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"diff","role":"tool","text":"--- a/src/auth/token.ts\n+++ b/src/auth/token.ts\n+export function sign(user) {\n+  return jwt(user, KEY)\n-  // old inline impl\n }","callId":"","toolName":"src/auth/token.ts","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"approval","role":"system","text":"Run the test suite with network access enabled?","callId":"","toolName":"","approvalId":"a1","risk":"medium","ok":true,"streaming":false })
+        // a talker aside (Detailed only) and a send_message reply with chips
+        chatModel.append({ "kind":"message","role":"assistant","text":"Checking the job before answering.","callId":"","toolName":"","approvalId":"","risk":"aside","ok":true,"streaming":false })
+        chatModel.append({ "kind":"message","role":"assistant","text":"The tests are running on your laptop now. Want me to open a pull request when they pass?","callId":"sugg-demo","toolName":"","approvalId":"","risk":"","ok":true,"streaming":false })
+        panel.suggestions = ["Yes, open it", "Just tell me the result", "Stop the job"]
+        panel.suggestionsKey = "sugg-demo"
+        // one running job for the status line
+        panel.chatJobs = [{ "id": "job_demo", "title": "Run the auth tests", "status": "Running the test suite",
+                            "state": "running", "active": true, "started": Date.now() - 83000, "status_at": Date.now() }]
     }
 
     // Freeze the in-flight "thinking" row (if any) at a turn-segment boundary:
@@ -476,6 +519,7 @@ Item {
         switch (kind) {
         case "turn_started":
             panel.finishPartial()
+            if (live) panel.turnStatus = ""
             break
         case "message_delta":
             panel.freezeThinkingRow()
@@ -530,14 +574,19 @@ Item {
                 panel.finishPartial()
                 break
             }
+            if (msgRole === "user") panel.clearSuggestions()
+            var replies = msgRole === "assistant" ? panel.suggestionReplies(ev) : []
+            var suggKey = replies.length ? "sugg-" + Date.now() + "-" + chatModel.count : ""
             chatModel.append({
                 "kind": "message",
                 "role": msgRole,
                 "text": ev.text !== undefined ? ev.text : "",
-                "callId": "", "toolName": msgRole === "teammate" ? (ev.sender_name || "") : "",
-                "approvalId": "", "risk": "", "ok": true,
+                "callId": suggKey, "toolName": msgRole === "teammate" ? (ev.sender_name || "") : "",
+                "approvalId": "", "risk": ev.aside === true ? "aside" : "", "ok": true,
                 "streaming": false
             })
+            if (replies.length) { panel.suggestions = replies; panel.suggestionsKey = suggKey }
+            else if (turnReply && ev.aside !== true) panel.clearSuggestions()
             break
         case "tool_call":
             panel.freezeThinkingRow()
@@ -557,6 +606,7 @@ Item {
                 "toolName": ev.name !== undefined ? ev.name : "tool",
                 "approvalId": "", "risk": "", "ok": true, "streaming": false
             })
+            if (live) panel.turnStatus = ("" + (ev.status || ev.label || "")).trim()
             break
         case "tool_result": {
             var cid = ev.call_id !== undefined ? ev.call_id : ""
@@ -695,6 +745,7 @@ Item {
         var thinkIdx = -1          // open thinking row
         var thinkData = null
         var running = false
+        var suggest = null         // the last send_message's suggested replies, until a reply
         function mk(kind, role, text, extra) {
             var r = { "kind": kind, "role": role, "text": text, "callId": "",
                       "toolName": "", "approvalId": "", "risk": "", "ok": true,
@@ -732,9 +783,15 @@ Item {
             }
             case "message":
                 if (ev.role !== "teammate" && ev.source !== "reminder") closeThink(ts)
-                rows.push(mk("message", ev.role !== undefined ? "" + ev.role : "assistant",
+                var hRole = ev.role !== undefined ? "" + ev.role : "assistant"
+                var hReplies = hRole === "assistant" ? panel.suggestionReplies(ev) : []
+                var hKey = hReplies.length ? "sugg-h" + i + "-" + ts : ""
+                rows.push(mk("message", hRole,
                              cut(ev, ev.text !== undefined ? "" + ev.text : ""),
-                             { toolName: ev.role === "teammate" ? (ev.sender_name || "") : "" }))
+                             { toolName: ev.role === "teammate" ? (ev.sender_name || "") : "",
+                               risk: ev.aside === true ? "aside" : "", callId: hKey }))
+                if (hReplies.length) suggest = { "key": hKey, "replies": hReplies }
+                else if (hRole === "user" || (hRole === "assistant" && ev.aside !== true)) suggest = null
                 break
             case "tool_call": {
                 closeThink(ts)
@@ -839,7 +896,7 @@ Item {
                 closeThink(thinkData.s + 1)
             }
         }
-        return { "rows": rows, "running": running, "openThinkId": openThinkId }
+        return { "rows": rows, "running": running, "openThinkId": openThinkId, "suggest": suggest }
     }
 
     // An older page's tool CALL whose result is already on screen (as an orphan
@@ -1077,6 +1134,8 @@ Item {
             chatModel.clear()
             if (fold.rows.length > 0)
                 chatModel.append(fold.rows)
+            if (fold.suggest) { panel.suggestions = fold.suggest.replies; panel.suggestionsKey = fold.suggest.key }
+            else panel.clearSuggestions()
             // A turn still running on the daemon (turn_started with no final yet):
             // show Stop so it can be interrupted from here.
             panel.busy = fold.running
@@ -1858,7 +1917,9 @@ Item {
                 anchors.margins: panel.compact ? 0 : 14
                 anchors.topMargin: panel.compact ? 12 : 14
                 clip: true
-                spacing: panel.compact ? 18 : 12
+                // Rows carry their own 18px gap (ChatDelegate.rowGap) so rows hidden in
+                // Simple mode take no space at all.
+                spacing: 0
                 model: chatModel
                 // Animated session switch: fade + slide the transcript in when the
                 // session changes (e.g. opening a subagent or jumping back).
@@ -2048,6 +2109,12 @@ Item {
                     sessionId: panel.chatSessionId
                     presentationActive: panel.visible && y + height > chatView.contentY
                                          && y < chatView.contentY + chatView.height
+                    suggestions: callId && callId === panel.suggestionsKey ? panel.suggestions : []
+                    onSuggestionPicked: function(text) {
+                        panel.clearSuggestions()
+                        inputArea.text = text
+                        panel.submit()
+                    }
                     widgetDraft: callId ? (panel.widgetDrafts[callId] || {}) : ({})
                     widgetState: callId ? (panel.widgetStates[callId] || {}) : ({})
                     connectorOpen: kind === "chat_card" && !!callId && panel.openConnectorCardId === callId
@@ -2086,34 +2153,24 @@ Item {
                 // of the conversation while the model works — where the answer appears,
                 // not pinned to the composer. Visible the whole turn (busy), giving way
                 // to the streamed reply when it arrives.
-                footer: Item {
-                    width: chatView.width
-                    height: panel.busy ? 58 : 0
-                    visible: panel.busy
-                    Behavior on height { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                    Row {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 2
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 13
-                        BotFace {
-                            anchors.verticalCenter: parent.verticalCenter
-                            size: 46
-                            bodyName: panel.botBody
-                            color: Qt.color(panel.botColour)
-                            state: "thinking"
-                        }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("Thinking…")
-                            color: Theme.accent
-                            opacity: 0.92
-                            font.family: Theme.fontDisplay
-                            font.pixelSize: 13
-                            font.letterSpacing: Theme.trackMid
-                        }
-                    }
-                }
+            }
+        }
+
+        // ---- the status line (docs/TALKER_WORKER.md › UI) ---------------------
+        // One live row while anything runs: the chat's talker jobs, or the classic
+        // turn's latest tool status. Tapping a job opens Detailed mode.
+        StatusLine {
+            Layout.fillWidth: true
+            Layout.leftMargin: panel.compact ? 0 : 14
+            Layout.rightMargin: panel.compact ? 0 : 14
+            jobs: panel.chatJobs
+            busy: panel.busy
+            label: panel.turnStatus
+            since: panel.busySince
+            botBody: panel.botBody
+            botColour: Qt.color(panel.botColour)
+            onOpened: function(jobId) {
+                if (!Theme.detailedChat) bridge.setUiPrefs({ "detail": "detailed" })
             }
         }
 
@@ -3065,6 +3122,7 @@ Item {
             bridge.createSession("coder", panel.selectedBrain, panel.selectedModel)
         }
 
+        panel.clearSuggestions()
         var echo = t
         if (panel.pendingImages.length > 0)
             echo = (t.length > 0 ? t + "\n" : "")
