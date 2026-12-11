@@ -605,6 +605,7 @@ JudgeVerdict SecurityJudge::parse(const QString &modelText, const QString &model
 {
     JudgeVerdict v;
     v.model = model;
+    v.raw = modelText;
     v.failure = QStringLiteral("invalid_response");
     v.reason = QStringLiteral("The judge returned no valid verdict. Check the response format and model settings.");
     QString t = modelText.trimmed();

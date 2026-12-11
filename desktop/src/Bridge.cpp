@@ -6027,6 +6027,10 @@ void Bridge::onTextMessageReceived(const QString &message)
             emit teamChanged();
             return;
         }
+        if (evn == QStringLiteral("proactive.changed")) {
+            emit proactiveChanged(obj.value(QStringLiteral("data")).toObject().value(QStringLiteral("what")).toString());
+            return;
+        }
         if (evn == QStringLiteral("question.asked")) {
             noteOpenQuestion(obj.value(QStringLiteral("data")).toObject());
             return;

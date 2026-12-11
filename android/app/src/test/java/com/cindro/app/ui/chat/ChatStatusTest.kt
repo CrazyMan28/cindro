@@ -353,6 +353,23 @@ class ChatStatusTest {
         assertEquals(listOf("Newer?"), again.map { it.question })
     }
 
+    // ------------------------------------------------------------ E46 source line
+
+    @Test
+    fun proactiveSourceNamesWhereAMessageCameFrom() {
+        fun label(json: String) = proactiveSourceLabel(JsonParser.parseString(json).asJsonObject)
+        assertEquals("", label("""{"text":"hi"}"""))
+        assertEquals("Morning brief", label("""{"briefing":{"kind":"morning"}}"""))
+        assertEquals("Brief", label("""{"briefing":{"kind":"recap"}}"""))
+        assertEquals("Email · Dana Lee",
+            label("""{"proactive":{"items":[{"source":"gmail","sender":"\"Dana Lee\" <dana@example.com>"}]}}"""))
+        assertEquals("Calendar", label("""{"proactive":{"items":[{"source":"calendar","sender":"x"}]}}"""))
+        assertEquals("GitHub and 2 more",
+            label("""{"proactive":{"items":[{"source":"github"},{"source":"gmail"},{"source":"job"}]}}"""))
+        assertEquals("Heads-up", label("""{"proactive":{"items":[{"source":"other"}]}}"""))
+        assertEquals("", label("""{"proactive":{"items":[]}}"""))
+    }
+
     // ------------------------------------------------------------ CLI coding jobs
 
     @Test

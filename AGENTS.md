@@ -2501,6 +2501,28 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
 **Windows**
 - New core/daemon `.cpp` files must also be listed in `windows/CMakeLists.txt`. It keeps its own source list; the jobs sources once broke the Windows link with unresolved externals.
 
+## New subsystems (2026-12-11, later) — E46 proactive chief of staff
+
+Spec: `docs/PROACTIVE.md`. Epic #811.
+
+**What it is**
+- **Ledger.** `core/src/ProactiveLedger.cpp` (`proactive.db`): items with a unique fingerprint, open loops, triage rules, standing orders, order runs, daily usage. `Triage` and the Google helpers (`GoogleSync`) live in the same file.
+- **Daemon.** `daemon/src/ControlServerChief.cpp` holds everything: ingest from the bus, triage, delivery through the exec talker, check-ins, standing orders, Gmail history sync and the Pub/Sub pull loop. Small state lives in `dataDir()/chief_state.json`.
+- **RPCs are all under `proactive.`** (plus `connector.google.watch.*`), so the existing `isProactiveMethod` routing reaches them. They are human-only.
+- **Clients.** `desktop/qml/ChiefCard.qml`, `desktop/qml/ProactiveFeed.qml`; Android `ui/proactive/ChiefSections.kt`, `fcm/ProactiveActionReceiver.kt`.
+
+**Gotchas**
+- **An item is told only by `send_message`.** `chiefTold` runs from the send_message handler for the items of the current talker turn (`m_talkerTurnItems`). If the turn ends without one, `chiefTalkerTurnEnded` makes Core tell directly. Don't mark items told anywhere else.
+- **User words gate creation.** `m_talkerTurnUser` is true only when the drained turn had the user's own text. `start_job`, rule creation and `order_propose` are refused in a proactive-only turn. Keep that check when adding talker tools that create things.
+- **`putOrder` always resets to pending** and clears the approval. Use `setOrderApproval` to attach an approval id; an UPDATE through `putOrder` would wipe it.
+- **Order activation is asynchronous.** After the signed approval is redeemable, a 2 s timer activates the order. Tests must wait for `state: active`, not assume it right after approving.
+- **`onBusPublished` skips the legacy notifications when the ledger is open.** Otherwise mail and calendar events would notify twice.
+- **Baselines are silent.** The first Gmail sync stores the history id and the first calendar sync stores the snapshot; neither alerts. A test that wants an alert must add the mail or event after the first sync.
+- **The alert rate limit is in memory** and resets on restart.
+- **`draftRaw` sanitizes; `connectorAction` validates.** CR/LF in `to`, `subject` or `in_reply_to` is rejected up front.
+- **New talker tools must be added to `TALKER_TOOLS` in `scripts/job_worker_smoke.py`**, which checks the exact tool set.
+- **Test hooks:** `JARVIS_PUBSUB_API`, `JARVIS_FAST_POLL_SECONDS`, `JARVIS_CHIEF_TICK_SECONDS`.
+
 ## Conventions
 
 - C++: match surrounding Qt style; logic in `core` with a `core/tests` ctest; daemon/desktop stay thin.

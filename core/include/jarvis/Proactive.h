@@ -136,6 +136,12 @@ struct BriefingInputs {
     QJsonArray objectives;  // [{title, status, due}]
     QJsonArray capacity;    // [{provider, note}]
     QJsonArray issues;      // [{repo, title, url}] newly assigned
+    // E46: items the proactive filter held for the brief, and open loops.
+    QJsonArray mail;        // [{from, subject, summary}]
+    int mailFyi = 0;        // bulk mail that only gets a count
+    QJsonArray updates;     // [{title}] other held items (jobs, calendar changes)
+    QJsonArray loops;       // [{title, due}]
+    QString lead;           // up to three lines: what matters first today
 };
 
 class BriefingBuilder {

@@ -759,6 +759,7 @@ class ChatViewModel(
                     aside = aside,
                     via = ev.str("via"),
                     atMs = at,
+                    source = if (role == "assistant") proactiveSourceLabel(ev.fields) else "",
                 )
                 val replies = if (role == "assistant") parseSuggestedReplies(ev.fields) else emptyList()
                 _uiState.update { state ->

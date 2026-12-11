@@ -50,6 +50,8 @@ struct JobRow {
     QString worktree;
 
     bool isCli() const { return !agent.isEmpty(); }
+    QString origin = QStringLiteral("user"); // user | schedule | event | standing_order (E46)
+    QString originRef;        // e.g. the standing order id
 
     bool active() const;      // queued | running | needs_input
     // Running time since `started`, excluding every needs_input wait (the
@@ -124,7 +126,12 @@ public:
 
     // --- jobs ----------------------------------------------------------------
     QString createJob(const QString &chatSessionId, const QString &title,
-                      const QString &instructions, const QString &deviceHint = QString());
+                      const QString &instructions, const QString &deviceHint = QString(),
+                      const QString &origin = QStringLiteral("user"), const QString &originRef = QString());
+    // E46: jobs Cindro started on its own.
+    static bool isAutoOrigin(const QString &origin);
+    int activeAutoJobs();
+    int autoJobsSince(qint64 sinceMs);
     std::optional<JobRow> job(const QString &id);
     std::optional<JobRow> jobForWorker(const QString &workerSessionId);
     QVector<JobRow> jobsForChat(const QString &chatSessionId, bool activeOnly = false, int limit = 50);

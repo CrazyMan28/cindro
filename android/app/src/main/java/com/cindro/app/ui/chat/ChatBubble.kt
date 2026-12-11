@@ -396,7 +396,8 @@ private fun MessageBubble(
             else -> FaceStates.IDLE
         }
         BotMessageRow(
-            name = if (isTeammate) item.senderName.ifBlank { "Teammate" } else bot.name,
+            name = if (isTeammate) item.senderName.ifBlank { "Teammate" }
+                else if (item.source.isNotBlank()) "${bot.name} · ${item.source}" else bot.name,
             atMs = item.atMs,
             faceState = face,
             aside = item.aside,

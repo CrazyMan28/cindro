@@ -12408,8 +12408,11 @@ QString ControlServer::fireScheduledJob(const ScheduleRow &row)
     }
     // E15.06: briefing / recap / prep need no brain (they work with the laptop off).
     if (row.kind == QStringLiteral("briefing") || row.kind == QStringLiteral("recap") || row.kind == QStringLiteral("prep")) {
-        const QJsonObject b = runBriefing(row.kind);
-        return b.value(QStringLiteral("session_id")).toString();
+        // E46: the scheduled brief may open with a model-written lead; it is
+        // published into the executive's standing chat either way.
+        runBriefingWithLead(row.kind);
+        QString standingError;
+        return ensureStanding(QStringLiteral("exec"), &standingError);
     }
     // E14.04: a schedule that can't be admitted now (rate limit, expired auth,
     // no free non-interactive slot) is QUEUED instead of dropped; the queue

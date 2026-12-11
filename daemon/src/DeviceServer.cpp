@@ -226,6 +226,17 @@ bool DeviceServer::start()
                 // E19.09: the phone picks the channel + face from these
                 msg.data.insert(QStringLiteral("urgency"), n.value(QStringLiteral("urgency")).toString());
                 msg.data.insert(QStringLiteral("agent"), n.value(QStringLiteral("agent")).toString());
+                // E46: the phone picks Urgent / Important / Briefs and the
+                // Later / Not important actions from these.
+                msg.data.insert(QStringLiteral("notify_kind"), n.value(QStringLiteral("kind")).toString());
+                {
+                    const QJsonObject pl = n.value(QStringLiteral("payload")).toObject();
+                    msg.data.insert(QStringLiteral("level"), pl.value(QStringLiteral("level")).toString());
+                    QStringList ids;
+                    for (const QJsonValue &v : pl.value(QStringLiteral("item_ids")).toArray())
+                        ids << QString::number(v.toInteger());
+                    msg.data.insert(QStringLiteral("item_ids"), ids.join(QLatin1Char(',')));
+                }
                 msg.data.insert(QStringLiteral("bot_id"), n.value(QStringLiteral("bot_id")).toString());
                 const QJsonObject face = n.value(QStringLiteral("face")).toObject();
                 msg.data.insert(QStringLiteral("face_body"), face.value(QStringLiteral("body")).toString());
@@ -1232,6 +1243,12 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("session.switch_brain") ||
         method == QStringLiteral("bots.stage.set") ||
         method == QStringLiteral("proactive.set") ||
+        // E46: a standing order starts work on its own; a triage rule decides
+        // what the user is told. Both are biometric-tier from the phone.
+        method == QStringLiteral("proactive.orders.put") || method == QStringLiteral("proactive.orders.approve") ||
+        method == QStringLiteral("proactive.orders.resume") || method == QStringLiteral("proactive.orders.remove") ||
+        method == QStringLiteral("proactive.orders.run_now") ||
+        method == QStringLiteral("proactive.rules.set") || method == QStringLiteral("proactive.rules.remove") ||
         // Self-edited TUI layout + self-authored slash commands: mutations that
         // create/delete persistent state the phone routes through the ops path
         // (ControlServer::isOpsMethod) are biometric-tier, matching
@@ -1366,6 +1383,14 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("briefing.get"), QStringLiteral("briefing.run_now"), QStringLiteral("checkin.create"),
         QStringLiteral("checkin.list"), QStringLiteral("checkin.update"), QStringLiteral("checkin.remove"),
         QStringLiteral("proactive.get"), QStringLiteral("proactive.set"), QStringLiteral("command.center"),
+        // E46 chief of staff: what Cindro noticed, open loops, rules, standing orders.
+        QStringLiteral("proactive.items.list"), QStringLiteral("proactive.items.get"), QStringLiteral("proactive.items.act"),
+        QStringLiteral("proactive.loops.list"), QStringLiteral("proactive.loops.add"), QStringLiteral("proactive.loops.close"),
+        QStringLiteral("proactive.rules.list"), QStringLiteral("proactive.rules.set"), QStringLiteral("proactive.rules.remove"),
+        QStringLiteral("proactive.orders.list"), QStringLiteral("proactive.orders.put"), QStringLiteral("proactive.orders.approve"),
+        QStringLiteral("proactive.orders.pause"), QStringLiteral("proactive.orders.resume"), QStringLiteral("proactive.orders.remove"),
+        QStringLiteral("proactive.orders.run_now"), QStringLiteral("proactive.usage"), QStringLiteral("proactive.checkin_now"),
+        QStringLiteral("connector.google.watch.status"),
         QStringLiteral("review.list"), QStringLiteral("review.approve"), QStringLiteral("review.reject"),
         QStringLiteral("events.list"),
         QStringLiteral("mode.list"), QStringLiteral("mode.get_active"), QStringLiteral("mode.set_override"),

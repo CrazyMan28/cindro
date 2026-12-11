@@ -50,6 +50,7 @@ add_library(jarvis-core STATIC
     src/Intelligence.cpp
     src/CodexAppServerBrain.cpp
     src/Proactive.cpp
+    src/ProactiveLedger.cpp
     src/ConnectorBroker.cpp
     src/Modes.cpp
     src/ContextCompiler.cpp
@@ -434,6 +435,10 @@ add_test(NAME codex_app_server_test COMMAND codex_app_server_test)
 add_executable(proactive_test tests/proactive_test.cpp)
 target_link_libraries(proactive_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
 add_test(NAME proactive_test COMMAND proactive_test)
+
+add_executable(proactive_ledger_test tests/proactive_ledger_test.cpp)
+target_link_libraries(proactive_ledger_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
+add_test(NAME proactive_ledger_test COMMAND proactive_ledger_test)
 # M3 E45: the connector broker
 add_executable(connector_broker_test tests/connector_broker_test.cpp)
 target_link_libraries(connector_broker_test PRIVATE jarvis-core Qt6::Core OpenSSL::Crypto)

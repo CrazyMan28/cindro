@@ -46,6 +46,7 @@
 #include "jarvis/WorkspaceProcess.h"
 #include "jarvis/Intelligence.h"
 #include "jarvis/Proactive.h"
+#include "jarvis/ProactiveLedger.h"
 #include "jarvis/ConnectorBroker.h"
 #include "jarvis/Modes.h"
 #include <optional>
@@ -2013,7 +2014,7 @@ private:
                       const QString &body, const QJsonObject &payload, const QString &dedupe);
     void deliverNotifications();
     void noteTurnDone(const QString &sid, const NormalizedBrainEvent &ev);
-    QJsonObject runBriefing(const QString &kind, const QString &nativeSession = {});
+    QJsonObject runBriefing(const QString &kind, const QString &nativeSession = {}, const QString &lead = {});
     Response ingestEvent(const Request &req);
     QList<BusEvent> githubWebhookEvents(const QString &ghEvent, const QString &delivery, const QJsonObject &j);
     void onBusPublished();
@@ -2036,6 +2037,61 @@ private:
     void pollConnectors();
     Response connectorQuery(const Request &req);
     Response connectorAction(const Request &req);
+
+    // ---- E46 chief of staff (ControlServerChief.cpp, docs/PROACTIVE.md) -----------------
+public:
+    static bool isChiefMethod(const QString &m);
+private:
+    ProactiveLedger m_chief;
+    QJsonObject m_chiefState;                 // gmail cursor, watch, last check-in (chief_state.json)
+    QList<qint64> m_chiefQueue;               // items waiting for triage, oldest first
+    bool m_chiefBusy = false;                 // one model call at a time
+    QList<qint64> m_chiefAlertTimes;          // when alerts were delivered (rate limit)
+    QSet<QString> m_orderBusy;                // standing orders with a pick in flight
+    bool m_gmailSyncing = false;
+    bool m_gmailPulling = false;
+    bool m_calendarBaselined = false;
+    // What a talker turn was shown, so send_message can mark it told.
+    QHash<QString, QList<qint64>> m_talkerTurnItems;
+    QHash<QString, QString> m_talkerTurnVia;  // alert | checkin
+    QSet<QString> m_talkerTurnUser;           // the turn carries the user's own words
+    void initChief();
+    void saveChiefState();
+    Response dispatchChief(const Request &req);
+    TriageSettings triageSettings() const;
+    QString chiefDay() const;
+    qint64 chiefDayStart() const;
+    qint64 chiefIngest(ProactiveItem item);
+    void chiefPump();
+    void chiefTriageNext();
+    void chiefApply(qint64 itemId, TriageDecision d);
+    void chiefDeliver(const ProactiveItem &item);
+    void chiefTellDirect(const QList<qint64> &itemIds, const QString &via);
+    void chiefTold(const QString &sid, const QString &text, NormalizedBrainEvent *ev);
+    void chiefTalkerTurnEnded(const QString &sid, bool completed);
+    QString chiefTalkerBlock(const QString &sid);
+    bool handleChiefTalkerTool(const SessionRow &row, const QString &name, const QJsonObject &args,
+                               QString *text, bool *isError);
+    void chiefTick();
+    void chiefCheckin(bool force);
+    void chiefChanged(const QString &what);
+    void runChiefModel(const QString &system, const QJsonObject &payload,
+                       std::function<void(bool ok, const QString &text)> done);
+    void runBriefingWithLead(const QString &kind);
+    void chiefJobEnded(const JobRow &job, const QString &state, const QString &detail);
+    QString startJob(const QString &chatSid, const QString &title, const QString &instructions,
+                     const QString &hint, const QString &origin, const QString &originRef, QString *err);
+    CanonicalAction orderAction(const StandingOrder &o) const;
+    void ordersTick();
+    void runOrder(const StandingOrder &o, bool manual);
+    void startOrderJob(const StandingOrder &o, const QString &occurrence, const QString &targetRef,
+                       const QString &title, const QString &instructions);
+    void syncGoogle();
+    void gmailSync();
+    void gmailFetch(QStringList ids, const QString &cursor);
+    void gmailPull();
+    void gmailWatchRenew();
+    Response chiefGoogleWatch(const Request &req);
 
     // ---- E17 personal modes (ControlServerModes.cpp) ----------------------------------
     ModeStore m_modes;

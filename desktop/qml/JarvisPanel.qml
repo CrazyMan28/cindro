@@ -49,6 +49,20 @@ Item {
     property var suggestions: []
     property string suggestionsKey: ""
     function clearSuggestions() { suggestions = []; suggestionsKey = "" }
+    // E46: where a message Cindro sent on its own came from ("Email · Dana Lee",
+    // "Morning brief"). "" for an ordinary reply.
+    function proactiveSource(ev) {
+        if (!ev) return ""
+        if (ev.briefing) return ev.briefing.kind === "morning" ? qsTr("Morning brief") : qsTr("Brief")
+        var p = ev.proactive
+        if (!p || !Array.isArray(p.items) || !p.items.length) return ""
+        var it = p.items[0]
+        var names = { "gmail": qsTr("Email"), "calendar": qsTr("Calendar"), "github": qsTr("GitHub"), "job": qsTr("Job") }
+        var src = names[it.source] || qsTr("Heads-up")
+        if (p.items.length > 1) return qsTr("%1 and %2 more").arg(src).arg(p.items.length - 1)
+        var who = it.source === "gmail" ? ("" + (it.sender || "")).replace(/<.*>/, "").replace(/"/g, "").trim() : ""
+        return who.length ? src + " · " + who : src
+    }
     function suggestionReplies(ev) {
         var r = ev && ev.suggested_replies
         return Array.isArray(r) ? r.filter(x => typeof x === "string" && x.trim().length).slice(0, 4) : []
@@ -645,7 +659,8 @@ Item {
                 "kind": "message",
                 "role": msgRole,
                 "text": ev.text !== undefined ? ev.text : "",
-                "callId": suggKey, "toolName": msgRole === "teammate" ? (ev.sender_name || "") : "",
+                "callId": suggKey, "toolName": msgRole === "teammate" ? (ev.sender_name || "")
+                    : msgRole === "assistant" ? panel.proactiveSource(ev) : "",
                 "approvalId": "", "risk": ev.aside === true ? "aside" : "", "ok": true,
                 "streaming": false
             })
@@ -852,7 +867,8 @@ Item {
                 var hKey = hReplies.length ? "sugg-h" + i + "-" + ts : ""
                 rows.push(mk("message", hRole,
                              cut(ev, ev.text !== undefined ? "" + ev.text : ""),
-                             { toolName: ev.role === "teammate" ? (ev.sender_name || "") : "",
+                             { toolName: ev.role === "teammate" ? (ev.sender_name || "")
+                                   : hRole === "assistant" ? panel.proactiveSource(ev) : "",
                                risk: ev.aside === true ? "aside" : "", callId: hKey }))
                 if (hReplies.length) suggest = { "key": hKey, "replies": hReplies }
                 else if (hRole === "user" || (hRole === "assistant" && ev.aside !== true)) suggest = null

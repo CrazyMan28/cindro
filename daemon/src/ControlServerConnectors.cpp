@@ -6,6 +6,8 @@
 // per-bot scopes and revoke. Tokens never leave the daemon (also redacted).
 
 #include "ControlServer.h"
+#include <QRegularExpression>
+#include "jarvis/ProactiveLedger.h"
 
 #include "jarvis/Config.h"
 #include "jarvis/DataPaths.h"
@@ -283,49 +285,9 @@ void ControlServer::pollConnectors()
     if (m_emergency.isEngaged())
         return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (auto g = m_broker.connection(QStringLiteral("google")); g && g->status == QStringLiteral("connected")) {
-        if (g->scopes.contains(QStringLiteral("calendar"))) {
-            QUrl u(googleApi() + QStringLiteral("/calendar/v3/calendars/primary/events"));
-            QUrlQuery q;
-            q.addQueryItem(QStringLiteral("timeMin"), QDateTime::fromMSecsSinceEpoch(now - 3600000).toUTC().toString(Qt::ISODate));
-            q.addQueryItem(QStringLiteral("timeMax"), QDateTime::fromMSecsSinceEpoch(now + 48LL * 3600000).toUTC().toString(Qt::ISODate));
-            q.addQueryItem(QStringLiteral("singleEvents"), QStringLiteral("true"));
-            q.addQueryItem(QStringLiteral("orderBy"), QStringLiteral("startTime"));
-            u.setQuery(q);
-            brokerHttp(QStringLiteral("google"), QStringLiteral("GET"), u, {}, [this](int, const QByteArray &b, const QString &err) {
-                if (!err.isEmpty())
-                    return;
-                m_calendarCache = ConnectorBroker::normalizeCalendarEvents(QJsonDocument::fromJson(b).object());
-                for (const QJsonValue &v : m_calendarCache) {
-                    const QJsonObject e = v.toObject();
-                    // a new etag = the event changed: ONE normalized event per version
-                    m_proactive.publish(BusEvent{0, QStringLiteral("calendar"), QStringLiteral("calendar.event.changed"),
-                                                 QStringLiteral("cal:%1:%2").arg(str(e, "id"), str(e, "etag")), str(e, "title"), e, 0});
-                }
-                onBusPublished();
-            });
-        }
-        if (g->scopes.contains(QStringLiteral("gmail"))) {
-            QUrl u(googleApi() + QStringLiteral("/gmail/v1/users/me/messages"));
-            QUrlQuery q;
-            q.addQueryItem(QStringLiteral("q"), QStringLiteral("is:unread newer_than:2d"));
-            q.addQueryItem(QStringLiteral("maxResults"), QStringLiteral("20"));
-            u.setQuery(q);
-            brokerHttp(QStringLiteral("google"), QStringLiteral("GET"), u, {}, [this](int, const QByteArray &b, const QString &err) {
-                if (!err.isEmpty())
-                    return;
-                for (const QJsonValue &m : ConnectorBroker::normalizeGmailList(QJsonDocument::fromJson(b).object(), {})) {
-                    const QJsonObject x = m.toObject();
-                    // E45.09: a mail REFERENCE, not its body
-                    m_proactive.publish(BusEvent{0, QStringLiteral("gmail"), QStringLiteral("mail.received"),
-                                                 QStringLiteral("gmail:%1").arg(str(x, "id")), QStringLiteral("New mail"),
-                                                 QJsonObject{{QStringLiteral("ref"), x.value(QStringLiteral("ref"))},
-                                                             {QStringLiteral("thread_id"), x.value(QStringLiteral("thread_id"))}}, 0});
-                }
-                onBusPublished();
-            });
-        }
-    }
+    // E46: Gmail (history sync) and the calendar window are read by syncGoogle(),
+    // which also runs every minute on its own timer.
+    syncGoogle();
     if (auto gh = m_broker.connection(QStringLiteral("github")); gh && gh->status == QStringLiteral("connected")) {
         // assigned issues (one event per assignment)
         brokerHttp(QStringLiteral("github"), QStringLiteral("GET"), QUrl(githubApi() + QStringLiteral("/issues?filter=assigned&state=open&per_page=50")), {},
@@ -507,13 +469,41 @@ Response ControlServer::connectorAction(const Request &req)
         {QStringLiteral("github.request_review"), QStringLiteral("github.review.request")},
         {QStringLiteral("github.rerun"), QStringLiteral("github.checks.rerun")},
         {QStringLiteral("calendar.create"), QStringLiteral("calendar.event.create")},
-        {QStringLiteral("calendar.update"), QStringLiteral("calendar.event.update")}};
+        {QStringLiteral("calendar.update"), QStringLiteral("calendar.event.update")},
+        // E46: a reply draft is not sent; sending it and answering an invitation always ask.
+        {QStringLiteral("calendar.respond"), QStringLiteral("calendar.event.respond")},
+        {QStringLiteral("gmail.draft"), QStringLiteral("gmail.draft.create")},
+        {QStringLiteral("gmail.send_draft"), QStringLiteral("gmail.draft.send")}};
     const QString key = source + QLatin1Char('.') + what;
     if (!tools.contains(key))
         return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("unknown action ") + key);
     CanonicalAction a;
     a.tool = tools.value(key);
-    a.target = source == QStringLiteral("github") ? QStringLiteral("repo:") + str(p, "repo") : QStringLiteral("calendar:primary");
+    a.target = source == QStringLiteral("github") ? QStringLiteral("repo:") + str(p, "repo")
+             : source == QStringLiteral("gmail") ? QStringLiteral("gmail:me") : QStringLiteral("calendar:primary");
+    if (source == QStringLiteral("gmail")) {
+        const auto g = m_broker.connection(QStringLiteral("google"));
+        if (!g || !g->scopes.contains(QStringLiteral("gmail_compose")))
+            return Response::failure(req.id, QStringLiteral("not_connected"),
+                                     QStringLiteral("Connect Gmail with \"Draft replies\" turned on first."));
+    }
+    // Checked before anything is asked: a draft's header fields are single lines
+    // (a line break would let text add recipients or headers).
+    if (what == QStringLiteral("draft")) {
+        const QJsonObject da = p.value(QStringLiteral("args")).toObject();
+        static const QRegularExpression breaks(QStringLiteral("[\\r\\n]"));
+        const QString to = da.value(QStringLiteral("to")).toString();
+        if (!to.contains(QLatin1Char('@')) || to.size() > 320 || to.contains(breaks)
+            || da.value(QStringLiteral("subject")).toString().contains(breaks)
+            || da.value(QStringLiteral("in_reply_to")).toString().contains(breaks)
+            || da.value(QStringLiteral("body")).toString().trimmed().isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"),
+                                     QStringLiteral("a draft needs one recipient address, a one-line subject and a body"));
+    }
+    if (what == QStringLiteral("respond") &&
+        !QStringList{QStringLiteral("accepted"), QStringLiteral("declined"), QStringLiteral("tentative")}
+             .contains(p.value(QStringLiteral("args")).toObject().value(QStringLiteral("response")).toString()))
+        return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("response: accepted | declined | tentative"));
     a.args = p.value(QStringLiteral("args")).toObject();
     a.args.insert(QStringLiteral("repo"), str(p, "repo"));
     a.args.insert(QStringLiteral("number"), p.value(QStringLiteral("number")));
@@ -521,7 +511,8 @@ Response ControlServer::connectorAction(const Request &req)
     a.actorKind = human ? QStringLiteral("user") : QStringLiteral("agent");
     Decision d = decideAction(a, sid);
     // merges and calendar writes ALWAYS ask (even for the user's own click: it's a fingerprint)
-    const bool mustAsk = a.tool == QStringLiteral("github.pr.merge") || a.tool.startsWith(QStringLiteral("calendar.event."));
+    const bool mustAsk = a.tool == QStringLiteral("github.pr.merge") || a.tool.startsWith(QStringLiteral("calendar.event."))
+                         || a.tool == QStringLiteral("gmail.draft.send");
     if (d.decision == QStringLiteral("deny"))
         return Response::failure(req.id, QStringLiteral("policy_denied"), d.reason);
     const QString aid = str(p, "approval_id");
@@ -531,7 +522,10 @@ Response ControlServer::connectorAction(const Request &req)
             dd.decision = QStringLiteral("ask");
             if (dd.reason.isEmpty() || d.decision == QStringLiteral("allow"))
                 dd.reason = a.tool == QStringLiteral("github.pr.merge") ? QStringLiteral("Merging changes the main branch")
-                                                                       : QStringLiteral("This writes to your calendar");
+                          : a.tool == QStringLiteral("gmail.draft.send") ? QStringLiteral("This sends an email as you")
+                          : a.tool == QStringLiteral("gmail.draft.create") ? QStringLiteral("This saves a draft in your mailbox")
+                          : a.tool == QStringLiteral("calendar.event.respond") ? QStringLiteral("This answers an invitation as you")
+                                                                               : QStringLiteral("This writes to your calendar");
             const QString nid = registerAsk(
                 QStringLiteral("ask"), QStringLiteral("connector"), sid,
                 QStringLiteral("%1 on %2?").arg(a.tool, a.target), QJsonArray{QStringLiteral("Allow"), QStringLiteral("Deny")},
@@ -572,14 +566,64 @@ Response ControlServer::connectorAction(const Request &req)
         url = QUrl(googleApi() + QStringLiteral("/calendar/v3/calendars/primary/events") + (evId.isEmpty() ? QString() : QStringLiteral("/") + evId));
         body = a.args.value(QStringLiteral("event")).toObject();
     }
+    else if (what == QStringLiteral("draft")) {
+        // RFC 822 built by Core; header fields cannot carry line breaks (GoogleSync::draftRaw).
+        const QString raw = GoogleSync::draftRaw(a.args.value(QStringLiteral("to")).toString(), a.args.value(QStringLiteral("subject")).toString(),
+                                                 a.args.value(QStringLiteral("body")).toString(), a.args.value(QStringLiteral("in_reply_to")).toString());
+        if (raw.isEmpty())
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("a draft needs a valid to, a subject and a body"));
+        url = QUrl(googleApi() + QStringLiteral("/gmail/v1/users/me/drafts"));
+        QJsonObject message{{QStringLiteral("raw"), raw}};
+        if (!a.args.value(QStringLiteral("thread_id")).toString().isEmpty())
+            message.insert(QStringLiteral("threadId"), a.args.value(QStringLiteral("thread_id")).toString());
+        body = QJsonObject{{QStringLiteral("message"), message}};
+    } else if (what == QStringLiteral("send_draft")) {
+        url = QUrl(googleApi() + QStringLiteral("/gmail/v1/users/me/drafts/send"));
+        body = QJsonObject{{QStringLiteral("id"), a.args.value(QStringLiteral("draft_id")).toString()}};
+    }
     const QString conn = source == QStringLiteral("github") ? QStringLiteral("github") : QStringLiteral("google");
+    if (what == QStringLiteral("respond")) {
+        // Read the event, change only the user's own attendee entry, write it back.
+        const QString evId = a.args.value(QStringLiteral("event_id")).toString();
+        const QString response = a.args.value(QStringLiteral("response")).toString();
+        const QUrl evUrl(googleApi() + QStringLiteral("/calendar/v3/calendars/primary/events/") + QString::fromUtf8(QUrl::toPercentEncoding(evId)));
+        brokerHttp(conn, QStringLiteral("GET"), evUrl, {}, [this, rc, a, evUrl, response](int, const QByteArray &b, const QString &err) {
+            if (!err.isEmpty())
+                return completeDeferred(rc, Response::failure(rc.req.id, QStringLiteral("upstream"), err));
+            QJsonArray attendees = QJsonDocument::fromJson(b).object().value(QStringLiteral("attendees")).toArray();
+            bool found = false;
+            for (int i = 0; i < attendees.size(); ++i) {
+                QJsonObject at = attendees.at(i).toObject();
+                if (at.value(QStringLiteral("self")).toBool()) {
+                    at.insert(QStringLiteral("responseStatus"), response);
+                    attendees.replace(i, at);
+                    found = true;
+                }
+            }
+            if (!found)
+                return completeDeferred(rc, Response::failure(rc.req.id, QStringLiteral("bad_request"),
+                                                              QStringLiteral("You are not an attendee of that event.")));
+            brokerHttp(QStringLiteral("google"), QStringLiteral("PATCH"), evUrl,
+                       QJsonDocument(QJsonObject{{QStringLiteral("attendees"), attendees}}).toJson(QJsonDocument::Compact),
+                       [this, rc, a](int st, const QByteArray &, const QString &e2) {
+                m_audit.record(QStringLiteral("connector.action"), e2.isEmpty(), QStringLiteral("high"),
+                               QStringLiteral("%1 %2 -> %3").arg(a.tool, a.target).arg(st), QString());
+                completeDeferred(rc, e2.isEmpty() ? Response::success(rc.req.id, QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("status"), st}})
+                                                  : Response::failure(rc.req.id, QStringLiteral("upstream"), e2));
+            });
+        });
+        return Response::deferredReply(req.id);
+    }
     brokerHttp(conn, verb, url, QJsonDocument(body).toJson(QJsonDocument::Compact),
                [this, rc, a](int st, const QByteArray &b, const QString &err) {
         m_audit.record(QStringLiteral("connector.action"), err.isEmpty(), QStringLiteral("high"),
                        QStringLiteral("%1 %2 -> %3").arg(a.tool, a.target).arg(st), QString());
         if (!err.isEmpty())
             return completeDeferred(rc, Response::failure(rc.req.id, QStringLiteral("upstream"), err + QStringLiteral(": ") + Redactor::redact(QString::fromUtf8(b.left(300)))));
-        completeDeferred(rc, Response::success(rc.req.id, QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("status"), st}}));
+        QJsonObject result{{QStringLiteral("ok"), true}, {QStringLiteral("status"), st}};
+        if (a.tool == QStringLiteral("gmail.draft.create"))
+            result.insert(QStringLiteral("draft_id"), QJsonDocument::fromJson(b).object().value(QStringLiteral("id")));
+        completeDeferred(rc, Response::success(rc.req.id, result));
     });
     return Response::deferredReply(req.id);
 }
@@ -640,7 +684,9 @@ Response ControlServer::dispatchConnectors(const Request &req)
         }
         QStringList services;
         for (const QJsonValue &v : p.value(QStringLiteral("services")).toArray())
-            if (QStringList{QStringLiteral("calendar"), QStringLiteral("gmail"), QStringLiteral("drive")}.contains(v.toString()))
+            if (QStringList{QStringLiteral("calendar"), QStringLiteral("gmail"), QStringLiteral("drive"),
+                            // E46: instant mail (Pub/Sub pull) and reply drafts are opt-in scopes
+                            QStringLiteral("gmail_push"), QStringLiteral("gmail_compose")}.contains(v.toString()))
                 services << v.toString();
         if (services.isEmpty())
             services << QStringLiteral("calendar");
@@ -763,6 +809,8 @@ Response ControlServer::dispatchConnectors(const Request &req)
                                    QStringLiteral("connected"), QJsonObject{{QStringLiteral("base_url"), str(p, "base_url")}}});
         return ok(QJsonObject{{QStringLiteral("ok"), true}});
     }
+    if (m.startsWith(QStringLiteral("connector.google.watch.")))
+        return chiefGoogleWatch(req);
     if (m == QStringLiteral("connector.poll")) {
         pollConnectors();
         return ok(QJsonObject{{QStringLiteral("ok"), true}});

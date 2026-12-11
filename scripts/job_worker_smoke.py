@@ -38,7 +38,8 @@ LOGGING_CODEX = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + (
     + shlex.quote(LOGGING_APP_SERVER) + ';; esac\nexit 0\n')
 
 TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "ask_user",
-                "notes_read", "notes_append", "list_worker_sessions"}
+                "notes_read", "notes_append", "list_worker_sessions",
+                "proactive_act", "loop_add", "loop_close", "order_propose"}
 
 
 def question_events(rpc, kind, **match):

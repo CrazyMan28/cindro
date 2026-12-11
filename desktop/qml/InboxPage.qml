@@ -77,7 +77,7 @@ Item {
             Layout.leftMargin: 24
             Layout.rightMargin: 24
             Seg {
-                options: [["inbox", qsTr("Inbox")], ["actions", qsTr("Action history")]]
+                options: [["inbox", qsTr("Inbox")], ["proactive", qsTr("Briefs and alerts")], ["actions", qsTr("Action history")]]
                 value: inbox.tab
                 onPicked: key => inbox.tab = key
             }
@@ -93,8 +93,13 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.margins: inbox.tab === "actions" ? 24 : 0
-            sourceComponent: inbox.tab === "actions" ? actionPage : inboxPage
+            sourceComponent: inbox.tab === "actions" ? actionPage : inbox.tab === "proactive" ? proactivePage : inboxPage
         }
+    }
+
+    Component {
+        id: proactivePage
+        ProactiveFeed { anchors.fill: parent }
     }
 
     Component {

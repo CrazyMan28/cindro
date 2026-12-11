@@ -159,6 +159,8 @@ qt_add_qml_module(cindro-sidebar
         qml/ContextMeter.qml
         qml/CommandCenter.qml
         qml/ProactiveCard.qml
+        qml/ChiefCard.qml
+        qml/ProactiveFeed.qml
         qml/ConnectionsCard.qml
         qml/DevicesCard.qml
         qml/BrowserPage.qml
