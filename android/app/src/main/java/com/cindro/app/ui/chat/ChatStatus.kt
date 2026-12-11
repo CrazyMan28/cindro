@@ -1,0 +1,182 @@
+package com.cindro.app.ui.chat
+
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+
+// Pure logic for the talker/worker chat (docs/TALKER_WORKER.md › UI): the status line
+// above the composer, the suggested-reply chips under the latest talker message, and
+// the Simple projection. No Compose or Android types here so the JVM unit tests can
+// cover it (ChatStatusTest). Mirrors desktop StatusLine.qml / SuggestedReplies.qml /
+// JarvisPanel.qml (chatJobs, turnStatus, suggestions) and ChatDelegate.hiddenInSimple.
+
+/** A talker job as `jobs.list` / `job.changed` carry it. Times are epoch ms (0 = unset). */
+data class ChatJob(
+    val id: String,
+    val sessionId: String,
+    val title: String = "",
+    val state: String = "queued",
+    val status: String = "",
+    val statusAt: Long = 0,
+    val started: Long = 0,
+    val created: Long = 0,
+    val question: String = "",
+    val active: Boolean = true,
+) {
+    val needsInput: Boolean get() = state == "needs_input"
+
+    companion object {
+        private val ACTIVE_STATES = setOf("queued", "running", "needs_input")
+
+        /** Parses one job object; null when it has no id. A missing `active` is derived from [state]. */
+        fun from(o: JsonObject?): ChatJob? {
+            if (o == null) return null
+            val id = o.text("id") ?: return null
+            if (id.isBlank()) return null
+            val state = o.text("state") ?: "queued"
+            return ChatJob(
+                id = id,
+                sessionId = o.text("session_id").orEmpty(),
+                title = o.text("title").orEmpty(),
+                state = state,
+                status = o.text("status").orEmpty(),
+                statusAt = o.long("status_at"),
+                started = o.long("started"),
+                created = o.long("created"),
+                question = o.text("question").orEmpty(),
+                active = o.get("active")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asBoolean }.getOrNull() }
+                    ?: (state in ACTIVE_STATES),
+            )
+        }
+
+        /** The `jobs` array of a `jobs.list` result, kept to [sessionId]'s active jobs. */
+        fun listFrom(result: JsonObject?, sessionId: String): List<ChatJob> =
+            result?.get("jobs")?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.mapNotNull { it.takeIf(JsonElement::isJsonObject)?.asJsonObject?.let(::from) }
+                ?.filter { it.sessionId == sessionId && it.active }
+                .orEmpty()
+
+        private fun JsonObject.text(key: String): String? =
+            get(key)?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }
+
+        private fun JsonObject.long(key: String): Long =
+            get(key)?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asLong }.getOrNull() } ?: 0L
+    }
+}
+
+/** Folds one `job.changed` into this chat's active jobs: other chats are ignored, an
+ *  inactive job leaves the list, an active one replaces its old row (appended last). */
+fun applyJobChange(jobs: List<ChatJob>, job: ChatJob, sessionId: String): List<ChatJob> {
+    if (job.sessionId != sessionId) return jobs
+    val rest = jobs.filterNot { it.id == job.id }
+    return if (job.active) rest + job else rest
+}
+
+/** What the status line shows. [startedMs] is the timer origin (0 = no timer). */
+data class StatusLineState(
+    val shown: Boolean,
+    val text: String,
+    val needsYou: Boolean,
+    val startedMs: Long,
+    val focusJobId: String?,
+)
+
+/** The job the line is about: the first one waiting on the user, else the latest status. */
+private fun focusJob(running: List<ChatJob>): ChatJob? =
+    running.firstOrNull { it.needsInput } ?: running.maxByOrNull { it.statusAt }
+
+/**
+ * The status text: with jobs, the focused job's status (or "Needs you · <question>"),
+ * prefixed "N tasks · " when 2+ run; without jobs, the running turn's latest tool
+ * status, else "Thinking".
+ */
+fun statusLineText(jobs: List<ChatJob>, turnLabel: String): String {
+    val running = jobs.filter { it.active }
+    val focus = focusJob(running)
+    if (focus != null) {
+        val what = if (focus.needsInput) "Needs you · ${focus.question.ifBlank { focus.title }}"
+        else focus.status.ifBlank { focus.title.ifBlank { "Working" } }
+        return if (running.size > 1) "${running.size} tasks · $what" else what
+    }
+    return turnLabel.trim().ifEmpty { "Thinking" }
+}
+
+/** The whole line: shown while any job runs or a turn is busy; [since] is the turn's start. */
+fun statusLine(jobs: List<ChatJob>, busy: Boolean, turnLabel: String, since: Long): StatusLineState {
+    val running = jobs.filter { it.active }
+    val focus = focusJob(running)
+    return StatusLineState(
+        shown = running.isNotEmpty() || busy,
+        text = statusLineText(running, turnLabel),
+        needsYou = running.any { it.needsInput },
+        startedMs = if (focus != null) focus.started.takeIf { it > 0 } ?: focus.created else since,
+        focusJobId = focus?.id,
+    )
+}
+
+/** m:ss, or h:mm:ss past an hour. Negative durations read 0:00. */
+fun clock(ms: Long): String {
+    val s = maxOf(0L, ms / 1000)
+    val h = s / 3600
+    val m = (s % 3600) / 60
+    val r = s % 60
+    fun pad(n: Long) = if (n < 10) "0$n" else "$n"
+    return if (h > 0) "$h:${pad(m)}:${pad(r)}" else "$m:${pad(r)}"
+}
+
+// ---------------------------------------------------------------- suggested replies
+
+/** The chips on screen: [replies] under the message row [messageId]. */
+data class SuggestionSlot(val messageId: String? = null, val replies: List<String> = emptyList()) {
+    val isEmpty: Boolean get() = messageId == null || replies.isEmpty()
+
+    companion object {
+        val NONE = SuggestionSlot()
+        const val MAX = 4
+    }
+}
+
+/** `suggested_replies` from a message event: strings only, blank ones dropped, at most 4. */
+fun parseSuggestedReplies(fields: JsonObject): List<String> =
+    fields.get("suggested_replies")?.takeIf { it.isJsonArray }?.asJsonArray
+        ?.mapNotNull { e -> e.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString }
+        ?.filter { it.isNotBlank() }
+        ?.take(SuggestionSlot.MAX)
+        .orEmpty()
+
+/**
+ * The chips after a `message` row is folded (live or history, same rule):
+ * a user message clears them; an assistant message with replies shows its own; a
+ * turn reply without replies (not an aside) clears them; asides and standalone
+ * messages (teammates, reminders) leave them alone.
+ */
+fun suggestionsAfterMessage(
+    current: SuggestionSlot,
+    role: String,
+    aside: Boolean,
+    standalone: Boolean,
+    messageId: String,
+    replies: List<String>,
+): SuggestionSlot = when {
+    role == "user" -> SuggestionSlot.NONE
+    role == "assistant" && replies.isNotEmpty() -> SuggestionSlot(messageId, replies.take(SuggestionSlot.MAX))
+    role == "assistant" && !standalone && !aside -> SuggestionSlot.NONE
+    else -> current
+}
+
+// ---------------------------------------------------------------- simple projection
+
+/**
+ * Whether a row shows in Simple mode: user and assistant messages (not asides),
+ * teammate messages, approvals, cards, widgets, files and errors. Tool rows,
+ * reasoning, diffs and asides are Detailed-only. History is never dropped; this is
+ * only a view over it.
+ */
+fun visibleInSimple(item: ChatItem): Boolean = when (item) {
+    is ChatItem.Message -> !item.aside
+    is ChatItem.ToolCall, is ChatItem.Thinking, is ChatItem.Diff -> false
+    else -> true
+}
+
+/** The rows to render for the current mode. */
+fun projectChat(items: List<ChatItem>, detailed: Boolean): List<ChatItem> =
+    if (detailed) items else items.filter(::visibleInSimple)
