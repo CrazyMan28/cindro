@@ -249,14 +249,32 @@ Rectangle {
                 placeholderText: qsTr("Google sign-in client secret")
                 echoMode: TextInput.Password
             }
+            // E46: two opt-in extras for Gmail, each its own Google permission.
+            CindroSwitch {
+                id: gmailPush
+                visible: card.loaded
+                text: qsTr("Tell me about new mail as it arrives (uses Google Cloud Pub/Sub in your own project)")
+                checked: (card.googleConnection.scopes || []).includes("gmail_push")
+            }
+            CindroSwitch {
+                id: gmailCompose
+                visible: card.loaded
+                text: qsTr("Let Cindro save reply drafts (sending always asks you)")
+                checked: (card.googleConnection.scopes || []).includes("gmail_compose")
+            }
             Btn {
                 text: card.linked ? qsTr("Update Google access") : qsTr("Continue with Google")
                 variant: "pri"
                 enabledBtn: bridge.connected && (card.googleReady || (googleOptions.expanded && !!googleId.text.trim()))
                     && (!!card.requestedService || card.googleServices.length > 0)
                 onClicked: {
-                    const services = card.requestedService
-                        ? [...new Set(card.activeGoogleServices.concat([card.requestedService]))] : card.googleServices
+                    let services = (card.requestedService
+                        ? [...new Set(card.activeGoogleServices.concat([card.requestedService]))] : card.googleServices)
+                        .filter(s => s !== "gmail_push" && s !== "gmail_compose")
+                    if (services.includes("gmail")) {
+                        if (gmailPush.checked) services.push("gmail_push")
+                        if (gmailCompose.checked) services.push("gmail_compose")
+                    }
                     card.notice = qsTr("Continue in your browser.")
                     card.failed = false
                     bridge.connectGoogle(services, googleOptions.expanded ? googleId.text.trim() : "",

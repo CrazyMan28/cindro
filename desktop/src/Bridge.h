@@ -946,6 +946,8 @@ signals:
     void teamResult(const QString &method, const QVariantMap &result, const QString &error);
     void jobsResult(const QString &method, const QVariantMap &result, const QString &error);
     void jobChanged(const QVariantMap &job);
+    // E46: the proactive ledger changed (what: items | loops | orders | rules | settings).
+    void proactiveChanged(const QString &what);
     void desktopBudgetResult(const QString &method, const QVariantMap &result, const QString &error);
     void teamChanged();
     void intelResult(const QString &method, const QVariantMap &result, const QString &error);

@@ -499,6 +499,7 @@ Item {
 
             // ===== E15.13 proactive + E45.05 connections =====================
             ProactiveCard {}
+            ChiefCard {}
             ConnectionsCard {}
 
             // ===== Server (E43.03) ==========================================
