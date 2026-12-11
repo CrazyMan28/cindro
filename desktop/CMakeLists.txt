@@ -170,6 +170,11 @@ qt_add_qml_module(cindro-sidebar
         qml/Theme.qml
         qml/Tokens.qml
         qml/Motion.qml
+        qml/Tile.qml
+        qml/LiveDot.qml
+        qml/Shimmer.qml
+        qml/NeedGlow.qml
+        qml/ToastHost.qml
         qml/BotFace.qml
         qml/BotAppearance.qml
         qml/ColorSwatches.qml

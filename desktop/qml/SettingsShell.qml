@@ -322,21 +322,8 @@ Item {
         checked: on
         Accessible.name: label
         padding: 0
-        implicitWidth: 44
-        implicitHeight: 30
-        indicator: Rectangle {
-            x: 0; y: (toggle.height - height) / 2
-            width: 44; height: 26; radius: 13
-            color: toggle.checked ? Tokens.accent : Tokens.s4
-            border.color: toggle.activeFocus ? Tokens.blue : Tokens.line2
-            Behavior on color { ColorAnimation { duration: Theme.animatedDuration(160) } }
-            Rectangle {
-                width: 18; height: 18; radius: 9; y: 4
-                x: toggle.checked ? 22 : 4
-                color: toggle.checked ? Theme.inkOnAccent : Tokens.mut
-                Behavior on x { NumberAnimation { duration: Theme.animatedDuration(170); easing.type: Easing.OutCubic } }
-            }
-        }
+        implicitWidth: 36
+        implicitHeight: 28
     }
 
     Component {

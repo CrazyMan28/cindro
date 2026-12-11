@@ -38,9 +38,9 @@ Rectangle {
                 : variant === "danger" ? Qt.rgba(1, 0.353, 0.373, 0.35)
                 : variant === "ghost" ? "transparent" : Tokens.line2
     opacity: enabled && enabledBtn ? 1 : 0.4
-    scale: ma.pressed ? 0.95 : 1
-    Behavior on scale { NumberAnimation { duration: Theme.animatedDuration(150); easing.type: Easing.OutBack; easing.overshoot: 2.2 } }
-    Behavior on color { ColorAnimation { duration: Theme.animatedDuration(150) } }
+    scale: ma.pressed ? Motion.pressScale : 1
+    Behavior on scale { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.spring } }
+    Behavior on color { ColorAnimation { duration: Theme.animatedDuration(200) } }
 
     // the prototype's hover halo on pri / amber
     Rectangle {
@@ -50,7 +50,9 @@ Rectangle {
         color: "transparent"
         border.width: 4
         border.color: b.variant === "amber" ? Qt.rgba(0.96, 0.65, 0.14, 0.16) : Qt.rgba(1, 1, 1, 0.08)
-        visible: ma.containsMouse && (b.variant === "pri" || b.variant === "amber")
+        visible: b.variant === "pri" || b.variant === "amber"
+        opacity: ma.containsMouse ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.animatedDuration(200) } }
     }
 
     RowLayout {
