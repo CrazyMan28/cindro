@@ -26,6 +26,7 @@ Item {
         ["files", "folder", "Files & sync", "Folders each bot can use"],
         ["computer", "laptop", "This computer", "What bots may use here"],
         ["memory", "book", "Memory", "What your bots remember"],
+        ["notes", "file", "Shared notes", "Facts every agent reads first"],
         ["skills", "layers", "Skill Studio", "Shared with Claude Code"],
         ["mcp", "grid", "Tools & MCP", "One gateway for every bot"],
         ["usage", "gauge", "Usage", "Limits, budgets, reserves"],
@@ -281,6 +282,7 @@ Item {
                     case "server": return serverPage
                     case "files": return filesComp
                     case "computer": return computerComp
+                    case "notes": return notesComp
                     default: return set.cur.indexOf("m:") === 0 ? manifestComp : appearanceComp
                     }
                 }
@@ -1088,6 +1090,247 @@ Item {
                     }
                 }
                 WorkspaceSyncReview { Layout.fillWidth: true; enabled: !set.demo }
+            }
+        }
+    }
+
+    // ---- Shared notes: short facts every agent reads at the start of a task ----
+    Component {
+        id: notesComp
+        Flickable {
+            id: nt
+            contentHeight: ntCol.implicitHeight + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            // --demo without a Core: sample notes, edited in place.
+            property var demoNotes: [
+                { id: "note_demo1", title: "Home network", body: "The NAS is nas.local; media lives under /volume1/media.\nPrinter is the Brother in the office.", updated: Date.now() - 86400000, updated_by: "user" },
+                { id: "note_demo2", title: "Preferences", body: "Prefers short replies. Metric units. Meetings never before 10:00.", updated: Date.now() - 3600000, updated_by: "user" },
+                { id: "note_demo3", title: "Projects", body: "Cindro repo is ~/src/cindro; work on dev, never push to main.", updated: Date.now() - 600000, updated_by: "job" }
+            ]
+            readonly property var notes: set.demo ? demoNotes : bridge.notes
+            readonly property int max: set.demo ? 16000 : bridge.notesMax
+            readonly property int used: set.demo ? demoNotes.reduce((n, x) => n + x.title.length + x.body.length, 0) : bridge.notesSize
+            readonly property bool ready: set.demo || bridge.notesLoaded
+            property string selId: ""        // "" = a new note
+            property bool editing: false     // the editor shows a note (new or existing)
+            property string err: ""
+            property string info: ""
+            property bool busy: false
+            property bool confirmDelete: false
+
+            function find(id) { for (const n of notes) if (n.id === id) return n; return null }
+            readonly property var selected: selId ? find(selId) : null
+            readonly property int selectedSize: selected ? selected.title.length + selected.body.length : 0
+            readonly property int projected: used - selectedSize + titleField.text.trim().length + bodyArea.text.length
+            readonly property bool dirty: editing && (selected ? (titleField.text !== selected.title || bodyArea.text !== selected.body)
+                                                               : (titleField.text.length > 0 || bodyArea.text.length > 0))
+
+            function preview(body) {
+                const line = (body || "").split("\n").find(l => l.trim().length > 0) || ""
+                return line.trim()
+            }
+            function select(n) {
+                selId = n ? n.id : ""
+                titleField.text = n ? n.title : ""
+                bodyArea.text = n ? n.body : ""
+                editing = true
+                err = ""; info = ""; confirmDelete = false
+                if (!n) titleField.forceActiveFocus()
+            }
+            function closeEditor() { editing = false; selId = ""; titleField.text = ""; bodyArea.text = ""; err = ""; confirmDelete = false }
+            function save() {
+                err = ""; info = ""
+                const title = titleField.text.trim(), body = bodyArea.text
+                if (set.demo) {
+                    const id = selId || "note_demo" + Date.now()
+                    const rest = demoNotes.filter(x => x.id !== id)
+                    demoNotes = rest.concat([{ id: id, title: title, body: body, updated: Date.now(), updated_by: "user" }])
+                    selId = id; info = qsTr("Saved.")
+                    return
+                }
+                busy = true
+                bridge.putNote(selId, title, body)
+            }
+            function remove() {
+                err = ""; info = ""; confirmDelete = false
+                if (set.demo) { demoNotes = demoNotes.filter(x => x.id !== selId); closeEditor(); info = qsTr("Deleted."); return }
+                busy = true
+                bridge.removeNote(selId)
+            }
+
+            Component.onCompleted: if (!set.demo) bridge.loadNotes()
+            Connections {
+                target: bridge
+                function onConnectedChanged() { if (bridge.connected && !set.demo) bridge.loadNotes() }
+                function onNoteSaved(id, error) {
+                    nt.busy = false
+                    if (error) { nt.err = error; return }
+                    nt.selId = id
+                    nt.info = qsTr("Saved. Agents see it from their next task.")
+                }
+                function onNoteRemoved(id, error) {
+                    nt.busy = false
+                    if (error) { nt.err = error; return }
+                    if (nt.selId === id) nt.closeEditor()
+                    nt.info = qsTr("Deleted.")
+                }
+            }
+
+            ColumnLayout {
+                id: ntCol
+                x: set.narrow ? 14 : 32
+                width: Math.min(780, parent.width - 2 * x)
+                spacing: 14
+                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
+                       text: qsTr("Every agent reads these at the start of each task: the bot you chat with and every job it starts. Keep them short: facts, preferences, where things live. Never passwords or keys.") }
+
+                // size meter: used vs cap, amber near the cap
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: nt.ready && nt.max > 0
+                    spacing: 6
+                    readonly property real ratio: nt.max > 0 ? Math.min(1, nt.used / nt.max) : 0
+                    readonly property color tone: ratio >= 0.85 ? Tokens.amber : Tokens.green
+                    id: meter
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { Layout.fillWidth: true; color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13
+                               text: qsTr("%1 of %2 characters used").arg(nt.used.toLocaleString(Qt.locale(), "f", 0)).arg(nt.max.toLocaleString(Qt.locale(), "f", 0)) }
+                        Chip { visible: meter.ratio >= 0.85; kind: "warn"; text: meter.ratio >= 1 ? qsTr("Full") : qsTr("Nearly full") }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 6
+                        radius: 3
+                        color: Tokens.s3
+                        Accessible.role: Accessible.ProgressBar
+                        Accessible.name: qsTr("Shared notes size")
+                        Rectangle {
+                            width: parent.width * meter.ratio
+                            height: parent.height
+                            radius: parent.radius
+                            color: meter.tone
+                            Behavior on width { NumberAnimation { duration: Theme.animatedDuration(200) } }
+                        }
+                    }
+                }
+
+                Text { Layout.fillWidth: true; visible: !nt.ready; wrapMode: Text.Wrap; color: bridge.notesError ? Tokens.amber : Tokens.faint
+                       font.family: Theme.fontSans; font.pixelSize: 13; textFormat: Text.PlainText
+                       text: bridge.notesError ? bridge.notesError
+                             : bridge.connected ? qsTr("Loading notes…") : qsTr("Shared notes live on cindro-core. It isn’t reachable right now.") }
+                Btn { visible: !nt.ready && bridge.notesError !== "" && bridge.connected; small: true; text: qsTr("Try again"); onClicked: bridge.loadNotes() }
+
+                Card {
+                    Layout.fillWidth: true
+                    visible: nt.ready
+                    title: qsTr("Notes")
+                    note: nt.notes.length === 1 ? qsTr("1 note") : qsTr("%1 notes").arg(nt.notes.length)
+                    actionText: qsTr("New note")
+                    onAction: nt.select(null)
+                    Text { Layout.fillWidth: true; visible: nt.notes.length === 0; wrapMode: Text.Wrap; color: Tokens.faint
+                           font.family: Theme.fontSans; font.pixelSize: 13
+                           text: qsTr("No notes yet. Add one, or ask a bot to remember something for every agent.") }
+                    Repeater {
+                        model: nt.notes
+                        delegate: Rectangle {
+                            id: row
+                            required property var modelData
+                            readonly property bool current: nt.editing && nt.selId === modelData.id
+                            Layout.fillWidth: true
+                            implicitHeight: rowCol.implicitHeight + 16
+                            radius: 10
+                            color: current ? Tokens.s3 : rowMa.containsMouse ? Tokens.s2 : "transparent"
+                            border.width: row.activeFocus ? 1 : 0
+                            border.color: Tokens.blue
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData.title
+                            Accessible.description: nt.preview(modelData.body)
+                            Keys.onReturnPressed: nt.select(modelData)
+                            Keys.onSpacePressed: nt.select(modelData)
+                            onActiveFocusChanged: if (activeFocus) set.revealControl(nt, row)
+                            ColumnLayout {
+                                id: rowCol
+                                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 10; rightMargin: 10 }
+                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Text { Layout.fillWidth: true; text: modelData.title; color: Tokens.fg; elide: Text.ElideRight; textFormat: Text.PlainText
+                                           font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                                    Chip { visible: modelData.updated_by && modelData.updated_by !== "user"; text: qsTr("by an agent") }
+                                }
+                                Text { Layout.fillWidth: true; text: nt.preview(modelData.body); color: Tokens.faint; elide: Text.ElideRight
+                                       maximumLineCount: 1; textFormat: Text.PlainText; font.family: Theme.fontSans; font.pixelSize: 12 }
+                            }
+                            MouseArea { id: rowMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: nt.select(row.modelData) }
+                        }
+                    }
+                }
+
+                Card {
+                    Layout.fillWidth: true
+                    visible: nt.ready && nt.editing
+                    title: nt.selId ? qsTr("Edit note") : qsTr("New note")
+                    note: qsTr("%1 characters").arg((titleField.text.trim().length + bodyArea.text.length).toLocaleString(Qt.locale(), "f", 0))
+                    CindroTextField {
+                        id: titleField
+                        Layout.fillWidth: true
+                        maximumLength: 80
+                        placeholderText: qsTr("Title, e.g. Home network")
+                        Accessible.name: qsTr("Note title")
+                        enabled: !nt.busy
+                        onActiveFocusChanged: if (activeFocus) set.revealControl(nt, titleField)
+                    }
+                    CindroTextArea {
+                        id: bodyArea
+                        Layout.fillWidth: true
+                        Layout.topMargin: 6
+                        Layout.preferredHeight: Math.max(140, implicitHeight)
+                        wrapMode: TextEdit.Wrap
+                        placeholderText: qsTr("What every agent should know")
+                        Accessible.name: qsTr("Note text")
+                        enabled: !nt.busy
+                        onActiveFocusChanged: if (activeFocus) set.revealControl(nt, bodyArea)
+                    }
+                    Text { Layout.fillWidth: true; Layout.topMargin: 4; visible: nt.max > 0 && nt.projected > nt.max; wrapMode: Text.Wrap
+                           color: Tokens.amber; font.family: Theme.fontSans; font.pixelSize: 12
+                           text: qsTr("This is %1 characters over the limit. Shorten it or tidy other notes first.").arg(nt.projected - nt.max) }
+                    Text { Layout.fillWidth: true; Layout.topMargin: 4; visible: nt.err !== ""; text: nt.err; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                           color: Tokens.red; font.family: Theme.fontSans; font.pixelSize: 12 }
+                    Text { Layout.fillWidth: true; Layout.topMargin: 4; visible: nt.err === "" && nt.info !== ""; text: nt.info; wrapMode: Text.Wrap
+                           color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 6
+                        spacing: 8
+                        Btn {
+                            visible: nt.selId !== "" && !nt.confirmDelete
+                            small: true; variant: "danger"; text: qsTr("Delete")
+                            enabledBtn: !nt.busy && (bridge.connected || set.demo)
+                            onClicked: nt.confirmDelete = true
+                        }
+                        Text { visible: nt.confirmDelete; text: qsTr("Delete this note for every agent?"); color: Tokens.fg
+                               font.family: Theme.fontSans; font.pixelSize: 12 }
+                        Btn { visible: nt.confirmDelete; small: true; variant: "danger"; text: qsTr("Delete"); enabledBtn: !nt.busy; onClicked: nt.remove() }
+                        Btn { visible: nt.confirmDelete; small: true; variant: "ghost"; text: qsTr("Keep"); onClicked: nt.confirmDelete = false }
+                        Item { Layout.fillWidth: true }
+                        Btn { small: true; variant: "ghost"; text: nt.dirty ? qsTr("Discard") : qsTr("Close"); enabledBtn: !nt.busy; onClicked: nt.closeEditor() }
+                        Btn {
+                            small: true; variant: "pri"
+                            text: nt.busy ? qsTr("Saving…") : qsTr("Save")
+                            enabledBtn: !nt.busy && nt.dirty && titleField.text.trim().length > 0 && bodyArea.text.trim().length > 0
+                                        && (bridge.connected || set.demo)
+                            onClicked: nt.save()
+                        }
+                    }
+                }
+                Text { Layout.fillWidth: true; visible: !nt.editing && nt.info !== ""; text: nt.info; color: Tokens.faint
+                       font.family: Theme.fontSans; font.pixelSize: 12 }
+                Text { Layout.fillWidth: true; visible: !nt.editing && nt.err !== ""; text: nt.err; color: Tokens.red; wrapMode: Text.Wrap
+                       textFormat: Text.PlainText; font.family: Theme.fontSans; font.pixelSize: 12 }
             }
         }
     }

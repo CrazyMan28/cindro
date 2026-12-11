@@ -60,6 +60,14 @@ class Bridge : public QObject
     Q_PROPERTY(int outboxCount READ outboxCount NOTIFY outboxChanged)
     // M4 / E18.01: interface prefs kept on the server, synced across devices.
     Q_PROPERTY(QVariantMap uiPrefs READ uiPrefs NOTIFY uiPrefsChanged)
+    // Shared notes every agent reads at the start of a task (notes.list):
+    // [{id, title, body, updated, updated_by}], the used size and the cap in
+    // characters, and the last load error. notes.changed keeps them current.
+    Q_PROPERTY(QVariantList notes READ notes NOTIFY notesChanged)
+    Q_PROPERTY(int notesSize READ notesSize NOTIFY notesChanged)
+    Q_PROPERTY(int notesMax READ notesMax NOTIFY notesChanged)
+    Q_PROPERTY(bool notesLoaded READ notesLoaded NOTIFY notesChanged)
+    Q_PROPERTY(QString notesError READ notesError NOTIFY notesChanged)
     // M4 / E18.02: every pending approval / decision the daemon holds (the SAME
     // asks the chat cards use: approval.list seeds it once, then
     // approval.requested / resolved keep it current — no second listing RPC).
@@ -615,6 +623,17 @@ public:
     // the effective Simple/Detailed level for one screen (override > global)
     Q_INVOKABLE QString detailFor(const QString &screen) const;
     QVariantMap uiPrefs() const { return m_uiPrefs; }
+    // ---- Shared notes (notes.list / notes.put / notes.remove) ---------------
+    QVariantList notes() const { return m_notes; }
+    int notesSize() const { return m_notesSize; }
+    int notesMax() const { return m_notesMax; }
+    bool notesLoaded() const { return m_notesLoaded; }
+    QString notesError() const { return m_notesError; }
+    Q_INVOKABLE void loadNotes();
+    // id empty creates a note. Answers with noteSaved(id, error).
+    Q_INVOKABLE void putNote(const QString &id, const QString &title, const QString &body);
+    // Answers with noteRemoved(id, error).
+    Q_INVOKABLE void removeNote(const QString &id);
     // E45.07: connect Google for the server from this computer's browser.
     Q_INVOKABLE void connectGoogle(const QStringList &services, const QString &clientId = QString(),
                                    const QString &clientSecret = QString());
@@ -928,6 +947,9 @@ signals:
     void teamChanged();
     void intelResult(const QString &method, const QVariantMap &result, const QString &error);
     void uiPrefsChanged();
+    void notesChanged();
+    void noteSaved(const QString &id, const QString &error);
+    void noteRemoved(const QString &id, const QString &error);
     void approvalsChanged();
     void actionHistoryChanged();
     void bootStatusLoaded(const QVariantMap &boot);
@@ -1686,4 +1708,9 @@ private:
     bool postDesktopNotification(const QString &title, const QString &body);
     QVariantMap m_uiPrefs;
     void applyUiPrefs(const QVariantMap &prefs);
+    QVariantList m_notes;
+    int m_notesSize = 0;
+    int m_notesMax = 0;
+    bool m_notesLoaded = false;
+    QString m_notesError;
 };
