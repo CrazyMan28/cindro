@@ -664,7 +664,7 @@ Item {
                     size: 30
                     bodyName: del.botBody
                     color: del.botColour
-                    state: del.streaming && del.presentationActive ? "working" : "idle"
+                    state: del.streaming && del.presentationActive ? (del.text.length ? "talking" : "thinking") : "idle"
                 }
                 ColumnLayout {
                     id: botCol
@@ -682,6 +682,7 @@ Item {
                     ChatMarkdown {
                         Layout.fillWidth: true
                         markdown: del.isUser ? "" : del.text
+                        streaming: del.streaming && del.isAssistant && del.presentationActive
 
                     }
                     SuggestedReplies {

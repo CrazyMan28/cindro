@@ -6,7 +6,7 @@ TextEdit {
     property string markdown: ""
     property int textSize: Math.round(14 * Theme.chatScale)
     readonly property string messageHtml: markdown && typeof bridge !== "undefined" && bridge
-        ? bridge.formatChatMarkdown(markdown, Theme.violet) : ""
+        ? bridge.formatChatMarkdown(markdown, Tokens.blue, Tokens.s3, Tokens.light ? Tokens.fg : "#c9c9cf") : ""
     property string hoveredLink: ""
     text: messageHtml
     textFormat: TextEdit.RichText
@@ -20,6 +20,28 @@ TextEdit {
     font.family: Theme.fontSans
     font.pixelSize: textSize
     Accessible.name: message.text ? message.getText(0, message.length) : ""
+
+    // The prototype's streaming caret: a 7x15 block at the end of the text,
+    // hard-blinking (steps(1)) once a second while the reply streams in.
+    property bool streaming: false
+    Rectangle {
+        id: caret
+        visible: message.streaming
+        readonly property rect endRect: message.streaming ? message.positionToRectangle(message.length) : Qt.rect(0, 0, 0, 0)
+        x: endRect.x + 2
+        y: endRect.y + Math.max(0, (endRect.height - height) / 2)
+        width: 7
+        height: 15
+        color: Tokens.fg
+        property bool on: true
+        opacity: on || Motion.reduced ? 1 : 0
+        Timer {
+            interval: Tokens.motionCaretBlink / 2
+            repeat: true
+            running: caret.visible && !Motion.reduced
+            onTriggered: caret.on = !caret.on
+        }
+    }
 
     HoverHandler {
         cursorShape: message.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor
