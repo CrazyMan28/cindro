@@ -37,7 +37,7 @@ LOGGING_CODEX = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + (
     'case " $* " in *" app-server "*) exec python3 -u -c '
     + shlex.quote(LOGGING_APP_SERVER) + ';; esac\nexit 0\n')
 
-TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "ask_user", "call_user",
+TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "ask_user", "call_user", "end_call",
                 "notes_read", "notes_append", "list_worker_sessions",
                 "proactive_act", "loop_add", "loop_close", "order_propose"}
 

@@ -82,6 +82,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QObject>
+#include <QProcess>
 #include <QSet>
 #include <QString>
 #include <functional>
@@ -702,6 +703,20 @@ private:
     Response handlePhoneCallsList(const Request &req);
     Response handlePhoneCallPlace(const Request &req);
     Response handlePhoneCallEnd(const Request &req);
+    // phone.calls.settings{action:"get"|"set", answer_calls?, bot_id?+enabled?}:
+    // which bots have a phone line (their extension is answered) and whether
+    // bots answer calls at all. Stored in <config>/phone-calls.json.
+    Response handlePhoneCallSettings(const Request &req);
+    QJsonObject phoneCallSettingsJson();
+    bool phoneBotLineOn(const QString &botId) const;
+    bool phoneAnswersCalls() const;
+    // Restart the phone server: the systemd unit where install.sh put one,
+    // otherwise a server process this daemon runs itself (Windows, dev).
+    bool restartPhoneServer();
+    void startManagedPhoneServerIfConfigured();
+    bool startManagedPhoneServer();
+    QProcess *m_phoneServerProc = nullptr;
+    bool handleTalkerEndCall(const SessionRow &row, QString *text, bool *isError);
     void connectPhoneCallAgents();
     void disconnectPhoneCallAgents();
     void onPhoneAgentMessage(const QString &extension, const QString &raw);

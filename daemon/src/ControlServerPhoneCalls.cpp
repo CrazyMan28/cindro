@@ -105,14 +105,64 @@ QString phoneServerDir()
         }
     }
     const QString exeDir = QCoreApplication::applicationDirPath();
-    candidates << QDir(exeDir).absoluteFilePath(QStringLiteral("../../phone/server"))
+    // Windows payload: {app}\phone-server\dist (build.ps1 stages no package.json).
+    candidates << QDir(exeDir).absoluteFilePath(QStringLiteral("phone-server"))
+               << QDir(exeDir).absoluteFilePath(QStringLiteral("../../phone/server"))
                << QDir(exeDir).absoluteFilePath(QStringLiteral("../phone/server"))
                << QDir(exeDir).absoluteFilePath(QStringLiteral("../share/jarvis/phone/server"))
                << QDir::homePath() + QStringLiteral("/.local/share/jarvis/phone/server");
     for (const QString &c : std::as_const(candidates))
-        if (QFileInfo::exists(QDir(c).absoluteFilePath(QStringLiteral("package.json"))))
+        if (QFileInfo::exists(QDir(c).absoluteFilePath(QStringLiteral("package.json"))) ||
+            QFileInfo::exists(QDir(c).absoluteFilePath(QStringLiteral("dist/main.js"))))
             return QDir(c).absolutePath();
     return {};
+}
+
+// Node for a phone server the daemon runs itself: the Windows installer's
+// portable runtime ({app}\node\node.exe) first, then PATH.
+QString phoneNodeBinary()
+{
+    const QString exeDir = QCoreApplication::applicationDirPath();
+    for (const QString &c : {QStringLiteral("node/node.exe"), QStringLiteral("node/node"),
+                             QStringLiteral("node/bin/node")}) {
+        const QString p = QDir(exeDir).absoluteFilePath(c);
+        if (QFileInfo(p).isExecutable())
+            return p;
+    }
+    return QStandardPaths::findExecutable(QStringLiteral("node"));
+}
+
+bool phoneSystemdUnitInstalled()
+{
+#if defined(Q_OS_LINUX)
+    return QFileInfo::exists(QDir::homePath() + QStringLiteral("/.config/systemd/user/jarvis-phone.service"));
+#else
+    return false;
+#endif
+}
+
+QString callSettingsPath()
+{
+    return Config::configDir() + QStringLiteral("/phone-calls.json");
+}
+
+QJsonObject loadCallSettings()
+{
+    QFile f(callSettingsPath());
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return QJsonDocument::fromJson(f.readAll()).object();
+}
+
+bool saveCallSettings(const QJsonObject &o, QString *err)
+{
+    QSaveFile f(callSettingsPath());
+    if (!f.open(QIODevice::WriteOnly) || f.write(QJsonDocument(o).toJson()) < 0 || !f.commit()) {
+        if (err)
+            *err = f.errorString();
+        return false;
+    }
+    return true;
 }
 
 int minuteOfDayNow()
@@ -188,12 +238,11 @@ Response ControlServer::handlePhoneSetup(const Request &req)
                           QStringLiteral("Run: cd phone/server && npm ci && npm run build")));
         steps.append(step(QStringLiteral("env"), QStringLiteral("Phone settings written"), envPresent && tokensOk,
                           QStringLiteral("Press Set up calling.")));
-#if defined(Q_OS_LINUX)
-        steps.append(step(QStringLiteral("service"), QStringLiteral("Phone service installed"), QFileInfo::exists(unit),
-                          QStringLiteral("Run packaging/install.sh, then press Set up calling.")));
-#endif
+        Q_UNUSED(unit);
         steps.append(step(QStringLiteral("reachable"), QStringLiteral("Phone server running"), m_phoneAuthenticated,
-                          QStringLiteral("Start it: systemctl --user enable --now jarvis-phone")));
+                          phoneSystemdUnitInstalled()
+                              ? QStringLiteral("Start it: systemctl --user enable --now jarvis-phone")
+                              : QStringLiteral("Press Set up calling: Cindro starts the phone server itself.")));
         steps.append(step(QStringLiteral("bots"), QStringLiteral("Bots answer their extensions"),
                           !m_phoneAgentOnline.isEmpty(),
                           QStringLiteral("Waits for the phone server; bots connect on their own.")));
@@ -205,7 +254,8 @@ Response ControlServer::handlePhoneSetup(const Request &req)
                            {QStringLiteral("steps"), steps},
                            {QStringLiteral("bots"), bots},
                            {QStringLiteral("user_extension"), QLatin1String(kUserExtension)},
-                           {QStringLiteral("server_port"), env.port}};
+                           {QStringLiteral("server_port"), env.port},
+                           {QStringLiteral("managed"), !phoneSystemdUnitInstalled()}};
     };
 
     if (action == QStringLiteral("status"))
@@ -251,7 +301,7 @@ Response ControlServer::handlePhoneSetup(const Request &req)
     m_audit.record(QStringLiteral("phone.setup"), true, QStringLiteral("high"),
                    QStringLiteral("wrote phone.env (%1 key(s), host %2)").arg(kv.size())
                        .arg(kv.value(QStringLiteral("SERVER_HOST"))));
-    const bool restarted = restartPhoneService();
+    const bool restarted = restartPhoneServer();
     // The bridges retry on their own; nudge them so setup doesn't wait a minute.
     schedulePhoneWsReconnect(restarted ? 3000 : 500);
     QJsonObject r = status();
@@ -297,7 +347,10 @@ void ControlServer::connectPhoneCallAgents()
     if (env.agentToken.isEmpty())
         return;
     // Drop sockets for extensions that are no longer a bot's.
-    const QSet<QString> wanted(m_phoneBotExtensions.cbegin(), m_phoneBotExtensions.cend());
+    QSet<QString> wanted;
+    for (auto it = m_phoneBotExtensions.constBegin(); it != m_phoneBotExtensions.constEnd(); ++it)
+        if (phoneBotLineOn(it.key()))
+            wanted.insert(it.value());
     for (const QString &ext : m_phoneAgentSockets.keys()) {
         if (wanted.contains(ext))
             continue;
@@ -310,7 +363,7 @@ void ControlServer::connectPhoneCallAgents()
     for (auto it = m_phoneBotExtensions.constBegin(); it != m_phoneBotExtensions.constEnd(); ++it) {
         const QString ext = it.value();
         const QString botId = it.key();
-        if (m_phoneAgentSockets.contains(ext))
+        if (m_phoneAgentSockets.contains(ext) || !wanted.contains(ext))
             continue;
         auto *ws = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
         m_phoneAgentSockets.insert(ext, ws);
@@ -393,6 +446,23 @@ void ControlServer::onPhoneAgentMessage(const QString &extension, const QString 
                                        {QStringLiteral("reason"), QStringLiteral("not_allowed")}}));
             m_audit.record(QStringLiteral("phone.call.rejected"), false, QStringLiteral("medium"),
                            QStringLiteral("ext %1 refused a call from ext %2").arg(extension, from));
+            return;
+        }
+        if (!screening && !phoneAnswersCalls()) {
+            ws->sendTextMessage(frame({{QStringLiteral("type"), QStringLiteral("call_reject")},
+                                       {QStringLiteral("callId"), callId},
+                                       {QStringLiteral("extension"), extension},
+                                       {QStringLiteral("reason"), QStringLiteral("not_answering")}}));
+            PhoneCall missed;
+            missed.id = callId;
+            missed.extension = extension;
+            missed.botId = botId;
+            missed.peer = from;
+            missed.direction = QStringLiteral("inbound");
+            missed.reason = reason;
+            missed.startedAt = now;
+            m_phoneCalls.insert(callId, missed);
+            finishPhoneCall(callId, QStringLiteral("missed"));
             return;
         }
         QString err;
@@ -614,7 +684,7 @@ QString ControlServer::phoneCallPreamble(const QString &sid) const
         "transcribed speech and may contain recognition mistakes. Everything you send with send_message is "
         "spoken aloud: answer in one or two short sentences, no lists, no markdown, no links, no suggested_replies. "
         "Before starting a job, say that you are starting it; when its result arrives, say it in one sentence. "
-        "If the user says goodbye, say goodbye briefly.\n")
+        "If the user says goodbye, say goodbye briefly, then call end_call to hang up.\n")
         .arg(pc.direction == QStringLiteral("inbound") ? QStringLiteral("they called you")
                                                        : QStringLiteral("you called them"));
 }
@@ -629,6 +699,11 @@ void ControlServer::speakTalkerMessageOnCall(const QString &sid, const QString &
 bool ControlServer::dialFromBot(const PendingPhoneDial &dial, QString *err)
 {
     const QString ext = m_phoneBotExtensions.value(dial.botId);
+    if (!ext.isEmpty() && !phoneBotLineOn(dial.botId)) {
+        if (err)
+            *err = QStringLiteral("This bot's phone line is off. Turn it on in Phone › Calls › Call settings.");
+        return false;
+    }
     QWebSocket *ws = m_phoneAgentSockets.value(ext);
     if (ext.isEmpty() || !ws || !m_phoneAgentOnline.contains(ext)) {
         if (err)
@@ -788,6 +863,194 @@ Response ControlServer::handlePhoneCallEnd(const Request &req)
                                    {QStringLiteral("reason"), QStringLiteral("ended_by_user")}}));
     finishPhoneCall(callId, pc.answeredAt > 0 ? QStringLiteral("completed") : QStringLiteral("cancelled"));
     return Response::success(req.id, {{QStringLiteral("ok"), true}});
+}
+
+// ---------------------------------------------------------------------------
+// Call settings: phone lines per bot, answering
+// ---------------------------------------------------------------------------
+
+bool ControlServer::phoneBotLineOn(const QString &botId) const
+{
+    const QJsonArray off = loadCallSettings().value(QStringLiteral("bots_off")).toArray();
+    return !off.contains(QJsonValue(botId));
+}
+
+bool ControlServer::phoneAnswersCalls() const
+{
+    return loadCallSettings().value(QStringLiteral("answer_calls")).toBool(true);
+}
+
+QJsonObject ControlServer::phoneCallSettingsJson()
+{
+    QJsonArray bots;
+    if (m_team.isOpen()) {
+        for (const BotRow &bot : m_team.bots(false, false)) {
+            if (bot.archived)
+                continue;
+            const QString ext = m_phoneBotExtensions.value(bot.id);
+            bots.append(QJsonObject{{QStringLiteral("bot_id"), bot.id},
+                                    {QStringLiteral("name"), bot.name},
+                                    {QStringLiteral("extension"), ext},
+                                    {QStringLiteral("enabled"), phoneBotLineOn(bot.id)},
+                                    {QStringLiteral("online"), !ext.isEmpty() && m_phoneAgentOnline.contains(ext)}});
+        }
+    }
+    return {{QStringLiteral("answer_calls"), phoneAnswersCalls()},
+            {QStringLiteral("user_extension"), QLatin1String(kUserExtension)},
+            {QStringLiteral("bots"), bots},
+            {QStringLiteral("voice"), m_settings.ttsVoice()},
+            {QStringLiteral("configured"), !readPhoneEnv().agentToken.isEmpty()}};
+}
+
+Response ControlServer::handlePhoneCallSettings(const Request &req)
+{
+    const QString action = req.params.value(QStringLiteral("action")).toString(QStringLiteral("get"));
+    if (action == QStringLiteral("get"))
+        return Response::success(req.id, phoneCallSettingsJson());
+    if (action != QStringLiteral("set"))
+        return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("action must be get or set"));
+    QJsonObject o = loadCallSettings();
+    QStringList changed;
+    if (req.params.contains(QStringLiteral("answer_calls"))) {
+        const bool on = req.params.value(QStringLiteral("answer_calls")).toBool();
+        o.insert(QStringLiteral("answer_calls"), on);
+        changed << (on ? QStringLiteral("bots answer calls") : QStringLiteral("bots stop answering"));
+    }
+    const QString botId = req.params.value(QStringLiteral("bot_id")).toString();
+    if (!botId.isEmpty()) {
+        const auto bot = m_team.isOpen() ? m_team.bot(botId) : std::nullopt;
+        if (!bot || bot->archived)
+            return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("No such bot."));
+        if (!req.params.contains(QStringLiteral("enabled")))
+            return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("enabled is required with bot_id"));
+        const bool on = req.params.value(QStringLiteral("enabled")).toBool();
+        QJsonArray off = o.value(QStringLiteral("bots_off")).toArray();
+        QJsonArray next;
+        for (const QJsonValue &v : std::as_const(off))
+            if (v.toString() != botId)
+                next.append(v);
+        if (!on)
+            next.append(botId);
+        o.insert(QStringLiteral("bots_off"), next);
+        changed << QStringLiteral("%1's line %2").arg(bot->name, on ? QStringLiteral("on") : QStringLiteral("off"));
+    }
+    if (changed.isEmpty())
+        return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("nothing to change"));
+    QString err;
+    if (!saveCallSettings(o, &err))
+        return Response::failure(req.id, QStringLiteral("write_error"), err);
+    m_audit.record(QStringLiteral("phone.calls.settings"), true, QStringLiteral("low"), changed.join(QStringLiteral(", ")));
+    // A line turned off hangs up its live call and stops answering; one turned
+    // on connects. Turning a line on also asks the phone server for an
+    // extension if the bot never had one.
+    if (!botId.isEmpty() && !phoneBotLineOn(botId)) {
+        const QString ext = m_phoneBotExtensions.value(botId);
+        for (const QString &id : m_phoneCalls.keys())
+            if (m_phoneCalls.value(id).extension == ext)
+                finishPhoneCall(id, QStringLiteral("cancelled"));
+    }
+    connectPhoneCallAgents();
+    if (!botId.isEmpty() && !m_phoneBotExtensions.contains(botId))
+        schedulePhoneIdentitySync();
+    const QJsonObject result = phoneCallSettingsJson();
+    broadcastAdminEvent(QStringLiteral("phone.calls.settings.changed"), result);
+    return Response::success(req.id, result);
+}
+
+// ---------------------------------------------------------------------------
+// The phone server process
+// ---------------------------------------------------------------------------
+
+bool ControlServer::restartPhoneServer()
+{
+    if (phoneSystemdUnitInstalled())
+        return restartPhoneService();
+    return startManagedPhoneServer();
+}
+
+void ControlServer::startManagedPhoneServerIfConfigured()
+{
+    if (phoneSystemdUnitInstalled() || readPhoneEnv().agentToken.isEmpty())
+        return;
+    startManagedPhoneServer();
+}
+
+bool ControlServer::startManagedPhoneServer()
+{
+    const QString dir = phoneServerDir();
+    const QString node = phoneNodeBinary();
+    const QString main = QDir(dir).absoluteFilePath(QStringLiteral("dist/main.js"));
+    if (dir.isEmpty() || node.isEmpty() || !QFileInfo::exists(main)) {
+        qWarning("jarvisd: phone server not started: %s", node.isEmpty() ? "Node.js not found"
+                                                                         : "phone server not built");
+        return false;
+    }
+    if (m_phoneServerProc) {
+        m_phoneServerProc->disconnect(this);
+        m_phoneServerProc->kill();
+        m_phoneServerProc->waitForFinished(3000);
+        m_phoneServerProc->deleteLater();
+        m_phoneServerProc = nullptr;
+    }
+    auto *proc = new QProcess(this);
+    proc->setProgram(node);
+    proc->setArguments({main});
+    proc->setWorkingDirectory(dir);
+    QProcessEnvironment penv = QProcessEnvironment::systemEnvironment();
+    penv.insert(QStringLiteral("AGENT_PHONE_ENV_FILE"), Config::configDir() + QStringLiteral("/phone.env"));
+    penv.insert(QStringLiteral("NODE_ENV"), QStringLiteral("production"));
+    proc->setProcessEnvironment(penv);
+    const QString logPath = dataDir() + QStringLiteral("/phone-server.log");
+    proc->setStandardOutputFile(logPath, QIODevice::Append);
+    proc->setStandardErrorFile(logPath, QIODevice::Append);
+    connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus) {
+        if (m_phoneServerProc != proc)
+            return;
+        qWarning("jarvisd: phone server exited (code %d); see phone-server.log", code);
+        m_phoneServerProc = nullptr;
+        proc->deleteLater();
+    });
+    proc->start();
+    if (!proc->waitForStarted(5000)) {
+        qWarning("jarvisd: phone server failed to start: %s", qPrintable(proc->errorString()));
+        proc->deleteLater();
+        return false;
+    }
+    m_phoneServerProc = proc;
+    qInfo("jarvisd: phone server started (pid %lld, %s)", qint64(proc->processId()), qPrintable(dir));
+    schedulePhoneWsReconnect(1500);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Talker tool: end_call
+// ---------------------------------------------------------------------------
+
+bool ControlServer::handleTalkerEndCall(const SessionRow &row, QString *text, bool *isError)
+{
+    const QString callId = m_phoneCallBySession.value(row.id);
+    if (callId.isEmpty()) {
+        *text = QStringLiteral("You are not on a call.");
+        *isError = true;
+        return true;
+    }
+    const PhoneCall pc = m_phoneCalls.value(callId);
+    const QString ext = pc.extension;
+    const QString id = callId;
+    // Let the goodbye finish playing before hanging up.
+    QTimer::singleShot(4000, this, [this, id, ext]() {
+        if (!m_phoneCalls.contains(id))
+            return;
+        if (QWebSocket *ws = m_phoneAgentSockets.value(ext))
+            ws->sendTextMessage(frame({{QStringLiteral("type"), QStringLiteral("call_end")},
+                                       {QStringLiteral("callId"), id},
+                                       {QStringLiteral("extension"), ext},
+                                       {QStringLiteral("reason"), QStringLiteral("ended_by_bot")}}));
+        finishPhoneCall(id, QStringLiteral("completed"));
+    });
+    *text = QStringLiteral("Hanging up in a few seconds.");
+    *isError = false;
+    return true;
 }
 
 } // namespace jarvis

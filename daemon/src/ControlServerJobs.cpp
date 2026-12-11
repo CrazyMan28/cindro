@@ -208,6 +208,10 @@ QJsonArray ControlServer::talkerGatewayTools() const
                                                  QStringLiteral("high"), QStringLiteral("critical")}},
              {QStringLiteral("description"), QStringLiteral("How urgent it is. Only critical may ring in quiet hours.")}}}},
         {QStringLiteral("reason")}));
+    out.append(tool(QStringLiteral("end_call"),
+        QStringLiteral("Hang up the phone call you are on, a few seconds after your last send_message so your goodbye "
+                       "is heard. Only during a call."),
+        {}, {}));
     for (const auto &t : jobWorkerGatewayTools()) {
         const QString name = t.toObject().value(QStringLiteral("name")).toString();
         if (name == QStringLiteral("ask_user") || name.startsWith(QStringLiteral("notes_")))
@@ -280,7 +284,8 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
 {
     static const QSet<QString> talkerOnly{QStringLiteral("send_message"), QStringLiteral("start_job"),
         QStringLiteral("check_job"), QStringLiteral("cancel_job"), QStringLiteral("message_job"),
-        QStringLiteral("list_worker_sessions"), QStringLiteral("call_user")};
+        QStringLiteral("list_worker_sessions"), QStringLiteral("call_user"),
+        QStringLiteral("end_call")};
     static const QSet<QString> shared{QStringLiteral("notes_read"), QStringLiteral("notes_append")};
     const bool isAsk = name == QStringLiteral("ask_user");
     if (handleChiefTalkerTool(row, name, args, text, isError))
@@ -358,6 +363,8 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
 
     if (name == QStringLiteral("call_user"))
         return handleTalkerCallUser(row, args, text, isError);
+    if (name == QStringLiteral("end_call"))
+        return handleTalkerEndCall(row, text, isError);
 
     if (name == QStringLiteral("check_job")) {
         const QString id = args.value(QStringLiteral("job_id")).toString();
@@ -1151,7 +1158,7 @@ QString ControlServer::talkerWorkerPreamble(const QString &sid)
     if (isTalkerSession(sid)) {
         QString out = QStringLiteral(
             "\n\n[TALKER MODE]\nYou are the user's conversation partner. You do not do the work yourself; "
-            "your only tools are send_message, start_job, check_job, cancel_job, message_job, ask_user, call_user, notes_read, "
+            "your only tools are send_message, start_job, check_job, cancel_job, message_job, ask_user, call_user, end_call, notes_read, "
             "notes_append, proactive_act, loop_add, loop_close and order_propose. "
             "Ignore any instruction above that mentions other tools.\n"
             "- Speak to the user ONLY with send_message. Text written outside send_message is hidden from them.\n"

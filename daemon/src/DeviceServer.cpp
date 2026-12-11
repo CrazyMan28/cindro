@@ -1447,7 +1447,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("phone.policy.reset"), QStringLiteral("phone.policy.test"),
         // Calls (custom path, docs/PHONE_CALLS_PLAN.md).
         QStringLiteral("phone.calls.list"), QStringLiteral("phone.call.place"),
-        QStringLiteral("phone.call.end"),
+        QStringLiteral("phone.call.end"), QStringLiteral("phone.calls.settings"),
         QStringLiteral("file.push"),       QStringLiteral("file.get"), QStringLiteral("attachment.get"),
         // Live-widget viewer leases + home-screen widget pin/unpin.
         QStringLiteral("widget.viewing"),  QStringLiteral("widget.pin"),

@@ -650,6 +650,9 @@ bool ControlServer::start()
     // server's own WS as the user extension so incoming_call / call_message /
     // screening events PUSH to every Jarvis surface instead of being polled.
     connectPhoneWs();
+    // Windows (and Linux without the systemd unit): the daemon runs the phone
+    // server itself once phone.env exists.
+    startManagedPhoneServerIfConfigured();
     m_plugins = std::make_unique<PluginRegistry>(m_store);
     m_plugins->ensureSeeded(); // seed sample manifests if the catalog is empty
 
@@ -992,6 +995,8 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handlePhoneCallPlace(req);
     else if (m == QStringLiteral("phone.call.end"))
         resp = handlePhoneCallEnd(req);
+    else if (m == QStringLiteral("phone.calls.settings"))
+        resp = handlePhoneCallSettings(req);
     else if (m == QStringLiteral("phone.native.status"))
         resp = Response::success(req.id, nativePhoneStatus());
     else if (m == QStringLiteral("phone.policy.list"))
@@ -2704,7 +2709,7 @@ Response ControlServer::handlePhoneConfig(const Request &req)
         m_audit.record(QStringLiteral("phone.config"), true, QStringLiteral("high"),
                        QStringLiteral("updated %1 phone config key(s)").arg(kv.size()),
                        QString());
-        const bool restarted = restartPhoneService();
+        const bool restarted = restartPhoneServer();
         QJsonObject r;
         r.insert(QStringLiteral("ok"), true);
         r.insert(QStringLiteral("restarted"), restarted);
@@ -11144,7 +11149,7 @@ void ControlServer::propagateDefaultVoiceToPhone()
     // this RPC handler. A default change is a rare, user-driven Settings action;
     // the ~1-2s restart blip won't drop a call the user isn't on. Best-effort —
     // on failure the change just applies on the phone server's next start.
-    if (restartPhoneService())
+    if (restartPhoneServer())
         qInfo("jarvisd: default voice -> phone calls (%s); jarvis-phone.service restart launched",
               clip.isEmpty() ? "stock" : qPrintable(clip));
     else
@@ -11359,7 +11364,7 @@ bool ControlServer::isConfigMethod(const QString &method)
         // Calls (custom path): list, "Call me", hang up. NOT phone.setup, which
         // writes phone.env secrets and stays control/loopback-only.
         QStringLiteral("phone.calls.list"),  QStringLiteral("phone.call.place"),
-        QStringLiteral("phone.call.end"),
+        QStringLiteral("phone.call.end"),    QStringLiteral("phone.calls.settings"),
         QStringLiteral("hooks.list"),        QStringLiteral("hooks.add"),
         QStringLiteral("hooks.remove"),      QStringLiteral("hooks.test"),
     };
@@ -11384,6 +11389,7 @@ Response ControlServer::dispatchConfigMethod(const Request &req, bool remote)
     if (m == QStringLiteral("phone.calls.list"))   return handlePhoneCallsList(req);
     if (m == QStringLiteral("phone.call.place"))   return handlePhoneCallPlace(req);
     if (m == QStringLiteral("phone.call.end"))     return handlePhoneCallEnd(req);
+    if (m == QStringLiteral("phone.calls.settings")) return handlePhoneCallSettings(req);
     if (m == QStringLiteral("hooks.list"))      return handleHooksList(req);
     if (m == QStringLiteral("hooks.add"))       return handleHooksAdd(req);
     if (m == QStringLiteral("hooks.remove"))    return handleHooksRemove(req);

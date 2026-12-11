@@ -3226,7 +3226,8 @@ void Bridge::phoneHttp(const QString &callId, const QString &method,
 static bool isPhoneCallsMethod(const QString &method)
 {
     return method == QStringLiteral("phone.setup") || method == QStringLiteral("phone.calls.list")
-        || method == QStringLiteral("phone.call.place") || method == QStringLiteral("phone.call.end");
+        || method == QStringLiteral("phone.call.place") || method == QStringLiteral("phone.call.end")
+        || method == QStringLiteral("phone.calls.settings");
 }
 
 void Bridge::phoneCalls(const QString &callId, const QString &method, const QVariantMap &params)

@@ -6,10 +6,9 @@ import CindroSidebar
 
 // CALLS tab — phone calls with your bots (custom path, docs/PHONE_CALLS_PLAN.md).
 //
-//   not set up  → a checklist card from phone.setup{status} with one primary
-//                 action, "Set up calling" (phone.setup{apply}).
-//   set up      → Live calls (answer / end), "Call me" per bot (phone.call.place),
-//                 and Recent calls. Live state follows the phone.call.changed
+//   CallsSetup  → the checklist and "Set up calling" until ready, then the call
+//                 settings: answering, a phone line per bot (+ "Call me"), voice.
+//   set up      → Live calls (answer / end) and Recent calls. Live state follows the phone.call.changed
 //                 admin event; phone.calls.list is the snapshot on open.
 //
 // A call to you rings here too: Answer accepts it as your extension (100) and
@@ -55,13 +54,7 @@ Item {
 
     function refresh() {
         if (!bridge.connected) return
-        tab.loading = true
-        _call("phone.setup", { action: "status" }, function(ok, r, err) {
-            tab.loading = false
-            if (!ok) { tab._status(err, true); return }
-            tab.setup = r
-            if (r.ready) tab._loadCalls()
-        })
+        callsSetup.refresh()
     }
 
     function _loadCalls() {
@@ -74,28 +67,6 @@ Item {
     }
 
     function _status(text, isError) { tab.statusLine = text || ""; tab.statusError = !!isError }
-
-    function applySetup() {
-        tab.applying = true
-        _status("Setting up calling…", false)
-        _call("phone.setup", { action: "apply" }, function(ok, r, err) {
-            tab.applying = false
-            if (!ok) { tab._status(err, true); return }
-            tab.setup = r
-            tab._status(r.note || "Saved.", false)
-            recheck.restart()
-        })
-    }
-
-    // The phone service restarts after setup; look again once it is back.
-    Timer { id: recheck; interval: 4000; onTriggered: tab.refresh() }
-
-    function callMe(botId) {
-        _status("Calling you…", false)
-        _call("phone.call.place", { bot_id: botId }, function(ok, r, err) {
-            tab._status(ok ? "Your phone will ring. Answer it there or here." : err, !ok)
-        })
-    }
 
     function endCall(callId) {
         _call("phone.call.end", { call_id: callId }, function(ok, r, err) {
@@ -153,70 +124,16 @@ Item {
                 wrapMode: Text.Wrap; Layout.fillWidth: true
             }
 
-            // ---- Not set up: checklist + one action -------------------------
+            // ---- Setup / call settings -------------------------------------
             Card {
                 Layout.fillWidth: true
-                visible: !tab.ready && !!tab.setup.steps
-                title: qsTr("Set up calling")
-                note: tab.setup.configured ? qsTr("Almost there") : qsTr("Not set up")
-
-                ColumnLayout {
-                    Layout.fillWidth: true; spacing: 10
-                    Text {
-                        Layout.fillWidth: true; wrapMode: Text.Wrap
-                        text: qsTr("Call your bots from your phone, and let them call you. Speech uses your Mistral key. A phone number (Twilio) is optional.")
-                        color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13
-                    }
-                    Repeater {
-                        model: tab.setup.steps || []
-                        delegate: RowLayout {
-                            id: stepRow
-                            required property var modelData
-                            Layout.fillWidth: true; spacing: 10
-                            Rectangle {
-                                width: 18; height: 18; radius: 9
-                                color: stepRow.modelData.ok ? Tokens.green : "transparent"
-                                border.width: stepRow.modelData.ok ? 0 : 1
-                                border.color: Tokens.line2
-                                Text {
-                                    anchors.centerIn: parent; visible: stepRow.modelData.ok
-                                    text: "✓"; color: Theme.inkFor(Tokens.green); font.pixelSize: 11
-                                }
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true; spacing: 1
-                                Text {
-                                    text: stepRow.modelData.label
-                                    color: stepRow.modelData.ok ? Tokens.mut : Tokens.fg
-                                    font.family: Theme.fontSans; font.pixelSize: 13
-                                }
-                                Text {
-                                    visible: !stepRow.modelData.ok && !!stepRow.modelData.fix
-                                    text: stepRow.modelData.fix || ""
-                                    color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 11
-                                    wrapMode: Text.Wrap; Layout.fillWidth: true
-                                }
-                            }
-                        }
-                    }
-                    RowLayout {
-                        spacing: 8
-                        Btn {
-                            text: tab.applying ? qsTr("Setting up…") : qsTr("Set up calling")
-                            variant: "pri"
-                            enabledBtn: !tab.applying
-                            onClicked: tab.applySetup()
-                        }
-                        Btn {
-                            text: qsTr("Check again"); variant: "ghost"
-                            onClicked: tab.refresh()
-                        }
-                    }
-                    Text {
-                        Layout.fillWidth: true; wrapMode: Text.Wrap
-                        text: qsTr("Writes ~/.config/jarvis/phone.env (private to you) with new access tokens and your Mistral key, then restarts the phone service. Nothing is shared.")
-                        color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 11
-                    }
+                title: tab.ready ? qsTr("Call settings") : qsTr("Set up calling")
+                note: tab.ready ? qsTr("Phone lines, answering, voice")
+                      : tab.setup.configured ? qsTr("Almost there") : qsTr("Not set up")
+                CallsSetup {
+                    id: callsSetup
+                    Layout.fillWidth: true
+                    onChanged: { tab.setup = callsSetup.setup; if (callsSetup.ready) tab._loadCalls() }
                 }
             }
 
@@ -274,33 +191,6 @@ Item {
                                 lineHeight: 1.3
                             }
                         }
-                    }
-                }
-            }
-
-            // ---- Call me ---------------------------------------------------
-            Card {
-                Layout.fillWidth: true
-                visible: tab.ready
-                title: qsTr("Have a bot call you")
-                note: qsTr("Rings your phone")
-
-                Flow {
-                    Layout.fillWidth: true; spacing: 8
-                    Repeater {
-                        model: tab.bots
-                        delegate: Btn {
-                            required property var modelData
-                            text: qsTr("%1 · ext %2").arg(modelData.name).arg(modelData.extension)
-                            variant: modelData.online ? "" : "ghost"
-                            enabledBtn: modelData.online
-                            onClicked: tab.callMe(modelData.bot_id)
-                        }
-                    }
-                    Text {
-                        visible: tab.bots.length === 0
-                        text: qsTr("No bot has a phone extension yet.")
-                        color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12
                     }
                 }
             }
