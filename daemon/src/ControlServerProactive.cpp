@@ -780,6 +780,10 @@ Response ControlServer::dispatchProactive(const Request &req)
         if (p.contains(QStringLiteral("wake_signal")))
             c.insert(QStringLiteral("wake_signal"), p.value(QStringLiteral("wake_signal")).toBool());
         // ---- E46: alert levels, check-ins, guardrails ----
+        // Picking a briefing time is a choice: it wins over "when quiet hours
+        // end" unless the same call says otherwise.
+        if (!str(p, "briefing_time").isEmpty() && str(p, "briefing_time") != str(m_proactiveCfg, "briefing_time"))
+            c.insert(QStringLiteral("briefing_follow_quiet"), false);
         for (const char *k : {"briefing_follow_quiet", "paused"})
             if (p.contains(QString::fromLatin1(k)))
                 c.insert(QString::fromLatin1(k), p.value(QString::fromLatin1(k)).toBool());
