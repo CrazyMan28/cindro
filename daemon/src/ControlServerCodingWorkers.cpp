@@ -33,6 +33,8 @@ namespace {
 
 constexpr int kMaxCodingEventBytes = 16 * 1024;
 constexpr int kMaxCodingEventsPerSecond = 50;
+constexpr int kCodingSnapshotMax = 20;          // the provider sends its newest 20 sessions
+constexpr qint64 kCodingMissingGraceMs = 30000; // a snapshot may predate a session just started
 constexpr int kCodingTailLines = 3;
 constexpr int kCodingCallTimeoutMs = 10 * 60 * 1000;
 
@@ -314,6 +316,13 @@ bool ControlServer::codingEventFrame(const QString &deviceId, const QJsonObject 
         dev.sessionsKnown = true;
         // A session that stopped while Core was not looking (the provider
         // restarted) ends its job: it can be resumed with a new start_job.
+        // A snapshot can be older than a session that was just started (it was
+        // sent before coding_start answered), and the provider sends at most
+        // its 20 newest sessions: "missing" only counts for a job older than a
+        // grace period and when the snapshot was not cut off.
+        const auto snapshot = event.value(QStringLiteral("sessions")).toArray();
+        const bool complete = snapshot.size() < kCodingSnapshotMax;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (m_jobs.isOpen()) {
             for (const auto &job : m_jobs.activeCliJobs(deviceId)) {
                 if (job.externalSession.isEmpty())
@@ -328,7 +337,7 @@ bool ControlServer::codingEventFrame(const QString &deviceId, const QJsonObject 
                         break;
                     }
                 }
-                if (!found)
+                if (!found && complete && now - std::max(job.started, job.created) > kCodingMissingGraceMs)
                     failJob(job.id, QStringLiteral("The coding session is gone from the laptop."));
                 else if (state == QStringLiteral("stopped") || state == QStringLiteral("failed"))
                     failJob(job.id, QStringLiteral("The coding session stopped before it finished. It can be resumed: "
