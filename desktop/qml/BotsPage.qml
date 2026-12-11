@@ -7,6 +7,9 @@ import QtQuick.Controls.Basic
 // pin button); centre, the chat with the bot's header (face, name, "role ·
 // thinks on cindro-core", panel toggle); right, the BotPanel. Picking a bot
 // opens its ONE standing session (E13).
+// M4 (8i): columns 240 / flex / 320. Under 1100px the panel is an overlay that
+// slides in from the right. Detailed mode adds TEMPORARY WORKERS: every
+// active talker/worker job (JobsFeed) with its state chip and status.
 Item {
     id: page
     property alias chat: chatPanel
@@ -26,6 +29,13 @@ Item {
             pick(botId)
     }
     property bool showPanel: true
+    // under 1100px the panel overlays the chat; it starts closed there
+    readonly property bool overlayPanel: width < 1100
+    property bool overlayOpen: false
+    readonly property bool panelShown: overlayPanel ? overlayOpen : showPanel
+    function togglePanel() { if (overlayPanel) overlayOpen = !overlayOpen; else showPanel = !showPanel }
+    property var jobsFeed: null
+    property bool botsLoaded: false
     property bool demo: Qt.application.arguments.indexOf("--demo") >= 0 && !bridge.connected
     signal requestComputerPage()
     signal requestVoice()
@@ -81,7 +91,12 @@ Item {
     }
     Component.onCompleted: {
         if (bridge.connected) bridge.teamCall("bots.list", {})
-        if (Qt.application.arguments.indexOf("--bigview") >= 0) openBig("desk")
+        var args = Qt.application.arguments
+        if (args.indexOf("--bigview") >= 0) openBig("desk")
+        // design QA: --bot-panel opens the overlay panel, --bot-tab <tab> picks its tab
+        if (args.indexOf("--bot-panel") >= 0) overlayOpen = true
+        var t = args.indexOf("--bot-tab")
+        if (t >= 0 && t + 1 < args.length) botPanel.tab = args[t + 1]
     }
     Connections {
         target: bridge
@@ -95,6 +110,7 @@ Item {
         function onTeamChanged() { bridge.teamCall("bots.list", {}) }
         function onSubAgentTree(rows) { page.helperRows = rows }
         function onTeamResult(method, result, error) {
+            if (method === "bots.list") page.botsLoaded = true
             if (method === "bots.list" && !error) {
                 page.bots = result.bots || []
             } else if (method === "bots.standing" && !error && result.bot_id === page.botId) {
@@ -120,7 +136,7 @@ Item {
 
         // ---- left: pinned + chats ----
         Rectangle {
-            Layout.preferredWidth: page.width < 760 ? 154 : 218
+            Layout.preferredWidth: page.width < 760 ? 168 : 240
             Layout.fillHeight: true
             color: Tokens.bg
             Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Tokens.line }
@@ -135,6 +151,23 @@ Item {
                     x: 10; y: 16
                     width: parent.width - 20
                     spacing: 6
+                    // loading: shimmer rows shaped like chat rows
+                    Repeater {
+                        model: !page.demo && bridge.connected && !page.botsLoaded ? 4 : 0
+                        delegate: RowLayout {
+                            required property int index
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 10
+                            Layout.topMargin: 8
+                            spacing: 10
+                            Rectangle { width: 26; height: 26; radius: 13; color: Tokens.s2; clip: true; Shimmer {} }
+                            ColumnLayout {
+                                Layout.fillWidth: true; spacing: 6
+                                Rectangle { Layout.preferredWidth: 70 + (index % 2) * 30; height: 10; radius: 5; color: Tokens.s2; clip: true; Shimmer {} }
+                                Rectangle { Layout.fillWidth: true; Layout.rightMargin: 20 + index * 8; height: 8; radius: 4; color: Tokens.s2; clip: true; Shimmer {} }
+                            }
+                        }
+                    }
                     Text { visible: page.pinnedBots.length > 0; Layout.leftMargin: 8; text: "PINNED"; color: Tokens.faint
                            font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
                     GridLayout {
@@ -152,7 +185,7 @@ Item {
                                 Layout.fillWidth: true
                                 implicitHeight: 80
                                 radius: 14
-                                color: on ? Tokens.s2 : (pinMa.containsMouse ? Tokens.s1 : "transparent")
+                                color: on ? Tokens.s3 : (pinMa.containsMouse ? Tokens.s2 : "transparent")
                                 Behavior on color { ColorAnimation { duration: Theme.animatedDuration(150) } }
                                 ColumnLayout {
                                     anchors.centerIn: parent
@@ -177,7 +210,7 @@ Item {
                             Layout.fillWidth: true
                             implicitHeight: 60
                             radius: 12
-                            color: on ? Tokens.s2 : (rowMa.containsMouse ? Tokens.s1 : "transparent")
+                            color: on ? Tokens.s3 : (rowMa.containsMouse ? Tokens.s2 : "transparent")
                             Behavior on color { ColorAnimation { duration: Theme.animatedDuration(150) } }
                             RowLayout {
                                 anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 6; spacing: 10
@@ -206,6 +239,48 @@ Item {
                         rows: page.helperRows
                         onOpenHelper: function (sid) { bridge.openSession(sid) }
                     }
+                    // Detailed: every active talker/worker job (jobs.list, no session)
+                    ColumnLayout {
+                        id: workers
+                        readonly property var jobs: page.jobsFeed ? page.jobsFeed.active : []
+                        visible: Theme.detailedChat && page.jobsFeed !== null
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text { Layout.leftMargin: 8; Layout.topMargin: 12; Layout.bottomMargin: 4; text: "TEMPORARY WORKERS"; color: Tokens.faint
+                               font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
+                        Text { visible: workers.jobs.length === 0; Layout.leftMargin: 8; Layout.fillWidth: true; wrapMode: Text.WordWrap
+                               text: "No workers running."; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                        Repeater {
+                            model: workers.jobs
+                            delegate: Rectangle {
+                                id: wrow
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: wcol.implicitHeight + 16
+                                radius: 10
+                                color: wma.containsMouse ? Tokens.s2 : "transparent"
+                                Behavior on color { ColorAnimation { duration: Theme.animatedDuration(150) } }
+                                NeedGlow { active: wrow.modelData.state === "needs_input"; radius: wrow.radius }
+                                ColumnLayout {
+                                    id: wcol
+                                    anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                    anchors.leftMargin: 8; anchors.rightMargin: 6
+                                    spacing: 3
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: 6
+                                        Text { Layout.fillWidth: true; text: wrow.modelData.title || "Job"; color: Tokens.fg; elide: Text.ElideRight
+                                               font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                                        Chip { kind: page.jobsFeed.kindOf(wrow.modelData.state); text: page.jobsFeed.labelOf(wrow.modelData.state) }
+                                    }
+                                    Text { Layout.fillWidth: true; visible: text.length > 0; elide: Text.ElideRight
+                                           text: (wrow.modelData.status || "") + (wrow.modelData.state === "running" ? "  " + page.jobsFeed.elapsed(wrow.modelData) : "")
+                                           color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                                }
+                                MouseArea { id: wma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: if (wrow.modelData.session_id && !page.demo) bridge.openSession(wrow.modelData.session_id) }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -232,8 +307,9 @@ Item {
                         Text { text: page.viewingTask ? "" : (page.botId === "exec" ? "Executive" : "Specialist") + " · thinks on cindro-core"
                                color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
                     }
-                    Btn { small: true; variant: "ghost"; icon: "panel"; text: qsTr("Companion details"); visible: page.width >= 790
-                          onClicked: page.showPanel = !page.showPanel }
+                    Btn { small: true; variant: "ghost"; icon: "panel"; text: page.width >= 790 ? qsTr("Companion details") : ""
+                          Accessible.name: qsTr("Companion details")
+                          onClicked: page.togglePanel() }
                 }
             }
             Text {
@@ -292,24 +368,47 @@ Item {
             }
         }
 
-        // ---- right: the bot panel ----
-        BotPanel {
-            Layout.preferredWidth: page.showPanel && page.width >= 790 ? Math.min(300, page.width * 0.3) : 0
+        // ---- right: room for the docked bot panel (wide windows) ----
+        Item {
+            Layout.preferredWidth: !page.overlayPanel && page.showPanel ? 320 : 0
             Layout.fillHeight: true
-            visible: Layout.preferredWidth > 1
-            clip: true
-            botId: page.botId
-            // --demo: no server, so show the picked bot from the sample team
-            panel: page.demo ? ({ bot: { id: page.botId, kind: page.botId === "exec" ? "executive" : "specialist",
-                                          identity: page.allBots.filter(function (b) { return b.id === page.botId })[0].identity },
-                                  face: { body: page.botOf(page.botId).body, colour: page.botOf(page.botId).colour, state: page.botOf(page.botId).state },
-                                  suggestions: [{ text: "Create a routine" }, { text: "Plan my evening" }],
-                                  activity: { label: "Watching today. Two things need you." },
-                                  voice_brain: { voice: "Default 1.0×", brain: "claude" } }) : ({})
-            Behavior on Layout.preferredWidth { NumberAnimation { duration: Theme.animatedDuration(225); easing.type: Easing.OutCubic } }
-            onOpenComputer: function (sid) { page.openBig("desk") }
-            onSay: function (text) { page.pick(page.botId, text) }
+            Behavior on Layout.preferredWidth { NumberAnimation { duration: Motion.d(225); easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.ease } }
         }
+    }
+
+    // under 1100px: a scrim behind the overlay panel; a click outside closes it
+    Rectangle {
+        anchors.fill: parent
+        visible: page.overlayPanel && opacity > 0
+        color: Qt.rgba(0, 0, 0, Tokens.light ? 0.12 : 0.35)
+        opacity: page.overlayPanel && page.overlayOpen ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Motion.d(350); easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.ease } }
+        MouseArea { anchors.fill: parent; enabled: parent.visible; onClicked: page.overlayOpen = false }
+    }
+
+    // ---- right: the bot panel (docked, or an overlay sliding in from the right) ----
+    BotPanel {
+        id: botPanel
+        width: 320
+        height: parent.height
+        x: page.width - (page.panelShown ? width : (page.overlayPanel ? -24 : 0))
+        Behavior on x { enabled: page.overlayPanel; NumberAnimation { duration: Motion.d(350); easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.ease } }
+        visible: x < page.width
+        overlay: page.overlayPanel
+        clip: false
+        jobsFeed: page.jobsFeed
+        sessionId: page.hasStandingChat ? page.resolvedSession : (page.demo ? "demo-" + page.botId : "")
+        onCloseRequested: page.overlayOpen = false
+        botId: page.botId
+        // --demo: no server, so show the picked bot from the sample team
+        panel: page.demo ? ({ bot: { id: page.botId, kind: page.botId === "exec" ? "executive" : "specialist",
+                                      identity: page.allBots.filter(function (b) { return b.id === page.botId })[0].identity },
+                              face: { body: page.botOf(page.botId).body, colour: page.botOf(page.botId).colour, state: page.botOf(page.botId).state },
+                              suggestions: [{ text: "Create a routine" }, { text: "Plan my evening" }],
+                              activity: { label: "Watching today. Two things need you." },
+                              voice_brain: { voice: "Default 1.0×", brain: "claude" } }) : ({})
+        onOpenComputer: function (sid) { page.openBig("desk") }
+        onSay: function (text) { page.pick(page.botId, text) }
     }
 
     // E18.08: the bot's computer / app, full size over the page; Esc closes.
