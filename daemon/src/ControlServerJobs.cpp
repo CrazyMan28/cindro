@@ -113,9 +113,15 @@ bool ControlServer::isJobsMethod(const QString &m)
 
 QString ControlServer::botArchitecture(const QString &botId) const
 {
+    // Every standing bot is a talker unless the user switched it to classic.
+    // JARVIS_DEFAULT_BOT_ARCHITECTURE=classic is a test hook: the older smokes
+    // exercise the classic single-agent path on bots they never configured.
     const QString a = m_memSettings.value(QStringLiteral("bot_architecture")).toObject()
                           .value(botId).toString();
-    return a == QStringLiteral("talker") ? a : QStringLiteral("classic");
+    if (a == QStringLiteral("talker") || a == QStringLiteral("classic"))
+        return a;
+    return qEnvironmentVariable("JARVIS_DEFAULT_BOT_ARCHITECTURE") == QStringLiteral("classic")
+               ? QStringLiteral("classic") : QStringLiteral("talker");
 }
 
 bool ControlServer::isTalkerSession(const QString &sid)

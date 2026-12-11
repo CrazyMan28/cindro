@@ -104,7 +104,9 @@ async def run(daemon):
         await desktop.call("session.subscribe", {"session_ids": [sid]})
 
         got = await desktop.call("bots.architecture.get", {"id": "exec"})
-        ok(got.get("architecture") == "classic", "bots start on the classic architecture", got)
+        ok(got.get("architecture") == "talker", "bots start on the talker architecture", got)
+        got = await desktop.call("bots.architecture.set", {"id": "exec", "architecture": "classic"})
+        ok(got.get("architecture") == "classic", "a bot can be switched to classic", got)
         ok("__error__" in await engine.call("bots.architecture.set", {"id": "exec", "architecture": "talker"}),
            "an engine token cannot switch a bot's architecture")
         ok("__error__" in await desktop.call("bots.architecture.set", {"id": "exec", "architecture": "bogus"}),
@@ -332,7 +334,7 @@ if __name__ == "__main__":
 
     async def main():
         # Slow fake turns so the smoke can act while a worker or the talker runs.
-        daemon = Daemon(binary, "cindro-jobs-", fake_codex=LOGGING_CODEX, extra_env={"FAKE_CODEX_DELAY": "2"})
+        daemon = Daemon(binary, "cindro-jobs-", fake_codex=LOGGING_CODEX, extra_env={"FAKE_CODEX_DELAY": "2", "JARVIS_DEFAULT_BOT_ARCHITECTURE": ""})
         daemon.start()
         try:
             await daemon.wait_ready()

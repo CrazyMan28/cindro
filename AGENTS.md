@@ -4,6 +4,13 @@ Read this before editing. It captures the **vision**, **how the system fits toge
 **rules and gotchas** that aren't obvious from the code. Pair it with [`README.md`](README.md) and
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
+## Platforms: Android, Windows and Linux only (owner's rule)
+
+**Never update anything for Apple.** Build and change features for **Android, Windows and Linux**
+only. Do not edit `iphone_app/`, add iOS or macOS ports, keep Apple clients in parity, or file
+"iOS parity" follow-ups, even when a change touches the phone protocol or another section of this
+file says to update `iphone_app/` too. The existing Apple code stays as it is: frozen, not deleted.
+
 ## Vision
 
 One AI **co-worker** — not a chatbot — that you can dispatch from your desktop, your phone, or your
@@ -619,9 +626,11 @@ the build order (milestones → epics → issues) is [`docs/redesign/IMPLEMENTAT
 
 ## New subsystems (2026-07-14) — iOS app (`iphone_app/`) gotchas
 
-The iOS app is a **structural port of `android/`** — when you change the phone protocol or a
-device-facing daemon method, update BOTH `android/` and `iphone_app/` (they're peers, not one
-derived from the other). Load-bearing truths:
+> **Frozen.** Per the owner's rule at the top of this file, `iphone_app/` gets no updates: change
+> `android/` only. The notes below describe the frozen code and are kept for reference.
+
+The iOS app is a **structural port of `android/`** (they're peers, not one derived from the
+other). Load-bearing truths:
 
 - **The wire contract is identical to Android and must stay byte-compatible.** The daemon can't
   tell the two clients apart beyond the `name` in the `hello` frame. Ed25519 is CryptoKit
@@ -2427,6 +2436,7 @@ processes, Windows only).
 Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt in #791).
 
 **What it is**
+- **Talker is the default for every standing bot.** A bot is classic only if `bots.architecture.set` switched it. `JARVIS_DEFAULT_BOT_ARCHITECTURE=classic` is a test hook: `smoke_lib.Daemon` sets it so the older smokes keep testing the classic path; `job_worker_smoke.py` clears it to test the real default.
 - **Talker.** A chat whose bot runs `architecture: talker` gets a short, tool-light turn loop. It only speaks through `send_message`, which can carry up to 4 `suggested_replies`. It delegates real work with `start_job` / `check_job` / `cancel_job` / `message_job`.
 - **Workers.** Each job runs in its own child session with the full toolset, plus `ask_user`.
 - **Storage.** `core/src/JobStore.cpp` holds five tables: `jobs`, `job_steps`, `job_inbox`, `chat_events` and `shared_notes`.
