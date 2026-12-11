@@ -2422,6 +2422,69 @@ processes, Windows only).
 - **Withdrawal kills running jobs** on the next `report()` heartbeat (lending off, paused or `setup_pending`), so
   saving any sharing change ends terminal jobs, matching "Changing capabilities or bots ends active control sessions".
 
+## New subsystems (2026-12-11) — talker/worker jobs, Simple/Detailed chat, redesign motion
+
+Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt in #791).
+
+**What it is**
+- **Talker.** A chat whose bot runs `architecture: talker` gets a short, tool-light turn loop. It only speaks through `send_message`, which can carry up to 4 `suggested_replies`. It delegates real work with `start_job` / `check_job` / `cancel_job` / `message_job`.
+- **Workers.** Each job runs in its own child session with the full toolset, plus `ask_user`.
+- **Storage.** `core/src/JobStore.cpp` holds five tables: `jobs`, `job_steps`, `job_inbox`, `chat_events` and `shared_notes`.
+- **Clients.** They see the `job.changed` event and the `jobs.list` / `jobs.get` / `jobs.cancel` RPCs.
+
+**Gotchas**
+- **Status argument.**
+  - Every gateway tool gets a required `status` argument (`core/src/ToolStatus.cpp`).
+  - It is stripped in `tools/call` *before* the strict-args checks, so it never reaches an MCP server or device. A tool that declares its own `status` keeps it. Ownership comes from the live schema at call time, because approval replays happen after restarts.
+  - Missing `status` falls back to `ToolLabeler`.
+- **Talker drain and intent.**
+  - Each talker drain batches its `chat_events` into one turn.
+  - **Only the user's own lines** may feed `noteIntent` / `trustedUserRequest`.
+  - Worker results and questions go in as `[CHAT EVENTS]` and are untrusted data. Otherwise a scraped page could become a routine, pre-approved operation.
+  - Events are consumed only after a successful turn, with 3 retries and backoff.
+- **Stop and cancel.**
+  - `cancelSession` on a talker cancels that chat's jobs.
+  - Stopping a worker session cancels its job and wakes the talker.
+  - The talker's tool-call cap interrupts only the talker's turn. It does not cascade to workers and does not set the user-stopped latch.
+  - `cancelJob` always calls `cancelSession`, which is safe without a live brain. It revokes remote calls and leases.
+- **Worker preamble.** `start_job` leaves a hint, so the worker's *first* send is already bound to its job and gets the `[WORKER]` preamble. `markStarted` runs after dispatch, which is too late for that first turn.
+- **Flat device tools (`<device>__<tool>`).**
+  - Rebuilt each turn.
+  - Names bind to a device id per session: a duplicate name gets `_2`.
+  - An offline device's name is refused ("went offline"), **never remapped** to another device.
+  - The catalog is re-read only on a name miss, never for `native__*`.
+  - The classic `remote__*` gateway tools still exist for classic sessions and the Windows lending path; removing them is a follow-up.
+- **Job budget.** It excludes time spent in `needs_input`, which is tracked in `jobs`.
+
+**Desktop**
+- **Fractional `font.pixelSize` literal = app-wide segfault.**
+  - A literal fractional `font.pixelSize` (e.g. `12.5`) compiles into a cached unit that segfaults in `QQmlTypeData::buildTypeResolutionCaches`, and **every page** crashes on load.
+  - `pixelSize` is an int. Use whole numbers, or bind to a `Tokens.type*Size` property (bindings round).
+- **QML singletons.**
+  - A singleton in the CindroSidebar module that references another singleton must `import CindroSidebar` explicitly. Without it, Motion → Tokens broke every Tokens binding.
+  - Register new singletons in **both** `desktop/CMakeLists.txt` and `windows/CMakeLists.txt` (that one copies QML and marks singletons by name), and in `desktop/tests/runtime.cmake`.
+- **Don't shadow final Item members.** Property names like `focus` or `on` segfault or misbehave; StatusLine's `focus` crashed every page.
+- **Shared `jobsResult` signal.**
+  - `Bridge.jobsCall` is shared by all views and emits one `jobsResult` signal.
+  - Pass `params._tag` to get your reply back as `result._tag`. Untagged handlers must ignore tagged results.
+  - `JobsFeed.qml` (one instance, in AppShell) feeds Home and Bots.
+- **Chat jobs and cards.**
+  - Clear `chatJobs` before re-listing. Stop cancels every id in it, so stale ids would cancel another chat's jobs.
+  - Re-list on reconnect.
+  - Job cards use an id-keyed `ListModel` so delegates survive `job.changed`. Expanded state lives on the panel (`expandedJobs`), not on the card.
+- **Simple/Detailed projection.**
+  - `ChatDelegate.hiddenInSimple` hides tool rows, thinking, diff and aside messages.
+  - `ComputerPage` and `ReplayPage` set `simpleProjection: false`.
+- **Desktop smoke-test flags:** `--detailed`, `--bot-panel`, `--bot-tab <tab>`.
+
+**Android**
+- 4-tab nav: Home / Bots / Inbox / More. Search and Settings live in the More hub, so emulator UI smokes tap **More → Settings**.
+- Shared components live in `ui/design/`: `CindroIcons`, `Components.kt`, `Primitives.kt`, `Toasts.kt`, `Motion.kt`. Don't add new Material icons, Snackbars or system Toasts.
+- Android can't be built in the cloud session (dl.google.com is blocked). The PR's android-build CI (`assembleDebug` + `testDebugUnitTest`) is the compile check, and every Android change needs a `versionCode` bump.
+
+**Windows**
+- New core/daemon `.cpp` files must also be listed in `windows/CMakeLists.txt`. It keeps its own source list; the jobs sources once broke the Windows link with unresolved externals.
+
 ## Conventions
 
 - C++: match surrounding Qt style; logic in `core` with a `core/tests` ctest; daemon/desktop stay thin.

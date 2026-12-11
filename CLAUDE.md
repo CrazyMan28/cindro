@@ -16,7 +16,7 @@ extension, terminal client, and web dashboard, all driven by one daemon:
 
 | Dir | Language/stack | What it is |
 |---|---|---|
-| `core/` | C++/Qt6 | Shared business logic: `Brain` abstraction (`CodexBrain`/`ClaudeBrain`/`ApiBrain`), `SessionStore`, `Scheduler`, `MemoryStore`, `McpRegistry`, `SkillStore`, `SettingsStore`, etc. Tested by `core/tests/*` (ctest). |
+| `core/` | C++/Qt6 | Shared business logic: `Brain` abstraction (`CodexBrain`/`ClaudeBrain`/`ApiBrain`), `SessionStore`, `Scheduler`, `MemoryStore`, `McpRegistry`, `SkillStore`, `SettingsStore`, `JobStore` (talker/worker jobs, see `docs/TALKER_WORKER.md`), etc. Tested by `core/tests/*` (ctest). |
 | `daemon/` | C++/Qt6 | `jarvisd`: `ControlServer` (:8795 loopback, desktop) + `DeviceServer` (:8796 tailnet, phone). Both speak Contract A. |
 | `desktop/` | C++/QML | `cindro-sidebar` — the desktop app. `Bridge` is the QML↔daemon client. |
 | `android/` | Kotlin/Compose | MVVM, Gradle build. |
