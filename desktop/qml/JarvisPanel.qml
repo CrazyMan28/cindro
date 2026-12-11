@@ -86,16 +86,34 @@ Item {
         panel.chatJobs = []
         panel.openJobId = ""
         panel.expandedJobs = ({})
-        if (panel.chatSessionId.length && bridge.connected)
+        if (panel.chatSessionId.length && bridge.connected) {
+            panel.jobListsPending++
             bridge.jobsCall("jobs.list", { "session_id": panel.chatSessionId, "active_only": true })
-        else
-            panel.chatJobs = []
+        } else if (!bridge.connected) {
+            panel.jobListsPending = 0     // replies lost with the connection
+            panel.jobChangesInFlight = []
+        }
+    }
+    // job.changed rows seen while a jobs.list is in flight: newer than its
+    // snapshot, so they are replayed on top of it rather than lost.
+    property int jobListsPending: 0
+    property var jobChangesInFlight: []
+    function applyJobChange(jobs, job) {
+        if (!job || job.session_id !== panel.chatSessionId) return jobs
+        var rest = jobs.filter(j => j.id !== job.id)
+        return job.active ? rest.concat([job]) : rest
     }
     Connections {
         target: bridge
         function onJobsResult(method, result, error) {
-            if (method === "jobs.list" && !(result && result._tag))   // tagged = another view's call
-                panel.chatJobs = error ? [] : (result.jobs || []).filter(j => j.session_id === panel.chatSessionId && j.active)
+            if (method !== "jobs.list" || (result && result._tag))   // tagged = another view's call
+                return
+            var jobs = error ? [] : (result.jobs || []).filter(j => j.session_id === panel.chatSessionId && j.active)
+            for (var i = 0; i < panel.jobChangesInFlight.length; ++i)
+                jobs = panel.applyJobChange(jobs, panel.jobChangesInFlight[i])
+            panel.chatJobs = jobs
+            panel.jobListsPending = Math.max(0, panel.jobListsPending - 1)
+            if (panel.jobListsPending === 0) panel.jobChangesInFlight = []
         }
         function onConnectedChanged() {
             // job.changed events missed while offline: re-list on reconnect.
@@ -103,8 +121,9 @@ Item {
         }
         function onJobChanged(job) {
             if (!job || job.session_id !== panel.chatSessionId) return
-            var rest = panel.chatJobs.filter(j => j.id !== job.id)
-            panel.chatJobs = job.active ? rest.concat([job]) : rest
+            if (panel.jobListsPending > 0)
+                panel.jobChangesInFlight = panel.jobChangesInFlight.concat([job])
+            panel.chatJobs = panel.applyJobChange(panel.chatJobs, job)
         }
     }
     property bool loadingConversation: false

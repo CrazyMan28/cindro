@@ -235,6 +235,8 @@ async def run(daemon):
            and mine[0]["updated_by"] == "user", "notes.put with an id edits in place", mine)
         bad = await desktop.call("notes.put", {"title": "Key", "body": "token ghp_" + "a" * 36})
         ok(bad.get("__error__", {}).get("code") == "bad_request", "notes.put refuses credentials", bad)
+        bad = await desktop.call("notes.put", {"title": "ghp_" + "b" * 36, "body": "harmless"})
+        ok(bad.get("__error__", {}).get("code") == "bad_request", "notes.put refuses a credential title", bad)
         big = await desktop.call("notes.put", {"title": "Big", "body": "x" * (listed["max"] + 1)})
         ok(big.get("__error__", {}).get("code") == "too_large", "notes.put refuses going over the cap", big)
         gone = await desktop.call("notes.remove", {"id": nid})
@@ -291,6 +293,23 @@ async def run(daemon):
         ok(len(aside_messages(events)) > before, "the talker is woken to report the stopped job", len(aside_messages(events)))
         await asyncio.sleep(3)
         ok((await job(desktop, lone))["state"] == "cancelled", "the job stays cancelled after the worker winds down")
+
+        # --- Stop on a job card (jobs.cancel) while the talker is idle: it hears at its next turn
+        await until(lambda: desktop.call("session.get", {"session_id": sid}),
+                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        await asyncio.sleep(1)
+        text, err = await call_tool(auth, "start_job", {"title": "Card stop zq7", "instructions": "Work slowly."})
+        card = json.loads(text)["job_id"]
+        await until(lambda: job(desktop, card), lambda j: j["worker_session_id"], 10)
+        await until(lambda: desktop.call("session.get", {"session_id": sid}),
+                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        stopped = await desktop.call("jobs.cancel", {"id": card})
+        ok(stopped.get("cancelled"), "jobs.cancel stops a job from its card", stopped)
+        await desktop.call("session.send", {"session_id": sid, "text": "Anything new?"})
+        heard = lambda: any("Card stop zq7" in json.dumps(r) and "cancelled" in json.dumps(r) for r in codex_requests(daemon))
+        await wait_for(heard, 30)
+        ok(heard(),
+           "the talker's next turn includes the job stopped from its card")
 
         # --- back to classic restores the normal tool list
         await desktop.call("bots.architecture.set", {"id": "exec", "architecture": "classic"})

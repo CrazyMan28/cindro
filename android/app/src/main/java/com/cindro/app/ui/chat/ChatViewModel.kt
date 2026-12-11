@@ -297,6 +297,7 @@ class ChatViewModel(
         viewModelScope.launch {
             repo.jobEvents.collect { obj ->
                 val job = ChatJob.from(obj) ?: return@collect
+                jobChangesInFlight?.add(job)
                 liveState.update { it.copy(jobs = applyJobChange(it.jobs, job, it.sessionId)) }
             }
         }
@@ -358,11 +359,22 @@ class ChatViewModel(
     private fun refreshJobs() {
         val sid = liveState.value.sessionId
         if (sid.isBlank()) return
+        val changes = jobChangesInFlight ?: mutableListOf<ChatJob>().also { jobChangesInFlight = it }
+        val gen = ++jobFetchGen
         viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { repo.listJobs(sid, activeOnly = true) } }
-                .onSuccess { result -> liveState.update { it.copy(jobs = ChatJob.listFrom(result, sid)) } }
+            val result = runCatching { withContext(Dispatchers.IO) { repo.listJobs(sid, activeOnly = true) } }
+            // job.changed pushes that arrived while the request was in flight are
+            // newer than the snapshot: replay them on top instead of losing them.
+            result.onSuccess { r ->
+                liveState.update { it.copy(jobs = mergeJobSnapshot(ChatJob.listFrom(r, sid), changes, sid)) }
+            }
+            if (gen == jobFetchGen) jobChangesInFlight = null
         }
     }
+
+    /** `job.changed` rows seen since the oldest unfinished `jobs.list` began (main thread only). */
+    private var jobChangesInFlight: MutableList<ChatJob>? = null
+    private var jobFetchGen = 0
 
     /** Append a widget, or replace an existing one with the same id in place. */
     private fun showPendingApproval(card: ApprovalCardEvent) {
