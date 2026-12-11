@@ -1,5 +1,6 @@
 #include "ControlServer.h"
 #include "jarvis/DesktopNetworkPolicy.h"
+#include "jarvis/ToolStatus.h"
 #include "DesktopToolCatalog.h"
 #include "jarvis/WidgetSpec.h"
 #include "jarvis/FleetRouter.h"
@@ -20189,7 +20190,15 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
                                                                          {QStringLiteral("version"), QStringLiteral("1")}}}});
     }
     if (method == QStringLiteral("tools/list")) {
-        const QJsonArray tools = gatewayTools(sessionId);
+        // Every listed tool gets the required `status` argument (ToolStatus);
+        // remember which tools already use that name so calls keep theirs.
+        const QJsonArray rawTools = gatewayTools(sessionId);
+        QSet<QString> owners;
+        for (const auto &tool : rawTools)
+            if (ToolStatus::ownsStatus(tool.toObject()))
+                owners.insert(tool.toObject().value(QStringLiteral("name")).toString());
+        m_statusOwnerTools.insert(sessionId, owners);
+        const QJsonArray tools = ToolStatus::injectAll(rawTools);
         QJsonArray native;
         for (const auto &tool : tools) {
             const QString name = tool.toObject().value(QStringLiteral("name")).toString();
@@ -20209,7 +20218,12 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
                                                                  {QStringLiteral("message"), QStringLiteral("method not found")}}}};
     const QJsonObject params = rpc.value(QStringLiteral("params")).toObject();
     const QString full = params.value(QStringLiteral("name")).toString();
-    const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
+    // Strip the gateway's `status` argument before any dispatch or strict
+    // argument check; tools never see it (the event stream already carries it).
+    QJsonObject callArgs = params.value(QStringLiteral("arguments")).toObject();
+    if (!m_statusOwnerTools.value(sessionId).contains(full))
+        ToolStatus::take(callArgs);
+    const QJsonObject args = callArgs;
     if (isManagedNativeWorker(*row) && !full.startsWith(QStringLiteral("native__")) &&
         !(full.startsWith(QStringLiteral("computer_use__")) && desktopBotForSession(*row)))
         return toolText(QStringLiteral("This worker can only use its assigned native tools."), true);

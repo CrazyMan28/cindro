@@ -4,6 +4,7 @@
 
 #include "ControlServer.h"
 
+#include "jarvis/ToolStatus.h"
 #include "jarvis/Brain.h"
 #include "jarvis/Config.h"
 #include "jarvis/DataPaths.h"
@@ -747,7 +748,22 @@ void ControlServer::annotateToolEvent(const QString &sid, NormalizedBrainEvent &
     const QString cid = ev.fields.value(QStringLiteral("call_id")).toString();
     if (ev.kind == K::ToolCall) {
         const QString name = ev.fields.value(QStringLiteral("name")).toString();
-        const QString label = ToolLabeler::label(name, ev.fields.value(QStringLiteral("args")).toObject());
+        // The model's own `status` phrase (ToolStatus) rides in the args; move
+        // it to the event's `status` field so args show only what the tool got.
+        // Brains may prefix gateway names (mcp__cindro_gateway__x), so match
+        // tools that own a `status` argument by suffix.
+        QJsonObject args = ev.fields.value(QStringLiteral("args")).toObject();
+        bool ownsStatus = false;
+        for (const QString &owner : m_statusOwnerTools.value(sid))
+            if (name == owner || name.endsWith(QStringLiteral("__") + owner))
+                ownsStatus = true;
+        QString status;
+        if (!ownsStatus && args.contains(ToolStatus::field())) {
+            status = ToolStatus::take(args);
+            ev.fields.insert(QStringLiteral("args"), args);
+        }
+        const QString label = ToolStatus::phrase(status, name, args);
+        ev.fields.insert(QStringLiteral("status"), label);
         if (!ev.fields.contains(QStringLiteral("label")))
             ev.fields.insert(QStringLiteral("label"), label);
         m_lastToolLabel.insert(sid, label);

@@ -1278,6 +1278,9 @@ private:
     QHash<QString, QString> m_gatewayTokens;            // token -> session id (audience)
     QHash<QString, QString> m_gatewayTokenBySession;
     QHash<QString, QJsonObject> m_sessionDiagnostics;
+    // Per session: gateway tools whose own schema already defines `status`
+    // (forwarded as-is instead of being stripped; see ToolStatus).
+    QHash<QString, QSet<QString>> m_statusOwnerTools;
     Response handleSessionDiagnostics(const Request &req);
     bool localProviderHost() const;
     bool hostsDeviceProviders() const;
