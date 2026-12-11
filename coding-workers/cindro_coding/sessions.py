@@ -253,33 +253,50 @@ class SessionManager:
         if self.running(agent) >= self.caps.get(agent, 2):
             raise CodingError("busy", f"{AGENTS[agent]['label']} already runs {self.caps.get(agent, 2)} sessions here.")
         previous = None
+        external = ""
         if resume:
             previous = next((s for s in self.sessions.values()
                              if resume in (s.id, s.record.get("external_id")) and s.record["agent"] == agent), None)
             if previous and previous.record["state"] in STATES_ACTIVE:
                 raise CodingError("busy", "That session is still running. Send it a message instead.")
-            if previous and previous.record["state"] == "idle" and previous.process and previous.process.returncode is None:
-                # Still open (a long-lived CLI between turns): pick it up as is.
+            # The CLI resumes by its OWN session id, never Cindro's cs_ id.
+            external = (previous.record.get("external_id", "") if previous else "") or \
+                ("" if resume.startswith("cs_") else resume)
+            if not external:
+                raise CodingError("no_session", "That session cannot be resumed on this computer.")
+        # Folders are re-checked on every start, resume included: a folder that
+        # is no longer shared cannot be worked in again.
+        folder = self.resolve_repo(repo or (previous.record.get("repo", "") if previous else ""))
+        old_cwd = Path(previous.record["cwd"]).resolve() if previous and previous.record.get("cwd") else None
+        # The old working folder (often a worktree under the state dir) is
+        # reused only when its repo is the folder just checked or inside it.
+        prev_repo = Path(previous.record.get("repo") or "/nonexistent").resolve() if previous else None
+        cwd_ok = old_cwd is not None and old_cwd.is_dir() and prev_repo is not None and \
+            (prev_repo == folder or folder in prev_repo.parents)
+        if previous and previous.record["state"] == "idle" and previous.process and previous.process.returncode is None:
+            if cwd_ok and (not mode or mode == previous.record.get("mode")):
+                # Still open (a long-lived CLI between turns), same folder and
+                # mode: pick it up as is.
                 previous.record["job_id"] = job_id or previous.record.get("job_id", "")
                 previous.record["title"] = _clip(title or task.splitlines()[0], 80)
                 await self.send(previous.id, task)
                 return previous.public()
-        folder = self.resolve_repo(repo)
+            # A different mode or folder needs a fresh process on the same conversation.
+            await self.stop(previous.id)
         session_id = "cs_" + secrets.token_hex(6)
         cwd, root, branch = (folder, "", "")
         if worktree and not resume:
             cwd, root, branch = self._worktree(folder, session_id, job_id)
-        elif resume and previous and previous.record.get("cwd") and Path(previous.record["cwd"]).is_dir():
-            cwd, root, branch = Path(previous.record["cwd"]), previous.record.get("worktree", ""), previous.record.get("branch", "")
+        elif resume and cwd_ok:
+            cwd, root, branch = old_cwd, previous.record.get("worktree", ""), previous.record.get("branch", "")
         adapter = self._adapter(agent)
         record = {"id": session_id, "agent": agent, "repo": str(folder), "cwd": str(cwd), "worktree": root,
                   "branch": branch, "mode": mode or adapter.default_mode, "model": model, "job_id": job_id,
                   "bot_id": bot_id, "title": _clip(title or task.splitlines()[0], 80), "state": "starting",
                   "status": "Starting", "created": _now_ms(), "updated": _now_ms(), "turns": 0,
-                  "external_id": resume if resume and agent != "claude_code" else ""}
+                  "external_id": external}
         if resume:
-            record["resume"] = resume
-            record["external_id"] = resume
+            record["resume"] = external
         session = Session(record, adapter)
         self.sessions[session_id] = session
         await self._launch(session, adapter.start_argv(record, task), adapter.first_input(record, task))

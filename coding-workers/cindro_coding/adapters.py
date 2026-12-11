@@ -102,7 +102,9 @@ class ClaudeAdapter(Adapter):
         if session.get("resume"):
             argv += ["--resume", session["resume"]]
         else:
-            session.setdefault("external_id", str(uuid.uuid4()))
+            # The record always carries the key (empty until known).
+            if not session.get("external_id"):
+                session["external_id"] = str(uuid.uuid4())
             argv += ["--session-id", session["external_id"]]
         mode = self._PERMISSION_MODES.get(session.get("mode") or self.default_mode, "default")
         if mode != "default":

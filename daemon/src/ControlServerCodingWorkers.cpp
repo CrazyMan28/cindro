@@ -346,8 +346,12 @@ bool ControlServer::codingEventFrame(const QString &deviceId, const QJsonObject 
             return true;
         QJsonObject data{{QStringLiteral("device_id"), deviceId}, {QStringLiteral("agent"), agent},
                          {QStringLiteral("state"), state}};
-        if (event.contains(QStringLiteral("message")))
-            data.insert(QStringLiteral("message"), line(event.value(QStringLiteral("message")), 300));
+        // The provider puts the failure text (or the installed version) in
+        // `detail`; `message` is the older name.
+        const QJsonValue text = event.contains(QStringLiteral("message")) ? event.value(QStringLiteral("message"))
+                                                                          : event.value(QStringLiteral("detail"));
+        if (text.isString() && !text.toString().trimmed().isEmpty())
+            data.insert(QStringLiteral("message"), line(text, 300));
         broadcastAdminEvent(QStringLiteral("coding.install"), data);
         return true;
     }
@@ -630,7 +634,8 @@ bool ControlServer::startCodingJob(const SessionRow &row, const QJsonObject &arg
 
 bool ControlServer::messageCodingJob(const SessionRow &row, const JobRow &job, const QString &body, bool fromUser,
                                      QString *reply, bool *isError,
-                                     const std::function<void(const QString &, bool)> &later, bool *deferred)
+                                     const std::function<void(const QString &, bool)> &later, bool *deferred,
+                                     std::optional<bool> decision)
 {
     const auto fail = [&](const QString &message) {
         *reply = message;
@@ -644,9 +649,12 @@ bool ControlServer::messageCodingJob(const SessionRow &row, const JobRow &job, c
     const QString jobId = job.id;
     if (job.state == QStringLiteral("needs_input") && m_codingPermissions.contains(jobId)) {
         const auto permission = m_codingPermissions.value(jobId);
-        static const QRegularExpression yes(QStringLiteral("\\A\\s*(allow|yes|y|approve|approved|ok|okay|go ahead|do it|sure)\\b"),
+        // Allow only on an answer that is nothing but an allow word ("yes",
+        // "ok!"); "ok, but don't run that" is guidance, so it denies. A card's
+        // Allow/Deny button passes its decision explicitly.
+        static const QRegularExpression yes(QStringLiteral("\\A\\s*(allow|yes|y|approve|approved|ok|okay|go ahead|do it|sure)[\\s.!]*\\z"),
                                             QRegularExpression::CaseInsensitiveOption);
-        const bool allow = yes.match(body).hasMatch();
+        const bool allow = decision ? *decision : yes.match(body).hasMatch();
         // Only the user's own answer can allow: a talker relay needs a user
         // message that arrived after the prompt was raised.
         if (allow && !fromUser && m_talkerUserAt.value(row.id) <= permission.raisedAt)
@@ -655,7 +663,7 @@ bool ControlServer::messageCodingJob(const SessionRow &row, const JobRow &job, c
                          {QStringLiteral("request_id"), permission.requestId}};
         const bool plainDeny = QRegularExpression(QStringLiteral("\\A\\s*(deny|no|n|reject|don'?t|stop)\\W*\\z"),
                                                   QRegularExpression::CaseInsensitiveOption).match(body).hasMatch();
-        if (!allow && !plainDeny && !body.trimmed().isEmpty())
+        if (!allow && !plainDeny && !body.trimmed().isEmpty() && body.trimmed() != QStringLiteral("deny"))
             call.insert(QStringLiteral("message"), body.trimmed().left(400)); // the user's guidance instead
         *deferred = true;
         codingCall(row, job.deviceId, allow ? QStringLiteral("coding_allow") : QStringLiteral("coding_deny"), call,

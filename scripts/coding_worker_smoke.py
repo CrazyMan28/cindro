@@ -198,6 +198,17 @@ async def run(daemon):
         ok(done["external_session"] == cs and done["worktree"], "the job records the CLI session and its worktree",
            {k: done[k] for k in ("external_session", "worktree", "repo")})
 
+        # ---- "ok, but ..." is guidance, so it denies -----------------------
+        text, err, _ = await call_tool(auth, "start_job", {
+            "title": "Try a command", "agent": "claude_code", "repo": "shop", "mode": "ask",
+            "instructions": "Run the tests. PERMISSION"})
+        guided = json.loads(text)["job_id"]
+        await until(lambda: job(admin, guided), lambda j: j["state"] == "needs_input", 20, "the second prompt")
+        assert "__error__" not in await admin.call("jobs.message", {"id": guided, "text": "ok, but don't run that"})
+        denied = await until(lambda: job(admin, guided), lambda j: j["state"] in ("done", "failed"), 30, "the denied job")
+        ok("denied" in (denied.get("result") or "").lower(), "an answer that is not just an allow word denies the prompt",
+           (denied.get("result") or "")[:200])
+
         # ---- resume the finished session ------------------------------------
         text, err, took = await call_tool(auth, "start_job", {
             "title": "Follow up", "agent": "claude_code", "repo": "shop", "resume_session": cs,

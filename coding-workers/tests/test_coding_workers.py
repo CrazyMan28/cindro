@@ -202,6 +202,51 @@ def test_per_turn_clis_resume_their_thread(fakes, repo, tmp_path, agent):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("agent", ["claude_code", "codex"])
+def test_resume_by_cindro_id_uses_the_cli_session_id(fakes, repo, tmp_path, agent):
+    collected = []
+
+    async def scenario():
+        m = manager(tmp_path, repo, collected)
+        s = await m.start(agent=agent, repo="shop", task="Do it", worktree=False)
+        sid = s["id"]
+        await wait_for(lambda: events_of(collected, "result", sid))
+        external = m.get(sid).record["external_id"]
+        assert external and not external.startswith("cs_")
+        await m.stop(sid)
+        # Resume by Cindro's id with a new mode: a fresh process on the CLI's own id.
+        again = await m.start(agent=agent, repo="", task="next", resume=sid, mode="plan")
+        assert again["id"] != sid and m.get(again["id"]).record["external_id"] == external
+        await wait_for(lambda: events_of(collected, "result", again["id"]))
+        log = [json.loads(line) for line in (fakes / "cli.log").read_text().splitlines()]
+        last = [e for e in log if e["cli"] == ("claude" if agent == "claude_code" else "codex")][-1]
+        assert external in last["argv"] and sid not in last["argv"], last
+        with pytest.raises(CodingError) as error:
+            await m.start(agent=agent, repo="shop", task="x", resume="cs_unknown")
+        assert error.value.code == "no_session"
+        await m.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_resume_rechecks_shared_folders(fakes, repo, tmp_path):
+    collected = []
+    roots = [str(repo)]
+
+    async def scenario():
+        m = SessionManager(tmp_path / "s4", lambda: list(roots), AgentCatalog())
+        m.emit = collected.append
+        s = await m.start(agent="claude_code", repo="shop", task="Do it", worktree=False)
+        await wait_for(lambda: events_of(collected, "result", s["id"]))
+        roots.clear()
+        with pytest.raises(CodingError) as error:
+            await m.start(agent="claude_code", repo="", task="more", resume=s["id"])
+        assert error.value.code == "no_folders"
+        await m.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_stop_ends_a_slow_turn_and_failures_report(fakes, repo, tmp_path):
     collected = []
 

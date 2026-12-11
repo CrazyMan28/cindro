@@ -1013,14 +1013,15 @@ Response ControlServer::dispatchJobs(const Request &req)
         if (!row)
             return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("The job's chat is gone."));
         QString body;
+        std::optional<bool> decision;
         if (m == QStringLiteral("jobs.respond")) {
             if (!p.value(QStringLiteral("allow")).isBool())
                 return Response::failure(req.id, QStringLiteral("bad_request"), QStringLiteral("allow is true or false"));
             if (!m_codingPermissions.contains(id))
                 return Response::failure(req.id, QStringLiteral("stale"), QStringLiteral("Nothing is waiting for an answer."));
             const QString message = p.value(QStringLiteral("message")).toString().trimmed().left(400);
-            body = p.value(QStringLiteral("allow")).toBool() ? QStringLiteral("allow")
-                 : message.isEmpty() ? QStringLiteral("deny") : message;
+            decision = p.value(QStringLiteral("allow")).toBool();
+            body = *decision ? QStringLiteral("allow") : message.isEmpty() ? QStringLiteral("deny") : message;
         } else {
             body = p.value(QStringLiteral("text")).toString().trimmed();
         }
@@ -1035,7 +1036,7 @@ Response ControlServer::dispatchJobs(const Request &req)
                  {QStringLiteral("result"), result}, {QStringLiteral("ok"), !failed}});
             announceJob(id);
         };
-        messageCodingJob(*row, *job, body, /*fromUser=*/true, &reply, &isError, later, &deferred);
+        messageCodingJob(*row, *job, body, /*fromUser=*/true, &reply, &isError, later, &deferred, decision);
         if (!deferred && isError)
             return Response::failure(req.id, QStringLiteral("bad_request"), reply);
         return Response::success(req.id, {{QStringLiteral("sent"), true}, {QStringLiteral("id"), id}});

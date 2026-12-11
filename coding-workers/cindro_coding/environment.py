@@ -96,6 +96,7 @@ class CodingEnvironment:
         self._sink: Callable[[dict], None] | None = None
         self._opener = opener or _open_terminal
         self._installing: set[str] = set()
+        self._install_tasks: set[asyncio.Task] = set()  # the loop only keeps weak references
         self._agents_snapshot: list | None = None
 
     # ------------------------------------------------------------ catalog
@@ -196,7 +197,9 @@ class CodingEnvironment:
             raise CodingError("cannot_install", str(exc)) from None
         self._installing.add(agent)
         self._emit({"kind": "install", "agent": agent, "state": "running", "at": int(time.time() * 1000)})
-        asyncio.create_task(self._run_install(agent, steps))
+        task = asyncio.create_task(self._run_install(agent, steps))
+        self._install_tasks.add(task)
+        task.add_done_callback(self._install_tasks.discard)
         return {"installing": True, "steps": len(steps)}
 
     async def _run_install(self, agent: str, steps: list[list[str]]) -> None:
