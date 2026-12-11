@@ -20247,6 +20247,17 @@ QJsonArray ControlServer::gatewayCatalog(const SessionRow &row, bool talker)
             for (const auto &t : flatDeviceTools(row))
                 rawTools.append(t);
         }
+    // Lane label (docs/CODING_WORKERS.md): a talker only gets tools that answer
+    // in a few seconds; everything a worker sees is worker-lane. Clients ignore
+    // `_meta`; scripts/coding_worker_smoke.py checks it.
+    const QString lane = talker ? QStringLiteral("talker") : QStringLiteral("worker");
+    for (qsizetype i = 0; i < rawTools.size(); ++i) {
+        QJsonObject t = rawTools.at(i).toObject();
+        QJsonObject meta = t.value(QStringLiteral("_meta")).toObject();
+        meta.insert(QStringLiteral("cindro/lane"), lane);
+        t.insert(QStringLiteral("_meta"), meta);
+        rawTools[i] = t;
+    }
     return rawTools;
 }
 

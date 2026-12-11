@@ -588,6 +588,20 @@ public:
     Q_INVOKABLE bool runCodingProvider(const QString &action, const QString &agent);
     Q_INVOKABLE bool codingProviderRunning(const QString &action, const QString &agent) const {
         return m_codingProcs.contains(action + QLatin1Char(':') + agent); }
+    // Linux laptop sharing for coding (Settings → Devices → Coding on this
+    // laptop): runs `cindro-coding-provider` with one of `status --json`,
+    // `folders add|remove <path>`, `sharing on|off`; anything else is refused.
+    // The end -> codingProviderResult(args[0], ok, stdout+stderr). false if it
+    // could not start (no provider, refused, or that command already running).
+    Q_INVOKABLE bool codingProviderCommand(const QStringList &args);
+    // The Windows edition shares coding folders through WindowsSharing instead.
+    Q_INVOKABLE bool codingLocalSharing() const {
+#ifdef Q_OS_WIN
+        return false;
+#else
+        return true;
+#endif
+    }
     Q_INVOKABLE void desktopBudgetCall(const QString &method, const QVariantMap &params = {});
     // E14: profiles / usage / capacity / admission / capabilities / auth health
     // -> intelResult(method, result, error).
@@ -968,6 +982,7 @@ signals:
     void codingInstall(const QVariantMap &data);
     void codingProviderLine(const QString &action, const QString &agent, const QString &line);
     void codingProviderFinished(const QString &action, const QString &agent, bool ok, const QString &message);
+    void codingProviderResult(const QString &command, bool ok, const QString &output);
     void desktopBudgetResult(const QString &method, const QVariantMap &result, const QString &error);
     void teamChanged();
     void intelResult(const QString &method, const QVariantMap &result, const QString &error);

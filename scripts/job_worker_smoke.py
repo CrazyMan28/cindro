@@ -169,6 +169,8 @@ async def run(daemon):
         wnames = {t["name"] for t in wlisted["result"]["tools"]}
         ok({"ask_user", "notes_read", "notes_append"} <= wnames and "start_job" not in wnames,
            "a worker gets ask_user and the notes, not the talker tools", sorted(wnames & (TALKER_TOOLS | {"ask_user"})))
+        ok(all(t.get("_meta", {}).get("cindro/lane") == "worker" for t in wlisted["result"]["tools"]),
+           "every worker tool is labelled lane: worker")
         text, err = await call_tool(wauth, "ask_user", {"status": "Asking about colour",
                                                         "question": "Red or blue?", "options": ["Red", "Blue"]})
         ok(not err, "ask_user is accepted", text)

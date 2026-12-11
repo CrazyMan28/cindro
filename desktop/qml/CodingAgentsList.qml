@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Dialogs
 import CindroSidebar
 
 // Settings → Devices → Coding agents (and the first-run setup's optional step):
@@ -74,7 +75,24 @@ ColumnLayout {
         m[key] = Object.assign({}, m[key] || { state: "running", line: "" }, patch)
         ca.runs = m
     }
-    Component.onCompleted: load()
+    // ---- Linux: this laptop's own sharing (folders + on/off), through the
+    // local `cindro-coding-provider` (the Windows edition uses WindowsSharing).
+    readonly property bool localSharing: ca.demo || (bridge.codingLocalSharing() && ca.providerPath.length > 0)
+    property var local: ca.demo ? ({ paired: true, name: "Victus laptop", enabled: true,
+                                     folders: ["/home/me/src/cindro", "/home/me/src/voidcraft"] }) : null
+    property string localError: ""
+    property bool localBusy: false
+    function loadLocal() {
+        if (ca.demo || !ca.localSharing) return
+        bridge.codingProviderCommand(["status", "--json"])
+    }
+    function localCmd(args) {
+        if (ca.demo) return
+        ca.localError = ""
+        ca.localBusy = bridge.codingProviderCommand(args)
+        if (!ca.localBusy) ca.localError = qsTr("Couldn't run cindro-coding-provider.")
+    }
+    Component.onCompleted: { load(); loadLocal() }
     Connections {
         target: bridge
         function onConnectedChanged() { if (bridge.connected) ca.load() }
@@ -92,6 +110,17 @@ ColumnLayout {
             if (data.state === "done" || data.state === "failed") ca.load()
         }
         function onCodingProviderLine(action, agent, line) { ca.setRun(action, agent, { line: line }) }
+        function onCodingProviderResult(command, ok, output) {
+            if (command === "status") {
+                var i = output.indexOf("{")
+                try { if (ok && i >= 0) { ca.local = JSON.parse(output.slice(i)); return } } catch (e) {}
+                ca.localError = output.split("\n").pop() || qsTr("Couldn't read this laptop's coding sharing.")
+                return
+            }
+            ca.localBusy = false
+            if (!ok) ca.localError = output.split("\n").pop() || qsTr("That didn't work.")
+            ca.loadLocal()
+        }
         function onCodingProviderFinished(action, agent, ok, message) {
             ca.setRun(action, agent, { state: ok ? "done" : "failed", line: ok ? "" : message })
         }
@@ -122,6 +151,89 @@ ColumnLayout {
         font.family: Theme.fontSans
         font.pixelSize: 12
         text: qsTr("Couldn't read the laptops' coding agents: %1").arg(ca.loadError)
+    }
+
+    // Coding on this laptop: on/off and the folders agents may work in.
+    Rectangle {
+        Layout.fillWidth: true
+        visible: ca.localSharing
+        implicitHeight: shareCol.implicitHeight + 28
+        radius: 14
+        color: Tokens.s1
+        border.width: 1
+        border.color: Tokens.line
+        ColumnLayout {
+            id: shareCol
+            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+            anchors.margins: 14
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Icon { name: "laptop"; size: 15; color: Tokens.fg }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text { text: qsTr("Coding on this laptop"); color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12
+                        text: !ca.local ? qsTr("Checking…")
+                            : ca.local.paired ? qsTr("Paired with Cindro as %1").arg(ca.local.name || qsTr("this laptop"))
+                            : qsTr("Not paired yet: run `cindro-coding-provider pair` (packaging/install.sh prints the command).")
+                    }
+                }
+                CindroSwitch {
+                    objectName: "codingSharingSwitch"
+                    enabled: !!ca.local && !ca.localBusy
+                    checked: !!ca.local && ca.local.enabled !== false
+                    onToggled: ca.localCmd(["sharing", checked ? "on" : "off"])
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12
+                text: qsTr("Agents only work inside these folders (any repo inside one is fine).")
+            }
+            Repeater {
+                model: ca.local ? (ca.local.folders || []) : []
+                delegate: RowLayout {
+                    required property string modelData
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text { Layout.fillWidth: true; text: modelData; elide: Text.ElideMiddle
+                           color: Tokens.fg; font.family: Theme.fontMono; font.pixelSize: 12 }
+                    Btn { small: true; icon: "x"; text: qsTr("Remove"); enabledBtn: !ca.localBusy
+                          onClicked: ca.localCmd(["folders", "remove", modelData]) }
+                }
+            }
+            Text {
+                visible: !!ca.local && (ca.local.folders || []).length === 0
+                text: qsTr("No folders shared yet, so bots can't code here.")
+                color: Tokens.amber; font.family: Theme.fontSans; font.pixelSize: 12
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: ca.localError.length > 0
+                wrapMode: Text.Wrap
+                text: ca.localError
+                color: Tokens.red; font.family: Theme.fontSans; font.pixelSize: 12
+            }
+            Btn {
+                small: true
+                icon: "plus"
+                text: qsTr("Share a folder")
+                enabledBtn: !!ca.local && !ca.localBusy
+                onClicked: codingFolderPicker.open()
+            }
+        }
+    }
+    FolderDialog {
+        id: codingFolderPicker
+        title: qsTr("Choose a folder coding agents may work in")
+        onAccepted: ca.localCmd(["folders", "add", bridge.localPath(selectedFolder.toString())])
     }
 
     Repeater {

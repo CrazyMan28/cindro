@@ -103,6 +103,9 @@ async def run(daemon):
     names = {t["name"] for t in listed["result"]["tools"]}
     ok("list_worker_sessions" in names and "start_job" in names, "the talker has start_job and list_worker_sessions",
        sorted(names))
+    lanes = {t["name"]: t.get("_meta", {}).get("cindro/lane") for t in listed["result"]["tools"]}
+    ok(set(lanes.values()) == {"talker"}, "every talker tool is labelled lane: talker",
+       {n: l for n, l in lanes.items() if l != "talker"})
     schema = next(t for t in listed["result"]["tools"] if t["name"] == "start_job")["inputSchema"]["properties"]
     ok({"agent", "repo", "mode", "device", "resume_session"} <= set(schema), "start_job takes the coding-agent fields")
     text, err, _ = await call_tool(auth, "list_worker_sessions", {})

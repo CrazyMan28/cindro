@@ -41,7 +41,7 @@ repos and sign-ins are.
 
 **Rule:** the talker only gets tools that answer in a few seconds. Everything
 slow or risky (commands, file edits, repo work, long research, approvals) runs
-in a worker. Talker tools are labelled `lane: talker` in the gateway and
+in a worker. Talker tools are labelled `lane: talker` in the gateway (`_meta["cindro/lane"]` in `tools/list`; worker tools say `worker`) and
 `scripts/coding_worker_smoke.py` fails if a talker tool can block.
 
 ## Modes
@@ -208,6 +208,12 @@ locally: `cindro-coding-provider install <agent>` (streams its progress lines; e
 `cindro-coding-provider login <agent>` (opens the CLI's own sign-in in a terminal). Afterwards it
 refreshes `coding.agents`. On Android the rows are read-only with the hint "Install from the
 laptop's Cindro Settings". The first-run setup offers the same rows as one optional step.
+
+On Linux the same page has **Coding on this laptop**: the on/off switch and the shared folders,
+through `cindro-coding-provider status --json`, `folders add|remove <path>` and
+`sharing on|off` (`Bridge::codingProviderCommand` runs only those). The running provider reads
+its config on every call, so a change applies to the next call with a new permission revision.
+The Windows edition shares coding folders through WindowsSharing instead.
 
 ## Security and policy (as built)
 

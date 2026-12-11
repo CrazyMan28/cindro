@@ -3036,6 +3036,48 @@ bool Bridge::runCodingProvider(const QString &action, const QString &agent)
     return true;
 }
 
+bool Bridge::codingProviderCommand(const QStringList &args)
+{
+    const QString cmd = args.value(0);
+    const bool allowed =
+        (cmd == QStringLiteral("status") && args == QStringList{cmd, QStringLiteral("--json")}) ||
+        (cmd == QStringLiteral("folders") && args.size() == 3 &&
+         (args.at(1) == QStringLiteral("add") || args.at(1) == QStringLiteral("remove")) &&
+         QDir::isAbsolutePath(args.at(2))) ||
+        (cmd == QStringLiteral("sharing") && args.size() == 2 &&
+         (args.at(1) == QStringLiteral("on") || args.at(1) == QStringLiteral("off")));
+    const QString key = QStringLiteral("cmd:") + cmd;
+    if (!allowed || m_codingProcs.contains(key))
+        return false;
+    const QString exe = codingProviderPath();
+    if (exe.isEmpty())
+        return false;
+    auto *proc = new QProcess(this);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove(QStringLiteral("PYTHONPATH"));
+    env.insert(QStringLiteral("CINDRO_LOG"), QStringLiteral("WARNING"));
+    proc->setProcessEnvironment(env);
+    m_codingProcs.insert(key, proc);
+    connect(proc, &QProcess::errorOccurred, this, [this, proc, key, cmd](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart || !m_codingProcs.contains(key))
+            return;
+        m_codingProcs.remove(key);
+        proc->deleteLater();
+        emit codingProviderResult(cmd, false, tr("Couldn't start cindro-coding-provider: %1").arg(proc->errorString()));
+    });
+    connect(proc, &QProcess::finished, this, [this, proc, key, cmd](int code, QProcess::ExitStatus status) {
+        if (!m_codingProcs.contains(key))
+            return;
+        m_codingProcs.remove(key);
+        const QString out = QString::fromUtf8(proc->readAll()).trimmed();
+        proc->deleteLater();
+        emit codingProviderResult(cmd, status == QProcess::NormalExit && code == 0, out);
+    });
+    proc->start(exe, args);
+    return true;
+}
+
 void Bridge::policyCall(const QString &method, const QVariantMap &params)
 {
     static const QStringList allowed = {
