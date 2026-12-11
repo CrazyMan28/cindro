@@ -3,7 +3,6 @@ package com.cindro.app.ui.chat
 import androidx.compose.animation.AnimatedVisibility
 import android.graphics.BitmapFactory
 import android.util.Base64
-import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -66,7 +65,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cindro.app.JarvisApp
+import com.cindro.app.ui.design.CindroKind
 import com.cindro.app.ui.design.DesignTokens
+import com.cindro.app.ui.design.Toasts
 import com.cindro.app.ui.design.cindroColors
 import com.cindro.app.ui.design.toTextStyle
 import com.cindro.app.ui.face.BotFace
@@ -198,7 +199,7 @@ internal fun WidgetBubble(item: ChatItem.Widget, onWidgetAction: (com.google.gso
                         WidgetPinHelper.requestPreview(context, saved) -> "Confirm the preview in your launcher"
                         else -> "Preview saved. Add Cindro Preview from your home-screen widget picker"
                     }
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    Toasts.show(message, if (saved == null) "alert" else "grid", if (saved == null) CindroKind.Warn else CindroKind.Neutral)
                 }) { Text("Save preview") }
             },
         )
@@ -220,12 +221,11 @@ internal fun WidgetBubble(item: ChatItem.Widget, onWidgetAction: (com.google.gso
                 onClick = {
                     val ok = com.cindro.app.widget.WidgetPinHelper.pinToHome(
                         context, item.id, item.specJson, item.title.ifBlank { "Cindro" })
-                    android.widget.Toast.makeText(
-                        context,
+                    Toasts.show(
                         if (ok) "Confirm to add the widget to your home screen"
                         else "Add it from your home-screen widget list",
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
+                        "grid",
+                    )
                 },
             ) { Text("Pin to Home") }
             else if (preview != null && session != null) {
@@ -301,11 +301,8 @@ private fun FileOfferBubble(item: ChatItem.FileOffer) {
                 Spacer(Modifier.height(8.dp))
                 HapticOutlinedButton(onClick = {
                     val ok = saveFileToDownloads(context, item.b64, item.name, item.mime)
-                    android.widget.Toast.makeText(
-                        context,
-                        if (ok) "Saved to Downloads" else "Couldn't save",
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
+                    if (ok) Toasts.show("Saved to Downloads", "check", CindroKind.Ok)
+                    else Toasts.show("Couldn't save", "alert", CindroKind.Bad)
                 }) {
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Text("  Save to Downloads")

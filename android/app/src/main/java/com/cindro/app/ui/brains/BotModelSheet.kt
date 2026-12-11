@@ -1,25 +1,17 @@
 package com.cindro.app.ui.brains
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,10 +22,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.cindro.app.net.JarvisRepository
+import com.cindro.app.ui.design.CindroButton
+import com.cindro.app.ui.design.CindroButtonVariant
+import com.cindro.app.ui.design.CindroSheet
+import com.cindro.app.ui.design.Seg
+import com.cindro.app.ui.design.SheetSkeleton
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.theme.ChoiceField
 import com.cindro.app.ui.theme.effortTitle
@@ -63,8 +59,13 @@ fun BotModelSheet(repo: JarvisRepository, botId: String, title: String, onDismis
     if (overview != null) {
         ModelProfileSheet(repo, overview, "agent:$botId", title, onDismiss = onDismiss)
     } else {
-        ModalBottomSheet(onDismissRequest = onDismiss, containerColor = JarvisPalette.BackgroundElevated) {
-            Text(error ?: "Loading model settings…", Modifier.padding(22.dp), color = JarvisPalette.TextPrimary)
+        CindroSheet(onDismissRequest = onDismiss) {
+            val failure = error
+            if (failure != null) {
+                Text(failure, Modifier.padding(22.dp), color = JarvisPalette.TextPrimary)
+            } else {
+                SheetSkeleton(Modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 24.dp))
+            }
         }
     }
 }
@@ -143,7 +144,7 @@ internal fun ModelProfileSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = JarvisPalette.BackgroundElevated) {
+    CindroSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
@@ -196,7 +197,12 @@ internal fun ModelProfileSheet(
                                     ?: "${overview.roleName(item)} · missing profile"),
                                 color = JarvisPalette.TextPrimary, modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = { fallback = fallback.filterIndexed { i, _ -> i != index } }) { Text("Remove") }
+                            CindroButton(
+                                "Remove",
+                                onClick = { fallback = fallback.filterIndexed { i, _ -> i != index } },
+                                variant = CindroButtonVariant.Ghost,
+                                small = true,
+                            )
                         }
                     }
                     ModelPicker(
@@ -206,7 +212,11 @@ internal fun ModelProfileSheet(
                     ) { fallback = fallback + it }
                     ModelCopy("Choose from saved profiles. Set up a dedicated fallback in Advanced.")
                 }
-                ModelAction(if (executionLimits) "Hide advanced options" else "Advanced options") { executionLimits = !executionLimits }
+                Seg(
+                    options = listOf(false to "Basic", true to "Advanced"),
+                    value = executionLimits,
+                    onPick = { executionLimits = it },
+                )
                 if (executionLimits) {
                     ModelNumberField("Memory context budget · tokens", ctx) { ctx = it }
                     if (!technical) ModelNumberField("Parallel background turns", concurrency) { concurrency = it }
@@ -216,8 +226,14 @@ internal fun ModelProfileSheet(
             val message = feedback.ifBlank { saved?.s("unsupported") ?: bot?.settings?.s("unsupported").orEmpty() }
             if (message.isNotBlank())
                 Text(message, color = if (failed || feedback.isBlank()) JarvisPalette.Warning else JarvisPalette.Success)
-            ModelAction(if (busy) "Saving…" else "Save model", enabled = valid && !busy, primary = true) { apply(false) }
-            ModelAction("Test connection", enabled = valid && !busy && testTarget == null) {
+            CindroButton(
+                if (busy) "Saving…" else "Save model",
+                onClick = { apply(false) },
+                variant = CindroButtonVariant.Pri,
+                enabled = valid && !busy,
+                fillWidth = true,
+            )
+            CindroButton("Test connection", enabled = valid && !busy && testTarget == null, fillWidth = true, onClick = {
                 scope.launch {
                     testTarget = provider to model
                     feedback = "Testing connection…"
@@ -225,8 +241,14 @@ internal fun ModelProfileSheet(
                     requestResult { repo.rpc("profile.test", payload("provider" to provider, "model" to model)) }
                         .onFailure { failed = true; feedback = it.message.orEmpty(); testTarget = null }
                 }
-            }
-            if (saved != null) ModelAction(if (technical) "Reset profile" else "Use inherited model", enabled = !busy) { apply(true) }
+            })
+            if (saved != null) CindroButton(
+                if (technical) "Reset profile" else "Use inherited model",
+                onClick = { apply(true) },
+                variant = CindroButtonVariant.Ghost,
+                enabled = !busy,
+                fillWidth = true,
+            )
         }
     }
 }

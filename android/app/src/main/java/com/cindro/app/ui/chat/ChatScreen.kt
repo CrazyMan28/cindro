@@ -47,6 +47,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.SolidColor
 import com.cindro.app.ui.design.CindroIcon
+import com.cindro.app.ui.design.CindroKind
+import com.cindro.app.ui.design.Toasts
 import com.cindro.app.ui.design.DesignTokens
 import com.cindro.app.ui.design.cindroColors
 import com.cindro.app.ui.design.toTextStyle
@@ -238,11 +240,7 @@ fun ChatScreen(
                     viewModel.attach(img)
                 } else {
                     // Don't let the photo silently vanish — tell the user it failed.
-                    android.widget.Toast.makeText(
-                        context,
-                        "Couldn't attach that photo — try another image.",
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
+                    Toasts.show("Couldn't attach that photo — try another image.", "alert", CindroKind.Bad)
                 }
             }
         }
@@ -625,22 +623,22 @@ fun ChatScreen(
                         val clip = cm.primaryClip
                         val uri = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).uri else null
                         if (uri == null) {
-                            android.widget.Toast.makeText(
-                                context,
+                            Toasts.show(
                                 "No image on the clipboard — copy a photo or screenshot first.",
-                                android.widget.Toast.LENGTH_SHORT,
-                            ).show()
+                                "alert",
+                                CindroKind.Warn,
+                            )
                         } else {
                             scope.launch {
                                 val img = withContext(Dispatchers.IO) { ImageEncoding.encode(context, uri) }
                                 if (img != null) {
                                     viewModel.attach(img)
                                 } else {
-                                    android.widget.Toast.makeText(
-                                        context,
+                                    Toasts.show(
                                         "Couldn't read that clipboard image — try copying it again.",
-                                        android.widget.Toast.LENGTH_SHORT,
-                                    ).show()
+                                        "alert",
+                                        CindroKind.Bad,
+                                    )
                                 }
                             }
                         }
