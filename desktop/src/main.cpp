@@ -100,6 +100,17 @@ int main(int argc, char **argv)
                                   QStringLiteral("Open the command palette with a query (design preview)."),
                                   QStringLiteral("query"));
     parser.addOption(paletteOpt);
+    // Design QA (8i/8j): open the Bots page's overlay panel, pick its tab, and
+    // show Detailed mode without a server (read via Qt.application.arguments).
+    QCommandLineOption botPanelOpt(QStringLiteral("bot-panel"),
+                                   QStringLiteral("Open the bot panel overlay (design preview)."));
+    parser.addOption(botPanelOpt);
+    QCommandLineOption botTabOpt(QStringLiteral("bot-tab"),
+                                 QStringLiteral("Open the bot panel on a tab (design preview)."), QStringLiteral("tab"));
+    parser.addOption(botTabOpt);
+    QCommandLineOption detailedOpt(QStringLiteral("detailed"),
+                                   QStringLiteral("Start in Detailed mode (design preview)."));
+    parser.addOption(detailedOpt);
     QCommandLineOption onbStageOpt(QStringLiteral("onb-stage"),
                                    QStringLiteral("Start the connect-setup demo at a stage."), QStringLiteral("stage"));
     parser.addOption(onbStageOpt);
