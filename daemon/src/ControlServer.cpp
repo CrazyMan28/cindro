@@ -5052,6 +5052,10 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         !m_talkerSilentTurn.contains(sessionId) && isTalkerSession(sessionId) &&
         (brain->isBusy() || m_talkerInflight.contains(sessionId) || !m_jobs.pendingEvents(sessionId, 1).isEmpty()))
         return queueTalkerUserMessage(sessionId, text, messageId);
+    // An idle talker takes the message as a turn straight away; typing in the chat
+    // still answers its open ask_user card, as on the queued path above.
+    if (!structured && turnSource == QStringLiteral("user") && isTalkerSession(sessionId))
+        closeQuestions(sessionId, QString(), QStringLiteral("answered"));
     if (brain->isBusy()) {
         if (structured)
             return false;
