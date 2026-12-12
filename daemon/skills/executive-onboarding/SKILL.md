@@ -54,6 +54,11 @@ presentation status to Cindro in this fallback. Use at most four cards per turn.
 - briefing: time (HH:MM), days ("daily" or "weekdays"), tz (IANA time zone, when known).
 - connections: optional service, bot_id and purpose. This displays an account
   setup control. Request any access separately through connector_access.
+- calls: no fields. Phone calls: the user can call you and the other bots from their
+  phone, and you can ring them when something is urgent (always after their approval).
+  It needs a Mistral key for hearing and speaking; the card walks through setup, phone
+  lines per bot and a test call. Offer it with devices once the phone app is paired, or
+  whenever the user mentions calling.
 - pair, device, voice, workspace, permissions, automation, memory_review,
   progress: no fields beyond kind. These open fixed, user-operated controls. The
   user enters credentials only in provider and connector sign-in components.

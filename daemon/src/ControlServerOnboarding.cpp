@@ -72,7 +72,7 @@ QJsonObject cleanCard(const QJsonObject &input, bool strict = false)
         {QStringLiteral("briefing"), {QStringLiteral("time"), QStringLiteral("days"), QStringLiteral("tz")}},
         {QStringLiteral("objective"), {QStringLiteral("objective"), QStringLiteral("status")}},
         {QStringLiteral("connections"), {QStringLiteral("service"), QStringLiteral("bot_id"), QStringLiteral("purpose")}}, {QStringLiteral("pair"), {}}, {QStringLiteral("device"), {}},
-        {QStringLiteral("voice"), {}}, {QStringLiteral("workspace"), {}}, {QStringLiteral("permissions"), {}},
+        {QStringLiteral("voice"), {}}, {QStringLiteral("calls"), {}}, {QStringLiteral("workspace"), {}}, {QStringLiteral("permissions"), {}},
         {QStringLiteral("automation"), {}}, {QStringLiteral("memory_review"), {}}, {QStringLiteral("progress"), {}}
     };
     const QString kind = str(input, "kind");
@@ -878,6 +878,14 @@ Response ControlServer::applyOnboardingCard(const Request &req, const QJsonObjec
             {QStringLiteral("session_id"), sid}, {QStringLiteral("verified"), true},
             {QStringLiteral("evidence"), QJsonArray{evidence}},
             {QStringLiteral("tags"), QJsonArray{QStringLiteral("onboarding"), QStringLiteral("reviewed"), tag}}}), stableId);
+    }
+    if (kind == QStringLiteral("calls")) {
+        // The card's own controls ran phone.setup and the line settings; applying
+        // it records that calling was set up (or what is still missing).
+        const QJsonObject status = handlePhoneSetup(Request{req.id, QStringLiteral("phone.setup"),
+            {{QStringLiteral("action"), QStringLiteral("status")}}}).result;
+        return Response::success(req.id, {{QStringLiteral("ready"), status.value(QStringLiteral("ready"))},
+                                          {QStringLiteral("configured"), status.value(QStringLiteral("configured"))}});
     }
     if (kind == QStringLiteral("voice")) {
         const auto voice = req.params.value(QStringLiteral("voice"));

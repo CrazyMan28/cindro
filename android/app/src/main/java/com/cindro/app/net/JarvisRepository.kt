@@ -413,6 +413,29 @@ class JarvisRepository(
     suspend fun phonePolicyReset(): JsonObject =
         client.request("phone.policy.reset").orThrow()
 
+    // --- Phone calls (custom path, docs/PHONE_CALLS_PLAN.md) ------------------
+    /** Pushed when a call starts/ends or the call settings change: refresh. */
+    val phoneCallEvents: SharedFlow<String> get() = client.phoneCallEvents
+
+    /** `{live:[...], recent:[...]}` */
+    suspend fun phoneCallsList(): JsonObject = client.request("phone.calls.list").orThrow()
+
+    /** `{answer_calls, bots:[{bot_id,name,extension,enabled,connected}]}` */
+    suspend fun phoneCallSettings(): JsonObject = client.request("phone.calls.settings").orThrow()
+
+    suspend fun phoneSetAnswerCalls(on: Boolean): JsonObject =
+        client.request("phone.calls.settings", Params.of("action" to "set", "answer_calls" to on)).orThrow()
+
+    suspend fun phoneSetBotLine(botId: String, on: Boolean): JsonObject =
+        client.request("phone.calls.settings", Params.of("action" to "set", "bot_id" to botId, "enabled" to on)).orThrow()
+
+    /** The bot rings your phone now (you asked, so no approval card). */
+    suspend fun phoneCallPlace(botId: String, reason: String): JsonObject =
+        client.request("phone.call.place", Params.of("bot_id" to botId, "reason" to reason)).orThrow()
+
+    suspend fun phoneCallEnd(callId: String): JsonObject =
+        client.request("phone.call.end", Params.of("call_id" to callId)).orThrow()
+
     // --- action tier -------------------------------------------------------
 
     suspend fun createSession(

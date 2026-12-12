@@ -2523,6 +2523,21 @@ Spec: `docs/PROACTIVE.md`. Epic #811.
 - **New talker tools must be added to `TALKER_TOOLS` in `scripts/job_worker_smoke.py`**, which checks the exact tool set.
 - **Test hooks:** `JARVIS_PUBSUB_API`, `JARVIS_FAST_POLL_SECONDS`, `JARVIS_CHIEF_TICK_SECONDS`.
 
+## New subsystems (2026-12-11) — phone calls, custom path (no Willow)
+
+Plan and status: `docs/PHONE_CALLS_PLAN.md`. Smoke: `scripts/phone_call_bridge_smoke.py` (real phone server + real `jarvisd`).
+
+- **The daemon IS each bot's phone agent.** `ControlServerPhoneCalls.cpp` keeps one `/ws` agent socket per bot extension (101 = exec, 2000+ = specialists). A call lands in the bot's **standing chat**: caller text → `sendToSession(…, "user")`; the talker's `send_message` is spoken back (`call_message{synthesize:true}`, markdown/links stripped). `phone-agents.json` is written empty so the phone server's AgentRunner never spawns a second brain (the old codex-bridge on 101 bypassed the daemon).
+- **Who may call a bot:** only ext 100 (the user's device) and 700 (PSTN, after screening). Anything else is rejected and audited.
+- **The bot never rings the user without approval.** `PhoneCallGate` (core) returns Ask for every `bot`/`proactive` origin, even when Phone Permissions `outbound_calls` is `allow` (that default exists for computer-use and its tests depend on it — don't flip it). Quiet hours, 3/hour cap, 10-minute spacing. "Call me" (`phone.call.place`) is `origin: user` and dials straight away.
+- **`phone.setup`** writes `~/.config/jarvis/phone.env` (0600) and is control-only, like `phone.config`. `phone.calls.list` / `phone.call.place` / `phone.call.end` are config methods (desktop, device channel). `PhoneEnv.h` is the single phone.env parser.
+- **Reconnects:** `schedulePhoneWsReconnect` lets a sooner retry supersede a pending later one; otherwise the boot-time 60 s retry swallowed setup's quick reconnect.
+- **Install:** `packaging/install.sh` builds `phone/server` into `~/.local/share/jarvis/phone/server`; `npm ci --omit=dev` cannot build (tsc is a dev dep) — build, then `npm prune --omit=dev`.
+- **Phone agent in front of the talker.** Every answered call starts a short-lived session (`agent "phone"`, model role `phone`, default `api:mistral`/`mistral-small-latest`). `m_phoneAgents` maps it to its call; `gatewayCatalog` gives it ONLY `say`/`check_job`/`hand_off`/`end_call` (`phoneAgentGatewayTools`, `handlePhoneAgentTool`). `hand_off` queues the caller's OWN words via `queueTalkerUserMessage` (the trusted user path) — never the agent's paraphrase. Barge-in = `cancelSession` + re-pump; an interrupted turn's `say` is dropped. `JARVIS_PHONE_AGENT=off` restores talker-answers-directly.
+- **Model roles:** `ProfileStore::roleKeys()` starts `executive, talker, phone, worker.default`. `talkerProfileFor(bot)` = bot's own profile → `talker` role (talker bots only) → `profileForBot`. Add a role in `Intelligence.cpp` AND `desktop/qml/ModelSettings.js` AND Android `BrainsScreen.kt`.
+- **No systemd (Windows):** `restartPhoneServer()` uses the unit if installed, else jarvisd's own `QProcess` (`startManagedPhoneServer`). The Windows launcher no longer starts the phone server. `phone-server.log` is in the data dir.
+- **Call settings** (`phone.calls.settings`, `phone-calls.json`): `answer_calls`, `bots_off`. Device-channel events `phone.call.changed` / `phone.calls.settings.changed` are in `DeviceServer`'s `phoneEvent` list — Android's Calls screen depends on them.
+
 ## Conventions
 
 - C++: match surrounding Qt style; logic in `core` with a `core/tests` ctest; daemon/desktop stay thin.

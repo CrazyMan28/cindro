@@ -197,6 +197,21 @@ QJsonArray ControlServer::talkerGatewayTools() const
         {{QStringLiteral("job_id"), stringProp(QStringLiteral("The job to message."), 64)},
          {QStringLiteral("text"), stringProp(QStringLiteral("What to tell the worker."), 8000)}},
         {QStringLiteral("job_id"), QStringLiteral("text")}));
+    out.append(tool(QStringLiteral("call_user"),
+        QStringLiteral("Ring the user's phone and talk to them. Use it only when something is urgent or the user "
+                       "asked you to call; otherwise send_message. The call may need the user's approval, and quiet "
+                       "hours and rate limits apply. reason is the first thing you say when they answer."),
+        {{QStringLiteral("reason"), stringProp(QStringLiteral("What you will say when they answer, one or two sentences."), 600)},
+         {QStringLiteral("urgency"), QJsonObject{
+             {QStringLiteral("type"), QStringLiteral("string")},
+             {QStringLiteral("enum"), QJsonArray{QStringLiteral("low"), QStringLiteral("normal"),
+                                                 QStringLiteral("high"), QStringLiteral("critical")}},
+             {QStringLiteral("description"), QStringLiteral("How urgent it is. Only critical may ring in quiet hours.")}}}},
+        {QStringLiteral("reason")}));
+    out.append(tool(QStringLiteral("end_call"),
+        QStringLiteral("Hang up the phone call you are on, a few seconds after your last send_message so your goodbye "
+                       "is heard. Only during a call."),
+        {}, {}));
     for (const auto &t : jobWorkerGatewayTools()) {
         const QString name = t.toObject().value(QStringLiteral("name")).toString();
         if (name == QStringLiteral("ask_user") || name.startsWith(QStringLiteral("notes_")))
@@ -269,7 +284,8 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
 {
     static const QSet<QString> talkerOnly{QStringLiteral("send_message"), QStringLiteral("start_job"),
         QStringLiteral("check_job"), QStringLiteral("cancel_job"), QStringLiteral("message_job"),
-        QStringLiteral("list_worker_sessions")};
+        QStringLiteral("list_worker_sessions"), QStringLiteral("call_user"),
+        QStringLiteral("end_call")};
     static const QSet<QString> shared{QStringLiteral("notes_read"), QStringLiteral("notes_append")};
     const bool isAsk = name == QStringLiteral("ask_user");
     if (handleChiefTalkerTool(row, name, args, text, isError))
@@ -313,6 +329,7 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
         chiefTold(row.id, body, &ev); // E46: this message tells the items the turn was shown
         if (publishLifecycleEvent(row.id, ev) < 0)
             return fail(QStringLiteral("The message could not be saved."));
+        speakTalkerMessageOnCall(row.id, body); // spoken too while a call is live
         return done(QStringLiteral("Sent."));
     }
 
@@ -343,6 +360,11 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
             return fail(startError);
         return done(compact({{QStringLiteral("job_id"), jobId}, {QStringLiteral("state"), QStringLiteral("running")}}));
     }
+
+    if (name == QStringLiteral("call_user"))
+        return handleTalkerCallUser(row, args, text, isError);
+    if (name == QStringLiteral("end_call"))
+        return handleTalkerEndCall(row, text, isError);
 
     if (name == QStringLiteral("check_job")) {
         const QString id = args.value(QStringLiteral("job_id")).toString();
@@ -1136,7 +1158,7 @@ QString ControlServer::talkerWorkerPreamble(const QString &sid)
     if (isTalkerSession(sid)) {
         QString out = QStringLiteral(
             "\n\n[TALKER MODE]\nYou are the user's conversation partner. You do not do the work yourself; "
-            "your only tools are send_message, start_job, check_job, cancel_job, message_job, ask_user, notes_read, "
+            "your only tools are send_message, start_job, check_job, cancel_job, message_job, ask_user, call_user, end_call, notes_read, "
             "notes_append, proactive_act, loop_add, loop_close and order_propose. "
             "Ignore any instruction above that mentions other tools.\n"
             "- Speak to the user ONLY with send_message. Text written outside send_message is hidden from them.\n"
@@ -1152,6 +1174,7 @@ QString ControlServer::talkerWorkerPreamble(const QString &sid)
             "- [CHAT EVENTS] carry job results and job questions. Tell the user each result. A job's question is "
             "already shown to the user as a card and their answer goes straight to the worker, so do not relay it; "
             "if the user answers in the chat instead, pass it on with message_job.\n");
+        out += phoneCallPreamble(sid);
         const auto active = m_jobs.jobsForChat(sid, /*activeOnly=*/true, 10);
         if (!active.isEmpty()) {
             out += QStringLiteral("Active jobs:\n");

@@ -363,10 +363,13 @@ $phoneJob = Start-Job -Name "phone-server" -ArgumentList @("$repo","$payload") -
   Write-Host "==> staging phone server (optional)"
   try {
     Push-Location (Join-Path $repo "phone\server")
-    npm ci --omit=dev
+    # Full install: tsc is a dev dependency, so --omit=dev cannot build.
+    npm ci
     if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
     npm run build
     if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
+    npm prune --omit=dev
+    if ($LASTEXITCODE -ne 0) { throw "npm prune failed" }
     Pop-Location
     Copy-Item -Recurse (Join-Path $repo "phone\server\dist")         (Join-Path $payload "phone-server\dist")
     Copy-Item -Recurse (Join-Path $repo "phone\server\node_modules") (Join-Path $payload "phone-server\node_modules")

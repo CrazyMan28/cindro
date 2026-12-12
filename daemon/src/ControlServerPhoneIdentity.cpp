@@ -123,6 +123,8 @@ void ControlServer::syncPhoneIdentities()
 
     m_phoneUserExtension = userExtension;
     m_phoneBotExtensions = std::move(botExtensions);
+    // Answer every bot's extension (docs/PHONE_CALLS_PLAN.md).
+    connectPhoneCallAgents();
     const QJsonObject state = onboardingState();
     broadcastAdminEvent(QStringLiteral("onboarding.changed"), state);
     emit onboardingChanged(state);

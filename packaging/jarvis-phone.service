@@ -1,18 +1,18 @@
 [Unit]
-Description=Jarvis phone subsystem (native call/text — vendored agent-phone server)
-# Independent Node service; jarvisd seeds it into the brain's MCP registry +
-# proxies it to every surface via phone.mcp. Wants (not Requires) so a brief
-# jarvisd blip doesn't take the phone down.
+Description=Cindro phone server (calls and texts; Mistral speech; optional Twilio)
+# Independent Node service. jarvisd answers each bot's extension on it (the
+# call bridge, docs/PHONE_CALLS_PLAN.md) and proxies it to every surface.
+# Wants (not Requires) so a brief jarvisd blip doesn't take the phone down.
 Wants=jarvisd.service
 After=network-online.target
 
 [Service]
-# Runs the built server (phone/server/dist/main.js) on 127.0.0.1+tailnet:8801.
-# Secrets (Twilio + Mistral) + DB path come from the Jarvis-managed env file
-# (~/.config/jarvis/phone.env, 0600 — NEVER in git), pointed at via
-# AGENT_PHONE_ENV_FILE. Build once with `cd phone/server && npm install &&
-# npm run build`.
-WorkingDirectory=%h/projects/computer_use/phone/server
+# install.sh stages the built server (dist + production node_modules) at
+# ~/.local/share/jarvis/phone/server, independent of where the checkout lives.
+# Secrets (tokens, Mistral, optional Twilio) and the DB path come from
+# ~/.config/jarvis/phone.env (0600, written by the app's Phone › Calls ›
+# "Set up calling", i.e. the phone.setup RPC — NEVER in git).
+WorkingDirectory=%h/.local/share/jarvis/phone/server
 Environment=AGENT_PHONE_ENV_FILE=%h/.config/jarvis/phone.env
 ExecStart=/usr/bin/env node dist/main.js
 Restart=on-failure

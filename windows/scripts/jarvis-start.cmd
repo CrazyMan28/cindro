@@ -6,7 +6,7 @@ rem  On Linux these run as systemd user services; on Windows this one launcher
 rem  brings them all up so EVERY feature works:
 rem    1. computer-use engine (jarvis-engine.exe)  -> 127.0.0.1:8794  (all MCP tools)
 rem    2. outpost-mcp.exe -> 127.0.0.1:8798 (pair/exec/screenshot remote machines)
-rem    3. phone server (bundled node + phone-server) -> 127.0.0.1:8801 (calls/SMS), if configured
+rem    3. phone server (bundled node + phone-server) -> started by jarvisd once configured
 rem    4. jarvisd.exe (the daemon: sessions, skills, schedules, subagents, hooks,
 rem       memory, voice, plugins, connectors, phone proxy, device/pairing channel)
 rem    5. cindro-sidebar.exe (the UI; first run shows the setup wizard)
@@ -69,12 +69,9 @@ if exist "outpost\outpost-mcp\outpost-mcp.exe" (
   start "outpost-mcp" /b "outpost\outpost-mcp\outpost-mcp.exe"
 )
 
-rem 2. phone server - only if the user configured it (phone.env present)
-if exist "%USERPROFILE%\.config\jarvis\phone.env" (
-  if exist "node\node.exe" if exist "phone-server\dist\main.js" (
-    start "jarvis-phone" /b "node\node.exe" "phone-server\dist\main.js"
-  )
-)
+rem 2. phone server: jarvisd starts it itself (node\node.exe phone-server\dist\main.js,
+rem    with AGENT_PHONE_ENV_FILE pointing at phone.env) once Phone > Calls >
+rem    "Set up calling" has written phone.env, and restarts it on changes.
 
 rem brief stagger so the engine's bearer/config exists before the daemon talks to it
 ping -n 2 127.0.0.1 >nul

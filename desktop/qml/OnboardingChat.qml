@@ -518,7 +518,7 @@ Rectangle {
                             identity: qsTr("Executive identity"), model: qsTr("Executive model"),
                             memory: qsTr("Review a memory"), bot: qsTr("Proposed specialist"),
                             briefing: qsTr("Morning briefing"), connections: qsTr("Connect accounts"),
-                            pair: qsTr("Pair a phone"), voice: qsTr("Choose a voice"),
+                            pair: qsTr("Pair a phone"), voice: qsTr("Choose a voice"), calls: qsTr("Phone calls"),
                             device: qsTr("Manage devices"), workspace: qsTr("Workspace folders"),
                             permissions: qsTr("Review permissions"), automation: qsTr("Automations"),
                             memory_review: qsTr("Review memories"), objective: qsTr("Setup objective"),
@@ -739,6 +739,12 @@ Rectangle {
                                     SpeechSetupCard { onConfigured: bridge.listVoices() }
                                 }
                             }
+                            Loader {
+                                active: proposal.kind === "calls"
+                                visible: active
+                                Layout.fillWidth: true
+                                sourceComponent: Component { CallsSetup { compact: true } }
+                            }
                             Copy { visible: proposal.kind === "voice" && !!setup.voiceError; text: setup.voiceError }
                             SetupChoice {
                                 id: voicePicker
@@ -783,6 +789,12 @@ Rectangle {
                                     onClicked: { setup.modelProposal = proposal.modelData; setup.modelOpen = true }
                                 }
                                 Btn { visible: proposal.kind === "pair"; text: qsTr("Generate QR"); onClicked: bridge.devicesPairStart() }
+                                Btn {
+                                    visible: proposal.kind === "calls"
+                                    text: qsTr("Done")
+                                    onClicked: setup.call("card", {card_id: proposal.modelData.id, card_revision: proposal.modelData.revision ?? 1,
+                                        action: "apply"})
+                                }
                                 Btn {
                                     visible: proposal.kind === "voice" && voicePicker.currentIndex >= 0
                                     text: qsTr("Preview")

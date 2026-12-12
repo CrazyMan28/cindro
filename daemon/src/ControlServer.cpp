@@ -1,4 +1,5 @@
 #include "ControlServer.h"
+#include "PhoneEnv.h"
 #include "jarvis/DesktopNetworkPolicy.h"
 #include "jarvis/ToolStatus.h"
 #include "DesktopToolCatalog.h"
@@ -649,6 +650,9 @@ bool ControlServer::start()
     // server's own WS as the user extension so incoming_call / call_message /
     // screening events PUSH to every Jarvis surface instead of being polled.
     connectPhoneWs();
+    // Windows (and Linux without the systemd unit): the daemon runs the phone
+    // server itself once phone.env exists.
+    startManagedPhoneServerIfConfigured();
     m_plugins = std::make_unique<PluginRegistry>(m_store);
     m_plugins->ensureSeeded(); // seed sample manifests if the catalog is empty
 
@@ -979,10 +983,10 @@ Response ControlServer::dispatchRequest(QWebSocket *client, const Request &req)
         resp = handlePolicyTest(req);
     else if (m == QStringLiteral("phone.mcp"))
         resp = handlePhoneMcp(req);
-    else if (m == QStringLiteral("phone.http"))
-        resp = handlePhoneHttp(req);
-    else if (m == QStringLiteral("phone.config"))
-        resp = handlePhoneConfig(req);
+    // One branch for the phone server's control methods: MSVC rejects this else-if
+    // chain once it nests too deeply (C1061), so group new methods in a helper.
+    else if (isPhoneControlMethod(m))
+        resp = dispatchPhoneControl(req);
     else if (m == QStringLiteral("phone.native.status"))
         resp = Response::success(req.id, nativePhoneStatus());
     else if (m == QStringLiteral("phone.policy.list"))
@@ -1236,6 +1240,7 @@ bool ControlServer::isAuthorityMutation(const QString &m)
         QStringLiteral("policy.remove"), QStringLiteral("policy.set_default"),
         QStringLiteral("phone.policy.set"), QStringLiteral("phone.policy.reset"),
         QStringLiteral("phone.config"),
+        QStringLiteral("phone.setup"),
         QStringLiteral("voice.config"),
         QStringLiteral("hooks.add"), QStringLiteral("hooks.remove"),
         QStringLiteral("hooks.test"),
@@ -2303,26 +2308,11 @@ Response ControlServer::handlePolicyTest(const Request &req)
     return Response::success(req.id, result);
 }
 
-namespace {
+// (Declared in PhoneEnv.h so ControlServerPhoneCalls.cpp shares the ONE parser.)
 // The phone subsystem's Jarvis-managed env (~/.config/jarvis/phone.env). Read
 // fresh at each use — the setup wizard can (re)write it after daemon start.
 // ONE parser for the three consumers (phone.mcp / phone.http / the event
 // bridge) so the file format never drifts between them.
-struct PhoneEnv {
-    QString adminToken;
-    QString deviceToken;
-    QString agentToken;
-    QString port = QStringLiteral("8801");
-    // Non-secret Twilio / server config surfaced by phone.config (secrets are
-    // reported only as has_* booleans, never echoed).
-    QString twilioAccountSid;
-    QString twilioAuthToken;
-    QString twilioFromNumber;
-    QString twilioPublicBaseUrl;
-    QString twilioInboundExtension;
-    QString twilioScreeningExtension;
-    QString publicBaseUrl;
-};
 
 PhoneEnv readPhoneEnv()
 {
@@ -2367,7 +2357,7 @@ PhoneEnv readPhoneEnv()
 // other lines), 0600. Empty value clears the key. Creates the file if absent.
 // Returns false only on a real write failure. Shared by propagateDefaultVoice
 // and phone.config so the file format never drifts.
-bool writePhoneEnvKeys(const QMap<QString, QString> &kv, QString *err = nullptr)
+bool writePhoneEnvKeys(const QMap<QString, QString> &kv, QString *err)
 {
     const QString envPath = Config::configDir() + QStringLiteral("/phone.env");
     QDir().mkpath(QFileInfo(envPath).absolutePath());
@@ -2442,7 +2432,6 @@ bool restartPhoneService()
     return false;
 #endif
 }
-} // namespace
 
 Response ControlServer::handlePhoneMcp(const Request &req, int timeoutMs)
 {
@@ -2590,6 +2579,7 @@ void ControlServer::connectPhoneWs()
         m_phoneAuthenticated = false;
         ++m_phoneConnectionGeneration;
         if (wasAuthenticated) {
+            disconnectPhoneCallAgents();
             m_phoneUserExtension.clear();
             m_phoneBotExtensions.clear();
             const QJsonObject state = onboardingState();
@@ -2608,10 +2598,18 @@ void ControlServer::connectPhoneWs()
 
 void ControlServer::schedulePhoneWsReconnect(int delayMs)
 {
-    if (m_phoneWsReconnectPending)
+    // One retry at a time, but a SOONER request wins: the boot-time 60 s retry
+    // (no phone.env yet) must not swallow the quick reconnect that "Set up
+    // calling" asks for right after writing phone.env.
+    const qint64 due = QDateTime::currentMSecsSinceEpoch() + delayMs;
+    if (m_phoneWsReconnectPending && due >= m_phoneWsReconnectDueMs)
         return;
     m_phoneWsReconnectPending = true;
-    QTimer::singleShot(delayMs, this, [this]() {
+    m_phoneWsReconnectDueMs = due;
+    const quint64 seq = ++m_phoneWsReconnectSeq;
+    QTimer::singleShot(delayMs, this, [this, seq]() {
+        if (seq != m_phoneWsReconnectSeq)
+            return;
         m_phoneWsReconnectPending = false;
         connectPhoneWs();
     });
@@ -2701,7 +2699,7 @@ Response ControlServer::handlePhoneConfig(const Request &req)
         m_audit.record(QStringLiteral("phone.config"), true, QStringLiteral("high"),
                        QStringLiteral("updated %1 phone config key(s)").arg(kv.size()),
                        QString());
-        const bool restarted = restartPhoneService();
+        const bool restarted = restartPhoneServer();
         QJsonObject r;
         r.insert(QStringLiteral("ok"), true);
         r.insert(QStringLiteral("restarted"), restarted);
@@ -5054,6 +5052,10 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         !m_talkerSilentTurn.contains(sessionId) && isTalkerSession(sessionId) &&
         (brain->isBusy() || m_talkerInflight.contains(sessionId) || !m_jobs.pendingEvents(sessionId, 1).isEmpty()))
         return queueTalkerUserMessage(sessionId, text, messageId);
+    // An idle talker takes the message as a turn straight away; typing in the chat
+    // still answers its open ask_user card, as on the queued path above.
+    if (!structured && turnSource == QStringLiteral("user") && isTalkerSession(sessionId))
+        closeQuestions(sessionId, QString(), QStringLiteral("answered"));
     if (brain->isBusy()) {
         if (structured)
             return false;
@@ -7331,6 +7333,7 @@ Response ControlServer::eventsSinceResponse(const Request &req)
 // authed device (approvalResolved -> DeviceServer), and the global event log.
 void ControlServer::announceApprovalResolved(const QJsonObject &ev)
 {
+    onPhoneCallApprovalResolved(ev); // a bot's call waiting for the user's OK
     if (const auto action = m_actions.byApproval(ev.value(QStringLiteral("approval_id")).toString())) {
         publishAction(*action);
         scheduleActionPump();
@@ -11140,7 +11143,7 @@ void ControlServer::propagateDefaultVoiceToPhone()
     // this RPC handler. A default change is a rare, user-driven Settings action;
     // the ~1-2s restart blip won't drop a call the user isn't on. Best-effort —
     // on failure the change just applies on the phone server's next start.
-    if (restartPhoneService())
+    if (restartPhoneServer())
         qInfo("jarvisd: default voice -> phone calls (%s); jarvis-phone.service restart launched",
               clip.isEmpty() ? "stock" : qPrintable(clip));
     else
@@ -11352,6 +11355,10 @@ bool ControlServer::isConfigMethod(const QString &method)
         // secrets and stay control/loopback-only, like phone.config.
         QStringLiteral("phone.policy.list"), QStringLiteral("phone.policy.set"),
         QStringLiteral("phone.policy.reset"), QStringLiteral("phone.policy.test"),
+        // Calls (custom path): list, "Call me", hang up. NOT phone.setup, which
+        // writes phone.env secrets and stays control/loopback-only.
+        QStringLiteral("phone.calls.list"),  QStringLiteral("phone.call.place"),
+        QStringLiteral("phone.call.end"),    QStringLiteral("phone.calls.settings"),
         QStringLiteral("hooks.list"),        QStringLiteral("hooks.add"),
         QStringLiteral("hooks.remove"),      QStringLiteral("hooks.test"),
     };
@@ -11373,6 +11380,10 @@ Response ControlServer::dispatchConfigMethod(const Request &req, bool remote)
     if (m == QStringLiteral("phone.policy.set"))   return handlePhonePolicySet(req);
     if (m == QStringLiteral("phone.policy.reset")) return handlePhonePolicyReset(req);
     if (m == QStringLiteral("phone.policy.test"))  return handlePhonePolicyTest(req);
+    if (m == QStringLiteral("phone.calls.list"))   return handlePhoneCallsList(req);
+    if (m == QStringLiteral("phone.call.place"))   return handlePhoneCallPlace(req);
+    if (m == QStringLiteral("phone.call.end"))     return handlePhoneCallEnd(req);
+    if (m == QStringLiteral("phone.calls.settings")) return handlePhoneCallSettings(req);
     if (m == QStringLiteral("hooks.list"))      return handleHooksList(req);
     if (m == QStringLiteral("hooks.add"))       return handleHooksAdd(req);
     if (m == QStringLiteral("hooks.remove"))    return handleHooksRemove(req);
@@ -16038,6 +16049,7 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
     if (ev.kind == NormalizedBrainEvent::Kind::Message &&
         ev.fields.value(QStringLiteral("role")).toString() == QStringLiteral("assistant") && isTalkerSession(sessionId))
         ev.fields.insert(QStringLiteral("aside"), true);
+    notePhoneAgentEvent(sessionId, ev); // speaks a phone agent's plain-text reply
     noteFaceEvent(sessionId, ev);
     annotateToolEvent(sessionId, ev); // E13.07 activity label + E13.10 detail record
     recordJobEvent(sessionId, ev);
@@ -20242,6 +20254,8 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
 
 QJsonArray ControlServer::gatewayCatalog(const SessionRow &row, bool talker)
 {
+    if (m_phoneAgents.contains(row.id))
+        return phoneAgentGatewayTools(); // the phone agent: say, check_job, hand_off, end_call only
     QJsonArray rawTools = talker ? talkerGatewayTools() : gatewayTools(row.id);
     if (!talker && m_jobs.isOpen())
         if (const auto job = m_jobs.jobForWorker(row.id); job && job->active()) {
@@ -20310,7 +20324,7 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         const QJsonArray rawTools = gatewayCatalog(*row, talker);
         m_statusOwnerTools.insert(sessionId, statusOwners(rawTools));
         // Talker tools are conversation moves, not work: no status line.
-        const QJsonArray tools = talker ? rawTools : ToolStatus::injectAll(rawTools);
+        const QJsonArray tools = talker || m_phoneAgents.contains(sessionId) ? rawTools : ToolStatus::injectAll(rawTools);
         QJsonArray native;
         for (const auto &tool : tools) {
             const QString name = tool.toObject().value(QStringLiteral("name")).toString();
@@ -20344,6 +20358,12 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
             ToolStatus::take(callArgs);
     }
     const QJsonObject args = callArgs;
+    if (m_phoneAgents.contains(sessionId)) {
+        QString agentText;
+        bool agentError = false;
+        handlePhoneAgentTool(*row, full, args, &agentText, &agentError);
+        return toolText(agentText, agentError);
+    }
     {
         QString jobText;
         bool jobError = false;

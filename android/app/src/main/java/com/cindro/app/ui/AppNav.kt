@@ -82,6 +82,8 @@ import com.cindro.app.ui.pairing.PairScreen
 import com.cindro.app.ui.pairing.PairingViewModel
 import com.cindro.app.ui.phone.PhoneLaunchScreen
 import com.cindro.app.ui.phone.PhonePermissionsScreen
+import com.cindro.app.ui.phone.PhoneCallsScreen
+import com.cindro.app.ui.phone.PhoneCallsViewModel
 import com.cindro.app.ui.phone.PhonePermissionsViewModel
 import com.cindro.app.ui.plugins.PluginsScreen
 import com.cindro.app.ui.plugins.PluginsViewModel
@@ -125,6 +127,7 @@ private object Routes {
     const val FILES = "files"
     const val PHONE = "phone"
     const val PHONE_PERMISSIONS = "phone_permissions"
+    const val PHONE_CALLS = "phone_calls"
     const val CHAT = "chat/{sessionId}?archive={archive}"
     fun chat(id: String, archive: Boolean = false) = "chat/${Uri.encode(id)}?archive=$archive"
     const val BOT_CHAT = "bot/{botId}/chat?wake={wake}"
@@ -492,6 +495,13 @@ fun AppNav(
                     // destination launches the real com.agentphone.MainActivity (see
                     // PhoneLaunchScreen).
                     PhoneLaunchScreen(onBack = ::goBack)
+                }
+            }
+            composable(Routes.PHONE_CALLS) {
+                Gated(appUnlocked, activity, { appUnlocked = true }) {
+                    // Calls with bots (docs/PHONE_CALLS_PLAN.md): lines, answering, Call me.
+                    val vm: PhoneCallsViewModel = viewModel(factory = PhoneCallsViewModel.factory(app))
+                    PhoneCallsScreen(viewModel = vm, onBack = ::goBack)
                 }
             }
             composable(Routes.PHONE_PERMISSIONS) {

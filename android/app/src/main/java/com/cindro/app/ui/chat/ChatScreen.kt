@@ -811,6 +811,7 @@ private fun selectedText(state: ChatUiState): String =
                 is ChatItem.Approval -> item.summary
                 is ChatItem.ConnectorSettings -> "Connector settings"
                 is ChatItem.SetupReview -> item.name ?: "Setup card"
+                is ChatItem.Call -> item.transcript.joinToString("\n")
                 is ChatItem.FileOffer -> item.name
                 is ChatItem.Attachment -> item.title
                 is ChatItem.Widget -> item.title

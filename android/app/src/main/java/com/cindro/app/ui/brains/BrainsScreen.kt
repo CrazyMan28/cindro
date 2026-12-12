@@ -83,6 +83,8 @@ private val modelStates = mapOf(
 private val modelRoles = listOf(
     Triple("Default model profiles", "Set the models for the executive, general workers, memory and voice.",
         listOf("executive", "worker.default", "memory", "stt", "tts")),
+    Triple("Conversation roles", "Each role can use its own provider and model: the talker you chat with, the phone agent that answers calls, and the workers that do jobs.",
+        listOf("talker", "phone", "worker.default")),
     Triple("Coding and review", "Choose profiles for coding and reviewing work.", listOf("coding", "review")),
     Triple("Classifier and escalation", "Changes require fingerprint approval.", listOf("classifier", "escalation")),
     Triple("Fallback behavior", "Fallbacks run only when explicitly added to a profile.", listOf("fallback.default")),

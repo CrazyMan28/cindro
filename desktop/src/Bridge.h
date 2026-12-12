@@ -802,6 +802,13 @@ public:
                                const QString &path,
                                const QVariantMap &body);
 
+    // ---- Phone calls, custom path (docs/PHONE_CALLS_PLAN.md) -----------------
+    // One entry point for phone.setup / phone.calls.list / phone.call.place /
+    // phone.call.end. callId is echoed back in phoneCallsResult(). Any other
+    // method is ignored.
+    Q_INVOKABLE void phoneCalls(const QString &callId, const QString &method,
+                                const QVariantMap &params);
+
     // ---- Phone/Twilio config (Contract A phone.config, CONTROL channel) -----
     // Read/write the Jarvis-managed phone server config (~/.config/jarvis/
     // phone.env: Twilio credentials, server tokens, port). This ALWAYS goes over
@@ -1254,6 +1261,11 @@ signals:
     // A pushed phone-server event (incoming_call/call_state/call_message/
     // screening_*) — jarvis#76 item 3. Overlays react instead of polling.
     void phoneEvent(const QVariantMap &event);
+    // phoneCalls() reply: ok + result, or ok=false + a readable error.
+    void phoneCallsResult(const QString &callId, bool ok, const QVariantMap &result,
+                          const QString &error);
+    // phone.call.changed admin event: a call started, was answered or ended.
+    void phoneCallChanged(const QVariantMap &call);
 
     // ---- Phone/Twilio config results (phone.config) -------------------------
     // phone.config get result: {configured, server_port, server_url,

@@ -36,7 +36,8 @@ internal val modelProviders = listOf(
 )
 
 internal val profileTitles = mapOf(
-    "executive" to "Executive default", "worker.default" to "General workers",
+    "executive" to "Executive default", "talker" to "Talker", "phone" to "Phone agent",
+    "worker.default" to "General workers",
     "coding" to "Coding", "review" to "Review", "classifier" to "Classifier",
     "escalation" to "Escalation", "memory" to "Memory", "stt" to "Speech to text",
     "tts" to "Text to speech", "fallback.default" to "Dedicated fallback", "default" to "app defaults",

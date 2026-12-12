@@ -150,6 +150,7 @@ fun ChatBubble(
                     }
                 }
             }
+            is ChatItem.Call -> CallBubble(item)
             is ChatItem.Error -> ErrorBubble(item)
             is ChatItem.FileOffer -> FileOfferBubble(item)
             is ChatItem.Attachment -> AttachmentBubble(item)
@@ -934,4 +935,37 @@ private const val MAX_MESSAGE_RENDER_CHARS = 12_000
 private fun wordCount(s: String): Int {
     if (s.isBlank()) return 0
     return s.trim().split(Regex("\\s+")).size
+}
+
+
+/** A finished phone call: who, outcome, length; tap to show the transcript. */
+@Composable
+internal fun CallBubble(item: ChatItem.Call) {
+    var open by androidx.compose.runtime.saveable.rememberSaveable(item.id) { androidx.compose.runtime.mutableStateOf(false) }
+    GlowCard(modifier = Modifier.fillMaxWidth().clickable { open = !open }) {
+        Column {
+            val name = item.botName.ifBlank { "Cindro" }
+            Text(
+                (if (item.inbound) "↙ You called $name" else "↗ $name called you"),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            val outcome = when (item.outcome) {
+                "completed" -> "Completed"; "missed" -> "Missed"; "declined" -> "Declined"
+                "cancelled" -> "Cancelled"; "failed" -> "Failed"; "disconnected" -> "Dropped"
+                else -> item.outcome
+            }
+            val length = if (item.durationS > 0) " · %d:%02d".format(item.durationS / 60, item.durationS % 60) else ""
+            Text("Phone call · $outcome$length", style = MaterialTheme.typography.bodySmall,
+                color = JarvisPalette.TextSecondary)
+            if (open && item.transcript.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                item.transcript.forEach { line ->
+                    Text(line, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 1.dp))
+                }
+            } else if (item.transcript.isNotEmpty()) {
+                Text("Tap for the transcript", style = MaterialTheme.typography.labelSmall,
+                    color = JarvisPalette.TextSecondary)
+            }
+        }
+    }
 }

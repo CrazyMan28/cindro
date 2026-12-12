@@ -26,19 +26,20 @@ Item {
     property bool callerBusy: false
 
     // ---- tab state ---------------------------------------------------------
-    property int tabIndex: 0   // 0=CALLS 1=AGENTS 2=INBOX 3=HUD 4=SETTINGS 5=SCREENING 6=PERMISSIONS
-    readonly property var _tabLabels: ["CALLS","AGENTS","INBOX","HUD","SETTINGS","SCREENING","PERMISSIONS"]
+    property int tabIndex: 0   // 0=CALLS 1=DIALER 2=AGENTS 3=INBOX 4=HUD 5=SETTINGS 6=SCREENING 7=PERMISSIONS
+    readonly property var _tabLabels: ["CALLS","DIALER","AGENTS","INBOX","HUD","SETTINGS","SCREENING","PERMISSIONS"]
 
     function onTabActivated(idx) {
         if (!bridge.connected) return
         switch (idx) {
-        case 0: dialerTab.refresh(); break
-        case 1: agentsTab.refresh(); break
-        case 2: inboxTab.refresh();  break
-        case 3: hudTab.refresh();    break
-        case 4: settingsTab.refresh(); break
-        case 5: screeningTab.refresh(); break
-        case 6: permissionsTab.refresh(); break
+        case 0: callsTab.refresh(); break
+        case 1: dialerTab.refresh(); break
+        case 2: agentsTab.refresh(); break
+        case 3: inboxTab.refresh();  break
+        case 4: hudTab.refresh();    break
+        case 5: settingsTab.refresh(); break
+        case 6: screeningTab.refresh(); break
+        case 7: permissionsTab.refresh(); break
         }
     }
 
@@ -77,7 +78,7 @@ Item {
                     font.pixelSize: 18; font.letterSpacing: Theme.trackWide; font.weight: Font.Bold
                 }
                 Text {
-                    text: "Dialer · Agents · Inbox · Ops HUD · Settings · Screening · Permissions"
+                    text: "Calls · Dialer · Agents · Inbox · Ops HUD · Settings · Screening · Permissions"
                     color: Theme.textMuted; font.family: Theme.fontSans; font.pixelSize: 11
                 }
             }
@@ -131,13 +132,14 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            PhoneDialerTab   { id: dialerTab;    anchors.fill: parent; visible: page.tabIndex === 0; phonePage: page }
-            PhoneAgentsTab   { id: agentsTab;    anchors.fill: parent; visible: page.tabIndex === 1; phonePage: page }
-            PhoneInboxTab    { id: inboxTab;     anchors.fill: parent; visible: page.tabIndex === 2; phonePage: page }
-            PhoneHudTab      { id: hudTab;       anchors.fill: parent; visible: page.tabIndex === 3; phonePage: page }
-            PhoneSettingsTab { id: settingsTab;  anchors.fill: parent; visible: page.tabIndex === 4; phonePage: page }
-            PhoneScreeningTab { id: screeningTab; anchors.fill: parent; visible: page.tabIndex === 5; phonePage: page }
-            PhonePermissionsTab { id: permissionsTab; anchors.fill: parent; visible: page.tabIndex === 6; phonePage: page }
+            PhoneCallsTab    { id: callsTab;     anchors.fill: parent; visible: page.tabIndex === 0; phonePage: page }
+            PhoneDialerTab   { id: dialerTab;    anchors.fill: parent; visible: page.tabIndex === 1; phonePage: page }
+            PhoneAgentsTab   { id: agentsTab;    anchors.fill: parent; visible: page.tabIndex === 2; phonePage: page }
+            PhoneInboxTab    { id: inboxTab;     anchors.fill: parent; visible: page.tabIndex === 3; phonePage: page }
+            PhoneHudTab      { id: hudTab;       anchors.fill: parent; visible: page.tabIndex === 4; phonePage: page }
+            PhoneSettingsTab { id: settingsTab;  anchors.fill: parent; visible: page.tabIndex === 5; phonePage: page }
+            PhoneScreeningTab { id: screeningTab; anchors.fill: parent; visible: page.tabIndex === 6; phonePage: page }
+            PhonePermissionsTab { id: permissionsTab; anchors.fill: parent; visible: page.tabIndex === 7; phonePage: page }
 
             // Incoming / active call overlay — sits on top of all tabs.
             // Polls list_active_calls and becomes visible whenever a call is live.

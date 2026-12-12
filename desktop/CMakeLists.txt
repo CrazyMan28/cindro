@@ -111,6 +111,9 @@ qt_add_qml_module(cindro-sidebar
         qml/PhoneSettingsTab.qml
         qml/PhoneScreeningTab.qml
         qml/PhonePermissionsTab.qml
+        qml/PhoneCallsTab.qml
+        qml/CallCard.qml
+        qml/CallsSetup.qml
         qml/PhoneCallOverlay.qml
         qml/OutpostPage.qml
         qml/ActivityPage.qml
