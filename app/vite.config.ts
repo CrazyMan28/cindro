@@ -34,6 +34,9 @@ export default defineConfig({
   },
   test: {
     projects,
+    // vanilla-extract .css.ts files are compiled by evaluating their imports (tokens.ts), but the
+    // fs module cache keys on the .css.ts alone, so it served stale vars after a token change.
+    fsModuleCache: false,
     // PLAN §2 DoD floor. `test:unit` (and the CI app-unit job) runs with --coverage.
     coverage: {
       provider: "v8",
