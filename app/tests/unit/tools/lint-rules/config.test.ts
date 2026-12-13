@@ -41,7 +41,8 @@ describe("eslint-plugin-cindro is on in the app config", () => {
   // rules and their severities still come from the real config.
   const eslint = new ESLint({ cwd: APP, overrideConfig: tseslint.configs.disableTypeChecked });
   const lint = async (file: string, code: string) => (await eslint.lintText(code, { filePath: resolve(APP, file) }))[0]?.messages ?? [];
-  const config = async (file: string) => ((await eslint.calculateConfigForFile(resolve(APP, file))) as Linter.Config).rules ?? {};
+  const config = async (file: string): Promise<Partial<Record<string, Linter.RuleEntry>>> =>
+    ((await eslint.calculateConfigForFile(resolve(APP, file))) as { rules?: Record<string, Linter.RuleEntry> } | undefined)?.rules ?? {};
 
   for (const [rule, file, code] of SEEDED) {
     it(`a seeded ${rule} violation in ${file} fails lint`, async () => {

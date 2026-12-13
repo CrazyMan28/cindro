@@ -3,6 +3,8 @@
  * cindro/no-raw-style-values: colours, durations and curves come from design tokens
  * (src/design/tokens.*, generated), never from literals in app code (DESIGN.md §4, ARCHITECTURE §6.1).
  */
+import { appPath, isTest } from "./util.js";
+
 const HEX = /(^|[\s,(:'"])#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/;
 const DURATION = /(^|[\s,(])\d*\.?\d+m?s\b/;
 const CURVE = /cubic-bezier\(/;
@@ -23,6 +25,8 @@ const rule = {
   },
   create(context) {
     const file = context.filename.replace(/\\/g, "/");
+    // Tests assert on raw values (every cindro rule skips them).
+    if (isTest(appPath(context))) return {};
     if (/\/design\/tokens\.(ts|css)$/.test(file) || /(^|\/)src\/design\/tokens\./.test(file)) return {};
     // The one formatter that turns token or face-spec curve numbers into CSS text.
     if (/(^|\/)src\/design\/cssCurve(\.test)?\.ts$/.test(file)) return {};

@@ -28,6 +28,8 @@ export interface TokenFile {
   type: Record<string, TypeStyle>;
   motion: Record<string, number | number[]>;
   springs: Record<string, { stiffness: number; damping: number; mass: number }>;
+  /** Non-motion timers in ms (debounces, native pushes, the hidden-window clock): not CSS. */
+  timing: Record<string, number>;
   tint: Record<string, number>;
   elevation: { dark: Record<string, Level>; light: Record<string, Level> };
   glass: { dark: Glass; light: Glass };
@@ -116,6 +118,7 @@ export function genTs(t: TokenFile): string {
     'export type ColorToken = keyof Tokens["color"];',
     'export type MotionToken = keyof Tokens["motion"];',
     'export type SpringToken = keyof Tokens["springs"];',
+    'export type TimingToken = keyof Tokens["timing"];',
     "",
   ].join("\n");
 }

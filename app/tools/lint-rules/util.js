@@ -83,3 +83,66 @@ export function propKey(prop) {
   if (prop.key.type === "Literal") return String(prop.key.value);
   return "";
 }
+
+/** Strip wrappers that do not change the value: `a?.b`, `x as T`, `x satisfies T`, `x!`. @param {any} e */
+export function unwrap(e) {
+  let n = e;
+  while (n && (n.type === "ChainExpression" || n.type === "TSAsExpression" || n.type === "TSSatisfiesExpression" || n.type === "TSNonNullExpression")) n = n.expression;
+  return n;
+}
+
+/**
+ * Visit every node under `root` (depth first), with the parser's visitor keys.
+ * @param {any} root @param {(node: any) => void} visit @param {Record<string, readonly string[]>} keys
+ */
+export function walk(root, visit, keys) {
+  /** @type {any[]} */
+  const stack = [root];
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node || typeof node.type !== "string") continue;
+    visit(node);
+    for (const k of keys[node.type] ?? []) {
+      const v = node[k];
+      if (Array.isArray(v)) for (let i = v.length - 1; i >= 0; i--) stack.push(v[i]);
+      else if (v) stack.push(v);
+    }
+  }
+}
+
+/**
+ * Simple aliases in a file: `const B = Button` → B ↦ Button (chains followed).
+ * @param {import("eslint").SourceCode} sourceCode @returns {(name: string) => string}
+ */
+export function aliases(sourceCode) {
+  /** @type {Map<string, string>} */
+  const map = new Map();
+  walk(
+    sourceCode.ast,
+    (n) => {
+      if (n.type === "VariableDeclarator" && n.id.type === "Identifier" && n.init?.type === "Identifier") map.set(n.id.name, n.init.name);
+    },
+    /** @type {any} */ (sourceCode.visitorKeys),
+  );
+  return (name) => {
+    let n = name;
+    for (let i = 0; i < 8 && map.has(n); i++) n = map.get(n) ?? n;
+    return n;
+  };
+}
+
+/**
+ * The initialiser of the `const` an identifier names in this file, or undefined.
+ * @param {import("eslint").Rule.RuleContext} context @param {any} id
+ */
+export function constInit(context, id) {
+  if (id?.type !== "Identifier") return undefined;
+  for (let scope = /** @type {any} */ (context.sourceCode.getScope(id)); scope; scope = scope.upper) {
+    const v = scope.set.get(id.name);
+    if (!v) continue;
+    const def = v.defs[0];
+    if (def?.type === "Variable" && def.parent?.kind === "const" && def.node.id.type === "Identifier") return def.node.init ?? undefined;
+    return undefined;
+  }
+  return undefined;
+}
