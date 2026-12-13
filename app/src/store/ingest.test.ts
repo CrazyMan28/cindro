@@ -7,6 +7,7 @@ import ev from "../../tests/vectors/events.json";
 import { readCassette } from "../../tests/fake-daemon/cassette";
 import type { CoreEvent } from "../protocol/link/CoreLink";
 import { createAppStore, emptyState, ingest, type AppState, type Input } from "./ingest";
+import { selectSecurity } from "./selectors/security";
 
 const e = (x: { event: string; data: unknown }, at = 10_000): Input => ({ type: "event", event: x, at });
 const run = (inputs: Input[], s: AppState = emptyState()) => inputs.reduce(ingest, s);
@@ -302,13 +303,46 @@ describe("security slice (X5)", () => {
     expect(applied.security.ap_sec).toMatchObject({ state: "applied" });
   });
 
-  it("a refusal is kept with Core's error", () => {
+  it("an apply that Core refuses is kept with Core's error", () => {
     const pending = ingest(emptyState(), { type: "rpc", method: "mcp.enable", params: {}, result: { ...ev.authority_result, approval_id: "ap_sec2" }, at: 1 });
     expect(run([e(ev.security_refused)], pending).security.ap_sec2).toMatchObject({ state: "failed", error: "denied" });
   });
 
   it("an ordinary result is not an authority wait", () => {
     expect(ingest(emptyState(), { type: "rpc", method: "settings.set", params: {}, result: { applied: true }, at: 1 }).security).toEqual({});
+  });
+
+  // Only the host security path answers state:"awaiting_authorization"
+  // (ControlServerSecurityApproval.cpp). Install approvals (needsInstallApproval) and workspace
+  // approvals also say needs_approval, but never get security.configuration_applied.
+  it("an install or workspace approval is not an authority wait", () => {
+    expect(ingest(emptyState(), rpc("mcp.add", {}, { ok: false, needs_approval: true, approval_id: "ap_inst" })).security).toEqual({});
+    expect(ingest(emptyState(), rpc("workspace.set", {}, { needs_approval: true, approval_id: "ap_ws" })).security).toEqual({});
+  });
+
+  // A deny resolves the approval with no configuration_applied (ControlServer.cpp: a denied
+  // host_security_change is just dropped); reapResolvedApprovals expires it silently.
+  it.each(["deny", "expired", "cancelled"])("a %s ends the wait as failed with that decision", (decision) => {
+    const pending = ingest(emptyState(), rpc("settings.set", { patch: {} }, ev.authority_result));
+    const out = run([e({ event: "approval.resolved", data: { approval_id: "ap_sec", session_id: "", decision, by_device: "admin" } })], pending);
+    expect(out.security.ap_sec).toMatchObject({ state: "failed", error: decision });
+  });
+
+  it("an allow keeps waiting for security.configuration_applied", () => {
+    const pending = ingest(emptyState(), rpc("settings.set", { patch: {} }, ev.authority_result));
+    const allowed = run([e({ event: "approval.resolved", data: { approval_id: "ap_sec", session_id: "", decision: "allow", by_device: "device:p" } })], pending);
+    expect(allowed.security.ap_sec?.state).toBe("awaiting");
+    expect(run([e(ev.security_applied)], allowed).security.ap_sec?.state).toBe("applied");
+  });
+
+  // Core announces the approval (registerAsk) before it answers the RPC, so either order works.
+  it.each([["event first", true], ["result first", false]] as const)("a wait runs out at its approval's expiry (%s)", (_name, eventFirst) => {
+    const ask: Input = e({ event: "approval.requested", data: { ...ev.approval_requested.data, approval_id: "ap_sec", session_id: "", kind: "security-configuration", created_at: 1_000, expires_at: 301_000 } }, 50_000);
+    const result = rpc("settings.set", { patch: {} }, ev.authority_result, 50_000);
+    const s = run(eventFirst ? [ask, result] : [result, ask]);
+    expect(selectSecurity(s, "ap_sec", 50_000 + 300_000)?.state).toBe("awaiting");
+    expect(selectSecurity(s, "ap_sec", 50_000 + 300_001)).toMatchObject({ state: "failed", error: "expired" });
+    expect(selectSecurity(s, "missing", 0)).toBeUndefined();
   });
 });
 
