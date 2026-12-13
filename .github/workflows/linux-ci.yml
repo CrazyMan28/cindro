@@ -141,6 +141,10 @@ jobs:
           # job started in reply to that message (fake claude + codex).
           runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/talker_image_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/local_provider_host_smoke.py --jarvisd build/daemon/jarvisd
+          python3 scripts/intel_smoke.py --jarvisd build/daemon/jarvisd
+          # Models page "test this provider" for Claude, with and without a model
+          # (fake claude that follows the real CLI's variadic --tools rule).
+          python3 scripts/claude_profile_test_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/reminder_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/video_review_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/judge_smoke.py --jarvisd build/daemon/jarvisd
@@ -186,6 +190,7 @@ jobs:
         run: |
           python3 -m pip install "PySide6==6.10.2" pytest
           python3 -m pytest desktop/tests/test_helpers_list.py desktop/tests/test_bot_chat_workers.py -q
+          python3 -m pytest desktop/tests/test_worker_cards.py -q
 
       # E07: cindro-watchdog / cindro-backup / unit files, against the jarvisd just built
       # (crash-loop stop + phone alert, secrets-grep over a decrypted backup, ...).

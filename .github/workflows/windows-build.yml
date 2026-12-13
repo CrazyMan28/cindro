@@ -245,6 +245,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest desktop/tests/test_security_permissions.py desktop/tests/test_tool_rows.py -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest desktop/tests/test_worker_cards.py -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest packaging/tests/test_windows_payload_verifier.py -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
