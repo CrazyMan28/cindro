@@ -6,6 +6,12 @@ type Scheme = "dark" | "light";
 const palette = (scheme: Scheme): Record<string, string> =>
   scheme === "dark" ? { ...tokens.color } : { ...tokens.color, ...tokens.light };
 
+/** `top` at `alpha` over the opaque `under`, as #rrggbb. */
+const over = (top: string, alpha: number, under: string): string => {
+  const ch = (h: string, i: number) => parseInt(h.slice(1 + i * 2, 3 + i * 2), 16);
+  return `#${[0, 1, 2].map((i) => Math.round(ch(top, i) * alpha + ch(under, i) * (1 - alpha)).toString(16).padStart(2, "0")).join("")}`;
+};
+
 describe("B+ Paper plus tokens (BRIEF §1, look.css values)", () => {
   it("dark is the default and light is complete", () => {
     expect(tokens.color.bg).toBe("#14110d");
@@ -53,6 +59,21 @@ describe("B+ Paper plus tokens (BRIEF §1, look.css values)", () => {
     expect(tokens.type.mono.family).toBe("mono");
   });
 
+  it("takes its type, radii and base size from the B+ look (look.css), not from the old QML scale", () => {
+    const t = tokens.type;
+    expect(tokens.font.sizeBase).toBe(15);
+    expect([t.body.size, t.body.weight, t.body.line]).toEqual([15, 400, 1.5]);
+    expect(t.small.size).toBe(13);
+    expect(t.tiny.size).toBe(12);
+    // The kicker: 600 11.5 px, 1.4 px tracking, caps.
+    expect([t.label.size, t.label.weight, t.label.tracking, t.label.line]).toEqual([11.5, 600, 1.4, 1.3]);
+    expect([t.button.size, t.button.weight]).toEqual([14, 600]);
+    expect([t.display.family, t.display.size, t.display.tracking]).toEqual(["serif", 54, -1.2]);
+    expect(tokens.radius.card).toBe(22);
+    expect(tokens.radius.pill).toBe(999);
+    expect(tokens.font.mono[0]).toBe("JetBrains Mono");
+  });
+
   it("carries the MOTION.md §2 values", () => {
     const m = tokens.motion;
     expect([m.tap, m.fade, m.card, m.big, m.stagger, m.staggerMax, m.breathe]).toEqual([120, 120, 220, 420, 40, 8, 2400]);
@@ -60,6 +81,21 @@ describe("B+ Paper plus tokens (BRIEF §1, look.css values)", () => {
     expect(tokens.springs.card).toEqual({ stiffness: 420, damping: 34, mass: 1 });
     expect(tokens.springs.big).toEqual({ stiffness: 260, damping: 30, mass: 1 });
     expect(tokens.springs.land).toEqual({ stiffness: 300, damping: 22, mass: 1 });
+  });
+
+  it("names every MOTION.md timing: glow settle, peek, approve squish and the Undo hold", () => {
+    const m = tokens.motion;
+    expect([m.glowSettle, m.peek, m.approveSquish, m.undoHold]).toEqual([400, 400, 0.96, 6000]);
+    // MOTION's tap is a 120 ms tween, not a spring.
+    expect(Object.keys(tokens.springs).sort()).toEqual(["big", "card", "land"]);
+  });
+
+  it("lists its durations by name, and each one is a motion number", () => {
+    const m: Record<string, unknown> = tokens.motion;
+    for (const k of tokens.durations) expect(typeof m[k], k).toBe("number");
+    expect(tokens.durations).toContain("stagger");
+    expect(tokens.durations).toContain("undoHold");
+    for (const k of ["staggerMax", "pressScale", "approveSquish", "hoverLift", "nudge"]) expect(tokens.durations).not.toContain(k);
   });
 });
 
@@ -92,6 +128,25 @@ describe("contrast (WCAG 2.x)", () => {
     });
     it(`${scheme}: ink-filled buttons are readable`, () => {
       expect(at("inkFg", "fg")).toBeGreaterThanOrEqual(7);
+    });
+    it(`${scheme}: the hold ring fill and track show on the ink pill`, () => {
+      // Fill: needsYouOnInk on the pill (fg). Track: the pill's text colour (inkFg) at opacity.track.
+      expect(at("needsYouOnInk", "fg")).toBeGreaterThanOrEqual(3);
+      const track = over(c.inkFg ?? "", tokens.opacity.track, c.fg ?? "");
+      expect(contrast(track, c.fg ?? "")).toBeGreaterThanOrEqual(1.4);
+      expect(contrast(c.needsYouOnInk ?? "", track)).toBeGreaterThanOrEqual(2);
+    });
+    it(`${scheme}: the toggle knob is lighter than its off and on tracks (never a hole)`, () => {
+      const white = (k: string) => contrast(c[k] ?? "", "#ffffff");
+      expect(white("knob")).toBeLessThan(white("line2"));
+      expect(white("knob")).toBeLessThan(white("green"));
+    });
+    it(`${scheme}: an off control's edge (controlLine) is ≥ 3:1 on bg, s1 and s2`, () => {
+      for (const s of ["bg", "s1", "s2"]) expect(at("controlLine", s), s).toBeGreaterThanOrEqual(3);
+    });
+    it(`${scheme}: soft fills show: s4 stands off bg and s4Hover off s4 (skeleton, secondary button)`, () => {
+      expect(at("s4", "bg")).toBeGreaterThanOrEqual(1.1);
+      expect(at("s4Hover", "s4")).toBeGreaterThanOrEqual(1.1);
     });
   }
 });

@@ -1,7 +1,7 @@
 import { StrictMode, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
-import { applyTheme } from "./design/applyTheme";
+import { applyTheme, initialTheme } from "./design/applyTheme";
 import "./design/global.css";
 import "./design/tokens.css";
 
@@ -11,8 +11,7 @@ if (!container) {
 }
 
 const params = new URLSearchParams(window.location.search);
-const theme = params.get("theme");
-applyTheme(theme === "light" || theme === "dark" ? theme : "system");
+applyTheme(initialTheme(window.location.search));
 
 // Visual stories exist only in the test bundle (VITE_GALLERY=1); release builds drop this branch.
 const Gallery =
