@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Least privilege: only the app-private dir where Tauri's webview puts camera captures for
+     <input type="file" capture> (RustWebChromeClient: getExternalFilesDir(DIRECTORY_PICTURES)).
+     A unit that shares other files adds its own scoped entry (e.g. cache-path share/). -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+  <external-files-path name="captures" path="Pictures/" />
+</paths>

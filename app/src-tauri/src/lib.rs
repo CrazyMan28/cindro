@@ -1,0 +1,150 @@
+//! Cindro app shell (Tauri 2) for Windows, Linux and Android.
+//!
+//! F01 scope: the Tauri builder, the main window and a display-free `--selftest`.
+//! The connection (CoreLink), launch-flag parser and desktop natives arrive in later units.
+
+use std::ffi::OsStr;
+
+use tauri::utils::assets::AssetKey;
+
+/// The flag that makes the binary check itself and exit without opening a window.
+pub const SELFTEST_FLAG: &str = "--selftest";
+
+/// Whether `--selftest` was passed as a flag. `args` includes argv[0], which is skipped;
+/// anything after a `--` terminator is a positional argument, not a flag.
+pub fn selftest_requested<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    args.into_iter()
+        .skip(1)
+        .take_while(|arg| arg.as_ref() != OsStr::new("--"))
+        .any(|arg| arg.as_ref() == OsStr::new(SELFTEST_FLAG))
+}
+
+/// Where the webview loads the UI from in this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrontendSource {
+    /// Release builds: the Vite output is embedded in the binary.
+    Embedded,
+    /// Dev builds (`tauri dev`, `cargo test`): the UI comes from the Vite dev server.
+    DevServer,
+}
+
+/// What `--selftest` checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelftestReport {
+    pub product_name: String,
+    pub identifier: String,
+    pub version: String,
+    pub frontend: FrontendSource,
+}
+
+impl SelftestReport {
+    /// One line for logs and CI, e.g. `selftest: ok Cindro 0.1.0 (com.cindro.app) frontend=embedded`.
+    pub fn summary(&self) -> String {
+        let frontend = match self.frontend {
+            FrontendSource::Embedded => "embedded",
+            FrontendSource::DevServer => "dev-server",
+        };
+        format!(
+            "selftest: ok {} {} ({}) frontend={frontend}",
+            self.product_name, self.version, self.identifier
+        )
+    }
+}
+
+fn context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
+/// Checks the bundled configuration and, in release builds, that the UI is embedded.
+/// It never creates a window or touches GTK/WebView, so it runs with no display.
+pub fn selftest() -> Result<SelftestReport, String> {
+    let context = context();
+    let config = context.config();
+
+    let product_name = config
+        .product_name
+        .clone()
+        .ok_or("tauri.conf.json has no productName")?;
+    let version = config
+        .version
+        .clone()
+        .ok_or("tauri.conf.json has no version")?;
+    if !config.app.windows.iter().any(|w| w.label == "main") {
+        return Err("tauri.conf.json defines no \"main\" window".into());
+    }
+
+    let frontend = if cfg!(dev) {
+        FrontendSource::DevServer
+    } else if context
+        .assets()
+        .get(&AssetKey::from("index.html"))
+        .is_some()
+    {
+        FrontendSource::Embedded
+    } else {
+        return Err("the UI (index.html) is not embedded in this build".into());
+    };
+
+    Ok(SelftestReport {
+        product_name,
+        identifier: config.identifier.clone(),
+        version,
+        frontend,
+    })
+}
+
+/// Runs `--selftest` and returns the process exit code (0 on success).
+pub fn run_selftest() -> i32 {
+    match selftest() {
+        Ok(report) => {
+            println!("{}", report.summary());
+            0
+        }
+        Err(err) => {
+            eprintln!("selftest: failed: {err}");
+            1
+        }
+    }
+}
+
+/// Starts the app. On Android this is the mobile entry point.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .run(context())
+        .expect("error while running the Cindro app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selftest_flag_is_detected_after_argv0() {
+        assert!(selftest_requested(["cindro-sidebar", "--selftest"]));
+        assert!(selftest_requested([
+            "cindro-sidebar",
+            "--toggle",
+            "--selftest"
+        ]));
+    }
+
+    #[test]
+    fn selftest_flag_is_not_detected_when_absent_or_only_argv0() {
+        assert!(!selftest_requested(["cindro-sidebar"]));
+        assert!(!selftest_requested(["--selftest"]));
+        assert!(!selftest_requested(["cindro-sidebar", "--selftest=1"]));
+        assert!(!selftest_requested(["cindro-sidebar", "--", "--selftest"]));
+    }
+
+    #[test]
+    fn selftest_report_checks_the_bundled_config() {
+        let report = selftest().expect("selftest passes on the bundled config");
+        assert_eq!(report.product_name, "Cindro");
+        assert_eq!(report.identifier, "com.cindro.app");
+    }
+}

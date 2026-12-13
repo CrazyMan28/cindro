@@ -1,0 +1,10 @@
+{
+  "//": "Webview code. No Node types: process, Buffer and require do not exist in WebView2, WebKitGTK or the Android WebView.",
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
+    "types": ["vite/client"]
+  },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx"]
+}

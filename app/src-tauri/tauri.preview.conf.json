@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Cindro Preview",
+  "mainBinaryName": "cindro-preview",
+  "bundle": {
+    "shortDescription": "Cindro Preview, the new Cindro app (test build)",
+    "windows": {
+      "nsis": {
+        "startMenuFolder": "Cindro Preview"
+      }
+    }
+  }
+}

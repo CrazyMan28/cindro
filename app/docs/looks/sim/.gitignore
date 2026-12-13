@@ -1,0 +1,3 @@
+qa/**
+!qa/*/
+!qa/*/best-*.png

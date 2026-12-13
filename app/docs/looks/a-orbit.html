@@ -1,0 +1,125 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Option A · Orbit</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#1a1a22;font-family:Inter,sans-serif;color:#eef0ff;padding:48px;display:flex;gap:48px;align-items:flex-start}
+.label{position:absolute;top:-30px;left:0;font:500 13px Inter;color:#8a8aa0;letter-spacing:.3px}
+.frame{position:relative;overflow:hidden;border-radius:18px;box-shadow:0 40px 120px -30px #000}
+/* ---------- shared look ---------- */
+.room{background:#05050a;position:relative;overflow:hidden}
+.aurora{position:absolute;border-radius:50%;filter:blur(90px);opacity:.55;animation:drift 14s ease-in-out infinite alternate}
+@keyframes drift{to{transform:translate(40px,-30px) scale(1.12)}}
+.glass{background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.09);backdrop-filter:blur(24px) saturate(1.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 20px 50px -20px rgba(0,0,0,.6)}
+.face .eyes{animation:blink 5s infinite}
+@keyframes blink{0%,94%,100%{transform:scaleY(1)}96%{transform:scaleY(.1)}}
+.bob{animation:bob 3.4s ease-in-out infinite;animation-delay:calc(var(--d,0)*-.7s)}
+@keyframes bob{50%{transform:translateY(-5px)}}
+.rise{animation:rise .9s cubic-bezier(.2,.9,.25,1.15) both;animation-delay:calc(var(--d,0)*90ms + 200ms)}
+@keyframes rise{from{opacity:0;transform:translateY(24px) scale(.96)}}
+/* ---------- desktop ---------- */
+.desk{width:1440px;height:900px}
+.top{position:absolute;top:24px;left:32px;right:32px;display:flex;align-items:center;gap:12px;z-index:3}
+.brand{font:600 17px Sora;letter-spacing:-.3px;display:flex;align-items:center;gap:8px}
+.brand i{width:8px;height:8px;border-radius:50%;background:#7cf0c0;box-shadow:0 0 12px #7cf0c0}
+.sp{flex:1}
+.pill{border-radius:999px;padding:9px 16px;font:500 13px Inter;display:flex;align-items:center;gap:8px}
+.stop{background:rgba(255,80,96,.12);border:1px solid rgba(255,80,96,.35);color:#ff8a96}
+.center{position:absolute;left:0;right:0;top:120px;text-align:center;z-index:2}
+.hello{font:300 54px Sora;letter-spacing:-2px;margin-top:22px}
+.hello b{font-weight:600}
+.sub{color:#9a9cb8;font-size:16px;margin-top:10px}
+.exec{display:inline-block;position:relative}
+.exec::before{content:"";position:absolute;inset:-34px;border-radius:50%;background:radial-gradient(circle,rgba(160,170,255,.28),transparent 65%)}
+.orbit{position:absolute;left:0;right:0;top:470px;height:260px;z-index:2}
+.bot{position:absolute;width:176px;text-align:center}
+.bot .bub{width:112px;height:112px;border-radius:50%;margin:0 auto;display:grid;place-items:center;position:relative}
+.bot .name{font:600 15px Sora;margin-top:14px}
+.bot .line{font-size:13px;color:#a0a3c0;margin-top:4px;line-height:1.35}
+.ring{position:absolute;inset:-5px;border-radius:50%;border:2px solid #f5b84a;animation:pulse 1.8s ease-out infinite}
+@keyframes pulse{from{opacity:.9;transform:scale(1)}to{opacity:0;transform:scale(1.25)}}
+.spin{position:absolute;inset:-5px;border-radius:50%;border:2px solid transparent;border-top-color:#6aa8ff;border-right-color:#6aa8ff55;animation:sp 1.6s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.cmd{position:absolute;left:50%;bottom:44px;transform:translateX(-50%);width:640px;border-radius:22px;padding:16px 16px 16px 24px;display:flex;align-items:center;gap:14px;z-index:4}
+.cmd span{flex:1;color:#8d90ad;font-size:16px}
+.kbd{font:500 12px Inter;color:#8d90ad;border:1px solid rgba(255,255,255,.12);border-radius:7px;padding:3px 7px}
+.mic{width:44px;height:44px;border-radius:50%;background:#eef0ff;display:grid;place-items:center}
+.needs{position:absolute;right:32px;top:96px;width:340px;border-radius:24px;padding:20px;z-index:4}
+.needs h4{font:600 12px Inter;letter-spacing:1.2px;color:#f5b84a;text-transform:uppercase;display:flex;gap:8px;align-items:center}
+.needs h4 i{width:7px;height:7px;border-radius:50%;background:#f5b84a;box-shadow:0 0 10px #f5b84a}
+.needs .t{font:600 17px Sora;margin:12px 0 6px;letter-spacing:-.2px}
+.needs .w{color:#a0a3c0;font-size:13.5px;line-height:1.5}
+.btns{display:flex;gap:10px;margin-top:16px}
+.b1{background:#eef0ff;color:#0a0a12;border-radius:999px;padding:11px 18px;font:600 14px Inter}
+.b2{border-radius:999px;padding:11px 18px;font:500 14px Inter;color:#cfd2ea;background:rgba(255,255,255,.06)}
+.now{position:absolute;left:32px;bottom:52px;width:330px;border-radius:20px;padding:16px 18px;z-index:4}
+.now .r{display:flex;align-items:center;gap:12px}
+.now .t{font-size:14px;font-weight:500}
+.now .m{font-size:12.5px;color:#9a9cb8;margin-top:2px}
+.bar{height:5px;border-radius:9px;background:rgba(255,255,255,.08);margin-top:12px;overflow:hidden}
+.bar i{display:block;height:100%;width:73%;border-radius:9px;background:linear-gradient(90deg,#6aa8ff,#a98bff);animation:grow 3s ease-in-out infinite alternate}
+@keyframes grow{from{width:66%}}
+.next{font-size:12.5px;color:#8a8daa;margin-top:12px;display:flex;justify-content:space-between}
+/* ---------- phone ---------- */
+.phone{width:390px;height:844px;border-radius:46px}
+.ptop{position:absolute;top:54px;left:16px;right:16px;border-radius:26px;padding:12px 14px;display:flex;align-items:center;gap:12px;z-index:3}
+.ptop .n{font:600 16px Sora}
+.ptop .s{font-size:12.5px;color:#8fb8ff;display:flex;gap:6px;align-items:center}
+.dots i{display:inline-block;width:4px;height:4px;border-radius:50%;background:#8fb8ff;margin-right:2px;animation:dt 1s infinite}
+.dots i:nth-child(2){animation-delay:.15s}.dots i:nth-child(3){animation-delay:.3s}
+@keyframes dt{50%{opacity:.2}}
+.thread{position:absolute;top:150px;left:16px;right:16px;display:flex;flex-direction:column;gap:12px;z-index:2}
+.me{align-self:flex-end;max-width:78%;background:#eef0ff;color:#0a0a12;border-radius:22px 22px 6px 22px;padding:12px 16px;font-size:15px;line-height:1.45}
+.it{align-self:flex-start;max-width:86%;border-radius:22px 22px 22px 6px;padding:12px 16px;font-size:15px;line-height:1.45}
+.tool{align-self:flex-start;font-size:13px;color:#9ad9b8;display:flex;align-items:center;gap:8px;padding:2px 6px}
+.ask{border-radius:26px;padding:18px;position:relative;border-color:rgba(245,184,74,.4);box-shadow:0 0 0 1px rgba(245,184,74,.15),0 0 40px -10px rgba(245,184,74,.45),inset 0 1px 0 rgba(255,255,255,.08)}
+.ask .h{font:600 12px Inter;letter-spacing:1.1px;color:#f5b84a;text-transform:uppercase}
+.ask .t{font:600 16px Sora;margin:10px 0 10px}
+.code{font:13px ui-monospace,monospace;background:rgba(0,0,0,.35);border-radius:12px;padding:10px 12px;color:#d8dcff}
+.ask .w{font-size:13px;color:#a0a3c0;margin-top:10px}
+.pcmd{position:absolute;left:16px;right:16px;bottom:34px;border-radius:999px;padding:8px 8px 8px 20px;display:flex;align-items:center;gap:10px;z-index:3}
+.pcmd span{flex:1;color:#8d90ad;font-size:15px}
+.mic.sm{width:40px;height:40px}
+</style></head><body>
+
+<div class="frame room desk"><div class="label">Option A · Orbit — desktop</div>
+  <div class="aurora" style="width:620px;height:520px;left:420px;top:60px;background:#5b5bff"></div>
+  <div class="aurora" style="width:420px;height:420px;left:120px;top:420px;background:#3b82f6;animation-delay:-4s"></div>
+  <div class="aurora" style="width:380px;height:380px;left:980px;top:420px;background:#a855f7;animation-delay:-8s"></div>
+  <div class="aurora" style="width:300px;height:300px;left:1080px;top:40px;background:#ff9f1c;opacity:.28"></div>
+  <div class="top"><div class="brand"><i></i>cindro</div><div class="sp"></div>
+    <div class="pill glass">3 bots at work</div><div class="pill stop">■ Stop all</div></div>
+  <div class="center rise" style="--d:0"><span class="exec face bob" data-face="#f4f4f5,blob,happy" data-size="150"></span>
+    <div class="hello">Good evening. <b>Here's your team.</b></div>
+    <div class="sub">Coder is almost done. Inbox needs a yes from you.</div></div>
+  <div class="orbit">
+    <div class="bot rise" style="left:300px;top:40px;--d:1"><div class="bub glass"><span class="face bob" style="--d:1" data-face="#3b82f6,blob,look" data-size="100"></span><div class="spin"></div></div><div class="name">Coder</div><div class="line">Running the tests<br>38 of 52</div></div>
+    <div class="bot rise" style="left:530px;top:80px;--d:2"><div class="bub glass"><span class="face bob" style="--d:2" data-face="#ff9f1c,drop,wide" data-size="100"></span><div class="ring"></div></div><div class="name">Inbox</div><div class="line" style="color:#f5c977">Needs your OK</div></div>
+    <div class="bot rise" style="left:760px;top:80px;--d:3"><div class="bub glass"><span class="face bob" style="--d:3" data-face="#a855f7,flower,look" data-size="100"></span></div><div class="name">Research</div><div class="line">Reading 12 pages</div></div>
+    <div class="bot rise" style="left:990px;top:40px;--d:4"><div class="bub glass" style="opacity:.75"><span class="face" data-face="#22c55e,cloud,sleep" data-size="100"></span></div><div class="name">Phone</div><div class="line">Quiet until 8:00</div></div>
+  </div>
+  <div class="needs glass rise" style="--d:5"><h4><i></i>Needs you</h4><div class="t">Send a reply to Dana Park?</div>
+    <div class="w">“Thursday at 3 works — I'll send the agenda tonight.” This will send 1 email from your Gmail.</div>
+    <div class="btns"><div class="b1">Send it</div><div class="b2">Edit</div><div class="b2">Not now</div></div></div>
+  <div class="now glass rise" style="--d:6"><div class="r"><span class="face" data-face="#3b82f6,blob,look" data-size="34"></span><div><div class="t">Coder · fixing sign-in on Windows</div><div class="m">4 min · 2 files changed</div></div></div>
+    <div class="bar"><i></i></div><div class="next"><span>Coming up</span><span>Morning brief · 8:00</span></div></div>
+  <div class="cmd glass rise" style="--d:7"><span>Ask anything, or drag a bot here…</span><div class="kbd">Ctrl K</div><div class="mic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0a0a12" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div></div>
+</div>
+
+<div class="frame room phone"><div class="label">Option A · Orbit — phone</div>
+  <div class="aurora" style="width:360px;height:360px;left:-60px;top:80px;background:#3b82f6"></div>
+  <div class="aurora" style="width:300px;height:300px;left:160px;top:520px;background:#ff9f1c;opacity:.3"></div>
+  <div class="ptop glass rise"><span class="face bob" data-face="#3b82f6,blob,talk" data-size="42"></span><div><div class="n">Coder</div><div class="s"><span class="dots"><i></i><i></i><i></i></span>working on sign-in</div></div><div class="sp"></div><div class="pill stop" style="padding:7px 12px">■</div></div>
+  <div class="thread">
+    <div class="me rise" style="--d:1">Can you fix the sign-in bug on Windows?</div>
+    <div class="it glass rise" style="--d:2">Found it — the token refresh runs before the clock syncs. I patched it and the tests pass.</div>
+    <div class="tool rise" style="--d:3">✓ Ran 52 tests · all passed</div>
+    <div class="ask glass rise" style="--d:4"><div class="h">Coder needs your OK</div><div class="t">Upload the fix to GitHub?</div>
+      <div class="code">git push origin fix/sign-in</div><div class="w">This will upload 2 commits to CrazyMan28/cindro.</div>
+      <div class="btns"><div class="b1">Allow once</div><div class="b2">Not now</div></div></div>
+  </div>
+  <div class="pcmd glass"><span>Message Coder…</span><div class="mic sm"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0a0a12" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div></div>
+</div>
+<script src="face.js"></script>
+</body></html>

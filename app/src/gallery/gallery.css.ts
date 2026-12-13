@@ -1,0 +1,27 @@
+import { style } from "@vanilla-extract/css";
+import { vars } from "../design/theme.css";
+
+export const page = style({
+  display: "flex",
+  flexDirection: "column",
+  gap: vars.space.s6,
+  padding: vars.space.s5,
+  maxWidth: 760,
+  margin: "0 auto",
+});
+export const title = style({
+  margin: 0,
+  fontSize: vars.type.h1.size,
+  fontWeight: vars.type.h1.weight,
+  letterSpacing: vars.type.h1.tracking,
+});
+export const story = style({ display: "flex", flexDirection: "column", gap: vars.space.s3 });
+export const storyTitle = style({
+  margin: 0,
+  fontSize: vars.type.label.size,
+  fontWeight: vars.type.label.weight,
+  letterSpacing: vars.type.label.tracking,
+  textTransform: "uppercase",
+  color: vars.color.mut,
+});
+export const row = style({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: vars.space.s3 });

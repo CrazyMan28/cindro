@@ -17,7 +17,7 @@ QtObject {
     readonly property color line2: light ? "#bdc5d2" : "#2a2a2f"
     readonly property color fg: light ? "#1a2130" : "#ededef"
     readonly property color mut: light ? "#50596c" : "#8d8d95"
-    readonly property color faint: light ? "#616d82" : "#777780"
+    readonly property color faint: light ? "#616d82" : "#7e7e87"
     readonly property color amber: light ? "#9e5607" : "#f5a524"
     readonly property color red: light ? "#b1283c" : "#ff5a5f"
     readonly property color green: light ? "#11734f" : "#3ddc97"
@@ -81,9 +81,21 @@ QtObject {
     readonly property int motionToastRise: 16
     readonly property int motionPageBlur: 6
     readonly property int motionTileLift: 3
+    readonly property int motionTap: 120
+    readonly property int motionCard: 220
+    readonly property int motionHold: 600
+    readonly property int motionSkeletonDelay: 150
+    readonly property int motionSkeletonMin: 300
+    readonly property int motionSkeletonSlow: 8000
+    readonly property int motionDoneHold: 6000
+    readonly property int motionCopied: 1500
     readonly property var curveEase: [0.2, 0.8, 0.2, 1.0]
     readonly property var curveSpring: [0.34, 1.56, 0.64, 1.0]
     readonly property var curveSoft: [0.4, 0.0, 0.2, 1.0]
+    readonly property real typeDisplaySize: 40.0
+    readonly property int typeDisplayWeight: 600
+    readonly property real typeDisplayTracking: -1.2
+    readonly property real typeDisplayLine: 1.1
     readonly property real typeH1Size: 26.0
     readonly property int typeH1Weight: 600
     readonly property real typeH1Tracking: -0.65

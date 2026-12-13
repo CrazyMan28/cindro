@@ -66,6 +66,11 @@ Design pillars:
   Run them against a running `jarvisd`. For QML, do an offscreen smoke load:
   `QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 build/desktop/cindro-sidebar --demo`.
 - **Tests gate everything:** `ctest --test-dir build`, the engine `pytest`, Android `assembleDebug`.
+- **Write approved ideas down before building (owner's rule).** When the owner approves something
+  (a design, a flow, an idea), write it into a plan `.md` in the repo first, so it survives a lost
+  context. The new app's plans live in `app/docs/ui/`: `BRIEF.md` (the approved look and
+  structure), `SETUP-CHAT.md` (setup of anything from chat), and one file per area after that.
+  Read them before touching the new app's UI.
 
 ## Redesign plan & acceptance suite
 

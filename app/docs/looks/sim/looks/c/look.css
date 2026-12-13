@@ -1,0 +1,270 @@
+/* Look C · Studio. Dark only: charcoal base, bento tiles (radius 28), bot-colour gradients,
+   Space Grotesk display, Inter body, JetBrains Mono terminals. Everything is scoped to the device. */
+.simx-device[data-look="c"], .simx-device[data-look="c"] .simx-window, .simx-device[data-look="c"] .simx-phone-screen {
+  --sim-bg: #0d0e12; --sim-fg: #f3f4f8; --sim-muted: #a7a9b8; --sim-line: #2a2c36; --sim-card: #17181e; --sim-accent: #8fb8ff;
+  --sim-banner-red-bg: #b3182e; --sim-banner-red-fg: #fff; --sim-banner-amber-bg: #ffb23e; --sim-banner-amber-fg: #1d1206;
+  --sim-banner-ok-bg: #1c6b3c; --sim-banner-ok-fg: #fff; --sim-toast-bg: #f3f4f8; --sim-toast-fg: #111318; --sim-status-fg: #f3f4f8; --sim-face-outline: rgba(0,0,0,.35);
+  --bg: #0d0e12; --p1: #17181e; --p2: #1e2028; --p3: #262833; --line: #2a2c36; --line2: #343745;
+  --fg: #f3f4f8; --mut: #a7a9b8; --dim: #9497a8;
+  --amber: #ffb23e; --amber2: #ff7a1a; --amber-ink: #1d1206; --red: #ff6b7a; --stop: #d61f3a; --ok: #6fe3a5; --live: #8fc0ff; --violet: #c4a1ff;
+  --acc1: #3d6fe0; --acc2: #7c3aed;
+  --disp: "Space Grotesk", "Inter", system-ui, sans-serif; --body: "Inter", system-ui, sans-serif; --mono: "JetBrains Mono", ui-monospace, monospace;
+  --spring: cubic-bezier(.3,1.45,.5,1); --ease: cubic-bezier(.2,.8,.2,1);
+}
+.simx-device[data-look="c"] .simx-window { background: var(--bg); border-radius: 14px; box-shadow: 0 30px 90px -20px rgba(0,0,0,.75), 0 0 0 1px #2c2e38; }
+.simx-device[data-look="c"] .simx-window-maximized, .simx-device[data-look="c"] .simx-window-docked { border-radius: 0; }
+.simx-device[data-look="c"] .simx-phone-screen { background: var(--bg); font-family: var(--body); }
+.simx-device[data-look="c"] .simx-wall { background: radial-gradient(1200px 700px at 15% 10%, #2a3b7a 0%, transparent 60%), radial-gradient(900px 600px at 85% 90%, #5b2a86 0%, transparent 55%), radial-gradient(700px 500px at 70% 20%, #7a3e12 0%, transparent 55%), #121319; }
+.simx-device[data-look="c"] * { box-sizing: border-box; }
+.simx-device[data-look="c"] .cs-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.simx-device[data-look="c"] button, .simx-device[data-look="c"] input, .simx-device[data-look="c"] textarea, .simx-device[data-look="c"] select { font-family: var(--body); }
+.simx-device[data-look="c"] :focus-visible { outline: 3px solid #8fb8ff; outline-offset: 2px; }
+
+/* ---------------------------------------------------------------- app frame */
+.simx-device[data-look="c"] .cs-app { height: 100%; display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 14px/1.45 var(--body); position: relative; }
+.simx-device[data-look="c"] .cs-main { flex: 1; min-height: 0; position: relative; overflow: hidden; display: flex; flex-direction: column; }
+.simx-device[data-look="c"] .cs-main > .sim-screen { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: #343745 transparent; }
+.simx-device[data-look="c"] .cs-grow { flex: 1; }
+.simx-device[data-look="c"] .cs-title { height: 40px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 0 0 18px; }
+.simx-device[data-look="c"] .cs-logo { display: inline-flex; align-items: center; gap: 9px; font: 700 18px var(--disp); letter-spacing: -.4px; }
+.simx-device[data-look="c"] .cs-logo i, .simx-device[data-look="c"] .cs-logo-mini { width: 20px; height: 20px; border-radius: 7px; background: conic-gradient(#6aa8ff, #a855f7, #ff9f1c, #22c55e, #6aa8ff); display: inline-block; flex: none; }
+.simx-device[data-look="c"] .cs-logo-mini { width: 14px; height: 14px; border-radius: 5px; }
+.simx-device[data-look="c"] .cs-conn { display: inline-flex; align-items: center; gap: 7px; border: 0; border-radius: 999px; padding: 4px 11px; background: #17181e; color: var(--mut); font: 500 12.5px var(--body); cursor: pointer; }
+.simx-device[data-look="c"] .cs-conn:hover { color: var(--fg); background: #1e2028; }
+.simx-device[data-look="c"] .cs-conn-amber { color: #ffd08a; } .simx-device[data-look="c"] .cs-conn-red { color: #ff9aa5; }
+.simx-device[data-look="c"] .cs-devs { display: inline-flex; gap: 4px; }
+.simx-device[data-look="c"] .cs-dev { position: relative; width: 26px; height: 24px; display: grid; place-items: center; color: var(--mut); }
+.simx-device[data-look="c"] .cs-dev > i { position: absolute; right: 2px; bottom: 2px; width: 7px; height: 7px; border-radius: 50%; background: #3a3d4a; box-shadow: 0 0 0 2px var(--bg); }
+.simx-device[data-look="c"] .cs-dev-online > i { background: var(--ok); }
+.simx-device[data-look="c"] .cs-appbar { height: 62px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 22px 6px; }
+.simx-device[data-look="c"] .cs-tabs { display: flex; background: #17181e; border-radius: 15px; padding: 4px; gap: 2px; }
+.simx-device[data-look="c"] .cs-tabi { position: relative; padding: 9px 18px; border-radius: 11px; font: 600 14px var(--body); color: var(--dim); text-decoration: none; display: inline-flex; align-items: center; gap: 6px; transition: background .25s var(--ease), color .2s; }
+.simx-device[data-look="c"] .cs-tabi:hover { color: var(--fg); }
+.simx-device[data-look="c"] .cs-tabi.on { background: #262833; color: #fff; }
+.simx-device[data-look="c"] .cs-tabi em, .simx-device[data-look="c"] .cs-bnav-ic em { font-style: normal; background: var(--amber); color: var(--amber-ink); border-radius: 999px; padding: 0 7px; font: 700 11.5px/18px var(--body); }
+.simx-device[data-look="c"] .cs-mode { display: inline-flex; align-items: center; gap: 7px; border: 0; border-radius: 13px; padding: 9px 13px; background: #17181e; color: var(--fg); font: 600 13px var(--body); cursor: pointer; }
+.simx-device[data-look="c"] .cs-mode:hover { background: #1e2028; }
+.simx-device[data-look="c"] .cs-ibtn { width: 40px; height: 40px; flex: none; border: 0; border-radius: 13px; display: inline-grid; place-items: center; background: #17181e; color: var(--fg); cursor: pointer; transition: transform .15s, background .2s; }
+.simx-device[data-look="c"] .cs-ibtn:hover { background: #262833; }
+.simx-device[data-look="c"] .cs-ibtn:active { transform: scale(.94); }
+.simx-device[data-look="c"] .cs-ibtn.on { background: #262833; box-shadow: inset 0 0 0 2px #3d4153; }
+.simx-device[data-look="c"] .cs-settab { display: inline-flex; align-items: center; gap: 7px; padding: 10px 14px; border-radius: 13px; color: var(--dim); text-decoration: none; font: 600 14px var(--body); background: #17181e; }
+.simx-device[data-look="c"] .cs-settab.on, .simx-device[data-look="c"] .cs-settab:hover { color: #fff; background: #262833; }
+.simx-device[data-look="c"] .cs-stop { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 8px; border: 0; border-radius: 14px; padding: 11px 18px; background: var(--stop); color: #fff; font: 700 14px var(--body); letter-spacing: .3px; cursor: pointer; box-shadow: 0 8px 26px -6px rgba(255,71,87,.75), inset 0 1px 0 rgba(255,255,255,.2); transition: transform .15s; }
+.simx-device[data-look="c"] .cs-stop:active { transform: scale(.96); }
+.simx-device[data-look="c"] .cs-stop-sq { width: 11px; height: 11px; border-radius: 3px; background: #fff; display: inline-block; }
+.simx-device[data-look="c"] .cs-stop-sm { padding: 8px 12px; border-radius: 12px; }
+.simx-device[data-look="c"] .cs-stop-on { background: #2a2c36; color: #fff; box-shadow: inset 0 0 0 2px var(--stop); }
+.simx-device[data-look="c"] .cs-stop.sim-holding::after { background: rgba(255,255,255,.4); }
+.simx-device[data-look="c"] .cs-tour-target { animation: cs-pulse 1.2s ease-in-out infinite; }
+@keyframes cs-pulse { 50% { box-shadow: 0 0 0 8px rgba(255,71,87,.35), 0 8px 26px -6px rgba(255,71,87,.75); } }
+.simx-device[data-look="c"] .sim-winbtns { display: flex; align-self: stretch; }
+.simx-device[data-look="c"] .sim-winbtn { width: 46px; border: 0; background: transparent; color: var(--mut); display: grid; place-items: center; cursor: pointer; }
+.simx-device[data-look="c"] .sim-winbtn:hover { background: #1e2028; color: #fff; }
+.simx-device[data-look="c"] .sim-winbtn-close:hover { background: #c42b1c; }
+.simx-device[data-look="c"] .cs-docked .cs-title { padding-left: 14px; gap: 8px; }
+.simx-device[data-look="c"] .cs-cstrip { display: flex; gap: 6px; padding: 2px 12px 8px; flex: none; overflow: hidden; }
+.simx-device[data-look="c"] .cs-cstrip .cs-conn, .simx-device[data-look="c"] .cs-cstrip .cs-mode { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.simx-device[data-look="c"] .cs-bnav { flex: none; display: flex; gap: 6px; padding: 8px 10px 10px; background: #0d0e12; border-top: 1px solid #1c1d24; }
+.simx-device[data-look="c"] .cs-bnavi { flex: 1; min-height: 56px; border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--dim); text-decoration: none; font: 600 12px var(--body); transition: background .25s var(--ease), color .2s; }
+.simx-device[data-look="c"] .cs-bnavi.on { background: #1e2028; color: #fff; }
+.simx-device[data-look="c"] .cs-bnav-ic { position: relative; display: inline-grid; place-items: center; }
+.simx-device[data-look="c"] .cs-bnav-ic em { position: absolute; top: -6px; left: 14px; }
+.simx-device[data-look="c"] .sim-banners { flex: none; gap: 0; padding: 0 16px 8px; }
+.simx-device[data-look="c"] .cs-phone .sim-banners { padding: 8px 10px 0; }
+.simx-device[data-look="c"] .sim-banner { border-radius: 14px; margin-top: 6px; font: 600 13.5px var(--body); padding: 9px 12px 9px 16px; }
+.simx-device[data-look="c"] .sim-banner .sim-bbtn { border-radius: 11px; border: 0; padding: 6px 12px; font: 700 13px var(--body); cursor: pointer; background: rgba(255,255,255,.95); color: #111; min-height: 32px; }
+.simx-device[data-look="c"] .sim-banner .sim-bbtn-ghost { background: rgba(0,0,0,.2); color: inherit; }
+.simx-device[data-look="c"] .sim-toast { background: #f3f4f8; color: #111318; border-radius: 16px; font: 600 13.5px var(--body); box-shadow: 0 16px 40px -10px rgba(0,0,0,.7); animation: cs-pop .45s var(--spring) both; }
+.simx-device[data-look="c"] .sim-toast .sim-bbtn { border-radius: 10px; }
+
+/* ---------------------------------------------------------------- primitives */
+.simx-device[data-look="c"] .cs-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 16px; padding: 12px 18px; font: 700 14px var(--body); cursor: pointer; text-decoration: none; white-space: nowrap; transition: transform .15s var(--ease), filter .2s, background .2s; min-height: 44px; }
+.simx-device[data-look="c"] .cs-btn:hover { filter: brightness(1.08); }
+.simx-device[data-look="c"] .cs-btn:active { transform: scale(.96); }
+.simx-device[data-look="c"] .cs-btn[aria-disabled="true"] { opacity: .55; cursor: default; transform: none; filter: none; }
+.simx-device[data-look="c"] .cs-btn-sm { padding: 8px 13px; border-radius: 13px; font-size: 13px; min-height: 36px; }
+.simx-device[data-look="c"] .cs-btn-lg { padding: 15px 24px; border-radius: 18px; font-size: 15.5px; }
+.simx-device[data-look="c"] .cs-btn-wide { width: 100%; }
+.simx-device[data-look="c"] .cs-btn-white { background: #fff; color: #111318; }
+.simx-device[data-look="c"] .cs-btn-dark { background: #262833; color: #fff; }
+.simx-device[data-look="c"] .cs-btn-line { background: transparent; color: var(--fg); box-shadow: inset 0 0 0 2px #343745; }
+.simx-device[data-look="c"] .cs-btn-ghost { background: transparent; color: var(--fg); }
+.simx-device[data-look="c"] .cs-btn-ghost:hover { background: #1e2028; }
+.simx-device[data-look="c"] .cs-btn-accent { background: linear-gradient(135deg, var(--acc1), var(--acc2)); color: #fff; box-shadow: 0 10px 24px -10px rgba(124,58,237,.7); }
+.simx-device[data-look="c"] .cs-btn-amber { background: linear-gradient(150deg, #ffb23e, #ff8a2a); color: var(--amber-ink); }
+.simx-device[data-look="c"] .cs-btn-stop, .simx-device[data-look="c"] .cs-btn-danger { background: var(--stop); color: #fff; box-shadow: 0 8px 22px -8px rgba(255,71,87,.8); }
+.simx-device[data-look="c"] .cs-btn-ok { background: #1c6b3c; color: #fff; }
+.simx-device[data-look="c"] .cs-btn-glass { background: var(--glass, rgba(255,255,255,.08)); color: var(--glass-ink, #fff); }
+.simx-device[data-look="c"] .cs-btn-solid { background: var(--solid, #fff); color: var(--solid-ink, #111); }
+.simx-device[data-look="c"] .cs-link { border: 0; background: none; padding: 4px 2px; color: #a9c8ff; font: 600 13.5px var(--body); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(169,200,255,.4); min-height: 28px; }
+.simx-device[data-look="c"] .cs-tile-c .cs-link { color: var(--ink); text-decoration-color: var(--tline); }
+.simx-device[data-look="c"] .cs-chip { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 999px; padding: 7px 13px; background: #262833; color: var(--fg); font: 600 13px var(--body); cursor: pointer; min-height: 34px; transition: background .2s, transform .15s; }
+.simx-device[data-look="c"] .cs-chip:hover { background: #30333f; }
+.simx-device[data-look="c"] .cs-chip:active { transform: scale(.95); }
+.simx-device[data-look="c"] .cs-chip[aria-pressed="true"] { background: #fff; color: #111318; }
+.simx-device[data-look="c"] .cs-chip[aria-disabled="true"] { opacity: .55; cursor: default; }
+.simx-device[data-look="c"] .cs-tile-c .cs-chip { background: var(--glass); color: var(--glass-ink); }
+.simx-device[data-look="c"] .cs-tile-c .cs-chip[aria-pressed="true"] { background: var(--solid); color: var(--solid-ink); }
+.simx-device[data-look="c"] .cs-tag { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 3px 10px; font: 600 12px var(--body); background: #262833; color: #d4d6e0; white-space: nowrap; }
+.simx-device[data-look="c"] .cs-tag-amber { background: rgba(255,178,62,.16); color: #ffcf85; }
+.simx-device[data-look="c"] .cs-tag-red { background: rgba(255,90,106,.16); color: #ffa2ac; }
+.simx-device[data-look="c"] .cs-tag-ok { background: rgba(111,227,165,.14); color: #8ff0bb; }
+.simx-device[data-look="c"] .cs-tag-live { background: rgba(143,192,255,.15); color: #b5d4ff; }
+.simx-device[data-look="c"] .cs-tag-violet { background: rgba(196,161,255,.16); color: #d9c4ff; }
+.simx-device[data-look="c"] .cs-tile-c .cs-tag { background: var(--glass); color: var(--ink); }
+.simx-device[data-look="c"] .cs-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; background: #5b5e6e; }
+.simx-device[data-look="c"] .cs-t-amber .cs-dot, .simx-device[data-look="c"] .cs-dot.cs-t-amber { background: var(--amber); }
+.simx-device[data-look="c"] .cs-t-live .cs-dot, .simx-device[data-look="c"] .cs-dot.cs-t-live { background: var(--live); animation: cs-blink 1.6s ease-in-out infinite; }
+.simx-device[data-look="c"] .cs-t-ok .cs-dot, .simx-device[data-look="c"] .cs-dot.cs-t-ok { background: var(--ok); }
+.simx-device[data-look="c"] .cs-t-red .cs-dot, .simx-device[data-look="c"] .cs-dot.cs-t-red { background: var(--red); }
+@keyframes cs-blink { 50% { opacity: .35; } }
+.simx-device[data-look="c"] .cs-act { display: inline-flex; align-items: center; gap: 7px; font: 500 13px var(--body); color: var(--mut); min-width: 0; }
+.simx-device[data-look="c"] .cs-act.cs-t-amber { color: #ffcf85; } .simx-device[data-look="c"] .cs-act.cs-t-live { color: #b5d4ff; } .simx-device[data-look="c"] .cs-act.cs-t-ok { color: #8ff0bb; } .simx-device[data-look="c"] .cs-act.cs-t-red { color: #ffa2ac; }
+.simx-device[data-look="c"] .cs-tile-c .cs-act { color: var(--ink2); }
+.simx-device[data-look="c"] .cs-tile-c .cs-act .cs-dot { background: var(--ink); }
+.simx-device[data-look="c"] .cs-sw { position: relative; width: 48px; height: 28px; flex: none; border: 0; border-radius: 999px; background: #343745; cursor: pointer; transition: background .25s; padding: 0; }
+.simx-device[data-look="c"] .cs-sw i { position: absolute; left: 3px; top: 3px; width: 22px; height: 22px; border-radius: 50%; background: #c7c9d4; transition: transform .35s var(--spring), background .2s; }
+.simx-device[data-look="c"] .cs-sw[aria-checked="true"] { background: #2f6bff; }
+.simx-device[data-look="c"] .cs-sw[aria-checked="true"] i { transform: translateX(20px); background: #fff; }
+.simx-device[data-look="c"] .cs-sw-sm { width: 40px; height: 24px; } .simx-device[data-look="c"] .cs-sw-sm i { width: 18px; height: 18px; } .simx-device[data-look="c"] .cs-sw-sm[aria-checked="true"] i { transform: translateX(16px); }
+.simx-device[data-look="c"] .simx-phone-screen .cs-sw { min-height: 28px; }
+.simx-device[data-look="c"] .cs-seg { display: inline-flex; background: #17181e; border-radius: 14px; padding: 4px; gap: 2px; flex-wrap: wrap; }
+.simx-device[data-look="c"] .cs-seg button { border: 0; background: transparent; color: var(--dim); border-radius: 11px; padding: 7px 13px; font: 600 13px var(--body); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; min-height: 34px; }
+.simx-device[data-look="c"] .cs-seg button:hover { color: var(--fg); }
+.simx-device[data-look="c"] .cs-seg button[aria-pressed="true"] { background: #2b2e3a; color: #fff; }
+.simx-device[data-look="c"] .cs-seg-sm button { padding: 5px 10px; font-size: 12.5px; min-height: 30px; }
+.simx-device[data-look="c"] .cs-stile .cs-seg, .simx-device[data-look="c"] .cs-tile .cs-seg { background: #0f1015; }
+.simx-device[data-look="c"] .cs-tile-c .cs-seg { background: var(--glass); }
+.simx-device[data-look="c"] .cs-tile-c .cs-seg button { color: var(--ink2); }
+.simx-device[data-look="c"] .cs-tile-c .cs-seg button[aria-pressed="true"] { background: var(--solid); color: var(--solid-ink); }
+.simx-device[data-look="c"] .cs-h5 { margin: 0; font: 700 11.5px var(--body); letter-spacing: 1.3px; text-transform: uppercase; color: var(--mut); display: flex; align-items: center; gap: 8px; }
+.simx-device[data-look="c"] .cs-tile-c .cs-h5 { color: var(--ink2); }
+.simx-device[data-look="c"] .cs-kicker { font: 700 11.5px var(--body); letter-spacing: 1.3px; text-transform: uppercase; color: var(--mut); }
+.simx-device[data-look="c"] .cs-big { font: 700 30px/1.05 var(--disp); letter-spacing: -.8px; margin: 0; }
+.simx-device[data-look="c"] .cs-ring { position: relative; display: inline-block; flex: none; }
+.simx-device[data-look="c"] .cs-ring svg { transform: rotate(-90deg); display: block; }
+.simx-device[data-look="c"] .cs-ring-bg { stroke: rgba(255,255,255,.14); }
+.simx-device[data-look="c"] .cs-ring-fg { stroke: #fff; transition: stroke-dashoffset .9s var(--ease); }
+.simx-device[data-look="c"] .cs-ink-dark .cs-ring-bg { stroke: rgba(0,0,0,.14); } .simx-device[data-look="c"] .cs-ink-dark .cs-ring-fg { stroke: #141008; }
+.simx-device[data-look="c"] .cs-ring b { position: absolute; inset: 0; display: grid; place-items: center; font: 700 20px var(--disp); }
+.simx-device[data-look="c"] .cs-bar { display: block; height: 6px; border-radius: 9px; background: rgba(255,255,255,.12); overflow: hidden; }
+.simx-device[data-look="c"] .cs-bar i { display: block; height: 100%; border-radius: 9px; background: #8fc0ff; transition: width .8s var(--ease); }
+.simx-device[data-look="c"] .cs-bar-amber i { background: var(--amber); } .simx-device[data-look="c"] .cs-bar-red i { background: var(--red); } .simx-device[data-look="c"] .cs-bar-ok i { background: var(--ok); }
+.simx-device[data-look="c"] .cs-tile-c .cs-bar { background: var(--glass); } .simx-device[data-look="c"] .cs-tile-c .cs-bar i { background: var(--ink); }
+.simx-device[data-look="c"] .cs-stale { display: inline-flex; align-items: center; gap: 5px; font: 600 12px var(--body); color: #ffcf85; background: rgba(255,178,62,.12); border-radius: 999px; padding: 2px 9px; }
+.simx-device[data-look="c"] .cs-pend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font: 600 13px var(--body); color: #ffcf85; background: rgba(255,178,62,.12); border-radius: 13px; padding: 6px 10px; animation: cs-pop .4s var(--spring) both; }
+.simx-device[data-look="c"] .cs-pend label { font-size: 12.5px; }
+.simx-device[data-look="c"] .cs-pend input { width: 96px; border: 0; border-radius: 10px; padding: 7px 9px; background: #0d0e12; color: #fff; font: 600 14px var(--mono); letter-spacing: 2px; }
+.simx-device[data-look="c"] .cs-pend .cs-link { color: #ffcf85; }
+.simx-device[data-look="c"] .cs-code { margin: 8px 0 0; padding: 12px 14px; background: #0a0b0e; border-radius: 14px; color: #cfe0ff; font: 12.5px/1.65 var(--mono); white-space: pre-wrap; word-break: break-word; }
+.simx-device[data-look="c"] .cs-tile-c .cs-code { background: rgba(0,0,0,.3); color: var(--ink); }
+.simx-device[data-look="c"] .cs-ink-dark .cs-code { background: rgba(0,0,0,.12); }
+.simx-device[data-look="c"] .cs-kv { margin: 6px 0 0; display: grid; gap: 6px; }
+.simx-device[data-look="c"] .cs-kv div { display: flex; justify-content: space-between; gap: 12px; font-size: 13.5px; }
+.simx-device[data-look="c"] .cs-kv dt { color: var(--mut); } .simx-device[data-look="c"] .cs-kv dd { margin: 0; text-align: right; font-weight: 600; }
+.simx-device[data-look="c"] .cs-field { display: flex; flex-direction: column; gap: 5px; }
+.simx-device[data-look="c"] .cs-field label { font: 600 12.5px var(--body); color: var(--mut); }
+.simx-device[data-look="c"] .cs-in, .simx-device[data-look="c"] .cs-field input, .simx-device[data-look="c"] .cs-field textarea, .simx-device[data-look="c"] .cs-field select { border: 0; border-radius: 14px; padding: 11px 14px; background: #0d0e12; color: var(--fg); font: 500 14.5px var(--body); box-shadow: inset 0 0 0 1px #2e3140; min-height: 44px; width: 100%; }
+.simx-device[data-look="c"] .cs-field textarea { min-height: 90px; resize: vertical; }
+.simx-device[data-look="c"] .cs-hint { font-size: 12.5px; color: var(--mut); }
+.simx-device[data-look="c"] .cs-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 26px 18px; color: var(--mut); }
+.simx-device[data-look="c"] .cs-empty strong { color: var(--fg); font: 700 18px var(--disp); }
+.simx-device[data-look="c"] .cs-empty p { margin: 0 0 6px; max-width: 320px; }
+.simx-device[data-look="c"] .cs-empty-ic { width: 56px; height: 56px; border-radius: 18px; display: grid; place-items: center; background: #1e2028; color: #b5d4ff; }
+.simx-device[data-look="c"] .cs-back { width: 44px; height: 44px; flex: none; border: 0; border-radius: 14px; display: inline-grid; place-items: center; background: #17181e; color: var(--fg); cursor: pointer; text-decoration: none; }
+.simx-device[data-look="c"] .cs-back:hover { background: #262833; }
+.simx-device[data-look="c"] .cs-tile-c .cs-back, .simx-device[data-look="c"] .cs-bhead .cs-back { background: var(--glass); color: var(--ink); }
+
+/* tiles */
+.simx-device[data-look="c"] .cs-tile { position: relative; border-radius: 28px; padding: 22px; background: #17181e; overflow: hidden; min-width: 0; animation: cs-pop .7s var(--spring) both; animation-delay: calc(var(--d, 0) * 70ms + 60ms); }
+.simx-device[data-look="c"] .cs-tile-c { background: linear-gradient(150deg, var(--t1), var(--t2)); color: var(--ink); }
+.simx-device[data-look="c"] .cs-tile h2, .simx-device[data-look="c"] .cs-tile h3 { margin: 0; font-family: var(--disp); letter-spacing: -.4px; }
+.simx-device[data-look="c"] .cs-tile p { margin: 0; }
+@keyframes cs-pop { from { opacity: 0; transform: scale(.92) translateY(8px); } }
+@keyframes cs-rise { from { opacity: 0; transform: translateY(14px); } }
+@keyframes cs-spring { 0% { opacity: 0; transform: scale(.86); } 60% { opacity: 1; } 100% { transform: none; } }
+@keyframes cs-slideup { from { transform: translateY(100%); } }
+@keyframes cs-fade { from { opacity: 0; } }
+@keyframes cs-bob { 50% { transform: translateY(-6px) scale(1.03, .97); } }
+@keyframes cs-spin { to { transform: rotate(360deg); } }
+.simx-device[data-look="c"] .cs-bob { display: inline-block; animation: cs-bob 2.6s cubic-bezier(.5,0,.5,1) infinite; animation-delay: calc(var(--d, 0) * -.5s); }
+.simx-device[data-look="c"] .cs-row { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid #23252e; min-height: 52px; }
+.simx-device[data-look="c"] .cs-row:last-child { border-bottom: 0; }
+.simx-device[data-look="c"] .cs-tile-c .cs-row { border-color: var(--tline); }
+.simx-device[data-look="c"] .cs-row-hit { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; border: 0; background: none; color: inherit; text-align: left; padding: 0; cursor: pointer; font: inherit; min-height: 44px; border-radius: 12px; }
+.simx-device[data-look="c"] .cs-row-click:hover .cs-row-title { text-decoration: underline; text-underline-offset: 3px; }
+.simx-device[data-look="c"] .cs-row-lead { flex: none; display: inline-grid; place-items: center; }
+.simx-device[data-look="c"] .cs-row-lead > .cs-icbox { width: 38px; height: 38px; border-radius: 13px; background: #262833; display: grid; place-items: center; color: #c7d7ff; }
+.simx-device[data-look="c"] .cs-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.simx-device[data-look="c"] .cs-row-title { font: 600 14.5px var(--body); overflow-wrap: anywhere; }
+.simx-device[data-look="c"] .cs-row-sub { font-size: 13px; color: var(--mut); overflow-wrap: anywhere; }
+.simx-device[data-look="c"] .cs-tile-c .cs-row-sub { color: var(--ink2); }
+.simx-device[data-look="c"] .cs-row-right { flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.simx-device[data-look="c"] .cs-icbox { width: 38px; height: 38px; border-radius: 13px; background: #262833; display: inline-grid; place-items: center; color: #c7d7ff; flex: none; }
+.simx-device[data-look="c"] .cs-tile-c .cs-icbox { background: var(--glass); color: var(--ink); }
+
+/* pages */
+.simx-device[data-look="c"] .cs-page { padding: 6px 26px 34px; display: flex; flex-direction: column; gap: 16px; min-height: 100%; }
+.simx-device[data-look="c"] .cs-phead { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding-top: 6px; animation: cs-rise .5s var(--ease) both; }
+.simx-device[data-look="c"] .cs-phead-t { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 3px; }
+.simx-device[data-look="c"] .cs-phead h1 { margin: 0; font: 700 34px/1.05 var(--disp); letter-spacing: -1px; }
+.simx-device[data-look="c"] .cs-psub { margin: 2px 0 0; color: var(--mut); font-size: 14.5px; }
+.simx-device[data-look="c"] .cs-phead-a { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.simx-device[data-look="c"] .cs-pbody { display: flex; flex-direction: column; gap: 16px; }
+.simx-device[data-look="c"] .cs-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.simx-device[data-look="c"] .cs-span2 { grid-column: span 2; }
+.simx-device[data-look="c"] .cs-phone .cs-page, .simx-device[data-look="c"] .cs-docked .cs-page { padding: 8px 14px 24px; gap: 12px; }
+.simx-device[data-look="c"] .cs-phone .cs-phead h1, .simx-device[data-look="c"] .cs-docked .cs-phead h1 { font-size: 27px; }
+.simx-device[data-look="c"] .cs-phone .cs-grid, .simx-device[data-look="c"] .cs-docked .cs-grid { grid-template-columns: 1fr; gap: 12px; }
+.simx-device[data-look="c"] .cs-phone .cs-span2, .simx-device[data-look="c"] .cs-docked .cs-span2 { grid-column: auto; }
+.simx-device[data-look="c"] .cs-phone .cs-tile, .simx-device[data-look="c"] .cs-docked .cs-tile { border-radius: 24px; padding: 18px; }
+
+/* settings shell */
+.simx-device[data-look="c"] .cs-set { display: flex; min-height: 100%; }
+.simx-device[data-look="c"] .cs-setrail { width: 236px; flex: none; padding: 10px 10px 30px 22px; display: flex; flex-direction: column; gap: 14px; position: sticky; top: 0; align-self: flex-start; max-height: 100%; overflow: auto; }
+.simx-device[data-look="c"] .cs-setsec { display: flex; flex-direction: column; gap: 1px; }
+.simx-device[data-look="c"] .cs-setsec-h { display: flex; align-items: center; gap: 7px; font: 700 11.5px var(--body); letter-spacing: 1.2px; text-transform: uppercase; color: var(--mut); padding: 4px 10px; }
+.simx-device[data-look="c"] .cs-setlink { padding: 7px 10px 7px 32px; border-radius: 11px; color: #c9cbd6; text-decoration: none; font: 500 13.5px var(--body); }
+.simx-device[data-look="c"] .cs-setlink:hover { background: #17181e; color: #fff; }
+.simx-device[data-look="c"] .cs-setlink.on { background: #262833; color: #fff; font-weight: 600; }
+.simx-device[data-look="c"] .cs-setmain { flex: 1; min-width: 0; padding: 6px 26px 34px 14px; display: flex; flex-direction: column; gap: 16px; }
+.simx-device[data-look="c"] .cs-set-phone .cs-setmain { padding: 8px 14px 24px; gap: 12px; }
+.simx-device[data-look="c"] .cs-setgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.simx-device[data-look="c"] .cs-setgrid-1, .simx-device[data-look="c"] .cs-set-phone .cs-setgrid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.simx-device[data-look="c"] .cs-set-phone .cs-span2 { grid-column: auto; }
+.simx-device[data-look="c"] .cs-stile { animation-delay: 60ms; }
+.simx-device[data-look="c"] .cs-stile-h { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+.simx-device[data-look="c"] .cs-stile-h > div { flex: 1; min-width: 0; }
+.simx-device[data-look="c"] .cs-stile-h h2 { font: 700 19px var(--disp); letter-spacing: -.3px; }
+.simx-device[data-look="c"] .cs-stile-sub { margin: 3px 0 0 !important; color: var(--mut); font-size: 13.5px; }
+.simx-device[data-look="c"] .cs-tile-c .cs-stile-sub { color: var(--ink2); }
+.simx-device[data-look="c"] .cs-stile-ic { width: 38px; height: 38px; border-radius: 13px; background: #262833; display: grid; place-items: center; color: #c7d7ff; flex: none; }
+.simx-device[data-look="c"] .cs-tile-c .cs-stile-ic { background: var(--glass); color: var(--ink); }
+.simx-device[data-look="c"] .cs-stile-r { flex: none; display: flex; gap: 8px; align-items: center; }
+.simx-device[data-look="c"] .cs-askc { margin: 4px 0 0; color: var(--mut); font-size: 13.5px; display: flex; align-items: center; gap: 6px; }
+.simx-device[data-look="c"] .cs-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+.simx-device[data-look="c"] .cs-mt { margin-top: 12px; }
+.simx-device[data-look="c"] .cs-muted { color: var(--mut); }
+.simx-device[data-look="c"] .cs-tile-c .cs-muted { color: var(--ink2); }
+.simx-device[data-look="c"] .cs-small { font-size: 12.5px; }
+.simx-device[data-look="c"] .cs-mono { font-family: var(--mono); }
+.simx-device[data-look="c"] .cs-note { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 14px; background: #1e2028; color: #d4d6e0; font-size: 13.5px; }
+.simx-device[data-look="c"] .cs-note-amber { background: rgba(255,178,62,.12); color: #ffd9a0; }
+.simx-device[data-look="c"] .cs-note-red { background: rgba(255,90,106,.13); color: #ffb3bb; }
+.simx-device[data-look="c"] .cs-note-ok { background: rgba(111,227,165,.12); color: #a7f3c9; }
+.simx-device[data-look="c"] .cs-tile-c .cs-note { background: var(--glass); color: var(--ink); }
+.simx-device[data-look="c"] .cs-list { list-style: none; margin: 0; padding: 0; }
+.simx-device[data-look="c"] .sim-generic-note { color: var(--mut); }
+@media (prefers-reduced-motion: reduce) { .simx-device[data-look="c"] *, .simx-device[data-look="c"] *::before, .simx-device[data-look="c"] *::after { animation: none !important; transition: none !important; } }
+html[data-reduced-motion="on"] .simx-device[data-look="c"] *, html[data-reduced-motion="on"] .simx-device[data-look="c"] *::before, html[data-reduced-motion="on"] .simx-device[data-look="c"] *::after { animation: none !important; transition: none !important; }
+html[data-reduced-motion="on"] .simx-device[data-look="c"] .sim-holding::after { animation: sim-hold .6s linear forwards !important; }
+html[data-reduced-motion="on"] .simx-device[data-look="c"] .cs-slide.sim-holding .cs-knob { transition: left .6s linear !important; }
+@media (prefers-reduced-motion: reduce) { .simx-device[data-look="c"] .sim-holding::after { animation: sim-hold .6s linear forwards !important; } .simx-device[data-look="c"] .cs-slide.sim-holding .cs-knob { transition: left .6s linear !important; } }
+/* QA: ghost buttons and pressed-choice tags inside bot-coloured tiles keep the tile's ink */
+.simx-device[data-look="c"] .cs-tile-c .cs-btn-ghost { color: var(--ink); box-shadow: inset 0 0 0 1px var(--tline); }
+.simx-device[data-look="c"] .cs-tile-c .cs-btn-ghost:hover { background: var(--glass); }
+.simx-device[data-look="c"] .cs-tile-c .cs-choicei[aria-pressed="true"] .cs-tag { background: transparent; color: var(--solid-ink); box-shadow: inset 0 0 0 1px currentColor; }
+.simx-device[data-look="c"] .cs-dials .cs-kv div { justify-content: flex-start; }
+.simx-device[data-look="c"] .cs-dials .cs-kv dt { flex: 0 0 44px; font-variant-numeric: tabular-nums; }
+.simx-device[data-look="c"] .cs-dials .cs-kv dd { text-align: left; font-weight: 500; }

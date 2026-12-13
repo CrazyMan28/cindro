@@ -1,0 +1,716 @@
+# Cindro app: design
+
+*React + Tauri 2 app in `app/` · Windows, Linux, Android · dark-first*
+
+This document sets the design system, information architecture, screens, motion, anticipation patterns and key flows for the new app. It is based on the winning "spatial workspace" direction, with the ideas the review panel chose grafted in from the two runner-up directions. It was written from features only: the daemon protocol, docs, non-UI native code and the product plan. No QML or Compose screen code was used.
+
+> **Rule 0: a whole new app.** Style, layout, animation, GUI and interactions are all new. Nothing visual comes from the QML or Compose apps, and the app does **not** use `design/tokens.json`. §1–§7 (surfaces, layout, visual system, components, screens and motion) are rewritten to the option the user picks in F00. Until then the values below are placeholders and must not be built. §8–§12 (anticipation, glossary, flows as behaviour, accessibility, decisions) stay. FEATURES.md is the scope and PLAN.md is the build order.
+
+## Contents
+
+0. North star and rules
+1. Surface vocabulary
+2. Information architecture (feature to surface)
+3. Navigation and layout math
+4. Visual system (tokens)
+5. Components
+6. Screens
+7. Motion language
+8. Anticipation and feedback
+9. Plain-words glossary
+10. Key flows
+11. Accessibility
+12. Doc-conflict decisions
+
+---
+
+## 0. North star and rules
+
+**North star.** Home is a calm room where your bots live as faces. A **Now** surface shows what is happening and what comes next. Every piece of real work opens as a **focused full-screen flow**: a chat, a bot's computer, a coding session, an approval. The thing you touched carries you there as a **shared element**: a face becomes the chat header, a job card becomes the live terminal, a computer thumbnail becomes the live desktop. Nothing pops in from nowhere, and every move can be reversed exactly.
+
+**Seven rules** (each one is enforced by a test or lint rule; see ARCHITECTURE.md §9):
+
+1. **Truthful.** Faces and status lines show only states from real daemon signals (`design/face-spec.json` → `truthfulStates`, first match wins). Sample data is never shown, not even while loading.
+2. **Anticipatory.** The app shows what is about to happen before it happens, using only real pre-signals. Examples: countdowns, "If you approve…" previews, a "Coming up" list, ghost cards created from real events, and "This will: …" lines on committing buttons.
+3. **Plain words.** One main button per card. Advanced options sit behind one **More**. Simple mode shows no ids, no JSON and no internal names (§9 glossary, enforced by lint).
+4. **Zero dead ends.** Every empty, error or missing-step state carries an action in place: a secure card, a paste box, or a "Set it up" button. Nothing says "go to Settings" without taking you there. Nothing tells the user to run a command.
+5. **One look everywhere.** The compact layout (under 600 px) is the same on Android and in the desktop Dock.
+6. **Every card has a Settings row and every Settings row has a card.** Each Settings panel ends with **Ask Cindro instead**, which pre-fills the executive's composer.
+7. **Calm.** At most one animated attention cue on screen at a time (for example the amber ring pulse). Colour comes only from bots and semantic states.
+
+---
+
+## 1. Surface vocabulary
+
+| Code | Surface | Component root |
+|---|---|---|
+| **SH.Spine** | Desktop left nav, 64 px | `<Spine>` |
+| **SH.Tabs** | Compact bottom tabs, 64 dp: Home · Bots · Inbox · More | `<TabBar>` |
+| **SH.Title** | Title bar, 40 px: connection pill, latency, device dots, **Now pill**, mode chip, STOP | `<TitleBar>`, `<ConnectionPill>`, `<NowPill>`, `<ModeChip>`, `<StopButton>` |
+| **SH.Rail** | Activity rail with Now / Coming up / Devices (side slot on Home, Bots, Inbox); on other screens the **Now sheet** | `<ActivityRail>`, `<NowSheet>` |
+| **SH.Lens** | Ctrl K / Search: search, quick switch and commands | `<Lens>` |
+| **SH.Toast** | Toasts and undo bar | `<Toaster>` |
+| **W0 Wake** | Boot animation | `<Wake>` |
+| **W1 Connect** | First-run connection: local, find server, pair, install mode, what bots may use | `<ConnectFlow>` |
+| **H Home** | The room: greeting, Needs you, faces, Handled, briefing, apps gallery, devices | `<Home>` |
+| **B Bots** | Pinned faces row, then the chat list (one row per bot), with subagents nested | `<BotsIndex>` |
+| **C Chat** | A bot's space: header face, TodayStrip (executive only), thread, status line, composer, inline cards | `<BotSpace>` |
+| **C.Panel** | Bot panel: Activity · Tasks · Library (side slot on desktop, sheet on compact) | `<BotPanel>` |
+| **ST Stage** | Full-window big views: Computer · App · Code · Browser · Canvas · Replay | `<Stage>` |
+| **I Inbox** | Needs you · Updates · Messages & calls (Captures is a filter) | `<Inbox>` |
+| **K Call** | Call screen (full screen on Android, floating call pill window on desktop) and screening card | `<CallScreen>`, `<ScreeningCard>` |
+| **V Voice** | Voice orb (push to talk / hands-free) and Summon panel | `<VoiceOrb>`, `<Summon>` |
+| **SET** | Settings **sheet inside the main window**: You · Bots · Connections · Permissions · Vault · Usage & updates | `<SettingsSheet>` |
+| **OV** | Overlays: Driving overlay, consent prompt, lock gate, device sheet, approval sheet, identity-changed block | `<DrivingOverlay>`, `<ConsentPrompt>`, `<LockGate>`, `<DeviceSheet>`, `<ApprovalSheet>` |
+| **AN** | Android native surfaces: notifications, lock-screen approval activity, home widgets, Quick Settings tile, share target, foreground service | Kotlin plugins |
+| **BG** | Headless: protocol clients, outbox, heartbeat, judge runner, sync loop | `src/protocol/*`, Rust/Kotlin |
+
+---
+
+## 2. Information architecture (feature to surface)
+
+FEATURES.md lists every item with its surface. The rules behind the mapping:
+
+| Feature family | Lives in |
+|---|---|
+| Talking to a bot, tasks, approvals, questions, cards, diffs, attachments, plan mode, co-worker mode | **C Chat** (inline cards) |
+| What is happening now and next across bots | **Now** (rail or sheet), ActivityLine next to every face |
+| Live computers, terminals, apps, browser, canvas, replay | **ST Stage**, entered from cards or the panel |
+| A bot's tasks, memory, skills, files, notes, action history, computer thumbnail, app | **C.Panel** |
+| Things waiting on you, briefs, alerts, reviews, phone messages, calls, captures | **I Inbox** |
+| Configuration | **SET**, plus the matching chat card |
+| Security posture and STOP | **SET › Permissions**, STOP in the title bar (More › STOP tile on Android) |
+| Calls | **K Call**, Inbox › Messages & calls, SET › Connections › Phone calls |
+| Phone-only native (lock-screen approval, widgets, QS tile, share target) | **AN** |
+
+Inbox has **three segments**, not six:
+
+| Segment | Contains | Filters |
+|---|---|---|
+| **Needs you** | Approvals, questions, Proxmox questions, conflicts that need a choice | By bot |
+| **Updates** | Briefs, alerts, proactive items, reviews (proposed memory or skill writes), handled receipts | Briefs · Alerts · Reviews |
+| **Messages & calls** | Inbox threads, phone messages, missed calls, call recents, captures | Messages · Calls · **Captures** |
+
+Settings has six sections (§6.12). Each row uses the §9 glossary.
+
+---
+
+## 3. Navigation and layout math
+
+### 3.1 Breakpoints (window width, in every mode)
+
+| Class | Width | Layout |
+|---|---|---|
+| compact | < 600 | Bottom tabs, single column, panel and Now as sheets (identical to Android) |
+| medium | 600–1023 | Spine (64), one center column, side slot as an overlay sheet from the right (360) |
+| expanded | 1024–1439 | Spine 64 + center (min 640, content max 760) + side slot 320 |
+| large | ≥ 1440 | Spine 64 + chat list column 280 (in Chat only) + center (min 640) + side slot 360 |
+
+**The widths add up.** At 1024: 64 + 640 + 320 = 1024. At 1280: 64 + 896 + 320 = 1280 (the 760 content column is centred in 896). At 1440 in a chat: 64 + 280 + 736 + 360 = 1440. Below 1440 the chat list is reached with the header back chevron or Ctrl K. There is never a fourth column. A layout unit test asserts these sums (F09).
+
+### 3.2 Desktop expanded
+
+```
+┌Title 40 ─ [● cindro-core · 23 ms] [laptop● phone●]  [◉ Atlas · Reading CI logs · 0:12 ▾]  [School ▾] [■ STOP] ┐
+│Spine│                Center (fluid, content max 760)                                │ Side slot 320/360 │
+│ 64  │  Home / Bots / Inbox / Chat                                                   │ Home/Bots/Inbox:  │
+│ ⌂   │                                                                               │   Activity rail   │
+│ ◉◉◉ │                                                                               │ Chat: Bot panel   │
+│ ✉ 3 │                                                                               │                   │
+│ ⌕   │                                                                               │                   │
+│ ⚙   │                                                                               │                   │
+└─────┴───────────────────────────────────────────────────────────────────────────────┴───────────────────┘
+```
+
+- **Spine (64 px).** Home, Bots, Inbox (amber count), Search (opens Lens), Settings pinned at the bottom. Below Bots sit up to 5 **pinned faces** (32 px) with live state rings. Clicking one opens that bot's chat (shared element #2).
+- **Side slot.** It has one job per screen, to fix the "two competing right-side concepts" problem. On **Home, Bots and Inbox** it holds the **Activity rail** (Now · Coming up · Devices). In **Chat** it holds the **Bot panel**. In Chat, Now is one click away through the title bar **Now pill**, which opens the **Now sheet** as a 360 px popover sheet under the pill. The slot collapses (`]` key or chevron) to a 56 px face column: active bots' faces with progress rings, plus amber dots for "needs you".
+- **Now pill** (title bar, shown whenever any work runs or anything needs you): the face (20), the top `selectActivity()` line and a timer. Amber when the top item needs you. The same component is the compact Now pill.
+- **Stage** takes the whole window except the title bar. The Spine becomes a top-left **Close** button (Esc). Stage tabs (Computer · App · Code · Browser) sit top-centre when a bot has more than one.
+- **Settings** is an in-window sheet (§6.12) with a shared element from the gear. It is never a second OS window, so there is no second socket.
+
+### 3.3 Desktop compact modes
+
+| Mode | Size | Layout |
+|---|---|---|
+| **Dock** (Linux layer-shell right edge, exclusive zone 540; Windows "Dock to edge") | 540 × full height | Exactly the compact layout: faces row (44 px faces), chat, status line, composer, bottom tabs, Now pill above the tabs |
+| **Summon** (Win+Space, `--voice`, KDE applet) | 640 × 420 glass panel centred on the active monitor | Executive face (96) + voice orb + one input. The answer streams in the panel. **Open in Cindro** morphs the panel into the full window (shared element: panel → chat column). Esc hides. |
+| **Pop-out card** | Content-sized, always on top, frameless | One live card with a 28 px drag strip and a close button |
+| **Hide** | — | Brought back by the tray (Windows) or `--toggle` (Linux) |
+
+Summon and pop-out windows are separate Tauri windows. They do **not** open sockets of their own: every window shares the one Core connection that the Rust core owns, and they send UI intents (for example "open this chat in the main window") over the window bridge (ARCHITECTURE.md §6.4).
+
+### 3.4 Android (same look as compact)
+
+- **Bottom tabs** (64 dp + gesture inset): Home · Bots · Inbox · More. More holds Search, Settings, Devices, Help and a red **STOP** tile at the top.
+- **Now pill**: a 40 dp floating capsule 8 dp above the tabs whenever work runs or anything needs you. Dragging it up opens the **Now sheet** (detents 40 dp / 50% / 92%).
+- **Chat** is full screen. The header face opens the **Bot panel** as a bottom sheet (radius 28). Stage is full screen, rotates to landscape and goes immersive. Predictive back scrubs the reverse shared-element animation.
+- **Entry points**: notifications (deep links), the "Talk to Cindro" Quick Settings tile → V, the assistant gesture → V sheet, the share target → Inbox › Captures with a "Send to…" bot picker, and home widgets.
+
+### 3.5 Keys (desktop)
+
+| Key | Action |
+|---|---|
+| Ctrl K | Lens |
+| Ctrl N | New message to the executive |
+| Ctrl 1–5 | Pinned bots |
+| Ctrl . | Stop the current turn (shows "Stopping…"; no confirmation, because stopping is always safe and resumable by typing) |
+| Hold Ctrl Shift . for 600 ms | **STOP everything**. A hold ring fills around the STOP button; releasing early cancels. |
+| Esc | Closes the top layer only. **Never stops a turn.** The one exception is the real-screen Driving overlay, where Esc cancels the take-over, because that is the safety contract. |
+| Hold Ctrl Shift M | In-app push to talk (Win+Space is the global hotkey) |
+| `/` in composer | Slash menu |
+| Tab on an intent ghost chip | Opens the suggested card |
+| `]` | Collapse or expand the side slot |
+| `?` in Lens | Shortcut list |
+
+No action is bound to paste-like chords (Ctrl V, Ctrl Shift V, Ctrl Insert, Shift Insert).
+
+---
+
+## 4. Visual system
+
+**Superseded by Rule 0.** The values in this section came from `design/tokens.json`, the QML palette, and are replaced by the F00 pick. All values come from the app's own `app/design/tokens.json`. Its generator writes `app/src/design/tokens.css` and `tokens.ts`, and CI runs `--check`. Nothing is hard-coded in the app.
+
+### 4.1 Colour
+
+| Role | Dark | Light | Use |
+|---|---|---|---|
+| `--bg` | #000000 | #f6f7fa | Canvas, Home room |
+| `--s1` | #09090a | #ffffff | Rail, Spine, list rows |
+| `--s2` | #101012 | #edf0f5 | Cards (e2) |
+| `--s3` | #17171a | #e4e8ef | Raised cards, sheets, composer |
+| `--s4` | #1f1f23 | #dce1ea | Hover/pressed fill, input wells |
+| `--line` | #1c1c20 | #d9dee7 | Hairlines |
+| `--line2` | #2a2a2f | #bdc5d2 | Focused/active borders |
+| `--fg` | #ededef | #1a2130 | Primary text |
+| `--mut` | #8d8d95 | #50596c | Secondary text |
+| `--faint` | #777780 | #616d82 | Meta, **only on bg/s1/s2** (lint-enforced) |
+| `--needs-you` | #f5a524 (dim #1ff5a524) | #9e5607 (dim #1fba6c12) | Approvals, questions |
+| `--failed` | #ff5a5f (dim #1fff5a5f) | #b1283c (dim #1fc03449) | Errors, STOP |
+| `--verified` | #3ddc97 (dim #1f3ddc97) | #11734f (dim #1f18855e) | Done, connected |
+| `--info` | #6aa8ff (dim #1f6aa8ff) | #2559b3 (dim #1f3164ba) | Links, focus ring |
+| `--face-ink` | #141416 | #141416 | Eyes and mouth |
+| `--blush` / `--heart` | #ff6b9a / #ff3b6b | same | Face expressions only |
+| Bot palette | #f4f4f5 #ff9f1c #3b82f6 #a855f7 #22c55e #2dd4bf #c0763a #ef4444 #facc15 #f472b6 | same | **Only** faces, the bot's aura, its state ring and its selection tint. Never text in light mode; in light mode a bot colour sits on a fill with a `--line2` border. |
+
+Tints: fill α 0.12, border α 0.30, danger border α 0.35, scrim α 0.60 (sheet α 0.55), blur 10, glass blur 12. The **bot aura** is a radial gradient of the bot colour at α 0.12, 120 px radius, behind faces of 64 px or more. It is the only decorative colour on Home. **Send and primary buttons never take a bot colour**: the primary is `--fg` on `--s4` in dark (inverted in light), so the main action looks the same everywhere.
+
+### 4.2 Type (Geist / Geist Mono, bundled from `design/fonts`, OFL)
+
+| Token | Size / weight / tracking / line | Use |
+|---|---|---|
+| `display` (new) | 40 / 600 / -1.2 / 1.1 | Home greeting, Wake name, device code letters (mono) |
+| `h1` | 26 / 600 / -0.65 / 1.2 | Screen and Stage titles |
+| `h2` | 15 / 600 / 0 / 1.3 | Card titles, section heads |
+| `label` | 12 / 500 / 0.84 / 1.3, caps | Rail group labels (NOW, COMING UP) |
+| `body` | 14 / 400 / 0 / 1.55 (16 on compact) | Messages |
+| `small` | 12.5 / 400 / 0 / 1.45 | Card body, secondary rows |
+| `meta` | 11 / 400 / 0 / 1.3 | Timestamps, model chip |
+| `chip` | 11.5 / 500 / 0 / 1.2 | Reply and state chips |
+| `button` / `buttonSm` | 13 / 500 · 12 / 500 | Buttons |
+| `mono` | 11.5 / 400 / 0 / 1.5 | Tool output, terminals |
+| `status` | 13 / 400 / 0 / 1.3 | Status line, ActivityLine |
+| `timer` | 12 / 400, tabular | Every timer and countdown |
+
+Android honours the system font scale up to 200%. Desktop zoom is 80–200% (Ctrl +/−). At 150% and above, the rail stacks under the content and chips wrap. Text never clips.
+
+### 4.3 Space, radii, targets
+
+- **Space:** 4 · 8 · 12 · 16 · 24 · 32, plus `row` 14 (row vertical padding) and `thread` 18 (gap between messages). Card padding 16, Stage gutters 24, Home section gap 32.
+- **Radii:** `r1` 8 (inputs, small chips), `r2` 12 (buttons, job cards), `r3` 18 (bubbles, cards), `tile` 16, `modal` 20, `sheet` 28 (top corners), `pill` 999.
+- **Targets:** 44 px on desktop, 48 dp on Android, with at least 8 px between targets.
+
+### 4.4 Elevation
+
+Dark mode builds elevation from surface steps; light mode uses shadows.
+
+| Level | Dark | Light | Used by |
+|---|---|---|---|
+| e0 | `--bg` | `--bg` | Room |
+| e1 | `--s1` + `--line` | `--s1` + `0 1px 2px rgba(16,24,40,.04)` | Spine, rail, rows |
+| e2 | `--s2` + `--line` + inset top `rgba(255,255,255,.03)` | `--s1` + `0 2px 8px rgba(16,24,40,.06)` | Cards |
+| e3 | `--s3` + `--line2` + `0 8px 24px rgba(0,0,0,.5)` | `--s1` + `0 8px 24px rgba(16,24,40,.10)` | Raised cards, composer, popovers |
+| e4 | `--s3` + `--line2` + `0 24px 64px rgba(0,0,0,.6)` + scrim .60 | `0 24px 64px rgba(16,24,40,.16)` + scrim | Sheets, Settings, Lens, Approval sheet |
+| glass | `--s2` α .72 + blur 12 | `--s1` α .78 + blur 12 | Summon, Now pill, Driving banner |
+
+**Glass capability probe:** at start-up the app times one `backdrop-filter` frame (on WebKitGTK software paths and low-end Android WebView). If the frame takes longer than 8 ms, or the Rust side reports software rendering, `data-glass="off"` swaps glass for opaque e3. The probe result is cached per device and can be overridden in You › Look › "Reduce transparency".
+
+### 4.5 Icons
+
+- Faces are the main icons: every bot, notification, toast and approval carries its face. No emoji.
+- Line icons are **Lucide** (ISC): stroke 1.5, 24 grid, rendered at 16/20/24, round caps, `currentColor`. A filled variant is used only for the active nav item.
+- A fixed glossary of about 40 icons lives in `icons.ts`, for example terminal = coding task, monitor = computer, phone = calls, shield = Permissions, key-round = Vault, plug = Connections, sparkles = skills.
+- State glyphs are always paired with text: ✓ done, ! needs you, × failed, ◌ waiting.
+
+---
+
+## 5. Components (primitives and patterns)
+
+All primitives wrap Radix where a11y behaviour matters (Dialog, Popover, Tabs, Switch, Toggle Group, Tooltip, Scroll Area, Dropdown Menu). Each has a test file written first.
+
+| Component | Contract |
+|---|---|
+| `<Button variant="primary|secondary|quiet|danger" footnote?>` | One primary per card (lint). An optional `footnote` renders a static "what happens next" line under the button in `small`/`--mut`. |
+| `<CommitButton effect="…">` | For any committing control. Shows **This will: …** on hover, focus or long-press, and inline on compact (for example "This will: stop 3 tasks, pause 2 routines, deny 1 pending OK"). The effect text is computed from the store. |
+| `<HoldButton holdMs=600>` | STOP everything. A ring fills clockwise in `--failed` during the hold; releasing early cancels. Keyboard equivalent: hold Ctrl Shift . |
+| `<Toggle3>` | Off · On · **Waiting for your fingerprint** (amber half fill, phone glyph). The third state comes from `needs_approval` responses and lands on `security.configuration_applied`. |
+| `<EmptyState action>` / `<ErrorState action>` | The `action` prop is **required** (TypeScript type plus lint). The error copy says what happened, why, and one fix. |
+| `<Skeleton>` | Shows only after **150 ms** and stays at least **300 ms**. Copies the final shape. Shimmers at 1600 ms (static under reduced motion). After 8 s: "Still loading · cindro-core is slow" with Retry. |
+| `<Face size state botId>` | SVG from face-spec. `role="img"` with a label like "Atlas, working: Reading CI logs". |
+| `<ActivityLine botId>` | Text from `selectActivity(botId)` plus a timer driven by the shared clock. |
+| `<StatusLine sessionId>` | Above the composer: face 20 · line · tabular timer · **Stop**. Tap opens the task (Detailed) or jumps to the card. |
+| `<CardRegistry>` | Maps (event kind, card_type, setup kind) to a component. Each card is a **pure function of (event, store slice)**, so Replay and Detailed come for free. Unknown kinds render `<NoticeCard>` ("Atlas sent something this app can't show yet", with Copy details in Detailed). |
+| `<NextLane steps>` | A checklist strip on multi-step cards (pair, sign-in, calls setup, laptop check): ✓ done, ● current, ◌ next, each with an in-place fix. |
+| `<SecureField>` | Masked input. The value is held only in a ref (never React state, never the store), sent straight to Core, then zeroed. `FLAG_SECURE` is set while it is focused on Android. Excluded from `--log-ui`, telemetry and the redaction-checked logger. |
+| `<CopyButton>` | On every message, tool output and code block. Copies the full text even when the screen caps at 12k characters. |
+| `<IntentChip>` | A ghost chip above the composer (for example "↵ Open phone setup card"). Tab or tap opens it. Matched locally from a fixed intent table, never from the model. |
+| `<AskCindro panel>` | Footer link at the bottom of every Settings panel. It closes Settings and pre-fills the executive's composer ("Help me with Permissions: "). |
+| `<HostOnlyNote>` | The single "About this device" explanation for hidden host-only rows. |
+| `<ReceiptPill>` | A one-line collapsed state for resolved cards: "Approved once · by your phone · 10:42", "Done · 121 GB free · 0:08", "Stopped". |
+
+---
+
+## 6. Screens
+
+Each screen lists its anatomy, data, states and motion. Every empty or error state names its action.
+
+### 6.1 W0 Wake
+
+- **Timeline (2–4 s):**
+  - 0 ms: black screen.
+  - 0–600 ms: a 4 px point of light breathes.
+  - 600–1000 ms: it swells into the executive's face (`spring.glide`).
+  - Eyes open from a line (110 ms) and blink once.
+  - 24 particles burst in the bot colour (700 ms, a single event); the glow settles (glow 3200, a single cycle).
+  - Status lines from `status.get{boot:true}` stream in with a 40 ms stagger, for example "cindro-core reachable ✓", "2 devices online", "Memory loaded", "1 thing needs you".
+  - The face glides to Home (or to the executive's chat during onboarding).
+- **States:** no Core found → the last line turns amber ("No Cindro Core on this computer yet") and W1 starts. Any key or tap skips. `ui.prefs.boot=false` turns Wake off. Reduced motion → a 300 ms fade with plain text lines.
+
+### 6.2 W1 Connect
+
+- **Linux with a local daemon:** connects silently with the admin token, and the screen is skipped.
+- **Windows step 0:** "Where should Cindro run?" with two 160 px tiles, **On this PC** and **Connect to my Cindro Core**. Each carries a footnote ("Runs everything on this computer" / "Uses your server; this PC just connects").
+- **Connect path:**
+  1. **Find my server.** Tailscale peers, reachable first, each with a probe dot. Empty state: "Tailscale isn't signed in" with **Open Tailscale**; "Tailscale isn't installed" with **Get Tailscale**.
+  2. **Type the address**, then a 6-digit code (6 boxes, auto-advance, paste-friendly). The pairing countdown ring is shown when the code came from a QR.
+  3. **What may bots use on this computer?** Files / isolated desktop / Claude Code / real screen (ask · never), pre-filled from `lend-defaults.ini`. Each toggle has a "This will:" line.
+- **Identity changed (desktop):** a blocking card "Your server's identity changed. For your safety Cindro won't connect until you pair again." with **Pair again** and **Forget this server**.
+
+### 6.3 H Home
+
+- **Order** (sections rise with a 40 ms stagger):
+  1. Executive face (96, aura), greeting in `display` ("Good morning, Sam"), date, time and mode, and "2 things need you. The rest is handled on cindro-core."
+  2. **Needs you**: approval and question cards in compact form; tapping one scrolls to it in its chat.
+  3. **Faces**: every bot as a 64 px face with its ActivityLine and state word.
+  4. **Handled just now**: receipts from the last 12 h.
+  5. **Briefing** card with Reply and Open today's plan.
+  6. **Apps your team built** gallery (tiles 16 radius → ST.App).
+  7. **Devices**: server, laptop and phone, each online or down, with lent tools (on / asks / off / paused) and work waiting.
+- **Rail:** Now · Coming up · Devices.
+- **Detailed** adds activity by bot, the command center and system stats for this computer (sparklines).
+- **Setup not finished:** a "Finish setting up · 3 left" card at the top with **Continue**.
+- **Data:** `home.summary` (primary), `status.get`, `devices.overview`, `bots.list`, `approval.list`, `question.list`, `briefing.get`, `jobs.list{active_only}`, `proactive.items.list`.
+- **Offline:** the cached Home is shown with "From 3 min ago" and a banner "cindro-core isn't reachable · Reconnecting in 4 s · Retry now".
+
+### 6.4 B Bots
+
+- **Pinned faces row** (56 dp / 44 px in Dock), horizontally scrollable, with drag to reorder (pins sync in `ui.prefs.pins`).
+- **Chat list**: one row per bot (never twice). Each row shows the face (32), name, ActivityLine or last line, time, and an amber dot when it needs you. Subagents nest under their parent with a `✦ n` badge, and finished ones drop out. A **Hire a bot** tile sits at the end (starts the `bots.propose` card in the executive's chat). **Pages** lists custom manifest pages below a divider (Detailed only).
+- **Prefetch:** 120 ms hover or pointerdown on a row pre-warms `session.history` and `bots.panel`.
+- **Empty:** "Only your executive so far" with **Hire a bot**.
+
+### 6.5 C Chat
+
+- **Header (56):** face (32, shared element), name, ActivityLine, model chip (the real running model; tapping it explains fallbacks), the speaker toggle (speak replies) and a `⋯` menu (Replay, folder for this chat, switch Brain, goals, delete chat, Detail level for this screen).
+- **TodayStrip** (executive chat only, collapsible, remembered): a one-line summary "2 need you · brief at 7:30 · 3 tasks running". It expands to the Home summary. It is not a substitute for Home.
+- **SetupProgress** (during onboarding): dots for You · Brain · Phone · Laptop · Connections. The current one is a 24 px pill; finished ones are green.
+- **Thread** (`role="log"`): messages (bubble radius 18, `thread` 18 gap). `<ThinkingBlock>`, inline cards from the registry, `<JobCard>`s, `<ReplyChips>`, attachments, diffs (Stage, Revert, Commit, Open PR on host). The `<TodoCard>` is pinned at the top while active. "Load earlier" pages 60 at a time. Messages show at most 12k characters on screen, with Copy for the full text.
+- **Simple vs Detailed:** Simple shows messages, approvals, errors, the status line and chips. Detailed adds tool calls (args and results), steps, `aside` text, policy decisions, routing, timings, model/provider, token usage and evidence links. Switching keeps the scroll anchor on the same message (lossless; nothing is re-fetched).
+- **Status line + composer:**
+  - The composer is an e3 well with radius 18, auto-growing to 8 lines.
+  - Left: attach and mode pill (Chat · Plan · Build · Co-worker).
+  - Right: mic, then **Send** and **Stop** side by side. Stop shows only while a turn runs and never replaces Send. While a turn runs, Send becomes **Queue** (icon and label change, colour does not), and a queued chip says "Will send after this step".
+  - Attachment chips warn before sending ("Atlas's brain can't see images · Switch").
+  - Intent ghost chips and the `/` menu sit above the composer.
+- **Offline:** the bubble shows "Waiting to send · will send when cindro-core is back". The pill shows "Offline · 2 waiting".
+- **After `session.replayed`:** a "Caught up · 4 new" toast; tapping it scrolls to the first new item.
+
+### 6.6 C.Panel (bot panel)
+
+- **Head:** live face (80; press for a reaction), name, role, state, **Pin/Unpin**.
+- **Activity tab:**
+  - Suggestions (hideable; tapping one sends it as a message).
+  - **Computer** thumbnail (about 1 fps, 320 px) with Asleep / Awake / Working / You have control.
+  - **Its app** preview with Open big.
+  - **Now**.
+  - "Thinks with … on cindro-core" (Brains).
+  - **Coding on your laptop** ("1/2 running").
+  - **Call me**.
+  - **Action history** (with Cancel).
+- **Tasks tab:** tasks with state chips, objectives with progress, the Queue (queue a task now or later), Holds.
+- **Library tab:** Files (bot workspace and mobile roots; upload with the picker; sync status), Memory, Skills, Notes.
+- **Desktop:** the side slot (320/360). **Compact:** a bottom sheet from the header face (detents 50% / 92%).
+
+### 6.7 ST Stage
+
+The Stage is full window. It has a top bar (Close · bot face and title · tabs · More) and the content at 24 px gutters.
+
+- **Computer:** the live canvas (shared element #5; the same `<canvas>` is portalled so frames never stop). The execution location is labelled ("Atlas's server desktop" / "Isolated desktop on your laptop" / "Your real screen"). The glowing agent cursor shows. Controls: **Pause bot**, **Take the controls** / **Hand back**, an apps drawer, and the budget under More. Touch maps to coordinates on Android, and pinch zooms.
+- **Code:** an xterm view of the coding session, session tabs, the "Tell Claude Code something…" input, Allow/Deny for permission prompts, and Stop.
+- **Browser:** a screenshot view, nav bar (back, forward, reload, address), tabs, and click-by-reference.
+- **App:** a sandboxed iframe (isolated origin, no Cindro cookies or tokens), with a back stack for drill-down. Empty: "Atlas hasn't built its app yet" with **Ask Atlas to build it**.
+- **Canvas:** saved live cards, drag order, pop out.
+- **Replay:** a timeline scrubber, first / step / play / last, 0.5–4×. Cards are rendered by the same registry from the history.
+
+### 6.8 I Inbox
+
+Three segments (§2). The list has rows with face, source line, title, time and an amber dot. Each row opens its detail in place (expanding the card) or jumps to the chat card (shared element #10 pulse).
+
+- **Updates** rows carry chips: Later · Done · Not important · Always tell me · Mute sender.
+- **Messages & calls** includes the agent-phone threads (priority badges low/normal/urgent/critical, reply buttons, missed-call fallback cards with approve / deny / call again / mute 30 min, receipt cards), call recents with transcripts, a **Red alert** button (confirm sheet: "This will: wake every bot into a shared war room"), and group chat / conference starters.
+- **Captures** filter: items with provenance, status, routed bot and extracted info, plus Retry / Archive / Send to….
+- **Empty:** "Nothing needs you" with a receipt count and **See what was handled**.
+
+### 6.9 SH.Lens
+
+- A 640 px e4 sheet at top centre (full screen on compact). The input sits in front of grouped results: Chats, Bots, Memories, Skills, Tasks, Notes, Pages, Commands, Settings rows.
+- The coverage line is honest, for example "Searching chats, memories, skills, tasks and notes". It lists any source not yet searchable.
+- Arrow keys and Enter; `?` shows shortcuts.
+
+### 6.10 K Call
+
+- **Android incoming:** a full-screen activity over the lock screen, with the bot face (160) breathing in the bot colour, "Atlas is calling", the reason, and Accept / Reject (72 dp).
+- **In call:** a push-to-talk button (hold), the state label (ringing, listening, transcribing, thinking, speaking, waiting for you), a live transcript and live log drops, and End.
+- **Desktop:** a 360×120 floating call pill window with the same states and a mic and speaker picker.
+- **Screening card:** caller number, live transcript, **Take over** / **End**. An overlay and notification on Android; a slide-in on desktop.
+
+### 6.11 V Voice and Summon
+
+- **Orb:** 160 px. Its scale follows the mic RMS (0.95–1.15). Captions rise under it.
+- **Modes:** hold to talk, or hands-free (VAD with 0.5 s of silence). Listening pauses while the bot thinks or speaks.
+- **Controls:** output device picker, typed fallback field, Stop, target bot picker.
+- **Summon:** the same orb in the 640×420 glass panel, with **Open in Cindro**.
+- Voice never approves anything.
+
+### 6.12 SET Settings (in-window sheet)
+
+- **Desktop:** an e4 sheet sliding from the right: width min(880, window − 64), full height under the title bar, scrim α .55, shared element from the gear (#9). Left list 200 px; panels push at 380 ms.
+- **Compact:** a full-screen push.
+- **Search** at the top filters rows and highlights matches.
+- Each row shows an icon, a name and a one-line summary, for example "Permissions · Ask first · Safety reviewer on".
+- Each panel ends with **Ask Cindro instead**. Security-gated rows use `<Toggle3>`. Host-only rows are hidden, with one `<HostOnlyNote>` at the bottom of the section ("Some options are only on cindro-core itself").
+
+| Section | Rows (advanced options in More) |
+|---|---|
+| **You** | Account & names · Look (theme dark/light/system, Detail level Simple/Detailed + per screen, motion Full/Reduced/Follow system, Reduce transparency, Wake animation) · Notifications · Modes · Voice (provider, voice library, speak replies, "Hey Cindro") · Shortcut · Start at sign-in · Lock app (fingerprint / PIN) |
+| **Bots** | Per bot: Bot Studio (face, name, colour, personality, voice, folder on this computer) · Brains (Chat / Work / Phone tabs: provider, model, effort, fallback, "Use default"; global defaults on the Overview tab) · Phone line (voice + sample, speed, model) · Memory · Skills · Routines (schedules, check-ins, workflows) · Chief of staff · Queue · Teammates · Custom agents · Architecture (More) |
+| **Connections** | Accounts (Google, GitHub, Canvas + per-bot access + mail watch) · Devices (this computer: Sharing, Chrome, coding agents, mode, Forget server; laptops; phones; Chrome extension; what bots may use) · Folders & sync · Tool connections & Add-ons · Phone calls (setup checklist, Twilio verify, caller IDs, who answers, screening, Texts, Bluetooth relay under More) · Remote machines & Proxmox |
+| **Permissions** | Overview (first: mode, Safety reviewer health, problems each with a fix) · Mode per bot · Rules (Always ask / Allow without asking / Never allow) · Standing OKs · Safety reviewer · House rules · Off switches · Restore points · Activity record · Incidents · Domains |
+| **Vault** | Keys · Sign-ins (ChatGPT, Claude) · Passwords (Vaultwarden "Cindro" collection, per-site "log in by itself" / "ask me each time") · Recovery PIN · Browser profiles (More) |
+| **Usage & updates** | Usage & limits (reported vs estimated) · Capacity · Backups · Updates · About (app, Core version) · Advanced (Hooks host-only, Diagnostics, server-declared pages) |
+
+### 6.13 Overlays
+
+- **ApprovalSheet:** e4, 480 px on desktop, a bottom sheet on compact. Shows the phone illustration, "Confirm on your phone · fingerprint" and the expiry ring. **Use recovery PIN** (6 boxes; 3 tries, then "Locked until 11:12"). Initial focus is Approve.
+- **LockGate:** full window. The executive face (96, sleeping), "Approve on your phone to unlock", a ring with the challenge expiry, and **Use PIN instead**. It updates instantly on `auth.event`.
+- **DrivingOverlay:** a per-monitor click-through overlay. An 8 px glow inset in the bot colour (glow 3200), a 44 px glass banner at top centre reading "Cindro is using your computer · Esc to stop", and a glowing cursor (24 px ring, 120 ms trail).
+- **ConsentPrompt (Windows):** an always-on-top 420 px card, "Atlas wants to use your computer for 10 min" with Allow / Deny and "Remember for Atlas". Also a toast.
+- **DeviceSheet:** device header (shared element from the dot), online state, latency, lent tools, work waiting, Revoke (danger; "This will: …").
+- **IdentityChangedBanner (Android):** a soft, dismissible amber banner "Your computer's identity changed" with **Pair again**.
+
+### 6.14 Android-native surfaces
+
+- **Ongoing notification:** "Cindro connected" plus the top ActivityLine and **Stop all**.
+- **Approval notification:** call category, full-screen intent, public version "Cindro needs your approval". Actions: Deny (no fingerprint) and Approve (opens `ApprovalActivity`).
+- **Channels:** Urgent · Important · Briefs · Digest · Approvals · Updates · Wake. The bot face is the large icon. Later / Not important actions.
+- **Widgets:** live card tiles (compact, default, tall, xtall), bot face, launcher previews.
+- **Quick Settings tile:** "Talk to Cindro".
+- **Share target:** "Send to Cindro".
+
+---
+
+## 7. Motion language
+
+The animation library is **Motion** (`motion/react`), using `layoutId` shared elements. It works in WebView2, WebKitGTK and Android WebView. The View Transitions API is used only behind a capability probe. Only transform, opacity and filter animate; height animates only on collapse.
+
+### 7.1 Curves and springs
+
+| Name | Value | Use |
+|---|---|---|
+| `ease` | cubic-bezier(.2,.8,.2,1) | Default enter |
+| `spring` (overshoot) | cubic-bezier(.34,1.56,.64,1) | Chips landing, check pop, face tricks |
+| `soft` | cubic-bezier(.4,0,.2,1) | Exits, collapses, crossfades |
+| `spring.tap` | stiffness 600, damping 40, mass 1 | Press feedback |
+| `spring.land` | stiffness 380, damping 34 | Cards and sheets landing |
+| `spring.morph` | stiffness 260, damping 30 (about 420 ms to settle) | Shared elements |
+| `spring.glide` | stiffness 220, damping 28 | Face glide |
+
+### 7.2 Durations (ms)
+
+tap 120 (press scale .95, rows .99) · fast 150 · collapse 180 · crossfade 200 · card 220 · base 300 · push 380 (x 34 px) · page 420 (scale .995, rise 10, blur 6 → 0) · message 450 (rise 14, scale .98) · rise 550 · toastIn 450 / hold 2800 (rise 16, scale .9) · stagger first 20, step 40, cap 340 · shimmer 1600 · spinner 800 · glow 3200 · caret blink 1000 · **skeleton delay 150, minimum 300** · **Done face hold 6000** (then back to idle; the receipt pill stays).
+
+### 7.3 Enter and exit rules
+
+- **Enter:** opacity 0→1, y +12→0, scale .98→1, `ease`, at the element class's duration.
+- **Exit:** fade only, 150 ms, `soft`. Exits are about 2/3 of the enter length. Nothing slides out while something else arrives.
+- **Streaming text:** no per-token animation. A 1 px caret blinks, and the bubble grows smoothly (180 ms).
+- **Lists:** FLIP with `spring.land`. Removed items fade, then their height collapses in 180 ms.
+- **Faces:** look transitions take 500 ms. Hover squash 1.04/0.97 over 250 ms, press 1.12/0.86 over 80 ms. Pointer tracking is ±4/±3 px, desktop only.
+- **Reply chip → bubble:** the tapped chip morphs (`spring.morph`) into the user's bubble; the other chips fade.
+- **Rollback:** a failed optimistic change shakes back (3 × 4 px over 180 ms) to its old value, with a toast giving the plain reason and **Try again**.
+
+### 7.4 Shared-element catalogue
+
+| # | From → To | `layoutId` | Detail |
+|---|---|---|---|
+| 1 | Wake light → Home executive face → chat header | `face:<botId>` | `spring.glide`; the name fades in 120 ms after landing |
+| 2 | Home / Bots / Spine face → chat header (32) | `face:<botId>` | The thread rises behind it with a 40 ms delay; the composer slides up 16 |
+| 3 | Chat list row → chat header bar | `row:<sid>` | The row background stretches; the last line crossfades into the ActivityLine |
+| 4 | Rail or inline JobCard → ST.Code / task detail | `job:<id>` | The card's 3 tail lines become the terminal's last 3 lines (same text), then xterm mounts behind |
+| 5 | Computer thumbnail → ST.Computer | `desk:<botId>` | The same `<canvas>` is portalled, so frames never stop. The watch switches from thumb to live after landing; the first live frame crossfades in 200 ms |
+| 6 | Inline ApprovalCard → ApprovalSheet → receipt pill | `approval:<id>` | The card lifts to e4 and the scrim fades in. On resolve it shrinks into the green receipt pill at its thread position |
+| 7 | Composer mic → Voice orb | `mic` | The mic circle grows into the 160 px orb; the composer fades and captions rise |
+| 8 | Device dot / Devices tile → DeviceSheet | `device:<id>` | The dot becomes the avatar in the sheet header |
+| 9 | Setup card "Change later" / gear → Settings row | `setting:<key>` | Card → row inside the in-window sheet (a true shared element, because Settings is in the same window) |
+| 10 | Notification / deep link → chat card | — | Scroll to the card, then a 2-beat amber ring pulse (2 × 600 ms) |
+| 11 | Live card → pop-out window | `card:<id>` | Scale to .9 and fade (150); the new window fades in at the card's screen rect |
+| 12 | Stage tab switch | Stage frame | Horizontal push 34 px plus crossfade, 380 |
+| 13 | Summon panel → main window chat column | `summon` | The panel rect morphs into the chat column; the main window opens at the panel's rect |
+| 14 | Approve button → "Waiting for your phone" pill | `approve:<id>` | The button shrinks into a pill with a phone glyph and an expiry ring |
+
+Back and Close always run the exact reverse. Android predictive back scrubs the shared-element progress with the gesture and commits at 35%.
+
+### 7.5 Reduced motion
+
+The OS setting is read natively on each platform. The `--reduced-motion` flag and the in-app override also apply.
+
+- Shared elements become a 200 ms crossfade.
+- Faces show the static pose of their state (no blink, glance, tricks or loops); a state change is an instant swap plus the text label.
+- Wake becomes a 300 ms fade.
+- Shimmer becomes a static `--s3` block; spinners become "Loading…".
+- Progress rings become "2 of 5".
+- The hold ring becomes a numeric countdown ("Hold · 0.4 s").
+- Timers keep ticking. Haptics are unaffected (they have their own setting).
+
+---
+
+## 8. Anticipation and feedback
+
+### 8.1 Show what is about to happen (real pre-signals only)
+
+| Pattern | Source | Behaviour |
+|---|---|---|
+| **If you approve…** | Approval card fields what, target, scope, safer options | "If you approve: Atlas runs a disk check on your laptop. Takes about 2 s. Only this once." |
+| **This will: …** | Store state | Shown on every `<CommitButton>`: STOP everything, lend toggles, revoke device, delete chat, Off switch, Restore point restore |
+| **Coming up** (rail) | `schedule.list`, `checkin.list`, briefing time, mode transitions | Next 3 items, each with a live countdown ("Morning brief · in 7 h 12 m"). Hovering a face shows that bot's next item |
+| **Ghost JobCard** | `ev:tool_call` named `start_job` | A `<JobCard state="starting">` with the call's label appears in the thread and in Now instantly. It becomes the real card when `job.changed` arrives (same `layoutId`). If no job arrives within 20 s, it shows "Didn't start" with Retry |
+| **Ghost ApprovalCard** | `action.updated` with state `checking_permissions` | A dashed card "Checking if this needs your OK…". It fills in place when `approval.requested` lands, or collapses into "Allowed by your rules" |
+| **Ghost QuestionCard** | `job.changed` with state `needs_input` | A question skeleton that fills on `question.asked` |
+| **Countdown rings** | Device code (15:00), pairing code (5:00), approval `expires_at`, unlock challenge | The ring turns amber in the last 20%. At 0 it offers **Get a new code**, never a dead state |
+| **Reconnect** | Transport | "Reconnecting in 4 s · Retry now". After 3 failures: "cindro-core isn't reachable · Check Tailscale" with **Find my server** |
+| **Composer hints** | Attachment plus model capabilities; running turn | "Can't see images · Switch"; Send becomes Queue |
+| **Intent ghost chips** | Local intent table on composer text | "set up my phone" → "↵ Open phone setup card" |
+| **Mode chip** | `mode.get_active` | "School until 3:10 pm → Free". On leaving a mode: "3 things waited for you" |
+| **"What happens next" footnotes** | Static copy per card type | For example under Pair: "Your phone will ask for your fingerprint next" |
+| **Next lane** | Card step state | The multi-step checklist (§5) |
+| **Prefetch** | 120 ms hover or pointerdown | Pre-warms history and the panel, so opening a chat is instant |
+
+### 8.2 Optimistic UI (with honest rollback)
+
+- **Send:** the bubble appears instantly as ◌ "Sending", becomes ✓ on `accepted` (150 ms tick), or shows "Waiting to send" while offline. `request_id` makes retries exactly-once.
+- **Low-risk changes** (pins, reorder, notes, chip taps, simple toggles): applied instantly; on error they shake back with a reason and Try again.
+- **Never optimistic:** approvals, security mutations, `needs_approval` settings. These show "Waiting for your fingerprint…" until `approval.resolved` or `security.configuration_applied`.
+- **Stop:** the turn freezes immediately (caret hidden, "Stopping…") and resolves to "Stopped" on `final{cancelled:true}`, never "Done".
+
+### 8.3 Live status by the face
+
+- `selectActivity(botId)` is the **single** selector behind ActivityLine, StatusLine, the Now pill and rail, the faces row badge, the Windows tray tooltip and the Android ongoing notification. All timers use **one shared clock** (a single rAF loop when visible, a 1 s interval when hidden).
+- **Ladder:** needs-OK > call > coding event > worker step > start_job label > thinking > done. After 30 s of silence: "Still working · 0:45".
+- **State ring:** a thin arc in the bot colour, indeterminate while thinking (3200 ms rotation; static under reduced motion), determinate when a job reports steps.
+
+### 8.4 Progress you can feel
+
+- **Job card:** steps (✓ done, ● current with an elapsed timer, ◌ next if known) and a 2 px progress hairline in the bot colour.
+- **Haptics (Android):** a light tick on send, a double tick on approve success, one heavy tick on STOP. Desktop is silent by default (optional soft cues).
+- **Completion:** the face shows `happy` ("Done") for 6 s, the card collapses into a receipt, and the Now item moves to Handled.
+
+---
+
+## 9. Plain-words glossary (copy lint, F10)
+
+| Internal | Shown to the user |
+|---|---|
+| session | chat |
+| job / worker | task ("Worker for Atlas" only in Detailed) |
+| task queue | Queue |
+| daemon / jarvisd | Cindro Core / cindro-core |
+| MCP server | Tool connection |
+| plugin | Add-on |
+| connector | Account |
+| approval | Needs your OK |
+| policy | Permissions |
+| judge / reviewer | Safety reviewer |
+| constitution | House rules |
+| grant | Standing OK |
+| kill switch | Off switch |
+| snapshot | Restore point |
+| audit log | Activity record |
+| lend | What bots may use here |
+| provider | Sharing |
+| outpost | Remote machine |
+| widget | Live card |
+| emergency.stop | STOP (everything) |
+| profile (model) | Brain |
+| schedule / check-in | Routine |
+
+The lint fails the build when a banned internal term appears in user-facing strings outside Detailed-only components.
+
+---
+
+## 10. Key flows
+
+### 10.1 First run (desktop)
+
+1. **Wake** (§6.1).
+2. **Connect** (§6.2): skipped for a local Linux daemon; on Windows, pick a mode, then find the server, enter the code and choose what bots may use.
+3. **Stage mode:** the nav (Spine, tabs, side slot) stays hidden. The face glides into the executive's first chat (`onboarding.get` → `onboarding.start`).
+4. **Brain** (`<BrainPickerCard>`, three 120 px tiles):
+   - **ChatGPT:** the card flips on Y (420 ms) into `<DeviceCodeCard>`. The code is in 40 px mono, with **Copy and open** and a 15:00 ring. On `event:auth.chatgpt.login` success the ring fills green and the card shrinks to "Signed in · ChatGPT". On failure it shows ChatGPT's exact error in plain words plus one fix button.
+   - **Claude:** open the URL, then paste the code (`auth.claude.login` → `auth.claude.code`).
+   - **API key:** `<SecureFieldCard>`.
+5. Cards follow (table §10.2). At most 4 rise per turn (`card` 220).
+6. **You're set:** a summary card lists what is on and what was skipped (each skipped item has **Do it now**), with chips **Show me around** / **Start a task**. The nav fades in (rise 550, stagger 40). Show me around runs a 4-stop coach tour (Home, Now, Bot panel, STOP), which can be skipped.
+
+### 10.2 Onboarding stage table
+
+The card registry uses the verb declared in the card payload when Core provides one; otherwise it uses the RPC below. Unit S11 verifies each row against `daemon/src/ControlServerOnboarding.cpp` and the `executive-onboarding` skill before building.
+
+| Stage | Card kind | Primary RPC on submit | Completes on |
+|---|---|---|---|
+| Look | identity (body, colour, personality; 96 px live preview cycling idle → thinking → happy) | `bots.identity.set` (executive) + `onboarding.answer` | `bots.changed` |
+| Names | identity (its name, your name) | `onboarding.answer` (Core writes settings) | `onboarding.changed` |
+| Brain | model | `auth.chatgpt.login` / `auth.claude.login`+`auth.claude.code` / `vault.add`, then `onboarding.select_model`, `profile.test` | `auth.*.login`, `profile.test.result` |
+| Personality | identity | `bots.identity.set` | `bots.changed` |
+| Life | memory_review (chips like "Classes", "Mock trial") | `onboarding.answer` | `onboarding.changed` |
+| Connect | connections / connector_access | `connector.google.oauth.begin` → loopback → `connector.google.oauth.finish`; `connector.github.token.set` / `connector.github.app.set`; `connector.canvas.set`; `connector.grant` | `connector.list` refresh |
+| Facts | memory_review (untick / edit / add; nothing stored until **Save these**) | `onboarding.answer` | `memory.changed` |
+| Pair | pair (240 px QR + code + 5:00 ring + Next lane) | `devices.pair_start{role:phone}` | `devices.changed` plus the phone setup answering the pair stage |
+| Voice | voice | `voice.list_voices`, `voice.preview_clone`, `bots.voice.set` | — |
+| Team | bot (hire proposals as mini face cards) | `bots.propose` → `bots.hire` | `bots.changed` |
+| Laptop folder | workspace (per bot, folder picker) | `workspace.folder.set{bot,host,os,path}` | `workspace.folders.changed` |
+| Permissions | permissions | `policy.mode.set` (may return needs_approval → `<Toggle3>`) | `policy.changed` / `security.configuration_applied` |
+| Calls (optional) | calls (checklist + Mistral key paste box + Set up calling) | `vault.add` / `phone.setup` | `phone.calls.settings.changed` |
+| Briefing time | briefing (HH:MM wheel, Daily/Weekdays, time zone) | `onboarding.answer` (Core sets the briefing routine) | `proactive.changed` |
+| Objective | objective | `onboarding.objective` | `onboarding.changed` |
+| Done | progress | `onboarding.finish` | `onboarding.changed{done}` |
+
+Suspend and resume use `onboarding.suspend`, `onboarding.retry` and `onboarding.reset`. Typing "Set up my phone" in any chat shows the intent chip, which presents the same card again.
+
+### 10.3 First run (Android)
+
+1. Wake.
+2. **Pair:** a camera viewfinder with a 240 dp corner-bracket frame, or "Type it instead" (host and code).
+3. **`<PhoneSetup>`**, a stepper with Later on each step:
+   1. Notifications (+ full-screen alerts on API 34+).
+   2. Keep awake (battery exemption).
+   3. Fingerprint approvals: one fingerprint prompt and one device-PIN prompt, then key enrolment.
+   4. Recovery PIN.
+   5. What bots may use here: 7 rows, each off / ask / on, all starting at ask.
+4. The executive's chat opens. The desktop's pair card animates to ✓ live, and its mirror checklist ticks each phone step.
+
+### 10.4 Approve a command
+
+1. `approval.requested` arrives. If an `action.updated` checking_permissions ghost exists, it fills in place.
+   - The face goes to `approval` and its ring turns amber.
+   - The Now pill shows "Needs your OK: run a disk check".
+   - The Inbox count goes up and an OS notification fires.
+2. **The card** (amber border α .35):
+   - Face, "Atlas wants to" and the action in plain words.
+   - Why, the rule that triggered it, a risk chip, "If you approve…", and Technical details (open in Detailed).
+   - Scope segmented control: Once · For this task · Always for this (only the scopes the card offers).
+   - **Approve** (primary, footnote "Your phone will ask for your fingerprint") and **Deny…** (reveals "Tell Atlas what to change").
+3. **Desktop Approve:** the button morphs into the "Waiting for your phone" pill (#14) and the card lifts into the ApprovalSheet. If no phone is enrolled, the sheet offers **Use recovery PIN**. On `independent_authorization_required` it shows **Set a recovery PIN** in place.
+4. **Android Approve:** BiometricPrompt with a CryptoObject signs the challenge, then `approval.respond{proof}`. From the lock screen: heads-up → `ApprovalActivity`. Deny works from the shade.
+5. **Resolve** (`approval.resolved` on every device): the card collapses into "Approved once · by your phone · 10:42". If another device answered first: "Answered on your phone" (no error). If `apply_error` is set, the card says so with a fix.
+6. The face returns to working and the ActivityLine moves to the next step.
+
+### 10.5 Start and stop a task
+
+1. Type "Find out why the build is failing" and press Enter. The bubble appears at once (◌). The face goes to thinking on `turn_started`.
+2. `start_job` tool_call: the ghost JobCard "Investigating the build failure" appears in the thread and in Now; the status line reads "Starting · 0:01".
+3. `job.changed`: a live step ("Reading CI logs · 0:12") with a hairline. Detailed shows step tool, args (redacted) and output.
+4. **Keep talking:** Send becomes **Queue**; the chip "Will send after this step" shows.
+5. **Stop:**
+   - Stop on the card → `jobs.cancel` → "The task was stopped."
+   - Stop in the status line → `session.cancel` → all of the chat's tasks stop.
+   - Both show "Stopping…" until `final{cancelled:true}` → "Stopped" (grey receipt, no haptic, no read-back).
+6. **Coding task:** a terminal icon, "Claude Code · cindro · laptop · no window", a live / laptop-off chip and the last 3 lines.
+   - Tapping it opens ST.Code (#4).
+   - A prompt "Claude Code wants to: edit 3 files" shows Allow / Deny on the card and as chips (`jobs.respond`).
+   - If the laptop goes offline: "Laptop offline: waiting for it to come back".
+
+### 10.6 Connect a laptop and coding agents
+
+1. On the laptop, choose Connect to my Cindro Core, then Find my server.
+2. Enter the code minted on the host (SET › Connections › Devices › **Add a computer**, which shows a QR + code + 5:00 ring).
+3. Choose what bots may use. The title bar shows "Streaming from cindro-core · 23 ms" and a laptop dot.
+4. **Coding agents** rows: Claude Code · Codex · Cursor, each "Installed & signed in ✓" / "Installed · Sign in" / "Not installed · Install". Install streams `coding.install` lines into a 4-line mono well with a hairline. Then Sharing on/off and Shared folders.
+5. If a bot asks to code and something is missing, the chat shows a **checklist card** with a Next lane (laptop connected · Claude Code installed · sharing on · not paused · Atlas has access), each with an in-place fix.
+
+### 10.7 Pair the phone from the desktop
+
+1. **Add your phone** (or the pair card): a 240 px QR (`jarvis://pair?host=…&code=…&fp=…`), the 6-digit code in 26 px mono, a 5:00 ring, then Get a new code at expiry.
+2. The phone scans → hello → paired. The QR tile flips into the phone's device tile with a green check pop.
+3. As `<PhoneSetup>` runs on the phone, the desktop card's mirror checklist ticks each step live.
+4. A phone dot appears in the title bar. Approvals now forward to the phone.
+
+### 10.8 STOP everything
+
+1. Hold the STOP button (or Ctrl Shift .) for 600 ms. The ring fills, and the "This will:" line under the button shows exactly what stops.
+2. `emergency.stop`. Every face goes to blocked "Paused". A red banner reads "Everything is stopped · Resume on your phone".
+3. Resume needs the phone (`emergency.resume` with a fingerprint). On desktop the banner shows "Resume from your phone".
+
+---
+
+## 11. Accessibility
+
+- **Contrast:**
+  - `fg` ≥ 14:1.
+  - `mut` 4.99–6.38:1 on every dark surface and 5.36–7.03:1 in light.
+  - `faint` passes only on bg/s1/s2 and is lint-banned on s3/s4.
+  - Semantic colours are ≥ 5.4:1 on dark surfaces.
+  - Bot colours are never text in light mode, and faces get a 1 px `--line2` outline there.
+- **State is never colour-only:** every face state has its label text; rings pair with glyphs.
+- **Keyboard:**
+  - Full tab order with a 2 px `--info` focus ring offset 2.
+  - Roving focus in the faces row and lists.
+  - Esc closes the top layer.
+  - The approval sheet traps focus with Approve focused first.
+- **Screen readers:**
+  - The thread is `role="log"`, `aria-live="polite"`, announced per finished paragraph.
+  - Approvals and questions are announced once as assertive.
+  - Timers are announced only on state change.
+  - Native notifications carry TalkBack labels.
+- **Motion:** §7.5. Nothing flashes more than 3 times per second; the particle burst is a single event.
+- **Targets and text:** 44 px / 48 dp; text scales to 200% and reflows.
+- **Voice never approves.** Every voice action has a typed equivalent.
+- **Language:** the §9 glossary; grade 8 or below in Simple mode; errors say what happened, why, and one fix.
+- **Time limits:** every countdown offers "Get a new one".
+
+---
+
+## 12. Doc-conflict decisions
+
+| Conflict | Decision | Why |
+|---|---|---|
+| Settings: 6 sections (Dec 13 plan) vs 17 rows (PARITY_CHECKLIST) | **6 sections.** The 17 rows fold in as panels (§6.12) | The latest plan; non-technical users |
+| Android nav: 4 tabs vs 5 destinations | **4 tabs** (Home · Bots · Inbox · More); Search and Settings live in More. Desktop Spine has all 5 | Both satisfied; the plan wins on phone |
+| Phone calls setup: "Settings → API keys" (PHONE_CALLS_PLAN.md:132) vs a chat card | **Calls card** with an embedded key paste box; the Settings row opens the same card | That doc line is a dead end |
+| Home: a TodayStrip in chat (Direction 0) vs a Home page (plan) | **Home page** is primary; the TodayStrip is a collapsible line in the executive chat | The plan says the app opens on Home |
+| Settings window: separate OS window vs in-window | **In-window sheet** | No second socket, a real shared element, less disorientation |
+| Inbox segments: 6 vs fewer | **3 segments** + Captures filter | Scannability |
+| Esc as stop-turn | **No.** Esc only closes layers; Ctrl . stops the turn | Accidental stops |
+| Done face duration (30 s) | **6 s**, then idle; the receipt persists | A long Done reads as stale |
+| Skeleton delay (60 ms) | **150 ms show, 300 ms minimum** | Avoids flashes and flicker |
+| `modes.*` (docs) vs `mode.*` (Core) | **`mode.*`** | Core is the truth |
+| Desktop opens on a new chat on toggle (legacy) | Linux `--toggle` from hidden opens Dock with the **executive chat focused and an empty composer**; no new chat object is created per toggle | One chat per bot |
+| Glass everywhere | Glass only on Summon, Now pill and Driving banner, behind a capability probe | WebKitGTK performance |
