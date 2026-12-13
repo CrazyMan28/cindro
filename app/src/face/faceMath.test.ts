@@ -10,7 +10,6 @@ import {
   sample,
   type Transform,
 } from "./faceMath";
-import { cssCurve } from "../design/cssCurve";
 import { faceSpec } from "./spec";
 
 const close = (got: Transform, want: Transform, where: string) => {
@@ -73,11 +72,10 @@ describe("keyframesFor (compiled once for the compositor, no per-frame JS)", () 
     const k = keyframesFor("hop");
     const frames = faceSpec.tricks.hop.frames;
     expect(k).toHaveLength(frames.length);
-    expect(k[0]).toEqual({
-      offset: 0,
-      transform: composeTransform({ tx: 0, ty: 0, sx: 1, sy: 1, rot: 0 }, [50, 88]),
-      easing: cssCurve(faceSpec.tricks.hop.curve),
-    });
+    const { easing, ...first } = k[0] ?? { easing: "" };
+    expect(first).toEqual({ offset: 0, transform: composeTransform({ tx: 0, ty: 0, sx: 1, sy: 1, rot: 0 }, [50, 88]) });
+    // The spec's own curve numbers, not a round trip through the formatter under test.
+    expect(/^cubic-bezier\((.*)\)$/.exec(easing)?.[1]).toBe(faceSpec.tricks.hop.curve.join(", "));
     expect(k[2]?.offset).toBe(0.44);
     expect(k[2]?.transform).toContain("translate(0px, -17px)");
   });
