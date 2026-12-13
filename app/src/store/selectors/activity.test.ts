@@ -38,6 +38,25 @@ describe("selectActivity ladder", () => {
     expect(selectActivity(state(...inputs), "exec", T + 1000)).toMatchObject(want);
   });
 
+  // Core's face counts asks with no session (security changes, installs:
+  // ControlServerSecurityApproval.cpp registerAsk with no session) toward the exec bot
+  // (ControlServer.cpp executiveFaceState).
+  it("an approval with no session belongs to the exec bot", () => {
+    const sec = { event: "approval.requested", data: { ...ev.approval_requested.data, approval_id: "ap_sec", session_id: "", kind: "security-configuration", question: "Confirm a change to Security & Permissions" } };
+    const s = state(e(sec));
+    expect(selectActivity(s, "exec", T + 1000)).toEqual({ kind: "needs_ok", text: "Confirm a change to Security & Permissions" });
+    expect(selectActivity(s, "mia", T + 1000).kind).toBe("idle");
+  });
+
+  // A job's worker runs in its own session (job.worker_session_id); the bot is the job's chat's.
+  it("an approval or question raised in a job's worker session is the job's bot's", () => {
+    const ap = { event: "approval.requested", data: { ...ev.approval_requested.data, approval_id: "ap_w", session_id: "s_w1", question: "Delete 40 files?" } };
+    expect(selectActivity(state(e(ev.job_running), e(ap)), "exec", T + 1000)).toEqual({ kind: "needs_ok", text: "Delete 40 files?" });
+    const q = { event: "question.asked", data: { ...ev.question_asked.data, question_id: "q-w", session_id: "s_w1", question: "Which drive?" } };
+    expect(selectActivity(state(e(ev.job_running), e(q)), "exec", T + 1000)).toEqual({ kind: "needs_ok", text: "Which drive?" });
+    expect(selectActivity(state(e(ev.job_running), e(ap)), "mia", T + 1000).kind).toBe("idle");
+  });
+
   it("another bot's work is not this bot's", () => {
     const s = state(e(ev.approval_requested), e(ev.job_coding));
     expect(selectActivity(s, "mia", 11_000)).toEqual({ kind: "idle", text: "" });
