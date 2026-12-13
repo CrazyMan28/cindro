@@ -172,6 +172,12 @@ bool ControlServer::isTalkerSession(const QString &sid)
 {
     if (sid.isEmpty() || !m_jobs.isOpen())
         return false;
+    // Setup is a classic conversation: the onboarding skill works through
+    // the card tools (team__setup_card, ...) and plain chat text, which a
+    // talker has neither of. Finishing setup changes phase, which drops the
+    // brain, so the next turn starts as a talker with the talker catalog.
+    if (isActiveOnboarding(sid))
+        return false;
     const QString botId = m_store.standingBot(sid);
     if (botId.isEmpty() || botArchitecture(botId) != QStringLiteral("talker"))
         return false;
@@ -357,16 +363,31 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
         return false;
 
     if (name == QStringLiteral("send_message")) {
-        const QString body = args.value(QStringLiteral("text")).toString().trimmed();
-        const QStringList replies = replyChips(args.value(QStringLiteral("suggested_replies")),
-                                               kMaxReplies, kMaxReplyChars);
-        if (body.isEmpty() || body.size() > 8000)
+        const QString raw = args.value(QStringLiteral("text")).toString().trimmed();
+        // A chip is sent as the user's own words when tapped: one carrying a
+        // marker line is dropped.
+        const QStringList replies = InternalMarkers::withoutMarkerItems(
+            replyChips(args.value(QStringLiteral("suggested_replies")), kMaxReplies, kMaxReplyChars));
+        if (raw.isEmpty() || raw.size() > 8000)
             return fail(QStringLiteral("text is required (at most 8000 characters)."));
+        // Internal marker lines (setup card proposals, context headers) are
+        // never shown or spoken; a message of nothing else is refused.
+        const QString body = InternalMarkers::strip(raw).text.trimmed();
+        if (body.isEmpty())
+            return fail(QStringLiteral("Nothing was sent: the user never sees internal card or context lines. "
+                                       "Write the message in plain words."));
         auto ev = NormalizedBrainEvent::message(QStringLiteral("assistant"), body);
         ev.fields.insert(QStringLiteral("via"), QStringLiteral("send_message"));
         if (!replies.isEmpty())
             ev.fields.insert(QStringLiteral("suggested_replies"), QJsonArray::fromStringList(replies));
         chiefTold(row.id, body, &ev); // E46: this message tells the items the turn was shown
+        // publishLifecycleEvent drops an event that scrubs to nothing and still
+        // reports success: check the exact event first, so that is never "Sent."
+        // (strip() is idempotent, so the check and the publish agree).
+        NormalizedBrainEvent shown = ev;
+        if (!InternalMarkers::scrubEvent(shown))
+            return fail(QStringLiteral("Nothing was sent: the user never sees internal card or context lines. "
+                                       "Write the message in plain words."));
         if (publishLifecycleEvent(row.id, ev) < 0)
             return fail(QStringLiteral("The message could not be saved."));
         speakTalkerMessageOnCall(row.id, body); // spoken too while a call is live
@@ -404,8 +425,10 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
     }
 
     if (name == QStringLiteral("start_job")) {
-        const QString title = args.value(QStringLiteral("title")).toString().simplified().left(80);
-        const QString instructions = args.value(QStringLiteral("instructions")).toString().trimmed();
+        // The title shows on the job card and the instructions in the worker's
+        // Detailed view: no internal marker line in either.
+        const QString title = InternalMarkers::strip(args.value(QStringLiteral("title")).toString()).text.simplified().left(80);
+        const QString instructions = InternalMarkers::strip(args.value(QStringLiteral("instructions")).toString()).text.trimmed();
         const QString hint = args.value(QStringLiteral("device_hint")).toString().simplified().left(40);
         if (title.isEmpty() || instructions.isEmpty())
             return fail(QStringLiteral("title and instructions are required."));
@@ -530,10 +553,11 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
     if (isAsk) {
         if (workerJob && !workerJob->active())
             return fail(QStringLiteral("This job has ended."));
-        const QString question = args.value(QStringLiteral("question")).toString().trimmed();
+        // The question card shows these to the user: no internal marker line.
+        const QString question = InternalMarkers::strip(args.value(QStringLiteral("question")).toString()).text.trimmed();
         bool optionsOk = true;
-        const QStringList options = stringList(args.value(QStringLiteral("options")), kMaxReplies,
-                                               kMaxReplyChars, &optionsOk);
+        const QStringList options = InternalMarkers::withoutMarkerItems(
+            stringList(args.value(QStringLiteral("options")), kMaxReplies, kMaxReplyChars, &optionsOk));
         if (question.isEmpty() || question.size() > 1000 || !optionsOk)
             return fail(QStringLiteral("Give a question (at most 1000 characters) and at most 4 short options."));
         if (!workerJob) {
@@ -1840,14 +1864,52 @@ Response ControlServer::dispatchJobs(const Request &req)
             if (a != QStringLiteral("talker") && a != QStringLiteral("classic"))
                 return Response::failure(req.id, QStringLiteral("bad_request"),
                                          QStringLiteral("architecture is talker or classic"));
+            // Re-setting the architecture it already has changes nothing: the
+            // model process and its thread are left alone.
+            const bool changed = botArchitecture(id) != a;
             auto all = m_memSettings.value(QStringLiteral("bot_architecture")).toObject();
             all.insert(id, a);
             m_memSettings.insert(QStringLiteral("bot_architecture"), all);
             saveMemorySettings();
+            if (!changed)
+                return Response::success(req.id, {{QStringLiteral("id"), id}, {QStringLiteral("architecture"), a},
+                                                  {QStringLiteral("changed"), false}});
             // The standing session's next tools/list must see the new catalog.
+            // An idle brain is retired, like a setup phase change: its
+            // first-turn policy text named the old catalog's tools, and that
+            // text stays in a live adapter's thread instructions. The next
+            // turn reopens the provider thread with the new catalog's rules.
+            // A brain with anything still in flight (a turn, a turn held for
+            // the user's injection approval, a queued turn, a talker's
+            // in-flight events, an approval or Core action it waits on) is
+            // never retired: it is rebuilt at its next idle send instead, so
+            // nothing the user is asked about or sent is dropped.
             if (const QString sid = m_store.standingSession(id); !sid.isEmpty())
-                if (Brain *brain = m_brains.value(sid))
-                    brain->invalidateGatewayTools();
+                if (Brain *brain = m_brains.value(sid)) {
+                    bool approvalPending = false;
+                    for (auto it = m_pendingApprovals.cbegin(); it != m_pendingApprovals.cend(); ++it)
+                        if (it->sessionId == sid) {
+                            approvalPending = true;
+                            break;
+                        }
+                    const bool inFlight = brain->isBusy() || approvalPending || m_injectionHeld.contains(sid) ||
+                        m_pendingTurns.contains(sid) || m_talkerInflight.contains(sid) ||
+                        m_structuredTurnEvents.contains(sid) || m_actions.hasContinuationWork(sid);
+                    if (!inFlight) {
+                        m_brains.remove(sid);
+                        brain->disconnect(this);
+                        brain->deleteLater();
+                        m_policyGuided.remove(sid);
+                        m_coworkGuided.remove(sid);
+                        // The session's gateway token stays: the catalog is
+                        // computed per call, so nothing it grants changed.
+                    } else {
+                        // The next idle send rebuilds the brain and resends the
+                        // preamble (the Plan-mode rebind path).
+                        brain->invalidateGatewayTools();
+                        m_pendingPlanModeRebind.insert(sid);
+                    }
+                }
             broadcastAdminEvent(QStringLiteral("bots.changed"), {{QStringLiteral("id"), id}});
         }
         return Response::success(req.id, {{QStringLiteral("id"), id},

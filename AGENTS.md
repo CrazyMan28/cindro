@@ -2634,6 +2634,55 @@ worker session in between. The server never runs these CLIs.
 - **Verify:** `coding-workers/tests`, `job_store_test`, `scripts/coding_worker_smoke.py --jarvisd
   build/daemon/jarvisd` (real jarvisd + provider + fake CLIs; asserts every talker tool returns in < 5 s).
 
+## New subsystems (2026-12-13) — no raw markers in chat; prompts name only real tools
+
+**What:** `core/src/InternalMarkers.cpp` strips `CINDRO_CARD` lines, `BEGIN/END SKILL` delimiters and
+Cindro's own context headers (`[TALKER MODE]`, `[CHAT EVENTS]`, `[JOB job_…]`, ...) from model-authored
+text. The daemon applies it to every non-user message it persists or broadcasts (`scrubModelMessage` in
+`onBrainEvent` and `publishLifecycleEvent`), to history/replay/search (`transcriptEvent`), to
+`sessionTranscript`, `send_message`, the phone agent's `say`, worker results and coding results. Every
+prompt part in `sendToSession` (policy, mode and plan clauses, the canonical sentences, the clock block,
+the memory header hint) names a tool only when `promptToolNames(sid)` (the session's real tools/list)
+has it.
+
+**Gotchas**
+- **`MessageDelta` never leaves the daemon** (`onBrainEvent` drops it); clients type out the final
+  Message. Don't start forwarding deltas: a half-streamed `CINDRO_CARD` line could not be scrubbed.
+- **The filter matches what the UI renders, not the raw bytes:** it folds each line (NFKC, drops
+  zero-width/bidi/format/C1 characters, Markdown emphasis, backticks, HTML tags, heading/quote/bullet
+  decoration) before matching, splits on `\n`, `\r`, U+2028 and U+2029, cuts chained headers, and is
+  idempotent (`strip(strip(x).text).removed == 0`). Only the lines it removes change: no reflow.
+- **Only the exact form mints a card:** a whole line, outside a fence, `CINDRO_CARD {...}` (one backtick
+  pair at most). Quoted, bulleted, numbered, fenced or `CINDRO_CARD:` lines are stripped and counted in
+  `unauthorizedCards`, never parsed.
+- **Adding a context header?** Register it in `registry()` in `InternalMarkers.cpp` (open = `[JOB …`,
+  closed = `[TALKER MODE]`). `internal_markers_test` scans `daemon/src` and `core/src` for `"[UPPER…`
+  string literals and fails on any it does not strip.
+- **`InternalMarkers::scrubEvent`** covers a Message's text, chips and briefing, Thinking text, and the
+  user-visible arguments of `send_message`/`say`/`message_job`/`ask_user`/`start_job` calls. A
+  `send_message` that scrubs to nothing is refused, not reported as sent. Daemon-written turns (not the
+  user's) that carry headers are shown as a Core note, never as the user's message.
+- **Adding a tool name to any prompt?** Gate it on `offersTool(promptTools, ...)` (or run the text through
+  `withoutUnavailableTools`, as the co-work guide does) or `scripts/prompt_catalog_smoke.py` fails. It
+  drives the executive, talker, job worker, specialist, PLAN mode, a Claude-brain chat, computer use,
+  setup and the phone agent through real jarvisd with a scripted Codex/Claude that reads each turn's
+  tools/list, in laptop and `--role server` (CI runs both, with the phone server built).
+- **`promptToolNames` never probes upstream MCP servers:** it runs on every turn on the main thread while
+  a raw `Brain*` is held. User servers' tools come from the session's last tools/list or approved pins
+  (`gatewayTools(sid, /*discover=*/false)`); it returns nothing when `gatewayRefusal` would refuse.
+- **Setup is a classic conversation:** `isTalkerSession` is false while onboarding is active (the skill
+  needs `team__setup_card` and plain text). The phase change drops the brain, so the talker starts clean.
+- **`bots.architecture.set` retires an idle brain** so the first-turn policy text matches the new catalog.
+  Setting the same architecture is a no-op. A brain with anything in flight (busy, a pending approval, an
+  injection-held turn, queued/talker/structured turns, continuation work) is rebound on its next idle send
+  instead, so a held turn the user approves later is still delivered. Codex developer instructions only
+  ever append.
+- **Desktop catalog descriptions:** sentences naming a sibling tool that policy hides (PLAN mode hides all
+  write tools) are dropped in place (`ToolStatus::withoutSentences`: keeps line breaks, "e.g." is not a
+  sentence end). Regex escapes in `QStringLiteral` need `\\b`/`\\1`.
+- **Server-role workers run with HOME in `worker-sandboxes/<sid>/state`**; `scripted_codex.read_log`
+  reads those logs too.
+
 ## New subsystems (2026-12-13) — ChatGPT device-code sign-in: one live code (F1)
 
 - **Every `account/login/start` kills the code before it.** codex-cli (0.177, `app-server/.../account_processor.rs`)
