@@ -57,10 +57,16 @@ export interface Job extends Obj {
 
 export interface Approval extends Obj {
   approval_id: string;
+  /** Empty for asks with no chat (security, installs): those belong to the exec bot, as in Core's face. */
   session_id: string;
   question: string;
   risk?: string;
   seenAt: number;
+  /**
+   * When the approval runs out, by this app's clock: its life in Core (`expires_at - created_at`)
+   * counted from when this app first heard of it. Core erases an expired ask without an event.
+   */
+  expiresAt?: number;
 }
 
 export interface Question extends Obj {
@@ -278,18 +284,34 @@ function toJob(d: unknown, at: number): Job | undefined {
   };
 }
 
-function toApproval(d: unknown, at: number): Approval | undefined {
+/** An approval's life in Core (ms), or undefined when it never expires. */
+function approvalLife(d: Obj): number | undefined {
+  const exp = num(d.expires_at);
+  const created = num(d.created_at);
+  if (exp === undefined || exp <= 0 || created === undefined) return undefined;
+  return Math.max(0, exp - created);
+}
+
+function toApproval(d: unknown, at: number, prev?: Approval): Approval | undefined {
   if (!isObj(d)) return undefined;
   const id = str(d.approval_id);
   if (!id) return undefined;
-  return { ...d, approval_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", seenAt: at };
+  const a: Approval = { ...d, approval_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", seenAt: prev?.seenAt ?? at };
+  const life = approvalLife(d);
+  const expiresAt = prev?.expiresAt ?? (life === undefined ? undefined : at + life);
+  if (expiresAt === undefined) delete a.expiresAt;
+  else a.expiresAt = expiresAt;
+  return a;
 }
 
-function toQuestion(d: unknown, at: number): Question | undefined {
+/** Still waiting at `now` (this app's clock)? */
+export const approvalLive = (a: { expiresAt?: number }, now: number): boolean => a.expiresAt === undefined || now <= a.expiresAt;
+
+function toQuestion(d: unknown, at: number, prev?: Question): Question | undefined {
   if (!isObj(d)) return undefined;
   const id = str(d.question_id);
   if (!id) return undefined;
-  return { ...d, question_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", options: strs(d.options), seenAt: at };
+  return { ...d, question_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", options: strs(d.options), seenAt: prev?.seenAt ?? at };
 }
 
 function toCall(d: unknown): Call | undefined {
@@ -298,6 +320,80 @@ function toCall(d: unknown): Call | undefined {
   const state = str(d.state);
   if (!id || (state !== "ringing" && state !== "active" && state !== "ended")) return undefined;
   return { ...d, call_id: id, bot_id: str(d.bot_id) ?? "", state };
+}
+
+// ── list results (authoritative for what they cover) ─────────────────────────
+//
+// Core drops records without an event (expired asks, in-memory questions and calls after a
+// restart) and its catch-up log does not replay them, so a list result replaces what it covers.
+// Services re-seed these on every (re)connect.
+
+const listOf = (result: unknown, key: string): unknown[] => {
+  const v = isObj(result) ? result[key] : undefined;
+  return Array.isArray(v) ? v : [];
+};
+const paramStr = (params: unknown, key: string): string | undefined => (isObj(params) ? str(params[key]) || undefined : undefined);
+
+/**
+ * Replace the records `covered` selects with `incoming`; keep the rest. Returns `rec` itself
+ * when nothing changed.
+ */
+function replaceCovered<T>(rec: Record<string, T>, incoming: Map<string, T>, covered: (v: T) => boolean): Record<string, T> {
+  let changed = false;
+  const out: Record<string, T> = {};
+  for (const [k, v] of Object.entries(rec)) {
+    if (incoming.has(k)) continue;
+    if (covered(v)) changed = true;
+    else out[k] = v;
+  }
+  for (const [k, v] of incoming) {
+    if (rec[k] !== v) changed = true;
+    out[k] = v;
+  }
+  return changed ? out : rec;
+}
+
+function jobsList(st: AppState, params: unknown, result: unknown, at: number): AppState {
+  const sid = paramStr(params, "session_id");
+  const activeOnly = isObj(params) && params.active_only === true;
+  const incoming = new Map<string, Job>();
+  for (const j of listOf(result, "jobs")) {
+    const job = toJob(j, at);
+    if (job) incoming.set(job.id, job);
+  }
+  // No session: exactly Core's activeJobs(). A session: its latest jobs (or its active ones).
+  const covered = sid === undefined
+    ? (j: Job) => j.active
+    : (j: Job) => j.session_id === sid && (!activeOnly || j.active);
+  return slice(st, "jobs", replaceCovered(st.jobs, incoming, covered));
+}
+
+function approvalsPending(st: AppState, result: unknown, at: number): AppState {
+  const incoming = new Map<string, Approval>();
+  for (const x of listOf(result, "approvals")) {
+    const a = toApproval(x, at, isObj(x) ? st.approvals[str(x.approval_id) ?? ""] : undefined);
+    if (a) incoming.set(a.approval_id, a);
+  }
+  return slice(st, "approvals", replaceCovered(st.approvals, incoming, () => true));
+}
+
+function questionList(st: AppState, params: unknown, result: unknown, at: number): AppState {
+  const sid = paramStr(params, "session_id");
+  const incoming = new Map<string, Question>();
+  for (const x of listOf(result, "questions")) {
+    const q = toQuestion(x, at, isObj(x) ? st.questions[str(x.question_id) ?? ""] : undefined);
+    if (q) incoming.set(q.question_id, q);
+  }
+  return slice(st, "questions", replaceCovered(st.questions, incoming, (q) => sid === undefined || q.session_id === sid));
+}
+
+function callsList(st: AppState, result: unknown): AppState {
+  const incoming = new Map<string, Call>();
+  for (const x of listOf(result, "live")) {
+    const c = toCall(x);
+    if (c) incoming.set(c.call_id, c);
+  }
+  return slice(st, "calls", replaceCovered(st.calls, incoming, (c) => c.state !== "ended"));
 }
 
 // ── security (X5) ────────────────────────────────────────────────────────────
@@ -336,7 +432,7 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
       return job ? slice(st, "jobs", put(st.jobs, job.id, job)) : st;
     }
     case "approval.requested": {
-      const a = toApproval(d, at);
+      const a = toApproval(d, at, st.approvals[str(d.approval_id) ?? ""]);
       return a ? slice(st, "approvals", put(st.approvals, a.approval_id, a)) : st;
     }
     case "approval.resolved": {
@@ -368,24 +464,23 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
       return sessionHistory(st, params, result);
     case "bots.list":
       return botsList(st, result);
-    case "jobs.list": {
-      const jobs = isObj(result) && Array.isArray(result.jobs) ? result.jobs : [];
-      let rec = st.jobs;
-      for (const j of jobs) {
-        const job = toJob(j, at);
-        if (job) rec = put(rec, job.id, job);
-      }
-      return slice(st, "jobs", rec);
-    }
+    case "jobs.list":
+      return jobsList(st, params, result, at);
+    case "approval.pending":
+      return approvalsPending(st, result, at);
     case "approval.list": {
-      const list = isObj(result) && Array.isArray(result.approvals) ? result.approvals : [];
+      // Merge only: Core's approval.list covers ask/plan/install, not every kind.
       let rec = st.approvals;
-      for (const x of list) {
-        const a = toApproval(x, at);
+      for (const x of listOf(result, "approvals")) {
+        const a = toApproval(x, at, isObj(x) ? rec[str(x.approval_id) ?? ""] : undefined);
         if (a) rec = put(rec, a.approval_id, a);
       }
       return slice(st, "approvals", rec);
     }
+    case "question.list":
+      return questionList(st, params, result, at);
+    case "phone.calls.list":
+      return callsList(st, result);
     default: {
       const wait = authorityWait(method, result);
       return wait ? slice(st, "security", put(st.security, wait.approval_id, wait)) : st;

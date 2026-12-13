@@ -6,7 +6,7 @@
  * when that work started.
  */
 import { activity as copy } from "../../copy/strings";
-import type { AppState, Job, SessionView } from "../ingest";
+import { approvalLive, type AppState, type Job, type SessionView } from "../ingest";
 
 export const STILL_WORKING_MS = 30_000;
 
@@ -42,7 +42,7 @@ export function selectActivity(st: AppState, botId: string, now: number): Activi
   const mine = (sid: string) => sids.has(sid);
 
   // 1. Something needs the user's OK.
-  const approval = Object.values(st.approvals).filter((a) => mine(a.session_id)).sort(byTime)[0];
+  const approval = Object.values(st.approvals).filter((a) => mine(a.session_id) && approvalLive(a, now)).sort(byTime)[0];
   if (approval) return { kind: "needs_ok", text: approval.question };
   const question = Object.values(st.questions).filter((q) => mine(q.session_id)).sort(byTime)[0];
   if (question) return { kind: "needs_ok", text: question.question };
