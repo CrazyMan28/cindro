@@ -150,6 +150,11 @@ public:
     static QString resolveProvider(const Options &opts);
     // Default base URL for a provider.
     static QString defaultBaseUrl(const QString &provider);
+    // The test-only base URL hook (JARVIS_API_BASE_URL): returns `raw` without a trailing slash
+    // when it is an http(s) URL on a loopback host with no credentials, query or fragment;
+    // otherwise empty. Live app tests use it to point sessions at a local mock model server,
+    // and the loopback check keeps a provider key from ever leaving the machine.
+    static QString loopbackBaseUrlOverride(const QString &raw);
 
     // --- pure tool-loop helpers (unit-tested; no network) -----------------
 

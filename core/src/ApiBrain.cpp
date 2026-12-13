@@ -8,6 +8,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -184,6 +185,29 @@ QString ApiBrain::resolveProvider(const Options &opts)
     if (m.contains(QLatin1Char(':')) && opts.apiKey.isEmpty())
         return QStringLiteral("ollama");
     return QStringLiteral("openai");
+}
+
+QString ApiBrain::loopbackBaseUrlOverride(const QString &raw)
+{
+    const QString text = raw.trimmed();
+    if (text.isEmpty())
+        return {};
+    const QUrl url(text, QUrl::StrictMode);
+    if (!url.isValid() || (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https")) ||
+        !url.userInfo().isEmpty() || url.hasQuery() || url.hasFragment())
+        return {};
+    const QString host = url.host();
+    bool loopback = host == QStringLiteral("localhost");
+    if (!loopback) {
+        QHostAddress address;
+        loopback = address.setAddress(host) && address.isLoopback();
+    }
+    if (!loopback)
+        return {};
+    QString out = url.toString(QUrl::FullyEncoded);
+    while (out.endsWith(QLatin1Char('/')))
+        out.chop(1);
+    return out;
 }
 
 QString ApiBrain::defaultBaseUrl(const QString &provider)
