@@ -6,6 +6,7 @@
 
 #include "jarvis/ApiBrain.h"
 #include "jarvis/Brain.h"
+#include "jarvis/ClaudeBrain.h"
 #include "jarvis/Config.h"
 #include "jarvis/ControlTokens.h"
 #include "jarvis/PolicyEngine.h"
@@ -859,6 +860,7 @@ void ControlServer::runProfileTest(const QString &provider, const QString &model
              << QStringLiteral("--ignore-user-config") << QStringLiteral("--sandbox") << QStringLiteral("read-only");
         if (!model.isEmpty())
             args << QStringLiteral("-m") << model;
+        args << prompt;
     } else {
         const bool server = provider == QStringLiteral("server_claude");
         if (server != m_config.isServer()) {
@@ -873,13 +875,8 @@ void ControlServer::runProfileTest(const QString &provider, const QString &model
         program = launch.program;
         env.insert(QStringLiteral("CLAUDE_CONFIG_DIR"),
                    launch.configDir.isEmpty() ? m_settings.claudeConfigDir() : launch.configDir);
-        args << QStringLiteral("-p") << QStringLiteral("--output-format") << QStringLiteral("text")
-             << QStringLiteral("--strict-mcp-config") << QStringLiteral("--mcp-config")
-             << QStringLiteral("{\"mcpServers\":{}}") << QStringLiteral("--tools") << QString();
-        if (!model.isEmpty())
-            args << QStringLiteral("--model") << model;
+        args = ClaudeBrain::profileTestArgs(model, prompt);
     }
-    args << prompt;
     auto *proc = new QProcess(this);
     proc->setProcessEnvironment(env);
     auto *timer = new QTimer(proc);

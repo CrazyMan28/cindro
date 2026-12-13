@@ -160,6 +160,21 @@ QString ClaudeBrain::writeSystemPromptFile(const QString &text)
     return path;
 }
 
+QStringList ClaudeBrain::profileTestArgs(const QString &model, const QString &prompt)
+{
+    QStringList args;
+    args << QStringLiteral("-p") << QStringLiteral("--output-format") << QStringLiteral("text")
+         << QStringLiteral("--strict-mcp-config") << QStringLiteral("--mcp-config")
+         << QStringLiteral("{\"mcpServers\":{}}")
+         // One token: a bare `--tools ""` is variadic, and with no --model after it
+         // the CLI reads the prompt as a second --tools value and refuses to run.
+         << QStringLiteral("--tools=");
+    if (!model.isEmpty())
+        args << QStringLiteral("--model") << model;
+    args << prompt;
+    return args;
+}
+
 QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &images)
 {
     QStringList args;

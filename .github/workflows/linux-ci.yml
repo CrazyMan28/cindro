@@ -142,6 +142,9 @@ jobs:
           runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/talker_image_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/local_provider_host_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/intel_smoke.py --jarvisd build/daemon/jarvisd
+          # Models page "test this provider" for Claude, with and without a model
+          # (fake claude that follows the real CLI's variadic --tools rule).
+          python3 scripts/claude_profile_test_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/reminder_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/video_review_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/judge_smoke.py --jarvisd build/daemon/jarvisd
