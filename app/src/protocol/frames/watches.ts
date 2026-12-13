@@ -91,8 +91,9 @@ export function createDesktopWatches(link: CoreLink, opts: { staleMs?: number } 
     if (e.holders.size === 0) {
       clearTimeout(e.timer);
       if (entries.get(e.key) === e) entries.delete(e.key);
-      // A watch still being made is let go once it answers.
-      if (!e.making && e.watchId !== undefined) unwatch(e.watchId);
+      // The watch in use goes now, even while a new one is being made (a wider width or a
+      // stale re-watch); the one being made is let go once it answers.
+      if (e.watchId !== undefined) unwatch(e.watchId);
       e.watchId = undefined;
       return;
     }
