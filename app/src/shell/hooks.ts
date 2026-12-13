@@ -84,3 +84,8 @@ export function useGoKeys(): void {
     return () => { window.removeEventListener("keydown", onKey); };
   }, [navigate]);
 }
+
+/** Tasks running or queued (the Now pill, Home's Happening now). */
+export function useRunningTasks(): number {
+  return useAppData((d) => Object.values(d.jobs).filter((j) => j.state === "running" || j.state === "queued").length);
+}

@@ -40,6 +40,16 @@ function renderApp(path = "/home", width = 1280) {
 
 afterEach(() => { setWidth(1024); });
 
+/** The Now pill's line; Home's Happening now (inside main) may say the same words. */
+async function nowPill(text: string) {
+  const outside = await waitFor(() => {
+    const found = screen.getAllByText(text).filter((el) => !screen.getByRole("main").contains(el));
+    expect(found).toHaveLength(1);
+    return found;
+  });
+  return outside[0] as HTMLElement;
+}
+
 describe("the frame on desktop", () => {
   it("top bar: Home, Team, Inbox, the ask bar, the status, STOP and the Cindro face; no Settings, no menu", async () => {
     renderApp();
@@ -103,7 +113,7 @@ describe("the frame on desktop", () => {
       c.emit("job.changed", { id: "j1", session_id: "s_exec", bot_id: "exec", state: "running", active: true });
       c.emit("job.changed", { id: "j2", session_id: "s_exec", bot_id: "exec", state: "queued", active: true });
     });
-    expect(await screen.findByText("2 tasks running")).toBeInTheDocument();
+    expect(await nowPill("2 tasks running")).toBeInTheDocument();
     expect(screen.queryByText(/bots? working/)).toBeNull();
   });
 
@@ -293,7 +303,7 @@ describe("the frame on compact (Android and the Dock)", () => {
     const { c } = renderApp("/home", 390);
     await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
     act(() => { c.emit("job.changed", { id: "j1", session_id: "s_exec", bot_id: "exec", state: "running", active: true }); });
-    const now = await screen.findByText("1 task running");
+    const now = await nowPill("1 task running");
     expect(now.closest("[data-region='ask']")).not.toBeNull();
   });
 });

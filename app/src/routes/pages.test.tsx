@@ -100,7 +100,7 @@ describe("no sample data (X9)", () => {
     await waitFor(() => { expect(now).toHaveTextContent("No work running."); });
     fireEvent.click(within(now).getByRole("button", { name: "Give Cindro a task" }));
     await waitFor(() => { expect(screen.getByRole("dialog", { name: "Ask" })).toBeInTheDocument(); });
-    expect(history.location.search).toMatchObject({ ask: "" });
+    expect(history.location.search).toContain("ask=");
   });
 });
 

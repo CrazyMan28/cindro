@@ -550,6 +550,9 @@ export const sectionTitle = style({
 
 export const sectionBody = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.body.size, lineHeight: vars.type.body.line });
 
+/** A section's one next step, at its start edge. */
+export const sectionAction = style({ alignSelf: "flex-start" });
+
 /** The compact top strip: the face, the status, STOP. Clear of the status bar (safe area). */
 export const strip = style({
   flex: "none",
@@ -650,3 +653,6 @@ export const srOnly = style({
   clipPath: "inset(50%)",
   whiteSpace: "nowrap",
 });
+
+/** A row of page actions (Connect). */
+export const actions = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s3 });

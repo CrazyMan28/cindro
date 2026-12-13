@@ -88,18 +88,24 @@ export const freshness = {
   days: (n: number) => (n === 1 ? "From 1 day ago" : `From ${String(n)} days ago`),
 } as const;
 
-/** The places (PLAN F09): frames M1 fills in. */
+/**
+ * The places (PLAN F09): frames M1 fills in. A page claims nothing before Core has said it (X9),
+ * and every empty state has one next step (DESIGN §0 rule 4).
+ */
 export const pages = {
   home: {
     title: "Today",
     lede: "What needs you, what's happening and what's next.",
-    sections: [
-      { title: "Needs you", empty: "Nothing needs you right now." },
-      { title: "Happening now", empty: "No work running." },
-      { title: "Coming up", empty: "Nothing scheduled." },
-    ],
+    needsYou: { title: "Needs you", empty: "Nothing needs you right now." },
+    happening: { title: "Happening now", empty: "No work running." },
+    comingUp: { title: "Coming up", empty: "Routines, reminders and briefings show here." },
+    waiting: (n: number) => (n === 1 ? "1 thing needs you" : `${String(n)} things need you`),
   },
-  team: { title: "Team", lede: "Your bots, what each one is doing, and their chats." },
+  team: {
+    title: "Team",
+    lede: "Your bots, what each one is doing, and their chats.",
+    empty: { title: "Meet your team", body: "Ask Cindro to add a bot or change what one does." },
+  },
   bot: { title: "Bot", lede: "This bot's chat, its work and its settings." },
   chat: { title: "Chat", lede: "A side chat with this bot." },
   task: { title: "Task", lede: "Watch the work up close." },
@@ -110,9 +116,22 @@ export const pages = {
       updates: "What finished and what changed.",
       messages: "Messages from your bots.",
     },
+    empty: {
+      "needs-you": "Nothing needs you",
+      updates: "Nothing new",
+      messages: "No messages yet",
+    },
+    /** Things wait but this frame can't list them yet: Cindro can walk the user through them. */
+    waitingBody: "Ask Cindro to go through them with you.",
   },
   setup: { title: "Set up Cindro", lede: "Let's get Cindro ready." },
   connect: { title: "Connect to Cindro Core", lede: "Pair this app with Cindro Core on your computer." },
+  actions: {
+    ask: "Ask Cindro",
+    giveTask: "Give Cindro a task",
+    openInbox: "Open Inbox",
+    backToToday: "Back to Today",
+  },
 } as const;
 
 /**

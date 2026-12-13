@@ -47,6 +47,8 @@ export interface Services {
   connection: StoreApi<ConnectionState> | null;
   query: QueryClient;
   toasts: StoreApi<ToastStore>;
+  /** Whether the stores hold what Core said on this connection (X9: no claims before that). */
+  seeded: StoreApi<{ seeded: boolean }>;
   /** Starts saving the Query cache; returns the stop. AppProvider runs it in an effect. */
   start(): () => void;
   /**
@@ -87,27 +89,39 @@ export function createServices(link: CoreLink | null, opts: { persist?: PersistS
   if (persist) restoreQueryCache(query, persist);
   const running = new Set<() => void>();
   const app = createAppStore();
-  // Seeded for the link's current connection; kept across a re-run of `follow` (StrictMode).
-  let seeded = false;
+  // Seeding for the link's current connection; kept across a re-run of `follow` (StrictMode).
+  let seeding = false;
+  // Bumped on every drop, so a seed that lands after its connection is gone counts for nothing.
+  let generation = 0;
+  const seeded = createStore(() => ({ seeded: false }));
   return {
     link,
     app,
     connection: link ? createConnectionStore(link) : null,
     query,
     toasts: createToasts(),
+    seeded,
     follow() {
       if (!link) return () => undefined;
       const seedOnce = () => {
-        if (seeded) return;
-        seeded = true;
-        void seed(link, app);
+        if (seeding) return;
+        seeding = true;
+        const gen = generation;
+        void seed(link, app).then(() => {
+          if (gen === generation) seeded.setState({ seeded: true });
+        });
       };
       const offs = [
         app.getState().attach(link),
         attachInvalidation(link, query),
         link.onState((st) => {
-          if (st === "connected") seedOnce();
-          else seeded = false;
+          if (st === "connected") {
+            seedOnce();
+            return;
+          }
+          if (seeding) generation++;
+          seeding = false;
+          seeded.setState({ seeded: false });
         }),
       ];
       if (link.state === "connected") seedOnce();
@@ -165,6 +179,20 @@ export function useConnection(): { state: ConnectionState["state"] | "none"; nex
   const nextRetryAt = useStore(connection ?? noLinkStore, (s) => s.nextRetryAt);
   const waiting = useStore(connection ?? noLinkStore, (s) => s.waiting);
   return { state: connection ? state : "none", nextRetryAt, waiting };
+}
+
+/**
+ * What a page may say (X9, no sample data): `none` (this build has no link), `offline` (the link
+ * is down or refused), `loading` (connecting, or connected but not yet seeded) or `ready`.
+ */
+export type Readiness = "none" | "offline" | "loading" | "ready";
+
+export function useReadiness(): Readiness {
+  const { state } = useConnection();
+  const seeded = useStore(useServices().seeded, (s) => s.seeded);
+  if (state === "none") return "none";
+  if (state === "offline" || state === "no_token" || state === "blocked") return "offline";
+  return state === "connected" && seeded ? "ready" : "loading";
 }
 
 /** Try to reconnect now. */

@@ -2,11 +2,11 @@
 import { AnimatePresence, motion as m } from "motion/react";
 import { shell } from "../copy/strings";
 import { motion } from "../design/motion";
-import { useAppData } from "../services/services";
+import { useRunningTasks } from "./hooks";
 import * as s from "./shell.css";
 
 export function NowPill() {
-  const working = useAppData((d) => Object.values(d.jobs).filter((j) => j.state === "running" || j.state === "queued").length);
+  const working = useRunningTasks();
   return (
     <AnimatePresence>
       {working > 0 && (
