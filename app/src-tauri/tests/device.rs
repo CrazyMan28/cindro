@@ -23,17 +23,29 @@ fn unb64(s: &str) -> Vec<u8> {
 }
 fn seed(v: &Value) -> [u8; 32] {
     let s = v["device"]["seed_hex"].as_str().unwrap();
-    let bytes: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap()).collect();
+    let bytes: Vec<u8> = (0..32)
+        .map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap())
+        .collect();
     bytes.try_into().unwrap()
 }
 fn pin(v: &Value) -> Pin {
-    Pin { fp: v["server"]["fp"].as_str().unwrap().into(), server_pk_b64: v["server"]["server_pk_b64"].as_str().unwrap().into() }
+    Pin {
+        fp: v["server"]["fp"].as_str().unwrap().into(),
+        server_pk_b64: v["server"]["server_pk_b64"].as_str().unwrap().into(),
+    }
 }
 fn info() -> PairInfo {
-    PairInfo { name: "Laptop".into(), kind: "desktop".into(), platform: "linux".into(), machine_id: "m1".into() }
+    PairInfo {
+        name: "Laptop".into(),
+        kind: "desktop".into(),
+        platform: "linux".into(),
+        machine_id: "m1".into(),
+    }
 }
 fn nonce(v: &Value) -> [u8; 32] {
-    unb64(v["client_nonce_b64"].as_str().unwrap()).try_into().unwrap()
+    unb64(v["client_nonce_b64"].as_str().unwrap())
+        .try_into()
+        .unwrap()
 }
 
 #[test]
@@ -42,7 +54,10 @@ fn identity_matches_the_vectors_and_never_prints_its_seed() {
     let id = Identity::from_seed(seed(&v));
     assert_eq!(id.public_b64(), v["device"]["pubkey_b64"].as_str().unwrap());
     assert_eq!(id.device_id(), v["device"]["device_id"].as_str().unwrap());
-    assert_eq!(identity::fingerprint_for(&unb64(v["server"]["server_pk_b64"].as_str().unwrap())), v["server"]["fp"].as_str().unwrap());
+    assert_eq!(
+        identity::fingerprint_for(&unb64(v["server"]["server_pk_b64"].as_str().unwrap())),
+        v["server"]["fp"].as_str().unwrap()
+    );
     let challenge = unb64(v["challenge_b64"].as_str().unwrap());
     let sig = base64::engine::general_purpose::STANDARD.encode(id.sign(&challenge));
     assert_eq!(sig, v["challenge_sig_b64"].as_str().unwrap());
@@ -71,7 +86,10 @@ fn hello_frames() {
     assert_eq!(h["client_nonce"], v["client_nonce_b64"]);
     assert_eq!(h["device_pubkey"], v["device"]["pubkey_b64"]);
     assert!(h.get("pair_code").is_none());
-    assert_eq!(challenge_response(&id, v["challenge_b64"].as_str().unwrap()).unwrap(), json!({"sig": v["challenge_sig_b64"]}));
+    assert_eq!(
+        challenge_response(&id, v["challenge_b64"].as_str().unwrap()).unwrap(),
+        json!({"sig": v["challenge_sig_b64"]})
+    );
 }
 
 #[test]
@@ -81,11 +99,24 @@ fn server_proof() {
     assert_eq!(verify_server(&frame, &pin(&v), &nonce(&v)), Ok(()));
     let mut forged = frame.clone();
     forged["server_sig"] = v["challenge_sig_b64"].clone();
-    assert_eq!(verify_server(&forged, &pin(&v), &nonce(&v)), Err(ServerProofError::BadServerSig));
+    assert_eq!(
+        verify_server(&forged, &pin(&v), &nonce(&v)),
+        Err(ServerProofError::BadServerSig)
+    );
     let mut other = frame.clone();
     other["server_pk"] = v["device"]["pubkey_b64"].clone();
-    assert_eq!(verify_server(&other, &pin(&v), &nonce(&v)), Err(ServerProofError::FpMismatch));
-    assert_eq!(verify_server(&json!({"challenge": v["challenge_b64"]}), &pin(&v), &nonce(&v)), Err(ServerProofError::NoServerProof));
+    assert_eq!(
+        verify_server(&other, &pin(&v), &nonce(&v)),
+        Err(ServerProofError::FpMismatch)
+    );
+    assert_eq!(
+        verify_server(
+            &json!({"challenge": v["challenge_b64"]}),
+            &pin(&v),
+            &nonce(&v)
+        ),
+        Err(ServerProofError::NoServerProof)
+    );
     assert_eq!(fp_mismatch_action(Role::Client), FpMismatchAction::Blocked);
     assert_eq!(fp_mismatch_action(Role::Phone), FpMismatchAction::Warn);
 }
@@ -93,21 +124,54 @@ fn server_proof() {
 #[test]
 fn launcher_grant() {
     let v = v();
-    let (c, d, s) = (v["challenge_b64"].as_str().unwrap(), v["device"]["device_id"].as_str().unwrap(), v["launcher_preview_sig_b64"].as_str().unwrap());
+    let (c, d, s) = (
+        v["challenge_b64"].as_str().unwrap(),
+        v["device"]["device_id"].as_str().unwrap(),
+        v["launcher_preview_sig_b64"].as_str().unwrap(),
+    );
     assert!(verify_launcher_grant(&pin(&v), &nonce(&v), c, d, s));
-    assert!(!verify_launcher_grant(&pin(&v), &nonce(&v), c, "0000000000000000", s));
-    let bad_pin = Pin { fp: "ffffffffffffffff".into(), ..pin(&v) };
+    assert!(!verify_launcher_grant(
+        &pin(&v),
+        &nonce(&v),
+        c,
+        "0000000000000000",
+        s
+    ));
+    let bad_pin = Pin {
+        fp: "ffffffffffffffff".into(),
+        ..pin(&v)
+    };
     assert!(!verify_launcher_grant(&bad_pin, &nonce(&v), c, d, s));
 }
 
 #[test]
 fn terminal_closes() {
-    let wipe = CloseKind { terminal: true, wipe_previews: true };
-    for r in ["device revoked", "device stopped by a kill switch", "not paired", "bad signature"] {
+    let wipe = CloseKind {
+        terminal: true,
+        wipe_previews: true,
+    };
+    for r in [
+        "device revoked",
+        "device stopped by a kill switch",
+        "not paired",
+        "bad signature",
+    ] {
         assert_eq!(classify_close(r), wipe, "{r}");
     }
-    assert_eq!(classify_close("bad pair code"), CloseKind { terminal: true, wipe_previews: false });
-    assert_eq!(classify_close("missed heartbeats"), CloseKind { terminal: false, wipe_previews: false });
+    assert_eq!(
+        classify_close("bad pair code"),
+        CloseKind {
+            terminal: true,
+            wipe_previews: false
+        }
+    );
+    assert_eq!(
+        classify_close("missed heartbeats"),
+        CloseKind {
+            terminal: false,
+            wipe_previews: false
+        }
+    );
     assert_eq!(classify_handshake_error("not_paired"), wipe);
     assert_eq!(classify_handshake_error("bad_pubkey").terminal, true);
     assert_eq!(classify_handshake_error("unauthorized").terminal, false);
@@ -116,7 +180,10 @@ fn terminal_closes() {
 #[test]
 fn device_backoff_matches_the_vectors() {
     for c in v()["device_backoff"].as_array().unwrap() {
-        let got = device_delay_ms(c["attempt"].as_u64().unwrap() as u32, c["r"].as_f64().unwrap());
+        let got = device_delay_ms(
+            c["attempt"].as_u64().unwrap() as u32,
+            c["r"].as_f64().unwrap(),
+        );
         assert!((got - c["ms"].as_f64().unwrap()).abs() < 1e-3, "{c}");
     }
 }
@@ -129,7 +196,16 @@ fn heartbeat_follows_the_server() {
     assert_eq!(hb.interval_ms(), 2500);
     hb.after_reply(&json!({}));
     assert_eq!(hb.interval_ms(), 2500);
-    assert_eq!(Heartbeat::from_ack(&json!({})).interval_ms(), heartbeat::DEFAULT_MS);
-    assert_eq!(Heartbeat::from_ack(&json!({"heartbeat_ms": 0})).interval_ms(), heartbeat::DEFAULT_MS);
-    assert_eq!(heartbeat::params(&["camera".to_string()], None), json!({"caps": ["camera"]}));
+    assert_eq!(
+        Heartbeat::from_ack(&json!({})).interval_ms(),
+        heartbeat::DEFAULT_MS
+    );
+    assert_eq!(
+        Heartbeat::from_ack(&json!({"heartbeat_ms": 0})).interval_ms(),
+        heartbeat::DEFAULT_MS
+    );
+    assert_eq!(
+        heartbeat::params(&["camera".to_string()], None),
+        json!({"caps": ["camera"]})
+    );
 }

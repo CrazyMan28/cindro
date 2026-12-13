@@ -100,7 +100,11 @@ async fn rust_link_talks_to_a_live_jarvisd() {
 }
 
 async fn admin_conn(cfg: &std::path::Path) -> ControlConn {
-    let vars: HashMap<String, String> = [("JARVIS_CONFIG_DIR".to_string(), cfg.to_string_lossy().into_owned())].into();
+    let vars: HashMap<String, String> = [(
+        "JARVIS_CONFIG_DIR".to_string(),
+        cfg.to_string_lossy().into_owned(),
+    )]
+    .into();
     let r = config::resolve(&vars, false).unwrap();
     for _ in 0..100 {
         if let Ok((c, _ev)) = ControlConn::connect(&r.url()).await {
@@ -119,4 +123,103 @@ async fn rust_device_link_pairs_authenticates_heartbeats_and_ends_on_revoke() {
 
     let (_d, cfg, device_port) = start_with_ports();
     let admin = admin_conn(&cfg).await;
-    let url
+    let url = format!("ws://127.0.0.1:{device_port}/device/ws");
+
+    for role in [Role::Client, Role::Phone] {
+        let role_name = match role {
+            Role::Client => "client",
+            Role::Phone => "phone",
+        };
+        let id = Identity::generate();
+        let info = PairInfo {
+            name: format!("rust {role_name}"),
+            kind: if role == Role::Phone {
+                "phone"
+            } else {
+                "desktop"
+            }
+            .into(),
+            platform: "linux".into(),
+            machine_id: format!("rs-{role_name}"),
+        };
+        let started = admin
+            .call("devices.pair_start", json!({"role": role_name}), None)
+            .await
+            .expect("pair_start");
+        let code = started["code"].as_str().expect("a pair code").to_string();
+
+        // Pair: the server's key is pinned from the ack.
+        let paired = device::pair(&url, &id, &info, &code).await.expect("pairs");
+        assert_eq!(paired.device_id, id.device_id());
+        assert_eq!(
+            cindro_sidebar_lib::identity::fingerprint_for(
+                &base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &paired.pin.server_pk_b64
+                )
+                .unwrap()
+            ),
+            paired.pin.fp
+        );
+        assert!(paired.capabilities.as_object().unwrap().len() > 10);
+
+        // Reconnect with mutual auth.
+        let authed = device::connect(&url, &id, &info, &paired.pin, role)
+            .await
+            .expect("authenticates");
+        assert_eq!(authed.device_id, id.device_id());
+        assert!(authed.fp_warning.is_none());
+        assert_eq!(authed.heartbeat.interval_ms(), 1000);
+        assert!(authed.capabilities.get("device.heartbeat").is_some());
+
+        // After auth the envelope is Contract A.
+        let hb = authed
+            .conn
+            .call("device.heartbeat", json!({}), Some(Duration::from_secs(5)))
+            .await
+            .expect("heartbeat");
+        assert_eq!(hb["next_heartbeat_ms"], 1000);
+        if role == Role::Client {
+            match authed
+                .conn
+                .call(
+                    "auth.approve",
+                    json!({"challenge_id": "none"}),
+                    Some(Duration::from_secs(5)),
+                )
+                .await
+            {
+                Err(CallError::Core { code, .. }) => assert_eq!(code, "forbidden"),
+                x => panic!("a client must not approve: {x:?}"),
+            }
+        }
+
+        // Revoke: a terminal close that wipes launcher previews.
+        admin
+            .call("devices.revoke", json!({"id": id.device_id()}), None)
+            .await
+            .expect("revoke");
+        tokio::time::timeout(Duration::from_secs(10), authed.conn.closed())
+            .await
+            .expect("closes after revoke");
+        let (_, reason) = authed.conn.close_detail().expect("a close frame");
+        assert_eq!(reason, "device revoked");
+        assert_eq!(
+            classify_close(&reason),
+            CloseKind {
+                terminal: true,
+                wipe_previews: true
+            }
+        );
+
+        // And the key no longer gets in.
+        match device::connect(&url, &id, &info, &paired.pin, role).await {
+            Err(device::DeviceError::Refused { code, kind }) => {
+                assert_eq!(code, "not_paired");
+                assert!(kind.terminal && kind.wipe_previews);
+            }
+            Err(e) => panic!("expected not_paired, got {e:?}"),
+            Ok(_) => panic!("a revoked device must not authenticate"),
+        }
+    }
+}
