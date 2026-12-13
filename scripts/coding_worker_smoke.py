@@ -219,7 +219,9 @@ async def run(daemon):
             "instructions": "Run the linter. PERMISSION"})
         relayed = json.loads(text)["job_id"]
         await until(lambda: job(admin, relayed), lambda j: j["state"] == "needs_input", 20, "the third prompt")
-        assert "__error__" not in await admin.call("session.send", {"session_id": sid, "text": "yes"})
+        # The talker relays from inside the turn the user's "yes" starts, so wait
+        # for that turn: a relay racing the turn's start is bound to the old task.
+        await turn(admin, sid, "yes", timeout=60)
         text, err, _ = await call_tool(auth, "message_job", {"job_id": relayed, "text": "Allow"})
         ok(not err, "the talker relays the user's own yes", text)
         allowed = await until(lambda: job(admin, relayed), lambda j: j["state"] in ("done", "failed"), 30, "the relayed job")
