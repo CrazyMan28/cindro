@@ -38,7 +38,14 @@ try {
     });
 
   await call("ping");
-  const { session_id: sid } = (await call("bots.standing", { id: "exec" })) as { session_id: string };
+  // What every link does on connect (F06, ARCHITECTURE 4.4), in WsLink's order: subscribe at
+  // once, the caller's first call right behind it, events.since when the subscribe answers.
+  const subscribed = call("session.subscribe", { session_ids: [], mode: "replace", since_seq: {} });
+  const standing = call("bots.standing", { id: "exec" });
+  await subscribed;
+  const caughtUp = call("events.since", { gseq: 0, limit: 1 });
+  const { session_id: sid } = (await standing) as { session_id: string };
+  await caughtUp;
   await call("session.switch_brain", { session_id: sid, brain: "api", model: MOCK_MODEL });
   await call("session.send", { session_id: sid, text: "CASSETTE_HELLO, say hi" });
   await brain.drained(30_000);

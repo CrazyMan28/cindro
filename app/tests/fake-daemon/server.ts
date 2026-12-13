@@ -1,8 +1,9 @@
 /**
- * The cassette daemon (F07): plays a cassette to whoever connects to `/control/ws`, byte for
- * byte. Each frame the client sends must match the next recorded one (the method and params,
- * ignoring `request_id`); Core's frames that followed it are sent back verbatim. A client that
- * strays is closed with 1011 and reported, never answered with made-up data.
+ * The cassette daemon (F07): plays a cassette to whoever connects to `/control/ws`. Each frame
+ * the client sends must match a recorded request (the method and params, ignoring the frame id
+ * and `request_id`; F06 lets independent requests come in another order); Core's frames are sent
+ * back as recorded, replies re-addressed to the client's id. A client that sends something the
+ * cassette never saw is closed with 1011 and reported, never answered with made-up data.
  *
  * CLI (for e2e and manual runs): bun tests/fake-daemon/server.ts --cassette <name.json> [--port N]
  */
@@ -17,15 +18,31 @@ export interface CassetteDaemon {
   close(): Promise<void>;
 }
 
-/** What has to match: the frame without its request_id (a fresh one per run). */
+/** What has to match: the method and params, without the frame id or request_id (fresh per run). */
 function shape(text: string): string {
   try {
-    const f = JSON.parse(redactFrame(text, [])) as { params?: Record<string, unknown> };
+    const f = JSON.parse(redactFrame(text, [])) as { id?: unknown; params?: Record<string, unknown> };
+    delete f.id;
     if (f.params && typeof f.params === "object") delete f.params.request_id;
     return JSON.stringify(f);
   } catch {
     return text;
   }
+}
+
+const idOf = (text: string): number | undefined => {
+  try {
+    const id = (JSON.parse(text) as { id?: unknown }).id;
+    return typeof id === "number" ? id : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** A recorded reply, re-addressed to the id the client used for the same request. */
+function withId(text: string, id: number): string {
+  const f = JSON.parse(text) as Record<string, unknown>;
+  return JSON.stringify({ ...f, id });
 }
 
 export async function startCassetteDaemon(cassette: Cassette, opts: { port?: number } = {}): Promise<CassetteDaemon> {
@@ -39,23 +56,47 @@ export async function startCassetteDaemon(cassette: Cassette, opts: { port?: num
       ws.close(1008, "unauthorized");
       return;
     }
+    // Requests may come in another order than recorded (a link's resume runs beside the
+    // caller's calls): each one matches the first unused recorded request of the same shape.
+    // Core's frames play in recorded order; a reply waits until its request has come, and
+    // goes out with the client's id.
+    const used = new Set<number>();
+    const clientId = new Map<number, number>();
     let i = 0;
     const flush = () => {
-      while (i < frames.length && frames[i]?.dir === "recv") {
-        const f = frames[i++];
-        if (f && ws.readyState === WebSocket.OPEN) ws.send(f.text);
+      while (i < frames.length) {
+        const f = frames[i];
+        if (!f) break;
+        if (f.dir === "send") {
+          if (!used.has(i)) break;
+          i++;
+          continue;
+        }
+        const rid = idOf(f.text);
+        if (rid !== undefined && rid !== 0) {
+          const cid = clientId.get(rid);
+          if (cid === undefined) break;
+          if (ws.readyState === WebSocket.OPEN) ws.send(withId(f.text, cid));
+        } else if (ws.readyState === WebSocket.OPEN) {
+          ws.send(f.text);
+        }
+        i++;
       }
     };
     flush();
     ws.on("message", (raw) => {
       const got = rawText(raw);
-      const want = frames[i];
-      if (!want || want.dir !== "send" || shape(got) !== shape(want.text)) {
-        mismatches.push(`frame ${String(i)}: expected ${want ? want.text.slice(0, 200) : "nothing more"}, got ${got.slice(0, 200)}`);
+      const want = shape(got);
+      const at = frames.findIndex((f, k) => k >= i && f.dir === "send" && !used.has(k) && shape(f.text) === want);
+      const cid = idOf(got);
+      const rid = at >= 0 ? idOf(frames[at]?.text ?? "") : undefined;
+      if (at < 0 || cid === undefined || rid === undefined) {
+        mismatches.push(`expected one of the recorded requests, got ${got.slice(0, 200)}`);
         ws.close(1011, "not in the cassette");
         return;
       }
-      i++;
+      used.add(at);
+      clientId.set(rid, cid);
       flush();
     });
   });

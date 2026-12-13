@@ -37,6 +37,8 @@ export interface MockStep {
   say?: string;
   /** Tool calls to stream (after the words). */
   call?: ToolCall[];
+  /** Waits this long before each streamed piece, so a test can cut a turn mid-stream (F06). */
+  delayMs?: number;
 }
 
 export interface MockBrain {
@@ -86,10 +88,19 @@ const chunk = (delta: Record<string, unknown>, finish: string | null) =>
 
 let callSeq = 0;
 
-function stream(res: ServerResponse, step: MockStep | undefined) {
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function stream(res: ServerResponse, step: MockStep | undefined) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
   const say = step?.say ?? "";
-  if (say) for (const p of pieces(say, 6)) res.write(chunk({ role: "assistant", content: p }, null));
+  const delay = step?.delayMs ?? 0;
+  if (say) {
+    for (const p of pieces(say, 6)) {
+      if (delay > 0) await pause(delay);
+      if (res.destroyed) return;
+      res.write(chunk({ role: "assistant", content: p }, null));
+    }
+  }
   const calls = step?.call ?? [];
   calls.forEach((c, index) => {
     const args = JSON.stringify(c.args);
@@ -132,7 +143,7 @@ export async function startMockBrain(steps: MockStep[]): Promise<MockBrain> {
       requests.push(r);
       const next = script[0];
       const play = next && (!next.when || next.when(r)) ? script.shift() : undefined;
-      stream(res, play);
+      await stream(res, play);
       if (!script.length) for (const w of [...waiters]) w();
     })();
   });

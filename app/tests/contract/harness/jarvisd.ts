@@ -25,8 +25,13 @@ export interface Jarvisd {
   adminToken: string;
   engineToken: string;
   home: string;
-  pid: number;
+  /** The running daemon's pid (a new one after restart()). */
+  readonly pid: number;
   log(): string;
+  /** Kills Core at once (as a crash would) and keeps its HOME, ports and keys (F06). */
+  kill(): Promise<void>;
+  /** Starts the same Core again on the same HOME, ports and keys, once it listens. */
+  restart(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -63,10 +68,16 @@ export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
   if (opts.mockBrain) env.JARVIS_API_BASE_URL = opts.mockBrain.baseUrl;
   Object.assign(env, opts.env);
   const logPath = join(home, "jarvisd.log");
-  const out = openSync(logPath, "w");
-  const proc: ChildProcess = spawn(bin, [], { env, stdio: ["ignore", out, out], detached: true });
+  let proc!: ChildProcess;
   let spawnError: Error | undefined;
-  proc.on("error", (e) => { spawnError = e; });
+  const launch = () => {
+    // Appends on restart, so the log keeps both runs.
+    const out = openSync(logPath, "a");
+    spawnError = undefined;
+    proc = spawn(bin, [], { env, stdio: ["ignore", out, out], detached: true });
+    proc.on("error", (e) => { spawnError = e; });
+  };
+  launch();
 
   const adminPath = join(cfg, "admin", "admin_token");
   const enginePath = join(cfg, "control_token");
@@ -89,13 +100,22 @@ export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
     fail(`jarvisd did not write its control keys within ${String((STARTUP_POLLS * 50) / 1000)} s`);
   }
   // The keys are written before the control socket listens.
-  for (let i = 0; i < STARTUP_POLLS && !(await listening(controlPort)); i++) {
-    if (exited()) fail(`jarvisd exited at start (exit code ${String(proc.exitCode ?? proc.signalCode)})`);
-    await sleep(50);
-  }
-  if (!(await listening(controlPort))) fail(`jarvisd did not listen on ${String(controlPort)} within ${String((STARTUP_POLLS * 50) / 1000)} s`);
+  const untilListening = async () => {
+    for (let i = 0; i < STARTUP_POLLS && !(await listening(controlPort)); i++) {
+      if (exited()) fail(`jarvisd exited at start (exit code ${String(proc.exitCode ?? proc.signalCode)})`);
+      await sleep(50);
+    }
+    if (!(await listening(controlPort))) fail(`jarvisd did not listen on ${String(controlPort)} within ${String((STARTUP_POLLS * 50) / 1000)} s`);
+  };
+  await untilListening();
+  const running = () => proc.exitCode === null && proc.signalCode === null;
+  const kill = async () => {
+    if (running()) proc.kill("SIGKILL");
+    for (let i = 0; i < 200 && running(); i++) await sleep(25);
+    // Until the port is free, a restart could not bind it.
+    for (let i = 0; i < 200 && (await listening(controlPort)); i++) await sleep(25);
+  };
   const stop = async () => {
-    const running = () => proc.exitCode === null && proc.signalCode === null;
     if (running()) {
       proc.kill("SIGTERM");
       for (let i = 0; i < 100 && running(); i++) await sleep(50);
@@ -110,8 +130,16 @@ export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
     adminToken: readFileSync(adminPath, "utf8").trim(),
     engineToken: readFileSync(enginePath, "utf8").trim(),
     home,
-    pid: proc.pid ?? -1,
+    get pid() {
+      return proc.pid ?? -1;
+    },
     log: () => readFileSync(logPath, "utf8"),
+    kill,
+    restart: async () => {
+      await kill();
+      launch();
+      await untilListening();
+    },
     stop,
   };
 }

@@ -12,7 +12,9 @@ use cindro_sidebar_lib::link::subscriptions::Subscriptions;
 use serde_json::{json, Value};
 
 fn vectors(name: &str) -> Value {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/vectors").join(name);
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/vectors")
+        .join(name);
     serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
 }
 
@@ -176,7 +178,13 @@ fn survives_a_restart_on_disk_with_the_cursor() {
 
 #[test]
 fn a_missing_or_unreadable_file_starts_empty() {
-    for junk in ["", "nope", "42", r#"{"version":9}"#, r#"{"version":1,"items":"x"}"#] {
+    for junk in [
+        "",
+        "nope",
+        "42",
+        r#"{"version":9}"#,
+        r#"{"version":1,"items":"x"}"#,
+    ] {
         let path = temp_file("junk");
         std::fs::write(&path, junk).unwrap();
         let o = Outbox::open(&path);
@@ -213,11 +221,13 @@ fn cursor_vectors() {
             .as_array()
             .unwrap()
             .iter()
-            .map(|e| match c.note(e["session_id"].as_str().unwrap(), e["seq"].as_i64()) {
-                Verdict::New => "new",
-                Verdict::Duplicate => "duplicate",
-                Verdict::Unsequenced => "unsequenced",
-            })
+            .map(
+                |e| match c.note(e["session_id"].as_str().unwrap(), e["seq"].as_i64()) {
+                    Verdict::New => "new",
+                    Verdict::Duplicate => "duplicate",
+                    Verdict::Unsequenced => "unsequenced",
+                },
+            )
             .collect();
         assert_eq!(json!(got), v["verdicts"], "{}", v["name"]);
         assert_eq!(json!(c.last_seq()), v["last_seq"], "{}", v["name"]);
@@ -235,7 +245,12 @@ fn subscribe_vectors() {
         let last: BTreeMap<String, i64> = serde_json::from_value(v["last_seq"].clone()).unwrap();
         let mut c = Cursor::default();
         c.seed(&last);
-        assert_eq!(subscribe_params(&s.union(), &c), v["params"], "{}", v["name"]);
+        assert_eq!(
+            subscribe_params(&s.union(), &c),
+            v["params"],
+            "{}",
+            v["name"]
+        );
     }
 }
 
@@ -254,13 +269,18 @@ async fn events_since_vectors() {
     for v in vectors("resume.json")["events_since"].as_array().unwrap() {
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let pages = std::sync::Arc::new(std::sync::Mutex::new(
-            v.get("pages").and_then(Value::as_array).cloned().unwrap_or_default(),
+            v.get("pages")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
         ));
         let repeat = v.get("repeat_page").cloned();
         let (c2, p2) = (calls.clone(), pages.clone());
         let call = move |params: Value| {
             c2.lock().unwrap().push(params);
-            let page = repeat.clone().unwrap_or_else(|| p2.lock().unwrap().remove(0));
+            let page = repeat
+                .clone()
+                .unwrap_or_else(|| p2.lock().unwrap().remove(0));
             async move { Ok::<Value, ()>(page) }
         };
         let (emitted, gseq) = events_since(call, v["start_gseq"].as_i64()).await;
@@ -289,7 +309,10 @@ fn replay_count_vectors() {
         for f in v["frames"].as_array().unwrap() {
             let mut f = f.clone();
             let verdict = (f["event"] == "session.event").then(|| {
-                cursor.note(f["data"]["session_id"].as_str().unwrap(), f["data"]["seq"].as_i64())
+                cursor.note(
+                    f["data"]["session_id"].as_str().unwrap(),
+                    f["data"]["seq"].as_i64(),
+                )
             });
             counter.note(&mut f, verdict);
             if f["event"] == "session.replayed" {

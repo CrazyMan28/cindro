@@ -49,7 +49,9 @@ impl Core {
                 let (seen, answer) = (s2.clone(), a2.clone());
                 let (mut pushed, mut kicked) = (p2.subscribe(), k2.subscribe());
                 tokio::spawn(async move {
-                    let Ok(ws) = tokio_tungstenite::accept_async(sock).await else { return };
+                    let Ok(ws) = tokio_tungstenite::accept_async(sock).await else {
+                        return;
+                    };
                     let (mut tx, mut rx) = ws.split();
                     loop {
                         tokio::select! {
@@ -76,13 +78,30 @@ impl Core {
                 });
             }
         });
-        Core { url: format!("ws://{addr}/control/ws?token=t"), seen, answer, push, kick }
+        Core {
+            url: format!("ws://{addr}/control/ws?token=t"),
+            seen,
+            answer,
+            push,
+            kick,
+        }
     }
     fn methods(&self) -> Vec<String> {
-        self.seen.lock().unwrap().iter().map(|(m, _)| m.clone()).collect()
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(m, _)| m.clone())
+            .collect()
     }
     fn params(&self, method: &str) -> Vec<Value> {
-        self.seen.lock().unwrap().iter().filter(|(m, _)| m == method).map(|(_, p)| p.clone()).collect()
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == method)
+            .map(|(_, p)| p.clone())
+            .collect()
     }
     fn answer(&self, f: impl Fn(&str, &Value) -> Value + Send + Sync + 'static) {
         *self.answer.lock().unwrap() = Arc::new(f);
@@ -121,7 +140,12 @@ fn opts(url: &str) -> LinkOpts {
 }
 
 fn msg(text: &str) -> OutboxMessage {
-    OutboxMessage { session_id: "s1".into(), text: text.into(), images: None, client_message_id: None }
+    OutboxMessage {
+        session_id: "s1".into(),
+        text: text.into(),
+        images: None,
+        client_message_id: None,
+    }
 }
 
 async fn until(what: &str, ms: u64, mut ok: impl FnMut() -> bool) {
@@ -145,19 +169,43 @@ async fn on_connect_it_subscribes_catches_up_then_flushes_in_order() {
     let rec = Arc::new(Rec::default());
     let link = Link::with_outbox(rec.clone(), opts(&core.url), Outbox::in_memory());
     for t in ["one", "two"] {
-        assert_eq!(link.send(msg(t), false).await.unwrap().status, SendStatus::Queued);
+        assert_eq!(
+            link.send(msg(t), false).await.unwrap().status,
+            SendStatus::Queued
+        );
     }
     assert_eq!(link.outbox_items().len(), 2);
     link.connect("main").await.unwrap();
     until("the flush", 3000, || link.outbox_items().is_empty()).await;
     assert_eq!(core.methods()[0], "ping");
-    assert_eq!(resume_methods(&core), ["session.subscribe", "events.since", "session.send", "session.send"]);
-    assert_eq!(core.params("session.subscribe")[0], json!({"session_ids": [], "mode": "replace", "since_seq": {}}));
-    assert_eq!(core.params("events.since")[0], json!({"gseq": 0, "limit": 1}));
+    assert_eq!(
+        resume_methods(&core),
+        [
+            "session.subscribe",
+            "events.since",
+            "session.send",
+            "session.send"
+        ]
+    );
+    assert_eq!(
+        core.params("session.subscribe")[0],
+        json!({"session_ids": [], "mode": "replace", "since_seq": {}})
+    );
+    assert_eq!(
+        core.params("events.since")[0],
+        json!({"gseq": 0, "limit": 1})
+    );
     let sent = core.params("session.send");
-    assert_eq!(sent.iter().map(|p| p["text"].clone()).collect::<Vec<_>>(), [json!("one"), json!("two")]);
+    assert_eq!(
+        sent.iter().map(|p| p["text"].clone()).collect::<Vec<_>>(),
+        [json!("one"), json!("two")]
+    );
     for p in &sent {
-        assert!(p["request_id"].is_string() && p["client_message_id"].is_string() && p["time_zone"].is_string());
+        assert!(
+            p["request_id"].is_string()
+                && p["client_message_id"].is_string()
+                && p["time_zone"].is_string()
+        );
     }
     assert_eq!(rec.outbox.lock().unwrap().last(), Some(&0));
 }
@@ -165,18 +213,33 @@ async fn on_connect_it_subscribes_catches_up_then_flushes_in_order() {
 #[tokio::test]
 async fn windows_share_one_subscription_union() {
     let core = Core::start().await;
-    let link = Link::with_outbox(Arc::new(Rec::default()), opts(&core.url), Outbox::in_memory());
+    let link = Link::with_outbox(
+        Arc::new(Rec::default()),
+        opts(&core.url),
+        Outbox::in_memory(),
+    );
     link.connect("main").await.unwrap();
-    until("the first subscribe", 3000, || core.params("session.subscribe").len() == 1).await;
-    link.watch("main", vec!["b".into(), "a".into()], BTreeMap::new()).await;
-    link.watch("popout", vec!["a".into(), "c".into()], BTreeMap::new()).await;
+    until("the first subscribe", 3000, || {
+        core.params("session.subscribe").len() == 1
+    })
+    .await;
+    link.watch("main", vec!["b".into(), "a".into()], BTreeMap::new())
+        .await;
+    link.watch("popout", vec!["a".into(), "c".into()], BTreeMap::new())
+        .await;
     until("the union", 3000, || {
-        core.params("session.subscribe").last().map(|p| p["session_ids"].clone()) == Some(json!(["a", "b", "c"]))
+        core.params("session.subscribe")
+            .last()
+            .map(|p| p["session_ids"].clone())
+            == Some(json!(["a", "b", "c"]))
     })
     .await;
     link.close("main").await;
     until("main's share dropped", 3000, || {
-        core.params("session.subscribe").last().map(|p| p["session_ids"].clone()) == Some(json!(["a", "c"]))
+        core.params("session.subscribe")
+            .last()
+            .map(|p| p["session_ids"].clone())
+            == Some(json!(["a", "c"]))
     })
     .await;
 }
@@ -188,28 +251,53 @@ async fn seen_events_are_dropped_and_the_cursor_resumes_after_a_drop() {
     let link = Link::with_outbox(rec.clone(), opts(&core.url), Outbox::in_memory());
     link.watch("main", vec!["s".into()], BTreeMap::new()).await;
     link.connect("main").await.unwrap();
-    until("the first subscribe", 3000, || core.params("session.subscribe").len() == 1).await;
+    until("the first subscribe", 3000, || {
+        core.params("session.subscribe").len() == 1
+    })
+    .await;
     for seq in [1, 2, 2, 1, 3] {
         core.push(json!({"v":1,"event":"session.event","data":{"session_id":"s","seq":seq,"ev":{"kind":"message"}}}));
     }
     let seqs = || -> Vec<Value> {
-        rec.events.lock().unwrap().iter().filter(|e| e["event"] == "session.event").map(|e| e["data"]["seq"].clone()).collect()
+        rec.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "session.event")
+            .map(|e| e["data"]["seq"].clone())
+            .collect()
     };
     until("three new events", 3000, || seqs().len() >= 3).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(seqs(), [json!(1), json!(2), json!(3)]);
     core.drop_all();
-    until("the resubscribe", 5000, || core.params("session.subscribe").len() == 2).await;
-    assert_eq!(core.params("session.subscribe")[1], json!({"session_ids": ["s"], "mode": "replace", "since_seq": {"s": 3}}));
+    until("the resubscribe", 5000, || {
+        core.params("session.subscribe").len() == 2
+    })
+    .await;
+    assert_eq!(
+        core.params("session.subscribe")[1],
+        json!({"session_ids": ["s"], "mode": "replace", "since_seq": {"s": 3}})
+    );
 }
 
 #[tokio::test]
 async fn send_while_connected_goes_at_once() {
     let core = Core::start().await;
-    let link = Link::with_outbox(Arc::new(Rec::default()), opts(&core.url), Outbox::in_memory());
+    let link = Link::with_outbox(
+        Arc::new(Rec::default()),
+        opts(&core.url),
+        Outbox::in_memory(),
+    );
     link.connect("main").await.unwrap();
     let out = link
-        .send(OutboxMessage { client_message_id: Some("bubble-1".into()), ..msg("now") }, false)
+        .send(
+            OutboxMessage {
+                client_message_id: Some("bubble-1".into()),
+                ..msg("now")
+            },
+            false,
+        )
         .await
         .unwrap();
     assert_eq!(out.status, SendStatus::Sent);
@@ -222,7 +310,11 @@ async fn send_while_connected_goes_at_once() {
 #[tokio::test]
 async fn a_secure_send_is_never_queued() {
     let core = Core::start().await;
-    let link = Link::with_outbox(Arc::new(Rec::default()), opts(&core.url), Outbox::in_memory());
+    let link = Link::with_outbox(
+        Arc::new(Rec::default()),
+        opts(&core.url),
+        Outbox::in_memory(),
+    );
     let err = link.send(msg("secret"), true).await.unwrap_err();
     assert_eq!(err.code, "offline_secure");
     assert!(link.outbox_items().is_empty());
@@ -234,7 +326,11 @@ async fn a_secure_send_is_never_queued() {
 #[tokio::test]
 async fn a_refused_send_waits_as_failed_and_retry_resends_the_same_request_id() {
     let core = Core::start().await;
-    let link = Link::with_outbox(Arc::new(Rec::default()), opts(&core.url), Outbox::in_memory());
+    let link = Link::with_outbox(
+        Arc::new(Rec::default()),
+        opts(&core.url),
+        Outbox::in_memory(),
+    );
     link.connect("main").await.unwrap();
     core.answer(|m, p| match m {
         "session.send" => json!({"error": {"code": "no_session", "message": "gone"}}),
@@ -247,8 +343,15 @@ async fn a_refused_send_waits_as_failed_and_retry_resends_the_same_request_id() 
     core.answer(|m, p| default_answer()(m, p));
     link.outbox_retry(&items[0].request_id).await.unwrap();
     until("the resend", 3000, || link.outbox_items().is_empty()).await;
-    let ids: Vec<Value> = core.params("session.send").iter().map(|p| p["request_id"].clone()).collect();
-    assert_eq!(ids, [json!(items[0].request_id), json!(items[0].request_id)]);
+    let ids: Vec<Value> = core
+        .params("session.send")
+        .iter()
+        .map(|p| p["request_id"].clone())
+        .collect();
+    assert_eq!(
+        ids,
+        [json!(items[0].request_id), json!(items[0].request_id)]
+    );
     link.send(msg("drop me"), false).await.ok();
     core.answer(|m, p| match m {
         "session.send" => json!({"error": {"code": "forbidden", "message": "no"}}),
@@ -267,16 +370,27 @@ async fn the_outbox_file_outlives_the_link() {
     let path = dir.join("outbox.json");
     let _ = std::fs::remove_file(&path);
     let core = Core::start().await;
-    let first = Link::with_outbox(Arc::new(Rec::default()), opts(&core.url), Outbox::open(&path));
+    let first = Link::with_outbox(
+        Arc::new(Rec::default()),
+        opts(&core.url),
+        Outbox::open(&path),
+    );
     let queued = first.send(msg("kept"), false).await.unwrap();
     drop(first);
     let (tx, mut rx) = mpsc::unbounded_channel::<()>();
     drop(tx);
     let _ = rx.recv().await;
-    let second = Link::with_outbox(Arc::new(Rec::default()), opts(&core.url), Outbox::open(&path));
+    let second = Link::with_outbox(
+        Arc::new(Rec::default()),
+        opts(&core.url),
+        Outbox::open(&path),
+    );
     assert_eq!(second.outbox_items().len(), 1);
     second.connect("main").await.unwrap();
     until("the flush", 3000, || second.outbox_items().is_empty()).await;
-    assert_eq!(core.params("session.send")[0]["request_id"], json!(queued.request_id));
+    assert_eq!(
+        core.params("session.send")[0]["request_id"],
+        json!(queued.request_id)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

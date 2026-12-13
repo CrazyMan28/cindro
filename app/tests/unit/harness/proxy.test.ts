@@ -7,7 +7,10 @@ let echo: ReturnType<typeof createServer> | undefined;
 let proxy: Proxy | undefined;
 afterEach(async () => {
   await proxy?.close();
-  await new Promise<void>((r) => (echo ? echo.close(() => { r(); }) : r()));
+  await new Promise<void>((r) => {
+    if (echo) echo.close(() => { r(); });
+    else r();
+  });
 });
 
 async function startEcho() {

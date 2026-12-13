@@ -9,8 +9,11 @@
 //! - "connected" only after Core answers the first ping: Core accepts the upgrade before it
 //!   checks the key, then refuses it with close 1008.
 //! - Each window holds the link; the last one to release it closes it.
+//! - F06 (ARCHITECTURE 4.4): on every connect it subscribes to the windows' union, catches up by
+//!   events.since, then flushes the outbox; seen session.events are dropped before any window
+//!   hears them, and session.replayed carries how many new events came back.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -21,6 +24,9 @@ use tokio::sync::{mpsc, Notify};
 
 use super::backoff::control_delay_ms;
 use super::control::{CallError, CloseReason, ControlConn};
+use super::outbox::{Outbox, OutboxItem, OutboxMessage, SendClass};
+use super::resume::{events_since, subscribe_params, ReplayCounter, Verdict};
+use super::subscriptions::Subscriptions;
 use crate::config;
 
 /// The link's state, as TauriLink's `LinkState`.
@@ -103,6 +109,14 @@ impl LinkErr {
             state: Some(LinkState::NoToken),
         }
     }
+    /// A secure call is never queued: it needs Core now (ARCHITECTURE 4.4).
+    pub fn offline_secure() -> Self {
+        LinkErr {
+            code: "offline_secure".into(),
+            message: "a secure call is never queued: connect to Cindro Core first".into(),
+            state: None,
+        }
+    }
     /// The link was closed while this was in flight.
     pub fn closed() -> Self {
         LinkErr {
@@ -137,6 +151,52 @@ pub trait Emitter: Send + Sync + 'static {
     fn state(&self, to: Option<&str>, payload: &StatePayload);
     /// A Core event, `{"event", "data"}`, for every window.
     fn event(&self, ev: &Value);
+    /// The outbox changed: every item still waiting, for every window (`link://outbox`).
+    fn outbox(&self, _items: &[OutboxItem]) {}
+}
+
+/// What `send` did with a message: Core took it, or it waits for the next connect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendStatus {
+    Sent,
+    Queued,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SendOutcome {
+    pub status: SendStatus,
+    pub request_id: String,
+}
+
+/// The outbox and resume state; a std mutex, never held across an await.
+struct Resume {
+    outbox: Outbox,
+    subs: Subscriptions,
+    counter: ReplayCounter,
+    /// True once this connection's resume finished (subscribe, catch-up); flushes wait for it.
+    resumed: bool,
+    union_version: u64,
+    subscribed_version: u64,
+    time_zone: String,
+}
+
+/// Delays between in_progress retries of one session.send (as the TS link).
+const IN_PROGRESS_DELAYS_MS: [u64; 4] = [250, 500, 1000, 2000];
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The zone this computer is in, until a window tells the link (`set_time_zone`).
+fn default_zone() -> String {
+    std::env::var("TZ")
+        .ok()
+        .filter(|z| z.contains('/'))
+        .unwrap_or_else(|| "UTC".into())
 }
 
 pub type UrlSource = Arc<dyn Fn() -> Result<String, LinkErr> + Send + Sync>;
@@ -196,11 +256,32 @@ pub struct Link {
     shared: Mutex<Shared>,
     opening: tokio::sync::Mutex<()>,
     generation: AtomicU64,
+    resume: Mutex<Resume>,
+    /// One flush at a time, in order.
+    flushing: tokio::sync::Mutex<()>,
+    /// Wakes sends waiting for a resume to finish.
+    resume_done: Notify,
 }
 
 impl Link {
+    /// A link whose outbox lives in memory (tests); the app uses `with_outbox` and a file.
     pub fn new(emitter: Arc<dyn Emitter>, opts: LinkOpts) -> Arc<Self> {
+        Link::with_outbox(emitter, opts, Outbox::in_memory())
+    }
+
+    pub fn with_outbox(emitter: Arc<dyn Emitter>, opts: LinkOpts, outbox: Outbox) -> Arc<Self> {
         Arc::new(Link {
+            resume: Mutex::new(Resume {
+                outbox,
+                subs: Subscriptions::default(),
+                counter: ReplayCounter::default(),
+                resumed: false,
+                union_version: 0,
+                subscribed_version: 0,
+                time_zone: default_zone(),
+            }),
+            flushing: tokio::sync::Mutex::new(()),
+            resume_done: Notify::new(),
             emitter,
             opts,
             shared: Mutex::new(Shared {
@@ -217,6 +298,10 @@ impl Link {
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn res(&self) -> MutexGuard<'_, Resume> {
+        self.resume.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn gen(&self) -> u64 {
@@ -265,16 +350,23 @@ impl Link {
     }
 
     /// Window `holder` lets go. The last one closes the link and every window hears `idle`.
-    pub async fn close(&self, holder: &str) {
-        let (conn, wake) = {
+    pub async fn close(self: &Arc<Self>, holder: &str) {
+        let changed = self.res().subs.drop_holder(holder);
+        let others = {
             let mut s = self.lock();
             s.holders.remove(holder);
-            if !s.holders.is_empty() {
-                drop(s);
-                self.emitter
-                    .state(Some(holder), &StatePayload::of(LinkState::Idle));
-                return;
+            !s.holders.is_empty()
+        };
+        if others {
+            self.emitter
+                .state(Some(holder), &StatePayload::of(LinkState::Idle));
+            if changed {
+                self.resubscribe().await;
             }
+            return;
+        }
+        let (conn, wake) = {
+            let mut s = self.lock();
             self.generation.fetch_add(1, Ordering::SeqCst);
             s.attempt = 0;
             let wake = std::mem::replace(&mut s.wake, Arc::new(Notify::new()));
@@ -283,6 +375,7 @@ impl Link {
         // A loop of the old generation wakes, sees it, and stops.
         wake.notify_waiters();
         wake.notify_one();
+        self.res().resumed = false;
         if let Some(c) = conn {
             c.close().await;
         }
@@ -330,8 +423,10 @@ impl Link {
             s.conn = Some(conn.clone());
             s.attempt = 0;
         }
+        self.res().resumed = false;
         self.emit(LinkState::Connected);
-        tokio::spawn(Arc::clone(self).pump(conn, events, gen));
+        tokio::spawn(Arc::clone(self).pump(conn.clone(), events, gen));
+        tokio::spawn(Arc::clone(self).resume_steps(conn));
         Ok(())
     }
 
@@ -342,11 +437,13 @@ impl Link {
         mut events: mpsc::UnboundedReceiver<Value>,
         gen: u64,
     ) {
-        while let Some(ev) = events.recv().await {
-            if self.gen() == gen {
+        while let Some(mut ev) = events.recv().await {
+            if self.gen() == gen && self.incoming(&mut ev) {
                 self.emitter.event(&ev);
             }
         }
+        self.res().resumed = false;
+        self.resume_done.notify_waiters();
         let reason = conn.closed().await;
         {
             let mut s = self.lock();
@@ -439,5 +536,255 @@ impl Link {
         if s.loop_gen == Some(gen) {
             s.loop_gen = None;
         }
+    }
+}
+
+/// F06: the outbox and resume steps (ARCHITECTURE 4.4).
+impl Link {
+    /// True while `conn` is still the link's open connection.
+    fn live(&self, conn: &ControlConn) -> bool {
+        self.current().is_some_and(|c| c.same(conn))
+    }
+
+    /// Drops a seen session.event (false) and counts new ones into session.replayed.
+    fn incoming(&self, ev: &mut Value) -> bool {
+        let mut r = self.res();
+        let mut verdict = None;
+        if ev["event"] == "session.event" {
+            if let Some(sid) = ev["data"]["session_id"].as_str().map(str::to_string) {
+                let v = r.outbox.cursor_mut().note(&sid, ev["data"]["seq"].as_i64());
+                if v == Verdict::Duplicate {
+                    return false;
+                }
+                if v == Verdict::New {
+                    let _ = r.outbox.save();
+                }
+                verdict = Some(v);
+            }
+        }
+        r.counter.note(ev, verdict);
+        true
+    }
+
+    /// On every connect: subscribe, catch up, then flush. A step Core refuses is skipped.
+    async fn resume_steps(self: Arc<Self>, conn: ControlConn) {
+        self.subscribe().await;
+        if !self.live(&conn) {
+            return;
+        }
+        let start = self.res().outbox.cursor().gseq();
+        let link = Arc::clone(&self);
+        let (emitted, gseq) = events_since(
+            move |p| {
+                let link = Arc::clone(&link);
+                async move { link.call("events.since", p).await.map_err(|_| ()) }
+            },
+            start,
+        )
+        .await;
+        if !self.live(&conn) {
+            return;
+        }
+        for e in &emitted {
+            self.emitter.event(e);
+        }
+        if gseq >= 0 {
+            let mut r = self.res();
+            r.outbox.cursor_mut().set_gseq(gseq);
+            let _ = r.outbox.save();
+        }
+        let stale = {
+            let mut r = self.res();
+            r.resumed = true;
+            r.union_version != r.subscribed_version
+        };
+        self.resume_done.notify_waiters();
+        if stale {
+            self.subscribe().await;
+        }
+        self.flush().await;
+    }
+
+    /// session.subscribe{mode: replace} of the union, with each session's cursor.
+    async fn subscribe(&self) {
+        let params = {
+            let mut r = self.res();
+            let union = r.subs.union();
+            let params = subscribe_params(&union, r.outbox.cursor());
+            r.counter.begin_ids(union);
+            r.subscribed_version = r.union_version;
+            params
+        };
+        // An older Core without session.subscribe still gets the rest of the resume.
+        let _ = self.call("session.subscribe", params).await;
+    }
+
+    /// Resubscribes after the union changed, once this connection has resumed.
+    async fn resubscribe(&self) {
+        let ready = {
+            let mut r = self.res();
+            r.union_version += 1;
+            r.resumed
+        };
+        if ready && self.current().is_some() {
+            self.subscribe().await;
+        }
+    }
+
+    /// Window `holder` watches `ids`; `seen` seeds the cursor from a loaded session.history.
+    /// A watching window holds the link like a connected one.
+    pub async fn watch(
+        self: &Arc<Self>,
+        holder: &str,
+        ids: Vec<String>,
+        seen: BTreeMap<String, i64>,
+    ) {
+        let changed = {
+            let mut r = self.res();
+            if r.outbox.cursor_mut().seed(&seen) {
+                let _ = r.outbox.save();
+            }
+            r.subs.set(holder, ids)
+        };
+        self.lock().holders.insert(holder.to_string());
+        if changed {
+            self.resubscribe().await;
+        }
+    }
+
+    /// The zone the next messages are stamped with (the window's IANA zone).
+    pub fn set_time_zone(&self, zone: &str) {
+        if !zone.is_empty() {
+            self.res().time_zone = zone.to_string();
+        }
+    }
+
+    /// session.send through the outbox: sent at once when connected, else kept for the next
+    /// connect. Errs with Core's error when Core refuses it for good (the item waits as
+    /// failed). A secure send is never kept: offline it errs with offline_secure.
+    pub async fn send(
+        self: &Arc<Self>,
+        msg: OutboxMessage,
+        secure: bool,
+    ) -> Result<SendOutcome, LinkErr> {
+        if secure {
+            if self.current().is_none() {
+                return Err(LinkErr::offline_secure());
+            }
+            let request_id = super::outbox::new_request_id();
+            let mut p =
+                json!({"session_id": msg.session_id, "text": msg.text, "request_id": request_id});
+            if let Some(images) = msg.images {
+                p["images"] = json!(images);
+            }
+            if let Some(cmid) = msg.client_message_id {
+                p["client_message_id"] = json!(cmid);
+            }
+            self.call("session.send", p).await?;
+            return Ok(SendOutcome {
+                status: SendStatus::Sent,
+                request_id,
+            });
+        }
+        let item = {
+            let mut r = self.res();
+            let zone = r.time_zone.clone();
+            r.outbox.enqueue(msg, now_ms(), &zone)
+        };
+        self.emit_outbox();
+        // Wait for this connection's resume (it flushes in order), then flush.
+        for _ in 0..100 {
+            if self.current().is_none() {
+                break;
+            }
+            let waiter = self.resume_done.notified();
+            if self.res().resumed {
+                self.flush().await;
+                break;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(100), waiter).await;
+        }
+        let r = self.res();
+        match r
+            .outbox
+            .items()
+            .iter()
+            .find(|i| i.request_id == item.request_id)
+        {
+            None => Ok(SendOutcome {
+                status: SendStatus::Sent,
+                request_id: item.request_id,
+            }),
+            Some(i) => match &i.failed {
+                Some(f) => Err(LinkErr {
+                    code: f.code.clone(),
+                    message: f.message.clone(),
+                    state: None,
+                }),
+                None => Ok(SendOutcome {
+                    status: SendStatus::Queued,
+                    request_id: item.request_id,
+                }),
+            },
+        }
+    }
+
+    /// Sends every waiting item in order, one at a time. A retryable reply stops it.
+    async fn flush(&self) {
+        let _one = self.flushing.lock().await;
+        loop {
+            let Some(item) = self.res().outbox.next_unsent() else {
+                return;
+            };
+            let reply = self.send_item(&item).await;
+            let class = self.res().outbox.record(&item.request_id, &reply);
+            self.emit_outbox();
+            if class == SendClass::Retry {
+                return;
+            }
+        }
+    }
+
+    async fn send_item(&self, item: &OutboxItem) -> Result<Value, (String, String)> {
+        let mut delays = IN_PROGRESS_DELAYS_MS.iter();
+        loop {
+            match self.call("session.send", item.params()).await {
+                Ok(v) => return Ok(v),
+                Err(e) if e.code == "in_progress" => match delays.next() {
+                    Some(&ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+                    None => return Err((e.code, e.message)),
+                },
+                Err(e) => return Err((e.code, e.message)),
+            }
+        }
+    }
+
+    fn emit_outbox(&self) {
+        let items = self.outbox_items();
+        self.emitter.outbox(&items);
+    }
+
+    pub fn outbox_items(&self) -> Vec<OutboxItem> {
+        self.res().outbox.items().to_vec()
+    }
+
+    /// Clears a failure and flushes again when connected.
+    pub async fn outbox_retry(&self, request_id: &str) -> Result<(), LinkErr> {
+        if !self.res().outbox.retry(request_id) {
+            return Ok(());
+        }
+        self.emit_outbox();
+        if self.current().is_some() && self.res().resumed {
+            self.flush().await;
+        }
+        Ok(())
+    }
+
+    pub fn outbox_discard(&self, request_id: &str) -> bool {
+        let gone = self.res().outbox.discard(request_id);
+        if gone {
+            self.emit_outbox();
+        }
+        gone
     }
 }

@@ -125,9 +125,15 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let emitter = Arc::new(link::tauri_cmds::TauriEmitter(app.handle().clone()));
-            app.manage(link::manager::Link::new(
+            // The outbox outlives the app: it is kept in the app's data dir (ARCHITECTURE 4.4).
+            let outbox = match app.path().app_data_dir() {
+                Ok(dir) => link::outbox::Outbox::open(dir.join("outbox.json")),
+                Err(_) => link::outbox::Outbox::in_memory(),
+            };
+            app.manage(link::manager::Link::with_outbox(
                 emitter,
                 link::manager::LinkOpts::local(),
+                outbox,
             ));
             app.manage(Arc::new(link::device_cmds::DeviceLink::default()));
             Ok(())
@@ -136,6 +142,11 @@ pub fn run() {
             link::tauri_cmds::link_connect,
             link::tauri_cmds::link_call,
             link::tauri_cmds::link_close,
+            link::tauri_cmds::link_send,
+            link::tauri_cmds::link_watch,
+            link::tauri_cmds::link_outbox,
+            link::tauri_cmds::link_outbox_retry,
+            link::tauri_cmds::link_outbox_discard,
             link::device_cmds::device_pair,
             link::device_cmds::device_connect,
             link::device_cmds::device_call,

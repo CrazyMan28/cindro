@@ -156,6 +156,11 @@ export const errors = {
     why: "This app isn't connected to it right now.",
     fix: "Retry",
   },
+  offline_secure: {
+    what: "Connect to Cindro Core first",
+    why: "Secrets go straight to Cindro Core and are never kept on this device, so this can't wait to send.",
+    fix: "Retry",
+  },
   /** Core refused the key this app holds (close 1008 "unauthorized"). */
   no_token: {
     what: "Cindro Core didn't accept this app's key",
