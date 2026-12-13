@@ -42,9 +42,8 @@ beforeEach(() => {
         resolve = res;
         reject = rej;
       });
-      const el = this;
       const call: Call = {
-        el,
+        el: this,
         keyframes,
         opts,
         settled: false,
@@ -57,14 +56,14 @@ beforeEach(() => {
         cancel: vi.fn(() => {
           call.cancelled = true;
           // Cancelling drops the animated value: the state layer falls back to its own style.
-          if (el.dataset.layer === "state") el.style.transform = "";
+          if (this.dataset.layer === "state") this.style.transform = "";
           if (call.settled) return;
           call.settled = true;
           reject(new DOMException("The animation was cancelled.", "AbortError"));
         }),
         commitStyles: vi.fn(() => {
           const last = keyframes.at(-1);
-          if (typeof last?.transform === "string") el.style.transform = last.transform;
+          if (typeof last?.transform === "string") this.style.transform = last.transform;
         }),
       };
       calls.push(call);
@@ -402,7 +401,9 @@ describe("Face", () => {
     it("plays look-layer tricks (scan) on the look layer, not the whole face", () => {
       const handle = createRef<FaceHandle>();
       const { container } = face({ state: "idle", handle });
-      act(() => handle.current?.play("scan"));
+      act(() => {
+        handle.current?.play("scan");
+      });
       const [scan] = on("look");
       expect(scan?.el).toBe(layerOf(container, "look"));
       expect(scan?.keyframes).toEqual(keyframesFor("scan"));
@@ -601,7 +602,9 @@ describe("Face", () => {
     it("an imperative handle plays a trick and blinks", () => {
       const handle = createRef<FaceHandle>();
       face({ state: "idle", handle });
-      act(() => handle.current?.play("hop"));
+      act(() => {
+        handle.current?.play("hop");
+      });
       expect(trickCalls()[0]?.keyframes).toEqual(keyframesFor("hop"));
       act(() => handle.current?.blink());
       expect(eyeCalls()).toHaveLength(1);
