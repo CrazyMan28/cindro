@@ -19,6 +19,7 @@ function core() {
   c.handle("jobs.list", () => ({ jobs: [] }));
   c.handle("approval.pending", () => ({ approvals: [] }));
   c.handle("question.list", () => ({ questions: [] }));
+  c.handle("phone.calls.list", () => ({ live: [] }));
   c.handle("emergency.stop", () => ({ ok: true }));
   return c;
 }
@@ -109,11 +110,48 @@ describe("the frame on desktop", () => {
   it("services seed the stores on connect and again after a reconnect", async () => {
     const { c, link } = renderApp();
     await waitFor(() => { expect(c.seen("approval.pending")).toHaveLength(1); });
-    for (const m of ["bots.list", "jobs.list", "question.list"]) expect(c.seen(m)).toHaveLength(1);
+    for (const m of ["bots.list", "jobs.list", "question.list", "phone.calls.list"]) expect(c.seen(m), m).toHaveLength(1);
     c.drop();
     await waitFor(() => { expect(link.state).toBe("offline"); });
     await act(async () => { await link.retryNow(); });
     await waitFor(() => { expect(c.seen("approval.pending")).toHaveLength(2); });
+    for (const m of ["bots.list", "jobs.list", "question.list", "phone.calls.list"]) expect(c.seen(m), m).toHaveLength(2);
+  });
+
+  it("a reconnect clears what Core dropped while the app was away (an approval and a call)", async () => {
+    const { c, link } = renderApp();
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    await waitFor(() => { expect(c.seen("phone.calls.list")).toHaveLength(1); });
+    act(() => {
+      c.emit("approval.requested", { approval_id: "ap_gone", session_id: "s_exec", question: "Run it?", options: ["Allow", "Deny"], risk: "low", created_at: 1, expires_at: Date.now() + 60_000 });
+      c.emit("phone.call.changed", { call_id: "call_gone", bot_id: "exec", state: "active" });
+    });
+    await waitFor(() => { expect(screen.getByRole("link", { name: "Inbox, 1 needs you" })).toBeInTheDocument(); });
+    c.drop();
+    await waitFor(() => { expect(link.state).toBe("offline"); });
+    await act(async () => { await link.retryNow(); });
+    await waitFor(() => { expect(c.seen("phone.calls.list")).toHaveLength(2); });
+    await waitFor(() => { expect(screen.getByRole("link", { name: /^Inbox$/ })).toBeInTheDocument(); });
+  });
+
+  it("STOP (held) calls Core's emergency stop and says so", async () => {
+    const { c } = renderApp();
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    const stop = screen.getByRole("button", { name: /STOP/ });
+    fireEvent.keyDown(stop, { key: " " });
+    await waitFor(() => { expect(c.seen("emergency.stop")).toHaveLength(1); });
+    fireEvent.keyUp(stop, { key: " " });
+    expect(await screen.findByText("Stopped everything")).toBeInTheDocument();
+  });
+
+  it("STOP that Core refuses says it couldn't stop", async () => {
+    const { c } = renderApp();
+    c.handle("emergency.stop", () => ({ error: { code: "unavailable", message: "busy" } }));
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    const stop = screen.getByRole("button", { name: /STOP/ });
+    fireEvent.keyDown(stop, { key: " " });
+    expect(await screen.findByText("Couldn't stop. Try again.")).toBeInTheDocument();
+    fireEvent.keyUp(stop, { key: " " });
   });
 });
 
