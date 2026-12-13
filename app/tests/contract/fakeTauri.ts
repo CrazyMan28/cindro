@@ -149,6 +149,10 @@ export function fakeTauri(core: FakeCore, opts: FakeTauriOpts = {}): FakeTauri {
         emit(LINK_STATE, { state: "idle" });
         return Promise.resolve(null);
       }
+      if (cmd === "link_frames_ack") {
+        // As Rust: the window read one frame, so the next may go (FrameRouter's credit).
+        return Promise.resolve(null);
+      }
       if (cmd === "link_frames") {
         const { channel } = args as { channel: FakeChannel };
         frameSink = (data) => { channel.deliver(data); };
