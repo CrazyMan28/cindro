@@ -11,4 +11,11 @@ Owner's order (2026-12-13):
 3. Then removal (PLAN.md M7). **Owner, 2026-12-13:** no sign-off is needed to delete the QML
    and Compose UI. The old code stays on the old branches; just delete it from main when M7 comes.
 
+**Strict TDD for everything (owner, 2026-12-13).** Every unit, in the app and in Core, follows
+PLAN.md §2: write the failing tests first, run them and see them fail, write the code, see them
+pass, and commit the red and green steps separately. No code without a failing test first. A
+review that finds code without a test sends it back.
+
+**Videos and photos go to the owner when a piece is done**, not while it is being built.
+
 **Working rule:** never stop at a PR to watch CI. CI runs in the background, and I keep building.
