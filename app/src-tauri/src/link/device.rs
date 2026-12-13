@@ -202,10 +202,16 @@ pub async fn connect(
         ));
     }
     let device_id = text(&ack, "device_id")?;
+    // Like Android applyPreviewGrant: the ack must name this device and the pinned fp, and
+    // the grant must verify over our own device id against the pinned key.
+    let own_id = id.device_id();
+    let ack_matches = device_id == own_id && ack["fp"].as_str() == Some(pin.fp.as_str());
     let launcher_preview_sig = ack["launcher_preview_sig"]
         .as_str()
         .filter(|sig| {
-            fp_warning.is_none() && verify_launcher_grant(pin, &nonce, &challenge, &device_id, sig)
+            fp_warning.is_none()
+                && ack_matches
+                && verify_launcher_grant(pin, &nonce, &challenge, &own_id, sig)
         })
         .map(str::to_string);
     let heartbeat = Heartbeat::from_ack(&ack);
