@@ -13,10 +13,13 @@
   { "name": "wrong version", "text": "{\"v\":2,\"id\":1,\"ok\":true,\"result\":{}}", "want": { "kind": "bad" } },
   { "name": "no id and no event", "text": "{\"v\":1,\"ok\":true}", "want": { "kind": "bad" } },
   { "name": "id not an integer", "text": "{\"v\":1,\"id\":\"7\",\"ok\":true,\"result\":{}}", "want": { "kind": "bad" } },
-  { "name": "error response without error object", "text": "{\"v\":1,\"id\":4,\"ok\":false}", "want": { "kind": "response", "id": 4, "ok": false, "error": { "code": "unknown", "message": "" } } }
+  { "name": "error response without error object", "text": "{\"v\":1,\"id\":4,\"ok\":false}", "want": { "kind": "response", "id": 4, "ok": false, "error": { "code": "unknown", "message": "" } } },
+  { "name": "v and id written as 1.0 and 7.0", "text": "{\"v\":1.0,\"id\":7.0,\"ok\":true,\"result\":{}}", "want": { "kind": "response", "id": 7, "ok": true, "result": {} } },
+  { "name": "id with a fraction", "text": "{\"v\":1,\"id\":7.5,\"ok\":true,\"result\":{}}", "want": { "kind": "bad" } }
  ],
  "requests": [
   { "id": 1, "method": "ping", "params": {}, "want": "{\"v\":1,\"id\":1,\"method\":\"ping\",\"params\":{}}" },
-  { "id": 42, "method": "status.get", "params": { "boot": true }, "want": "{\"v\":1,\"id\":42,\"method\":\"status.get\",\"params\":{\"boot\":true}}" }
+  { "id": 42, "method": "status.get", "params": { "boot": true }, "want": "{\"v\":1,\"id\":42,\"method\":\"status.get\",\"params\":{\"boot\":true}}" },
+  { "id": 9, "method": "settings.set", "params": { "zeta": 1, "alpha": { "b": 2, "a": 1 } }, "want": "{\"v\":1,\"id\":9,\"method\":\"settings.set\",\"params\":{\"zeta\":1,\"alpha\":{\"b\":2,\"a\":1}}}" }
  ]
 }

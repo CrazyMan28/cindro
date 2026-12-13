@@ -21,7 +21,7 @@ describe("package.json: verify matches CI", () => {
   it("runs the same Rust gates as the CI rust job (fmt, clippy -D warnings, --locked)", () => {
     expect(pkg.scripts["lint:rust"]).toBe(
       "cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check && " +
-        "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings",
+        "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features contract --locked -- -D warnings",
     );
     expect(pkg.scripts["test:rust"]).toBe("cargo test --manifest-path src-tauri/Cargo.toml --locked");
   });

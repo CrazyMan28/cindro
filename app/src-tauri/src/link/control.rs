@@ -201,3 +201,65 @@ pub fn redact(s: &str) -> String {
     out.push_str(rest);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// Accepts one client, reads its first request, then drops the connection when told.
+    async fn server() -> (String, oneshot::Sender<()>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (tx, rx) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (s, _) = l.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+            let _ = ws.next().await;
+            let _ = rx.await;
+        });
+        (format!("ws://{addr}/control/ws?token=t"), tx)
+    }
+
+    /// An entry the reader never answers (inserted after it drained) must not hang a call
+    /// with no timeout: the call also watches the connection's end.
+    #[tokio::test]
+    async fn a_call_without_timeout_ends_with_the_connection() {
+        let (url, drop_it) = server().await;
+        let (conn, _ev) = ControlConn::connect(&url).await.unwrap();
+        let c2 = conn.clone();
+        let call = tokio::spawn(async move { c2.call("hang", json!({}), None).await });
+        let mut stolen = None;
+        for _ in 0..200 {
+            stolen = conn.inner.pending.lock().unwrap().drain().next();
+            if stolen.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(stolen.is_some(), "the call registered its reply slot");
+        drop_it.send(()).unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(3), call)
+            .await
+            .expect("the call ended with the connection")
+            .unwrap();
+        assert_eq!(got, Err(CallError::Closed));
+        drop(stolen);
+    }
+
+    #[tokio::test]
+    async fn a_call_after_the_end_is_closed_at_once() {
+        let (url, drop_it) = server().await;
+        let (conn, _ev) = ControlConn::connect(&url).await.unwrap();
+        let _ = conn
+            .call("first", json!({}), Some(Duration::from_millis(20)))
+            .await;
+        drop_it.send(()).unwrap();
+        conn.closed().await;
+        assert_eq!(
+            conn.call("x", json!({}), None).await,
+            Err(CallError::Closed)
+        );
+        assert!(conn.inner.pending.lock().unwrap().is_empty());
+    }
+}
