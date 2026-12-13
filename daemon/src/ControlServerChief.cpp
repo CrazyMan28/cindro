@@ -415,6 +415,7 @@ void ControlServer::chiefTalkerTurnEnded(const QString &sid, bool completed)
     const QList<qint64> ids = m_talkerTurnItems.take(sid);
     const QString via = m_talkerTurnVia.take(sid);
     m_talkerTurnUser.remove(sid);
+    m_talkerTurnEvents.remove(sid);
     if (ids.isEmpty() || !m_chief.isOpen() || !completed)
         return; // a failed turn's events are retried and shown again
     QList<qint64> untold;

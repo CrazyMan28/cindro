@@ -337,11 +337,14 @@ async def run(daemon):
         chat = (await admin.call('bots.standing', {'id': 'exec'}))['session_id']
         job_id = None
         try:
-            # One over-budget message makes the chat's own record truncated for good.
-            sent = await admin.call('session.send', {'session_id': chat, 'text': long_request})
-            assert not failure(sent), sent
-            await until(lambda: admin.call('intent.get', {'session_id': chat}),
-                        lambda value: value.get('trusted_user_request', '').startswith('Inspect the fixture. Context'))
+            # Nine short user turns make the chat's own record truncated for good.
+            # Each note waits for its own turn, so none are batched together.
+            for n in range(1, 10):
+                note = f'Chat note {n}: keep every backup intact.'
+                sent = await admin.call('session.send', {'session_id': chat, 'text': note})
+                assert not failure(sent), sent
+                await until(lambda: admin.call('intent.get', {'session_id': chat}),
+                            lambda value, note=note: value.get('trusted_user_request') == note)
             asked = 'TALKER_STARTS_JOB Please echo ordinary values on my shared PC.'
             async def chat_jobs():
                 return (await admin.call('jobs.list', {'session_id': chat}))['jobs']
@@ -359,9 +362,23 @@ async def run(daemon):
             worker = held['worker_session_id']
             signed = await admin.call('intent.get', {'session_id': worker})
             ok(signed['trusted_user_request'] == asked and not signed['request_truncated'] and
-               signed['parent_intent'] == talker['intent_id'] and signed['authorization_active'],
-               "the job's signed intent is the user turn that started it, complete, while the chat's own record stays truncated",
-               {key: signed.get(key) for key in ('trusted_user_request', 'request_truncated', 'authorization_active')})
+               signed['parent_intent'] == talker['intent_id'] and signed['authorization_active'] and
+               signed.get('earlier_turns_omitted', 0) >= 1 and not signed.get('routine_operations'),
+               "the job's signed intent is the user turn that started it, complete, with the omitted earlier turns "
+               "counted, while the chat's own record stays truncated",
+               {key: signed.get(key) for key in ('trusted_user_request', 'request_truncated', 'authorization_active',
+                                                 'earlier_turns_omitted')})
+            # A chat message while the job runs is not a steer: the job keeps its
+            # authority and the new words join its signed context.
+            sent = await admin.call('session.send', {'session_id': chat, 'text': "how's it going?"})
+            assert not failure(sent), sent
+            await until(lambda: admin.call('intent.get', {'session_id': chat}),
+                        lambda value: value.get('trusted_user_request') == "how's it going?")
+            signed = await admin.call('intent.get', {'session_id': worker})
+            ok(signed['authorization_active'] and signed['trusted_user_request'] == asked and
+               [h.get('request') for h in signed.get('trusted_user_history', [])][-1:] == ["how's it going?"],
+               "a chat message mid-job keeps the job's authority and joins its signed context",
+               {key: signed.get(key) for key in ('authorization_active', 'request_truncated')})
             assert not failure(await admin.call('policy.mode.set', {'mode': 'Auto'}))
             wauth = await admin.call('mcp.gateway.token', {'session_id': worker})
             echo = next(name for name in await catalog(wauth) if name.endswith('__echo'))
@@ -374,7 +391,8 @@ async def run(daemon):
                     calls[-1]['intent']['trusted_user_request'] == asked and not calls[-1]['intent']['request_truncated']
             elif isinstance(action, dict) and action.get('action_id'):
                 await admin.call('action.cancel', {'action_id': action['action_id']})
-            ok(ran, 'the job runs a shared device tool in Auto through the reviewer, without TASK-CONTEXT-INCOMPLETE',
+            ok(ran, 'after a mid-job chat message the job still runs a shared device tool in Auto through the '
+               'reviewer, without TASK-CONTEXT-INCOMPLETE or UNATTENDED',
                action if not ran else echo)
         finally:
             if job_id:

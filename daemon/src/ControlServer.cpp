@@ -5046,14 +5046,19 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     // If the brain is mid-turn (or winding down after the `final` event), QUEUE
     // this turn and flush it on turnFinished — never reject the user's message.
     // Only the newest queued turn is kept (a rapid double-send coalesces).
-    // A talker never blocks the user: while it is busy (or has queued events),
-    // the message shows at once and joins the chat's event queue.
-    if (!structured && turnSource == QStringLiteral("user") && images.isEmpty() &&
-        !m_talkerSilentTurn.contains(sessionId) && isTalkerSession(sessionId) &&
-        (brain->isBusy() || m_talkerInflight.contains(sessionId) || !m_jobs.pendingEvents(sessionId, 1).isEmpty()))
+    // A talker never blocks the user: the message shows at once and joins the
+    // chat's event queue, which drainTalker turns into the next talker turn
+    // (straight away when the talker is idle). Every plain text message takes
+    // this one path, so a turn's user words are always marked as the user's
+    // (m_talkerTurnUser) and its intent is signed from them alone.
+    if (!structured && turnSource == QStringLiteral("user") && images.isEmpty() && !replaceTaskScope &&
+        browserContext.isEmpty() && !m_talkerSilentTurn.contains(sessionId) && isTalkerSession(sessionId)) {
+        if (!turnZone.isEmpty())
+            m_clientTimeZones.insert(sessionId, turnZone);
         return queueTalkerUserMessage(sessionId, text, messageId);
-    // An idle talker takes the message as a turn straight away; typing in the chat
-    // still answers its open ask_user card, as on the queued path above.
+    }
+    // A talker message with images (or a new task scope) is a turn of its own,
+    // straight away; typing in the chat still answers its open ask_user card.
     if (!structured && turnSource == QStringLiteral("user") && isTalkerSession(sessionId))
         closeQuestions(sessionId, QString(), QStringLiteral("answered"));
     if (brain->isBusy()) {
@@ -5073,6 +5078,17 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     if (!turnZone.isEmpty())
         m_clientTimeZones.insert(sessionId, turnZone);
 
+    // A direct talker turn (images, a new task scope) is the user's words alone.
+    if (!structured && !talkerTurn && turnSource == QStringLiteral("user") && isTalkerSession(sessionId)) {
+        m_talkerTurnUser.insert(sessionId);
+        m_talkerTurnEvents.remove(sessionId);
+        m_talkerTurnItems.remove(sessionId);
+        m_talkerTurnVia.remove(sessionId);
+    }
+    // What the session's intent was before this turn: restored if the turn is
+    // held at the injection gate, and the talker's running jobs move from it.
+    const bool hadIntentBeforeTurn = m_intents.contains(sessionId);
+    const IntentEnvelope intentBeforeTurn = m_intents.value(sessionId);
     // Assign the new intent only when its turn starts; a message arriving on
     // another device must not alter the permissions of the in-flight turn.
     if (!turnSource.isEmpty() && (canonical || managedWorker || turnSource == QStringLiteral("user"))) {
@@ -5127,11 +5143,22 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         held.talkerTurn = talkerTurn;
         held.intentText = intentText;
         m_injectionHeld.insert(sessionId, held);
+        // The held words carry no authority until the user lets them through:
+        // the session keeps the intent it had (approval signs the new one).
+        if (m_intents.value(sessionId).intentId != intentBeforeTurn.intentId) {
+            if (hadIntentBeforeTurn)
+                m_intents.insert(sessionId, intentBeforeTurn);
+            else
+                m_intents.remove(sessionId);
+            saveIntents();
+        }
         if (err)
             *err = QStringLiteral("blocked pending injection approval");
         // Not an error to the caller — the approval card carries the next step.
         return true;
     }
+    if (talkerTurn)
+        carryTalkerJobs(sessionId, intentBeforeTurn);
 
     // Claude-Code-style UserPromptSubmit hook — can BLOCK the turn (exit 2 /
     // decision:block) or inject additionalContext. Skipped for subagents (their
@@ -6182,9 +6209,13 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                              it->expiresAt != 0 && now > it->expiresAt;
         if (it == m_pendingApprovals.end() || it->sessionId != sessionId || expired) {
             if (expired) {
-                if (it->kind == QStringLiteral("inject"))
-                    m_injectionHeld.remove(it->sessionId);
+                const QString heldSid = it->sessionId;
+                const bool inject = it->kind == QStringLiteral("inject");
+                if (inject)
+                    m_injectionHeld.remove(heldSid);
                 m_pendingApprovals.erase(it); // reap the stale entry
+                if (inject)
+                    releaseHeldTalkerTurn(heldSid);
             }
             if (err)
                 *err = QStringLiteral("no pending approval matches this id/session");
@@ -6269,6 +6300,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                     prior.userTextHash != QString::fromLatin1(
                     QCryptographicHash::hash(heldIntent.toUtf8(), QCryptographicHash::Sha256).toHex()))
                     noteIntent(sessionId, heldIntent, held.source, {}, held.replaceTaskScope);
+                if (held.talkerTurn)
+                    carryTalkerJobs(sessionId, prior);
                 const auto intent = effectiveIntent(sessionId);
                 m_actionTasks.insert(sessionId, intent.intentId);
                 m_actionOrigins.insert(sessionId, intent.trigger);
@@ -6284,15 +6317,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
         } else {
             m_store.updateState(sessionId, QStringLiteral("idle"));
         }
-        if (!(allow && !held.text.isEmpty() && m_brains.value(sessionId, nullptr)) &&
-            m_talkerInflight.contains(sessionId)) {
-            // A denied talker turn: its events were refused with it. Release
-            // the queue so later events still reach the talker.
-            const auto ids = m_talkerInflight.take(sessionId);
-            m_talkerInflightUser.remove(sessionId);
-            m_jobs.markConsumed(QVector<qint64>(ids.begin(), ids.end()));
-            QTimer::singleShot(0, this, [this, sessionId] { drainTalker(sessionId); });
-        }
+        if (!(allow && !held.text.isEmpty() && m_brains.value(sessionId, nullptr)))
+            releaseHeldTalkerTurn(sessionId);
         return true;
     }
 
@@ -7073,8 +7099,10 @@ void ControlServer::reapResolvedApprovals()
                               it->kind == QStringLiteral("plan") ||
                               it->kind == QStringLiteral("install");
         if (it->kind == QStringLiteral("inject") && it->expiresAt != 0 && now > it->expiresAt) {
-            m_injectionHeld.remove(it->sessionId);
+            const QString heldSid = it->sessionId;
+            m_injectionHeld.remove(heldSid);
             it = m_pendingApprovals.erase(it);
+            releaseHeldTalkerTurn(heldSid);
             continue;
         }
         if (registry && it->expiresAt != 0 && now > it->expiresAt) {
@@ -10458,7 +10486,7 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
         cancelSession(sid, nullptr);
         return Response::failure(req.id, QStringLiteral("dispatch_failed"), err);
     }
-    delegateIntent(parent, sid);
+    delegateIntent(parent, sid, m_pendingJobDispatch); // the job start_job is dispatching, if any
     // Every subagent MUST end with a summary so the parent can act on its result.
     const QString taskWithSummary = task +
         QStringLiteral("\n\n[IMPORTANT] When you finish, end your final reply with a "
@@ -18050,13 +18078,68 @@ IntentEnvelope ControlServer::effectiveIntent(const QString &sessionId)
     return {}; // missing, cyclic or over-depth delegation fails closed
 }
 
-// The signed-request review budget: a request longer than this is cut and
-// marked truncated, and at most this many earlier user turns (fitting the
-// same size) travel with it as context.
+// The signed-request review budget: a request longer than this many
+// characters is cut and marked request_cut, and at most this many earlier user
+// turns (fitting the same number of characters) travel with it as context.
+// Characters, not UTF-8 bytes, so a non-ASCII user is not held to a third of it.
 static constexpr qsizetype kTrustedTextBudget = 16384;
 static constexpr qsizetype kTrustedHistoryTurns = 8;
 
-void ControlServer::delegateIntent(const QString &parentSession, const QString &childSession)
+static qsizetype trustedHistoryChars(const QJsonArray &history)
+{
+    qsizetype chars = 0;
+    for (const auto &entry : history)
+        chars += entry.toObject().value(QStringLiteral("request")).toString().size() + 64; // + entry overhead
+    return chars;
+}
+
+// Drops the oldest entries until the history fits; returns how many went.
+static int trimTrustedHistory(QJsonArray &history)
+{
+    int dropped = 0;
+    while (!history.isEmpty() &&
+           (history.size() > kTrustedHistoryTurns || trustedHistoryChars(history) > kTrustedTextBudget)) {
+        history.removeFirst();
+        ++dropped;
+    }
+    return dropped;
+}
+
+// The signed context is exactly the most recent earlier turns, whole: none
+// was dropped out of order to fit (that leaves fewer than the full window, so
+// the turn just before may be missing) and none was itself cut.
+static bool trustedWindowIntact(const IntentEnvelope &e)
+{
+    for (const auto &entry : e.trustedUserHistory)
+        if (entry.toObject().value(QStringLiteral("cut")).toBool())
+            return false;
+    return e.earlierTurnsOmitted == 0 || e.trustedUserHistory.size() == kTrustedHistoryTurns;
+}
+
+bool ControlServer::userClientActor(const QString &actor)
+{
+    if (actor == QStringLiteral("admin"))
+        return true;
+    if (!actor.startsWith(QStringLiteral("device:")))
+        return false;
+    const auto device = m_deviceReg.get(actor.mid(7));
+    return device && (device->role == QStringLiteral("phone") || device->role == QStringLiteral("client"));
+}
+
+// The talker's running turn is the user's own words and nothing else, and
+// `turn` is the complete signed record of it: the words came from the user's
+// own desktop or paired phone (else noteIntent signed trigger "queue"), no
+// [CHAT EVENTS] (job results, alerts, check-ins, phone hand-offs) rode along,
+// the request was not cut, and its context window is intact.
+bool ControlServer::talkerTurnTrusted(const QString &talkerSid, const IntentEnvelope &turn) const
+{
+    return m_talkerTurnUser.contains(talkerSid) && !m_talkerTurnEvents.contains(talkerSid) &&
+        !turn.intentId.isEmpty() && m_intents.value(talkerSid).intentId == turn.intentId &&
+        turn.parentIntent.isEmpty() && turn.trigger == QStringLiteral("user") && !turn.unattended() &&
+        !turn.trustedUserRequest.isEmpty() && !turn.requestCut && trustedWindowIntact(turn);
+}
+
+void ControlServer::delegateIntent(const QString &parentSession, const QString &childSession, const QString &jobId)
 {
     const auto parent = effectiveIntent(parentSession);
     if (parent.intentId.isEmpty())
@@ -18088,31 +18171,100 @@ void ControlServer::delegateIntent(const QString &parentSession, const QString &
     // A talker chat is one endless conversation, so after a few user turns its
     // own record is permanently "truncated" (see noteIntent) and every change a
     // job made asked the user again and again (TASK-CONTEXT-INCOMPLETE). A job
-    // that start_job launches in a turn carrying the user's own words acts for
+    // that start_job launches in a turn of only the user's own words acts for
     // THAT turn: its signed request is that turn's text (already the talker's
-    // trusted request), with the most recent prior turns that fit the budget as
-    // context (already the talker's trusted history). So the job's record is
-    // complete unless the starting turn itself was cut. Nothing else changes:
-    // the text is still only what noteIntent signed from the user's lines
-    // (never worker output, [CHAT EVENTS] or the model's job instructions),
-    // and a later user turn still invalidates the job via effectiveIntent.
-    // A job started outside such a turn (events-only, idle, or Core's own
-    // automatic work) keeps exactly the talker's current intent.
-    if (!m_pendingJobDispatch.isEmpty() && child.trustedRequestTruncated && m_talkerTurnUser.contains(parentSession) &&
-        isTalkerSession(parentSession) && parent.parentIntent.isEmpty() &&
-        parent.trigger == QStringLiteral("user") && !parent.unattended() &&
-        !parent.trustedUserRequest.isEmpty() && parent.trustedUserRequest.size() < kTrustedTextBudget &&
-        parent.trustedUserHistory.size() <= kTrustedHistoryTurns &&
-        QJsonDocument(parent.trustedUserHistory).toJson(QJsonDocument::Compact).size() <= kTrustedTextBudget) {
-        const auto job = m_jobs.job(m_pendingJobDispatch);
-        if (job && job->chatSessionId == parentSession && !JobStore::isAutoOrigin(job->origin))
+    // trusted request) and its context is the most recent earlier turns, with
+    // earlier_turns_omitted telling the reviewer that older ones are not shown
+    // (it then escalates destructive or outbound actions the request does not
+    // name). So the job's record is complete only when talkerTurnTrusted holds
+    // and this dispatch is that job's own first worker. The text is still only
+    // what noteIntent signed from the user's lines (never worker output,
+    // [CHAT EVENTS] or the model's job instructions). This deliberately does
+    // not inherit the parent's truncated flag (narrow() would refuse that for
+    // anyone else). A job started outside such a turn (events-only, mixed,
+    // idle, or Core's own automatic work) keeps exactly the talker's intent.
+    if (!jobId.isEmpty() && child.trustedRequestTruncated && isTalkerSession(parentSession) &&
+        talkerTurnTrusted(parentSession, parent)) {
+        const auto job = m_jobs.job(jobId);
+        const auto childRow = m_store.get(childSession);
+        if (job && job->chatSessionId == parentSession && !JobStore::isAutoOrigin(job->origin) &&
+            ((job->state == QStringLiteral("queued") && job->workerSessionId.isEmpty()) ||
+             job->workerSessionId == childSession) &&
+            childRow && childRow->parentSessionId == parentSession) {
             child.trustedRequestTruncated = false;
+            child.routineOperations = {}; // grants never come from a window
+        }
     }
     child.signature = QString::fromLatin1(m_deviceReg.signWithIdentity(child.canonicalBytes()).toBase64());
     if (child.signature.isEmpty())
         return;
     m_intents.insert(childSession, child);
     saveIntents();
+}
+
+// A new user turn in a talker chat used to cut every running job off at once
+// (its intent chains to the talker's previous intent, see effectiveIntent), so
+// "how's it going?" made the job's next change ask as UNATTENDED. A running
+// job the user started keeps its own request and authority; the new words join
+// its signed context, so a constraint they add is in front of the reviewer.
+// Steering a job stays explicit (message_job, cancel_job, Stop). The job's
+// intent id is kept, so its in-flight actions stay its own. Nothing here can
+// clear a job's truncated flag; a turn that was cut, or a context that no
+// longer fits, makes it truncated. A turn that is not the user's (trigger
+// other than "user") still cuts the jobs off, as before.
+void ControlServer::carryTalkerJobs(const QString &talkerSid, const IntentEnvelope &previous)
+{
+    if (previous.intentId.isEmpty() || !m_jobs.isOpen() || !isTalkerSession(talkerSid) ||
+        !m_talkerTurnUser.contains(talkerSid))
+        return;
+    const auto turn = m_intents.value(talkerSid);
+    if (turn.intentId.isEmpty() || turn.intentId == previous.intentId || turn.trigger != QStringLiteral("user") ||
+        effectiveIntent(talkerSid).intentId != turn.intentId)
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    bool changed = false;
+    for (const auto &job : m_jobs.jobsForChat(talkerSid, true)) {
+        if (job.workerSessionId.isEmpty() || JobStore::isAutoOrigin(job.origin))
+            continue;
+        const auto found = m_intents.constFind(job.workerSessionId);
+        const auto row = m_store.get(job.workerSessionId);
+        if (found == m_intents.constEnd() || found->parentIntent != previous.intentId || !authenticIntent(*found) ||
+            (found->expiresAt != 0 && found->expiresAt <= now) || !row || row->parentSessionId != talkerSid)
+            continue;
+        IntentEnvelope worker = *found;
+        worker.parentIntent = turn.intentId;
+        QJsonObject entry{{QStringLiteral("intent_id"), turn.intentId},
+                          {QStringLiteral("request"), turn.trustedUserRequest},
+                          {QStringLiteral("provenance"), QStringLiteral("later_user_turn")}};
+        if (turn.requestCut)
+            entry.insert(QStringLiteral("cut"), true);
+        worker.trustedUserHistory.append(entry);
+        worker.earlierTurnsOmitted += trimTrustedHistory(worker.trustedUserHistory);
+        worker.trustedRequestTruncated = worker.trustedRequestTruncated || !trustedWindowIntact(worker);
+        worker.signature = QString::fromLatin1(m_deviceReg.signWithIdentity(worker.canonicalBytes()).toBase64());
+        if (worker.signature.isEmpty())
+            continue; // unsigned: the job loses its authority, as before
+        m_intents.insert(job.workerSessionId, worker);
+        changed = true;
+    }
+    if (changed)
+        saveIntents();
+}
+
+// A talker turn held at the injection gate that will not run (denied or
+// expired): its events were refused with it. End the turn and release the
+// queue, or the talker would never drain again.
+void ControlServer::releaseHeldTalkerTurn(const QString &sid)
+{
+    if (!isTalkerSession(sid) && !m_talkerInflight.contains(sid))
+        return;
+    chiefTalkerTurnEnded(sid, false);
+    if (!m_talkerInflight.contains(sid))
+        return; // a direct turn (images) has no queued events
+    const auto ids = m_talkerInflight.take(sid);
+    m_talkerInflightUser.remove(sid);
+    m_jobs.markConsumed(QVector<qint64>(ids.begin(), ids.end()));
+    QTimer::singleShot(0, this, [this, sid] { drainTalker(sid); });
 }
 
 QString ControlServer::judgeUnavailableReason() const
@@ -18130,6 +18282,17 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
     // user objective. A changed parent task invalidates it in effectiveIntent.
     if (trigger == QStringLiteral("worker"))
         return;
+    // A retried talker turn (drainTalker re-sends the same queued words after
+    // an interrupted turn) is the same request: keep its intent, so running
+    // jobs started from it keep their authority.
+    if (trigger == QStringLiteral("user") && !replaceTaskScope && isTalkerSession(sessionId) &&
+        m_queueItemBySession.value(sessionId).isEmpty() && userClientActor(currentActor())) {
+        const auto previous = effectiveIntent(sessionId);
+        if (!previous.intentId.isEmpty() && previous.parentIntent.isEmpty() &&
+            previous.trigger == QStringLiteral("user") && previous.userTextHash == QString::fromLatin1(
+                QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex()))
+            return;
+    }
     // A signed plan authorizes only the task and policy the user reviewed.
     m_planApprovedSessions.remove(sessionId);
     IntentEnvelope e;
@@ -18141,7 +18304,8 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
     e.objective = Redactor::redact(text.simplified()).left(400);
     const QString trustedText = Redactor::redact(text);
     e.trustedUserRequest = trustedText.left(kTrustedTextBudget);
-    e.trustedRequestTruncated = trustedText.size() > kTrustedTextBudget;
+    e.requestCut = trustedText.size() > kTrustedTextBudget;
+    e.trustedRequestTruncated = e.requestCut;
     // Preserve authoritative task-turn context without interpreting or
     // summarizing away constraints (including positive/non-English wording).
     // Historical turns supply context only: current resource/routine grants are
@@ -18151,23 +18315,24 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
     if (!replaceTaskScope && trigger == QStringLiteral("user") && !previous.unattended() && !previous.intentId.isEmpty()) {
         e.trustedRequestTruncated |= previous.trustedRequestTruncated;
         e.trustedUserHistory = previous.trustedUserHistory;
-        if (!previous.trustedUserRequest.isEmpty() && previous.trustedUserRequest != e.trustedUserRequest)
-            e.trustedUserHistory.append(QJsonObject{{QStringLiteral("intent_id"), previous.intentId},
+        e.earlierTurnsOmitted = previous.earlierTurnsOmitted;
+        if (!previous.trustedUserRequest.isEmpty() && previous.trustedUserRequest != e.trustedUserRequest) {
+            QJsonObject entry{{QStringLiteral("intent_id"), previous.intentId},
                 {QStringLiteral("request"), previous.trustedUserRequest},
-                {QStringLiteral("provenance"), QStringLiteral("prior_signed_user_turn")}});
+                {QStringLiteral("provenance"), QStringLiteral("prior_signed_user_turn")}};
+            if (previous.requestCut)
+                entry.insert(QStringLiteral("cut"), true);
+            e.trustedUserHistory.append(entry);
+        }
         // Never silently forget a constraint to fit the reviewer budget: once
-        // anything is dropped the record is marked truncated for good. Keep the
-        // most recent turns that still fit (oldest go first), so the context
-        // that remains is the latest; a job started from a talker turn carries
-        // exactly this window (delegateIntent).
-        const auto overBudget = [&e] {
-            return e.trustedUserHistory.size() > kTrustedHistoryTurns ||
-                QJsonDocument(e.trustedUserHistory).toJson(QJsonDocument::Compact).size() > kTrustedTextBudget;
-        };
-        if (overBudget()) {
+        // anything is dropped the record is marked truncated for good, and the
+        // signed earlier_turns_omitted counts what went. Keep the most recent
+        // turns that still fit (oldest go first), so the context that remains
+        // is the latest; a job started from a talker turn carries exactly this
+        // window (delegateIntent, when trustedWindowIntact).
+        if (const int dropped = trimTrustedHistory(e.trustedUserHistory); dropped > 0) {
             e.trustedRequestTruncated = true;
-            while (!e.trustedUserHistory.isEmpty() && overBudget())
-                e.trustedUserHistory.removeFirst();
+            e.earlierTurnsOmitted += dropped;
         }
     }
     const auto bot = botRowOf(sessionId);
@@ -18177,11 +18342,7 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
     const QString queuedTask = m_queueItemBySession.value(sessionId);
     const auto task = queuedTask.isEmpty() ? std::optional<WorkItem>{} : m_kanban.get(queuedTask);
     const QString origin = currentActor();
-    const auto userActor = [this](const QString &actor) {
-        const auto device = actor.startsWith(QStringLiteral("device:")) ? m_deviceReg.get(actor.mid(7)) : std::nullopt;
-        return actor == QStringLiteral("admin") || (device &&
-            (device->role == QStringLiteral("phone") || device->role == QStringLiteral("client")));
-    };
+    const auto userActor = [this](const QString &actor) { return userClientActor(actor); };
     const bool human = userActor(origin);
     bool trustedTask = false;
     if (task && task->type == QStringLiteral("user")) {
@@ -18200,11 +18361,14 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
         // the authenticated creator's durable task text is user authority.
         const auto original = Redactor::redact(request);
         e.trustedUserRequest = original.left(kTrustedTextBudget);
-        e.trustedRequestTruncated |= original.size() > kTrustedTextBudget;
+        e.requestCut = original.size() > kTrustedTextBudget;
+        e.trustedRequestTruncated |= e.requestCut;
         e.objective = Redactor::redact(request.simplified()).left(400);
         e.userTextHash = QString::fromLatin1(QCryptographicHash::hash(request.toUtf8(), QCryptographicHash::Sha256).toHex());
     }
-    const QStringList routine = e.trigger == QStringLiteral("user") && (human || trustedTask) && e.trustedUserHistory.isEmpty()
+    // Routine grants come only from a complete, stand-alone request.
+    const QStringList routine = e.trigger == QStringLiteral("user") && (human || trustedTask) && e.trustedUserHistory.isEmpty() &&
+        !(trustedTask ? e.requestCut : e.trustedRequestTruncated) && e.earlierTurnsOmitted == 0
         ? IntentEnvelope::requestedRoutineOperations(request) : QStringList();
     if (routine.contains(QStringLiteral("github.pr.create"))) {
         static const QRegularExpression repository(QStringLiteral(R"(\A[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}\z)"));

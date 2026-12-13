@@ -1515,6 +1515,11 @@ private:
     struct FlatDeviceRoute { QString deviceId; QString environment; QString tool; };
     std::optional<BotRow> deviceBotFor(const SessionRow &row);
     QJsonArray flatDeviceTools(const SessionRow &row);
+    // What a talker's jobs can use on devices shared with its bot (not coding
+    // agents): [{name, environments: [{id, label}]}], from the live inventory.
+    QJsonArray sharedDevicesFor(const SessionRow &talker);
+    QString sharedDevicesLine(const SessionRow &talker);
+    QJsonObject jobApprovalWait(const JobRow &job);
     Response callFlatDeviceTool(const SessionRow &row, const QString &name, const QJsonObject &args,
                                 const std::function<void(const Response &)> &complete);
     QHash<QString, QHash<QString, FlatDeviceRoute>> m_flatDeviceRoutes;
@@ -1631,7 +1636,12 @@ private:
     Response deferSecurityReview(const QString &key, const QString &sessionId,
                                  const std::function<void(const Response &)> &complete,
                                  const std::function<Response()> &retry);
-    void delegateIntent(const QString &parentSession, const QString &childSession);
+    void delegateIntent(const QString &parentSession, const QString &childSession, const QString &jobId = QString());
+    // A new user turn in a talker chat: re-sign its running jobs onto it (see ControlServer.cpp).
+    void carryTalkerJobs(const QString &talkerSid, const IntentEnvelope &previous);
+    bool talkerTurnTrusted(const QString &talkerSid, const IntentEnvelope &turn) const;
+    bool userClientActor(const QString &actor);
+    void releaseHeldTalkerTurn(const QString &sid);
     QString judgeUnavailableReason() const;
     QString judgeUnavailable(QString *laptopDevice = nullptr) const;
     QJsonObject judgeStatus() const;
@@ -2160,6 +2170,7 @@ private:
     QHash<QString, QList<qint64>> m_talkerTurnItems;
     QHash<QString, QString> m_talkerTurnVia;  // alert | checkin
     QSet<QString> m_talkerTurnUser;           // the turn carries the user's own words
+    QSet<QString> m_talkerTurnEvents;         // the turn also carries [CHAT EVENTS] (untrusted data)
     void initChief();
     void saveChiefState();
     Response dispatchChief(const Request &req);

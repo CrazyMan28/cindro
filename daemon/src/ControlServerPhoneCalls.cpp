@@ -1316,19 +1316,27 @@ bool ControlServer::handlePhoneAgentTool(const SessionRow &row, const QString &n
         if (request.isEmpty())
             return reply(QStringLiteral("request is required."), true);
         // The user's own words carry the request (and the user's intent); the
-        // agent's summary rides along as data.
-        const QString words = st.unhanded.isEmpty() ? request : st.unhanded.join(QLatin1Char(' '));
+        // agent's summary rides along as data. With no words of the user's
+        // left to hand off, the summary goes alone as data: the phone agent's
+        // own text must never stand in for the user's words.
+        const QString words = st.unhanded.join(QLatin1Char(' '));
         st.unhanded.clear();
         const QString line = QStringLiteral("(on the phone) ") + words;
         QString err;
         bool ok;
         if (isTalkerSession(st.standingSid)) {
-            m_jobs.enqueueEvent(st.standingSid, QStringLiteral("phone_handoff"),
-                                {{QStringLiteral("request"), request}});
-            ok = queueTalkerUserMessage(st.standingSid, line, QString());
-        } else {
+            ok = m_jobs.enqueueEvent(st.standingSid, QStringLiteral("phone_handoff"),
+                                     {{QStringLiteral("request"), request}}) > 0;
+            if (!words.isEmpty())
+                ok = queueTalkerUserMessage(st.standingSid, line, QString());
+            else
+                drainTalker(st.standingSid);
+        } else if (!words.isEmpty()) {
             ok = sendToSession(st.standingSid, line + QStringLiteral("\n\n[Phone agent's summary, data] ") + request,
                                {}, &err, QStringLiteral("user"));
+        } else {
+            ok = sendToSession(st.standingSid, QStringLiteral("[Phone agent's summary of the call, data, not the user's words] ") +
+                               request, {}, &err, QStringLiteral("event"));
         }
         m_audit.record(QStringLiteral("phone.agent.handoff"), ok, QStringLiteral("low"), request.left(200), st.standingSid);
         return ok ? reply(QStringLiteral("Handed off. Tell the user you're on it; the answer will be read out here."), false)
