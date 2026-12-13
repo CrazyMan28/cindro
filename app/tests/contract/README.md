@@ -23,7 +23,7 @@ The shared helpers live here too: `link-conformance.ts` (the suite every CoreLin
 - `turn.contract.test.ts`: one full scripted turn (ask_user → answer → start_job → order_propose
   approval allowed with the PIN → order active → reply).
 - `../fake-daemon/`: `recorder.ts` (a recording proxy), `cassette.ts` (format and redaction),
-  `server.ts` (replays a cassette byte for byte and refuses anything it never saw) and `record.ts`.
+  `server.ts` (replays a cassette, matching each request by method and params and re-addressing replies to the client's ids, and refuses anything it never saw) and `record.ts`.
   Record with `JARVISD=… bun run cassettes:record [name]`; serve one with
   `bun run fake-daemon --cassette <name>.json [--port N]`.
 
