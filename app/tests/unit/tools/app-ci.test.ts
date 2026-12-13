@@ -137,3 +137,13 @@ describe("installers", () => {
     expect(key?.run).toContain("$HOME/.android/debug.keystore");
   });
 });
+
+describe("generated tokens", () => {
+  it("app-lint fails when src/design/tokens.{ts,css} drift from design/tokens.json", () => {
+    const pkg = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    expect(pkg.scripts["tokens:check"]).toBe("bun design/gen_tokens.ts --check");
+    expect(steps("app-lint").map((s) => s.run)).toContain("bun run tokens:check");
+  });
+});
