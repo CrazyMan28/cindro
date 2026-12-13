@@ -123,10 +123,18 @@ jobs:
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
       - name: Install Chromium
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: bunx playwright install --with-deps chromium
+        run: |
+          # The hosted image's packages.microsoft.com source can answer 403 ("no longer signed"),
+          # which fails every apt-get update; nothing here needs it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          bunx playwright install --with-deps chromium
       - name: Install Chromium system deps (browser from cache)
         if: steps.playwright-cache.outputs.cache-hit == 'true'
-        run: bunx playwright install-deps chromium
+        run: |
+          # The hosted image's packages.microsoft.com source can answer 403 ("no longer signed"),
+          # which fails every apt-get update; nothing here needs it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          bunx playwright install-deps chromium
       - run: bun run test:e2e
       - name: Upload Playwright report
         if: failure()
@@ -154,6 +162,9 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: .
         run: |
+          # The hosted image's packages.microsoft.com source can answer 403 ("no longer signed"),
+          # which fails every apt-get update; nothing here needs it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev \
@@ -193,6 +204,9 @@ jobs:
       - name: Linux system libraries
         working-directory: .
         run: |
+          # The hosted image's packages.microsoft.com source can answer 403 ("no longer signed"),
+          # which fails every apt-get update; nothing here needs it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev \
