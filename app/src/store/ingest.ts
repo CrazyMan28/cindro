@@ -93,6 +93,8 @@ export interface Call extends Obj {
   bot_id: string;
   state: "ringing" | "active" | "ended";
   session_id?: string;
+  /** When this app last heard about the call (its own clock). An ended call drops its transcript. */
+  seenAt: number;
 }
 
 /** An authority change waiting for, or past, its approval (FEATURES X5). */
@@ -105,6 +107,8 @@ export interface SecurityChange {
   error?: string;
   /** When the approval runs out, by this app's clock (from its approval.requested). */
   expiresAt?: number;
+  /** When it was applied or failed (this app's clock). */
+  settledAt?: number;
 }
 
 export interface AppState {
@@ -118,7 +122,7 @@ export interface AppState {
   security: Record<string, SecurityChange>;
 }
 
-/** How many ended records each slice keeps (placeholder for the red commit). */
+/** How many ended records each slice keeps; the oldest go first. Live ones are never dropped. */
 export const KEEP = { endedCalls: 20, endedJobs: 50, settledSecurity: 20 } as const;
 
 export type Input =
@@ -387,12 +391,14 @@ function toQuestion(d: unknown, at: number, prev?: Question): Question | undefin
   return { ...d, question_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", options: strs(d.options), seenAt: prev?.seenAt ?? at };
 }
 
-function toCall(d: unknown): Call | undefined {
+function toCall(d: unknown, at: number): Call | undefined {
   if (!isObj(d)) return undefined;
   const id = str(d.call_id);
   const state = str(d.state);
   if (!id || (state !== "ringing" && state !== "active" && state !== "ended")) return undefined;
-  return { ...d, call_id: id, bot_id: str(d.bot_id) ?? "", state };
+  const c: Call = { ...d, call_id: id, bot_id: str(d.bot_id) ?? "", state, seenAt: at };
+  if (state === "ended") delete c.transcript;
+  return c;
 }
 
 // ── list results (authoritative for what they cover) ─────────────────────────
@@ -462,10 +468,10 @@ function questionList(st: AppState, params: unknown, result: unknown, at: number
   return slice(st, "questions", replaceCovered(st.questions, incoming, (q) => sid === undefined || q.session_id === sid));
 }
 
-function callsList(st: AppState, result: unknown): AppState {
+function callsList(st: AppState, result: unknown, at: number): AppState {
   const incoming = new Map<string, Call>();
   for (const x of listOf(result, "live")) {
-    const c = toCall(x);
+    const c = toCall(x, at);
     if (c) incoming.set(c.call_id, c);
   }
   return slice(st, "calls", replaceCovered(st.calls, incoming, (c) => c.state !== "ended"));
@@ -497,18 +503,18 @@ function securityExpiry(st: AppState, a: Approval): AppState {
 }
 
 /** A deny, expiry or cancel ends a wait: Core sends no configuration_applied for those. */
-function securityResolved(st: AppState, id: string, decision: string | undefined): AppState {
+function securityResolved(st: AppState, id: string, decision: string | undefined, at: number): AppState {
   const w = st.security[id];
   if (!w || w.state !== "awaiting" || decision === undefined || decision === "allow") return st;
-  return slice(st, "security", put(st.security, id, { ...w, state: "failed", error: decision }));
+  return slice(st, "security", put(st.security, id, { ...w, state: "failed", error: decision, settledAt: at }));
 }
 
-function securityApplied(st: AppState, d: Obj): AppState {
+function securityApplied(st: AppState, d: Obj, at: number): AppState {
   const id = str(d.approval_id);
   if (!id) return st;
   const prev = st.security[id];
   const ok = d.ok === true;
-  const next: SecurityChange = { ...(prev ?? { approval_id: id, method: str(d.method) ?? "" }), state: ok ? "applied" : "failed" };
+  const next: SecurityChange = { ...(prev ?? { approval_id: id, method: str(d.method) ?? "" }), state: ok ? "applied" : "failed", settledAt: at };
   const error = str(d.error);
   if (!ok && error) next.error = error;
   return slice(st, "security", put(st.security, id, next));
@@ -532,7 +538,7 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
     }
     case "approval.resolved": {
       const id = str(d.approval_id);
-      return id ? securityResolved(slice(st, "approvals", drop(st.approvals, id)), id, str(d.decision)) : st;
+      return id ? securityResolved(slice(st, "approvals", drop(st.approvals, id)), id, str(d.decision), at) : st;
     }
     case "question.asked": {
       const q = toQuestion(d, at);
@@ -543,11 +549,11 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
       return id ? slice(st, "questions", drop(st.questions, id)) : st;
     }
     case "phone.call.changed": {
-      const c = toCall(d);
+      const c = toCall(d, at);
       return c ? slice(st, "calls", put(st.calls, c.call_id, c)) : st;
     }
     case "security.configuration_applied":
-      return securityApplied(st, d);
+      return securityApplied(st, d, at);
     default:
       return st;
   }
@@ -575,7 +581,7 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
     case "question.list":
       return questionList(st, params, result, at);
     case "phone.calls.list":
-      return callsList(st, result);
+      return callsList(st, result, at);
     default: {
       const wait = authorityWait(st, method, result);
       return wait ? slice(st, "security", put(st.security, wait.approval_id, wait)) : st;
@@ -583,11 +589,29 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
   }
 }
 
+/** Drop the oldest ended records past `max`; returns `rec` itself when under the cap. */
+function capEnded<T>(rec: Record<string, T>, ended: (v: T) => boolean, time: (v: T) => number, max: number): Record<string, T> {
+  const old = Object.entries(rec).filter(([, v]) => ended(v));
+  if (old.length <= max) return rec;
+  old.sort((a, b) => time(a[1]) - time(b[1]));
+  const gone = new Set(old.slice(0, old.length - max).map(([k]) => k));
+  return Object.fromEntries(Object.entries(rec).filter(([k]) => !gone.has(k)));
+}
+
+function capped(prev: AppState, next: AppState): AppState {
+  let out = next;
+  if (next.jobs !== prev.jobs) out = slice(out, "jobs", capEnded(next.jobs, (j) => !j.active, (j) => j.seenAt, KEEP.endedJobs));
+  if (next.calls !== prev.calls) out = slice(out, "calls", capEnded(next.calls, (c) => c.state === "ended", (c) => c.seenAt, KEEP.endedCalls));
+  if (next.security !== prev.security) out = slice(out, "security", capEnded(next.security, (c) => c.state !== "awaiting", (c) => c.settledAt ?? 0, KEEP.settledSecurity));
+  return out;
+}
+
 /** Pure: never mutates `st`; returns `st` itself when the input changes nothing. */
 export function ingest(st: AppState, input: Input): AppState {
-  return input.type === "event"
+  const next = input.type === "event"
     ? onEvent(st, input.event, input.at)
     : onResult(st, input.method, input.params, input.result, input.at);
+  return next === st ? st : capped(st, next);
 }
 
 // ── the store ────────────────────────────────────────────────────────────────
