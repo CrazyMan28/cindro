@@ -49,12 +49,12 @@ describe("error table (FEATURES X3)", () => {
     for (const code of [...KNOWN_CODES, "timeout", "offline", "no_token", "no_admin_key", "unknown"]) {
       expect(errorCopy(code).fix, code).toBeDefined();
     }
-    expect(errorCopy("locked_out").fix?.action).toBe("retry");
-    expect(errorCopy("in_progress").fix?.action).toBe("retry");
-    expect(errorCopy("not_found").fix?.action).toBe("go_back");
-    expect(errorCopy("no_session").fix?.action).toBe("go_back");
-    expect(errorCopy("bad_request").fix?.action).toBe("go_back");
-    expect(errorCopy("channel_not_allowed").fix?.action).toBe("open_settings");
+    expect(errorCopy("locked_out").fix.action).toBe("retry");
+    expect(errorCopy("in_progress").fix.action).toBe("retry");
+    expect(errorCopy("not_found").fix.action).toBe("go_back");
+    expect(errorCopy("no_session").fix.action).toBe("go_back");
+    expect(errorCopy("bad_request").fix.action).toBe("go_back");
+    expect(errorCopy("channel_not_allowed").fix.action).toBe("open_settings");
   });
 
   it("a refused or missing admin key says so and offers Repair", () => {
@@ -70,12 +70,12 @@ describe("error table (FEATURES X3)", () => {
     expect(errorCopy("forbidden", { role: "client" }).why).not.toBe(errorCopy("forbidden").why);
     const client = errorCopy("forbidden", { role: "client" });
     expect(client.what).toBe("This device can't do that");
-    expect(client.fix?.action).not.toBe("repair_admin_key");
+    expect(client.fix.action).not.toBe("repair_admin_key");
   });
 
   it("an older Core reads as ARCHITECTURE §11 says", () => {
     expect(errorCopy("unknown_method")).toMatchObject({
-      title: "This app is newer than your Cindro Core",
+      what: "This app is newer than your Cindro Core",
       fix: { label: "Update Cindro Core", action: "update_core" },
     });
   });

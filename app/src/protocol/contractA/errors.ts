@@ -12,9 +12,11 @@ export type FixAction =
   | "go_back"
   | "open_settings";
 
+/** What happened, why, and the one fix (DESIGN §5; `ErrorState` takes these). */
 export interface ErrorCopy {
-  title: string;
-  fix?: { label: string; action: FixAction };
+  what: string;
+  why: string;
+  fix: { label: string; action: FixAction };
 }
 
 /** Every code Core sends (FEATURES X3). */
@@ -59,9 +61,8 @@ export interface CopyOpts {
 export function errorCopy(code: string, opts: CopyOpts = {}): ErrorCopy {
   const named = code === "forbidden" && opts.role === "client" ? "forbidden_client" : code;
   const key = isWord(named) ? named : "unknown";
-  const w: { title: string; fix?: string } = words[key];
-  const action = ACTIONS[key];
-  return w.fix ? { title: w.title, fix: { label: w.fix, action } } : { title: w.title };
+  const w: { what: string; why: string; fix: string } = words[key];
+  return { what: w.what, why: w.why, fix: { label: w.fix, action: ACTIONS[key] } };
 }
 
 /** An error reply from Core: `{code, message}` plus the plain words to show. */

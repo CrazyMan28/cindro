@@ -23,31 +23,119 @@ export const ui = {
   askCindroPrefill: (panel: string) => `Help me with ${panel}: `,
 } as const;
 
-/** Contract A error codes in plain words, with the one fix the user can take (FEATURES X3). */
+/**
+ * Contract A error codes in plain words (FEATURES X3, DESIGN §5): what happened, why, and the
+ * one fix the user can take. `ErrorState` shows `what` / `why` / `fix`.
+ */
 export const errors = {
-  forbidden: { title: "This app needs Cindro's admin key", fix: "Repair" },
+  forbidden: {
+    what: "This app needs Cindro's admin key",
+    why: "It is connected with a key that can't make this change.",
+    fix: "Repair",
+  },
   /** `forbidden` for a paired client device (F05): it has no admin key to repair. */
-  forbidden_client: { title: "This device can't do that", fix: "Go back" },
-  bad_request: { title: "Cindro Core couldn't read that request", fix: "Go back" },
+  forbidden_client: {
+    what: "This device can't do that",
+    why: "Only cindro-core itself or the admin app can make this change.",
+    fix: "Go back",
+  },
+  bad_request: {
+    what: "Cindro Core couldn't read that request",
+    why: "This app sent something Cindro Core doesn't understand.",
+    fix: "Go back",
+  },
   /** ARCHITECTURE §11: a protocol mismatch means Core is older than this app. */
-  unknown_method: { title: "This app is newer than your Cindro Core", fix: "Update Cindro Core" },
-  not_found: { title: "That isn't there any more", fix: "Go back" },
-  unavailable: { title: "Cindro Core is restarting", fix: "Retry" },
-  no_session: { title: "That chat isn't open any more", fix: "Go back" },
-  stale: { title: "Something changed meanwhile", fix: "Refresh" },
-  in_progress: { title: "Still working on it", fix: "Retry" },
-  proof_required: { title: "Confirm it's you first", fix: "Confirm" },
-  bad_proof: { title: "That confirmation didn't match", fix: "Try again" },
-  bad_pin: { title: "That PIN isn't right", fix: "Try again" },
-  locked_out: { title: "Too many tries · wait a moment", fix: "Retry" },
-  independent_authorization_required: { title: "This needs a second way to confirm", fix: "Set a recovery PIN" },
-  channel_not_allowed: { title: "This device can't do that", fix: "Open settings" },
-  emergency_stop: { title: "Everything is stopped", fix: "Resume" },
-  timeout: { title: "Cindro Core didn't answer", fix: "Retry" },
-  offline: { title: "Connect to Cindro Core first", fix: "Retry" },
+  unknown_method: {
+    what: "This app is newer than your Cindro Core",
+    why: "Cindro Core doesn't know this action yet.",
+    fix: "Update Cindro Core",
+  },
+  not_found: {
+    what: "That isn't there any more",
+    why: "It was removed or renamed since this page loaded.",
+    fix: "Go back",
+  },
+  unavailable: {
+    what: "Cindro Core is restarting",
+    why: "It can't take requests for a moment.",
+    fix: "Retry",
+  },
+  no_session: {
+    what: "That chat isn't open any more",
+    why: "It was closed or removed.",
+    fix: "Go back",
+  },
+  stale: {
+    what: "Something changed meanwhile",
+    why: "Another device changed it after this page loaded.",
+    fix: "Refresh",
+  },
+  in_progress: {
+    what: "Still working on it",
+    why: "Cindro Core is still finishing the same request.",
+    fix: "Retry",
+  },
+  proof_required: {
+    what: "Confirm it's you first",
+    why: "This change needs your fingerprint or PIN.",
+    fix: "Confirm",
+  },
+  bad_proof: {
+    what: "That confirmation didn't match",
+    why: "It expired or came from another request.",
+    fix: "Try again",
+  },
+  bad_pin: {
+    what: "That PIN isn't right",
+    why: "It doesn't match your recovery PIN.",
+    fix: "Try again",
+  },
+  locked_out: {
+    what: "Too many tries · wait a moment",
+    why: "Cindro Core pauses tries after several wrong ones.",
+    fix: "Retry",
+  },
+  independent_authorization_required: {
+    what: "This needs a second way to confirm",
+    why: "No phone or recovery PIN is set up to approve it.",
+    fix: "Set a recovery PIN",
+  },
+  channel_not_allowed: {
+    what: "This device can't do that",
+    why: "This kind of device isn't allowed to approve it.",
+    fix: "Open settings",
+  },
+  emergency_stop: {
+    what: "Everything is stopped",
+    why: "The emergency stop is on.",
+    fix: "Resume",
+  },
+  timeout: {
+    what: "Cindro Core didn't answer",
+    why: "It took too long to reply.",
+    fix: "Retry",
+  },
+  /** X9: no sample data; an unreachable Core says so, with an action. */
+  offline: {
+    what: "cindro-core isn't reachable",
+    why: "This app isn't connected to it right now.",
+    fix: "Retry",
+  },
   /** Core refused the key this app holds (close 1008 "unauthorized"). */
-  no_token: { title: "Cindro Core didn't accept this app's key", fix: "Repair" },
+  no_token: {
+    what: "Cindro Core didn't accept this app's key",
+    why: "The key changed or belongs to another Cindro Core.",
+    fix: "Repair",
+  },
   /** No admin key on this computer for the app to read. */
-  no_admin_key: { title: "Cindro's admin key isn't on this computer", fix: "Repair" },
-  unknown: { title: "Something went wrong", fix: "Retry" },
+  no_admin_key: {
+    what: "Cindro's admin key isn't on this computer",
+    why: "Cindro Core isn't set up here yet, or its key was removed.",
+    fix: "Repair",
+  },
+  unknown: {
+    what: "Something went wrong",
+    why: "Cindro Core sent an error this app doesn't know.",
+    fix: "Retry",
+  },
 } as const;

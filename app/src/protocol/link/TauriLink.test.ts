@@ -128,7 +128,7 @@ describe("TauriLink races (ARCHITECTURE 9)", () => {
     const err = await link.connect().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(CoreError);
     expect((err as CoreError).code).toBe("no_admin_key");
-    expect((err as CoreError).copy.fix?.action).toBe("repair_admin_key");
+    expect((err as CoreError).copy.fix.action).toBe("repair_admin_key");
     expect(link.state).toBe("no_token");
   });
 });
