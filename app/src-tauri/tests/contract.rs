@@ -431,3 +431,230 @@ async fn a_supervised_device_conn_stays_connected_with_a_fast_heartbeat() {
     conn.close().await;
     assert_eq!(heard.0.lock().unwrap().last(), Some(&DeviceState::Idle));
 }
+
+/// The next handshake frame (events skipped), or `{close: reason}`.
+async fn next_frame(
+    rx: &mut futures_util::stream::SplitStream<cindro_sidebar_lib::link::control::Stream>,
+) -> Value {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let fut = async {
+        loop {
+            match rx.next().await {
+                Some(Ok(Message::Text(t))) => {
+                    let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                    if v.get("event").is_none() {
+                        return v;
+                    }
+                }
+                Some(Ok(Message::Close(f))) => {
+                    return json!({"close": f.map(|f| f.reason.to_string())})
+                }
+                Some(Ok(_)) => {}
+                _ => return Value::Null,
+            }
+        }
+    };
+    tokio::time::timeout(CALL, fut)
+        .await
+        .expect("a frame in time")
+}
+
+/// Pairs a fresh client or phone with the QR fp and returns what reconnecting needs.
+async fn pair_live(
+    admin: &ControlConn,
+    url: &str,
+    role: cindro_sidebar_lib::link::handshake::Role,
+    expected_fp: Option<&str>,
+) -> (
+    cindro_sidebar_lib::identity::Identity,
+    cindro_sidebar_lib::link::handshake::PairInfo,
+    cindro_sidebar_lib::link::device::Paired,
+    String,
+) {
+    use cindro_sidebar_lib::identity::{desktop_kind, Identity};
+    use cindro_sidebar_lib::link::device;
+    use cindro_sidebar_lib::link::handshake::{parse_pair_payload, PairInfo, Role};
+    let role_name = if role == Role::Phone {
+        "phone"
+    } else {
+        "client"
+    };
+    let id = Identity::generate();
+    let info = PairInfo {
+        name: format!("rust {role_name}"),
+        kind: if role == Role::Phone {
+            "phone"
+        } else {
+            desktop_kind()
+        }
+        .into(),
+        platform: "linux".into(),
+        machine_id: format!("rs-{role_name}-{}", id.device_id()),
+    };
+    let started = admin
+        .call("devices.pair_start", json!({"role": role_name}), Some(CALL))
+        .await
+        .expect("pair_start");
+    let qr = parse_pair_payload(started["payload"].as_str().unwrap()).unwrap();
+    let qr_fp = qr.fp.clone().unwrap();
+    let paired = device::pair(
+        url,
+        &id,
+        &info,
+        &qr.code,
+        Some(expected_fp.unwrap_or(&qr_fp)),
+        role,
+    )
+    .await
+    .expect("pairs");
+    (id, info, paired, qr_fp)
+}
+
+#[tokio::test]
+async fn live_server_proof_grants_bad_signatures_and_the_kill_switch() {
+    use cindro_sidebar_lib::identity::{fingerprint_for, Identity};
+    use cindro_sidebar_lib::link::device::{self, DeviceError};
+    use cindro_sidebar_lib::link::handshake::{
+        classify_close, classify_handshake_error, reconnect_hello, CloseKind, Pin, Role,
+        ServerProofError,
+    };
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let d = start();
+    let admin = admin_conn(&d).await;
+    let url = format!("ws://127.0.0.1:{}/device/ws", d.device_port);
+
+    // A normal reconnect is granted launcher previews, for a client and for a phone
+    // (DeviceServer issues the grant whenever the device is not stopped).
+    for role in [Role::Client, Role::Phone] {
+        let (id, info, paired, _) = pair_live(&admin, &url, role, None).await;
+        let a = device::connect(&url, &id, &info, &paired.pin, role)
+            .await
+            .expect("authenticates");
+        assert!(a.launcher_preview_sig.is_some(), "{role:?} is granted");
+        a.conn.close().await;
+    }
+
+    // A client whose pin is another key (with that key's own fp) refuses the server.
+    let (id, info, _paired, _) = pair_live(&admin, &url, Role::Client, None).await;
+    let other = Identity::generate();
+    let other_pin = Pin {
+        fp: fingerprint_for(&other.public_key()),
+        server_pk_b64: other.public_b64(),
+    };
+    match device::connect(&url, &id, &info, &other_pin, Role::Client).await {
+        Err(DeviceError::ServerProof(ServerProofError::FpMismatch)) => {}
+        Err(e) => panic!("expected FpMismatch, got {e:?}"),
+        Ok(_) => panic!("a client must refuse another server key"),
+    }
+
+    // A client paired against a QR fp that is not the server's is refused at pairing...
+    let started = admin
+        .call("devices.pair_start", json!({"role": "client"}), Some(CALL))
+        .await
+        .unwrap();
+    let code = started["code"].as_str().unwrap();
+    match device::pair(
+        &url,
+        &Identity::generate(),
+        &info,
+        code,
+        Some("0000000000000000"),
+        Role::Client,
+    )
+    .await
+    {
+        Err(DeviceError::ServerProof(ServerProofError::FpMismatch)) => {}
+        x => panic!("expected FpMismatch, got {x:?}"),
+    }
+    // ...while a phone keeps the QR pin, is warned, and gets no grant on reconnect.
+    let (pid, pinfo, ppaired, _) =
+        pair_live(&admin, &url, Role::Phone, Some("0000000000000000")).await;
+    assert_eq!(ppaired.fp_warning, Some(ServerProofError::FpMismatch));
+    assert_eq!(ppaired.pin.fp, "0000000000000000");
+    let warned = device::connect(&url, &pid, &pinfo, &ppaired.pin, Role::Phone)
+        .await
+        .expect("a phone continues with a warning");
+    assert_eq!(warned.fp_warning, Some(ServerProofError::FpMismatch));
+    assert!(warned.launcher_preview_sig.is_none());
+    warned.conn.close().await;
+
+    // Signing the wrong bytes: a terminal bad_signature that wipes previews.
+    let (ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let (mut tx, mut rx) = ws.split();
+    tx.send(Message::text(
+        reconnect_hello(&id, &info, &[7u8; 32]).to_string(),
+    ))
+    .await
+    .unwrap();
+    let challenge = next_frame(&mut rx).await;
+    assert!(challenge["challenge"].is_string());
+    let wrong = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        id.sign(b"not the challenge"),
+    );
+    tx.send(Message::text(json!({ "sig": wrong }).to_string()))
+        .await
+        .unwrap();
+    let refused = next_frame(&mut rx).await;
+    assert_eq!(refused["error"]["code"], "bad_signature", "{refused}");
+    assert_eq!(
+        classify_handshake_error("bad_signature"),
+        CloseKind {
+            terminal: true,
+            wipe_previews: true
+        }
+    );
+    let closed = next_frame(&mut rx).await;
+    assert_eq!(closed["close"], "bad signature");
+
+    // The kill switch for one device: previews are wiped, but it is not terminal; the device
+    // reconnects (without a grant) and is granted again once the switch is cleared.
+    let (kid, kinfo, kpaired, _) = pair_live(&admin, &url, Role::Client, None).await;
+    let a = device::connect(&url, &kid, &kinfo, &kpaired.pin, Role::Client)
+        .await
+        .expect("authenticates");
+    admin
+        .call(
+            "killswitch.set",
+            json!({"scope": "device", "id": kid.device_id(), "reason": "contract test"}),
+            Some(CALL),
+        )
+        .await
+        .expect("killswitch.set");
+    tokio::time::timeout(CALL, a.conn.closed())
+        .await
+        .expect("closed by the kill switch");
+    let (_, reason) = a.conn.close_detail().expect("a close frame");
+    assert_eq!(reason, "device stopped by a kill switch");
+    assert_eq!(
+        classify_close(&reason),
+        CloseKind {
+            terminal: false,
+            wipe_previews: true
+        }
+    );
+    let again = device::connect(&url, &kid, &kinfo, &kpaired.pin, Role::Client)
+        .await
+        .expect("a stopped device stays paired");
+    assert!(
+        again.launcher_preview_sig.is_none(),
+        "no grant while stopped"
+    );
+    again.conn.close().await;
+    admin
+        .call(
+            "killswitch.clear",
+            json!({"scope": "device", "id": kid.device_id()}),
+            Some(CALL),
+        )
+        .await
+        .expect("killswitch.clear");
+    let back = device::connect(&url, &kid, &kinfo, &kpaired.pin, Role::Client)
+        .await
+        .expect("authenticates");
+    assert!(back.launcher_preview_sig.is_some(), "granted again");
+    back.conn.close().await;
+}
