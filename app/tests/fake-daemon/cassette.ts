@@ -167,5 +167,5 @@ export function redactFrame(text: string, secrets: readonly string[]): string {
 /** A whole cassette as it may be saved: its frames redacted in order by one Redactor. */
 export function redactCassette(c: Cassette, secrets: readonly string[] = []): Cassette {
   const r = new Redactor(secrets);
-  return { ...c, frames: c.frames.map((f) => ({ ...f, text: r.frame(f.text) })) };
+  return { ...c, frames: c.frames.map((f) => ({ ...f, text: r.frame(f.text, f.conn ?? 0) })) };
 }

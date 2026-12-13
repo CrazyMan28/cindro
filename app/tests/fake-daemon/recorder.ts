@@ -24,7 +24,9 @@ export async function startRecorder(opts: { upstream: string; token: string }): 
   const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await new Promise<void>((r) => wss.once("listening", () => { r(); }));
 
+  let conns = 0;
   wss.on("connection", (client) => {
+    const conn = conns++;
     // The client's own key is not a secret: it is whatever the test made up (and a short one
     // searched for in free text would corrupt the cassette). Only the real key is.
     const core = new WebSocket(`${opts.upstream}?token=${encodeURIComponent(opts.token)}`);
@@ -33,7 +35,7 @@ export async function startRecorder(opts: { upstream: string; token: string }): 
     const queued: string[] = [];
     client.on("message", (raw) => {
       const text = rawText(raw);
-      frames.push({ dir: "send", text });
+      frames.push({ dir: "send", text, conn });
       if (core.readyState === WebSocket.OPEN) core.send(text);
       else queued.push(text);
     });
@@ -42,7 +44,7 @@ export async function startRecorder(opts: { upstream: string; token: string }): 
     });
     core.on("message", (raw) => {
       const text = rawText(raw);
-      frames.push({ dir: "recv", text });
+      frames.push({ dir: "recv", text, conn });
       if (client.readyState === WebSocket.OPEN) client.send(text);
     });
     /** One side closed: close the other the same way (an abnormal close passes on as normal). */
