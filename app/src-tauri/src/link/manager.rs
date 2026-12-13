@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, Notify};
 
 use super::backoff::control_delay_ms;
-use super::control::{CallError, CloseReason, ControlConn};
+use super::control::{CallError, CloseReason, ControlConn, FrameRx};
 use super::frames::{split_binary, BinaryKind};
 use super::outbox::{Outbox, OutboxItem, OutboxMessage, SendClass};
 use super::resume::{events_since, subscribe_params, ReplayCounter, Verdict};
@@ -465,7 +465,7 @@ impl Link {
     }
 
     /// Hands each good binary frame to the window it is for, while this generation lives.
-    async fn forward_frames(self: Arc<Self>, mut frames: mpsc::Receiver<Vec<u8>>, gen: u64) {
+    async fn forward_frames(self: Arc<Self>, mut frames: FrameRx, gen: u64) {
         while let Some(bytes) = frames.recv().await {
             if self.gen() != gen {
                 break;

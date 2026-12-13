@@ -159,6 +159,7 @@ pub fn run() {
             link::tauri_cmds::link_outbox_retry,
             link::tauri_cmds::link_outbox_discard,
             link::tauri_cmds::link_frames,
+            link::tauri_cmds::link_frames_ack,
             link::device_cmds::device_pair,
             link::device_cmds::device_connect,
             link::device_cmds::device_call,
