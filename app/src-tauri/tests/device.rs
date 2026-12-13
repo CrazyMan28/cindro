@@ -6,10 +6,11 @@ use std::path::Path;
 use base64::Engine;
 use cindro_sidebar_lib::identity::{self, Identity, MemoryStore, SeedStore};
 use cindro_sidebar_lib::link::backoff::device_delay_ms;
+use cindro_sidebar_lib::link::device;
 use cindro_sidebar_lib::link::handshake::{
     challenge_response, classify_close, classify_handshake_error, fp_mismatch_action, pair_hello,
-    reconnect_hello, verify_launcher_grant, verify_server, CloseKind, FpMismatchAction, PairInfo,
-    Pin, Role, ServerProofError,
+    parse_pair_payload, reconnect_hello, verify_launcher_grant, verify_server, CloseKind,
+    FpMismatchAction, PairInfo, Pin, Role, ServerProofError,
 };
 use cindro_sidebar_lib::link::heartbeat::{self, Heartbeat};
 use serde_json::{json, Value};
@@ -208,4 +209,142 @@ fn heartbeat_follows_the_server() {
         heartbeat::params(&["camera".to_string()], None),
         json!({"caps": ["camera"]})
     );
+}
+
+// ---- DeviceConn against an in-process device server ----
+
+mod fake {
+    use std::future::Future;
+
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::Value;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::WebSocketStream;
+
+    pub type Ws = WebSocketStream<TcpStream>;
+
+    /// Serves one device socket with `script`; returns the `ws://…/device/ws` URL.
+    pub async fn serve<F, Fut>(script: F) -> String
+    where
+        F: FnOnce(Ws) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((s, _)) = l.accept().await {
+                if let Ok(ws) = tokio_tungstenite::accept_async(s).await {
+                    script(ws).await;
+                }
+            }
+        });
+        format!("ws://{addr}/device/ws")
+    }
+
+    pub async fn recv(ws: &mut Ws) -> Value {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(t))) => return serde_json::from_str(t.as_str()).unwrap(),
+                Some(Ok(_)) => continue,
+                _ => return Value::Null,
+            }
+        }
+    }
+
+    pub async fn send(ws: &mut Ws, v: Value) {
+        ws.send(Message::text(v.to_string())).await.ok();
+    }
+
+    pub async fn send_text(ws: &mut Ws, t: &str) {
+        ws.send(Message::text(t.to_string())).await.ok();
+    }
+}
+
+fn pair_ack(v: &Value) -> Value {
+    json!({"ok": true, "paired": true, "device_id": v["device"]["device_id"],
+           "fp": v["server"]["fp"], "server_pk": v["server"]["server_pk_b64"],
+           "capabilities": {"session.list": "read"}})
+}
+
+async fn pair_against(
+    ack: Value,
+    expected_fp: Option<&str>,
+    role: Role,
+) -> Result<device::Paired, device::DeviceError> {
+    let url = fake::serve(move |mut ws| async move {
+        let hello = fake::recv(&mut ws).await;
+        assert_eq!(hello["pair_code"], "123456");
+        fake::send(&mut ws, ack).await;
+        let _ = fake::recv(&mut ws).await;
+    })
+    .await;
+    let id = Identity::from_seed(seed(&v()));
+    device::pair(&url, &id, &info(), "123456", expected_fp, role).await
+}
+
+#[tokio::test]
+async fn pairing_pins_the_qr_fp_when_the_ack_agrees() {
+    let v = v();
+    let fp = v["server"]["fp"].as_str().unwrap();
+    let paired = pair_against(pair_ack(&v), Some(fp), Role::Client)
+        .await
+        .unwrap();
+    assert_eq!(paired.pin, pin(&v));
+    assert!(paired.fp_warning.is_none());
+    // A code typed by hand has no QR fp: trust on first use.
+    let tofu = pair_against(pair_ack(&v), None, Role::Client).await.unwrap();
+    assert_eq!(tofu.pin, pin(&v));
+    assert!(tofu.fp_warning.is_none());
+}
+
+#[tokio::test]
+async fn a_client_refuses_an_ack_that_disagrees_with_the_qr_fp() {
+    let v = v();
+    match pair_against(pair_ack(&v), Some("ffffffffffffffff"), Role::Client).await {
+        Err(device::DeviceError::ServerProof(ServerProofError::FpMismatch)) => {}
+        x => panic!("expected FpMismatch, got {x:?}"),
+    }
+    // The ack's fp alone is not trusted: it must match the key it sends.
+    let mut lying = pair_ack(&v);
+    lying["fp"] = json!("ffffffffffffffff");
+    match pair_against(lying.clone(), Some("ffffffffffffffff"), Role::Client).await {
+        Err(device::DeviceError::ServerProof(ServerProofError::FpMismatch)) => {}
+        x => panic!("expected FpMismatch, got {x:?}"),
+    }
+    match pair_against(lying, None, Role::Client).await {
+        Err(device::DeviceError::ServerProof(ServerProofError::FpMismatch)) => {}
+        x => panic!("expected FpMismatch, got {x:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_phone_keeps_the_qr_pin_and_is_warned() {
+    let v = v();
+    let paired = pair_against(pair_ack(&v), Some("ffffffffffffffff"), Role::Phone)
+        .await
+        .unwrap();
+    assert_eq!(paired.pin.fp, "ffffffffffffffff");
+    assert_eq!(paired.fp_warning, Some(ServerProofError::FpMismatch));
+}
+
+#[tokio::test]
+async fn an_undecodable_server_pk_is_a_protocol_error() {
+    let v = v();
+    let mut ack = pair_ack(&v);
+    ack["server_pk"] = json!("not base64 !!");
+    match pair_against(ack, None, Role::Client).await {
+        Err(device::DeviceError::Protocol(_)) => {}
+        x => panic!("expected Protocol, got {x:?}"),
+    }
+}
+
+#[test]
+fn pair_payloads_match_the_vectors() {
+    for c in v()["pair_payloads"].as_array().unwrap() {
+        let got = parse_pair_payload(c["raw"].as_str().unwrap()).map(|p| {
+            json!({"host": p.host, "code": p.code, "fp": p.fp})
+        });
+        assert_eq!(got.unwrap_or(Value::Null), c["want"], "{}", c["raw"]);
+    }
 }

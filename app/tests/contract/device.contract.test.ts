@@ -6,11 +6,13 @@
 import WebSocket from "ws";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  acceptPairAck,
   challengeResponse,
   classifyClose,
   classifyHandshakeError,
   deviceIdFor,
   pairHello,
+  parsePairPayload,
   reconnectHello,
   signerFromSeed,
   unb64,
@@ -100,7 +102,12 @@ describe.each(["client", "phone"] as const)("Contract C as a %s, against a live 
     const { admin } = live();
     const signer = await signerFromSeed(random32());
     const deviceId = await deviceIdFor(signer.publicKey);
-    const code = ((await admin.callRaw("devices.pair_start", { role })) as { code: string }).code;
+    const started = (await admin.callRaw("devices.pair_start", { role })) as { code: string; payload: string };
+    const code = started.code;
+    // The QR carries the fp: it is the trust anchor, not the plaintext ack.
+    const qr = parsePairPayload(started.payload);
+    expect(qr?.code).toBe(code);
+    expect(qr?.fp).toMatch(/^[0-9a-f]{16}$/);
     const info = { name: `contract ${role}`, kind: role === "phone" ? "phone" : "desktop", platform: "linux", machineId: `m-${role}` };
 
     // Pair.
@@ -108,7 +115,11 @@ describe.each(["client", "phone"] as const)("Contract C as a %s, against a live 
     p.send(pairHello(signer, { ...info, pairCode: code }));
     const paired = await p.next();
     expect(paired).toMatchObject({ ok: true, paired: true, device_id: deviceId });
-    const pin = { fp: paired.fp as string, serverPk: paired.server_pk as string };
+    const accepted = await acceptPairAck(paired, { expectedFp: qr?.fp ?? null, role });
+    if (!accepted.ok) throw new Error(`pairing refused: ${accepted.reason}`);
+    expect(accepted.fpWarning).toBe(false);
+    const pin = accepted.pin;
+    expect(pin.fp).toBe(qr?.fp);
     expect(await deviceIdFor(unb64(pin.serverPk))).toBe(pin.fp);
     expect(Object.keys(paired.capabilities as object).length).toBeGreaterThan(10);
     p.close();

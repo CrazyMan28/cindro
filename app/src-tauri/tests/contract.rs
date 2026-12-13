@@ -119,7 +119,9 @@ async fn admin_conn(cfg: &std::path::Path) -> ControlConn {
 async fn rust_device_link_pairs_authenticates_heartbeats_and_ends_on_revoke() {
     use cindro_sidebar_lib::identity::Identity;
     use cindro_sidebar_lib::link::device;
-    use cindro_sidebar_lib::link::handshake::{classify_close, CloseKind, PairInfo, Role};
+    use cindro_sidebar_lib::link::handshake::{
+        classify_close, parse_pair_payload, CloseKind, PairInfo, Role,
+    };
 
     let (_d, cfg, device_port) = start_with_ports();
     let admin = admin_conn(&cfg).await;
@@ -147,9 +149,18 @@ async fn rust_device_link_pairs_authenticates_heartbeats_and_ends_on_revoke() {
             .await
             .expect("pair_start");
         let code = started["code"].as_str().expect("a pair code").to_string();
+        // The QR the admin shows carries the fp: that is the trust anchor, not the ack.
+        let qr = parse_pair_payload(started["payload"].as_str().expect("a QR payload"))
+            .expect("a jarvis://pair payload");
+        assert_eq!(qr.code, code);
+        let qr_fp = qr.fp.expect("the QR carries the fp");
 
-        // Pair: the server's key is pinned from the ack.
-        let paired = device::pair(&url, &id, &info, &code).await.expect("pairs");
+        // Pair: the ack must agree with the QR fp.
+        let paired = device::pair(&url, &id, &info, &code, Some(&qr_fp), role)
+            .await
+            .expect("pairs");
+        assert_eq!(paired.pin.fp, qr_fp);
+        assert!(paired.fp_warning.is_none());
         assert_eq!(paired.device_id, id.device_id());
         assert_eq!(
             cindro_sidebar_lib::identity::fingerprint_for(

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import v from "../../../tests/vectors/handshake.json";
 import {
+  acceptPairAck,
   b64,
   challengeResponse,
   classifyClose,
@@ -9,6 +10,7 @@ import {
   deviceIdFor,
   fpMismatchAction,
   pairHello,
+  parsePairPayload,
   reconnectHello,
   signerFromSeed,
   unb64,
@@ -110,5 +112,40 @@ describe("terminal states (ARCHITECTURE 4.3)", () => {
 describe("device backoff", () => {
   it("is 500 ms doubling to 15 s with ±20% jitter (shared vectors)", () => {
     for (const c of v.device_backoff) expect(deviceBackoff(c.attempt, () => c.r)).toBeCloseTo(c.ms, 6);
+  });
+});
+
+describe("pairing trusts the QR fp (FEATURES C.qr-pairing; Android PairingViewModel)", () => {
+  const ack = { ok: true, paired: true, device_id: v.device.device_id, fp: v.server.fp, server_pk: v.server.server_pk_b64, capabilities: {} };
+
+  it("parses the devices.pair_start payload (PairingManager's jarvis://pair?host&code&fp)", () => {
+    for (const c of v.pair_payloads) expect(parsePairPayload(c.raw)).toEqual(c.want);
+  });
+
+  it("pins the QR fp when the ack agrees, and trusts on first use only without a QR", async () => {
+    await expect(acceptPairAck(ack, { expectedFp: v.server.fp, role: "client" })).resolves.toEqual({ ok: true, pin, deviceId: v.device.device_id, fpWarning: false });
+    await expect(acceptPairAck(ack, { expectedFp: null, role: "client" })).resolves.toEqual({ ok: true, pin, deviceId: v.device.device_id, fpWarning: false });
+  });
+
+  it("a client refuses an ack that disagrees with the QR fp, or whose fp is not its key's", async () => {
+    await expect(acceptPairAck(ack, { expectedFp: "ffffffffffffffff", role: "client" })).resolves.toEqual({ ok: false, reason: "fp_mismatch" });
+    const lying = { ...ack, fp: "ffffffffffffffff" };
+    await expect(acceptPairAck(lying, { expectedFp: "ffffffffffffffff", role: "client" })).resolves.toEqual({ ok: false, reason: "fp_mismatch" });
+    await expect(acceptPairAck(lying, { expectedFp: null, role: "client" })).resolves.toEqual({ ok: false, reason: "fp_mismatch" });
+  });
+
+  it("a phone keeps the QR pin and is warned", async () => {
+    await expect(acceptPairAck(ack, { expectedFp: "ffffffffffffffff", role: "phone" })).resolves.toEqual({
+      ok: true,
+      pin: { fp: "ffffffffffffffff", serverPk: v.server.server_pk_b64 },
+      deviceId: v.device.device_id,
+      fpWarning: true,
+    });
+  });
+
+  it("an ack that is not a pairing, or has an undecodable key, is a protocol error", async () => {
+    await expect(acceptPairAck({ ...ack, paired: false }, { expectedFp: null, role: "client" })).resolves.toEqual({ ok: false, reason: "protocol" });
+    await expect(acceptPairAck({ ...ack, server_pk: "not base64 !!" }, { expectedFp: null, role: "client" })).resolves.toEqual({ ok: false, reason: "protocol" });
+    await expect(acceptPairAck({ ...ack, fp: 7 }, { expectedFp: null, role: "client" })).resolves.toEqual({ ok: false, reason: "protocol" });
   });
 });
