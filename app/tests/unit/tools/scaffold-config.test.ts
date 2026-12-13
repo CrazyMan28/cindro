@@ -107,6 +107,7 @@ describe("src-tauri", () => {
     type Preview = {
       productName?: string;
       mainBinaryName?: string;
+      identifier?: string;
       bundle?: { windows?: { nsis?: { startMenuFolder?: string } } };
     };
     const preview = readJson("src-tauri/tauri.preview.conf.json") as Preview;
@@ -118,6 +119,9 @@ describe("src-tauri", () => {
     expect(preview.productName).toBe("Cindro Preview");
     expect(preview.mainBinaryName).toBe("cindro-preview");
     expect(preview.bundle?.windows?.nsis?.startMenuFolder).toBe("Cindro Preview");
+    // Its own identifier: the single-instance endpoint follows it (cindro-preview, not the Qt
+    // app's cindro-sidebar), and so do its config and data dirs.
+    expect(preview.identifier).toBe("com.cindro.preview");
   });
 });
 

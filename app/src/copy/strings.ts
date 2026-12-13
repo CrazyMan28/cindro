@@ -142,7 +142,7 @@ export const errors = {
   },
   emergency_stop: {
     what: "Everything is stopped",
-    why: "The emergency stop is on.",
+    why: "STOP is on.",
     fix: "Resume",
   },
   timeout: {
