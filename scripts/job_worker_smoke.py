@@ -33,6 +33,20 @@ LOGGING_APP_SERVER = FAKE_CODEX_APP_SERVER.replace(
     "    with open(os.path.join(os.environ[\"HOME\"], \".codex_requests\"), \"a\") as log:\n"
     "        log.write(json.dumps({\"pid\": os.getpid(), \"request\": request}) + \"\\n\")\n", 1)
 assert LOGGING_APP_SERVER != FAKE_CODEX_APP_SERVER
+# A job whose instructions carry HOLD keeps its worker's turn open until Cindro
+# interrupts it, so "stop a running job" checks never race the fixture's delay.
+HOLD = "[HOLD: keep working until stopped]"
+_HELD = LOGGING_APP_SERVER.replace(
+    "def complete(turn, number, stopped):\n    global active\n"
+    "    if stopped.wait(float(os.environ.get(\"FAKE_CODEX_DELAY\", \"0.2\"))):",
+    "def complete(turn, number, stopped, hold=False):\n    global active\n"
+    "    if stopped.wait(600.0 if hold else float(os.environ.get(\"FAKE_CODEX_DELAY\", \"0.2\"))):", 1)
+_HELD = _HELD.replace(
+    "threading.Thread(target=complete, args=(turn, number, stopped), daemon=True).start()",
+    "threading.Thread(target=complete, args=(turn, number, stopped, " + repr(HOLD) + " in json.dumps(params)),"
+    " daemon=True).start()", 1)
+assert _HELD.count("hold") >= 2 and repr(HOLD) in _HELD, "the fake app-server's hold hook did not apply"
+LOGGING_APP_SERVER = _HELD
 LOGGING_CODEX = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + (
     'case " $* " in *" app-server "*) exec python3 -u -c '
     + shlex.quote(LOGGING_APP_SERVER) + ';; esac\nexit 0\n')
@@ -380,7 +394,7 @@ async def run(daemon):
         ok(not err and (await job(desktop, waiting_job))["state"] == "needs_input", "a job waits for input", text)
         ok(any(q.get("job_id") == waiting_job for q in (await desktop.call("question.list", {"session_id": sid}))["questions"]),
            "the waiting job has an open card")
-        text, err = await call_tool(auth, "start_job", {"title": "Stop me", "instructions": "Work slowly."})
+        text, err = await call_tool(auth, "start_job", {"title": "Stop me", "instructions": "Work slowly. " + HOLD})
         running_job = json.loads(text)["job_id"]
         ok((await job(desktop, running_job))["state"] == "running", "another job is running")
         stopped = await desktop.call("session.cancel", {"session_id": sid})
@@ -407,7 +421,7 @@ async def run(daemon):
         # --- stopping a job's worker session cancels the job and tells the talker
         await wait_turn_done(desktop, sid)
         await asyncio.sleep(1)
-        text, err = await call_tool(auth, "start_job", {"title": "Worker stop", "instructions": "Work slowly."})
+        text, err = await call_tool(auth, "start_job", {"title": "Worker stop", "instructions": "Work slowly. " + HOLD})
         lone = json.loads(text)["job_id"]
         worker = (await until(lambda: job(desktop, lone), lambda j: j["worker_session_id"], 10))["worker_session_id"]
         before = len(aside_messages(await history(desktop, sid)))
@@ -424,10 +438,13 @@ async def run(daemon):
         # --- Stop on a job card (jobs.cancel) while the talker is idle: it hears at its next turn
         await wait_turn_done(desktop, sid)
         await asyncio.sleep(1)
-        text, err = await call_tool(auth, "start_job", {"title": "Card stop zq7", "instructions": "Work slowly."})
+        # start_job comes from outside a talker turn, so the talker stays idle
+        # while the (held) worker runs; the card's Stop must find it running.
+        text, err = await call_tool(auth, "start_job", {"title": "Card stop zq7", "instructions": "Work slowly. " + HOLD})
         card = json.loads(text)["job_id"]
-        await until(lambda: job(desktop, card), lambda j: j["worker_session_id"], 10)
-        await wait_turn_done(desktop, sid)
+        row = await until(lambda: job(desktop, card), lambda j: j["worker_session_id"], 10)
+        ok(row["active"] and row["state"] == "running", "the job is still running when its card's Stop is pressed",
+           row["state"])
         stopped = await desktop.call("jobs.cancel", {"id": card})
         ok(stopped.get("cancelled"), "jobs.cancel stops a job from its card", stopped)
         await desktop.call("session.send", {"session_id": sid, "text": "Anything new?"})
