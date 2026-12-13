@@ -11,6 +11,8 @@ export const page = style({
 });
 export const title = style({
   margin: 0,
+  fontFamily: vars.type.h1.family,
+  lineHeight: vars.type.h1.line,
   fontSize: vars.type.h1.size,
   fontWeight: vars.type.h1.weight,
   letterSpacing: vars.type.h1.tracking,
@@ -24,4 +26,4 @@ export const storyTitle = style({
   textTransform: vars.type.label.transform,
   color: vars.color.mut,
 });
-export const row = style({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: vars.space.s3 });
+export const row = style({ display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: vars.space.s3 });

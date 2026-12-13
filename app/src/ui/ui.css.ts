@@ -26,7 +26,8 @@ const press = {
   },
 } as const;
 
-export const stack = style({ display: "inline-flex", flexDirection: "column", gap: vars.space.s1 });
+/** A button with its footnote or effect line under it; the button keeps its own width. */
+export const stack = style({ display: "inline-flex", flexDirection: "column", alignItems: "flex-start", gap: vars.space.s1 });
 
 const buttonBase = style([
   press,
@@ -150,8 +151,10 @@ export const toggle = style({
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}, box-shadow ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
     '&[data-state="on"]': { background: vars.semantic.verified, boxShadow: "none" },
+    // Waiting on you: a soft terracotta track and a terracotta ring round the knob.
     '&[data-state="pending"]': {
-      background: `linear-gradient(90deg, ${vars.semantic.needsYou} 50%, ${vars.color.line2} 50%)`,
+      background: vars.semantic.needsYouDim,
+      boxShadow: `inset 0 0 0 ${vars.size.hairline} ${vars.semantic.needsYou}`,
       cursor: "progress",
     },
     "&::after": {
@@ -167,7 +170,10 @@ export const toggle = style({
       transition: `transform ${vars.duration.tap} ${vars.curve.out}`,
     },
     '&[data-state="on"]::after': { transform: `translateX(${vars.size.knobTravel})` },
-    '&[data-state="pending"]::after': { transform: `translateX(${vars.size.knobPending})` },
+    '&[data-state="pending"]::after': {
+      transform: `translateX(${vars.size.knobPending})`,
+      boxShadow: `0 0 0 ${vars.size.focus} ${vars.semantic.needsYou}`,
+    },
     // Last, so the ring wins over the state's own box-shadow.
     "&:focus-visible": focusRing,
   },
@@ -203,7 +209,7 @@ export const stateBody = style({ margin: 0, fontSize: vars.type.small.size, line
 
 const shimmer = keyframes({ from: { backgroundPosition: "200% 0" }, to: { backgroundPosition: "-200% 0" } });
 
-export const skeleton = style({ display: "flex", flexDirection: "column", gap: vars.space.s3 });
+export const skeleton = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, width: "100%", minWidth: 0 });
 
 export const skeletonBar = style({
   height: vars.size.skeletonBar,
@@ -214,6 +220,9 @@ export const skeletonBar = style({
   "@media": { "(prefers-reduced-motion: reduce)": { animation: "none" } },
   selectors: { ':root[data-motion="reduced"] &': { animation: "none" } },
 });
+
+/** The last bar is shorter, like the end of a paragraph. */
+export const skeletonBarLast = style([skeletonBar, { width: "60%" }]);
 
 export const lane = style({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: vars.space.s3 });
 export const laneItem = style({
