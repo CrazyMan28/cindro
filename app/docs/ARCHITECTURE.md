@@ -109,7 +109,7 @@ app/
                           no-raw-motion-values, no-link-in-components)
 ```
 
-`design/gen_tokens.py` gains `--target web` (writes `app/src/design/tokens.{css,ts}`) and `--check`.
+`bun design/gen_tokens.ts` (the app's own generator, reading only `app/design/tokens.json`) writes `app/src/design/tokens.{css,ts}`; `--check` fails on drift.
 
 ---
 
@@ -288,12 +288,12 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
 ### 6.1 Styling
 
 - `tokens.css` defines `:root[data-theme=dark|light]` variables.
-- `theme.css.ts` (vanilla-extract) exposes a typed `vars` contract. Components use `style({ background: vars.s2 })`. Theme switching sets `data-theme`, and "system" follows `prefers-color-scheme`.
+- `theme.css.ts` (vanilla-extract) exposes a typed `vars` contract. Components use `style({ background: vars.color.s2 })`. Theme switching sets `data-theme`, and "system" follows `prefers-color-scheme`.
 - `data-glass="off"` and `data-motion="reduced"` attributes on `<html>` gate the glass and motion variants.
 
 ### 6.2 Motion
 
-- `design/motion.ts` exports the springs and durations from tokens. Components never contain raw numbers (lint).
+- `design/motion.ts` exports the springs and durations from tokens. Components never contain raw numbers (lint). Timers that are not motion (a debounce, the native push) use `wait(name)` over the `timing` tokens; components never call `setInterval` (the shared clock, §5.1).
 - `<MotionConfig reducedMotion>` follows the native reduced-motion value, the in-app override and `--reduced-motion`.
 - Shared elements use `layoutId` inside one `<LayoutGroup>` at the root. The live canvas uses a portal host (`<CanvasPortal id="desk:<botId>">`), so the DOM node moves without remounting.
 - Tests: `vi.mock('motion/react')` with an inspector that records `transition` props, then asserts token names rather than timings.
@@ -424,7 +424,7 @@ Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` 
 | Desktop shell | `tauri-driver` (WebDriver) on Linux (Xvfb + a headless wlroots compositor for layer-shell) and Windows | Launch, token read, connect to live jarvisd, `--selftest` exit 0, `--shot`, single instance (`--toggle`, pipe `present`), Dock surface created, overlay click-through flag set | PR (Linux), nightly (Windows) |
 | Android | Gradle `connectedAndroidTest` on an emulator (API 34, Google APIs) + Robolectric for pure-JVM pieces | Plugin tests (§8 table); a live handshake against jarvisd reachable at `10.0.2.2`; biometric via `adb emu finger touch` | Nightly + on plugin changes |
 | Live smoke scripts | The repo's existing `scripts/*.py` style | `app_live_smoke.py`: starts jarvisd, runs the built app with `--selftest --log-ui`, asserts `uistate:` lines for connect / chat / approval | Pre-merge on the self-hosted runner |
-| Lint | ESLint + `eslint-plugin-cindro`, stylelint, `tsc -b`, `gen_tokens.py --check`, `tools/method-inventory.ts` | Glossary copy, EmptyState/ErrorState require an action, no `faint` on s3/s4, no secret logging, one primary per card, no raw ids in Simple, no raw hex or durations | Every push |
+| Lint | ESLint + `eslint-plugin-cindro` (`tools/lint-rules`), stylelint, `tsc -b`; token freshness (`bun design/gen_tokens.ts --check`) and `tools/method-inventory.ts` run as unit tests | The cindro rules, none of them on `*.test.ts(x)`: `no-raw-style-values` (no raw hex, rgb, durations or curves outside the generated tokens); `empty-state-action` (EmptyState/ErrorState need a written-out `action`); `glossary-copy` (DESIGN.md §9 plain words and allowed phrases, and no dead-end copy, in `src/copy` and `.tsx`); `no-faint-on-raised` (faint text only on bg/s1/s2); `no-secret-log` (no secrets passed to a logger, in `src/`, `tests/`, `tools/` and `design/`); `one-primary-per-card` (one primary action per card, counting CommitButton, HoldButton, EmptyState and ErrorState); `no-raw-ids-in-simple` (ids, fingerprints and hashes only in Detailed); `no-raw-motion-values` (motion from `design/motion.ts`, timers from `wait()`, no `setInterval` in components); `no-link-in-components` (no link, Tauri IPC, fetch or sockets outside `services/`, `native/`, `protocol/`, `query/`) | Every push |
 | a11y | `@axe-core/playwright` per screen + keyboard-only specs | Zero serious violations; focus order snapshots | Every PR |
 
 ### 10.2 The live jarvisd harness (`tests/contract/harness/jarvisd.ts`)
@@ -476,7 +476,7 @@ These follow the repo's flow: work on `dev` → `qa` → PR to `main`. Full gate
 
 | Job | Runner | Steps |
 |---|---|---|
-| `app-lint` | ubuntu | `bun install --frozen-lockfile`, eslint, stylelint, `tsc -b` (app and node projects), `python3 design/gen_tokens.py --check`, `bun tools/method-inventory.ts` |
+| `app-lint` | ubuntu | `bun install --frozen-lockfile`, `bun run lint` (eslint `--max-warnings 0` with `eslint-plugin-cindro`, then stylelint on `src/**/*.css`), `bun run typecheck` (`tsc -b`: app and node projects). Token freshness (`bun design/gen_tokens.ts --check`) and the method inventory run in `app-unit` as unit tests |
 | `app-unit` | ubuntu | `vitest run --project unit --project component --coverage` |
 | `app-rust` | ubuntu + windows | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` |
 | `app-contract` | the Linux CI image (Qt + C++ toolchain) | Build `jarvisd` (`cmake -S . -B build -G Ninja && ninja -C build jarvisd`), then `vitest run --project contract` and `cargo test --test contract` |
