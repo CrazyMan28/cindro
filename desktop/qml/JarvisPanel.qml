@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Effects
 import QtQuick.Dialogs
 import CindroSidebar
+import "Lists.js" as Lists
 import "WidgetState.js" as WidgetState
 
 // The full Jarvis content panel: model picker + chat transcript + composer.
@@ -55,17 +56,18 @@ Item {
         if (!ev) return ""
         if (ev.briefing) return ev.briefing.kind === "morning" ? qsTr("Morning brief") : qsTr("Brief")
         var p = ev.proactive
-        if (!p || !Array.isArray(p.items) || !p.items.length) return ""
-        var it = p.items[0]
+        var items = p ? Lists.toArray(p.items) : []
+        if (!items.length) return ""
+        var it = items[0]
         var names = { "gmail": qsTr("Email"), "calendar": qsTr("Calendar"), "github": qsTr("GitHub"), "job": qsTr("Job") }
         var src = names[it.source] || qsTr("Heads-up")
-        if (p.items.length > 1) return qsTr("%1 and %2 more").arg(src).arg(p.items.length - 1)
+        if (items.length > 1) return qsTr("%1 and %2 more").arg(src).arg(items.length - 1)
         var who = it.source === "gmail" ? ("" + (it.sender || "")).replace(/<.*>/, "").replace(/"/g, "").trim() : ""
         return who.length ? src + " · " + who : src
     }
     function suggestionReplies(ev) {
-        var r = ev && ev.suggested_replies
-        return Array.isArray(r) ? r.filter(x => typeof x === "string" && x.trim().length).slice(0, 4) : []
+        // Lists from Bridge are Qt wrappers, not JS Arrays (Lists.js).
+        return Lists.suggestedReplies(ev)
     }
     // Talker jobs for this chat (jobs.list + job.changed), for the status line.
     property var chatJobs: []
@@ -650,6 +652,14 @@ Item {
             if (partialIndex >= 0) {
                 chatModel.setProperty(partialIndex, "text", ev.text || "")
                 panel.finishPartial()
+                // The streamed reply keeps its chips too (finishPartial cleared its id).
+                var streamedReplies = panel.suggestionReplies(ev)
+                if (streamedReplies.length) {
+                    var streamedKey = "sugg-" + Date.now() + "-" + partialIndex
+                    chatModel.setProperty(partialIndex, "callId", streamedKey)
+                    panel.suggestions = streamedReplies
+                    panel.suggestionsKey = streamedKey
+                } else if (ev.aside !== true) panel.clearSuggestions()
                 break
             }
             if (msgRole === "user") panel.clearSuggestions()

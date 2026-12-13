@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import CindroSidebar
+import "Lists.js" as Lists
 
 // MEMORY page: the long-term memory store Jarvis injects into every brain turn.
 // A live search box (memory.search) over a full list (memory.list), an inline
@@ -65,7 +66,7 @@ Item {
                 rows.push({
                     "mid": m.id !== undefined ? ("" + m.id) : "",
                     "text": m.text !== undefined ? m.text : "",
-                    "tagsCsv": Array.isArray(tags) ? tags.join(", ") : ("" + tags),
+                    "tagsCsv": Lists.join(tags, ", "),
                     "created": m.created !== undefined ? m.created : 0,
                     "score": (m.score !== undefined && m.score !== null) ? Number(m.score) : -1,
                     "kind": m.kind || "fact",

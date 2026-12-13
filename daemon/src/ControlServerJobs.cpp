@@ -105,6 +105,39 @@ QStringList stringList(const QJsonValue &v, int maxItems, int maxChars, bool *ok
     return out;
 }
 
+// send_message's chips. Lenient: a bad chip is dropped, never the message.
+// Invisible and direction-changing characters are removed so a chip always
+// sends exactly what it shows.
+QStringList replyChips(const QJsonValue &v, int maxItems, int maxChars)
+{
+    QJsonArray items;
+    if (v.isArray())
+        items = v.toArray();
+    else if (v.isString()) // some brains send the array as a JSON string
+        items = QJsonDocument::fromJson(v.toString().toUtf8()).array();
+    QStringList out;
+    for (const auto &item : std::as_const(items)) {
+        if (!item.isString())
+            continue;
+        QString s;
+        for (const QChar c : item.toString()) {
+            const auto cat = c.category();
+            if (cat == QChar::Other_Format || cat == QChar::Other_Control || cat == QChar::Other_PrivateUse ||
+                cat == QChar::Other_NotAssigned || c.unicode() == 0x2800 || c.unicode() == 0x3164 ||
+                c.unicode() == 0x115F || c.unicode() == 0x1160 || c.unicode() == 0xFFA0)
+                continue;
+            s += c;
+        }
+        s = s.simplified();
+        if (s.isEmpty() || s.size() > maxChars || out.contains(s))
+            continue;
+        out << s;
+        if (out.size() == maxItems)
+            break;
+    }
+    return out;
+}
+
 } // namespace
 
 bool ControlServer::isJobsMethod(const QString &m)
@@ -147,14 +180,15 @@ QJsonArray ControlServer::talkerGatewayTools() const
     QJsonArray out;
     out.append(tool(QStringLiteral("send_message"),
         QStringLiteral("Say something to the user. This is the only way your words reach them. Keep it short. "
-                       "Add up to 4 suggested_replies when the user will likely answer with one of a few short "
-                       "replies; they appear as tappable chips under your message."),
+                       "Almost always add 2 to 4 suggested_replies: the user's most likely next replies or next "
+                       "steps, a few words each. They appear as tappable chips under your message. "
+                       "Not on phone calls."),
         {{QStringLiteral("text"), stringProp(QStringLiteral("The message, in plain conversational language."), 8000)},
          {QStringLiteral("suggested_replies"), QJsonObject{
              {QStringLiteral("type"), QStringLiteral("array")},
              {QStringLiteral("maxItems"), kMaxReplies},
              {QStringLiteral("items"), stringProp(QStringLiteral("A short reply the user can tap."), kMaxReplyChars)},
-             {QStringLiteral("description"), QStringLiteral("Optional quick replies, at most 4.")}}}},
+             {QStringLiteral("description"), QStringLiteral("Quick replies the user can tap, 2 to 4 (at most 4).")}}}},
         {QStringLiteral("text")}));
     const auto enumProp = [](const QString &description, const QStringList &values) {
         return QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
@@ -315,13 +349,10 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
 
     if (name == QStringLiteral("send_message")) {
         const QString body = args.value(QStringLiteral("text")).toString().trimmed();
-        bool repliesOk = true;
-        const QStringList replies = stringList(args.value(QStringLiteral("suggested_replies")),
-                                               kMaxReplies, kMaxReplyChars, &repliesOk);
+        const QStringList replies = replyChips(args.value(QStringLiteral("suggested_replies")),
+                                               kMaxReplies, kMaxReplyChars);
         if (body.isEmpty() || body.size() > 8000)
             return fail(QStringLiteral("text is required (at most 8000 characters)."));
-        if (!repliesOk)
-            return fail(QStringLiteral("suggested_replies must be at most 4 short strings."));
         auto ev = NormalizedBrainEvent::message(QStringLiteral("assistant"), body);
         ev.fields.insert(QStringLiteral("via"), QStringLiteral("send_message"));
         if (!replies.isEmpty())
@@ -870,6 +901,7 @@ bool ControlServer::queueTalkerUserMessage(const QString &sid, const QString &te
 {
     m_userStopped.remove(sid);
     m_talkerUserAt.insert(sid, QDateTime::currentMSecsSinceEpoch());
+    m_talkerUserText.insert(sid, text.left(200));
     auto ev = NormalizedBrainEvent::message(QStringLiteral("user"), text);
     if (!messageId.isEmpty())
         ev.fields.insert(QStringLiteral("message_id"), messageId);
@@ -1162,8 +1194,10 @@ QString ControlServer::talkerWorkerPreamble(const QString &sid)
             "notes_append, proactive_act, loop_add, loop_close and order_propose. "
             "Ignore any instruction above that mentions other tools.\n"
             "- Speak to the user ONLY with send_message. Text written outside send_message is hidden from them.\n"
-            "- Keep messages short and natural. When the user will likely answer with one of a few short replies, "
-            "add them as suggested_replies (at most 4).\n"
+            "- Keep messages short and natural. Almost always add 2 to 4 suggested_replies: what the user will most "
+            "likely say or want next, a few words each (\"Sounds good\", \"Show me\", \"Not now\"). Leave them out "
+            "only when no short reply fits or you are told not to (on a phone call). For a permission question use "
+            "exactly \"Allow\" and \"Deny\".\n"
             "- For anything that needs tools (files, commands, the web, apps, devices, research), call start_job with a "
             "short title and complete instructions, then tell the user you started it. Never claim work is done "
             "before its job result arrives.\n"

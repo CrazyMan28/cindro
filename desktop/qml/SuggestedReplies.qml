@@ -79,7 +79,7 @@ Item {
                     width: Math.min(implicitWidth, sugg.width - 24)
                     text: chip.modelData
                     textFormat: Text.PlainText
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap  // the full text, never hidden behind an ellipsis
                     color: Tokens.light ? Tokens.fg : "#d6d6db"
                     font.family: Theme.fontSans
                     font.pixelSize: Tokens.typeSmallSize
