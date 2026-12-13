@@ -218,6 +218,32 @@ async def run(daemon):
            "an allowed check-in runs under its own scheduled intent, not the user's",
            {k: ran.get(k) for k in ("trigger", "trusted_user_request")})
         await idle(rpc, sid)
+
+        # 5) The same after the brain was retired while the check-in waited (a
+        # model switch): Core resends the allowed turn through a fresh brain,
+        # still under the envelope signed for the check-in when it was held.
+        before = await intent(rpc, sid)
+        calls = len(MODEL_CALLS)
+        assert (await rpc.call("schedule.run_now", {"id": checkin["id"]})).get("ok")
+        card = await held(rpc, sid, seen)
+        held_at = time.time() * 1000
+        switched = await rpc.call("session.switch_brain", {"session_id": sid, "brain": "api", "model": "llama3:8b-alt"})
+        ok(switched.get("ok"), "the model switch goes through while the check-in is held", switched)
+        ok((await intent(rpc, sid)).get("intent_id") == before["intent_id"],
+           "while held across the switch, the conversation keeps its intent")
+        await asyncio.sleep(4)  # an envelope signed now, at approval, would expire later
+        allowed = await admin_allow(rpc, {"session_id": sid, "approval_id": card})
+        assert "__error__" not in allowed, allowed
+        ran = await until(lambda: intent(rpc, sid), lambda i: i.get("intent_id") != before["intent_id"], 15)
+        ok(ran.get("trigger") == "schedule" and "probe 4" in ran.get("trusted_user_request", ""),
+           "an allowed check-in whose brain was retired runs under its own scheduled intent",
+           {k: ran.get(k) for k in ("trigger", "trusted_user_request")})
+        ok(ran.get("expires_at", 0) <= held_at + 24 * 3600 * 1000,
+           "it is the envelope signed when the check-in was held, not one signed again at approval",
+           {"expires_at": ran.get("expires_at"), "held_at": held_at})
+        reached = await until(lambda: asyncio.sleep(0, len(MODEL_CALLS) > calls and model_saw("probe 4")), bool, 20)
+        ok(reached, "the allowed check-in reaches the new brain")
+        await idle(rpc, sid)
     finally:
         await rpc.close()
 
