@@ -175,9 +175,17 @@ export interface CloseKind {
   wipePreviews: boolean;
 }
 
-/** Close reasons from DeviceServer (closeDeviceSockets and the handshake). */
-const WIPING_CLOSES = new Set(["device revoked", "device stopped by a kill switch", "not paired", "bad signature"]);
-const TERMINAL_CLOSES = new Set([...WIPING_CLOSES, "bad pair code", "bad pubkey", "provider protocol required"]);
+/**
+ * Close reasons from DeviceServer (closeDeviceSockets and the handshake). Core closes every
+ * device socket with 1008, missed heartbeats too, so only the reason decides.
+ * - Revoked, not paired, bad signature: terminal, and launcher previews are wiped.
+ * - Kill switch: previews are wiped, but the device stays paired (E11.02) and retries, like Android.
+ * - "the same machine came online as another OS" (E04.09): terminal, so two apps on one machine
+ *   with different identities never kick each other in a loop.
+ */
+const TERMINAL_WIPING_CLOSES = ["device revoked", "not paired", "bad signature"];
+const WIPING_CLOSES = new Set([...TERMINAL_WIPING_CLOSES, "device stopped by a kill switch"]);
+const TERMINAL_CLOSES = new Set([...TERMINAL_WIPING_CLOSES, "bad pair code", "bad pubkey", "provider protocol required", "the same machine came online as another OS"]);
 const WIPING_ERRORS = new Set(["not_paired", "bad_signature"]);
 const TERMINAL_ERRORS = new Set([...WIPING_ERRORS, "bad_pair_code", "bad_pubkey"]);
 

@@ -66,6 +66,16 @@ impl From<CallError> for LinkErr {
     }
 }
 
+/// The link state the control socket shows after it closed. On the control socket any 1008
+/// means Core refused the key (F04: "unauthorized", or "loopback only"), so the user must act;
+/// anything else is offline and reconnects.
+pub fn state_after_close(reason: &CloseReason) -> &'static str {
+    match reason {
+        CloseReason::Unauthorized | CloseReason::Policy(_) => "no_token",
+        CloseReason::Open | CloseReason::Lost => "offline",
+    }
+}
+
 /// The app-wide link: at most one connection, and a generation that `link_close` bumps so a
 /// stale reconnect loop stops.
 #[derive(Default)]
@@ -125,11 +135,11 @@ impl Link {
             if link.generation.load(Ordering::SeqCst) != generation {
                 return;
             }
-            if reason == CloseReason::Unauthorized {
-                let _ = app.emit(STATE, "no_token");
+            let state = state_after_close(&reason);
+            let _ = app.emit(STATE, state);
+            if state == "no_token" {
                 return;
             }
-            let _ = app.emit(STATE, "offline");
             link.reconnect(app).await;
         });
         Ok(())

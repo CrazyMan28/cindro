@@ -1,12 +1,11 @@
 //! Contract C handshake (ARCHITECTURE §4.3; FEATURES C.qr-pairing, C.reconnect-auth,
 //! C.launcher-preview-widget). Same vectors as src/protocol/contractC/handshake.ts.
 
-use std::collections::HashSet;
-
 use base64::Engine;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::{json, Value};
 
+use super::control::CloseReason;
 use crate::identity::{fingerprint_for, Identity};
 
 const SERVER_AUTH: &[u8] = b"cindro-server-auth-v1";
@@ -231,32 +230,48 @@ pub fn verify_launcher_grant(
     verify(&pk, &message, &sig)
 }
 
-/// Close reasons from DeviceServer that wipe launcher previews.
-const WIPING_CLOSES: [&str; 4] = [
-    "device revoked",
-    "device stopped by a kill switch",
-    "not paired",
-    "bad signature",
+/// Close reasons from DeviceServer that are terminal and wipe launcher previews.
+const WIPING_CLOSES: &[&str] = &["device revoked", "not paired", "bad signature"];
+/// A kill switch keeps the device paired (E11.02) and Android retries: wipe, but retry.
+const WIPING_RETRY_CLOSES: &[&str] = &["device stopped by a kill switch"];
+/// Terminal, previews kept. "the same machine came online as another OS" (E04.09): another
+/// identity on this machine took over; retrying would kick it back in a loop.
+const OTHER_TERMINAL_CLOSES: &[&str] = &[
+    "bad pair code",
+    "bad pubkey",
+    "provider protocol required",
+    "the same machine came online as another OS",
 ];
-const OTHER_TERMINAL_CLOSES: [&str; 3] =
-    ["bad pair code", "bad pubkey", "provider protocol required"];
-const WIPING_ERRORS: [&str; 2] = ["not_paired", "bad_signature"];
-const OTHER_TERMINAL_ERRORS: [&str; 2] = ["bad_pair_code", "bad_pubkey"];
+const WIPING_ERRORS: &[&str] = &["not_paired", "bad_signature"];
+const OTHER_TERMINAL_ERRORS: &[&str] = &["bad_pair_code", "bad_pubkey"];
 
-fn classify(s: &str, wiping: &[&str], other_terminal: &[&str]) -> CloseKind {
-    let wipe: HashSet<&str> = wiping.iter().copied().collect();
-    let wipe_previews = wipe.contains(s);
+fn classify(s: &str, wiping: &[&str], wiping_retry: &[&str], other_terminal: &[&str]) -> CloseKind {
+    let terminal_wipe = wiping.contains(&s);
     CloseKind {
-        terminal: wipe_previews || other_terminal.contains(&s),
-        wipe_previews,
+        terminal: terminal_wipe || other_terminal.contains(&s),
+        wipe_previews: terminal_wipe || wiping_retry.contains(&s),
     }
 }
 
 pub fn classify_close(reason: &str) -> CloseKind {
-    classify(reason, &WIPING_CLOSES, &OTHER_TERMINAL_CLOSES)
+    classify(
+        reason,
+        WIPING_CLOSES,
+        WIPING_RETRY_CLOSES,
+        OTHER_TERMINAL_CLOSES,
+    )
 }
 
 /// id-0 handshake errors (`{v:1,id:0,ok:false,error:{code}}`).
 pub fn classify_handshake_error(code: &str) -> CloseKind {
-    classify(code, &WIPING_ERRORS, &OTHER_TERMINAL_ERRORS)
+    classify(code, WIPING_ERRORS, &[], OTHER_TERMINAL_ERRORS)
+}
+
+/// How an authed device socket ended. Core closes every device socket with 1008, so only the
+/// reason text decides: "missed heartbeats" retries, "device revoked" is terminal.
+pub fn classify_close_reason(reason: &CloseReason) -> CloseKind {
+    match reason {
+        CloseReason::Policy(r) => classify_close(r),
+        CloseReason::Open | CloseReason::Unauthorized | CloseReason::Lost => classify_close(""),
+    }
 }

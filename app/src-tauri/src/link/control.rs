@@ -33,12 +33,16 @@ pub enum CallError {
 }
 
 /// Why a connection ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloseReason {
     /// Still open.
     Open,
     /// Core refused the key (close 1008 "unauthorized").
     Unauthorized,
+    /// Any other 1008 close, with its reason. Core closes every device socket with 1008
+    /// ("device revoked", "missed heartbeats", ...), so the device layer classifies the reason
+    /// (`handshake::classify_close_reason`); the control link treats it like Unauthorized.
+    Policy(String),
     /// Core went away or the network dropped.
     Lost,
 }
@@ -100,7 +104,11 @@ impl ControlConn {
                     Ok(Message::Close(frame)) => {
                         if let Some(f) = frame {
                             if f.code == CloseCode::Policy {
-                                reason = CloseReason::Unauthorized;
+                                reason = if f.reason == "unauthorized" {
+                                    CloseReason::Unauthorized
+                                } else {
+                                    CloseReason::Policy(f.reason.to_string())
+                                };
                             }
                             if let Ok(mut c) = reader.close_frame.lock() {
                                 *c = Some((u16::from(f.code), f.reason.to_string()));
@@ -132,7 +140,7 @@ impl ControlConn {
 
     /// Why the connection ended, or `Open`.
     pub fn close_reason(&self) -> CloseReason {
-        *self.inner.closed.borrow()
+        self.inner.closed.borrow().clone()
     }
 
     /// The close code and reason Core sent, once it has (e.g. 1008 "device revoked").
@@ -144,7 +152,7 @@ impl ControlConn {
     pub async fn closed(&self) -> CloseReason {
         let mut rx = self.inner.closed.clone();
         let _ = rx.wait_for(|r| *r != CloseReason::Open).await;
-        let reason = *rx.borrow();
+        let reason = rx.borrow().clone();
         reason
     }
 
