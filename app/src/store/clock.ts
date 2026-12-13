@@ -74,10 +74,10 @@ export function createClock(env: ClockEnv): Clock {
   };
 }
 
-/** The browser's clock. */
+/** The browser's clock. Wall-clock ms, so it compares with Core's timestamps. */
 export function browserClock(): Clock {
   return createClock({
-    now: () => performance.timeOrigin + performance.now(),
+    now: () => Date.now(),
     raf: (fn) => requestAnimationFrame(fn),
     caf: (h) => { cancelAnimationFrame(h); },
     setInterval: (fn, ms) => window.setInterval(fn, ms),
@@ -89,3 +89,8 @@ export function browserClock(): Clock {
     },
   });
 }
+
+let shared: Clock | undefined;
+
+/** The one clock the app's timers subscribe to (created on first use). */
+export const sharedClock = (): Clock => (shared ??= browserClock());

@@ -23,6 +23,7 @@ workflow or doc, check this list. Reuse; never regenerate.**
 | **F00 looks**: five clickable prototypes; the owner picked B+ | `app/docs/looks/sim/`, artifacts | Done |
 | **Setup mockups** | `app/docs/reference/firstrun-mockup/` | Done |
 | **Owner decisions**: B+, the four rules, the new map, motion, setup | `app/docs/ui/BRIEF.md`, `MOTION.md`, `SETUP-CHAT.md` | Done |
+| **F10 lint rules, copy and glossary**: eslint-plugin-cindro (9 rules), `src/copy/glossary.json` (one source), `src/native/uiIntent.ts`. Review fixes landed: one glossary source, plurals and allowed phrases, dead-end copy, full JSX copy coverage, stricter card, faint, motion (plus timing tokens), link, id, secret-log and empty-state rules, paths from the app root, no rule on tests | `app/tools/lint-rules`, `app/src/copy`, `app/src/native/uiIntent.ts`, DESIGN §9 | Done, reviewed, fixes in |
 
 ## What the new decisions change in PLAN.md (small edits, not a rewrite)
 

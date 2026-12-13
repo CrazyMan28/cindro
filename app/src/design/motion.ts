@@ -1,8 +1,9 @@
 /**
  * Motion values for `motion/react` (MOTION.md §2). Components never hold raw durations,
  * curves or springs; they use these names: tap, fade, card, big, land, and stagger().
+ * Timers that are not motion (a debounce, a native push) use wait() over the timing tokens.
  */
-import { type DurationToken, type SpringToken, tokens } from "./tokens";
+import { type DurationToken, type SpringToken, type TimingToken, tokens } from "./tokens";
 
 type Curve = readonly [number, number, number, number];
 type Motion = typeof tokens.motion;
@@ -53,3 +54,6 @@ export const stagger = (i: number): number =>
 
 /** Reduced motion turns every move into a fade. The caller passes the current preference. */
 export const reduced = (t: Transition, prefersReduced: boolean): Transition => (prefersReduced ? motion.fade : t);
+
+/** A non-motion delay in ms, for setTimeout: debounce, nativePush, clockHidden, stillWorking. */
+export const wait = (name: TimingToken): number => tokens.timing[name];
