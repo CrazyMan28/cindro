@@ -1,6 +1,6 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
-import { projects } from "./vitest.workspace";
+import { projects } from "./vitest.workspace.ts";
 
 // Set by the Tauri CLI when it runs `beforeDevCommand` for a mobile target.
 const tauriDevHost = process.env.TAURI_DEV_HOST;

@@ -217,7 +217,8 @@ jobs:
       - name: Android NDK
         working-directory: .
         run: |
-          sdkmanager --install "ndk;${NDK_VERSION}" "platforms;android-36" "build-tools;35.0.0"
+          # The generated Gradle project (src-tauri/gen/android) compiles against SDK 37.
+          sdkmanager --install "ndk;${NDK_VERSION}" "platforms;android-37"
           echo "NDK_HOME=${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
       - uses: oven-sh/setup-bun@v2
       - uses: actions/setup-node@v4
