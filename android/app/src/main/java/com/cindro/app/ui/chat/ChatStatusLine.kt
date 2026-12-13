@@ -243,8 +243,8 @@ internal fun DetailedJobCards(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .background(if (job.needsInput) c.amber.copy(alpha = DesignTokens.tintFill) else c.s1, shape)
-                        .border(1.dp, if (job.needsInput) c.amber.copy(alpha = DesignTokens.tintBorder) else c.line, shape)
+                        .background(if (job.needsYou) c.amber.copy(alpha = DesignTokens.tintFill) else c.s1, shape)
+                        .border(1.dp, if (job.needsYou) c.amber.copy(alpha = DesignTokens.tintBorder) else c.line, shape)
                         .then(
                             if (open != null) Modifier.clickable(role = Role.Button, onClickLabel = "Open the job") { open(job) }
                             else Modifier,
@@ -274,7 +274,7 @@ internal fun DetailedJobCards(
                         }
                         Text(
                             jobPhrase(job),
-                            color = if (job.needsInput) c.amber else c.mut,
+                            color = if (job.needsYou) c.amber else c.mut,
                             style = DesignTokens.typeSmall.toTextStyle(),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,

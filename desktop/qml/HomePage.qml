@@ -291,7 +291,7 @@ Item {
                                            text: hrow.modelData.state === "failed" ? (hrow.modelData.error || "") : ""
                                            color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
                                 }
-                                Chip { kind: home.jobsFeed.kindOf(hrow.modelData.state); text: home.jobsFeed.labelOf(hrow.modelData.state) }
+                                Chip { kind: home.jobsFeed.kindOf(hrow.modelData); text: home.jobsFeed.labelOf(hrow.modelData) }
                                 Text { Layout.preferredWidth: 86; horizontalAlignment: Text.AlignRight
                                        text: home.jobsFeed.ago(hrow.modelData.ended || hrow.modelData.status_at || 0)
                                        color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }

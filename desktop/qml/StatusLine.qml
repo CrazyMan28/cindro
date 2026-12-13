@@ -24,7 +24,8 @@ Item {
     signal opened(string jobId)
 
     readonly property var running: (jobs || []).filter(j => j && j.active !== false)
-    readonly property var waiting: running.filter(j => j.state === "needs_input")
+    // A job waits on the user: a question, or an approval card (waiting_for_approval).
+    readonly property var waiting: running.filter(j => j.state === "needs_input" || !!j.waiting_for_approval)
     readonly property var current: waiting.length ? waiting[0]
                                 : running.length ? running.slice().sort((a, b) => (b.status_at || 0) - (a.status_at || 0))[0]
                                 : null
@@ -37,7 +38,10 @@ Item {
         if (current) {
             // The same words as Android (ChatStatus.kt jobPhrase) and the job cards.
             const ask = current.question || current.title || ""
-            const what = needsYou ? (ask.length ? qsTr("Needs you · %1").arg(ask) : qsTr("Needs you"))
+            const ok = current.waiting_for_approval ? ("" + (current.waiting_for_approval.label || current.title || "")) : ""
+            const what = needsYou && current.waiting_for_approval
+                                  ? (ok.length ? qsTr("Waiting for your OK · %1").arg(ok) : qsTr("Waiting for your OK"))
+                       : needsYou ? (ask.length ? qsTr("Needs you · %1").arg(ask) : qsTr("Needs you"))
                                   : (current.status || current.title
                                      || (current.state === "queued" ? qsTr("Waiting to start") : qsTr("Working")))
             return running.length > 1 ? qsTr("%1 tasks · %2").arg(running.length).arg(what) : what

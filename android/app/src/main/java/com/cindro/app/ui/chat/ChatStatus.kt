@@ -23,10 +23,16 @@ data class ChatJob(
     val active: Boolean = true,
     /** Set on CLI coding jobs (docs/CODING_WORKERS.md): claude_code | codex | cursor. */
     val agent: String = "",
+    /** The job's worker waits on an approval card (`waiting_for_approval`). */
+    val waitingForApproval: Boolean = false,
+    /** What it wants to do, in plain words (`waiting_for_approval.label`); may be blank. */
+    val waitingFor: String = "",
     /** The worker's own child session (in-daemon workers), once started. */
     val workerSessionId: String = "",
 ) {
     val needsInput: Boolean get() = state == "needs_input"
+    /** Waiting on the user: a question or an approval. */
+    val needsYou: Boolean get() = needsInput || (active && waitingForApproval)
     /** A Claude Code / Codex / Cursor session on a laptop: tapping it opens its big view. */
     val isCoding: Boolean get() = agent.isNotBlank()
 
@@ -39,6 +45,7 @@ data class ChatJob(
             val id = o.text("id") ?: return null
             if (id.isBlank()) return null
             val state = o.text("state") ?: "queued"
+            val wait = o.get("waiting_for_approval")?.takeIf { it.isJsonObject }?.asJsonObject
             return ChatJob(
                 id = id,
                 sessionId = o.text("session_id").orEmpty(),
@@ -52,6 +59,8 @@ data class ChatJob(
                 active = o.get("active")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asBoolean }.getOrNull() }
                     ?: (state in ACTIVE_STATES),
                 agent = o.text("agent").orEmpty(),
+                waitingForApproval = wait != null,
+                waitingFor = wait?.text("label").orEmpty(),
                 workerSessionId = o.text("worker_session_id").orEmpty(),
             )
         }
@@ -97,16 +106,19 @@ data class StatusLineState(
 
 /** The job the line is about: the first one waiting on the user, else the latest status. */
 private fun focusJob(running: List<ChatJob>): ChatJob? =
-    running.firstOrNull { it.needsInput } ?: running.maxByOrNull { it.statusAt }
+    running.firstOrNull { it.needsYou } ?: running.maxByOrNull { it.statusAt }
 
 /**
  * A job's state in plain words, the same on the status line, the Detailed job card and
- * desktop (StatusLine.qml, JobCard.qml): "Needs you · <question>", its status, "Waiting
- * to start" or "Working". [fallback] stands in for a blank question or status (the
+ * desktop (StatusLine.qml, JobCard.qml): "Needs you · <question>", "Waiting for your OK ·
+ * <what>" while its worker waits on an approval card, its status, "Waiting to start" or
+ * "Working". [fallback] stands in for a blank question, approval label or status (the
  * status line passes the title; a card already shows it above).
  */
 fun jobPhrase(job: ChatJob, fallback: String = ""): String {
     if (job.needsInput) return job.question.ifBlank { fallback }.let { if (it.isBlank()) "Needs you" else "Needs you · $it" }
+    if (job.active && job.waitingForApproval)
+        return job.waitingFor.ifBlank { fallback }.let { if (it.isBlank()) "Waiting for your OK" else "Waiting for your OK · $it" }
     val status = job.status.ifBlank { fallback }
     return when {
         status.isNotBlank() -> status
@@ -170,7 +182,7 @@ fun statusLine(
         shown = running.isNotEmpty() || busy || helpers.isNotEmpty(),
         // An idle bot's last tool status is stale: helpers then show their own title.
         text = statusLineText(running, if (busy || helpers.isEmpty()) turnLabel else "", helpers),
-        needsYou = running.any { it.needsInput },
+        needsYou = running.any { it.needsYou },
         startedMs = if (focus != null) focus.started.takeIf { it > 0 } ?: focus.created else if (busy) since else 0L,
         focusJobId = focus?.id,
         focusIsCoding = focus?.isCoding == true,
@@ -191,7 +203,7 @@ data class JobCardList(val cards: List<ChatJob>, val more: Int) {
 
 /** The jobs Detailed mode lists as cards: active ones, those waiting on the user first, capped at [max]. */
 fun jobsForCards(jobs: List<ChatJob>, max: Int = MAX_JOB_CARDS): JobCardList {
-    val active = jobs.filter { it.active }.sortedByDescending { it.needsInput }
+    val active = jobs.filter { it.active }.sortedByDescending { it.needsYou }
     return JobCardList(active.take(max), maxOf(0, active.size - max))
 }
 

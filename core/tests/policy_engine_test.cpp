@@ -567,6 +567,27 @@ int main(int argc, char **argv)
         c.mode = "Auto";
         check(PolicyEngine::decide(a, c).ruleIds == QStringList{"TASK-CONTEXT-INCOMPLETE"},
               "Auto still cannot review against a request it cannot see in full");
+        {
+            const QString reason = PolicyEngine::decide(a, c).reason;
+            check(!reason.contains("trusted") && !reason.contains("unavailable"),
+                  "the incomplete-request ask is in plain words");
+            // The same ask covers a missing request (no words of the user's
+            // recorded) and a cut one: it must not claim the chat is too long.
+            check(!reason.contains("too long") && !reason.contains("conversation"),
+                  "the incomplete-request ask does not claim a cause it cannot know");
+        }
+        {
+            // No reviewer at all: Auto asks (fail closed), in plain words.
+            PolicyContext none = c;
+            none.taskContextIncomplete = false;
+            none.classifierAvailable = false;
+            none.classifier = nullptr;
+            const auto closed = PolicyEngine::decide(a, none);
+            check(closed.ruleIds == QStringList{"FAIL-CLOSED"} && closed.decision == "ask",
+                  "with no reviewer Auto still asks");
+            check(!closed.reason.contains("judge") && closed.reason.contains("reviewer"),
+                  "the no-reviewer ask says so in plain words: " + closed.reason);
+        }
         const QString originalTool = a.tool;
         a.tool = "file.read";
         check(PolicyEngine::decide(a, c).decision == "allow", "incomplete task context preserves inspection within current access");

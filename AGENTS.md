@@ -2634,6 +2634,53 @@ worker session in between. The server never runs these CLIs.
 - **Verify:** `coding-workers/tests`, `job_store_test`, `scripts/coding_worker_smoke.py --jarvisd
   build/daemon/jarvisd` (real jarvisd + provider + fake CLIs; asserts every talker tool returns in < 5 s).
 
+## New subsystems (2026-12-13) — talker jobs act for the turn that started them
+
+User report: a bot's job on a shared Windows PowerShell asked at every `shell_run` (`TASK-CONTEXT-INCOMPLETE`),
+and approving only led to the next ask. See `docs/TALKER_WORKER.md` ("A job's authority…") for the full rules.
+
+**Gotchas**
+- **A talker chat's own intent is truncated for good** after 8 earlier user turns or 16384 characters of them
+  (characters, not UTF-8 bytes). That is unchanged and correct for the chat itself; jobs get their own record in
+  `delegateIntent` only when `talkerTurnTrusted` holds. Do not "fix" it by clearing the chat's flag.
+- **`IntentEnvelope` has two optional signed fields**, `earlier_turns_omitted` and `request_cut`. They are in the
+  canonical JSON only when set, so intents signed before them still verify. `narrow()` refuses a child that
+  changes them; `delegateIntent` is the one deliberate exception (it may clear `trustedRequestTruncated`).
+- **Every talker text message goes through `queueTalkerUserMessage` → `drainTalker`**, idle or busy. A direct
+  `sendToSession` to a talker never set `m_talkerTurnUser`, which also broke the chief tools' "only the user can
+  ask" check. Image messages and `replace_task_scope` still go direct (and set the flag themselves).
+- **`drainTalker` signs a turn as the user's only if every line's actor is the desktop (`admin`) or a paired
+  phone/client** (`userClientActor`); one line from anyone else (phone call bridge, peer) clears
+  `m_talkerTurnUser` for the whole turn. `m_talkerTurnEvents` marks untrusted data in the turn: `[CHAT EVENTS]`,
+  a picture, browser page context, and (set mid-turn) `check_job` output, `notes_read`, `list_worker_sessions`.
+  A turn with it cannot start a trusted job or create a rule/standing order (chief `userTurn`). This is defense in
+  depth: job status lines in [TALKER MODE] also carry worker text, so the reviewer is the guard.
+- **`m_talkerChains`** is each talker chat's latest signed *user* record (context only, never authority). A user
+  turn after a check-in / queued run / hand-off, or after the 24h expiry, inherits from it, so the truncated flag
+  and `earlier_turns_omitted` survive. Persisted in `intents.json` under `__talker_chains__` (keys starting `__`
+  are never session intents). Removed with the session.
+- **Retry-keep in `noteIntent` needs `m_talkerTurnRetry`** (set by `drainTalker` only when every user line was
+  already attempted). Same words typed again = new intent.
+- **Only jobs started in a trusted turn are carried** (`m_talkerCarriableWorkers`, set in `delegateIntent`).
+- **`carryTalkerJobs` keeps the worker's intent id** when it re-signs a running job onto a new talker turn, so
+  the job's in-flight Actions (bound by `taskId == intentId`) stay valid.
+- **Injection-gate holds restore the pre-turn intent and chain** and keep the turn's own signed envelope in
+  `HeldTurn::envelope`. Approval puts *that* envelope back (never re-signs as the user: an approved check-in
+  stays `schedule`). Deny/expiry must call `releaseHeldTalkerTurn`, which always schedules `drainTalker` (a held
+  picture turn has no inflight events but messages may have queued behind it). Only `brain == "api"` sessions are
+  gated; `talker_injection_gate_smoke.py` fakes Ollama on 127.0.0.1:11434 (the ApiBrain ollama URL is fixed).
+- **The phone `hand_off` with no transcribed user words** sends the phone agent's summary as data only
+  (`phone_handoff` event / `event` turn), never as the user's words.
+- **Job workers get device tools on any Core that hosts providers** (`deviceBotFor`), not only Linux server Cores,
+  through `workerParentBot` (same checks as `nativeWorkerParent`, including worker == chat desktop domain).
+  Such device-only workers list and may call only Actions + Clock native tools (listing and `callNativeTool`
+  agree). `sharedDevicesFor` uses `remoteDeviceGrant` + `deviceToolOffered`, the same filter as
+  `flatDeviceTools`; device names go through `promptSafeName` before any prompt.
+- **Verify:** `scripts/talker_job_intent_smoke.py`, `talker_injection_gate_smoke.py`, `phone_call_bridge_smoke.py`
+  (needs `phone/server` built), `job_worker_smoke.py`, `security_autonomy_smoke.py`, `local_provider_host_smoke.py`,
+  `device_provider_smoke.py`, `coding_worker_smoke.py`, `judge_test`, `policy_engine_test`, `policy_negative_test`,
+  `desktop/tests/test_job_waiting.py`, Android `ChatStatusTest`. `security_autonomy_smoke` needs `bubblewrap`.
+
 ## New subsystems (2026-12-13) — no raw markers in chat; prompts name only real tools
 
 **What:** `core/src/InternalMarkers.cpp` strips `CINDRO_CARD` lines, `BEGIN/END SKILL` delimiters and

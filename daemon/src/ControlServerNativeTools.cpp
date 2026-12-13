@@ -221,6 +221,14 @@ bool workerToolAllowed(const NativeTool &tool)
           method == QLatin1String("workspace.read") || method == QLatin1String("workspace.write")));
 }
 
+// A job worker that acts for its chat's bot only through shared devices (any
+// Core that hosts device providers, not a managed Linux worker) reads its own
+// Core Actions (the device tool results) and the clock, nothing else.
+bool deviceWorkerToolAllowed(const NativeTool &tool)
+{
+    return tool.family == Family::Actions || tool.family == Family::Clock;
+}
+
 bool localToolAllowed(const NativeTool &tool)
 {
     return workerToolAllowed(tool) || tool.family == Family::Coding;
@@ -575,15 +583,23 @@ std::optional<BotRow> ControlServer::nativeWorkerParent(const SessionRow &row)
     if (!isManagedNativeWorker(row) || !serverWorkerNeedsWorkspace(row) ||
         m_team.roleForSession(row.id) != QStringLiteral("worker"))
         return std::nullopt;
+    return workerParentBot(row, row.parentSessionId);
+}
+
+std::optional<BotRow> ControlServer::workerParentBot(const SessionRow &row, const QString &chatSessionId)
+{
+    if (chatSessionId.isEmpty() || row.parentSessionId != chatSessionId)
+        return std::nullopt;
     const auto worker = botRowOf(row.id);
-    const auto parent = botRowOf(row.parentSessionId);
+    const auto parent = botRowOf(chatSessionId);
     if (!worker || worker->archived || worker->kind != QStringLiteral("worker") ||
         !parent || parent->archived || parent->kind == QStringLiteral("worker") ||
-        worker->parentId != parent->id || m_store.standingSession(parent->id) != row.parentSessionId ||
+        worker->parentId != parent->id || m_store.standingSession(parent->id) != chatSessionId ||
         m_kills.isKilled(QStringLiteral("agent"), worker->id) || m_kills.isKilled(QStringLiteral("agent"), parent->id) ||
-        m_kills.isKilled(QStringLiteral("agent"), sessionBot(row.parentSessionId)) ||
+        m_kills.isKilled(QStringLiteral("agent"), sessionBot(chatSessionId)) ||
         m_kills.isKilled(QStringLiteral("domain"), agentDesktopDomain(row.id)) ||
-        agentDesktopDomain(row.id) != agentDesktopDomain(row.parentSessionId))
+        m_kills.isKilled(QStringLiteral("domain"), agentDesktopDomain(chatSessionId)) ||
+        agentDesktopDomain(row.id) != agentDesktopDomain(chatSessionId))
         return std::nullopt;
     return parent;
 }
@@ -607,7 +623,9 @@ QString ControlServer::nativeCompanionId(const SessionRow &row)
             return bot->id;
     }
     if (row.standingBotId.isEmpty())
-        return nativeWorkerParent(row) ? botOf(row.id) : QString();
+        // A talker's job worker acts for its chat's bot (deviceBotFor), also
+        // off a Linux server Core, so its device Actions have an owner.
+        return nativeWorkerParent(row) || deviceBotFor(row) ? botOf(row.id) : QString();
     const auto companion = m_team.bot(row.standingBotId);
     return companion && !companion->archived && companion->kind != QStringLiteral("worker") &&
         m_store.standingSession(companion->id) == row.id ? companion->id : QString();
@@ -740,8 +758,13 @@ QJsonArray ControlServer::nativeToolsForSession(const SessionRow &row)
 {
     QJsonArray tools;
     const bool local = localWorkspaceSession(row);
+    // Listed exactly when callNativeTool would accept the call.
+    const bool managedWorker = !local && row.standingBotId.isEmpty() && nativeWorkerParent(row).has_value();
+    const bool deviceWorker = !local && row.standingBotId.isEmpty() && !managedWorker && deviceBotFor(row).has_value();
     for (const auto &tool : registry()) {
-        if (row.standingBotId.isEmpty() && !(local ? localToolAllowed(tool) : workerToolAllowed(tool)))
+        if (row.standingBotId.isEmpty() && !(local ? localToolAllowed(tool)
+                                             : managedWorker ? workerToolAllowed(tool)
+                                             : deviceWorker && deviceWorkerToolAllowed(tool)))
             continue;
         if (!nativeToolPrerequisite(row, category(tool.family), tool.executive, QLatin1String(tool.scope)).isEmpty())
             continue;
@@ -822,7 +845,10 @@ Response ControlServer::callNativeTool(const SessionRow &row, const QString &nam
     const auto &tool = *found;
     const auto workerParent = nativeWorkerParent(row);
     const bool local = localWorkspaceSession(row);
-    if (row.standingBotId.isEmpty() && !(local ? localToolAllowed(tool) : workerParent && workerToolAllowed(tool)))
+    if (row.standingBotId.isEmpty() &&
+        !(local ? localToolAllowed(tool)
+                : workerParent ? workerToolAllowed(tool)
+                : deviceWorkerToolAllowed(tool) && deviceBotFor(row).has_value()))
         return fail("forbidden", QStringLiteral("This tool is outside the worker's assigned capabilities."));
     if (QLatin1String(tool.name) == QLatin1String("schedule_reminder")) {
         if (args.contains(QStringLiteral("kind")))

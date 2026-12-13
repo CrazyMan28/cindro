@@ -80,6 +80,34 @@ class ChatStatusTest {
     }
 
     @Test
+    fun aJobWaitingForAnApprovalSaysWaitingForYourOk() {
+        // The daemon adds waiting_for_approval {action_id, approval_id, label}
+        // while the job's worker waits on an approval card.
+        val o = JsonParser.parseString(
+            """{"id":"w1","session_id":"s1","title":"List the files","state":"running","active":true,
+               "status":"Running a command on the PC","status_at":3,
+               "waiting_for_approval":{"action_id":"a","approval_id":"p","label":"Run Get-ChildItem on Windows PC"}}""",
+        ).asJsonObject
+        val waiting = ChatJob.from(o)!!
+        assertTrue(waiting.waitingForApproval)
+        assertEquals("Run Get-ChildItem on Windows PC", waiting.waitingFor)
+        assertEquals("Waiting for your OK · Run Get-ChildItem on Windows PC", statusLineText(listOf(waiting), ""))
+        val line = statusLine(listOf(job("a", status = "Newest", statusAt = 50), waiting), busy = false, turnLabel = "", since = 0)
+        assertTrue(line.needsYou)
+        assertEquals("w1", line.focusJobId)
+        assertEquals("2 tasks · Waiting for your OK · Run Get-ChildItem on Windows PC", line.text)
+        // No label: the job's title.
+        val bare = ChatJob.from(JsonParser.parseString(
+            """{"id":"w2","session_id":"s1","title":"Tidy up","state":"running","waiting_for_approval":{}}""").asJsonObject)!!
+        assertEquals("Waiting for your OK · Tidy up", statusLineText(listOf(bare), ""))
+        // Without one the job reads as before.
+        val plain = ChatJob.from(JsonParser.parseString(
+            """{"id":"w3","session_id":"s1","state":"running","status":"Working"}""").asJsonObject)!!
+        assertFalse(plain.waitingForApproval)
+        assertEquals("Working", statusLineText(listOf(plain), ""))
+    }
+
+    @Test
     fun lineShowsForJobsOrBusyTurnAndPicksTheTimerOrigin() {
         val idle = statusLine(emptyList(), busy = false, turnLabel = "x", since = 5)
         assertFalse(idle.shown)

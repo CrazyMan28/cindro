@@ -1377,6 +1377,11 @@ private:
     void saveIntents();
     void loadIntents();
     QHash<QString, IntentEnvelope> m_intents;           // session -> envelope
+    // A talker chat's latest signed USER record (never authority: only its
+    // history, omission count and truncated flag are read). A turn that is not
+    // the user's (a check-in, a phone bridge line) or an expired intent must
+    // not wipe what the chat's record says is missing (noteIntent).
+    QHash<QString, IntentEnvelope> m_talkerChains;
     QHash<QString, QString> m_sessionSchedule;          // session -> schedule id (unattended)
     struct JudgeWait {
         std::function<void(const JudgeVerdict &)> done;
@@ -1521,6 +1526,11 @@ private:
     bool isManagedNativeWorker(const SessionRow &row) const;
     QString nativeCompanionId(const SessionRow &row);
     std::optional<BotRow> nativeWorkerParent(const SessionRow &row);
+    // The chat's bot a worker session acts for: the worker belongs to that
+    // bot, the chat is the bot's standing chat, nothing is killed, and both
+    // run in the same desktop domain. Shared by nativeWorkerParent and the
+    // device fallback in deviceBotFor, so the two never disagree.
+    std::optional<BotRow> workerParentBot(const SessionRow &row, const QString &chatSessionId);
     Decision nativeWorkerParentPolicy(const SessionRow &row, const BotRow &parent, CanonicalAction action);
     std::optional<WorkspaceRoot> nativeWorkerWorkspace(const SessionRow &row, WorkspaceAccess access);
     bool localWorkspaceSession(const SessionRow &row);
@@ -1563,6 +1573,15 @@ private:
     struct FlatDeviceRoute { QString deviceId; QString environment; QString tool; };
     std::optional<BotRow> deviceBotFor(const SessionRow &row);
     QJsonArray flatDeviceTools(const SessionRow &row);
+    // What a talker's jobs can use on devices shared with its bot (not coding
+    // agents): [{name, environments: [{id, label}]}], from the live inventory.
+    QJsonArray sharedDevicesFor(const SessionRow &talker);
+    // A shared device tool a session may be offered: available, lent, not a
+    // remote-control tool, and not denied by policy for this session.
+    bool deviceToolOffered(const SessionRow &row, const QString &deviceId, const QString &environmentId,
+                           const QJsonObject &tool, const DeviceLend &lend);
+    QString sharedDevicesLine(const SessionRow &talker);
+    QJsonObject jobApprovalWait(const JobRow &job);
     Response callFlatDeviceTool(const SessionRow &row, const QString &name, const QJsonObject &args,
                                 const std::function<void(const Response &)> &complete);
     QHash<QString, QHash<QString, FlatDeviceRoute>> m_flatDeviceRoutes;
@@ -1679,7 +1698,12 @@ private:
     Response deferSecurityReview(const QString &key, const QString &sessionId,
                                  const std::function<void(const Response &)> &complete,
                                  const std::function<Response()> &retry);
-    void delegateIntent(const QString &parentSession, const QString &childSession);
+    void delegateIntent(const QString &parentSession, const QString &childSession, const QString &jobId = QString());
+    // A new user turn in a talker chat: re-sign its running jobs onto it (see ControlServer.cpp).
+    void carryTalkerJobs(const QString &talkerSid, const IntentEnvelope &previous);
+    bool talkerTurnTrusted(const QString &talkerSid, const IntentEnvelope &turn) const;
+    bool userClientActor(const QString &actor);
+    void releaseHeldTalkerTurn(const QString &sid);
     QString judgeUnavailableReason() const;
     QString judgeUnavailable(QString *laptopDevice = nullptr) const;
     QJsonObject judgeStatus() const;
@@ -1797,6 +1821,12 @@ private:
         QJsonObject browserContext; // untrusted page metadata, separate from user intent
         bool talkerTurn = false;    // a talker turn: only `intentText` is user intent
         QString intentText;
+        bool talkerUserTurn = false; // the user's words in a talker chat: approval carries its jobs
+        // The envelope noteIntent signed for this turn's own source (and the
+        // talker chain record) while it was held: approval puts back exactly
+        // these, never the user's previous intent. Empty optional = unchanged.
+        std::optional<IntentEnvelope> envelope;
+        std::optional<IntentEnvelope> chain;
     };
     QHash<QString, HeldTurn> m_injectionHeld;
     // Sessions whose held turn the user just allowed and whose brain had been
@@ -2211,6 +2241,14 @@ private:
     QHash<QString, QList<qint64>> m_talkerTurnItems;
     QHash<QString, QString> m_talkerTurnVia;  // alert | checkin
     QSet<QString> m_talkerTurnUser;           // the turn carries the user's own words
+    // The turn also carries untrusted data: [CHAT EVENTS], a picture, browser
+    // page context, or worker output a talker tool read during the turn.
+    QSet<QString> m_talkerTurnEvents;
+    QSet<QString> m_talkerTurnRetry;          // drainTalker re-sends a turn that did not complete
+    // Workers of jobs started in a trusted user turn: only these are carried
+    // onto later user turns (carryTalkerJobs). In memory: after a restart a
+    // running job is cut off at the next user turn, as before (fails closed).
+    QSet<QString> m_talkerCarriableWorkers;
     void initChief();
     void saveChiefState();
     Response dispatchChief(const Request &req);

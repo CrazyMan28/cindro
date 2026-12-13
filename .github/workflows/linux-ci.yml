@@ -142,6 +142,12 @@ jobs:
           # a replay or the phone, in any session kind (it starts a talker worker).
           runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/no_raw_markers_smoke.py --jarvisd build/daemon/jarvisd
           runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/coding_worker_smoke.py --jarvisd build/daemon/jarvisd
+          # Talker jobs act for the turn that started them (signed intent), and a
+          # turn held at the injection gate runs under its own intent or releases
+          # the chat (docs/TALKER_WORKER.md). The gate smoke serves a fake local
+          # model on 127.0.0.1:11434, so nothing else may listen there.
+          runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/talker_job_intent_smoke.py --jarvisd build/daemon/jarvisd
+          runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/talker_injection_gate_smoke.py --jarvisd build/daemon/jarvisd
           # A talker sees attached images (desktop and phone) and hands them only to a
           # job started in reply to that message (fake claude + codex).
           runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/talker_image_smoke.py --jarvisd build/daemon/jarvisd
@@ -205,6 +211,7 @@ jobs:
           python3 -m pytest desktop/tests/test_coding_agents_list.py -q
           python3 -m pytest desktop/tests/test_chatgpt_signin.py -q
           python3 -m pytest desktop/tests/test_approval_card.py -q
+          python3 -m pytest desktop/tests/test_job_waiting.py -q
 
       # One chat per bot: the bot chat's worker lists, job cards, status line and Stop
       # in Simple vs Detailed, through the production QML with a stub Bridge.

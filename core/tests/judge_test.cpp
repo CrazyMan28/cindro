@@ -67,6 +67,24 @@ int main(int argc, char **argv)
     const QByteArray c1 = parent.canonicalBytes();
     IntentEnvelope p2 = IntentEnvelope::fromJson(parent.toJson());
     check(p2.canonicalBytes() == c1, "the envelope round-trips to the same signed bytes");
+    // Talker job windows (docs/TALKER_WORKER.md): omitted earlier turns and a
+    // cut request are signed, but absent from the canonical bytes when unset so
+    // every existing signature still verifies.
+    check(!parent.toJson().contains("earlier_turns_omitted") && !parent.toJson().contains("request_cut"),
+          "unset omission fields stay out of the signed bytes");
+    IntentEnvelope windowed = parent;
+    windowed.earlierTurnsOmitted = 3;
+    windowed.requestCut = true;
+    windowed.trustedUserRequest = "tidy the downloads folder";
+    check(windowed.canonicalBytes() != c1, "omitted earlier turns and a cut request are signed");
+    const IntentEnvelope windowedBack = IntentEnvelope::fromJson(windowed.toJson());
+    check(windowedBack.earlierTurnsOmitted == 3 && windowedBack.requestCut &&
+          windowedBack.canonicalBytes() == windowed.canonicalBytes(), "omission fields round-trip");
+    IntentEnvelope fewer = windowed;
+    fewer.earlierTurnsOmitted = 0;
+    check(!windowed.narrow(fewer), "a child cannot hide that earlier turns were omitted");
+    check(SecurityJudge::systemPrompt({}).contains("earlier_turns_omitted"),
+          "the reviewer is told what omitted earlier turns mean");
     IntentEnvelope sched;
     sched.trigger = "schedule";
     check(sched.unattended(), "a scheduled job is unattended");

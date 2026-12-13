@@ -174,11 +174,18 @@ time out; a device going offline fails its pending calls at once.
 
 As built:
 
-- Job workers get the flat list. Their tools are re-read on every `tools/list`, so
+- Job workers get the flat list on every Core that hosts device providers
+  (a server Core, or the Windows edition / `CINDRO_LOCAL_PROVIDER_HOST=1`),
+  whatever the worker's brain. Their tools are re-read on every `tools/list`, so
   a device that drops out or comes back changes the list for the next turn. The
-  talker never gets device tools.
+  talker never gets device tools, but its `[TALKER MODE]` instructions carry a
+  "Shared devices" line rebuilt every turn from the live inventory (device name
+  and what a job can use, e.g. "PowerShell/CMD on your Windows PC"), and
+  `list_worker_sessions` returns `devices` next to the coding `laptops`.
+  `start_job`'s `device_hint` must name a shared device or laptop.
 - A worker uses its chat bot's device grants, lending and pins
-  (`deviceBotFor`). Calls go through the same policy, approval, signed-Action
+  (`deviceBotFor`: the job's worker resolves to its chat's bot when it is that
+  bot's worker in its standing chat and nothing is archived or killed). Calls go through the same policy, approval, signed-Action
   and receipt path as before (`callRemoteDevice`). The Action records
   `addressing: "device_name"` so a resumed approval keeps the same routing.
 - Names:
@@ -234,6 +241,96 @@ As built:
   untrusted data) and `[THE USER SAID]`. Only the user's own lines become the
   turn's user intent (`trustedUserRequest`, routine grants), objective and
   memory; an events-only turn keeps the current intent.
+- A job's authority is the user turn that started it. A talker chat never
+  ends, so once an earlier user turn no longer fits the signed context (more
+  than 8 earlier turns, or more than 16384 characters of them; characters, not
+  UTF-8 bytes) its own record is marked truncated for good, and in Auto every
+  change would ask (`TASK-CONTEXT-INCOMPLETE`). A job that `start_job`
+  launches in a turn of only the user's own words instead acts for that turn
+  (`delegateIntent`, `talkerTurnTrusted`):
+  - Its trusted request is that turn's text; its context is the most recent
+    earlier turns, oldest dropped first, with the signed `earlier_turns_omitted`
+    count. The reviewer is told that older turns are not shown and escalates
+    destructive, irreversible or outbound actions the request does not name.
+  - It is complete only when all of these hold: every line came from the
+    user's own desktop or paired phone (any other sender, such as the phone
+    call bridge, makes the turn that sender's: signed `queue`, no trusted job,
+    no rule or standing order); nothing untrusted is in the turn (no
+    `[CHAT EVENTS]`: job results, alerts, check-ins, phone hand-offs; no
+    picture; no browser page context; and, from the moment the talker reads
+    them, no worker output from `check_job`, shared notes from `notes_read` or
+    device names from `list_worker_sessions`); the request was not cut; the
+    context window is intact (the full 8 turns, or nothing omitted, and no entry
+    was itself cut, so a previous turn dropped for size, or the kept part of a
+    cut turn sent again, keeps the job truncated); any truncation is recorded
+    (`earlier_turns_omitted` > 0; a record an older Core truncated without
+    counting counts at least one and marks that turn cut); and this dispatch is
+    the job's own first worker. Otherwise the job keeps the chat's record.
+  - This is defense in depth, not a boundary: the talker's standing context
+    (job status lines, earlier turns) also holds worker text. The guard is the
+    reviewer, which judges every action against the user's signed words.
+  - Routine grants never come from a window: only a stand-alone, complete,
+    first request gets them.
+  - Every text message to a talker, idle or busy, goes through the chat queue
+    (`queueTalkerUserMessage` → `drainTalker`), so its turn is always marked
+    as the user's. Only a real retry (drainTalker re-sending the same queued
+    words after a failed try, `m_talkerTurnRetry`) keeps its intent, so jobs
+    started in the first try keep their authority; the user typing the same
+    words again is a new turn with a new intent.
+  - A check-in, a queued run or a phone hand-off signs its own unattended
+    record in between. The next user turn continues from the chat's latest
+    signed user record (`m_talkerChains`, persisted in `intents.json` under
+    `__talker_chains__`, verified on load, never authority), so a non-user turn,
+    a restart or the 24h expiry cannot wipe the truncated flag or the omission
+    count.
+  - After a new user turn (for example "how's it going?", or one with a
+    picture or a page: only its words are signed), running jobs the user
+    started in a trusted turn are re-signed onto it (`carryTalkerJobs`): they
+    keep their own request and intent id, and the new words join their signed
+    context. A job started in any other turn (events, picture, page, worker
+    output, another sender) is never carried and ends with the intent it
+    started under. A cut turn or a context that no longer fits makes the job
+    truncated; nothing can clear it. A turn that is not the user's still ends
+    the jobs' authority. Steering a job stays explicit: `message_job`,
+    `cancel_job`, Stop.
+  - A turn held at the injection gate (API brains) restores the chat's previous
+    intent and chain until the user approves. An approved turn runs under the
+    envelope signed for its own source (a check-in stays `schedule`, the user's
+    words stay `user`), never under the user's previous intent; jobs carry onto
+    it only when it was the user's turn. A denied or expired hold ends the turn
+    and releases the chat queue, including messages that arrived during a held
+    picture or page turn. `talker_injection_gate_smoke.py` covers hold, deny
+    and allow for queued, direct and check-in turns; expiry (10 minutes, no
+    override) is not exercised live.
+  - Tradeoff: a constraint the user gave long before, outside that window, is
+    not in the job's signed record, and a later chat message no longer stops a
+    running job by itself (in Run Everything nothing reviews the new words). We
+    accept this because the job acts for the turn that asked for it, the recent
+    context travels with it, the reviewer is told when earlier turns are
+    missing, and every hard rule, Ask/Never rule, resource grant and lending
+    setting still applies to each call. Standing constraints belong in rules or
+    notes, not in an old chat message. Ordinary (non-talker) sessions keep the
+    permanent truncated flag until an authenticated scope replacement.
+- When a job's worker waits for the user's approval (the same tracking that
+  puts the ask in the bot's chat, `jobAwaitsApproval`), `jobs.get`/`jobs.list`/
+  `job.changed` carry `waiting_for_approval: {approval_id, label}` plus
+  `action_id` when the wait is an action, and the talker's `check_job` keeps the job's `state` and adds
+  `waiting_for_approval: true` with `waiting_for`. The desktop/Windows job card
+  and the Android chat status line say "Waiting for your OK: <what>". The asks
+  say in plain words why Cindro checks with the user and, with no reviewer set
+  up, that none is (FAIL-CLOSED, Security & Permissions); the rule
+  ids are unchanged. With a reviewer that allows, a job's device changes run
+  without asking again (`talker_job_intent_smoke.py`).
+- Shared devices: the talker's list (`sharedDevicesFor`, the [TALKER MODE]
+  line, `list_worker_sessions`) and a job's tools (`flatDeviceTools`) use the
+  same grant and per-tool policy checks (`remoteDeviceGrant`,
+  `deviceToolOffered`), so a Never rule on a tool takes it out of both. Device
+  names are the pairing side's choice and appear only as plain labels (no
+  quotes, control, format or bidi characters, at most 60 characters).
+  `device_hint` matches by letters and digits in any script, case-folded. A job
+  worker acts for its chat's bot only in the chat's desktop domain
+  (`workerParentBot`); a worker that uses shared devices only (not a managed
+  Linux worker) lists and may call its own Actions and the clock, nothing else.
 
 - E46 (`docs/PROACTIVE.md`) adds two chat event kinds: `proactive_alert`
   (things Cindro noticed) and `checkin_due`. Both are data inside

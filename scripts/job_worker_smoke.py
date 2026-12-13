@@ -29,9 +29,18 @@ from smoke_lib import (FAKE_CODEX_APP_SERVER, FAKE_CODEX_LEGACY_ECHO, Daemon, ad
 
 # The standard fake Codex, but every app-server request is also logged per
 # process, so the smoke can see the instructions a worker's first turn got.
+# A turn whose input says SLOWTURN lasts 8 s and LONGTURN 20 s, so a smoke can
+# act while that turn (a talker's or a worker's) is still running. The first
+# turn whose input says FAILONCE ends as failed (the daemon then retries it).
 LOGGING_APP_SERVER = FAKE_CODEX_APP_SERVER.replace(
     "    request = json.loads(line)\n",
     "    request = json.loads(line)\n"
+    "    if request.get(\"method\") == \"turn/start\":\n"
+    "        os.environ[\"FAKE_CODEX_DELAY\"] = \"20\" if \"LONGTURN\" in line else \"8\" if \"SLOWTURN\" in line else \"2\"\n"
+    "        failed_once = os.path.join(os.environ[\"HOME\"], \".codex_failed_once\")\n"
+    "        os.environ[\"FAKE_CODEX_FAIL\"] = \"1\" if \"FAILONCE\" in line and not os.path.exists(failed_once) else \"0\"\n"
+    "        if os.environ[\"FAKE_CODEX_FAIL\"] == \"1\":\n"
+    "            open(failed_once, \"w\").close()\n"
     "    with open(os.path.join(os.environ[\"HOME\"], \".codex_requests\"), \"a\") as log:\n"
     "        log.write(json.dumps({\"pid\": os.getpid(), \"request\": request}) + \"\\n\")\n", 1)
 assert LOGGING_APP_SERVER != FAKE_CODEX_APP_SERVER
@@ -48,7 +57,15 @@ _HELD = _HELD.replace(
     "threading.Thread(target=complete, args=(turn, number, stopped, " + repr(HOLD) + " in json.dumps(params)),"
     " daemon=True).start()", 1)
 assert _HELD.count("hold") >= 2 and repr(HOLD) in _HELD, "the fake app-server's hold hook did not apply"
-LOGGING_APP_SERVER = _HELD
+# FAILONCE: the first turn/start carrying it fails (a talker turn to retry).
+LOGGING_APP_SERVER = _HELD.replace(
+    "def complete(turn, number, stopped, hold=False):\n    global active\n",
+    "def complete(turn, number, stopped, hold=False):\n    global active\n"
+    "    failing = os.environ.get(\"FAKE_CODEX_FAIL\") == \"1\"\n", 1).replace(
+    "            \"turn\": {\"id\": turn, \"status\": \"completed\"}})\n        active = None",
+    "            \"turn\": {\"id\": turn, \"status\": \"failed\" if failing else \"completed\",\n"
+    "                     \"error\": {\"message\": \"fixture turn failed\"}}})\n        active = None", 1)
+assert LOGGING_APP_SERVER.count("FAKE_CODEX_FAIL") == 3 and "if failing else" in LOGGING_APP_SERVER
 LOGGING_CODEX = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + (
     'case " $* " in *" app-server "*) exec python3 -u -c '
     + shlex.quote(LOGGING_APP_SERVER) + ';; esac\nexit 0\n')

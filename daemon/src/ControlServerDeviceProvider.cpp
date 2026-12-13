@@ -1707,7 +1707,47 @@ std::optional<BotRow> ControlServer::deviceBotFor(const SessionRow &row)
     const auto job = m_jobs.jobForWorker(row.id);
     if (!job || !job->active() || job->chatSessionId != row.parentSessionId || !isTalkerSession(job->chatSessionId))
         return std::nullopt;
-    return nativeWorkerParent(row);
+    if (const auto parent = nativeWorkerParent(row))
+        return parent; // a managed worker on a Linux server Core
+    // Every other Core that hosts device providers (the Windows edition, a
+    // client Core with CINDRO_LOCAL_PROVIDER_HOST=1) and every other worker
+    // brain also acts for the chat's bot. Without this a job there saw no
+    // device tools at all, e.g. not the PowerShell the user shared.
+    if (!hostsDeviceProviders())
+        return std::nullopt;
+    return workerParentBot(row, job->chatSessionId);
+}
+
+// A device's name is chosen by whoever paired it: data, not instructions. It
+// goes into the talker's system text and the worker's tool list as a plain
+// label: no control, format or bidi characters, no quotes, one short line.
+static QString promptSafeName(const QString &name)
+{
+    QString out;
+    for (const QChar c : Redactor::redact(name)) {
+        const auto category = c.category();
+        if (category == QChar::Other_Control || category == QChar::Other_Format ||
+            category == QChar::Other_NotAssigned || category == QChar::Separator_Line ||
+            category == QChar::Separator_Paragraph)
+            out += QLatin1Char(' ');
+        else if (c == QLatin1Char('"') || c == QLatin1Char('`') || c == QChar(0x201C) || c == QChar(0x201D))
+            out += QLatin1Char('\'');
+        else
+            out += c;
+    }
+    out = out.simplified().left(60);
+    return out.isEmpty() ? QStringLiteral("device") : out;
+}
+
+bool ControlServer::deviceToolOffered(const SessionRow &row, const QString &deviceId, const QString &environmentId,
+                                      const QJsonObject &tool, const DeviceLend &lend)
+{
+    const QString name = tool.value(QStringLiteral("name")).toString();
+    if (!tool.value(QStringLiteral("available")).toBool() || !lendsToolResources(lend, tool) || isRemoteControlTool(name))
+        return false;
+    auto preview = nativeToolAction(row, operationName, {{QStringLiteral("tool"), name}});
+    preview.target = QStringLiteral("device:") + deviceId + QLatin1Char('/') + environmentId;
+    return decideRemoteDeviceOperation(preview, row.id, true).decision != QStringLiteral("deny");
 }
 
 bool ControlServer::isGatewayGroupPrefix(const QString &prefix)
@@ -1771,11 +1811,7 @@ QJsonArray ControlServer::flatDeviceTools(const SessionRow &row)
             for (const auto &entry : environment.value(QStringLiteral("tools")).toArray()) {
                 const auto tool = entry.toObject();
                 const QString name = tool.value(QStringLiteral("name")).toString();
-                if (!tool.value(QStringLiteral("available")).toBool() || !lendsToolResources(lend, tool) || isRemoteControlTool(name))
-                    continue;
-                auto preview = nativeToolAction(row, operationName, {{QStringLiteral("tool"), name}});
-                preview.target = QStringLiteral("device:") + id + QLatin1Char('/') + environmentId;
-                if (decideRemoteDeviceOperation(preview, row.id, true).decision == QStringLiteral("deny"))
+                if (!deviceToolOffered(row, id, environmentId, tool, lend))
                     continue;
                 QString flat = prefix + QStringLiteral("__") + name;
                 if (routes.contains(flat))
@@ -1791,7 +1827,7 @@ QJsonArray ControlServer::flatDeviceTools(const SessionRow &row)
                     {QStringLiteral("description"), QStringLiteral("[%1] %2 Runs on the device \"%3\" (%4), not on Core. "
                         "The result arrives as a Core Action; keep its ID.")
                         .arg(prefix, about.isEmpty() ? QString(name).replace(QLatin1Char('_'), QLatin1Char(' ')) + QLatin1Char('.') : about,
-                             Redactor::redact(device->name), environmentLabel(environmentId))},
+                             promptSafeName(device->name), environmentLabel(environmentId))},
                     {QStringLiteral("inputSchema"), schema}});
                 routes.insert(flat, {id, environmentId, name});
             }
@@ -1799,6 +1835,70 @@ QJsonArray ControlServer::flatDeviceTools(const SessionRow &row)
     }
     m_flatDeviceRoutes.insert(row.id, routes);
     return tools;
+}
+
+// What a job of this talker can use, by the same checks as the job's own tool
+// list (remoteDeviceGrant for the chat's bot, deviceToolOffered per tool), so
+// the talker never announces a device or tool the job will not see.
+QJsonArray ControlServer::sharedDevicesFor(const SessionRow &talker)
+{
+    QJsonArray out;
+    if (!hostsDeviceProviders())
+        return out;
+    QStringList ids = m_deviceProviders.keys();
+    std::sort(ids.begin(), ids.end());
+    for (const QString &id : std::as_const(ids)) {
+        const auto live = m_deviceProviders.value(id);
+        const auto device = m_deviceReg.get(id);
+        if (live.report.isEmpty() || !device || device->role != QStringLiteral("provider") ||
+            remoteDeviceGrant(talker, id).isEmpty() ||
+            m_toolPins.value(pinKey(id)).toObject().value(QStringLiteral("schema_hash")) != deviceProviderManifestHash(live.report))
+            continue;
+        const auto lend = m_lend.get(id);
+        QJsonArray environments;
+        for (const auto &envEntry : live.report.value(QStringLiteral("environments")).toArray()) {
+            const auto environment = envEntry.toObject();
+            const QString environmentId = environment.value(QStringLiteral("id")).toString();
+            if (environmentId == QLatin1String(kCodingEnvironment) ||
+                !lendAllows(lend, environment, m_settings.letJarvisUseComputer()))
+                continue;
+            bool usable = false;
+            for (const auto &entry : environment.value(QStringLiteral("tools")).toArray())
+                if (deviceToolOffered(talker, id, environmentId, entry.toObject(), lend)) {
+                    usable = true;
+                    break;
+                }
+            if (usable)
+                environments.append(QJsonObject{{QStringLiteral("id"), environmentId},
+                                                {QStringLiteral("label"), environmentLabel(environmentId)}});
+        }
+        if (!environments.isEmpty())
+            out.append(QJsonObject{{QStringLiteral("name"), promptSafeName(device->name)},
+                                   {QStringLiteral("environments"), environments}});
+    }
+    return out;
+}
+
+// One line for [TALKER MODE], rebuilt every turn from the live inventory, so
+// the talker never tells the user that nothing is shared when something is.
+QString ControlServer::sharedDevicesLine(const SessionRow &talker)
+{
+    QStringList parts;
+    for (const auto &entry : sharedDevicesFor(talker)) {
+        const auto device = entry.toObject();
+        QStringList labels;
+        for (const auto &environment : device.value(QStringLiteral("environments")).toArray())
+            labels << environment.toObject().value(QStringLiteral("label")).toString();
+        parts << QStringLiteral("\"%1\" (%2)").arg(device.value(QStringLiteral("name")).toString(),
+                                                    labels.join(QStringLiteral("; ")));
+    }
+    if (parts.isEmpty())
+        return QStringLiteral("- Shared devices: none right now, so a job cannot use the user's computers. If the user "
+                              "wants one used, tell them plainly they can share it from the Cindro app on that computer "
+                              "(This computer, then choose what to share), and you can start the job once it shows here. "
+                              "Leave start_job's device_hint out.\n");
+    return QStringLiteral("- Shared devices (a job can use these; give the name as start_job's device_hint): ") +
+        parts.join(QStringLiteral(", ")) + QStringLiteral(".\n");
 }
 
 Response ControlServer::callFlatDeviceTool(const SessionRow &row, const QString &name, const QJsonObject &args,
