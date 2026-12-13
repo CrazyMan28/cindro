@@ -43,10 +43,16 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "wi
 [features]
 # Live tests against a real jarvisd (tests/contract.rs); CI's build-test job enables this.
 contract = []
+# Live desktop tests that launch the real binary (tests/desktop_live.rs); need a display.
+desktop-live = []
 
 [[test]]
 name = "contract"
 required-features = ["contract"]
+
+[[test]]
+name = "desktop_live"
+required-features = ["desktop-live"]
 
 [profile.release]
 codegen-units = 1
