@@ -29,6 +29,8 @@ export function createClock(env: ClockEnv): Clock {
   const tick = () => {
     const t = env.now();
     for (const fn of [...subs]) {
+      // Removed earlier in this same tick: not a subscriber any more.
+      if (!subs.has(fn)) continue;
       try {
         fn(t);
       } catch (err) {
@@ -37,14 +39,20 @@ export function createClock(env: ClockEnv): Clock {
       }
     }
   };
+  // Bumped whenever the timers stop or restart. A frame continues its loop only if nothing
+  // restarted the timers during its tick (a subscriber left and a new one joined, which already
+  // started a loop, or the visibility changed); otherwise two loops would run.
+  let generation = 0;
   const loop = () => {
+    const mine = generation;
     frame = env.raf(() => {
       frame = undefined;
       tick();
-      if (subs.size > 0 && !env.hidden()) loop();
+      if (mine === generation && subs.size > 0 && !env.hidden()) loop();
     });
   };
   const stopTimers = () => {
+    generation++;
     if (frame !== undefined) env.caf(frame);
     if (interval !== undefined) env.clearInterval(interval);
     frame = undefined;
