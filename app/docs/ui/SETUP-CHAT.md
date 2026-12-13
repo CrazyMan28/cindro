@@ -117,6 +117,76 @@ moment ("actually, set up my phone first", "skip all that, let's just talk", "ca
 it call me every morning?"). Nothing below is a fixed order. Only the look, the motion and the
 card designs are fixed.
 
+### 5.0 It is already working before you type (owner-approved, 2026-12-13; overrides the order below)
+
+The owner's words: "first .5 sec after, first card in setup is a provider if not set up, then the
+AI starts working right away: I found this, what do you need me for? ... how the AI works even
+when the user is not typing."
+
+**A. Core looks around before the chat is on screen.**
+- Core runs its detectors when it first starts (install or first boot), not when the chat opens:
+  - Codex and its ChatGPT sign-in; Claude Code and its sign-in;
+  - Ollama and which model fits the GPU;
+  - Tailscale and the machines on it (for example WORK-PC);
+  - `gh` and its sign-in; API keys already in the environment.
+- By the time the wake animation ends (2–4 s), the results are in.
+
+**B. About 0.5 s after the chat appears, the first card is the brain card, if there is no brain.**
+- There is no AI yet, so Core itself shows it, not the model. It does not wait for the name or
+  for any typing.
+- The card is already filled from step A: a tile that was found says so ("Claude Code · found,
+  signed out"), and the local tile already knows Ollama and the model that fits.
+- Hovering or focusing the ChatGPT tile starts fetching the code, so it shows at once.
+- Found but broken: the exact error and one fix button, for example "Codex is installed but
+  signed out · Sign in".
+- Typing before there is a brain:
+  - The paste guard still works; it lives in the app.
+  - Common questions get Core's short built-in answers.
+  - Anything else is kept and answered by the AI later: "I'll answer that the moment I have a
+    brain. Pick one above, it takes a minute."
+- If a brain was found and works, there is no brain card at all. Core runs the five-word test,
+  shows it as proof, and the AI starts at once (step C).
+
+**C. The moment a brain passes its test, the AI starts working, without waiting for the user.**
+- Core starts the AI's first turn itself (no user message). The AI gets:
+  - the findings from step A;
+  - anything the user typed so far;
+  - all the setup tools and the discovery tool.
+- It opens with what it found and what it already did, then one question. For example:
+  - "I found Codex signed in, GitHub connected and WORK-PC on your Tailscale. I checked GitHub
+    (your 3 latest repos are cindro, …) and WORK-PC answers. What do you need me for?"
+  - Then the "What do you want me for?" chips.
+- It asks for the name inside that conversation, when it fits, not as a gate.
+- The status line next to the face says what it is really doing ("Checking GitHub", "Testing
+  WORK-PC"), from real tool calls only. Nothing is made up.
+
+**D. It keeps working while you read or don't type.**
+- The AI runs safe checks in the background as its own work: read-only checks, tests and
+  pre-fetches. This is talker and worker jobs, so the chat never blocks.
+  - While you read card 2, card 3's checks are already running.
+  - The voice preview plays while a slow card works, so there is no dead time.
+- Results land in the chat as they finish:
+  - Done rows: "GitHub works · 3 repos". Anything that changed something has Undo.
+  - Cards only for the user's part, waiting with the glow.
+- Anything that changes settings, costs money, or sends something outside asks first, with a card
+  or an approval. Secrets only ever go through vault cards.
+- Typing cuts in at once. The AI answers you, and the background work keeps going or is dropped
+  if you changed direction.
+- "Stop", "just talk" or "skip all that" stops the background work. Setup ends when you say so.
+- If the AI goes quiet for 30 s while work runs, the line reads "Still working · 0:45", not an
+  invented step.
+
+**E. Core pieces this needs.**
+- Detectors at Core start, with cached results: V2.
+- A brainless bootstrap. Core shows the brain card, holds queued messages, and has a small set
+  of built-in answers.
+- A Core-started AI turn, fired by events: a brain passes its test, a detector finishes, a card
+  is done, or the user has been idle while work is pending.
+- Background setup jobs with live `activity` lines for the status line: B2.
+- Cut-in when the user types: C1.
+- The same fallback later: if every brain fails, Core shows "I can't think right now: your
+  ChatGPT sign-in expired" with one fix button.
+
 1. **Wake.**
    - The screen starts black. A point of light breathes twice, then swells into Cindro's face.
    - The eyes open from a thin line and blink. Particles fly out, a soft glow settles and "Cindro"
