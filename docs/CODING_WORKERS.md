@@ -192,7 +192,7 @@ Simple mode shows only `status`/messages; Detailed mode shows `args` and `output
 | `coding.agents` | – | `{"devices":[{"device_id","name","online","agents":[{"agent","label","installed","version","signed_in","install"}],"sessions":[{"id","agent","repo","state","title","mode","job_id","updated","tail":[...]}]}]}` |
 | `jobs.respond` | `{"id": job_id, "allow": bool, "message"?: str}` | `{"sent": true}` — answers the open permission prompt (the job card's Allow / Deny) |
 | `jobs.message` | `{"id": job_id, "text": str}` | `{"sent": true}` — the big view's composer ("Tell Claude Code something…") |
-| `jobs.cancel` | `{"id": job_id}` | existing; also stops the CLI on the laptop |
+| `jobs.cancel` | `{"id": job_id}` | existing; also stops the CLI on the laptop. Replies `{cancelled, id, state}`; `cancelled: false` when the job had already ended, and then it leaves a laptop session that a newer job resumed alone |
 
 ### Events
 

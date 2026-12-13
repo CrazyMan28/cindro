@@ -153,7 +153,9 @@ As built:
   connect), `question.answer{question_id, answer}` (at most 2000 characters;
   the phone tier is action, not biometric),
   `jobs.list{session_id?, active_only?}`, `jobs.get{id, last?}` (with steps),
-  `jobs.cancel{id}`, `bots.architecture.get{id}`,
+  `jobs.cancel{id}` (→ `{cancelled, id, state}`: `cancelled` is false with the
+  job's own end state when it had already ended; an unknown id is `not_found`),
+  `bots.architecture.get{id}`,
   `bots.architecture.set{id, architecture: "talker"|"classic"}` (every bot is a talker
   unless switched to classic),
   `notes.list`, `notes.put{id?, title, body}`, `notes.remove{id}`, and the

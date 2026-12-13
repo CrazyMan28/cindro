@@ -50,6 +50,18 @@ LOGGING_APP_SERVER = _HELD
 LOGGING_CODEX = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + (
     'case " $* " in *" app-server "*) exec python3 -u -c '
     + shlex.quote(LOGGING_APP_SERVER) + ';; esac\nexit 0\n')
+# A job whose instructions carry FAIL_TURN has its worker's turn refused by the
+# fake, so the job fails on its own (the daemon's failJob path, not a Stop).
+FAIL_TURN = "[FAIL TURN: refuse this turn]"
+_FAILING = LOGGING_APP_SERVER.replace(
+    "    request = json.loads(line)\n",
+    "    request = json.loads(line)\n"
+    "    if request.get(\"method\") == \"turn/start\" and " + repr(FAIL_TURN) + " in json.dumps(request):\n"
+    "        emit(id=request.get(\"id\"), error={\"code\": -32000, \"message\": \"the fixture refuses this turn\"})\n"
+    "        continue\n", 1)
+assert _FAILING != LOGGING_APP_SERVER, "the fake app-server's fail hook did not apply"
+LOGGING_CODEX = LOGGING_CODEX.replace(shlex.quote(LOGGING_APP_SERVER), shlex.quote(_FAILING), 1)
+assert "FAIL TURN" in LOGGING_CODEX, "the fake codex does not run the failing app-server"
 
 TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "ask_user", "call_user", "end_call",
                 "notes_read", "notes_append", "list_worker_sessions",
@@ -112,6 +124,14 @@ def messages(events, role):
 
 async def job(rpc, job_id):
     return (await rpc.call("jobs.get", {"id": job_id}))["job"]
+
+
+async def cancel_audit(rpc, job_id):
+    """The jobs.cancel audit entries that name `job_id`, oldest first."""
+    reply = await rpc.call("audit.list", {"limit": 500})
+    assert "__error__" not in reply, reply
+    return [e for e in reversed(reply.get("entries", []))
+            if e.get("tool") == "jobs.cancel" and job_id in e.get("summary", "")]
 
 
 def codex_requests(daemon):
@@ -256,6 +276,32 @@ async def run(daemon):
         ok(row["state"] == "done", "the worker continues with the answer and finishes", row["state"])
         wh = await history(desktop, worker)
         ok(any("Blue" in m.get("text", "") for m in messages(wh, "user")), "the worker received the answer as a turn")
+
+        # --- Stop on a job that already ended says so and leaves the job done
+        late = await desktop.call("jobs.cancel", {"id": second})
+        ok("__error__" not in late, "Stop on an ended job is not an error (it is what Stop wanted)", late)
+        ok(late.get("cancelled") is False and late.get("state") == "done" and late.get("id") == second,
+           "jobs.cancel on a finished job says it was not cancelled and that it is done", late)
+        row = await job(desktop, second)
+        ok(row["state"] == "done" and not row["active"], "a finished job stays done after a late Stop", row)
+        stops = await cancel_audit(desktop, second)
+        ok(stops and not any(e["summary"].startswith("cancelled job") for e in stops)
+           and "already ended" in stops[-1]["summary"],
+           "the audit log says the late Stop found the job already ended, not that it was cancelled", stops)
+        missing = await desktop.call("jobs.cancel", {"id": "no-such-job"})
+        ok(missing.get("__error__", {}).get("code") == "not_found", "Stop on an unknown job is still not_found", missing)
+
+        # --- a job that fails on its own is not logged as if someone pressed Stop
+        text, err = await call_tool(auth, "start_job", {"title": "Doomed", "instructions": "Try this. " + FAIL_TURN})
+        ok(not err, "a job that will fail starts", text)
+        doomed = json.loads(text)["job_id"]
+        row = await until(lambda: job(desktop, doomed), lambda j: j["state"] in ("done", "failed", "cancelled"), 30)
+        ok(row["state"] == "failed", "a worker whose turn is refused fails its job", row)
+        ok(not await cancel_audit(desktop, doomed), "a failed job writes no jobs.cancel audit entry",
+           await cancel_audit(desktop, doomed))
+        late = await desktop.call("jobs.cancel", {"id": doomed})
+        ok(late.get("cancelled") is False and late.get("state") == "failed",
+           "Stop on a failed job says it was not cancelled and that it failed", late)
 
         # --- cancel stops the worker for good
         text, err = await call_tool(auth, "start_job", {"title": "Long task", "instructions": "Take your time."})
