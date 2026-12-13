@@ -600,7 +600,9 @@ QString ControlServer::nativeCompanionId(const SessionRow &row)
             return bot->id;
     }
     if (row.standingBotId.isEmpty())
-        return nativeWorkerParent(row) ? botOf(row.id) : QString();
+        // A talker's job worker acts for its chat's bot (deviceBotFor), also
+        // off a Linux server Core, so its device Actions have an owner.
+        return nativeWorkerParent(row) || deviceBotFor(row) ? botOf(row.id) : QString();
     const auto companion = m_team.bot(row.standingBotId);
     return companion && !companion->archived && companion->kind != QStringLiteral("worker") &&
         m_store.standingSession(companion->id) == row.id ? companion->id : QString();

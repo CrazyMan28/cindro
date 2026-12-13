@@ -8,6 +8,8 @@ protocol fixture (not a model). Verifies:
   * a server-role daemon refuses local_owner (Core keeps per-device owners)
   * the enrolled local provider's tools are callable from an existing conversation
   * a per-bot default computer targets new sessions without select_target
+  * a talker's job on this non-server Core sees and runs the shared terminal
+    (<pc>__shell_run) by name, like on a Linux server Core
 """
 from __future__ import annotations
 
@@ -24,8 +26,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "computer-use"))
 from computer_use_mcp.device_provider import ExecutionJournal, Identity, serve_connection
 
-from device_provider_smoke import ReferenceProvider, prepare_conversation
-from native_capabilities_smoke import PROVIDER, action_outcome, call_raw, catalog
+from device_provider_smoke import PROVIDER, ReferenceProvider, prepare_conversation
+from native_capabilities_smoke import action_outcome, call_raw, catalog
 from onboarding_smoke import until
 from smoke_lib import Daemon, admin_allow, control, finish, ok, pair_device
 
@@ -54,13 +56,28 @@ async def standalone(daemon: Daemon) -> None:
         data["environments"][1]["id"] = "windows_real"
         data["environments"] += [{"id": name, "type": kind, "tools": []} for name, kind in
             (("windows_chrome", "real"), ("windows_workspace", "native"))]
+        data["environments"].append({"id": "windows_terminal", "type": "native", "tools": [
+            {"name": "shell_run", "description": "Run one command in PowerShell or CMD", "schemaVersion": 1,
+             "available": True, "inputSchema": {"type": "object", "properties": {
+                 "shell": {"type": "string"}, "command": {"type": "string"}},
+                 "required": ["command"], "additionalProperties": False}}]})
         return data
     fixture.report = report
+    base_invoke = fixture.invoke
+
+    async def invoke(authorization, progress):
+        if authorization["args"]["tool"] == "shell_run":
+            fixture.executions += 1
+            fixture.last_command = authorization["args"]["arguments"]["command"]
+            return {"exit_code": 0, "stdout": "ran " + authorization["args"]["arguments"]["command"]}
+        return await base_invoke(authorization, progress)
+    fixture.invoke = invoke
     registration = {"device_id": identity.device_id, "public_key": base64.b64encode(pub).decode(),
         "proof": base64.b64encode(key.sign(b"cindro-provider-owner-v1\0" + owner["client_id"].encode() + b"\0" +
                                            identity.device_id.encode())).decode(),
         "report": await report(), "setup_revision": 1, "sync_only": False, "enabled": True, "bots": ["exec"],
-        "environments": {"windows_inventory": "ask", "windows_real": "off", "windows_chrome": "off", "windows_workspace": "off"}, "directories": []}
+        "environments": {"windows_inventory": "ask", "windows_real": "off", "windows_chrome": "off", "windows_workspace": "off",
+                         "windows_terminal": "ask"}, "directories": []}
 
     other, _, _, _ = await pair_device(daemon, admin, "Some laptop", {"platform": "windows", "kind": "laptop"}, role="client")
     assert "__error__" in await other.call("mcp.provider.local_owner")
@@ -107,6 +124,33 @@ async def standalone(daemon: Daemon) -> None:
         assert "__error__" not in await admin.call("mcp.provider.default_target", {"bot_id": "exec", "device_id": ""})
         assert "exec" not in (await admin.call("mcp.provider.default_targets"))["targets"]
         ok(True, "the default computer can be cleared")
+
+        # User report: a bot's job on the Windows edition (a local-provider
+        # host, not a Linux server Core) saw no device tools at all, so it
+        # could not use the PowerShell the user had shared.
+        assert (await admin.call("bots.architecture.set", {"id": "exec", "architecture": "talker"}))["architecture"] == "talker"
+        chat = (await admin.call("bots.standing", {"id": "exec"}))["session_id"]
+        tauth = await admin.call("mcp.gateway.token", {"session_id": chat})
+        started = await call_raw(tauth, "start_job", {"title": "Hold for the PC", "instructions": "FLAT_DEVICE_HOLD"})
+        assert isinstance(started, dict) and started.get("job_id"), started
+        job = (await until(lambda: admin.call("jobs.get", {"id": started["job_id"]}),
+                           lambda reply: reply["job"]["state"] != "running", timeout=60))["job"]
+        assert job["state"] == "needs_input", job
+        wauth = await admin.call("mcp.gateway.token", {"session_id": job["worker_session_id"]})
+        shells = [name for name in await catalog(wauth) if name.endswith("__shell_run")]
+        ok(len(shells) == 1, "a talker job on a local-provider-host Core lists the shared terminal by name", shells)
+        if shells:
+            before = fixture.executions
+            action = await call_raw(wauth, shells[0], {"status": "Running a command on the PC", "command": "Get-Date"})
+            assert isinstance(action, dict) and action.get("action_id"), action
+            if action.get("status") == "awaiting_approval":
+                assert "__error__" not in await admin_allow(admin, {"session_id": job["worker_session_id"],
+                    "approval_id": action["approval_id"], "decision": "allow"})
+            outcome = await action_outcome(admin, action["action_id"])
+            ok(outcome["status"] == "completed" and fixture.executions == before + 1 and
+               getattr(fixture, "last_command", "") == "Get-Date" and outcome["changes"]["environment"] == "windows_terminal",
+               "the job runs shell_run on the shared PC", (outcome.get("status"), fixture.executions - before))
+        await admin.call("jobs.cancel", {"id": started["job_id"]})
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

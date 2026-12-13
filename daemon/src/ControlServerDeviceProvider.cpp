@@ -1564,7 +1564,25 @@ std::optional<BotRow> ControlServer::deviceBotFor(const SessionRow &row)
     const auto job = m_jobs.jobForWorker(row.id);
     if (!job || !job->active() || job->chatSessionId != row.parentSessionId || !isTalkerSession(job->chatSessionId))
         return std::nullopt;
-    return nativeWorkerParent(row);
+    if (const auto parent = nativeWorkerParent(row))
+        return parent; // a managed worker on a Linux server Core
+    // Every other Core that hosts device providers (the Windows edition, a
+    // client Core with CINDRO_LOCAL_PROVIDER_HOST=1) and every other worker
+    // brain also acts for the chat's bot. Without this a job there saw no
+    // device tools at all, e.g. not the PowerShell the user shared.
+    if (!hostsDeviceProviders())
+        return std::nullopt;
+    const auto worker = botRowOf(row.id);
+    const auto parent = botRowOf(job->chatSessionId);
+    if (!worker || worker->archived || worker->kind != QStringLiteral("worker") ||
+        !parent || parent->archived || parent->kind == QStringLiteral("worker") || worker->parentId != parent->id ||
+        m_store.standingSession(parent->id) != job->chatSessionId ||
+        m_kills.isKilled(QStringLiteral("agent"), worker->id) || m_kills.isKilled(QStringLiteral("agent"), parent->id) ||
+        m_kills.isKilled(QStringLiteral("agent"), sessionBot(job->chatSessionId)) ||
+        m_kills.isKilled(QStringLiteral("domain"), agentDesktopDomain(row.id)) ||
+        m_kills.isKilled(QStringLiteral("domain"), agentDesktopDomain(job->chatSessionId)))
+        return std::nullopt;
+    return parent;
 }
 
 bool ControlServer::isGatewayGroupPrefix(const QString &prefix)
