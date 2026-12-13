@@ -129,12 +129,17 @@ pub fn run() {
                 emitter,
                 link::manager::LinkOpts::local(),
             ));
+            app.manage(Arc::new(link::device_cmds::DeviceLink::default()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             link::tauri_cmds::link_connect,
             link::tauri_cmds::link_call,
-            link::tauri_cmds::link_close
+            link::tauri_cmds::link_close,
+            link::device_cmds::device_pair,
+            link::device_cmds::device_connect,
+            link::device_cmds::device_call,
+            link::device_cmds::device_close
         ])
         .run(context())
         .expect("error while running the Cindro app");
