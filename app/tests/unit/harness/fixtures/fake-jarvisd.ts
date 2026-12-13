@@ -7,7 +7,8 @@
  * Settings come through the env the harness passes on (`startJarvisd({env})`):
  * - FAKE_JARVISD_OUT: a dir outside HOME where it writes env.json, clis.json, child.json.
  * - FAKE_JARVISD_MODE: "serve" (default), "exit" (dies at start with code 3),
- *   "ignore-term" (serves, and ignores SIGTERM).
+ *   "ignore-term" (serves, and ignores SIGTERM), "stay" (keeps running when its control port
+ *   is taken; jarvisd itself exits 1).
  * - FAKE_JARVISD_REPLIES: JSON {method: result | {error:{code,message}} | "silent"}.
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -63,7 +64,8 @@ const replies = JSON.parse(process.env.FAKE_JARVISD_REPLIES ?? "{}") as Record<s
 const wss = new WebSocketServer({ host: "127.0.0.1", port: control });
 wss.on("error", () => {
   console.error(`jarvisd: failed to listen on 127.0.0.1:${String(control)}: The bound address is already in use`);
-  process.exit(1);
+  if (mode === "stay") setInterval(() => undefined, 1000);
+  else process.exit(1);
 });
 wss.on("listening", () => {
   console.log(`jarvisd: control WS listening on ws://127.0.0.1:${String(control)}/control/ws`);
