@@ -21,8 +21,10 @@ describe("motion (MOTION.md §2: one set of values, everywhere)", () => {
     expect(stagger(0)).toBe(0);
     expect(stagger(1)).toBeCloseTo(0.04);
     expect(stagger(7)).toBeCloseTo(0.28);
-    expect(stagger(8)).toBeCloseTo(0.32);
-    expect(stagger(30)).toBeCloseTo(0.32);
+    // Items 9 onwards arrive with the 8th: 8 distinct delays, never 9.
+    expect(stagger(8)).toBeCloseTo(0.28);
+    expect(stagger(30)).toBeCloseTo(0.28);
+    expect(new Set(Array.from({ length: 40 }, (_, i) => stagger(i))).size).toBe(tokens.motion.staggerMax);
   });
 
   it("turns every move into a fade under reduced motion", () => {
