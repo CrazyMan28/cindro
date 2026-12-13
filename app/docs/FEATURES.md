@@ -305,7 +305,7 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 - [ ] **P.offline-state** · W L A · Units F06 F09 · A banner, cached views marked "From 3 min ago", an outbox.
 - [ ] **P.phone-tools** · A · Units A08 · Torch, battery, volume, timers, apps, location, share, dial, notifications, files, screen capture, each off/ask/on, with OS permission state. `devices.lend.set`. `phone.capabilities` is a **Core gap**; the lend map is used until it lands.
 - [ ] **P.usage-backups** · W L A · Units P07 · Usage, limits and resets (reported vs estimated), budgets and fallbacks, last backup, restore tests, release, updates. `auth.chatgpt.limits`, `proactive.usage`, `usage.*`, `audit.verify/export`.
-- [ ] **P.design-tokens** · W L A · Units F02 · Generated from `design/tokens.json` (`gen_tokens.py --check` in CI). Geist fonts.
+- [ ] **P.design-tokens** · W L A · Units F02 · The B+ "Paper plus" look (ui/BRIEF.md, motion per ui/MOTION.md), generated from the app's own `app/design/tokens.json` by `app/design/gen_tokens.ts` (`bun run tokens:check` in CI). Inter, Instrument Serif and JetBrains Mono, bundled (OFL). Never from the repo-root `design/` (Rule 0).
 - [ ] **P.proxmox-fleet** · W L · Units P05 · Reports, VM questions (option pills plus free text), Pinged rules, scout progress, VM profiles. Questions go to the Inbox.
 
 ## M · Missed features (catalog addendum)

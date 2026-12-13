@@ -4,7 +4,9 @@
 
 This document sets the design system, information architecture, screens, motion, anticipation patterns and key flows for the new app. It is based on the winning "spatial workspace" direction, with the ideas the review panel chose grafted in from the two runner-up directions. It was written from features only: the daemon protocol, docs, non-UI native code and the product plan. No QML or Compose screen code was used.
 
-> **Rule 0: a whole new app.** Style, layout, animation, GUI and interactions are all new. Nothing visual comes from the QML or Compose apps, and the app does **not** use `design/tokens.json`. §1–§7 (surfaces, layout, visual system, components, screens and motion) are rewritten to the option the user picks in F00. Until then the values below are placeholders and must not be built. §8–§12 (anticipation, glossary, flows as behaviour, accessibility, decisions) stay. FEATURES.md is the scope and PLAN.md is the build order.
+> **Rule 0: a whole new app.** Style, layout, animation, GUI and interactions are all new. Nothing visual comes from the QML or Compose apps. **The app's look (tokens, fonts and their generator) never comes from the repo-root `design/` folder**: it lives in `app/design/` (`tokens.json`, `gen_tokens.ts`) and `app/src/assets/fonts/`, and a unit test fails if any app file reads the root `design/tokens.json`, `design/fonts/` or `design/gen_tokens.py`, or copies their values. The shared face spec (`design/face-spec.json`, `face-fixtures.json`) is not the look: it is a behaviour contract with Core (Core's `face_state` follows it), and F03 reads it on purpose.
+>
+> The look is **B+ "Paper plus"** (F00, §0), recorded in `ui/BRIEF.md`; motion is `ui/MOTION.md`. Where this document disagrees with them, they win. §4, the primitives in §5, §7 and §11 follow B+ now; the rest of §1–§6 is rewritten per area as it is built. §8–§12 (anticipation, glossary, flows as behaviour, accessibility, decisions) stay. FEATURES.md is the scope and PLAN.md is the build order.
 
 ## Contents
 
@@ -25,6 +27,8 @@ This document sets the design system, information architecture, screens, motion,
 ---
 
 ## 0. North star and rules
+
+**The look (F00 pick).** The owner picked **B+ "Paper plus"** on 2026-12-13 from five clickable prototypes (`looks/sim/`): warm paper surfaces, Instrument Serif display with Inter for UI text, pill buttons, soft shadows; terracotta means "needs you", blue "live", green "done". **Dark is the default**; light is built to the same standard. Values come from the B+ prototype's `looks/sim/looks/b/look.css` into `app/design/tokens.json`. Decisions and the rest of the brief: `ui/BRIEF.md`.
 
 **North star.** Home is a calm room where your bots live as faces. A **Now** surface shows what is happening and what comes next. Every piece of real work opens as a **focused full-screen flow**: a chat, a bot's computer, a coding session, an approval. The thing you touched carries you there as a **shared element**: a face becomes the chat header, a job card becomes the live terminal, a computer thumbnail becomes the live desktop. Nothing pops in from nowhere, and every move can be reversed exactly.
 
@@ -168,69 +172,57 @@ No action is bound to paste-like chords (Ctrl V, Ctrl Shift V, Ctrl Insert, Shif
 
 ## 4. Visual system
 
-**Superseded by Rule 0.** The values in this section came from `design/tokens.json`, the QML palette, and are replaced by the F00 pick. All values come from the app's own `app/design/tokens.json`. Its generator writes `app/src/design/tokens.css` and `tokens.ts`, and CI runs `--check`. Nothing is hard-coded in the app.
+All values live in the app's own **`app/design/tokens.json`** (B+, from `looks/sim/looks/b/look.css`; see its `comment` for where each group comes from). `bun design/gen_tokens.ts` writes `app/src/design/tokens.css` and `tokens.ts`, and CI's `bun run tokens:check` fails on drift. Components style through the typed `vars` contract (`src/design/theme.css.ts`); a raw colour, duration, curve or size in a style file fails lint or a unit test. This section names the roles; the numbers are in `tokens.json`, never copied here.
 
 ### 4.1 Colour
 
-| Role | Dark | Light | Use |
-|---|---|---|---|
-| `--bg` | #000000 | #f6f7fa | Canvas, Home room |
-| `--s1` | #09090a | #ffffff | Rail, Spine, list rows |
-| `--s2` | #101012 | #edf0f5 | Cards (e2) |
-| `--s3` | #17171a | #e4e8ef | Raised cards, sheets, composer |
-| `--s4` | #1f1f23 | #dce1ea | Hover/pressed fill, input wells |
-| `--line` | #1c1c20 | #d9dee7 | Hairlines |
-| `--line2` | #2a2a2f | #bdc5d2 | Focused/active borders |
-| `--fg` | #ededef | #1a2130 | Primary text |
-| `--mut` | #8d8d95 | #50596c | Secondary text |
-| `--faint` | #777780 | #616d82 | Meta, **only on bg/s1/s2** (lint-enforced) |
-| `--needs-you` | #f5a524 (dim #1ff5a524) | #9e5607 (dim #1fba6c12) | Approvals, questions |
-| `--failed` | #ff5a5f (dim #1fff5a5f) | #b1283c (dim #1fc03449) | Errors, STOP |
-| `--verified` | #3ddc97 (dim #1f3ddc97) | #11734f (dim #1f18855e) | Done, connected |
-| `--info` | #6aa8ff (dim #1f6aa8ff) | #2559b3 (dim #1f3164ba) | Links, focus ring |
-| `--face-ink` | #141416 | #141416 | Eyes and mouth |
-| `--blush` / `--heart` | #ff6b9a / #ff3b6b | same | Face expressions only |
-| Bot palette | #f4f4f5 #ff9f1c #3b82f6 #a855f7 #22c55e #2dd4bf #c0763a #ef4444 #facc15 #f472b6 | same | **Only** faces, the bot's aura, its state ring and its selection tint. Never text in light mode; in light mode a bot colour sits on a fill with a `--line2` border. |
+Dark is the default (`:root`, `[data-theme="dark"]`); light (`[data-theme="light"]`, or `system` under `prefers-color-scheme: light`) has a twin for every colour.
 
-Tints: fill α 0.12, border α 0.30, danger border α 0.35, scrim α 0.60 (sheet α 0.55), blur 10, glass blur 12. The **bot aura** is a radial gradient of the bot colour at α 0.12, 120 px radius, behind faces of 64 px or more. It is the only decorative colour on Home. **Send and primary buttons never take a bot colour**: the primary is `--fg` on `--s4` in dark (inverted in light), so the main action looks the same everywhere.
-
-### 4.2 Type (Geist / Geist Mono, bundled from `design/fonts`, OFL)
-
-| Token | Size / weight / tracking / line | Use |
+| Role | Tokens | Use |
 |---|---|---|
-| `display` (new) | 40 / 600 / -1.2 / 1.1 | Home greeting, Wake name, device code letters (mono) |
-| `h1` | 26 / 600 / -0.65 / 1.2 | Screen and Stage titles |
-| `h2` | 15 / 600 / 0 / 1.3 | Card titles, section heads |
-| `label` | 12 / 500 / 0.84 / 1.3, caps | Rail group labels (NOW, COMING UP) |
-| `body` | 14 / 400 / 0 / 1.55 (16 on compact) | Messages |
-| `small` | 12.5 / 400 / 0 / 1.45 | Card body, secondary rows |
-| `meta` | 11 / 400 / 0 / 1.3 | Timestamps, model chip |
-| `chip` | 11.5 / 500 / 0 / 1.2 | Reply and state chips |
-| `button` / `buttonSm` | 13 / 500 · 12 / 500 | Buttons |
-| `mono` | 11.5 / 400 / 0 / 1.5 | Tool output, terminals |
-| `status` | 13 / 400 / 0 / 1.3 | Status line, ActivityLine |
-| `timer` | 12 / 400, tabular | Every timer and countdown |
+| Paper | `bg`, `s1` (cards), `s2`, `s3` (sunk), `s4` / `s4Hover` (soft fills: secondary buttons, skeletons) | Surfaces, warm in both themes, with a faint `grain` |
+| Ink | `fg` (headings, ink pill), `text` (body), `mut`, `faint` (only on bg/s1/s2), `inkFg` (text on the ink pill), `softFg` | Text |
+| Lines | `line`, `line2`, `edge` (dark card border), `controlLine` (an off control's 3:1 edge) | Hairlines, borders |
+| Semantic | `needsYou` → terracotta, `live`/`info` → blue, `verified` → green, `failed` → red; each with `*Text` (≥ 4.5:1) and `*Dim` fills; `amber` for waiting pills | State colour, never decoration |
+| Controls | `knob` (toggle knob), `needsYouOnInk` (the hold ring on the ink pill), `focus` | Small controls |
+| Effects | `glow` (only behind a bot that waits on you), `scrim`, `term*` (terminal tail), `faceInk` | |
+| Bot palette | `bot-0` … `bot-9` | **Only** faces, the bot's aura, its state ring and its selection tint. Never text in light mode. |
+
+**Send and primary buttons never take a bot colour**: the primary is the ink pill (`fg` with `inkFg` text), so the main action looks the same everywhere.
+
+### 4.2 Type and fonts
+
+Bundled, Latin subsets, SIL OFL (`app/src/assets/fonts/`): **Instrument Serif** (display, regular and italic), **Inter** (variable, UI text), **JetBrains Mono** (code, terminals). All are `font-display: block` with their subset's `unicode-range`; Inter and Instrument Serif are preloaded (`tools/font-preload.ts`), so headings never swap or shift.
+
+| Token | Face | Use |
+|---|---|---|
+| `display`, `h1`, `title` | serif | Home greeting and Wake name; screen titles; card titles |
+| `h2` | sans 600 | Section heads |
+| `label` | sans 600, tracked, caps | The kicker (NOW, COMING UP) |
+| `body`, `small`, `tiny` | sans | Messages and card text; secondary rows; meta |
+| `chip`, `tag`, `button`, `buttonSm`, `link` | sans | Controls |
+| `mono` | mono | Tool output, terminals |
+| `status`, `timer` (tabular numerals) | sans | Status line; every timer and countdown |
 
 Android honours the system font scale up to 200%. Desktop zoom is 80–200% (Ctrl +/−). At 150% and above, the rail stacks under the content and chips wrap. Text never clips.
 
-### 4.3 Space, radii, targets
+### 4.3 Space, radii, sizes, targets
 
-- **Space:** 4 · 8 · 12 · 16 · 24 · 32, plus `row` 14 (row vertical padding) and `thread` 18 (gap between messages). Card padding 16, Stage gutters 24, Home section gap 32.
-- **Radii:** `r1` 8 (inputs, small chips), `r2` 12 (buttons, job cards), `r3` 18 (bubbles, cards), `tile` 16, `modal` 20, `sheet` 28 (top corners), `pill` 999.
-- **Targets:** 44 px on desktop, 48 dp on Android, with at least 8 px between targets.
+- **Space** (`space.s1`–`s9`), **radii** (`radius.*`: pill, card, tile, modal, sheet) and **sizes** (`size.*`: control and chip heights, toggle and knob, hold ring, focus ring) are tokens.
+- **Targets:** 44 px on desktop (`size.control`), 48 dp on Android, with at least 8 px between targets.
 
 ### 4.4 Elevation
 
-Dark mode builds elevation from surface steps; light mode uses shadows.
+Light builds elevation from warm shadows; dark from surface steps, a faint `edge` border and deep shadows. Levels `e0`–`e4` and `glass` each set `--eN-bg`, `--eN-border` and `--eN-shadow` per theme (`tokens.json` → `elevation`, `glass`).
 
-| Level | Dark | Light | Used by |
-|---|---|---|---|
-| e0 | `--bg` | `--bg` | Room |
-| e1 | `--s1` + `--line` | `--s1` + `0 1px 2px rgba(16,24,40,.04)` | Spine, rail, rows |
-| e2 | `--s2` + `--line` + inset top `rgba(255,255,255,.03)` | `--s1` + `0 2px 8px rgba(16,24,40,.06)` | Cards |
-| e3 | `--s3` + `--line2` + `0 8px 24px rgba(0,0,0,.5)` | `--s1` + `0 8px 24px rgba(16,24,40,.10)` | Raised cards, composer, popovers |
-| e4 | `--s3` + `--line2` + `0 24px 64px rgba(0,0,0,.6)` + scrim .60 | `0 24px 64px rgba(16,24,40,.16)` + scrim | Sheets, Settings, Lens, Approval sheet |
-| glass | `--s2` α .72 + blur 12 | `--s1` α .78 + blur 12 | Summon, Now pill, Driving banner |
+| Level | Used by |
+|---|---|
+| e0 | Room |
+| e1 | Spine, rail, rows, the ink pill's lift |
+| e2 | Cards, empty and error states |
+| e3 | Raised cards, composer, popovers |
+| e4 | Sheets, Settings, Lens, Approval sheet (with the scrim) |
+| glass | Summon, Now pill, Driving banner |
 
 **Glass capability probe:** at start-up the app times one `backdrop-filter` frame (on WebKitGTK software paths and low-end Android WebView). If the frame takes longer than 8 ms, or the Rust side reports software rendering, `data-glass="off"` swaps glass for opaque e3. The probe result is cached per device and can be overridden in You › Look › "Reduce transparency".
 
@@ -239,7 +231,7 @@ Dark mode builds elevation from surface steps; light mode uses shadows.
 - Faces are the main icons: every bot, notification, toast and approval carries its face. No emoji.
 - Line icons are **Lucide** (ISC): stroke 1.5, 24 grid, rendered at 16/20/24, round caps, `currentColor`. A filled variant is used only for the active nav item.
 - A fixed glossary of about 40 icons lives in `icons.ts`, for example terminal = coding task, monitor = computer, phone = calls, shield = Permissions, key-round = Vault, plug = Connections, sparkles = skills.
-- State glyphs are always paired with text: ✓ done, ! needs you, × failed, ◌ waiting.
+- State glyphs are always paired with text: ✓ done, ! needs you, × failed, and an empty ring (drawn in CSS) for waiting or next.
 
 ---
 
@@ -251,15 +243,15 @@ All primitives wrap Radix where a11y behaviour matters (Dialog, Popover, Tabs, S
 |---|---|
 | `<Button variant="primary|secondary|quiet|danger" footnote?>` | One primary per card (lint). An optional `footnote` renders a static "what happens next" line under the button in `small`/`--mut`. |
 | `<CommitButton effect="…">` | For any committing control. Shows **This will: …** on hover, focus or long-press, and inline on compact (for example "This will: stop 3 tasks, pause 2 routines, deny 1 pending OK"). The effect text is computed from the store. |
-| `<HoldButton holdMs=600>` | STOP everything. A ring fills clockwise in `--failed` during the hold; releasing early cancels. Keyboard equivalent: hold Ctrl Shift . |
-| `<Toggle3>` | Off · On · **Waiting for your fingerprint** (amber half fill, phone glyph). The third state comes from `needs_approval` responses and lands on `security.configuration_applied`. |
+| `<HoldButton holdMs=600>` | STOP everything. On the ink pill a terracotta ring (`needsYouOnInk`) fills clockwise over the faint track (the pill's ink) during the hold; releasing early cancels. Under reduced motion the ring still fills in 600 ms (it is progress, not decoration) and a countdown shows ("Hold · 0.4 s"). Keyboard equivalent: hold Ctrl Shift . |
+| `<Toggle3>` | Off (`line2` track with a `controlLine` edge) · On (green) · **Waiting for your fingerprint** (a soft terracotta track, a terracotta ring round the knob, and the words in `terraText`). The third state comes from `needs_approval` responses and lands on `security.configuration_applied`. |
 | `<EmptyState action>` / `<ErrorState action>` | The `action` prop is **required** (TypeScript type plus lint). The error copy says what happened, why, and one fix. |
-| `<Skeleton>` | Shows only after **150 ms** and stays at least **300 ms**. Copies the final shape. Shimmers at 1600 ms (static under reduced motion). After 8 s: "Still loading · cindro-core is slow" with Retry. |
+| `<Skeleton>` | Shows only after **150 ms** and stays at least **300 ms**. Copies the final shape (the last bar is shorter). Shimmers `s4` → `s4Hover` at the `shimmer` duration (static under reduced motion). After 8 s: "Still loading · cindro-core is slow" with Retry. |
 | `<Face size state botId>` | SVG from face-spec. `role="img"` with a label like "Atlas, working: Reading CI logs". |
 | `<ActivityLine botId>` | Text from `selectActivity(botId)` plus a timer driven by the shared clock. |
 | `<StatusLine sessionId>` | Above the composer: face 20 · line · tabular timer · **Stop**. Tap opens the task (Detailed) or jumps to the card. |
 | `<CardRegistry>` | Maps (event kind, card_type, setup kind) to a component. Each card is a **pure function of (event, store slice)**, so Replay and Detailed come for free. Unknown kinds render `<NoticeCard>` ("Atlas sent something this app can't show yet", with Copy details in Detailed). |
-| `<NextLane steps>` | A checklist strip on multi-step cards (pair, sign-in, calls setup, laptop check): ✓ done, ● current, ◌ next, each with an in-place fix. |
+| `<NextLane steps>` | A checklist strip on multi-step cards (pair, sign-in, calls setup, laptop check): ✓ done, ● current, an empty ring (CSS) for next, each with an in-place fix. |
 | `<SecureField>` | Masked input. The value is held only in a ref (never React state, never the store), sent straight to Core, then zeroed. `FLAG_SECURE` is set while it is focused on Android. Excluded from `--log-ui`, telemetry and the redaction-checked logger. |
 | `<CopyButton>` | On every message, tool output and code block. Copies the full text even when the screen caps at 12k characters. |
 | `<IntentChip>` | A ghost chip above the composer (for example "↵ Open phone setup card"). Tab or tap opens it. Matched locally from a fixed intent table, never from the model. |
@@ -430,23 +422,17 @@ Three segments (§2). The list has rows with face, source line, title, time and 
 
 ## 7. Motion language
 
-The animation library is **Motion** (`motion/react`), using `layoutId` shared elements. It works in WebView2, WebKitGTK and Android WebView. The View Transitions API is used only behind a capability probe. Only transform, opacity and filter animate; height animates only on collapse.
+**The source is `ui/MOTION.md`** (owner-approved, binding). Its §2 names every move (`tap`, `card`, `big`, `land`, `stagger`, `breathe`, `fade`) and its values; `src/design/motion.ts` and the `--dur-*`, curve and spring tokens carry them. Where anything below disagrees with MOTION.md, MOTION.md wins.
+
+The animation library is **Motion** (`motion/react`), using `layoutId` shared elements. It works in WebView2, WebKitGTK and Android WebView. The View Transitions API is used only behind a capability probe. Content animates only `transform` and `opacity`; small controls may also cross-fade colour and shadow at `tap` (MOTION §2).
 
 ### 7.1 Curves and springs
 
-| Name | Value | Use |
-|---|---|---|
-| `ease` | cubic-bezier(.2,.8,.2,1) | Default enter |
-| `spring` (overshoot) | cubic-bezier(.34,1.56,.64,1) | Chips landing, check pop, face tricks |
-| `soft` | cubic-bezier(.4,0,.2,1) | Exits, collapses, crossfades |
-| `spring.tap` | stiffness 600, damping 40, mass 1 | Press feedback |
-| `spring.land` | stiffness 380, damping 34 | Cards and sheets landing |
-| `spring.morph` | stiffness 260, damping 30 (about 420 ms to settle) | Shared elements |
-| `spring.glide` | stiffness 220, damping 28 | Face glide |
+See MOTION.md §2 and `app/design/tokens.json` (`motion.ease`, `motion.out`, `motion.soft`; `springs.card`, `springs.big`, `springs.land`). `tap` is a 120 ms tween, not a spring.
 
-### 7.2 Durations (ms)
+### 7.2 Durations
 
-tap 120 (press scale .95, rows .99) · fast 150 · collapse 180 · crossfade 200 · card 220 · base 300 · push 380 (x 34 px) · page 420 (scale .995, rise 10, blur 6 → 0) · message 450 (rise 14, scale .98) · rise 550 · toastIn 450 / hold 2800 (rise 16, scale .9) · stagger first 20, step 40, cap 340 · shimmer 1600 · spinner 800 · glow 3200 · caret blink 1000 · **skeleton delay 150, minimum 300** · **Done face hold 6000** (then back to idle; the receipt pill stays).
+See MOTION.md §2 and `tokens.json` → `durations` (the named list the generator, `vars.duration` and `ms()` share): tap, fade, card, big, stagger, breathe, glowSettle, peek, hold, skeletonDelay, skeletonMin, skeletonSlow, doneHold, undoHold, copied, shimmer.
 
 ### 7.3 Enter and exit rules
 
@@ -481,14 +467,14 @@ Back and Close always run the exact reverse. Android predictive back scrubs the 
 
 ### 7.5 Reduced motion
 
-The OS setting is read natively on each platform. The `--reduced-motion` flag and the in-app override also apply.
+Per MOTION.md §2. Reduced motion is on when the OS says so (`prefers-reduced-motion: reduce`, honoured in CSS and read natively on each platform) or when Cindro's own setting sets `data-motion="reduced"` (and the `--reduced-motion` flag).
 
-- Shared elements become a 200 ms crossfade.
+- Every move becomes `fade`; shared elements cross-fade.
 - Faces show the static pose of their state (no blink, glance, tricks or loops); a state change is an instant swap plus the text label.
-- Wake becomes a 300 ms fade.
-- Shimmer becomes a static `--s3` block; spinners become "Loading…".
+- Wake becomes a fade.
+- Shimmer becomes a static `s4` block; spinners become "Loading…".
 - Progress rings become "2 of 5".
-- The hold ring becomes a numeric countdown ("Hold · 0.4 s").
+- The hold ring keeps filling over the 600 ms hold (it is progress, tied to the commit), and a numeric countdown shows beside the label ("Hold · 0.4 s").
 - Timers keep ticking. Haptics are unaffected (they have their own setting).
 
 ---
@@ -695,7 +681,7 @@ Suspend and resume use `onboarding.suspend`, `onboarding.retry` and `onboarding.
 - **Bot colours** are never text in light mode, and faces get a 1 px `--line2` outline there.
 - **State is never colour-only:** every face state has its label text; rings pair with glyphs.
 - **Keyboard:**
-  - Full tab order with a 2 px `--info` focus ring offset 2.
+  - Full tab order with a `focus` ring (`size.focus` wide, offset `size.focusGap`), for keyboard focus only (`:focus-visible`).
   - Roving focus in the faces row and lists.
   - Esc closes the top layer.
   - The approval sheet traps focus with Approve focused first.
