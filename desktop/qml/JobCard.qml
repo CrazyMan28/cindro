@@ -27,8 +27,9 @@ Rectangle {
     readonly property string state_: "" + (job.state || "")
     readonly property bool active: job.active === true
     readonly property bool needsYou: state_ === "needs_input"
+    // The same words as the status line and Android (ChatStatus.kt jobPhrase).
     readonly property string stateText: needsYou ? qsTr("Needs you")
-        : state_ === "running" ? qsTr("In progress") : state_ === "queued" ? qsTr("Queued")
+        : state_ === "running" ? qsTr("Working") : state_ === "queued" ? qsTr("Waiting to start")
         : state_ === "done" ? qsTr("Done") : state_ === "failed" ? qsTr("Failed")
         : state_ === "cancelled" ? qsTr("Cancelled") : state_
     readonly property string stateKind: needsYou ? "warn" : state_ === "done" ? "ok"
@@ -87,8 +88,11 @@ Rectangle {
     }
     NeedGlow { anchors.fill: parent; active: card.needsYou && !card.cli; radius: card.radius; z: -1 }
 
+    readonly property string workerFor: botName.length ? qsTr("Worker for %1").arg(botName) : ""
+    readonly property string accessibleName: [job.title || qsTr("Job"), workerFor, stateText]
+        .filter(function (x) { return x.length > 0 }).join(", ")
     Accessible.role: Accessible.Button
-    Accessible.name: (job.title || qsTr("Job")) + ", " + stateText
+    Accessible.name: accessibleName
     Accessible.description: expanded ? qsTr("Hide steps") : qsTr("Show steps")
     Accessible.onPressAction: card.cli ? card.openRequested(card.job.id) : card.toggleRequested()
     activeFocusOnTab: !cli          // the CLI card takes focus itself
@@ -100,6 +104,7 @@ Rectangle {
         visible: card.cli
         width: parent.width
         job: card.cli ? card.job : ({})
+        botName: card.botName
         onOpenRequested: function (id) { card.openRequested(id) }
         onStopRequested: function (id) { card.stopRequested(id) }
     }
@@ -132,16 +137,27 @@ Rectangle {
                 spacing: 8
                 Icon { name: "right"; size: 12; color: Tokens.faint; rotation: card.expanded ? 90 : 0
                        Behavior on rotation { NumberAnimation { duration: Theme.animatedDuration(Tokens.motionCollapse) } } }
+                // Only the title elides; "Worker for <bot>" always shows in full.
                 Text {
+                    objectName: "jobCardTitle"
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 24
                     textFormat: Text.PlainText
-                    text: (card.job.title || qsTr("Job"))
-                          + (card.botName.length ? "  ·  " + qsTr("Worker for %1").arg(card.botName) : "")
+                    text: card.job.title || qsTr("Job")
                     color: Tokens.fg
                     font.family: Theme.fontSans
                     font.pixelSize: 13
                     font.weight: Font.Medium
                     elide: Text.ElideRight
+                }
+                Text {
+                    objectName: "jobCardBot"
+                    visible: card.workerFor.length > 0
+                    textFormat: Text.PlainText
+                    text: card.workerFor
+                    color: Tokens.mut
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
                 }
                 Chip { text: card.stateText; kind: card.stateKind; visible: card.stateText.length > 0 }
                 Chip { visible: ("" + (card.job.device_hint || "")).length > 0; text: card.job.device_hint || ""; icon: "laptop" }
@@ -166,12 +182,14 @@ Rectangle {
 
         // status / question line under the header
         Text {
+            objectName: "jobCardDetail"
             Layout.fillWidth: true
             Layout.leftMargin: 32
             Layout.rightMargin: 12
             Layout.bottomMargin: 8
             visible: text.length > 0
-            text: card.needsYou && card.job.question ? card.job.question
+            textFormat: Text.PlainText
+            text: card.needsYou && card.job.question ? qsTr("Needs you · %1").arg(card.job.question)
                 : card.active ? (card.job.status || "") : (card.job.error || card.job.result || "")
             color: card.needsYou ? Tokens.amber : Tokens.mut
             font.family: Theme.fontSans

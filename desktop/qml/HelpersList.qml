@@ -3,13 +3,16 @@ import QtQuick.Layouts
 
 // Prototype "Temporary workers" (docs/redesign/prototype/ui-laptop.js LChat):
 // helpers a bot started, listed under the bot chats. Each row: a small grey face
-// that works while the helper runs, the helper's name, "→ ParentBot · Core" and a
+// that works while the helper runs, the helper's name, "Worker for <bot>" and a
 // status chip. Click opens the helper's own transcript. Live while visible.
+// Names come from a model: every label is PlainText.
 ColumnLayout {
     id: list
     property var bots: []            // bots.list rows, for parent names
     property var rows: []            // Bridge.subAgentTree rows
     property int keepMinutes: 120    // finished helpers stay listed this long
+    property var hideIds: []         // sessions listed elsewhere (a job's worker, on the Bots page)
+    property bool showHeader: true
     signal openHelper(string sessionId)
     spacing: 2
     // One chat per bot: in Simple mode a bot's workers stay out of sight and the
@@ -36,7 +39,7 @@ ColumnLayout {
         var now = Date.now(), out = []
         for (var j = 0; j < rows.length; j++) {
             var r = rows[j]
-            if (!r.parent) continue
+            if (!r.parent || hideIds.indexOf(r.id) >= 0) continue
             var p = phase("" + (r.status || ""))
             var updated = Number(r.updated || 0)
             if (updated > 0 && updated < 1e12) updated *= 1000   // seconds -> ms
@@ -49,7 +52,7 @@ ColumnLayout {
         return out.slice(0, 8)
     }
 
-    Text { Layout.leftMargin: 8; Layout.topMargin: 12; Layout.bottomMargin: 4; text: qsTr("HELPERS"); color: Tokens.faint
+    Text { visible: list.showHeader; Layout.leftMargin: 8; Layout.topMargin: 12; Layout.bottomMargin: 4; text: qsTr("Workers"); color: Tokens.faint
            font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
     Repeater {
         model: list.helpers
@@ -71,10 +74,11 @@ ColumnLayout {
                           state: row.modelData.phase === "running" ? "working" : row.modelData.phase === "failed" ? "blocked" : "idle" }
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 0
-                    Text { Layout.fillWidth: true; text: row.modelData.label; color: Tokens.fg; elide: Text.ElideRight
-                           font.family: Theme.fontSans; font.pixelSize: 12 }
-                    Text { Layout.fillWidth: true; text: "→ " + row.modelData.parentName + " · Core"; color: Tokens.faint; elide: Text.ElideRight
-                           font.family: Theme.fontSans; font.pixelSize: 11 }
+                    Text { Layout.fillWidth: true; text: row.modelData.label; textFormat: Text.PlainText; color: Tokens.fg
+                           elide: Text.ElideRight; font.family: Theme.fontSans; font.pixelSize: 12 }
+                    Text { Layout.fillWidth: true; visible: row.modelData.parentName.length > 0
+                           text: qsTr("Worker for %1").arg(row.modelData.parentName); textFormat: Text.PlainText
+                           color: Tokens.faint; elide: Text.ElideRight; font.family: Theme.fontSans; font.pixelSize: 11 }
                 }
                 Rectangle {
                     readonly property color tone: row.modelData.phase === "running" ? Tokens.blue

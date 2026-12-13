@@ -215,6 +215,21 @@ outputs, and the talker's own tool calls. See the approved plan for the full
 visual spec.
 
 One chat per bot: a worker is part of its bot's chat, never a chat of its own.
-Simple mode shows no helper or subagent lists; their questions and results land
-in the bot's chat. Detailed mode titles each job card "<job> · Worker for <bot>"
-(desktop `JobCard.qml`, Android `DetailedJobCards`) and adds the helper list.
+Simple mode lists no workers anywhere and never opens the side panel for one;
+their questions and results land in the bot's chat. Running helpers (child
+sessions that are not a job's worker) still show on the status line ("1 helper
+working · <latest status>"), and Stop reaches them: `session.cancel` on the
+chat stops its running children, even while the bot itself is idle.
+
+Detailed mode shows each job card's title (which may elide) next to "Worker for
+<bot>" in its own label, which never elides (desktop `JobCard.qml` and
+`CodingJobCard.qml`, Android `DetailedJobCards`, at most 3 cards then "+N
+more"). Every list of workers is titled "Workers": the chat's side panel
+(`JarvisPanel.qml`) and the desktop Bots page, where the jobs and the helpers
+(`HelpersList.qml`) that are not a job's worker share one list. The same states
+read the same words everywhere: "Working", "Waiting to start", "Needs you ·
+<question>".
+
+Job titles come from a model: `JobStore::createJob` strips control and format
+characters (C0/C1, zero-width and bidi marks, BOM, line separators; U+009C is
+Qt's alternative-string separator), and every worker label is `Text.PlainText`.

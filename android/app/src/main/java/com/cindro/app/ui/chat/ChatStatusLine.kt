@@ -32,7 +32,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,6 +53,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cindro.app.ui.design.CindroButton
+import com.cindro.app.ui.design.CindroButtonVariant
 import com.cindro.app.ui.design.DesignTokens
 import com.cindro.app.ui.design.Motion
 import com.cindro.app.ui.design.MotionSpec
@@ -209,30 +210,35 @@ private fun StatusPill(line: StatusLineState, bot: ChatBotLook, m: MotionSpec, o
 }
 
 /**
- * Detailed mode only: one card per running job of this chat, titled "<job>  ·  Worker
- * for <bot>" so a worker reads as part of its bot's chat (one chat per bot), with its
- * state in plain words and a Stop. Waiting-on-you jobs come first, in amber. Tapping a
- * coding job opens its terminal ([onOpen]). Mirrors desktop JobCard.qml.
+ * Detailed mode only: one card per running job of this chat (at most [MAX_JOB_CARDS],
+ * then a "+N more" line, so the messages and composer keep their room). Each card shows
+ * the job's title, which may elide, then "Worker for <bot>" in its own label, which never
+ * does (one chat per bot), the job's state in plain words and a Stop that stays disabled
+ * while its stop is in flight ([stopping]). Waiting-on-you jobs come first, in amber.
+ * With [onOpen] set, a coding job's card opens its terminal. Mirrors desktop JobCard.qml.
  */
 @Composable
 internal fun DetailedJobCards(
     jobs: List<ChatJob>,
     botName: String,
-    onOpen: (ChatJob) -> Unit,
+    stopping: Set<String>,
     onStop: (ChatJob) -> Unit,
     modifier: Modifier = Modifier,
+    onOpen: ((ChatJob) -> Unit)? = null,
 ) {
-    val cards = detailedJobCards(jobs)
-    if (cards.isEmpty()) return
+    val list = jobsForCards(jobs)
+    if (list.cards.isEmpty()) return
     val c = cindroColors()
     val shape = RoundedCornerShape(DesignTokens.radiusR2.dp)
+    val worker = workerFor(botName)
     Column(
         modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        cards.forEach { job ->
+        list.cards.forEach { job ->
             androidx.compose.runtime.key(job.id) {
-                val ink = if (job.needsInput) c.amber else c.fg
+                // Only a coding job has somewhere to open (its terminal).
+                val open = onOpen?.takeIf { job.isCoding }
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -240,7 +246,7 @@ internal fun DetailedJobCards(
                         .background(if (job.needsInput) c.amber.copy(alpha = DesignTokens.tintFill) else c.s1, shape)
                         .border(1.dp, if (job.needsInput) c.amber.copy(alpha = DesignTokens.tintBorder) else c.line, shape)
                         .then(
-                            if (job.isCoding) Modifier.clickable(role = Role.Button, onClickLabel = "Open the job") { onOpen(job) }
+                            if (open != null) Modifier.clickable(role = Role.Button, onClickLabel = "Open the job") { open(job) }
                             else Modifier,
                         )
                         .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
@@ -248,27 +254,49 @@ internal fun DetailedJobCards(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                job.title.ifBlank { "Job" },
+                                modifier = Modifier.weight(1f, fill = false),
+                                color = c.fg,
+                                style = DesignTokens.typeButton.toTextStyle(),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (worker.isNotEmpty()) Text(
+                                worker,
+                                modifier = Modifier.padding(start = 8.dp),
+                                color = c.mut,
+                                style = DesignTokens.typeSmall.toTextStyle(),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                         Text(
-                            jobCardTitle(job, botName),
-                            color = c.fg,
-                            style = DesignTokens.typeLabel.toTextStyle(),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            jobCardDetail(job),
-                            color = if (job.needsInput) ink else c.mut,
+                            jobPhrase(job),
+                            color = if (job.needsInput) c.amber else c.mut,
                             style = DesignTokens.typeSmall.toTextStyle(),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    TextButton(onClick = { onStop(job) }) {
-                        Text("Stop", color = c.red, style = DesignTokens.typeLabel.toTextStyle())
-                    }
+                    CindroButton(
+                        "Stop",
+                        { onStop(job) },
+                        variant = CindroButtonVariant.Ghost,
+                        small = true,
+                        icon = "stop",
+                        enabled = job.id !in stopping,
+                    )
                 }
             }
         }
+        if (list.more > 0) Text(
+            list.moreText,
+            modifier = Modifier.padding(start = 12.dp),
+            color = c.faint,
+            style = DesignTokens.typeSmall.toTextStyle(),
+        )
     }
 }
 

@@ -171,7 +171,18 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           python3 -m pip install "PySide6==6.10.2" pytest
-          python3 -m pytest desktop/tests/test_security_permissions.py desktop/tests/test_copy_button.py desktop/tests/test_helpers_list.py -q
+          python3 -m pytest desktop/tests/test_security_permissions.py desktop/tests/test_copy_button.py -q
+
+      # One chat per bot: the bot chat's worker lists, job cards, status line and Stop
+      # in Simple vs Detailed, through the production QML with a stub Bridge.
+      - name: Desktop chat UI (workers, job cards, Simple/Detailed)
+        env:
+          PYTHONPATH: ""
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          python3 -m pip install "PySide6==6.10.2" pytest
+          python3 -m pytest desktop/tests/test_helpers_list.py desktop/tests/test_bot_chat_workers.py -q
 
       # E07: cindro-watchdog / cindro-backup / unit files, against the jarvisd just built
       # (crash-loop stop + phone alert, secrets-grep over a decrypted backup, ...).
