@@ -190,6 +190,34 @@ async fn rust_device_link_pairs_authenticates_heartbeats_and_ends_on_revoke() {
             .await
             .expect("heartbeat");
         assert_eq!(hb["next_heartbeat_ms"], 1000);
+
+        // Caps go as an object and Core stores them (devices.list shows them).
+        let caps = json!({"claude_version": "2.1.0", "claude_models": ["sonnet"],
+                          "claude_auth": {"ok": true, "account_fingerprint": "ab12", "detail": ""}});
+        authed
+            .conn
+            .call(
+                "device.heartbeat",
+                cindro_sidebar_lib::link::heartbeat::params(
+                    Some(caps.as_object().unwrap().clone()),
+                    None,
+                ),
+                Some(Duration::from_secs(5)),
+            )
+            .await
+            .expect("heartbeat with caps");
+        let listed = admin
+            .call("devices.list", json!({}), None)
+            .await
+            .expect("devices.list");
+        let row = listed["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == json!(id.device_id()))
+            .expect("the device is listed")
+            .clone();
+        assert_eq!(row["caps"], caps, "{row}");
         if role == Role::Client {
             match authed
                 .conn

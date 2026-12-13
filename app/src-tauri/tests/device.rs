@@ -205,10 +205,44 @@ fn heartbeat_follows_the_server() {
         Heartbeat::from_ack(&json!({"heartbeat_ms": 0})).interval_ms(),
         heartbeat::DEFAULT_MS
     );
+}
+
+/// Core reads `caps` as an object (DeviceServer::devHeartbeat; FEATURES
+/// N.remote-presence-heartbeat): an array would wipe the stored caps. The F05 green commit
+/// sent an array and its test asserted that shape; this corrects the test.
+#[test]
+fn heartbeat_params_send_caps_as_an_object_and_omit_them_when_absent() {
+    let caps = json!({"claude_version": "2.1.0", "claude_models": ["sonnet"],
+                      "claude_auth": {"ok": true, "account_fingerprint": "ab12", "detail": ""}});
+    let map = caps.as_object().unwrap().clone();
     assert_eq!(
-        heartbeat::params(&["camera".to_string()], None),
-        json!({"caps": ["camera"]})
+        heartbeat::params(Some(map), None),
+        json!({ "caps": caps })
     );
+    assert_eq!(heartbeat::params(None, None), json!({}));
+    assert_eq!(
+        heartbeat::params(None, Some(json!({"battery": 0.5}))),
+        json!({"resources": {"battery": 0.5}})
+    );
+}
+
+#[test]
+fn heartbeat_interval_is_clamped_to_one_second_to_five_minutes() {
+    assert_eq!(heartbeat::MIN_MS, 1_000);
+    assert_eq!(heartbeat::MAX_MS, 300_000);
+    assert_eq!(
+        Heartbeat::from_ack(&json!({"heartbeat_ms": 5})).interval_ms(),
+        heartbeat::MIN_MS
+    );
+    assert_eq!(
+        Heartbeat::from_ack(&json!({"heartbeat_ms": 86_400_000u64})).interval_ms(),
+        heartbeat::MAX_MS
+    );
+    let mut hb = Heartbeat::from_ack(&json!({"heartbeat_ms": 1000}));
+    hb.after_reply(&json!({"next_heartbeat_ms": 1}));
+    assert_eq!(hb.interval_ms(), heartbeat::MIN_MS);
+    hb.after_reply(&json!({"next_heartbeat_ms": 10_000_000u64}));
+    assert_eq!(hb.interval_ms(), heartbeat::MAX_MS);
 }
 
 // ---- DeviceConn against an in-process device server ----
