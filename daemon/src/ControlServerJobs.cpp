@@ -818,7 +818,7 @@ void ControlServer::failJob(const QString &jobId, const QString &error)
     QTimer::singleShot(0, this, [this, chat] { drainTalker(chat); });
 }
 
-bool ControlServer::cancelJob(const QString &jobId, const QString &reason, QString *error)
+bool ControlServer::cancelJob(const QString &jobId, const QString &reason, QString *error, bool *wasActive)
 {
     const auto job = m_jobs.job(jobId);
     if (!job) {
@@ -826,7 +826,10 @@ bool ControlServer::cancelJob(const QString &jobId, const QString &reason, QStri
             *error = QStringLiteral("No such job.");
         return false;
     }
-    if (job->active())
+    const bool active = job->active();
+    if (wasActive)
+        *wasActive = active;
+    if (active)
         m_jobs.finish(jobId, QStringLiteral("cancelled"), QString(), reason);
     if (job->isCli())
         stopCodingSession(*job, QStringLiteral("stop")); // the CLI on the laptop stops too
@@ -851,8 +854,12 @@ bool ControlServer::cancelJob(const QString &jobId, const QString &reason, QStri
             m_team.setArchived(bot->id, true);
         m_activeNativeWorkers.remove(worker);
     }
+    // A Stop on a job that already ended only tidies a lingering worker up:
+    // the audit says so instead of claiming a cancel that never happened.
     m_audit.record(QStringLiteral("jobs.cancel"), true, QStringLiteral("low"),
-                   QStringLiteral("cancelled job %1").arg(jobId), job->chatSessionId);
+                   active ? QStringLiteral("cancelled job %1").arg(jobId)
+                          : QStringLiteral("stop on job %1 that had already ended (%2)").arg(jobId, job->state),
+                   job->chatSessionId);
     announceJob(jobId);
     return true;
 }
@@ -1377,15 +1384,25 @@ Response ControlServer::dispatchJobs(const Request &req)
         const QString id = p.value(QStringLiteral("id")).toString();
         const auto before = m_jobs.job(id);
         const QString reason = QStringLiteral("Stopped by the user.");
-        if (!cancelJob(id, reason, &error))
+        bool wasActive = false;
+        if (!cancelJob(id, reason, &error, &wasActive))
             return Response::failure(req.id, QStringLiteral("not_found"), error);
+        // A job that had already ended is not cancelled: say so honestly, with
+        // the state it ended in. Not an error, because the job is stopped, which
+        // is what Stop wanted; any lingering worker was still tidied up above.
+        if (!wasActive) {
+            const auto after = m_jobs.job(id);
+            return Response::success(req.id, {{QStringLiteral("cancelled"), false}, {QStringLiteral("id"), id},
+                                              {QStringLiteral("state"), after ? after->state : QString()}});
+        }
         // Like talkerStopped: the talker learns what was stopped at its next
         // turn, even when the Stop came from a job card while it was idle.
-        if (before && before->active() && isTalkerSession(before->chatSessionId))
+        if (before && isTalkerSession(before->chatSessionId))
             m_jobs.enqueueEvent(before->chatSessionId, QStringLiteral("job_result"),
                 {{QStringLiteral("job_id"), id}, {QStringLiteral("title"), before->title},
                  {QStringLiteral("state"), QStringLiteral("cancelled")}, {QStringLiteral("error"), reason}});
-        return Response::success(req.id, {{QStringLiteral("cancelled"), true}, {QStringLiteral("id"), id}});
+        return Response::success(req.id, {{QStringLiteral("cancelled"), true}, {QStringLiteral("id"), id},
+                                          {QStringLiteral("state"), QStringLiteral("cancelled")}});
     }
     if (m == QStringLiteral("coding.agents"))
         return Response::success(req.id, {{QStringLiteral("devices"), codingInventory(nullptr)}});

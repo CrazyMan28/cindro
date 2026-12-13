@@ -2276,7 +2276,10 @@ public:
     void announceJob(const QString &jobId);
     QString talkerWorkerPreamble(const QString &sid);
     void checkJobBudgets();
-    bool cancelJob(const QString &jobId, const QString &reason, QString *error);
+    // false (and *error) only for an unknown job. *wasActive: whether it was
+    // still running and so really got cancelled (a job that already ended keeps
+    // its state; only a lingering worker is tidied up).
+    bool cancelJob(const QString &jobId, const QString &reason, QString *error, bool *wasActive = nullptr);
     void deliverJobInbox(const QString &jobId);
     void failJob(const QString &jobId, const QString &error);
     // A job's worker session was stopped (cancelSession): end its job.

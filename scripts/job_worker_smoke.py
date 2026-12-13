@@ -221,6 +221,16 @@ async def run(daemon):
         wh = await history(desktop, worker)
         ok(any("Blue" in m.get("text", "") for m in messages(wh, "user")), "the worker received the answer as a turn")
 
+        # --- Stop on a job that already ended says so, and changes nothing
+        late = await desktop.call("jobs.cancel", {"id": second})
+        ok("__error__" not in late, "Stop on an ended job is not an error (it is what Stop wanted)", late)
+        ok(late.get("cancelled") is False and late.get("state") == "done" and late.get("id") == second,
+           "jobs.cancel on a finished job says it was not cancelled and that it is done", late)
+        row = await job(desktop, second)
+        ok(row["state"] == "done" and not row["active"], "a finished job stays done after a late Stop", row)
+        missing = await desktop.call("jobs.cancel", {"id": "no-such-job"})
+        ok(missing.get("__error__", {}).get("code") == "not_found", "Stop on an unknown job is still not_found", missing)
+
         # --- cancel stops the worker for good
         text, err = await call_tool(auth, "start_job", {"title": "Long task", "instructions": "Take your time."})
         third = json.loads(text)["job_id"]
