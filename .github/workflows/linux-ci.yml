@@ -200,8 +200,9 @@ jobs:
           python3 scripts/operator_gate_async_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/approval_binding_smoke.py --jarvisd build/daemon/jarvisd
           # Emergency stop from the phone kills hung providers (a codex app-server that
-          # never answers), denies pending asks, and survives a restart.
-          python3 scripts/emergency_stop_smoke.py --jarvisd build/daemon/jarvisd
+          # never answers), denies pending asks, and survives a restart. Its E44.05 hook
+          # check needs the bubblewrap hook sandbox, which container root cannot create.
+          runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/emergency_stop_smoke.py --jarvisd build/daemon/jarvisd
 
       - name: Security interface rendering, layouts and interactions
         env:
