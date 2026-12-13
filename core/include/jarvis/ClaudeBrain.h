@@ -123,8 +123,15 @@ public:
     // The error shown when the CLI process ends without a result. A process
     // killed by signal N arrives either as a CrashExit (exitCode == N) or, when
     // a wrapper reports it (bubblewrap, the server guard, a shell), as a normal
-    // exit with code 128 + N.
-    static QString exitMessage(int exitCode, QProcess::ExitStatus status);
+    // exit with code 128 + N. `posix` is false on Windows, where neither form
+    // carries a signal (Qt's kill() there is CrashExit 0xF291).
+    static QString exitMessage(int exitCode, QProcess::ExitStatus status,
+#ifdef Q_OS_UNIX
+                               bool posix = true
+#else
+                               bool posix = false
+#endif
+    );
 
 private slots:
     void onReadyReadStdout();

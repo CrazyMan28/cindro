@@ -62,23 +62,46 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
 
     // Pure mapping.
-    const QString wrapped = ClaudeBrain::exitMessage(139, QProcess::NormalExit);
+    const QString wrapped = ClaudeBrain::exitMessage(139, QProcess::NormalExit, true);
     check(wrapped.startsWith(QStringLiteral("Claude crashed (signal 11).")), "exit 139 -> signal 11: " + wrapped);
     check(!wrapped.contains(QStringLiteral("139")), "no raw exit code: " + wrapped);
     check(wrapped.contains(QStringLiteral("claude --version")), "a crash names a next step: " + wrapped);
-    const QString direct = ClaudeBrain::exitMessage(11, QProcess::CrashExit);
+    // Plain words: chat rows are plain text, so no Markdown backticks, and the
+    // diagnostic comes after the plain advice.
+    check(!wrapped.contains(QLatin1Char('`')), "no backticks in a plain-text row: " + wrapped);
+    check(!wrapped.contains(QStringLiteral("Node.js")) && !wrapped.contains(QStringLiteral("sandbox")),
+          "no runtime jargon: " + wrapped);
+    check(wrapped.indexOf(QStringLiteral("Try again")) >= 0 &&
+              wrapped.indexOf(QStringLiteral("Try again")) < wrapped.indexOf(QStringLiteral("claude --version")),
+          "the plain advice comes before the diagnostic: " + wrapped);
+    const QString direct = ClaudeBrain::exitMessage(11, QProcess::CrashExit, true);
     check(direct.startsWith(QStringLiteral("Claude crashed (signal 11).")), "CrashExit 11 -> signal 11: " + direct);
-    const QString illegal = ClaudeBrain::exitMessage(132, QProcess::NormalExit);
+    const QString illegal = ClaudeBrain::exitMessage(132, QProcess::NormalExit, true);
     check(illegal.startsWith(QStringLiteral("Claude crashed (signal 4).")), "exit 132 -> signal 4: " + illegal);
-    const QString stopped = ClaudeBrain::exitMessage(143, QProcess::NormalExit);
+    const QString stopped = ClaudeBrain::exitMessage(143, QProcess::NormalExit, true);
     check(stopped.startsWith(QStringLiteral("Claude was stopped (signal 15)")), "exit 143 is a stop, not a crash: " + stopped);
-    const QString killed = ClaudeBrain::exitMessage(9, QProcess::CrashExit);
+    const QString killed = ClaudeBrain::exitMessage(9, QProcess::CrashExit, true);
     check(killed.startsWith(QStringLiteral("Claude was stopped (signal 9)")) && killed.contains(QStringLiteral("memory")),
           "SIGKILL mentions memory: " + killed);
-    check(ClaudeBrain::exitMessage(1, QProcess::NormalExit) == QStringLiteral("claude exited with code 1"),
-          "an ordinary failure keeps its exit code");
-    check(ClaudeBrain::exitMessage(127, QProcess::NormalExit) == QStringLiteral("claude exited with code 127"),
-          "127 (command not found) is not a signal");
+    const QString ordinary = ClaudeBrain::exitMessage(1, QProcess::NormalExit, true);
+    check(ordinary == QStringLiteral("Claude stopped with an error (code 1). Try again."),
+          "an ordinary failure keeps its exit code, in plain words: " + ordinary);
+    const QString notFound = ClaudeBrain::exitMessage(127, QProcess::NormalExit, true);
+    check(notFound == QStringLiteral("Claude stopped with an error (code 127). Try again."),
+          "127 (command not found) is not a signal: " + notFound);
+    const QString huge = ClaudeBrain::exitMessage(200, QProcess::CrashExit, true);
+    check(huge.startsWith(QStringLiteral("Claude crashed.")) && !huge.contains(QStringLiteral("signal")),
+          "a crash code outside 1..64 is not a signal: " + huge);
+
+    // Windows: Qt reports QProcess::kill() as CrashExit 0xF291 (62097), and
+    // exit codes there are never 128 + a signal.
+    const QString windowsKill = ClaudeBrain::exitMessage(0xF291, QProcess::CrashExit, false);
+    check(windowsKill.startsWith(QStringLiteral("Claude crashed.")) && !windowsKill.contains(QStringLiteral("signal")) &&
+              !windowsKill.contains(QStringLiteral("62097")) && !windowsKill.contains(QStringLiteral("claude-guard")),
+          "Windows kill code is no signal and has no Linux hint: " + windowsKill);
+    const QString windowsExit = ClaudeBrain::exitMessage(139, QProcess::NormalExit, false);
+    check(windowsExit == QStringLiteral("Claude stopped with an error (code 139). Try again."),
+          "Windows exit 139 is an exit code, not 128 + 11: " + windowsExit);
 
     // Real processes through the real onFinished path.
     QTemporaryDir dir;
@@ -89,7 +112,7 @@ int main(int argc, char **argv)
     check(viaSignal.size() == 1 && viaSignal.value(0).startsWith(QStringLiteral("Claude crashed (signal 11).")),
           "a real SIGSEGV reads as a crash: " + viaSignal.join(QStringLiteral(" | ")));
     const QStringList plain = turnErrors(dir, QStringLiteral("fails"), "exit 3");
-    check(plain == QStringList{QStringLiteral("claude exited with code 3")},
+    check(plain == QStringList{QStringLiteral("Claude stopped with an error (code 3). Try again.")},
           "a plain failure is unchanged: " + plain.join(QStringLiteral(" | ")));
 
     if (failures == 0)

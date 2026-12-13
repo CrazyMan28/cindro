@@ -87,6 +87,22 @@ QString runWrapped(const WorkspaceProcess &scope, const QString &program, const 
     return out;
 }
 
+// The sources of every read-only mount wrap() adds for `program`.
+QStringList readOnlyMounts(const WorkspaceProcess &scope, const QString &program)
+{
+    QString wrapped = program;
+    QStringList command;
+    QString error;
+    QProcess process;
+    if (!scope.wrap(process, wrapped, command, {}, &error))
+        return {QStringLiteral("wrap failed: ") + error};
+    QStringList sources;
+    for (int i = 0; i + 1 < command.size(); ++i)
+        if (command.at(i) == QStringLiteral("--ro-bind"))
+            sources << command.at(i + 1);
+    return sources;
+}
+
 // I4: a worker CLI must find what it really needs inside the sandbox, and
 // nothing else from the user's home.
 int cliLayouts(const QString &state, const QString &workspace)
@@ -166,6 +182,64 @@ int cliLayouts(const QString &state, const QString &workspace)
                     "no mount covers the whole home directory"))
             return 1;
     }
+
+    // Only the CLI's own npm package is mounted whole. A wrapper script beside
+    // some other package.json (a personal JS project that may hold a .env)
+    // mounts only itself.
+    const QString tools = home + QStringLiteral("/tools");
+    if (!writeFile(tools + QStringLiteral("/bin/claude"), "#!/bin/sh\necho tools-ok\n", true) ||
+        !writeFile(tools + QStringLiteral("/package.json"), "{\"name\":\"my-tools\",\"private\":true}") ||
+        !writeFile(tools + QStringLiteral("/.env"), "TOKEN=never-mount-this\n"))
+        return 1;
+    if (!expect(WorkspaceProcess::cliRuntimePaths(tools + QStringLiteral("/bin/claude"), opt) ==
+                    QStringList{tools + QStringLiteral("/bin/claude")},
+                "a wrapper beside a non-Claude package.json mounts only itself"))
+        return 1;
+    // An installed npm package (directly under node_modules) is a package,
+    // whatever its name.
+    const QString wrapperPackage = prefix + QStringLiteral("/lib/node_modules/claude-wrapper");
+    if (!writeFile(wrapperPackage + QStringLiteral("/bin/run.js"), "#!/bin/sh\necho wrapper-ok\n", true) ||
+        !writeFile(wrapperPackage + QStringLiteral("/package.json"), "{\"name\":\"claude-wrapper\"}"))
+        return 1;
+    if (!expect(WorkspaceProcess::cliRuntimePaths(wrapperPackage + QStringLiteral("/bin/run.js"), opt)
+                    .contains(wrapperPackage),
+                "an installed npm package is mounted whole"))
+        return 1;
+
+    // $HOME behind a symlink (Fedora Silverblue and friends: /home -> /var/home):
+    // the CLI path is resolved, so $HOME must be too, or the whole home is
+    // mounted. Even a Claude Code package.json in $HOME never widens to it.
+    const QString realHomes = root.filePath(QStringLiteral("var/home"));
+    const QString linkedHomes = root.filePath(QStringLiteral("home-link"));
+    const QString realHome = realHomes + QStringLiteral("/u");
+    if (!QDir().mkpath(realHome) || !QFile::link(realHomes, linkedHomes) ||
+        !writeFile(realHome + QStringLiteral("/bin/claude"), "#!/bin/sh\necho home-ok\n", true) ||
+        !writeFile(realHome + QStringLiteral("/package.json"), "{\"name\":\"@anthropic-ai/claude-code\"}"))
+        return 1;
+    qputenv("HOME", (linkedHomes + QStringLiteral("/u")).toUtf8());
+    const QStringList linked = WorkspaceProcess::cliRuntimePaths(realHome + QStringLiteral("/bin/claude"), opt);
+    qputenv("HOME", home.toUtf8());
+    if (!expect(linked == QStringList{realHome + QStringLiteral("/bin/claude")},
+                "a symlinked $HOME is never mounted"))
+        return 1;
+
+    // A CLI package that holds the worker's own state (or workspace) is never
+    // mounted whole: only the CLI file is.
+    const QString holder = root.filePath(QStringLiteral("agent/node_modules/@anthropic-ai/claude-code"));
+    const QString heldState = holder + QStringLiteral("/state");
+    if (!writeFile(holder + QStringLiteral("/cli.js"), "#!/bin/sh\necho held-ok\n", true) ||
+        !writeFile(holder + QStringLiteral("/package.json"), "{\"name\":\"@anthropic-ai/claude-code\"}") ||
+        !QDir().mkpath(heldState))
+        return 1;
+    const WorkspaceProcess holding{workspace, QFileInfo(heldState).canonicalFilePath(), false};
+    const QStringList heldMounts = readOnlyMounts(holding, holder + QStringLiteral("/cli.js"));
+    if (!expect(!heldMounts.contains(QFileInfo(holder).canonicalFilePath()),
+                "a package that holds the worker state is not mounted whole") ||
+        !expect(heldMounts.contains(QFileInfo(holder + QStringLiteral("/cli.js")).canonicalFilePath()),
+                "the CLI file itself is still mounted") ||
+        !expect(runWrapped(holding, holder + QStringLiteral("/cli.js"), {}) == QStringLiteral("held-ok"),
+                "the CLI still runs"))
+        return 1;
     return 0;
 }
 } // namespace

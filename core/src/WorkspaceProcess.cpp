@@ -7,6 +7,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QStandardPaths>
 
 #ifdef Q_OS_LINUX
@@ -31,6 +33,33 @@ QStringList WorkspaceProcess::attachments(const QStringList &images, const QStri
     }
     return allowed;
 }
+
+namespace {
+// True when mounting `mount` would expose `path` (the same directory or one
+// inside it).
+bool covers(const QString &mount, const QString &path)
+{
+    return !path.isEmpty() && !mount.isEmpty() &&
+        (path == mount || mount == QStringLiteral("/") || path.startsWith(mount + QLatin1Char('/')));
+}
+
+// An installed npm package (<...>/node_modules/[@scope/]name) or Claude Code's
+// own package. A package.json elsewhere is somebody's project, not the CLI.
+bool isCliPackage(const QDir &dir)
+{
+    const QString parent = QFileInfo(dir.absolutePath()).dir().dirName();
+    if (parent == QStringLiteral("node_modules"))
+        return true;
+    if (parent.startsWith(QLatin1Char('@')) &&
+        QFileInfo(QFileInfo(dir.absolutePath()).absolutePath()).dir().dirName() == QStringLiteral("node_modules"))
+        return true;
+    QFile manifest(dir.filePath(QStringLiteral("package.json")));
+    if (!manifest.open(QIODevice::ReadOnly))
+        return false;
+    return QJsonDocument::fromJson(manifest.read(1 << 20)).object().value(QStringLiteral("name")).toString() ==
+        QStringLiteral("@anthropic-ai/claude-code");
+}
+} // namespace
 
 QStringList WorkspaceProcess::cliRuntimePaths(const QString &canonical, const QString &optRoot)
 {
@@ -60,16 +89,19 @@ QStringList WorkspaceProcess::cliRuntimePaths(const QString &canonical, const QS
 
     // A script, e.g. npm's lib/node_modules/@anthropic-ai/claude-code/cli.js:
     // it loads files beside it (vendor/ripgrep, yoga.wasm), so mount its npm
-    // package root. Never the home directory, an ancestor of it or "/".
-    const QString home = QDir::homePath();
+    // package root, and only a real package (see isCliPackage). Never the home
+    // directory, an ancestor of it or "/". The CLI path is resolved, so $HOME is
+    // compared resolved too (Silverblue's /home -> /var/home) as well as as set.
+    const QString homeAsSet = QDir::homePath();
+    const QString home = QFileInfo(homeAsSet).canonicalFilePath();
     QDir dir = QFileInfo(canonical).dir();
-    for (int depth = 0; depth < 3; ++depth) {
+    for (int depth = 0; depth < 3 && !home.isEmpty(); ++depth) {
         const QString path = dir.absolutePath();
-        if (path == QStringLiteral("/") || path == home || home.startsWith(path + QLatin1Char('/')) ||
-            dir.dirName() == QStringLiteral("node_modules"))
+        if (covers(path, home) || covers(path, homeAsSet) || dir.dirName() == QStringLiteral("node_modules"))
             break;
         if (QFileInfo(dir.filePath(QStringLiteral("package.json"))).isFile()) {
-            paths = QStringList{path};
+            if (isCliPackage(dir))
+                paths = QStringList{path};
             break;
         }
         if (!dir.cdUp())
@@ -153,8 +185,25 @@ bool WorkspaceProcess::wrap(QProcess &process, QString &program, QStringList &ar
                                 QStringLiteral("/etc/ca-certificates"), QStringLiteral("/etc/passwd"),
                                 QStringLiteral("/etc/group")})
         readMount(path);
-    for (const QString &path : cliRuntimePaths(canonical))
+    // Never mount a CLI directory that would also expose the worker's own
+    // state, its workspace, Cindro's data or the home directory: fall back to
+    // the CLI file alone.
+    const QStringList protectedPaths{directory, privateState, gitCommonDir, gitWorktreeDir,
+                                     QFileInfo(dataDir()).canonicalFilePath(), QDir::homePath(),
+                                     QFileInfo(QDir::homePath()).canonicalFilePath()};
+    bool cliMounted = false;
+    for (const QString &path : cliRuntimePaths(canonical)) {
+        const QString source = QFileInfo(path).canonicalFilePath();
+        bool exposes = false;
+        for (const QString &kept : protectedPaths)
+            exposes = exposes || covers(path, kept) || covers(source, kept);
+        if (exposes)
+            continue;
         readMount(path);
+        cliMounted = cliMounted || covers(source, canonical);
+    }
+    if (!cliMounted)
+        readMount(canonical);
     auto pins = std::shared_ptr<QList<int>>(new QList<int>, [](QList<int> *fds) {
         for (int fd : *fds)
             ::close(fd);

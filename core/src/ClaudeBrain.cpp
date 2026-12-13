@@ -553,21 +553,24 @@ void ClaudeBrain::drainBuffer(bool flushIncomplete)
     }
 }
 
-QString ClaudeBrain::exitMessage(int exitCode, QProcess::ExitStatus status)
+QString ClaudeBrain::exitMessage(int exitCode, QProcess::ExitStatus status, bool posix)
 {
-    // Qt reports a signal death as CrashExit with exitCode = the signal. A
-    // wrapper that waits for the CLI (bubblewrap for scoped workers, the
-    // cindro-core guard, a shell) reports it as a normal exit of 128 + N.
+    // On Linux, Qt reports a signal death as CrashExit with exitCode = the
+    // signal. A wrapper that waits for the CLI (bubblewrap for scoped workers,
+    // the cindro-core guard, a shell) reports it as a normal exit of 128 + N.
+    // Windows has neither: its CrashExit codes (0xF291 for kill()) and exit
+    // codes are never signal numbers.
     int signal = 0;
-    if (status == QProcess::CrashExit)
+    if (posix && status == QProcess::CrashExit && exitCode >= 1 && exitCode <= 64)
         signal = exitCode;
-    else if (exitCode > 128 && exitCode <= 128 + 64)
+    else if (posix && status == QProcess::NormalExit && exitCode > 128 && exitCode <= 128 + 64)
         signal = exitCode - 128;
+    const QString check = QStringLiteral("If it keeps happening, ask whoever set up that computer to check that "
+                                         "claude --version runs there");
     if (signal <= 0) {
         if (status == QProcess::CrashExit)
-            return QStringLiteral("Claude crashed. Try again; if it keeps happening, check that "
-                                  "`claude --version` runs on that computer.");
-        return QStringLiteral("claude exited with code ") + QString::number(exitCode);
+            return QStringLiteral("Claude crashed. Try again. ") + check + QLatin1Char('.');
+        return QStringLiteral("Claude stopped with an error (code %1). Try again.").arg(exitCode);
     }
     const QString number = QString::number(signal);
     switch (signal) {
@@ -581,10 +584,11 @@ QString ClaudeBrain::exitMessage(int exitCode, QProcess::ExitStatus status)
     default:
         break;
     }
-    return QStringLiteral("Claude crashed (signal %1). Claude Code, or the Node.js it runs on, doesn't work "
-                          "on this computer (for example a build its CPU can't run), or a file it needs is "
-                          "missing from its sandbox. Check that `claude --version` runs there (on Cindro Core: "
-                          "`/opt/cindro/bin/claude-guard --self-test`), then try again.").arg(number);
+    // A crash in the CLI or its runtime: typically a build the CPU can't run,
+    // or a file missing from a scoped worker's sandbox.
+    return QStringLiteral("Claude crashed (signal %1). Claude Code may not work on this computer, or something "
+                          "it needs is missing. Try again. ").arg(number) +
+        check + QStringLiteral(" (on Cindro Core: /opt/cindro/bin/claude-guard --self-test).");
 }
 
 void ClaudeBrain::onFinished(int exitCode, QProcess::ExitStatus status)
