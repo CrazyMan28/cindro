@@ -42,6 +42,21 @@ describe("harness proxy", () => {
     again.destroy();
   });
 
+  it("down() cuts every connection and refuses new ones until up()", async () => {
+    proxy = await startProxy(await startEcho());
+    const s = await open(proxy.port);
+    const closed = new Promise<void>((r) => s.once("close", () => { r(); }));
+    proxy.down();
+    await closed;
+    const refused = await open(proxy.port);
+    await new Promise<void>((r) => refused.once("close", () => { r(); }));
+    expect(proxy.connections()).toBe(0);
+    proxy.up();
+    const again = await open(proxy.port);
+    await expect(reply(again, "back")).resolves.toBe("back");
+    again.destroy();
+  });
+
   it("url() points at the control socket through the proxy", async () => {
     proxy = await startProxy(await startEcho());
     expect(proxy.url("/control/ws")).toBe(`ws://127.0.0.1:${String(proxy.port)}/control/ws`);

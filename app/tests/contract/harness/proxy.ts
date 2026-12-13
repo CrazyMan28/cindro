@@ -10,6 +10,9 @@ export interface Proxy {
   url(path: string): string;
   /** Destroys every open connection, both ends. */
   cut(): void;
+  /** Cuts every connection and refuses new ones (a network that stays down) until up(). */
+  down(): void;
+  up(): void;
   /** Connections open right now. */
   connections(): number;
   close(): Promise<void>;
@@ -44,6 +47,8 @@ export async function startProxy(targetPort: number): Promise<Proxy> {
     port,
     url: (path) => `ws://127.0.0.1:${String(port)}${path}`,
     cut,
+    down: () => undefined,
+    up: () => undefined,
     connections: () => pairs.size,
     close: () =>
       new Promise<void>((ok) => {

@@ -45,7 +45,13 @@ function withId(text: string, id: number): string {
   return JSON.stringify({ ...f, id });
 }
 
-export async function startCassetteDaemon(cassette: Cassette, opts: { port?: number } = {}): Promise<CassetteDaemon> {
+export interface CassetteDaemonOpts {
+  port?: number;
+  /** How long a recorded reply may wait on an earlier request that has not come. */
+  stallMs?: number;
+}
+
+export async function startCassetteDaemon(cassette: Cassette, opts: CassetteDaemonOpts = {}): Promise<CassetteDaemon> {
   const mismatches: string[] = [];
   const wss = new WebSocketServer({ host: "127.0.0.1", port: opts.port ?? 0 });
   await new Promise<void>((r) => wss.once("listening", () => { r(); }));

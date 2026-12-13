@@ -2,13 +2,13 @@
  * F07: the live harness checks itself — start, ping, teardown, its logs on failure — and a
  * scripted mock brain drives a real api session turn through jarvisd.
  */
-import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import "../../src/protocol/contractA/methods/core";
 import { WsLink } from "../../src/protocol/link/WsLink";
-import { startJarvisd } from "./harness/jarvisd";
+import { jarvisdPath, startJarvisd } from "./harness/jarvisd";
 import { startMockBrain } from "./harness/mockBrain";
 import { apiChat, history, untilEvents } from "./harness/session";
 
@@ -50,6 +50,49 @@ describe("live harness", () => {
     } finally {
       await d.stop();
     }
+  }, 120_000);
+
+  it("kill() and stop() end the daemon's whole process group, and launches leak no file handles (F06)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cindro-wrap-"));
+    const bin = join(dir, "jarvisd");
+    // A wrapper that leaves a child behind in the daemon's process group, then becomes jarvisd.
+    writeFileSync(bin, '#!/bin/sh\nsleep 300 &\necho $! > "$HOME/child.pid"\nexec "$CINDRO_REAL_JARVISD" "$@"\n');
+    chmodSync(bin, 0o755);
+    const fds = () => readdirSync("/proc/self/fd").length;
+    const before = fds();
+    const d = await startJarvisd({ bin, env: { CINDRO_REAL_JARVISD: jarvisdPath() } });
+    const child = () => Number(readFileSync(join(d.home, "child.pid"), "utf8").trim());
+    try {
+      const first = child();
+      expect(alive(first)).toBe(true);
+      await d.kill();
+      expect(alive(first)).toBe(false);
+      await d.restart();
+      const second = child();
+      expect(alive(second)).toBe(true);
+      await d.stop();
+      expect(alive(second)).toBe(false);
+      expect(fds()).toBeLessThanOrEqual(before);
+    } finally {
+      await d.stop();
+    }
+  }, 120_000);
+
+  it("a restart() that fails keeps HOME for the post-mortem; stop() still removes it (F06)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cindro-wrap-"));
+    const bin = join(dir, "jarvisd");
+    writeFileSync(bin, '#!/bin/sh\n[ -f "$HOME/fail-next" ] && { echo "refusing to start again" >&2; exit 3; }\nexec "$CINDRO_REAL_JARVISD" "$@"\n');
+    chmodSync(bin, 0o755);
+    const d = await startJarvisd({ bin, env: { CINDRO_REAL_JARVISD: jarvisdPath() } });
+    try {
+      writeFileSync(join(d.home, "fail-next"), "");
+      await expect(d.restart()).rejects.toThrow(/refusing to start again|exit code 3/);
+      expect(existsSync(d.home)).toBe(true);
+      expect(d.log()).toMatch(/refusing to start again/);
+    } finally {
+      await d.stop();
+    }
+    expect(existsSync(d.home)).toBe(false);
   }, 120_000);
 
   it("fails fast with the daemon's own output and exit code when it dies at start", async () => {
