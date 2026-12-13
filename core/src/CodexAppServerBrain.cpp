@@ -269,6 +269,17 @@ void CodexAppServerBrain::accountRequest(const QString &method, const QJsonObjec
     request(method, params);
 }
 
+void CodexAppServerBrain::stopAppServer()
+{
+    if (!m_proc)
+        return;
+    m_proc->kill();
+    // finished() -> processStopped() runs here, so nothing is written to the
+    // dying process and the next accountRequest starts a fresh one.
+    if (m_proc)
+        m_proc->waitForFinished(3000);
+}
+
 void CodexAppServerBrain::send(const QString &text, const QStringList &images)
 {
     m_queuedText = text;

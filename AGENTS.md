@@ -2612,13 +2612,26 @@ worker session in between. The server never runs these CLIs.
   click, the Models page plus the onboarding chat, or desktop plus phone therefore showed codes that could never sign
   anyone in ("code not valid").
 - **The daemon now keeps one sign-in** (`m_chatgptLogin`, `m_chatgptLoginStarting` in `ControlServerIntel.cpp`):
-  while a device code is live (Codex polls 15 min; handed out until 1 min before) every `auth.chatgpt.login` gets
-  that same reply (plus `expiresAt`, ms); callers during the start's network round trip join it. Completion,
-  `auth.chatgpt.cancel`, logout and the account app-server exiting (`CodexAppServerBrain::appServerStopped`) end it;
-  on exit the daemon broadcasts `auth.chatgpt.login {loginId, success: false, error}` so clients drop the dead code.
-- **Desktop shows only a live code:** `ModelSettings.js` `chatgptLogin(current, result, error)` (IntelligencePage,
-  OnboardingChat). Events about an older loginId leave the shown code alone.
-- **Verify:** `scripts/chatgpt_device_code_smoke.py` (real jarvisd, fake app-server that behaves like codex-cli),
-  ctest `chatgpt_login_qml`. To run the REAL codex app-server offline, point `HTTPS_PROXY` at a local CONNECT proxy
+  while a device code is live (Codex polls 15 min; handed out until 3 min before, `CINDRO_CHATGPT_CODE_REUSE_MS`
+  overrides the 12 min for tests) every `auth.chatgpt.login` gets that same reply (plus `expiresAt`, ms); callers
+  during the start's network round trip join it. `{fresh: true}` ("Get a new code") skips reuse; each new code is
+  broadcast as `auth.chatgpt.login` to every client (desktop and phones), and the old loginId's "not completed"
+  event is broadcast but not notified (`m_chatgptReplaced`). Completion, `auth.chatgpt.cancel`, logout and the
+  account app-server exiting (`CodexAppServerBrain::appServerStopped`) end it; on exit the daemon broadcasts
+  `auth.chatgpt.login {loginId, success: false, error}` so clients drop the dead code.
+- **A hung start cannot block sign-in:** after 30 s (`CINDRO_CHATGPT_START_TIMEOUT_MS`) every waiter gets
+  "ChatGPT did not answer. Check the internet connection and try again." and the account app-server is killed
+  (`CodexAppServerBrain::stopAppServer`); the next login starts a new one. Failure text is plain
+  (`plainChatgptLoginError`: "That code expired. Press Get a new code.", "Sign-in stopped. Press Get a new code.");
+  Codex's raw message rides along in `detail` and the audit log.
+- **Desktop shows only a live code:** `ModelSettings.js` `chatgptLogin(current, result, error)` (returns the SAME
+  object when the event is about another loginId), `chatgptLoginExpired`, `chatgptSignInUrl` (https only), used by
+  IntelligencePage and OnboardingChat. Both show "Get a new code" (fresh) beside the code and after a failure.
+- **Android mirrors it:** `ui/brains/ChatgptLogin.kt` (`next`/`status`/`expired`/`signInUrl`, JUnit
+  `ChatgptLoginTest`) drives both `BrainsScreen` and `ExecutiveOnboardingScreen`; both collect
+  `repo.modelEvents` for `auth.chatgpt.login`, drop the code on disconnect, and offer "Get a new code".
+- **Verify:** `scripts/chatgpt_device_code_smoke.py` (real jarvisd, fake app-server that behaves like codex-cli;
+  covers the phone via DeviceServer, the reuse window and a start that never answers), ctest `chatgpt_login_qml`,
+  `desktop/tests/test_chatgpt_signin.py` (PySide, loads the real OnboardingChat.qml). To run the REAL codex app-server offline, point `HTTPS_PROXY` at a local CONNECT proxy
   that serves auth.openai.com (`/api/accounts/deviceauth/usercode`, `/deviceauth/token`, `/oauth/token`) and
   chatgpt.com (`/backend-api/wham/accounts/check`) with a test CA in `CODEX_CA_CERTIFICATE`.

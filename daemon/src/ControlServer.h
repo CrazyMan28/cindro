@@ -2403,9 +2403,15 @@ private:
     // code another click, page or phone already shows would never complete.
     // While a code is live every client gets that same code.
     QJsonObject m_chatgptLogin;     // live device-code login (+ expiresAt), or {}
+    qint64 m_chatgptLoginReuseUntil = 0; // hand the live code out until then
     QString m_chatgptLoginStarting; // login type of the account/login/start in flight
+    QTimer *m_chatgptStartTimer = nullptr; // a hung start fails its callers
+    QSet<QString> m_chatgptReplaced; // loginIds Codex dropped for a newer code
     bool chatgptLoginLive() const;
+    void startChatgptLogin(const QString &type);
+    void finishChatgptLoginStart(const QJsonObject &result, const QString &error);
     void endChatgptLogin(const QString &loginId, const QString &error);
+    static QString plainChatgptLoginError(const QString &raw);
     // In-app Claude Code sign-in on a Core server: claude-guard --login-session
     // runs `claude setup-token` on a PTY; the URL and the resulting token are
     // read from its output (the token is stored by the guard, never kept).

@@ -156,3 +156,16 @@ function chatgptLogin(current, result, error) {
         return {}
     return current
 }
+
+// A code whose poll window has passed (the daemon's expiresAt, ms) is dead even
+// when its end event was missed.
+function chatgptLoginExpired(login, nowMs) {
+    const at = (login || {}).expiresAt || 0
+    return at > 0 && nowMs >= at
+}
+
+// Only an https verification page may be opened.
+function chatgptSignInUrl(login) {
+    const url = (login || {}).verificationUrl || ""
+    return /^https:\/\//.test(url) ? url : ""
+}

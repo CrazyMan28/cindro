@@ -27,6 +27,34 @@ TestCase {
 
     function test_anOlderSignInEndingKeepsTheLiveCode() {
         compare(Models.chatgptLogin(live, {loginId: "L1", success: false, error: "Login was not completed"}, ""), live)
+        // The pages tell "ended" from "unchanged" by identity (next !== shown).
+        verify(Models.chatgptLogin(live, {loginId: "L1", success: false, error: "Login was not completed"}, "") === live)
+    }
+
+    function test_aNewCodeBroadcastReplacesTheShownOne() {
+        // The daemon broadcasts every new code to all clients.
+        const next = {loginId: "L3", userCode: "ZZ99-YY888", verificationUrl: "https://auth.openai.com/codex/device"}
+        compare(Models.chatgptLogin(live, next, "").userCode, "ZZ99-YY888")
+    }
+
+    function test_anRpcErrorWhileACodeIsShownClearsIt() {
+        const next = Models.chatgptLogin(live, {}, "ChatGPT did not answer. Check the internet connection and try again.")
+        compare(next, ({}))
+        verify(next !== live)
+    }
+
+    function test_aCodePastItsExpiryIsNotShown() {
+        verify(!Models.chatgptLoginExpired(live, 1000))
+        verify(!Models.chatgptLoginExpired({loginId: "L2", userCode: "X", expiresAt: 5000}, 4999))
+        verify(Models.chatgptLoginExpired({loginId: "L2", userCode: "X", expiresAt: 5000}, 5000))
+        verify(!Models.chatgptLoginExpired({}, 99999999))
+    }
+
+    function test_onlyHttpsSignInPagesOpen() {
+        verify(Models.chatgptSignInUrl(live) === "https://auth.openai.com/codex/device")
+        compare(Models.chatgptSignInUrl({verificationUrl: "file:///etc/passwd"}), "")
+        compare(Models.chatgptSignInUrl({verificationUrl: "smb://host/share"}), "")
+        compare(Models.chatgptSignInUrl({}), "")
     }
 
     function test_signOutOrFailedStartShowsNoCode() {

@@ -21,6 +21,13 @@ login/src/device_code_auth.rs):
   6. if the app-server dies mid-login, clients are told the code is dead and
      the next sign-in starts a fresh one that works
   7. a code Codex gave up on (15 min timeout) is never handed out again
+  8. the daemon itself stops handing out a code near the end of Codex's poll
+     window, even when no completion arrives (CINDRO_CHATGPT_CODE_REUSE_MS)
+  9. a start Codex never answers fails with a plain error after a timeout
+     (CINDRO_CHATGPT_START_TIMEOUT_MS) instead of blocking sign-in forever
+ 10. the phone (Contract C device socket) gets the same code and the events;
+     a new code reaches every client; "Get a new code" (fresh: true) replaces
+     the live one
 
     env -u PYTHONPATH python3 scripts/chatgpt_device_code_smoke.py --jarvisd build/daemon/jarvisd
 """
@@ -34,7 +41,7 @@ import signal
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from smoke_lib import FAKE_CODEX_ECHO, Daemon, control, find_jarvisd, finish, ok, wait_for  # noqa: E402
+from smoke_lib import FAKE_CODEX_ECHO, Daemon, control, find_jarvisd, finish, ok, pair_device, wait_for  # noqa: E402
 
 # The verification page and code format the real CLI prints (device_code_auth.rs).
 FAKE_APP_SERVER = r'''
@@ -76,6 +83,10 @@ def poll(login_id, code, cancel):
         time.sleep(0.05)
 
 def login_start(mid):
+    hang_flag = os.path.join(home, "hung_once")
+    if os.environ.get("FAKE_LOGIN_HANG") and not os.path.exists(hang_flag):
+        open(hang_flag, "w").close()
+        return  # the usercode POST never answers (blackholed network)
     time.sleep(0.4)  # POST auth.openai.com/api/accounts/deviceauth/usercode
     code = "".join(random.choice(string.ascii_uppercase + string.digits) for _ in range(4)) + "-" + \
            "".join(random.choice(string.ascii_uppercase + string.digits) for _ in range(5))
@@ -156,6 +167,13 @@ def login_events(c) -> list[dict]:
     return [e.get("data") or {} for e in c.events if e.get("event") == "auth.chatgpt.login"]
 
 
+def got_code(c, code: str) -> bool:
+    return any(e.get("userCode") == code for e in login_events(c))
+
+
+STOPPED = "Sign-in stopped. Press Get a new code."
+
+
 async def signed_in(c) -> bool:
     return (await c.call("auth.chatgpt.status", {})).get("signed_in") is True
 
@@ -182,11 +200,21 @@ async def smoke(d):
     ok(len(starts(d)) == 1 and starts(d)[-1]["userCode"] == a.get("userCode"),
        "…Codex is still waiting for exactly that code", starts(d))
 
+    # 2b. the phone, over the Contract C device socket
+    phone, _, _, _ = await pair_device(d, desk, "Pixel")
+    pc = await phone.call("auth.chatgpt.login", {"device": True})
+    ok(pc.get("userCode") == a.get("userCode") and pc.get("loginId") == a.get("loginId"),
+       "the phone gets the same live code", pc)
+    ok(len(starts(d)) == 1, "…without a second Codex start", starts(d))
+
     # 3. the user types the code they were shown
     enter_code(d, a.get("userCode", "?"))
     ok(await wait_for(lambda: signed_in(desk), 10), "entering the shown code signs in")
     ok(any(e.get("success") is True and e.get("loginId") == a.get("loginId") for e in login_events(desk)),
        "…and every client hears the sign-in completed", login_events(desk))
+    ok(await wait_for(lambda: any(e.get("success") is True and e.get("loginId") == a.get("loginId")
+                                  for e in login_events(phone)), 5),
+       "…the phone too", login_events(phone))
 
     # 4. sign out, sign in again: a fresh code, not the finished one
     await desk.call("auth.chatgpt.logout", {})
@@ -194,6 +222,16 @@ async def smoke(d):
     e = await desk.call("auth.chatgpt.login", {"device": True})
     ok(e.get("userCode") and e.get("userCode") != a.get("userCode") and e.get("loginId") != a.get("loginId"),
        "a new sign-in after sign-out gets a fresh code", e)
+    ok(await wait_for(lambda: got_code(other, e.get("userCode")) and got_code(phone, e.get("userCode")), 5),
+       "…and the new code reaches every client, the phone included", [login_events(other)[-1:], login_events(phone)[-1:]])
+
+    # 4b. "Get a new code": fresh replaces the live code
+    n = await phone.call("auth.chatgpt.login", {"device": True, "fresh": True})
+    ok(n.get("userCode") and n.get("userCode") != e.get("userCode"), "Get a new code (fresh) gives a new code", n)
+    ok(await wait_for(lambda: got_code(desk, n.get("userCode")), 5), "…which every client is shown", login_events(desk)[-2:])
+    again = await desk.call("auth.chatgpt.login", {"device": True})
+    ok(again.get("userCode") == n.get("userCode"), "…and is the one handed out from then on", again)
+    e = n
 
     # 5. Cancel, then sign in again
     r = await desk.call("auth.chatgpt.cancel", {"login_id": e.get("loginId")})
@@ -207,7 +245,10 @@ async def smoke(d):
     os.kill(pid, signal.SIGKILL)
     dead = await wait_for(lambda: [x for x in login_events(desk)[seen:]
                                    if x.get("loginId") == f.get("loginId") and x.get("success") is False], 5)
-    ok(bool(dead), "clients are told the shown code died with the app-server", login_events(desk)[seen:])
+    ok(bool(dead) and dead[0].get("error") == STOPPED, "clients are told, in plain words, that the code stopped",
+       login_events(desk)[seen:])
+    ok(await wait_for(lambda: any(x.get("loginId") == f.get("loginId") and x.get("success") is False
+                                  for x in login_events(phone)), 5), "…the phone too")
     g = await desk.call("auth.chatgpt.login", {"device": True})
     ok(g.get("userCode") and g.get("userCode") != f.get("userCode"), "…and the next sign-in starts a fresh one", g)
     enter_code(d, g.get("userCode", "?"))
@@ -226,6 +267,36 @@ async def expiry(d):
     ok(b.get("userCode") and b.get("userCode") != a.get("userCode"), "an expired code is never handed out again", b)
     enter_code(d, b.get("userCode", "?"))
     ok(await wait_for(lambda: signed_in(desk), 10), "…the fresh one signs in")
+
+
+async def reuse_window(d):
+    """No completion ever arrives: the daemon's own cut-off must retire the code."""
+    desk = await control(d)
+    a = await desk.call("auth.chatgpt.login", {"device": True})
+    b = await desk.call("auth.chatgpt.login", {"device": True})
+    ok(a.get("userCode") and b.get("userCode") == a.get("userCode"), "inside the window the live code is reused", [a, b])
+    await asyncio.sleep(2.0)
+    c = await desk.call("auth.chatgpt.login", {"device": True})
+    ok(c.get("userCode") and c.get("userCode") != a.get("userCode"),
+       "past the reuse window the daemon starts a fresh code, even with no completion event", c)
+    enter_code(d, c.get("userCode", "?"))
+    ok(await wait_for(lambda: signed_in(desk), 10), "…which signs in")
+
+
+async def hung_start(d):
+    desk = await control(d)
+    t0 = asyncio.get_running_loop().time()
+    a, b = await asyncio.gather(desk.call("auth.chatgpt.login", {"device": True}),
+                                desk.call("auth.chatgpt.login", {"device": True}))
+    took = asyncio.get_running_loop().time() - t0
+    ok(err(a) == "chatgpt" and err(b) == "chatgpt" and took < 10,
+       "a start Codex never answers fails every caller after the timeout", [a, b, round(took, 1)])
+    msg = (a.get("__error__") or {}).get("message", "")
+    ok("try again" in msg.lower() and "codex" not in msg.lower(), "…in plain words", msg)
+    c = await desk.call("auth.chatgpt.login", {"device": True})
+    ok(bool(c.get("userCode")), "…and the next sign-in works", c)
+    enter_code(d, c.get("userCode", "?"))
+    ok(await wait_for(lambda: signed_in(desk), 10), "…and signs in")
 
 
 def main():
@@ -255,7 +326,12 @@ def main():
         d1 = await run("chatgpt-code-", smoke)
         finish_one(d1)
         print("-- Codex gives up after its timeout (shortened to 2 s)")
-        return await run("chatgpt-code-ttl-", expiry, {"FAKE_DEVICE_CODE_TTL": "2"})
+        finish_one(await run("chatgpt-code-ttl-", expiry, {"FAKE_DEVICE_CODE_TTL": "2"}))
+        print("-- the daemon's own reuse cut-off (shortened to 1.5 s), Codex never completes")
+        finish_one(await run("chatgpt-code-reuse-", reuse_window, {"CINDRO_CHATGPT_CODE_REUSE_MS": "1500"}))
+        print("-- a start Codex never answers (start timeout shortened to 1.5 s)")
+        return await run("chatgpt-code-hang-", hung_start,
+                         {"FAKE_LOGIN_HANG": "1", "CINDRO_CHATGPT_START_TIMEOUT_MS": "1500"})
 
     def finish_one(d):
         d.stop()
