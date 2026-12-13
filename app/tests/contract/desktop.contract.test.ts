@@ -35,6 +35,9 @@ describe("desktop watching against live jarvisd", () => {
     const w = await link.call("desktop.watch", { session_id: sid, mode: "thumb", width: 320 });
     expect(w.watch_id).toMatch(/^[0-9a-f-]{36}$/);
     expect(w).toMatchObject({ mode: "thumb", width: 320, frame_format: "jpeg", transport: "binary" });
+    // A thumbnail watch on a session with no agent desktop is made anyway, answering up:false;
+    // Core starts sending when the desktop comes up.
+    if (process.env.CINDRO_AGENT_DESKTOP !== "1") expect(w.up).toBe(false);
     await expect(link.call("desktop.unwatch", { watch_id: w.watch_id })).resolves.toEqual({ removed: true });
     await expect(link.call("desktop.unwatch", { watch_id: w.watch_id })).resolves.toEqual({ removed: false });
   });
