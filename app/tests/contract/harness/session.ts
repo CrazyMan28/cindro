@@ -13,7 +13,10 @@ export const RECOVERY_PIN = "482913";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Every admin event a link has seen since apiChat (or the first wait), so none is missed. */
+/**
+ * The admin events a link has seen since apiChat (or the first wait) and no wait has taken yet,
+ * so none is missed and none is handed out twice.
+ */
 const seen = new WeakMap<CoreLink, CoreEvent[]>();
 function record(link: CoreLink): CoreEvent[] {
   let list = seen.get(link);
@@ -61,7 +64,10 @@ export async function untilCalled<T>(fn: () => Promise<T>, pred: (r: T) => boole
 export const untilEvents = (link: CoreLink, sid: string, pred: (evs: SessionEv[]) => boolean, ms: number) =>
   untilCalled(() => history(link, sid), pred, ms);
 
-/** The first admin event `name` whose data satisfies `pred`, seen before or after this call. */
+/**
+ * The oldest admin event `name` whose data satisfies `pred`, seen before or after this call and
+ * not yet taken by an earlier wait. It is taken: the next wait for `name` gets a newer event.
+ */
 export async function untilEvent(
   link: CoreLink,
   name: string,
@@ -71,8 +77,11 @@ export async function untilEvent(
   const events = record(link);
   const end = Date.now() + ms;
   for (;;) {
-    const hit = events.find((e) => e.event === name && pred((e.data ?? {}) as Record<string, unknown>));
-    if (hit) return (hit.data ?? {}) as Record<string, unknown>;
+    const at = events.findIndex((e) => e.event === name && pred((e.data ?? {}) as Record<string, unknown>));
+    if (at >= 0) {
+      const [hit] = events.splice(at, 1);
+      return (hit?.data ?? {}) as Record<string, unknown>;
+    }
     if (Date.now() > end) {
       throw new Error(`no ${name} within ${String(ms)} ms; saw: ${events.map((e) => e.event).join(", ") || "nothing"}`);
     }

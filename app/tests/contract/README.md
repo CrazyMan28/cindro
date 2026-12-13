@@ -13,22 +13,35 @@ The shared helpers live here too: `link-conformance.ts` (the suite every CoreLin
 
 ## F07 harness pieces
 
-- `harness/jarvisd.ts`: `startJarvisd({bin?, mockBrain?, env?})` gives `{url, pid, adminToken, …, log(), kill(), restart(), stop()}`.
-  It waits for the key files and the listening port; a daemon that dies at start fails at once with
-  its exit code and log. `kill()` ends Core at once (as a crash would) and keeps its HOME, ports and
-  keys; `restart()` starts the same Core again on them and waits until it listens (a failed restart
-  keeps HOME for the post-mortem). `stop()` ends the process and removes its HOME. Signals go to the
-  daemon's whole process group, and each launch's log handle is closed in the test process.
+- `harness/jarvisd.ts`: `startJarvisd({bin?, mockBrain?, env?, logDir?})` gives `{url, pid, adminToken, …, log(), kill(), restart(), stop({failed?})}`;
+  `withJarvisd(opts, fn)` stops it after `fn` and keeps the log when `fn` throws. The daemon gets an
+  allowlisted env and stub `claude`/`codex` first on PATH (no real model, no runner secrets), runs in
+  its own process group, and is checked to be the listener on its port (new ports if not). A daemon
+  that dies at start fails at once with its exit code and log. `kill()` ends Core and its process
+  group at once (as a crash would) and keeps its HOME, ports and keys; `restart()` starts the same
+  Core again on them, with the same env and inert PATH, and waits until it listens and answers our
+  ping (`pid` is then the new one; a failed restart keeps HOME for the post-mortem). `stop()` ends
+  the process group and removes HOME. Each launch's log handle is closed in the test process.
+  Shared values: `../vectors/harness.json` (the Rust starter reads it too).
+- `harness/failures.ts`: `trackFailures()` for suites that start jarvisd in `beforeAll`, so
+  `stop({failed})` keeps the log in `app/test-results/jarvisd` (CI uploads it).
 - `harness/mockBrain.ts`: `startMockBrain(steps)`, a scripted OpenAI-compatible model. Point jarvisd
   at it with `startJarvisd({mockBrain})` (Core reads `JARVIS_API_BASE_URL`, loopback only).
 - `harness/session.ts`: `apiChat` (the Cindro talker chat on the api brain), `history`,
-  `untilEvents`, `untilEvent`, `untilCalled`, `allowWithPin`.
+  `untilEvents`, `untilEvent` (each event handed out once), `untilCalled`, `allowWithPin`.
 - `turn.contract.test.ts`: one full scripted turn (ask_user → answer → start_job → order_propose
   approval allowed with the PIN → order active → reply).
-- `../fake-daemon/`: `recorder.ts` (a recording proxy), `cassette.ts` (format and redaction),
-  `server.ts` (replays a cassette, matching each request by method and params and re-addressing replies to the client's ids, so order-tolerant and not byte for byte; it refuses anything it never saw, and a reply stalled behind a recorded request that never comes is reported and closed with 1011 after `stallMs`) and `record.ts`.
-  Record with `JARVISD=… bun run cassettes:record [name]`; serve one with
+- `../fake-daemon/`: `recorder.ts` (a recording proxy, frames tagged by connection), `cassette.ts`
+  (format and redaction), `server.ts` (replays a cassette per connection, matching each call by
+  method and params and re-addressing replies to the client's ids; Core's frames go out in recorded
+  order, so independent calls may come in another order but a reply waits for the call it follows;
+  it refuses anything it never saw, and a reply stalled behind a recorded call that never comes is
+  reported and closed with 1011 after `stallMs`), `record.ts` and `drift.ts`.
+  Record with `JARVISD=… bun run cassettes:record [name]`; check for drift with
+  `JARVISD=… bun run cassettes:drift [name]`; serve one with
   `bun run fake-daemon --cassette <name>.json [--port N]`.
+- The harness's own tests run without jarvisd, against a stand-in daemon:
+  `../unit/harness/` (env, lifecycle, ports, logs, mock brain, session) and `../unit/fake-daemon/`.
 
 ## F06 outbox and resume
 
