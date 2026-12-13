@@ -1,5 +1,6 @@
 import { ESLint } from "eslint";
 import { resolve } from "node:path";
+import tseslint from "typescript-eslint";
 import { describe, expect, it } from "vitest";
 
 const APP = resolve(__dirname, "../../../..");
@@ -20,7 +21,9 @@ const SEEDED: Record<string, { file: string; code: string }> = {
 };
 
 describe("eslint-plugin-cindro is on in the app config", () => {
-  const eslint = new ESLint({ cwd: APP });
+  // Seeds are text, not project files, so type-aware rules are switched off; the cindro
+  // rules and their severities still come from the real config.
+  const eslint = new ESLint({ cwd: APP, overrideConfig: tseslint.configs.disableTypeChecked });
   for (const [rule, seed] of Object.entries(SEEDED)) {
     it(`a seeded ${rule} violation fails lint`, async () => {
       const [result] = await eslint.lintText(seed.code, { filePath: resolve(APP, seed.file) });

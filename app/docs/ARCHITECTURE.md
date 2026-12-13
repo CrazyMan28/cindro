@@ -102,8 +102,9 @@ app/
     visual/          *.visual.spec.ts (screenshots)
   tools/
     method-inventory.ts   (greps daemon dispatch, diffs against FEATURES.md)
-    lint-rules/           eslint-plugin-cindro (empty-state-action, glossary-copy, no-faint-on-raised,
-                          no-secret-log, one-primary-per-card, no-raw-ids-in-simple)
+    lint-rules/           eslint-plugin-cindro (no-raw-style-values, empty-state-action, glossary-copy,
+                          no-faint-on-raised, no-secret-log, one-primary-per-card, no-raw-ids-in-simple,
+                          no-raw-motion-values, no-link-in-components)
 ```
 
 `design/gen_tokens.py` gains `--target web` (writes `app/src/design/tokens.{css,ts}`) and `--check`.

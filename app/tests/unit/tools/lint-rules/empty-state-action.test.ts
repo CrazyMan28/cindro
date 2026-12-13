@@ -9,6 +9,8 @@ tester.run("cindro/empty-state-action", rule, {
     { code: '<ErrorState title="Couldn\'t load" action={retry} />', filename: f },
     { code: "<EmptyState {...props} />", filename: f },
     { code: "<Other />", filename: f },
+    // Tests may render one without an action to check the type error.
+    { code: '<EmptyState title="x" />', filename: `${SRC}/ui/EmptyState.test.tsx` },
   ],
   invalid: [
     { code: '<EmptyState title="Nothing here" />', filename: f, errors: [{ messageId: "missing" }] },
