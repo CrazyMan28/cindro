@@ -1,0 +1,77 @@
+/**
+ * F08: events win over polling (ARCHITECTURE 5.2): each Core event invalidates the queries it
+ * changes; a reconnect refetches what is on screen; nothing polls while connected.
+ */
+import { QueryClient } from "@tanstack/react-query";
+import { describe, expect, it } from "vitest";
+import type { CoreEvent, LinkState } from "../protocol/link/CoreLink";
+import { createQueryClient } from "./client";
+import { attachInvalidation, INVALIDATION, invalidationFor } from "./invalidation";
+import { qk } from "./keys";
+
+describe("event → query keys", () => {
+  it.each([
+    ["devices.changed", [qk.devices()]],
+    ["policy.changed", [qk.policy()]],
+    ["models.changed", [qk.models()]],
+    ["memory.changed", [qk.memory()]],
+    ["bots.changed", [qk.bots()]],
+    ["ui.prefs.changed", [qk.prefs()]],
+    ["workspace.roots.changed", [qk.workspace()]],
+    ["job.changed", [qk.jobs()]],
+  ] as const)("%s", (event, keys) => {
+    expect(invalidationFor(event)).toEqual(keys);
+  });
+
+  it("an event with no queries invalidates nothing", () => {
+    expect(invalidationFor("session.event")).toEqual([]);
+    expect(invalidationFor("space.weather")).toEqual([]);
+  });
+
+  it("only names events Core sends (daemon/src broadcastAdminEvent)", () => {
+    const core = new Set(["action.updated", "approval.requested", "approval.resolved", "auth.chatgpt.login", "auth.claude.login", "auth.health", "bots.changed", "coding.changed", "coding.install", "context.compacted", "context.meter", "desktop.changed", "devices.changed", "inbox.delivered", "inbox.delivery.held", "inbox.message", "job.changed", "memory.changed", "mode.changed", "models.changed", "notes.changed", "notify.event", "onboarding.changed", "phone.call.changed", "phone.calls.settings.changed", "policy.changed", "proactive.changed", "profile.changed", "profile.test.result", "question.asked", "question.resolved", "security.configuration_applied", "ui.prefs.changed", "usage.chatgpt.limits", "workspace.changed", "workspace.conflict.detected", "workspace.folders.changed", "workspace.roots.changed"]);
+    for (const name of Object.keys(INVALIDATION)) expect(core.has(name), name).toBe(true);
+  });
+});
+
+describe("attachInvalidation", () => {
+  function fakeLink() {
+    const ev = new Set<(e: CoreEvent) => void>();
+    const st = new Set<(s: LinkState) => void>();
+    return {
+      link: {
+        onEvent: (fn: (e: CoreEvent) => void) => { ev.add(fn); return () => { ev.delete(fn); }; },
+        onState: (fn: (s: LinkState) => void) => { st.add(fn); return () => { st.delete(fn); }; },
+      },
+      emit: (e: CoreEvent) => { for (const f of ev) f(e); },
+      state: (s: LinkState) => { for (const f of st) f(s); },
+      listeners: () => ev.size + st.size,
+    };
+  }
+
+  it("invalidates on events and refetches everything after a reconnect, not on the first connect", async () => {
+    const client = new QueryClient();
+    const calls: unknown[] = [];
+    client.invalidateQueries = ((filters?: { queryKey?: unknown }) => { calls.push(filters?.queryKey ?? "all"); return Promise.resolve(); }) as QueryClient["invalidateQueries"];
+    const f = fakeLink();
+    const off = attachInvalidation(f.link, client);
+    f.emit({ event: "devices.changed", data: {} });
+    f.emit({ event: "session.event", data: {} });
+    f.state("connected");
+    f.state("offline");
+    f.state("connected");
+    await Promise.resolve();
+    expect(calls).toEqual([qk.devices(), "all"]);
+    off();
+    expect(f.listeners()).toBe(0);
+  });
+});
+
+describe("query client defaults", () => {
+  it("never polls and never refetches on focus: events drive it", () => {
+    const q = createQueryClient().getDefaultOptions().queries;
+    expect(q?.refetchInterval).toBe(false);
+    expect(q?.refetchOnWindowFocus).toBe(false);
+    expect(q?.staleTime).toBe(Infinity);
+  });
+});
