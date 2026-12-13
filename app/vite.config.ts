@@ -2,6 +2,7 @@ import react from "@vitejs/plugin-react";
 import { vanillaExtractPlugin } from "@vanilla-extract/vite-plugin";
 import { defineConfig } from "vitest/config";
 import { browserCsp, tauriSecurity } from "./tools/csp.ts";
+import { fontPreload } from "./tools/font-preload.ts";
 import { projects } from "./vitest.workspace.ts";
 
 // Set by the Tauri CLI when it runs `beforeDevCommand` for a mobile target.
@@ -11,7 +12,7 @@ const tauriPlatform = process.env.TAURI_ENV_PLATFORM;
 const tauriDebug = Boolean(process.env.TAURI_ENV_DEBUG);
 
 export default defineConfig({
-  plugins: [react(), vanillaExtractPlugin()],
+  plugins: [react(), vanillaExtractPlugin(), fontPreload()],
   // Keep Tauri CLI output visible next to Vite's.
   clearScreen: false,
   server: {

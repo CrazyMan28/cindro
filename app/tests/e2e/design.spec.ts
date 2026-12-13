@@ -4,9 +4,9 @@ import { type Page, expect, test } from "@playwright/test";
 const css = (page: Page, sel: string, prop: string, pseudo?: string) =>
   page.evaluate(
     ([s, p, ps]) => {
-      const el = document.querySelector(s ?? "");
-      if (!el) throw new Error(`no ${s ?? ""}`);
-      return getComputedStyle(el, ps).getPropertyValue(p ?? "");
+      const el = document.querySelector(s);
+      if (!el) throw new Error(`no ${s}`);
+      return getComputedStyle(el, ps).getPropertyValue(p);
     },
     [sel, prop, pseudo] as const,
   );
@@ -22,7 +22,9 @@ async function gallery(page: Page) {
 
 /** Start the hold's ring animation without timing a real press. */
 const holding = (page: Page) =>
-  page.evaluate((sel) => document.querySelector(sel)?.setAttribute("data-holding", "true"), holdButton);
+  page.evaluate((sel) => {
+    document.querySelector(sel)?.setAttribute("data-holding", "true");
+  }, holdButton);
 
 test.describe("theme", () => {
   test("dark is the default with no ?theme (BRIEF §1.1)", async ({ page }) => {
@@ -41,7 +43,9 @@ test.describe("motion (MOTION.md §2)", () => {
 
   test("reduced motion from the Cindro setting: every move is a short fade, the hold ring keeps its 600 ms", async ({ page }) => {
     await gallery(page);
-    await page.evaluate(() => document.documentElement.setAttribute("data-motion", "reduced"));
+    await page.evaluate(() => {
+      document.documentElement.setAttribute("data-motion", "reduced");
+    });
     expect(await css(page, primary, "transition-property")).toBe("opacity");
     expect(await css(page, primary, "transition-duration")).toBe("0.12s");
     await holding(page);

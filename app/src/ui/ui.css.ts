@@ -17,7 +17,7 @@ const press = {
     `transform ${vars.duration.tap} ${vars.curve.out}`,
     `background-color ${vars.duration.tap} ${vars.curve.out}`,
     `color ${vars.duration.tap} ${vars.curve.out}`,
-    `box-shadow ${vars.duration.card} ${vars.curve.out}`,
+    `box-shadow ${vars.duration.tap} ${vars.curve.out}`,
   ].join(", "),
   selectors: {
     "&:focus-visible": focusRing,
@@ -123,7 +123,11 @@ export const holdRing = style({
   strokeDasharray: "100",
   strokeDashoffset: "100",
   selectors: {
-    [`${hold}[data-holding="true"] &`]: { animation: `${fill} ${vars.duration.hold} linear forwards` },
+    [`${hold}[data-holding="true"] &`]: {
+      animation: `${fill} ${vars.duration.hold} linear forwards`,
+      // Outranks the global reduced-motion rule: the ring must fill exactly when the hold commits.
+      animationDuration: `${vars.duration.hold} !important`,
+    },
   },
 });
 
@@ -143,7 +147,7 @@ export const toggle = style({
   // The off state's 3:1 edge (WCAG 1.4.11); on and pending fill the track instead.
   boxShadow: `inset 0 0 0 ${vars.size.hairline} ${vars.color.controlLine}`,
   cursor: "pointer",
-  transition: `background-color ${vars.duration.card} ${vars.curve.out}`,
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}, box-shadow ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
     '&[data-state="on"]': { background: vars.semantic.verified, boxShadow: "none" },
     '&[data-state="pending"]': {
@@ -160,7 +164,7 @@ export const toggle = style({
       borderRadius: vars.radius.pill,
       background: vars.color.knob,
       boxShadow: vars.elevation.e1.shadow,
-      transition: `transform ${vars.duration.card} ${vars.curve.out}`,
+      transition: `transform ${vars.duration.tap} ${vars.curve.out}`,
     },
     '&[data-state="on"]::after': { transform: `translateX(${vars.size.knobTravel})` },
     '&[data-state="pending"]::after': { transform: `translateX(${vars.size.knobPending})` },
@@ -224,6 +228,13 @@ export const laneItem = style({
   },
 });
 export const glyph = style({ width: vars.size.glyph, textAlign: "center" });
+
+/** Reduced motion's countdown next to the label ("Hold · 0.4 s", DESIGN §7.5). */
+export const holdCount = style({
+  fontSize: vars.type.timer.size,
+  fontWeight: vars.type.timer.weight,
+  fontVariantNumeric: vars.type.timer.numeric,
+});
 
 export const srOnly = style({
   position: "absolute",
