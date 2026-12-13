@@ -228,6 +228,22 @@ export const laneItem = style({
   },
 });
 export const glyph = style({ width: vars.size.glyph, textAlign: "center" });
+/** The next step's empty ring, drawn in CSS ("◌" is not in the bundled Inter subset). */
+export const glyphRing = style([
+  glyph,
+  {
+    selectors: {
+      "&::before": {
+        content: "",
+        display: "inline-block",
+        width: vars.size.dot,
+        height: vars.size.dot,
+        border: `${vars.size.dotLine} solid currentColor`,
+        borderRadius: vars.radius.pill,
+      },
+    },
+  },
+]);
 
 /** Reduced motion's countdown next to the label ("Hold · 0.4 s", DESIGN §7.5). */
 export const holdCount = style({

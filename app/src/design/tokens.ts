@@ -165,6 +165,8 @@ export const tokens = {
   "holdStroke": 3.5,
   "skeletonBar": 14,
   "glyph": 16,
+  "dot": 8,
+  "dotLine": 1.5,
   "measure": 320,
   "page": 760,
   "focus": 2,

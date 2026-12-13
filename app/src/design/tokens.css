@@ -98,6 +98,8 @@
   --size-hold-stroke: 3.5px;
   --size-skeleton-bar: 14px;
   --size-glyph: 16px;
+  --size-dot: 8px;
+  --size-dot-line: 1.5px;
   --size-measure: 320px;
   --size-page: 760px;
   --size-focus: 2px;
