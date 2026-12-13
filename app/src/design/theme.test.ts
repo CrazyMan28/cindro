@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { applyTheme } from "./applyTheme";
+import { applyTheme, initialTheme } from "./applyTheme";
 import { vars } from "./theme.css";
 import { tokens } from "./tokens";
 
@@ -65,5 +65,20 @@ describe("applyTheme", () => {
       applyTheme(t, document);
       expect(document.documentElement.dataset.theme).toBe(t);
     }
+  });
+});
+
+describe("initialTheme (BRIEF §1.1: dark is the default)", () => {
+  it("is dark when there is no ?theme and no saved choice", () => {
+    expect(initialTheme("")).toBe("dark");
+    expect(initialTheme("?gallery")).toBe("dark");
+    expect(initialTheme("?theme=bogus")).toBe("dark");
+  });
+  it("takes ?theme first, then the saved choice", () => {
+    expect(initialTheme("?theme=light")).toBe("light");
+    expect(initialTheme("?theme=system")).toBe("system");
+    expect(initialTheme("", "light")).toBe("light");
+    expect(initialTheme("?theme=dark", "light")).toBe("dark");
+    expect(initialTheme("", "nonsense")).toBe("dark");
   });
 });
