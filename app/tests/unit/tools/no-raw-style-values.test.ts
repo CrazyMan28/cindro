@@ -23,6 +23,9 @@ tester.run("cindro/no-raw-style-values", rule, {
     // Ordinary text is fine.
     { code: 'export const s = "Ready in a moment";', filename: "/repo/app/src/face/Face.tsx" },
     { code: "export const r = /^cubic-bezier\\((.*)\\)$/;", filename: "/repo/app/src/face/faceMath.test.ts" },
+    // Every cindro rule skips tests: they assert on raw values.
+    { code: 'export const c = "#ff00aa";', filename: "/repo/app/src/ui/Button.test.tsx" },
+    { code: 'export const d = "250ms";', filename: "C:\\repo\\app\\src\\ui\\Button.test.tsx" },
   ],
   invalid: [
     { code: CURVE, filename: "/repo/app/src/face/face.css.ts", errors: [{ messageId: "curve" }] },
