@@ -33,6 +33,70 @@ export const activity = {
   done: "Done",
 } as const;
 
+/** The frame (PLAN F09, BRIEF §3): the bars, the ask bar, STOP, the Cindro face and the pill. */
+export const shell = {
+  mainNav: "Main",
+  home: "Home",
+  team: "Team",
+  inbox: "Inbox",
+  inboxNeedsYou: (n: number) => `Inbox, ${String(n)} needs you`,
+  ask: "Ask",
+  askPlaceholder: "Ask or tell Cindro anything",
+  stop: "STOP",
+  cindro: "Cindro",
+  close: "Close",
+  connection: "Connection",
+  connected: "Connected",
+  connecting: "Connecting…",
+  reconnecting: "Reconnecting…",
+  reconnectingIn: (s: number) => `Reconnecting in ${String(s)} s`,
+  waiting: (n: number) => ` · ${String(n)} waiting`,
+  retryNow: "Retry now",
+  keyRefused: "Key not accepted",
+  repair: "Repair",
+  blocked: "Blocked by Cindro Core",
+  pairAgain: "Pair again",
+  notConnected: "Not connected",
+  connect: "Connect",
+  stopped: "Stopped everything",
+  stopFailed: "Couldn't stop. Try again.",
+  side: { title: "Now", empty: "Live work and what each bot is doing show up here." },
+  working: (n: number) => (n === 1 ? "1 bot working" : `${String(n)} bots working`),
+  sheetTiles: {
+    you: { title: "You", hint: "Name, voice, theme, quiet hours" },
+    connected: { title: "Connected", hint: "Accounts, tools, devices, phone" },
+    safety: { title: "Safety", hint: "What bots can do alone, the vault, STOP" },
+    about: { title: "About", hint: "Usage, updates, backups" },
+  },
+} as const;
+
+/** The places (PLAN F09): frames M1 fills in. */
+export const pages = {
+  home: {
+    title: "Today",
+    lede: "What needs you, what's happening and what's next.",
+    sections: [
+      { title: "Needs you", empty: "Nothing needs you right now." },
+      { title: "Happening now", empty: "No work running." },
+      { title: "Coming up", empty: "Nothing scheduled." },
+    ],
+  },
+  team: { title: "Team", lede: "Your bots, what each one is doing, and their chats." },
+  bot: { title: "Bot", lede: "This bot's chat, its work and its settings." },
+  chat: { title: "Chat", lede: "A side chat with this bot." },
+  task: { title: "Task", lede: "Watch the work up close." },
+  inbox: {
+    title: "Inbox",
+    segments: {
+      "needs-you": "What is waiting for your OK or an answer.",
+      updates: "What finished and what changed.",
+      messages: "Messages from your bots.",
+    },
+  },
+  setup: { title: "Set up Cindro", lede: "Let's get Cindro ready." },
+  connect: { title: "Connect to Cindro Core", lede: "Pair this app with Cindro Core on your computer." },
+} as const;
+
 /**
  * Contract A error codes in plain words (FEATURES X3, DESIGN §5): what happened, why, and the
  * one fix the user can take. `ErrorState` shows `what` / `why` / `fix`.

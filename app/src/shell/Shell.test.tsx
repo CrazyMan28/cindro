@@ -87,11 +87,11 @@ describe("the frame on desktop", () => {
   it("the Cindro face opens the sheet; Esc closes it and never stops work", async () => {
     const { c, history } = renderApp();
     fireEvent.click(await screen.findByRole("button", { name: "Cindro" }));
-    await waitFor(() => { expect(history.location.search).toMatchObject({ sheet: "you" }); });
+    await waitFor(() => { expect(history.location.search).toContain("sheet=you"); });
     expect(screen.getByRole("dialog", { name: "Cindro" })).toBeInTheDocument();
     act(() => { fireEvent.keyDown(window, { key: "Escape" }); });
     await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
-    expect(history.location.search).not.toHaveProperty("sheet");
+    expect(history.location.search).not.toContain("sheet");
     act(() => { fireEvent.keyDown(window, { key: "Escape" }); });
     expect(c.seen("emergency.stop")).toHaveLength(0);
     expect(c.seen("session.cancel")).toHaveLength(0);

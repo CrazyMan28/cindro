@@ -18,12 +18,15 @@ test.describe("app smoke", () => {
 
     const response = await page.goto("/");
     expect(response?.ok()).toBe(true);
-    // The preview serves the app's production CSP, so a violation shows up as a console error.
-    expect(response?.headers()["content-security-policy"]).toBe(browserCsp(tauriSecurity().csp));
+    // The preview serves the app's production CSP (plus loopback sockets, as the e2e build is a
+    // VITE_DEV_LINK build, F09), so a violation shows up as a console error.
+    expect(response?.headers()["content-security-policy"]).toBe(browserCsp(tauriSecurity().csp, { devLink: true }));
 
     await expect(page).toHaveTitle("Cindro");
     await expect(page.getByRole("main")).toBeVisible();
-    await expect(page.getByRole("heading", { level: 1, name: "Cindro" })).toBeVisible();
+    // F09: "/" lands on Home inside the frame.
+    await expect(page).toHaveURL(/\/home$/);
+    await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
 
     // Let late module errors (lazy chunks, effects) surface before asserting.
     await page.waitForLoadState("networkidle");

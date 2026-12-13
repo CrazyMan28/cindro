@@ -1,7 +1,9 @@
+import "./protocol/zodConfig";
 import { StrictMode, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
 import { applyTheme, initialTheme } from "./design/applyTheme";
+import { browserLinkEnv, createLink } from "./services/linkFactory";
 import "./design/global.css";
 import "./design/tokens.css";
 
@@ -12,6 +14,9 @@ if (!container) {
 
 const params = new URLSearchParams(window.location.search);
 applyTheme(initialTheme(window.location.search));
+
+// Read (and wipe) the dev-link fragment before the router sees the URL.
+const link = createLink(browserLinkEnv());
 
 // Visual stories exist only in the test bundle (VITE_GALLERY=1); release builds drop this branch.
 const Gallery =
@@ -26,7 +31,7 @@ createRoot(container).render(
         <Gallery />
       </Suspense>
     ) : (
-      <App />
+      <App link={link} />
     )}
   </StrictMode>,
 );

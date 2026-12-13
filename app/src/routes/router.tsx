@@ -1,0 +1,78 @@
+/**
+ * The routes (PLAN F09, ARCHITECTURE 5.3), code-based. Overlays live in search params so Back
+ * closes them: ?sheet= (the Cindro sheet), ?ask=, ?panel=, ?card=. Bad places go somewhere sane:
+ * `/` and unknown paths to /home, an unknown task kind to the bot's page, an unknown inbox
+ * segment to Needs you.
+ */
+import { createRootRoute, createRoute, createRouter, Navigate, redirect, type RouterHistory } from "@tanstack/react-router";
+import { Shell } from "../shell/Shell";
+import { BotPage, ChatPage, ConnectPage, HomePage, InboxPage, SetupPage, TaskPage, TeamPage } from "./pages";
+import { inboxSegment, INBOX_SEGMENTS, parseSearch, taskKind } from "./search";
+
+const rootRoute = createRootRoute({
+  validateSearch: (raw: Record<string, unknown>) => parseSearch(raw),
+  component: Shell,
+  notFoundComponent: () => <Navigate to="/home" replace />,
+});
+
+const indexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  beforeLoad: () => {
+    redirect({ to: "/home", replace: true, throw: true });
+  },
+});
+
+const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: "/home", component: HomePage });
+const teamRoute = createRoute({ getParentRoute: () => rootRoute, path: "/team", component: TeamPage });
+const botRoute = createRoute({ getParentRoute: () => rootRoute, path: "/team/$botId", component: BotPage });
+const chatRoute = createRoute({ getParentRoute: () => rootRoute, path: "/team/$botId/s/$sessionId", component: ChatPage });
+const taskRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/team/$botId/task/$kind",
+  beforeLoad: ({ params }) => {
+    if (!taskKind(params.kind)) redirect({ to: "/team/$botId", params: { botId: params.botId }, replace: true, throw: true });
+  },
+  component: TaskPage,
+});
+const inboxIndexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/inbox",
+  beforeLoad: () => {
+    redirect({ to: "/inbox/$segment", params: { segment: INBOX_SEGMENTS[0] }, replace: true, throw: true });
+  },
+});
+const inboxRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/inbox/$segment",
+  beforeLoad: ({ params }) => {
+    const segment = inboxSegment(params.segment);
+    if (segment !== params.segment) redirect({ to: "/inbox/$segment", params: { segment }, replace: true, throw: true });
+  },
+  component: InboxPage,
+});
+const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: "/setup", component: SetupPage });
+const connectRoute = createRoute({ getParentRoute: () => rootRoute, path: "/connect", component: ConnectPage });
+
+export const routeTree = rootRoute.addChildren([
+  indexRoute,
+  homeRoute,
+  teamRoute,
+  botRoute,
+  chatRoute,
+  taskRoute,
+  inboxIndexRoute,
+  inboxRoute,
+  setupRoute,
+  connectRoute,
+]);
+
+export function createAppRouter(history: RouterHistory) {
+  return createRouter({ routeTree, history, defaultPreload: false });
+}
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: ReturnType<typeof createAppRouter>;
+  }
+}

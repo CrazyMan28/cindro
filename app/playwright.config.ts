@@ -51,7 +51,7 @@ export default defineConfig({
     // instead of silently testing a stale preview or another worktree's app. --bypass-lock:
     // Vite refuses a second preview of one project, but a `bun run preview` left running on
     // 4173 must not block verify; this server is separate and serves the fresh build.
-    command: `VITE_GALLERY=1 bun run build && node_modules/.bin/vite preview --host 127.0.0.1 --port ${PORT} --strictPort --bypass-lock`,
+    command: `VITE_GALLERY=1 VITE_DEV_LINK=1 bun run build && VITE_DEV_LINK=1 node_modules/.bin/vite preview --host 127.0.0.1 --port ${PORT} --strictPort --bypass-lock`,
     url: BASE_URL,
     reuseExistingServer: false,
     timeout: 120_000,

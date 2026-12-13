@@ -111,6 +111,23 @@ export const hold = style([
   },
 ]);
 
+/** The frame's STOP: chip height, red text and edge on the bar's surface; fills red while held. */
+export const holdStop = style({
+  minHeight: vars.size.chip,
+  padding: `0 ${vars.space.s5} 0 ${vars.space.s3}`,
+  gap: vars.space.s2,
+  background: vars.color.redDim,
+  color: vars.color.redText,
+  borderColor: vars.color.red,
+  boxShadow: "none",
+  fontSize: vars.type.buttonSm.size,
+  letterSpacing: vars.type.label.tracking,
+  selectors: {
+    "&:hover": { background: vars.color.red, color: vars.color.inkFg },
+    '&[data-holding="true"]': { background: vars.color.red, color: vars.color.inkFg },
+  },
+});
+
 export const holdRing = style({
   width: vars.size.holdRing,
   height: vars.size.holdRing,

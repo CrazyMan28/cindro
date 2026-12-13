@@ -15,10 +15,12 @@ export interface HoldButtonProps {
   /** Defaults to the `hold` token (600 ms). */
   holdMs?: number;
   children: ReactNode;
+  /** `stop`: the frame's STOP, compact and red-edged so it never reads as a main action. */
+  tone?: "default" | "stop";
 }
 
 /** Commits only after a full press-and-hold; releasing early cancels. A ring fills meanwhile. */
-export function HoldButton({ onHold, holdMs = ms("hold"), children }: HoldButtonProps) {
+export function HoldButton({ onHold, holdMs = ms("hold"), children, tone = "default" }: HoldButtonProps) {
   const id = useId();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tick = useRef<(() => void) | null>(null);
@@ -65,7 +67,8 @@ export function HoldButton({ onHold, holdMs = ms("hold"), children }: HoldButton
   return (
     <button
       type="button"
-      className={s.hold}
+      className={tone === "stop" ? `${s.hold} ${s.holdStop}` : s.hold}
+      data-tone={tone}
       data-holding={holding ? "true" : "false"}
       aria-describedby={id}
       onPointerDown={start}
