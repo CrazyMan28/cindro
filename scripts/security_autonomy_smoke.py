@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from device_provider_smoke import ReferenceProvider, prepare_conversation
 from computer_use_mcp.device_provider import ExecutionJournal, Identity, enroll, serve_connection
 import judge_eval
-from native_capabilities_smoke import PROVIDER, action_outcome, call_raw
+from native_capabilities_smoke import PROVIDER, action_outcome, call_raw, catalog
 from onboarding_smoke import turn, until
 from smoke_lib import Daemon, admin_allow, control, finish, ok
 
@@ -52,6 +52,25 @@ PLANNING_PROVIDER = PROVIDER.replace('        emit(id=rid, result=result)', r'''
                 "text":"must not escape the parent restriction" if denial else "written under the signed parent plan", "revision":before["revision"]}, denied=denial)
             assert denial or changed.get("revision"), changed
             response = "PLAN_CHILD_CONTEXTUAL_DENIED" if denial else "PLAN_CHILD_APPROVAL_INHERITED"
+        if "TALKER_STARTS_JOB" in actual and "[CHAT EVENTS]" not in actual:
+            import os, urllib.request
+            option = next(arg for arg in sys.argv if arg.startswith("mcp_servers.cindro_gateway.url="))
+            request = urllib.request.Request(option.split("=", 1)[1].strip('"'), headers={
+                "Authorization":"Bearer " + os.environ["CINDRO_GATEWAY_TOKEN"], "Content-Type":"application/json"},
+                data=json.dumps({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"start_job",
+                "arguments":{"title":"Shared PC echo", "instructions":"JOB_HOLDS_FOR_DEVICE. Echo on the shared PC."}}}).encode())
+            with urllib.request.urlopen(request, timeout=30) as reply:
+                response = "TALKER_JOB " + json.load(reply)["result"]["content"][0]["text"]
+        if "JOB_HOLDS_FOR_DEVICE" in actual and "Cindro Core event delivery" not in actual:
+            import os, urllib.request
+            option = next(arg for arg in sys.argv if arg.startswith("mcp_servers.cindro_gateway.url="))
+            request = urllib.request.Request(option.split("=", 1)[1].strip('"'), headers={
+                "Authorization":"Bearer " + os.environ["CINDRO_GATEWAY_TOKEN"], "Content-Type":"application/json"},
+                data=json.dumps({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"ask_user",
+                "arguments":{"status":"Holding the job", "question":"Keep waiting?"}}}).encode())
+            with urllib.request.urlopen(request, timeout=30) as reply:
+                json.load(reply)
+            response = "Job held for the device check."
         if "HOLD_PARENT_TASK" in actual:
             import time
             time.sleep(2)
@@ -310,6 +329,58 @@ async def run(daemon):
                             lambda value: not value.get('request_truncated', True))
         assert not reset.get('trusted_user_history'), reset
         ok(True, 'truncated task context survives short steering; Run Everything still runs, Auto asks until an authenticated scope replacement')
+
+        # A job started from an endless talker chat acts for the user turn that
+        # started it (user report: every shared-PowerShell call of a bot's job
+        # stopped with TASK-CONTEXT-INCOMPLETE, and approving did not help).
+        assert (await admin.call('bots.architecture.set', {'id': 'exec', 'architecture': 'talker'}))['architecture'] == 'talker'
+        chat = (await admin.call('bots.standing', {'id': 'exec'}))['session_id']
+        job_id = None
+        try:
+            # One over-budget message makes the chat's own record truncated for good.
+            sent = await admin.call('session.send', {'session_id': chat, 'text': long_request})
+            assert not failure(sent), sent
+            await until(lambda: admin.call('intent.get', {'session_id': chat}),
+                        lambda value: value.get('trusted_user_request', '').startswith('Inspect the fixture. Context'))
+            asked = 'TALKER_STARTS_JOB Please echo ordinary values on my shared PC.'
+            async def chat_jobs():
+                return (await admin.call('jobs.list', {'session_id': chat}))['jobs']
+            before_jobs = {item['id'] for item in await chat_jobs()}
+            sent = await admin.call('session.send', {'session_id': chat, 'text': asked})
+            assert not failure(sent), sent
+            talker = await until(lambda: admin.call('intent.get', {'session_id': chat}),
+                                 lambda value: value.get('trusted_user_request') == asked)
+            assert talker['request_truncated'], talker
+            started = await until(chat_jobs, lambda jobs: any(item['id'] not in before_jobs for item in jobs), timeout=30)
+            job_id = next(item['id'] for item in started if item['id'] not in before_jobs)
+            held = (await until(lambda: admin.call('jobs.get', {'id': job_id}),
+                                lambda reply: reply['job']['state'] != 'running', timeout=60))['job']
+            assert held['state'] == 'needs_input', held
+            worker = held['worker_session_id']
+            signed = await admin.call('intent.get', {'session_id': worker})
+            ok(signed['trusted_user_request'] == asked and not signed['request_truncated'] and
+               signed['parent_intent'] == talker['intent_id'] and signed['authorization_active'],
+               "the job's signed intent is the user turn that started it, complete, while the chat's own record stays truncated",
+               {key: signed.get(key) for key in ('trusted_user_request', 'request_truncated', 'authorization_active')})
+            assert not failure(await admin.call('policy.mode.set', {'mode': 'Auto'}))
+            wauth = await admin.call('mcp.gateway.token', {'session_id': worker})
+            echo = next(name for name in await catalog(wauth) if name.endswith('__echo'))
+            before_calls, before_execution = len(calls), provider.executions
+            action = await call_raw(wauth, echo, {'status': 'Echoing on the shared PC', 'value': 'allowed'})
+            ran = isinstance(action, dict) and action.get('status') != 'awaiting_approval' and not action.get('approval_id')
+            if ran:
+                ran = (await action_outcome(admin, action['action_id']))['status'] == 'completed' and \
+                    len(calls) == before_calls + 1 and provider.executions == before_execution + 1 and \
+                    calls[-1]['intent']['trusted_user_request'] == asked and not calls[-1]['intent']['request_truncated']
+            elif isinstance(action, dict) and action.get('action_id'):
+                await admin.call('action.cancel', {'action_id': action['action_id']})
+            ok(ran, 'the job runs a shared device tool in Auto through the reviewer, without TASK-CONTEXT-INCOMPLETE',
+               action if not ran else echo)
+        finally:
+            if job_id:
+                await admin.call('jobs.cancel', {'id': job_id})
+            await admin.call('bots.architecture.set', {'id': 'exec', 'architecture': 'classic'})
+            await admin.call('policy.mode.set', {'mode': 'Run Everything'})
 
         await admin.call('grants.set_agent', {'agent': 'exec', 'group': f'device.{device_id}', 'mode': 'n'})
         inventory = await call_raw(auth, 'remote__list_devices')

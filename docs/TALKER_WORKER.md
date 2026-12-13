@@ -165,6 +165,23 @@ As built:
   untrusted data) and `[THE USER SAID]`. Only the user's own lines become the
   turn's user intent (`trustedUserRequest`, routine grants), objective and
   memory; an events-only turn keeps the current intent.
+- A job's authority is the user turn that started it. A talker chat never
+  ends, so after 8 user turns (or one over 16 KB) its own signed record is
+  marked truncated for good, and in Auto every change would ask
+  (`TASK-CONTEXT-INCOMPLETE`). A job that `start_job` launches in a turn
+  carrying the user's own words instead gets that turn's text as its trusted
+  request, plus the most recent earlier user turns that fit the same budget
+  (8 turns, 16 KB) as context, and is marked truncated only if the starting
+  turn itself was cut. A job started outside such a turn (events-only or idle
+  talker) or by Core on its own keeps the old behaviour, and a later user turn
+  still cancels the job's authority.
+  - Tradeoff: a constraint the user gave long before, outside that window, is
+    not in the job's signed record. We accept this because the job acts for
+    the turn that asked for it, the recent context travels with it, and the
+    reviewer plus every hard rule, Ask/Never rule, resource grant and lending
+    setting still apply to each call. Standing constraints belong in rules or
+    notes, not in an old chat message. Ordinary (non-talker) sessions keep the
+    permanent truncated flag until an authenticated scope replacement.
 
 - E46 (`docs/PROACTIVE.md`) adds two chat event kinds: `proactive_alert`
   (things Cindro noticed) and `checkin_due`. Both are data inside

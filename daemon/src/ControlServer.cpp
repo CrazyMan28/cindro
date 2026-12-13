@@ -18050,6 +18050,12 @@ IntentEnvelope ControlServer::effectiveIntent(const QString &sessionId)
     return {}; // missing, cyclic or over-depth delegation fails closed
 }
 
+// The signed-request review budget: a request longer than this is cut and
+// marked truncated, and at most this many earlier user turns (fitting the
+// same size) travel with it as context.
+static constexpr qsizetype kTrustedTextBudget = 16384;
+static constexpr qsizetype kTrustedHistoryTurns = 8;
+
 void ControlServer::delegateIntent(const QString &parentSession, const QString &childSession)
 {
     const auto parent = effectiveIntent(parentSession);
@@ -18079,6 +18085,29 @@ void ControlServer::delegateIntent(const QString &parentSession, const QString &
     if (!narrowed)
         return;
     child = *narrowed;
+    // A talker chat is one endless conversation, so after a few user turns its
+    // own record is permanently "truncated" (see noteIntent) and every change a
+    // job made asked the user again and again (TASK-CONTEXT-INCOMPLETE). A job
+    // that start_job launches in a turn carrying the user's own words acts for
+    // THAT turn: its signed request is that turn's text (already the talker's
+    // trusted request), with the most recent prior turns that fit the budget as
+    // context (already the talker's trusted history). So the job's record is
+    // complete unless the starting turn itself was cut. Nothing else changes:
+    // the text is still only what noteIntent signed from the user's lines
+    // (never worker output, [CHAT EVENTS] or the model's job instructions),
+    // and a later user turn still invalidates the job via effectiveIntent.
+    // A job started outside such a turn (events-only, idle, or Core's own
+    // automatic work) keeps exactly the talker's current intent.
+    if (!m_pendingJobDispatch.isEmpty() && child.trustedRequestTruncated && m_talkerTurnUser.contains(parentSession) &&
+        isTalkerSession(parentSession) && parent.parentIntent.isEmpty() &&
+        parent.trigger == QStringLiteral("user") && !parent.unattended() &&
+        !parent.trustedUserRequest.isEmpty() && parent.trustedUserRequest.size() < kTrustedTextBudget &&
+        parent.trustedUserHistory.size() <= kTrustedHistoryTurns &&
+        QJsonDocument(parent.trustedUserHistory).toJson(QJsonDocument::Compact).size() <= kTrustedTextBudget) {
+        const auto job = m_jobs.job(m_pendingJobDispatch);
+        if (job && job->chatSessionId == parentSession && !JobStore::isAutoOrigin(job->origin))
+            child.trustedRequestTruncated = false;
+    }
     child.signature = QString::fromLatin1(m_deviceReg.signWithIdentity(child.canonicalBytes()).toBase64());
     if (child.signature.isEmpty())
         return;
@@ -18111,8 +18140,8 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
     e.userTextHash = QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex());
     e.objective = Redactor::redact(text.simplified()).left(400);
     const QString trustedText = Redactor::redact(text);
-    e.trustedUserRequest = trustedText.left(16384);
-    e.trustedRequestTruncated = trustedText.size() > 16384;
+    e.trustedUserRequest = trustedText.left(kTrustedTextBudget);
+    e.trustedRequestTruncated = trustedText.size() > kTrustedTextBudget;
     // Preserve authoritative task-turn context without interpreting or
     // summarizing away constraints (including positive/non-English wording).
     // Historical turns supply context only: current resource/routine grants are
@@ -18126,14 +18155,19 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
             e.trustedUserHistory.append(QJsonObject{{QStringLiteral("intent_id"), previous.intentId},
                 {QStringLiteral("request"), previous.trustedUserRequest},
                 {QStringLiteral("provenance"), QStringLiteral("prior_signed_user_turn")}});
-        // Never silently forget a constraint to fit the reviewer budget.
-        if (e.trustedUserHistory.size() > 8 ||
-            QJsonDocument(e.trustedUserHistory).toJson(QJsonDocument::Compact).size() > 16384) {
+        // Never silently forget a constraint to fit the reviewer budget: once
+        // anything is dropped the record is marked truncated for good. Keep the
+        // most recent turns that still fit (oldest go first), so the context
+        // that remains is the latest; a job started from a talker turn carries
+        // exactly this window (delegateIntent).
+        const auto overBudget = [&e] {
+            return e.trustedUserHistory.size() > kTrustedHistoryTurns ||
+                QJsonDocument(e.trustedUserHistory).toJson(QJsonDocument::Compact).size() > kTrustedTextBudget;
+        };
+        if (overBudget()) {
             e.trustedRequestTruncated = true;
-            while (e.trustedUserHistory.size() > 8)
+            while (!e.trustedUserHistory.isEmpty() && overBudget())
                 e.trustedUserHistory.removeFirst();
-            if (QJsonDocument(e.trustedUserHistory).toJson(QJsonDocument::Compact).size() > 16384)
-                e.trustedUserHistory = {};
         }
     }
     const auto bot = botRowOf(sessionId);
@@ -18165,8 +18199,8 @@ void ControlServer::noteIntent(const QString &sessionId, const QString &text, co
         // Queue runners may wrap the prompt with generated instructions. Only
         // the authenticated creator's durable task text is user authority.
         const auto original = Redactor::redact(request);
-        e.trustedUserRequest = original.left(16384);
-        e.trustedRequestTruncated |= original.size() > 16384;
+        e.trustedUserRequest = original.left(kTrustedTextBudget);
+        e.trustedRequestTruncated |= original.size() > kTrustedTextBudget;
         e.objective = Redactor::redact(request.simplified()).left(400);
         e.userTextHash = QString::fromLatin1(QCryptographicHash::hash(request.toUtf8(), QCryptographicHash::Sha256).toHex());
     }
