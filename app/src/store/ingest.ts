@@ -101,7 +101,10 @@ export interface SecurityChange {
   method: string;
   state: "awaiting" | "applied" | "failed";
   card?: unknown;
+  /** Core's error, or the decision that ended the wait: deny, expired or cancelled. */
   error?: string;
+  /** When the approval runs out, by this app's clock (from its approval.requested). */
+  expiresAt?: number;
 }
 
 export interface AppState {
@@ -441,7 +444,9 @@ function approvalsPending(st: AppState, result: unknown, at: number): AppState {
     const a = toApproval(x, at, isObj(x) ? st.approvals[str(x.approval_id) ?? ""] : undefined);
     if (a) incoming.set(a.approval_id, a);
   }
-  return slice(st, "approvals", replaceCovered(st.approvals, incoming, () => true));
+  let out = slice(st, "approvals", replaceCovered(st.approvals, incoming, () => true));
+  for (const a of incoming.values()) out = securityExpiry(out, a);
+  return out;
 }
 
 function questionList(st: AppState, params: unknown, result: unknown, at: number): AppState {
@@ -465,14 +470,34 @@ function callsList(st: AppState, result: unknown): AppState {
 
 // ── security (X5) ────────────────────────────────────────────────────────────
 
-/** Core's answer to an authority mutation that must wait for an approval. */
-function authorityWait(method: string, result: unknown): SecurityChange | undefined {
-  if (!isObj(result) || result.needs_approval !== true) return undefined;
+/**
+ * Core's answer to an authority mutation that must wait for an approval. Only the host security
+ * path says state:"awaiting_authorization" (ControlServerSecurityApproval.cpp); install and
+ * workspace approvals also say needs_approval but never get security.configuration_applied.
+ */
+function authorityWait(st: AppState, method: string, result: unknown): SecurityChange | undefined {
+  if (!isObj(result) || result.needs_approval !== true || result.state !== "awaiting_authorization") return undefined;
   const id = str(result.approval_id);
   if (!id) return undefined;
   const w: SecurityChange = { approval_id: id, method, state: "awaiting" };
   if (result.card !== undefined) w.card = result.card;
+  const expiresAt = st.approvals[id]?.expiresAt;
+  if (expiresAt !== undefined) w.expiresAt = expiresAt;
   return w;
+}
+
+/** Give a waiting change its approval's expiry once the approval is known. */
+function securityExpiry(st: AppState, a: Approval): AppState {
+  const w = st.security[a.approval_id];
+  if (!w || w.state !== "awaiting" || a.expiresAt === undefined || w.expiresAt === a.expiresAt) return st;
+  return slice(st, "security", put(st.security, a.approval_id, { ...w, expiresAt: a.expiresAt }));
+}
+
+/** A deny, expiry or cancel ends a wait: Core sends no configuration_applied for those. */
+function securityResolved(st: AppState, id: string, decision: string | undefined): AppState {
+  const w = st.security[id];
+  if (!w || w.state !== "awaiting" || decision === undefined || decision === "allow") return st;
+  return slice(st, "security", put(st.security, id, { ...w, state: "failed", error: decision }));
 }
 
 function securityApplied(st: AppState, d: Obj): AppState {
@@ -500,11 +525,11 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
     }
     case "approval.requested": {
       const a = toApproval(d, at, st.approvals[str(d.approval_id) ?? ""]);
-      return a ? slice(st, "approvals", put(st.approvals, a.approval_id, a)) : st;
+      return a ? securityExpiry(slice(st, "approvals", put(st.approvals, a.approval_id, a)), a) : st;
     }
     case "approval.resolved": {
       const id = str(d.approval_id);
-      return id ? slice(st, "approvals", drop(st.approvals, id)) : st;
+      return id ? securityResolved(slice(st, "approvals", drop(st.approvals, id)), id, str(d.decision)) : st;
     }
     case "question.asked": {
       const q = toQuestion(d, at);
@@ -549,7 +574,7 @@ function onResult(st: AppState, method: string, params: unknown, result: unknown
     case "phone.calls.list":
       return callsList(st, result);
     default: {
-      const wait = authorityWait(method, result);
+      const wait = authorityWait(st, method, result);
       return wait ? slice(st, "security", put(st.security, wait.approval_id, wait)) : st;
     }
   }
