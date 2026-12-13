@@ -91,6 +91,17 @@
         { "event": "session.replayed", "data": { "session_id": "s2", "last_seq": 0 } }
       ],
       "replayed": [{ "session_id": "s1", "last_seq": 5, "count": 2 }, { "session_id": "s2", "last_seq": 0, "count": 0 }]
+    },
+    {
+      "name": "only the connect-time subscribe is counted: a session.replayed it did not ask for passes on without a count",
+      "since_seq": { "s1": 3 },
+      "frames": [
+        { "event": "session.replayed", "data": { "session_id": "s1", "last_seq": 3 } },
+        { "event": "session.event", "data": { "session_id": "s9", "seq": 2 } },
+        { "event": "session.replayed", "data": { "session_id": "s9", "last_seq": 2 } },
+        { "event": "session.replayed", "data": { "session_id": "s1", "last_seq": 3 } }
+      ],
+      "replayed": [{ "session_id": "s1", "last_seq": 3, "count": 0 }, { "session_id": "s9", "last_seq": 2 }, { "session_id": "s1", "last_seq": 3 }]
     }
   ]
 }

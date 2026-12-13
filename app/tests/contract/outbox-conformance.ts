@@ -132,6 +132,50 @@ export function outboxConformance(name: string, make: (opts: { store: OutboxStor
       expect(replayed[0]).toEqual({ session_id: "s", last_seq: 3, count: 2 });
     });
 
+    it("a resubscribe while connected passes session.replayed on without a count (only a connect's resume is counted)", async () => {
+      const { link, core, s } = await start();
+      const replayed: unknown[] = [];
+      link.onEvent((e) => { if (e.event === "session.replayed") replayed.push(e.data); });
+      await link.connect();
+      await until(() => s.of("session.subscribe").length === 1);
+      s.on("session.subscribe", (p) => {
+        core.emit("session.event", { session_id: "b", seq: 6, ev: { kind: "message" } });
+        core.emit("session.replayed", { session_id: "b", last_seq: 6 });
+        return { subscribed: p.session_ids };
+      });
+      link.watchSessions(["b"], { b: 5 });
+      await until(() => replayed.length === 1);
+      expect(replayed[0]).toEqual({ session_id: "b", last_seq: 6 });
+    });
+
+    it("flushes the outbox only after the subscribe's replay was delivered", async () => {
+      const { link, core, s } = await start();
+      link.watchSessions(["s"], { s: 1 });
+      const order: string[] = [];
+      link.onEvent((e) => { if (e.event === "session.replayed") order.push("replayed"); });
+      s.on("session.subscribe", (p) => {
+        core.emit("session.event", { session_id: "s", seq: 2, ev: { kind: "message" } });
+        core.emit("session.replayed", { session_id: "s", last_seq: 2 });
+        return { subscribed: p.session_ids };
+      });
+      s.on("session.send", () => { order.push("send"); return { accepted: true }; });
+      await link.send({ session_id: "s", text: "queued" });
+      await link.connect();
+      await until(() => link.outbox().length === 0);
+      expect(order).toEqual(["replayed", "send"]);
+    });
+
+    it("after close, connecting again still subscribes to what is watched", async () => {
+      const { link, s } = await start();
+      link.watchSessions(["s1"]);
+      await link.connect();
+      await until(() => s.of("session.subscribe").length === 1);
+      link.close();
+      await link.connect();
+      await until(() => s.of("session.subscribe").length === 2);
+      expect(s.of("session.subscribe")[1]).toMatchObject({ session_ids: ["s1"], mode: "replace" });
+    });
+
     it("send while connected goes at once and resolves sent with its request_id", async () => {
       const { link, s } = await start();
       await link.connect();

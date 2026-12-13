@@ -7,7 +7,8 @@
  *
  * F06: the outbox and resume steps run here as Rust runs them (LocalResume over the same store
  * shape): `link_send`, `link_watch` (this window's share), `link_outbox`, `link_outbox_retry`,
- * `link_outbox_discard`, and `link://outbox` with the items on every change.
+ * `link_outbox_discard`, and `link://outbox` with the items on every change. `link_close` drops
+ * the window's share of the union, as Rust does.
  */
 import { LINK_EVENT, LINK_OUTBOX, LINK_STATE, type TauriIpc } from "../../src/protocol/link/TauriLink";
 import type { FakeCore } from "../../src/protocol/link/FakeLink";
@@ -55,6 +56,8 @@ export function fakeTauri(core: FakeCore, opts: FakeTauriOpts = {}): FakeTauri {
   let generation = 0;
   let held: Promise<void> | undefined;
   let offs: (() => void)[] = [];
+  /** Windows holding the link (one here); kept to mirror Rust's rules. */
+  const holders = new Set<string>();
 
   /** One call to Core, as the Rust link makes it: offline when not connected. */
   const dispatch = (method: string, params: Params, o: CallOpts = {}): Promise<unknown> => {
@@ -120,9 +123,15 @@ export function fakeTauri(core: FakeCore, opts: FakeTauriOpts = {}): FakeTauri {
     },
     invoke(cmd, args = {}) {
       cmds.push(cmd);
-      if (cmd === "link_connect") return connect();
+      if (cmd === "link_connect") {
+        holders.add(WINDOW);
+        return connect();
+      }
       if (cmd === "link_close") {
+        // As Rust: the window lets go of the link and of its share of the union.
         generation++;
+        holders.delete(WINDOW);
+        engine.drop(WINDOW);
         disconnect();
         emit(LINK_STATE, { state: "idle" });
         return Promise.resolve(null);
@@ -141,6 +150,9 @@ export function fakeTauri(core: FakeCore, opts: FakeTauriOpts = {}): FakeTauri {
       if (cmd === "link_watch") {
         const { ids, seen } = args as { ids: string[]; seen?: Record<string, number> };
         engine.watch(WINDOW, ids, seen);
+        // As Rust: a window watching sessions holds the link; one watching nothing does not.
+        if (ids.length > 0) holders.add(WINDOW);
+        else holders.delete(WINDOW);
         return Promise.resolve(null);
       }
       if (cmd === "link_outbox") return Promise.resolve(engine.box.items());
