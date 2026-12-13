@@ -80,7 +80,8 @@ Item {
             // Subagent CHILD sessions are not normal chats: they belong to their
             // parent (master) chat, live in its right-side sub-agent pop-out, and
             // disappear when done. They never render as top-level rows here — the
-            // parent row shows a live "✦ n" badge while its children run (jarvis#72).
+            // parent row shows a live "n workers" badge while its children run (jarvis#72),
+            // in Detailed mode only (Simple: one chat per bot, workers out of sight).
             var liveKids = {}
             for (var k = 0; k < sessions.length; k++) {
                 var c = sessions[k]
@@ -329,10 +330,11 @@ Item {
                         RowLayout {
                             Layout.alignment: Qt.AlignRight
                             spacing: 6
-                            // live subagents badge: this chat's dispatched agents
+                            // live workers badge (Detailed only): this chat's helpers
                             // still working (children hidden from the list itself)
                             Rectangle {
-                                visible: row.liveAgents > 0
+                                objectName: "liveWorkersBadge"
+                                visible: Theme.detailedChat && row.liveAgents > 0
                                 radius: 6
                                 implicitWidth: liveTxt.implicitWidth + 14
                                 implicitHeight: 18
@@ -342,11 +344,10 @@ Item {
                                 Text {
                                     id: liveTxt
                                     anchors.centerIn: parent
-                                    text: "✦ " + row.liveAgents
+                                    text: row.liveAgents === 1 ? qsTr("1 worker") : qsTr("%1 workers").arg(row.liveAgents)
                                     color: Theme.violet
-                                    font.family: Theme.fontDisplay
-                                    font.pixelSize: 9
-                                    font.letterSpacing: Theme.trackTight
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 11
                                 }
                             }
                             // state pill

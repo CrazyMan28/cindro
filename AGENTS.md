@@ -2496,7 +2496,8 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
 - **Simple/Detailed projection.**
   - `ChatDelegate.hiddenInSimple` hides tool rows, thinking, diff and aside messages.
   - `ComputerPage` and `ReplayPage` set `simpleProjection: false`.
-- **Desktop smoke-test flags:** `--detailed`, `--bot-panel`, `--bot-tab <tab>`.
+  - Every list of workers (helpers, subagents, worker jobs) is Detailed-only and titled "Workers"; Simple shows running helpers only on the status line, and Stop still reaches them.
+- **Desktop smoke-test flags:** `--detailed`, `--bot-panel`, `--bot-tab <tab>`, `--demo-helper` (the demo chat has a running helper instead of a job).
 
 **Android**
 - 4-tab nav: Home / Bots / Inbox / More. Search and Settings live in the More hub, so emulator UI smokes tap **More → Settings**.

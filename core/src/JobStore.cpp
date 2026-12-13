@@ -315,7 +315,7 @@ JobRow JobStore::rowFrom(QSqlQuery &q)
     r.id = q.value(0).toString();
     r.chatSessionId = q.value(1).toString();
     r.workerSessionId = q.value(2).toString();
-    r.title = q.value(3).toString();
+    r.title = cleanTitle(q.value(3).toString());   // rows written before titles were cleaned
     r.instructions = q.value(4).toString();
     r.state = q.value(5).toString();
     r.statusLine = q.value(6).toString();
@@ -343,6 +343,29 @@ JobRow JobStore::rowFrom(QSqlQuery &q)
     return r;
 }
 
+QString JobStore::cleanTitle(const QString &s)
+{
+    QString out;
+    out.reserve(s.size());
+    for (const QChar c : s) {
+        const char16_t u = c.unicode();
+        // Line breaks and tabs become spaces so words stay apart.
+        if (u == u'\t' || u == u'\n' || u == u'\r' || u == 0x0b || u == 0x0c || u == 0x85 || u == 0x2028
+            || u == 0x2029) {
+            out += QLatin1Char(' ');
+            continue;
+        }
+        if (u <= 0x1f || (u >= 0x7f && u <= 0x9f)            // C0, DEL, C1 (U+009C: Qt's alt-string separator)
+            || (u >= 0x200b && u <= 0x200f)                  // zero-width, LRM/RLM
+            || (u >= 0x202a && u <= 0x202e)                  // bidi embeddings and overrides
+            || (u >= 0x2066 && u <= 0x2069)                  // bidi isolates
+            || u == 0x061c || u == 0xfeff)                   // Arabic letter mark, BOM
+            continue;
+        out += c;
+    }
+    return out.simplified();
+}
+
 QString JobStore::createJob(const QString &chatSessionId, const QString &title,
                             const QString &instructions, const QString &deviceHint,
                             const QString &origin, const QString &originRef)
@@ -356,7 +379,10 @@ QString JobStore::createJob(const QString &chatSessionId, const QString &title,
         return QString();
     }
     const QString id = genId("job_");
-    const QString t = title.trimmed().isEmpty() ? instructions.trimmed().left(60) : title.trimmed();
+    // Every app shows the title: strip control and format characters here, the one
+    // place a job gets its title (start_job and the coding start_job both land here).
+    const QString clean = cleanTitle(title);
+    const QString t = clean.isEmpty() ? cleanTitle(instructions).left(60) : clean;
     QSqlQuery q(m_db);
     q.prepare(QStringLiteral(
         "INSERT INTO jobs (id, chat_session_id, title, instructions, device_hint, created, origin, origin_ref)"

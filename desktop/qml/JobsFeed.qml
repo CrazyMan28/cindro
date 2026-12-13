@@ -34,7 +34,8 @@ Item {
              : state === "failed" ? "bad" : "faint"
     }
     function labelOf(state) {
-        return state === "running" ? "In progress" : state === "queued" ? "Queued"
+        // The same words as the chat's job cards and Android.
+        return state === "running" ? "Working" : state === "queued" ? "Waiting to start"
              : state === "needs_input" ? "Needs you" : state === "done" ? "Done"
              : state === "failed" ? "Failed" : state === "cancelled" ? "Cancelled" : (state || "")
     }

@@ -6,6 +6,8 @@ import CindroSidebar
 //   20px working face · status text (13px, cross-fades) · m:ss timer (mono, tabular)
 // Sources, in order:
 //   - jobs: the chat's active talker jobs ({id, title, status, state, question, started})
+//   - otherwise running helpers (child sessions that are not jobs, {id, title, agent,
+//     updated}): "1 helper working · <latest status>"; Simple mode lists them nowhere else
 //   - otherwise the classic turn: `busy` with `label` (latest tool status) since `since`
 // 2+ jobs read "2 tasks · <latest>". A job in needs_input turns the row amber with
 // the needGlow and "Needs you · <question>". Clicking asks the host to open the
@@ -13,6 +15,7 @@ import CindroSidebar
 Item {
     id: line
     property var jobs: []
+    property var helpers: []
     property bool busy: false
     property string label: ""
     property double since: 0
@@ -26,14 +29,24 @@ Item {
                                 : running.length ? running.slice().sort((a, b) => (b.status_at || 0) - (a.status_at || 0))[0]
                                 : null
     readonly property bool needsYou: waiting.length > 0
-    readonly property bool shown: running.length > 0 || busy
+    readonly property var helping: (helpers || []).filter(h => !!h)
+    readonly property bool shown: running.length > 0 || busy || helping.length > 0
     readonly property double startedMs: current ? (current.started || current.created || 0) : since
 
     readonly property string text: {
         if (current) {
-            const what = needsYou ? qsTr("Needs you · %1").arg(current.question || current.title)
-                                  : (current.status || current.title || qsTr("Working"))
+            // The same words as Android (ChatStatus.kt jobPhrase) and the job cards.
+            const ask = current.question || current.title || ""
+            const what = needsYou ? (ask.length ? qsTr("Needs you · %1").arg(ask) : qsTr("Needs you"))
+                                  : (current.status || current.title
+                                     || (current.state === "queued" ? qsTr("Waiting to start") : qsTr("Working")))
             return running.length > 1 ? qsTr("%1 tasks · %2").arg(running.length).arg(what) : what
+        }
+        if (helping.length) {
+            const count = helping.length === 1 ? qsTr("1 helper working") : qsTr("%1 helpers working").arg(helping.length)
+            const latest = helping.slice().sort((a, b) => (b.updated || 0) - (a.updated || 0))[0]
+            const what = busy && label.length ? label : (latest.title || latest.agent || "")
+            return what.length ? count + " · " + what : count
         }
         return label.length ? label : qsTr("Thinking")
     }
