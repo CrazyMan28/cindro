@@ -30,8 +30,16 @@ fn free_port() -> u16 {
 }
 
 fn start() -> (Daemon, std::path::PathBuf) {
+    let (d, cfg, _) = start_with_ports();
+    (d, cfg)
+}
+
+/// Starts jarvisd and also returns its device port.
+fn start_with_ports() -> (Daemon, std::path::PathBuf, u16) {
     let bin = std::env::var("JARVISD").expect("set JARVISD to a built jarvisd");
-    let home = std::env::temp_dir().join(format!("cindro-rs-contract-{}", std::process::id()));
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let home = std::env::temp_dir().join(format!("cindro-rs-contract-{}-{n}", std::process::id()));
     let cfg = home.join(".config/jarvis");
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::create_dir_all(home.join("run")).unwrap();
@@ -47,17 +55,18 @@ fn start() -> (Daemon, std::path::PathBuf) {
         .env("HOME", &home)
         .env("XDG_RUNTIME_DIR", home.join("run"))
         .env("QT_QPA_PLATFORM", "offscreen")
+        .env("JARVIS_DEVICE_HEARTBEAT_MS", "1000")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    for _ in 0..200 {
+    for _ in 0..900 {
         if cfg.join("admin/admin_token").exists() {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    (Daemon { child, home }, cfg)
+    (Daemon { child, home }, cfg, dp)
 }
 
 #[tokio::test]
@@ -89,3 +98,25 @@ async fn rust_link_talks_to_a_live_jarvisd() {
         x => panic!("{x:?}"),
     }
 }
+
+async fn admin_conn(cfg: &std::path::Path) -> ControlConn {
+    let vars: HashMap<String, String> = [("JARVIS_CONFIG_DIR".to_string(), cfg.to_string_lossy().into_owned())].into();
+    let r = config::resolve(&vars, false).unwrap();
+    for _ in 0..100 {
+        if let Ok((c, _ev)) = ControlConn::connect(&r.url()).await {
+            return c;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("admin connects to jarvisd");
+}
+
+#[tokio::test]
+async fn rust_device_link_pairs_authenticates_heartbeats_and_ends_on_revoke() {
+    use cindro_sidebar_lib::identity::Identity;
+    use cindro_sidebar_lib::link::device;
+    use cindro_sidebar_lib::link::handshake::{classify_close, CloseKind, PairInfo, Role};
+
+    let (_d, cfg, device_port) = start_with_ports();
+    let admin = admin_conn(&cfg).await;
+    let url
