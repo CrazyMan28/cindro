@@ -2603,3 +2603,12 @@ worker session in between. The server never runs these CLIs.
   fail with "can not load requested driver 'QSQLITE'".
 - **Verify:** `coding-workers/tests`, `job_store_test`, `scripts/coding_worker_smoke.py --jarvisd
   build/daemon/jarvisd` (real jarvisd + provider + fake CLIs; asserts every talker tool returns in < 5 s).
+
+## New subsystems (2026-12-13) — I4: worker "exited with code 139", readable tool rows
+
+**Scoped Core workers crashed with "claude exited with code 139"**
+- **Root cause.** On cindro-core a scoped worker runs `claude-guard` inside `WorkspaceProcess::wrap()`'s bubblewrap. The guard runs the pinned 2.1.112 on the official Node.js in `/opt/cindro/node`, but `wrap()` mounted only `/opt/cindro/bin` and the pinned CLI. Inside the sandbox the guard fell back to `/usr/bin/node-24` (Fedora's nodejs24), which segfaults in `Intl.Segmenter` on the Core's non-AVX Xeon. A `-p` turn reaches `Intl.Segmenter` before any network call, so every worker turn died; bubblewrap reports the child's SIGSEGV as exit 128 + 11 = 139. Talkers were fine: they run the guard outside `wrap()`.
+- **The mount list is `WorkspaceProcess::cliRuntimePaths()`** (pure, tested in `workspace_process_test`). The guard gets `/opt/cindro/{bin,claude-code-2.1.112,node}` + `/etc/claude-code`. A native build (the installer's `~/.local/share/claude/versions/<v>`, npm's `bin/claude.exe`) needs only its own file. A script CLI (npm's `cli.js`) gets its npm package root (never `$HOME`, an ancestor of it or `/`) and its shebang interpreter file, at the PATH location and the symlink target. Everything is read-only. If the guard learns a new runtime path, add it here too.
+- **Signal exits read as sentences.** `ClaudeBrain::exitMessage()` maps a CrashExit or a wrapper's 128 + N exit to "Claude crashed (signal N). …" with a next step. SIGTERM/SIGINT/SIGHUP/SIGKILL read as "Claude was stopped (signal N) …", because Stop sends them. Other codes keep "claude exited with code N".
+- **Host tools.** Every jarvisd Claude brain is `conversationOnly` (`--tools=`). Live, the 2.1.112 and current native init frames list only `mcp__cindro_gateway__*`. `claude_buildargs_test` case 9 locks it.
+- **Reproducing a worker turn** needs a non-root user: as root, `--cap-drop ALL` stops the guard's nested bubblewrap ("Creating new namespace failed").

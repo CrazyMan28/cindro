@@ -5,6 +5,7 @@
 #include "jarvis/FileBroker.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
 
@@ -29,6 +30,82 @@ QStringList WorkspaceProcess::attachments(const QStringList &images, const QStri
             allowed << image;
     }
     return allowed;
+}
+
+QStringList WorkspaceProcess::cliRuntimePaths(const QString &canonical, const QString &optRoot)
+{
+    // The packaged Claude guard and its pinned Node application are static
+    // runtime assets. Application data and other bot workspaces are separate.
+    // The guard runs the pinned CLI on the official Node.js in <opt>/node and
+    // only falls back to Fedora's nodejs24 when that is missing. Fedora's
+    // builds segfault in Intl.Segmenter on CPUs without AVX, so without this
+    // mount every scoped worker died with "claude exited with code 139".
+    if (canonical == optRoot + QStringLiteral("/bin/claude-guard"))
+        return {optRoot + QStringLiteral("/bin"), optRoot + QStringLiteral("/claude-code-2.1.112"),
+                optRoot + QStringLiteral("/node"), QStringLiteral("/etc/claude-code")};
+    if (canonical.startsWith(optRoot + QStringLiteral("/codex/")))
+        return {optRoot + QStringLiteral("/codex"), optRoot + QStringLiteral("/bin")};
+    if (canonical.startsWith(QStringLiteral("/usr/")))
+        return {};
+
+    // A native build (the official installer's ~/.local/share/claude/versions/<v>,
+    // or the npm package's bin/claude.exe) is one self-contained executable.
+    QStringList paths{canonical};
+    QFile file(canonical);
+    if (!file.open(QIODevice::ReadOnly))
+        return paths;
+    const QByteArray firstLine = file.readLine(512).trimmed();
+    if (!firstLine.startsWith("#!"))
+        return paths;
+
+    // A script, e.g. npm's lib/node_modules/@anthropic-ai/claude-code/cli.js:
+    // it loads files beside it (vendor/ripgrep, yoga.wasm), so mount its npm
+    // package root. Never the home directory, an ancestor of it or "/".
+    const QString home = QDir::homePath();
+    QDir dir = QFileInfo(canonical).dir();
+    for (int depth = 0; depth < 3; ++depth) {
+        const QString path = dir.absolutePath();
+        if (path == QStringLiteral("/") || path == home || home.startsWith(path + QLatin1Char('/')) ||
+            dir.dirName() == QStringLiteral("node_modules"))
+            break;
+        if (QFileInfo(dir.filePath(QStringLiteral("package.json"))).isFile()) {
+            paths = QStringList{path};
+            break;
+        }
+        if (!dir.cdUp())
+            break;
+    }
+
+    // Its interpreter, when it lives outside the system directories (an
+    // official Node.js in /opt or ~/.nvm): `#!/usr/bin/env [-S] node` or
+    // `#!/path/to/node`. Only the interpreter file itself is mounted: at the
+    // path the shebang finds and, when that is a symlink (nvm, or
+    // /usr/local/bin/node -> /opt/node/bin/node), at its target too.
+    const QStringList words = QString::fromUtf8(firstLine.mid(2)).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    QString interpreter = words.value(0);
+    if (QFileInfo(interpreter).fileName() == QStringLiteral("env")) {
+        interpreter.clear();
+        for (const QString &word : words.mid(1)) {
+            if (!word.startsWith(QLatin1Char('-')) && !word.contains(QLatin1Char('='))) {
+                interpreter = QStandardPaths::findExecutable(word);
+                break;
+            }
+        }
+    }
+    const auto isSystem = [](const QString &path) {
+        for (const char *prefix : {"/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"})
+            if (path.startsWith(QLatin1String(prefix)))
+                return true;
+        return false;
+    };
+    if (!interpreter.isEmpty() && QFileInfo(interpreter).isAbsolute() && QFileInfo(interpreter).isFile()) {
+        const QString target = QFileInfo(interpreter).canonicalFilePath();
+        if (!isSystem(interpreter))
+            paths << interpreter;
+        if (target != interpreter && !isSystem(target))
+            paths << target;
+    }
+    return paths;
 }
 
 bool WorkspaceProcess::wrap(QProcess &process, QString &program, QStringList &arguments,
@@ -76,18 +153,8 @@ bool WorkspaceProcess::wrap(QProcess &process, QString &program, QStringList &ar
                                 QStringLiteral("/etc/ca-certificates"), QStringLiteral("/etc/passwd"),
                                 QStringLiteral("/etc/group")})
         readMount(path);
-    // The packaged Claude guard and its pinned Node application are static
-    // runtime assets. Application data and other bot workspaces are separate.
-    if (canonical == QStringLiteral("/opt/cindro/bin/claude-guard")) {
-        readMount(QStringLiteral("/opt/cindro/bin"));
-        readMount(QStringLiteral("/opt/cindro/claude-code-2.1.112"));
-        readMount(QStringLiteral("/etc/claude-code"));
-    } else if (canonical.startsWith(QStringLiteral("/opt/cindro/codex/"))) {
-        readMount(QStringLiteral("/opt/cindro/codex"));
-        readMount(QStringLiteral("/opt/cindro/bin"));
-    } else if (!canonical.startsWith(QStringLiteral("/usr/"))) {
-        readMount(canonical);
-    }
+    for (const QString &path : cliRuntimePaths(canonical))
+        readMount(path);
     auto pins = std::shared_ptr<QList<int>>(new QList<int>, [](QList<int> *fds) {
         for (int fd : *fds)
             ::close(fd);

@@ -4,7 +4,9 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QProcess>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 
 #include <cstdio>
@@ -44,6 +46,127 @@ bool run(const WorkspaceProcess &scope, const QStringList &args)
     if (!success)
         std::fprintf(stderr, "%s\n", process.readAllStandardError().constData());
     return success;
+}
+bool writeFile(const QString &path, const QByteArray &data, bool executable = false)
+{
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return false;
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size())
+        return false;
+    file.close();
+    return !executable || file.setPermissions(file.permissions() | QFileDevice::ExeOwner |
+                                              QFileDevice::ExeGroup | QFileDevice::ExeOther);
+}
+
+bool expect(bool condition, const char *what)
+{
+    if (!condition)
+        std::fprintf(stderr, "FAIL: %s\n", what);
+    return condition;
+}
+
+// Runs `program` through wrap() exactly as ClaudeBrain does and returns stdout,
+// or "exit=<code>" when the sandboxed CLI fails.
+QString runWrapped(const WorkspaceProcess &scope, const QString &program, const QStringList &args)
+{
+    QString wrapped = program;
+    QStringList command = args;
+    QString error;
+    QProcess process;
+    if (!scope.wrap(process, wrapped, command, {}, &error))
+        return QStringLiteral("wrap failed: ") + error;
+    process.start(wrapped, command);
+    if (!process.waitForFinished(10000))
+        return QStringLiteral("timeout");
+    const QString out = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        std::fprintf(stderr, "%s\n", process.readAllStandardError().constData());
+        return QStringLiteral("exit=%1").arg(process.exitCode());
+    }
+    return out;
+}
+
+// I4: a worker CLI must find what it really needs inside the sandbox, and
+// nothing else from the user's home.
+int cliLayouts(const QString &state, const QString &workspace)
+{
+    QTemporaryDir root;
+    const QString home = root.filePath(QStringLiteral("home"));
+    qputenv("HOME", home.toUtf8());
+
+    // cindro-core: the guard runs the pinned CLI on the official Node.js in
+    // <opt>/node. Without that mount the guard falls back to Fedora's nodejs24,
+    // which segfaults (exit 139) on the Core's CPU.
+    const QString opt = root.filePath(QStringLiteral("opt-cindro"));
+    const QStringList guard = WorkspaceProcess::cliRuntimePaths(opt + QStringLiteral("/bin/claude-guard"), opt);
+    if (!expect(guard.contains(opt + QStringLiteral("/node")), "guard: the official Node.js is mounted") ||
+        !expect(guard.contains(opt + QStringLiteral("/claude-code-2.1.112")), "guard: the pinned CLI is mounted") ||
+        !expect(guard.contains(opt + QStringLiteral("/bin")), "guard: the guard itself is mounted"))
+        return 1;
+
+    // Native installer: ~/.local/bin/claude -> ~/.local/share/claude/versions/<v>,
+    // one self-contained executable. Only that file is mounted.
+    const QString version = home + QStringLiteral("/.local/share/claude/versions/2.1.332");
+    QFile trueBinary(QStandardPaths::findExecutable(QStringLiteral("true")));
+    if (!QDir().mkpath(QFileInfo(version).absolutePath()) || !trueBinary.copy(version) ||
+        !QDir().mkpath(home + QStringLiteral("/.local/bin")) ||
+        !QFile::link(version, home + QStringLiteral("/.local/bin/claude")))
+        return 1;
+    if (!expect(WorkspaceProcess::cliRuntimePaths(version, opt) == QStringList{version},
+                "native install: only the versioned executable is mounted") ||
+        !expect(runWrapped({workspace, state, false}, home + QStringLiteral("/.local/bin/claude"), {}).isEmpty(),
+                "native install: the executable runs in the sandbox"))
+        return 1;
+
+    // npm install: <prefix>/bin/claude -> lib/node_modules/@anthropic-ai/claude-code/cli.js,
+    // a `#!/usr/bin/env node` script that needs its package files (vendor/ripgrep,
+    // yoga.wasm) and a Node.js that may live outside /usr.
+    const QString prefix = root.filePath(QStringLiteral("npm-prefix"));
+    const QString package = prefix + QStringLiteral("/lib/node_modules/@anthropic-ai/claude-code");
+    // The `node` found on PATH is often a symlink into the real Node.js tree
+    // (nvm, /usr/local/bin/node -> /opt/node/bin/node): both must resolve.
+    const QString nodeBin = root.filePath(QStringLiteral("path-bin"));
+    const QString realNode = root.filePath(QStringLiteral("node-dist/bin/node"));
+    const QString node = nodeBin + QStringLiteral("/cindro-test-node");
+    if (!writeFile(package + QStringLiteral("/cli.js"), "#!/usr/bin/env cindro-test-node\n", true) ||
+        !writeFile(package + QStringLiteral("/package.json"), "{\"name\":\"@anthropic-ai/claude-code\"}") ||
+        !writeFile(package + QStringLiteral("/yoga.wasm"), "wasm") ||
+        !writeFile(package + QStringLiteral("/vendor/ripgrep/x64-linux/rg"), "#!/bin/sh\n", true) ||
+        !writeFile(realNode, "#!/bin/sh\nd=$(dirname \"$1\")\n"
+                         "test -f \"$d/yoga.wasm\" && test -x \"$d/vendor/ripgrep/x64-linux/rg\" && echo node-ok\n", true) ||
+        !QDir().mkpath(nodeBin) || !QFile::link(realNode, node) ||
+        !QDir().mkpath(prefix + QStringLiteral("/bin")) ||
+        !QFile::link(package + QStringLiteral("/cli.js"), prefix + QStringLiteral("/bin/claude")))
+        return 1;
+    qputenv("PATH", (nodeBin + QStringLiteral(":/usr/bin:/bin")).toUtf8());
+    const QStringList npm = WorkspaceProcess::cliRuntimePaths(package + QStringLiteral("/cli.js"), opt);
+    if (!expect(npm.contains(package), "npm install: the whole package directory is mounted") ||
+        !expect(npm.contains(node) && npm.contains(realNode),
+                "npm install: the node interpreter from the shebang is mounted, link and target") ||
+        !expect(runWrapped({workspace, state, false}, prefix + QStringLiteral("/bin/claude"), {}) ==
+                    QStringLiteral("node-ok"),
+                "npm install: the script, its package files and node all work in the sandbox"))
+        return 1;
+
+    // Never widen to $HOME: a loose script in the home directory (even beside a
+    // package.json) mounts only itself.
+    const QString loose = home + QStringLiteral("/claude");
+    if (!writeFile(loose, "#!/bin/sh\necho loose-ok\n", true) ||
+        !writeFile(home + QStringLiteral("/package.json"), "{}"))
+        return 1;
+    if (!expect(WorkspaceProcess::cliRuntimePaths(loose, opt) == QStringList{loose},
+                "a script in $HOME mounts only itself") ||
+        !expect(runWrapped({workspace, state, false}, loose, {}) == QStringLiteral("loose-ok"),
+                "a loose script still runs"))
+        return 1;
+    for (const QString &path : WorkspaceProcess::cliRuntimePaths(package + QStringLiteral("/cli.js"), opt) +
+                                   WorkspaceProcess::cliRuntimePaths(version, opt)) {
+        if (!expect(path != home && !home.startsWith(path + QLatin1Char('/')) && path != QStringLiteral("/"),
+                    "no mount covers the whole home directory"))
+            return 1;
+    }
+    return 0;
 }
 } // namespace
 
@@ -91,5 +214,5 @@ int main(int argc, char **argv)
                   "git rev-parse --is-inside-work-tree && test ! -e \"$1\""),
                   QStringLiteral("worktree"), secret.fileName()}))
         return 1;
-    return 0;
+    return cliLayouts(state, workspace);
 }

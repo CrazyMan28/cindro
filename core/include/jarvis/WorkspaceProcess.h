@@ -23,6 +23,13 @@ struct WorkspaceProcess {
     // runtimeFiles are exact CLI config files and authorized message attachments.
     bool wrap(QProcess &process, QString &program, QStringList &arguments, const QStringList &runtimeFiles,
               QString *error) const;
+
+    // Read-only paths the worker CLI itself needs inside the sandbox, beside
+    // the system directories (/usr, /lib, a few /etc files). `canonical` is the
+    // resolved CLI executable; `optRoot` is where cindro-core installs its
+    // pinned runtimes (a parameter only so tests can use a temporary layout).
+    static QStringList cliRuntimePaths(const QString &canonical,
+                                       const QString &optRoot = QStringLiteral("/opt/cindro"));
 };
 
 } // namespace jarvis

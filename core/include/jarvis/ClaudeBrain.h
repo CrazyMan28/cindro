@@ -120,6 +120,12 @@ public:
     // with `--input-format stream-json` in buildArgs. Public for the ctest.
     QByteArray turnInput(const QString &prompt, const QStringList &images) const;
 
+    // The error shown when the CLI process ends without a result. A process
+    // killed by signal N arrives either as a CrashExit (exitCode == N) or, when
+    // a wrapper reports it (bubblewrap, the server guard, a shell), as a normal
+    // exit with code 128 + N.
+    static QString exitMessage(int exitCode, QProcess::ExitStatus status);
+
 private slots:
     void onReadyReadStdout();
     void onReadyReadStderr();

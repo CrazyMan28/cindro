@@ -409,6 +409,33 @@ int main()
         QDir(base).removeRecursively();
     }
 
+    // Case 9 (I4): every jarvisd Claude brain (talker, worker, scoped Core
+    // worker) is conversationOnly, so Claude Code's own host tools (Bash, Read,
+    // Edit, Task, ...) are never offered: `--tools=` with an EMPTY value (the
+    // equals form, so it cannot swallow the next token) and nothing that adds
+    // tools back. The gateway's MCP tools stay; checked live against the
+    // pinned 2.1.112 and a current native build: the init frame lists only
+    // mcp__cindro_gateway__* tools.
+    {
+        ClaudeBrain::Options opts;
+        opts.configDir = tmpCfg;
+        opts.conversationOnly = true;
+        opts.permissionMode = QStringLiteral("bypassPermissions");
+        opts.mcpConfigJson = QStringLiteral("{\"mcpServers\":{}}");
+        ClaudeBrain brain(opts);
+        const QStringList args = brain.buildArgs(prompt);
+        check(args.count(QStringLiteral("--tools=")) == 1, "worker: built-in host tools disabled with --tools=");
+        check(!args.contains(QStringLiteral("--tools")), "worker: no variadic --tools form");
+        bool addsTools = false;
+        for (const QString &a : args)
+            addsTools = addsTools || a.startsWith(QStringLiteral("--allowedTools")) ||
+                        a.startsWith(QStringLiteral("--allowed-tools")) ||
+                        a == QStringLiteral("--dangerously-skip-permissions");
+        check(!addsTools, "worker: nothing adds host tools back");
+        check(args.contains(QStringLiteral("--strict-mcp-config")) && args.contains(QStringLiteral("--setting-sources=")),
+              "worker: no user MCP servers or settings files");
+    }
+
     if (g_failures) {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);
         return 1;
