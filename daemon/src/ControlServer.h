@@ -1832,6 +1832,14 @@ private:
     // Sessions whose held turn the user just allowed and whose brain had been
     // retired meanwhile: respondApprovalFor resends it once past the gate.
     QSet<QString> m_injectionApprovedOnce;
+    // The envelope and talker chain signed when that turn was held: the resend
+    // puts back exactly these (as the live-brain path does), never signing the
+    // turn again at approval. Present only for the duration of the resend.
+    struct HeldIntents {
+        std::optional<IntentEnvelope> envelope;
+        std::optional<IntentEnvelope> chain;
+    };
+    QHash<QString, HeldIntents> m_injectionResendIntents;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
     // so a fast follow-up is never rejected as "brain is busy".
     QHash<QString, HeldTurn> m_pendingTurns;

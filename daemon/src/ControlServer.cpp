@@ -5204,7 +5204,23 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     const IntentEnvelope chainBeforeTurn = m_talkerChains.value(sessionId);
     // Assign the new intent only when its turn starts; a message arriving on
     // another device must not alter the permissions of the in-flight turn.
-    if (!turnSource.isEmpty() && (canonical || managedWorker || turnSource == QStringLiteral("user"))) {
+    if (m_injectionApprovedOnce.contains(sessionId) && m_injectionResendIntents.contains(sessionId)) {
+        // An approved held turn resent through a fresh brain runs under the
+        // envelope signed for its own source when it was held (a check-in
+        // stays a check-in), exactly like the live-brain path in
+        // respondApprovalFor. It is never signed again at approval time.
+        const HeldIntents heldIntents = m_injectionResendIntents.take(sessionId);
+        if (heldIntents.envelope) {
+            if (heldIntents.envelope->intentId.isEmpty())
+                m_intents.remove(sessionId);
+            else
+                m_intents.insert(sessionId, *heldIntents.envelope);
+        }
+        if (heldIntents.chain && !heldIntents.chain->intentId.isEmpty())
+            m_talkerChains.insert(sessionId, *heldIntents.chain);
+        if (heldIntents.envelope || heldIntents.chain)
+            saveIntents();
+    } else if (!turnSource.isEmpty() && (canonical || managedWorker || turnSource == QStringLiteral("user"))) {
         m_sessionSchedule.remove(sessionId);
         if (structured) {
             const auto first = m_structuredTurnEvents.value(sessionId).first().toObject();
@@ -6466,6 +6482,7 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             // goes through sendToSession, which rebuilds the brain and its
             // instructions, past the gate this once (the user just allowed it).
             m_injectionApprovedOnce.insert(sessionId);
+            m_injectionResendIntents.insert(sessionId, HeldIntents{held.envelope, held.chain});
             if (held.talkerTurn) {
                 m_talkerTurnIntent.insert(sessionId, held.intentText);
                 m_talkerSilentTurn.insert(sessionId);
@@ -6478,6 +6495,7 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                                      held.messageId, held.clientTimeZone, held.replaceTaskScope, held.browserContext);
             }
             m_injectionApprovedOnce.remove(sessionId);
+            m_injectionResendIntents.remove(sessionId);
             if (held.talkerTurn) {
                 m_talkerTurnIntent.remove(sessionId);
                 m_talkerSilentTurn.remove(sessionId);
