@@ -150,14 +150,15 @@ function toMessage(ev: Obj, seq: number | undefined, ts: number | undefined): Me
   return m;
 }
 
-/** One brain event into one session. Returns the same object when nothing changed. */
-function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined): SessionView {
-  if (seq !== undefined && seq <= s.lastSeq) return s;
-  const kind = str(ev.kind);
-  const next: SessionView = { ...s };
+/**
+ * One brain event applied to `next`, a fresh copy of the session. With `ownMessages` the
+ * messages array is already a private copy and is appended in place (a long replay stays
+ * linear); otherwise it is copied. Returns false when the event changes nothing.
+ */
+function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined, ownMessages: boolean): boolean {
   if (seq !== undefined) next.lastSeq = seq;
   if (ts !== undefined) next.lastEventAt = ts;
-  switch (kind) {
+  switch (str(ev.kind)) {
     case "turn_started":
       next.working = true;
       next.thinking = false;
@@ -166,22 +167,23 @@ function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: numbe
       delete next.error;
       delete next.finishedAt;
       if (ts !== undefined) next.turnStartedAt = ts;
-      break;
+      return true;
     case "thinking":
       next.working = true;
       next.thinking = true;
-      break;
+      return true;
     case "message_delta":
       next.working = true;
-      next.streaming = s.streaming + (str(ev.text) ?? "");
-      break;
+      next.streaming += str(ev.text) ?? "";
+      return true;
     case "message": {
       const m = toMessage(ev, seq, ts);
       if (m) {
-        next.messages = [...s.messages, m];
+        if (ownMessages) next.messages.push(m);
+        else next.messages = [...next.messages, m];
         if (m.role !== "user") next.streaming = "";
       }
-      break;
+      return true;
     }
     case "tool_call": {
       next.working = true;
@@ -192,42 +194,61 @@ function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: numbe
       if (label) tool.label = label;
       if (status) tool.status = status;
       next.tool = tool;
-      break;
+      return true;
     }
     case "tool_result":
       delete next.tool;
-      break;
+      return true;
     case "final":
-      next.working = false;
-      next.thinking = false;
-      next.streaming = "";
-      delete next.tool;
+      endTurn(next);
       if (ts !== undefined) next.finishedAt = ts;
-      break;
+      return true;
     case "error":
-      next.working = false;
-      next.thinking = false;
-      next.streaming = "";
-      delete next.tool;
+      endTurn(next);
       next.error = str(ev.message) ?? "";
-      break;
+      return true;
     default:
-      if (seq === undefined) return s;
+      return seq !== undefined;
   }
-  return next;
+}
+
+function endTurn(next: SessionView): void {
+  next.working = false;
+  next.thinking = false;
+  next.streaming = "";
+  delete next.tool;
+}
+
+/** One live brain event into one session. Returns the same object when nothing changed. */
+function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined): SessionView {
+  if (seq !== undefined && seq <= s.lastSeq) return s;
+  const next: SessionView = { ...s };
+  return applyEvent(next, ev, seq, ts, false) ? next : s;
 }
 
 function sessionEvent(st: AppState, d: Obj, at: number): AppState {
   const sid = str(d.session_id);
   if (!sid || !isObj(d.ev)) return st;
   const cur = st.sessions[sid] ?? emptySession();
-  const ts = num(d.ts) ?? (num(d.seq) === undefined ? undefined : at);
-  const next = sessionStep(cur, d.ev, num(d.seq), ts ?? at);
+  const next = sessionStep(cur, d.ev, num(d.seq), num(d.ts) ?? at);
   return next === cur ? st : slice(st, "sessions", put(st.sessions, sid, next));
 }
 
-/** Merge a history page under whatever live events already arrived (dedupe by seq). */
-function sessionHistory(st: AppState, params: unknown, result: unknown): AppState {
+/** Core's session row states in which a turn may still be running (SessionStore `state`). */
+const RUNNING_STATES: ReadonlySet<string> = new Set(["running", "starting"]);
+
+/**
+ * Merge a history page with what live events already built.
+ *
+ * - Rows newer than the live cursor are replayed on top of the live session, so the live turn
+ *   (working, tool, start time, error) is kept and only moved forward.
+ * - Older rows only add their messages, slotted in by seq. On a duplicate seq the live copy wins:
+ *   a compact history caps long fields. Unsequenced live messages keep their place.
+ * - Tie-break: on an equal cursor the live turn state stands (history adds no rows to it).
+ * - Core's `session.state` is the truth about a turn the history has caught up with: when it is
+ *   not running, nothing is working (a daemon that died mid-turn leaves no final).
+ */
+function sessionHistory(st: AppState, params: unknown, result: unknown, at: number): AppState {
   if (!isObj(result)) return st;
   const sess = isObj(result.session) ? result.session : {};
   const sid = str(sess.id) ?? (isObj(params) ? str(params.session_id) : undefined);
@@ -235,21 +256,51 @@ function sessionHistory(st: AppState, params: unknown, result: unknown): AppStat
   let out = st;
   const bot = str(sess.standing_bot_id);
   if (bot && st.sessionBots[sid] !== bot) out = slice(out, "sessionBots", put(out.sessionBots, sid, bot));
-  const rows = Array.isArray(result.events) ? result.events.filter(isObj) : [];
-  let hist = emptySession();
-  for (const r of rows) if (isObj(r.ev)) hist = sessionStep(hist, r.ev, num(r.seq), num(r.ts));
-  const live = out.sessions[sid];
-  if (!live) return slice(out, "sessions", put(out.sessions, sid, hist));
-  const bySeq = new Map<number, Message>();
-  const unseq: Message[] = [];
-  for (const m of [...hist.messages, ...live.messages]) {
-    if (m.seq === undefined) unseq.push(m);
-    else if (!bySeq.has(m.seq)) bySeq.set(m.seq, m);
+  const rows = (Array.isArray(result.events) ? result.events.filter(isObj) : [])
+    .filter((r) => isObj(r.ev))
+    .map((r) => ({ seq: num(r.seq), ts: num(r.ts), ev: r.ev as Obj }));
+  const live = out.sessions[sid] ?? emptySession();
+
+  // Older rows: messages only, merged by seq under the live ones.
+  const older: Message[] = [];
+  for (const r of rows) {
+    if (r.seq === undefined || r.seq > live.lastSeq || str(r.ev.kind) !== "message") continue;
+    const m = toMessage(r.ev, r.seq, r.ts);
+    if (m) older.push(m);
   }
-  const messages = [...[...bySeq.values()].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0)), ...unseq];
-  const base = live.lastSeq >= hist.lastSeq ? live : hist;
-  const merged: SessionView = { ...base, messages, lastSeq: Math.max(live.lastSeq, hist.lastSeq) };
-  return slice(out, "sessions", put(out.sessions, sid, merged));
+  const next: SessionView = { ...live, messages: mergeBySeq(live.messages, older) };
+
+  // Newer rows: replayed on top of the live turn.
+  let histLast = num(result.last_seq) ?? -1;
+  for (const r of rows) {
+    if (r.seq !== undefined) histLast = Math.max(histLast, r.seq);
+    if (r.seq === undefined || r.seq <= next.lastSeq) continue;
+    applyEvent(next, r.ev, r.seq, r.ts ?? at, true);
+  }
+
+  const state = str(sess.state);
+  if (state !== undefined && !RUNNING_STATES.has(state) && histLast >= live.lastSeq && next.working) endTurn(next);
+  return slice(out, "sessions", put(out.sessions, sid, next));
+}
+
+/**
+ * Live messages in their order, with `older` (ascending by seq, none of them newer than the
+ * live cursor) slotted in before the first live message with a higher seq. Live copies win
+ * on a duplicate seq. Linear in both lists.
+ */
+function mergeBySeq(live: readonly Message[], older: readonly Message[]): Message[] {
+  if (older.length === 0) return [...live];
+  const have = new Set<number>();
+  for (const m of live) if (m.seq !== undefined) have.add(m.seq);
+  const add = older.filter((m) => m.seq !== undefined && !have.has(m.seq)).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  const out: Message[] = [];
+  let i = 0;
+  for (const m of live) {
+    if (m.seq !== undefined) while (i < add.length && (add[i]?.seq ?? 0) < m.seq) out.push(add[i++] as Message);
+    out.push(m);
+  }
+  while (i < add.length) out.push(add[i++] as Message);
+  return out;
 }
 
 function botsList(st: AppState, result: unknown): AppState {
@@ -461,7 +512,7 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
 function onResult(st: AppState, method: string, params: unknown, result: unknown, at: number): AppState {
   switch (method) {
     case "session.history":
-      return sessionHistory(st, params, result);
+      return sessionHistory(st, params, result, at);
     case "bots.list":
       return botsList(st, result);
     case "jobs.list":
