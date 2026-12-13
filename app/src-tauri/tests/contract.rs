@@ -59,9 +59,12 @@ fn vectors() -> &'static Vectors {
     })
 }
 
-/// The TS harness waits as long: a loaded CI box can take well over 10 s to start jarvisd.
-const STARTUP: Duration = Duration::from_secs(45);
+/// Every live call has a timeout so CI cannot hang on a silent daemon.
 const CALL: Duration = Duration::from_secs(15);
+
+fn startup_limit() -> Duration {
+    Duration::from_millis(vectors().startup_limit_ms)
+}
 
 struct Daemon {
     child: Child,
@@ -103,14 +106,104 @@ fn start() -> Daemon {
     try_start(&bin).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Starts `bin` in a throwaway HOME. Its stdout and stderr go to `<home>/jarvisd.log`, which
-/// is in the error when it fails to start.
+/// Stubs for the model CLIs first on PATH, so a job worker never runs the runner's real,
+/// signed-in `claude` or `codex`; on Windows Core prefers a native `<cli>.exe` anywhere on
+/// PATH, so dirs holding one are dropped too. The same steps as the TS harness's inertPath.
+fn inert_path(home: &std::path::Path) -> std::ffi::OsString {
+    let v = vectors();
+    let dir = home.join("inert-bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    for cli in &v.inert_clis {
+        let say =
+            format!("cindro test harness: {cli} is a stub; live tests never run a real model CLI");
+        if cfg!(windows) {
+            std::fs::write(
+                dir.join(format!("{cli}.cmd")),
+                format!("@echo {say} 1>&2\r\n@exit /b 127\r\n"),
+            )
+            .unwrap();
+        } else {
+            let p = dir.join(cli);
+            std::fs::write(&p, format!("#!/bin/sh\necho \"{say}\" >&2\nexit 127\n")).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+    }
+    let host = std::env::var_os("PATH").unwrap_or_default();
+    let kept = std::env::split_paths(&host).filter(|d| {
+        !d.as_os_str().is_empty()
+            && !(cfg!(windows)
+                && v.inert_clis
+                    .iter()
+                    .any(|c| d.join(format!("{c}.exe")).exists()))
+    });
+    std::env::join_paths(std::iter::once(dir).chain(kept)).unwrap()
+}
+
+/// The daemon's env: only the runner's allowlisted variables (env_drop wins: a substring, or
+/// a prefix when it starts with `^`), the inert PATH and the harness's own settings.
+fn daemon_env(home: &std::path::Path) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let v = vectors();
+    let dropped = |up: &str| {
+        v.env_drop.iter().any(|d| match d.strip_prefix('^') {
+            Some(p) => up.starts_with(p),
+            None => up.contains(d.as_str()),
+        })
+    };
+    let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+        .filter(|(k, _)| {
+            let Some(up) = k.to_str().map(str::to_uppercase) else {
+                return false;
+            };
+            up != "PATH"
+                && (v.env_keep.contains(&up)
+                    || v.env_keep_prefixes
+                        .iter()
+                        .any(|p| up.starts_with(p.as_str())))
+                && !dropped(&up)
+        })
+        .collect();
+    let mut set = |k: &str, x: std::ffi::OsString| env.push((k.into(), x));
+    set("PATH", inert_path(home));
+    for (k, x) in &v.env_set {
+        set(k, x.into());
+    }
+    set("HOME", home.into());
+    set("XDG_RUNTIME_DIR", home.join("run").into());
+    // On Windows Core's config dir follows the profile dir, not $HOME.
+    set(
+        "JARVIS_CONFIG_DIR",
+        home.join(".config").join("jarvis").into(),
+    );
+    set(
+        "JARVIS_DEVICE_HEARTBEAT_MS",
+        v.heartbeat_ms.to_string().into(),
+    );
+    if cfg!(windows) {
+        set("USERPROFILE", home.into());
+    }
+    env
+}
+
+/// Starts `bin` in a throwaway HOME (ARCHITECTURE 10.2, the same steps as the TS harness).
+/// Its stdout and stderr go to `<home>/jarvisd.log`, which is in the error when it fails to
+/// start: at once with its exit status when it dies, else after the startup limit.
 fn try_start(bin: &str) -> Result<Daemon, String> {
+    let v = vectors();
     let n = STARTED.fetch_add(1, Ordering::SeqCst);
     let home = std::env::temp_dir().join(format!("cindro-rs-contract-{}-{n}", std::process::id()));
-    let cfg = home.join(".config/jarvis");
+    let _ = std::fs::remove_dir_all(&home);
+    let cfg = home.join(".config").join("jarvis");
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::create_dir_all(home.join("run")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(home.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let (cp, dp) = (free_port(), free_port());
     std::fs::write(
         cfg.join("config.toml"),
@@ -118,40 +211,79 @@ fn try_start(bin: &str) -> Result<Daemon, String> {
     )
     .unwrap();
     let log = std::fs::File::create(home.join("jarvisd.log")).unwrap();
-    let child = Command::new(bin)
+    let child = match Command::new(bin)
         .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", &home)
-        .env("XDG_RUNTIME_DIR", home.join("run"))
-        .env("QT_QPA_PLATFORM", "offscreen")
+        .envs(daemon_env(&home))
         .stdout(Stdio::from(log.try_clone().unwrap()))
         .stderr(Stdio::from(log))
         .spawn()
-        .unwrap();
-    let d = Daemon {
+    {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&home);
+            return Err(format!("jarvisd could not start ({bin}): {e}"));
+        }
+    };
+    let mut d = Daemon {
         child,
         home,
         cfg,
         port: cp,
     };
-    let keys = [d.cfg.join("admin/admin_token"), d.cfg.join("control_token")];
-    let end = Instant::now() + STARTUP;
+    let poll = Duration::from_millis(v.poll_ms);
+    let limit = startup_limit();
+    let end = Instant::now() + limit;
+    let died = |d: &mut Daemon| -> Option<String> {
+        match d.child.try_wait() {
+            Ok(Some(status)) => {
+                std::thread::sleep(poll); // let its last output reach the log
+                Some(format!(
+                    "jarvisd exited at start ({status}); its log:\n{}",
+                    d.log()
+                ))
+            }
+            _ => None,
+        }
+    };
+    let keys = [
+        d.cfg.join("admin").join("admin_token"),
+        d.cfg.join("control_token"),
+    ];
     while !keys.iter().all(|k| k.exists()) {
+        if let Some(e) = died(&mut d) {
+            return Err(e);
+        }
         if Instant::now() > end {
             return Err(format!(
                 "jarvisd did not write its control keys within {} s; its log:\n{}",
-                STARTUP.as_secs(),
+                limit.as_secs(),
                 d.log()
             ));
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(poll);
+    }
+    // The keys are written before the control socket listens.
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], cp));
+    let connect = Duration::from_millis(v.connect_timeout_ms);
+    while std::net::TcpStream::connect_timeout(&addr, connect).is_err() {
+        if let Some(e) = died(&mut d) {
+            return Err(e);
+        }
+        if Instant::now() > end {
+            return Err(format!(
+                "jarvisd did not listen on {cp} within {} s; its log:\n{}",
+                limit.as_secs(),
+                d.log()
+            ));
+        }
+        std::thread::sleep(poll);
     }
     Ok(d)
 }
 
 /// Connects once the control port listens.
 async fn connect(d: &Daemon, url: &str) -> ControlConn {
-    let end = Instant::now() + STARTUP;
+    let end = Instant::now() + startup_limit();
     loop {
         if let Ok(Ok((c, _ev))) =
             tokio::time::timeout(Duration::from_secs(5), ControlConn::connect(url)).await
