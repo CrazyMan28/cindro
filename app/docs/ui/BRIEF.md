@@ -119,7 +119,8 @@ another brain, the phone, phone calls, PC access, accounts, devices, voice, rout
 keys, or anything else. The AI does the work itself and shows a card only for the user's part
 (a sign-in, a secret, a QR scan, a choice, an OK). It ends when the user says it ends. Secrets
 never reach the model, and risky changes still need the user's OK. The full plan is in
-**`SETUP-CHAT.md`**.
+**`SETUP-CHAT.md`**. Motion, interaction and seamlessness are in **`MOTION.md`**, and the order of
+all phases is in **`ROADMAP.md`**.
 
 The list below is the approved content of a first conversation (look, cards and moments). It is
 an example, not a fixed order.
@@ -130,7 +131,10 @@ an example, not a fixed order.
    - Particles in the bot's colour fly out, a soft glow settles, and "Cindro" fades in.
    - Any key or tap skips it. Reduced motion is a fade.
    - The face then glides into the chat header and shrinks as the chat fades in around it.
-2. **"What should I call you?"** is the first message, typed at reading speed.
+2. **It is already working before you type** (SETUP-CHAT §5.0). Core checks the PC at first
+   start. About 0.5 s after the chat appears, if there is no brain, the first card is the brain
+   card, filled with what was found. The moment a brain passes its test, the AI starts on its
+   own: "I found this… what do you need me for?" It asks the name when it fits.
 3. **Detect what's already there.** Codex, Claude Code, a ChatGPT sign-in, Tailscale, gh and keys
    in the environment are found, and one **"Use them"** card covers them all. If nothing is
    installed, the first card is a sign-in: Claude Code, ChatGPT/Codex, a local model, or an API
@@ -157,15 +161,17 @@ an example, not a fixed order.
 13. **"Moving from another PC?"** restores everything from the user's Core in one step.
 14. **Bots are born at the end.** They are proposed from what the user said, their faces form,
     and then they do a first real task.
-15. **Progress dots** (Brain, Accounts, Devices, Phone, Bots) fill as you go; tap one to jump.
+15. **A glance at what's set up** (Brain, Accounts, Devices, Phone, Bots) fills from Core's
+    proofs, not from a to-do order. Tap one to talk about it.
 16. **Skip anything.** "Later" puts a step in a quiet **Finish setting up** tray. "Skip all that,
     let's just talk" works.
 17. **Anticipation.** The next card's checks run while the user reads, and the ChatGPT code is
     fetched on hover.
 18. **No dead ends.** A failure is a card with the exact error and one fix button (build it,
     paste box, retry).
-19. **Talk during setup.** The user can ask questions mid-setup ("Codex or Claude?"). The model
-    can only show cards; it never finishes a step itself.
+19. **Talk during setup.** The user can ask anything mid-setup ("Codex or Claude?"). The AI does
+    the work with real tools. A step counts as done only when Core's proof passes, never because
+    the model says so.
 20. **Setup never ends.** The same cards appear in any chat when a bot needs something ("set up my
     phone" brings the pair card back). The Connected tiles open these same cards.
 21. **"You're set"** summary: items check off in turn, with "Do it now" for anything skipped. The
