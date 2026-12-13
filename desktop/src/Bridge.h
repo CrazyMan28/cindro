@@ -575,8 +575,10 @@ public:
     Q_INVOKABLE void jobsCall(const QString &method, const QVariantMap &params = {});
     // CLI coding workers (docs/CODING_WORKERS.md › Contract for the apps):
     // jobsCall also routes jobs.respond {id, allow, message?}, jobs.message
-    // {id, text} and coding.agents. coding.changed {device_id} arrives as
-    // codingChanged(deviceId), coding.install as codingInstall(data).
+    // {id, text}, coding.agents and coding.install / coding.login {device_id,
+    // agent} (Install / Sign in on a laptop through Core). coding.changed
+    // {device_id} arrives as codingChanged(deviceId), coding.install as
+    // codingInstall(data).
     // Install / sign-in run LOCALLY (this desktop runs on the laptop) through
     // `cindro-coding-provider <install|login> <agent>`, found on PATH or in
     // ~/.local/bin. codingProviderPath() is "" when it is missing.

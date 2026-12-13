@@ -193,20 +193,28 @@ Simple mode shows only `status`/messages; Detailed mode shows `args` and `output
 | `jobs.respond` | `{"id": job_id, "allow": bool, "message"?: str}` | `{"sent": true}` — answers the open permission prompt (the job card's Allow / Deny) |
 | `jobs.message` | `{"id": job_id, "text": str}` | `{"sent": true}` — the big view's composer ("Tell Claude Code something…") |
 | `jobs.cancel` | `{"id": job_id}` | existing; also stops the CLI on the laptop |
+| `coding.install` / `coding.login` | `{"device_id", "agent"}` | `{"started": true, "approval_id"?, ...}` — Settings' Install / Sign in for any online laptop. `approval_id` is set when policy waits for the user's OK; the row shows that approval card inline. Core runs the laptop's `coding_install` / `coding_login` as a bot that laptop's coding is shared with (from its standing conversation; a bot that never had a turn gets the click as its task). Errors: `offline` ("<name> is offline. Turn on Cindro on <name>."), `not_shared`, `not_found`, `bad_request`. The user's apps only (the engine token and the gateway are refused; not on the phone socket). |
 
 ### Events
 
 - `job.changed` — as today, with the fields above.
 - `coding.changed` `{"device_id"}` — a laptop's agents or sessions changed: re-read `coding.agents`.
-- `coding.install` `{"device_id","agent","state":"running"|"done"|"failed","message"?}` — install progress
-  when an install was started on the laptop through Core.
+- `coding.install` `{"device_id","agent","state":"running"|"done"|"failed","message"?,"action"?}` — install progress
+  when an install was started on the laptop through Core. `action` is `"login"` for a sign-in started with
+  `coding.login` (Core reports `done` once the laptop opened it); absent or `"install"` otherwise.
+  `approval_id` names the approval card Core waits for before the laptop is called.
 
 ### Installing a CLI from Settings (desktop on the laptop)
 
-The desktop app runs on the laptop, so Settings → Devices → Coding agents installs and signs in
-locally: `cindro-coding-provider install <agent>` (streams its progress lines; exit 0 = done) and
-`cindro-coding-provider login <agent>` (opens the CLI's own sign-in in a terminal). Afterwards it
-refreshes `coding.agents`. On Android the rows are read-only with the hint "Install from the
+Every online laptop's rows get Install / Sign in. On a Linux laptop with the local helper, THIS
+laptop installs and signs in locally: `cindro-coding-provider install <agent>` (streams its progress
+lines; exit 0 = done) and `cindro-coding-provider login <agent>` (opens the CLI's own sign-in in a
+terminal). Every other laptop, and this PC on Windows, goes through Core (`coding.install` /
+`coding.login`) with progress from `coding.install` events. An offline laptop says "Offline — turn on
+Cindro on <name>". The page never shows terminal instructions. Afterwards it refreshes
+`coding.agents`. On Windows, when this PC's coding is not shared yet, the page shows "Let bots code on
+this PC" with the folders and bots inline (the same `windowsProviderSetup` call as WindowsSharing,
+keeping what the PC already shares). On Android the rows are read-only with the hint "Install from the
 laptop's Cindro Settings". The first-run setup offers the same rows as one optional step.
 
 On Linux the same page has **Coding on this laptop**: the on/off switch and the shared folders,

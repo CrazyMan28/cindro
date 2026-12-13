@@ -287,6 +287,109 @@ QJsonArray ControlServer::codingInventory(const SessionRow *row)
 }
 
 // ---------------------------------------------------------------------------
+// Settings' Install / Sign in buttons (coding.install / coding.login)
+
+Response ControlServer::codingSetupRequest(const Request &req)
+{
+    // dispatchJobs already refused the engine token and the gateway: this is
+    // the user's own app (the admin desktop or a paired desktop client).
+    const bool login = req.method == QStringLiteral("coding.login");
+    const QString deviceId = req.params.value(QStringLiteral("device_id")).toString();
+    const QString agent = req.params.value(QStringLiteral("agent")).toString();
+    if (!codingAgents().contains(agent))
+        return Response::failure(req.id, QStringLiteral("bad_request"),
+                                 QStringLiteral("agent is claude_code, codex or cursor."));
+    const auto device = deviceId.isEmpty() ? std::nullopt : m_deviceReg.get(deviceId);
+    const auto live = m_deviceProviders.value(deviceId);
+    if (!device || (!m_codingDevices.contains(deviceId) && !hasCodingEnvironment(live.report) &&
+                    !hasCodingEnvironment(device->providerReport)))
+        return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("No such computer with coding agents."));
+    const QString name = Redactor::redact(device->name);
+    if (live.report.isEmpty() || !hasCodingEnvironment(live.report))
+        return Response::failure(req.id, QStringLiteral("offline"),
+                                 QStringLiteral("%1 is offline. Turn on Cindro on %1.").arg(name));
+
+    // The call goes out like every other laptop call: as a bot this laptop's
+    // coding is shared with (its grant, the lending, policy and the catalog
+    // pin all still apply), from that bot's standing conversation.
+    std::optional<SessionRow> row;
+    for (const BotRow &bot : m_team.bots(false, false)) {
+        const QString sid = m_store.standingSession(bot.id);
+        if (sid.isEmpty())
+            continue;
+        if (auto candidate = m_store.get(sid); candidate && codingDevicesFor(*candidate).contains(deviceId)) {
+            row = candidate;
+            break;
+        }
+    }
+    if (!row)
+        return Response::failure(req.id, QStringLiteral("not_shared"),
+                                 QStringLiteral("Bots can't code on %1 yet. Turn on coding in Cindro on %1 first.").arg(name));
+    // Device calls belong to a task. A bot that never had a turn has none yet:
+    // the user's click is the request, so it becomes that conversation's task
+    // (the same signed user intent a typed message would create).
+    if (m_actionTasks.value(row->id).isEmpty() && effectiveIntent(row->id).intentId.isEmpty()) {
+        noteIntent(row->id, QStringLiteral("%1 %2 on %3.")
+                                .arg(login ? QStringLiteral("Open the sign-in of") : QStringLiteral("Install"),
+                                     agentLabel(agent), name),
+                   QStringLiteral("user"));
+        if (const QString task = effectiveIntent(row->id).intentId; !task.isEmpty())
+            m_actionTasks.insert(row->id, task);
+    }
+
+    const QString action = login ? QStringLiteral("login") : QStringLiteral("install");
+    const auto event = [this, deviceId, agent, action](const QString &state, const QString &message,
+                                                       const QString &approvalId = QString()) {
+        QJsonObject data{{QStringLiteral("device_id"), deviceId}, {QStringLiteral("agent"), agent},
+                         {QStringLiteral("action"), action}, {QStringLiteral("state"), state}};
+        if (!approvalId.isEmpty())
+            data.insert(QStringLiteral("approval_id"), approvalId);
+        if (!message.isEmpty())
+            data.insert(QStringLiteral("message"), message.left(300));
+        broadcastAdminEvent(QStringLiteral("coding.install"), data);
+    };
+    // Every app shows the row as busy at once; the laptop's own install events
+    // (running / done / failed) follow. Sign-in has no events of its own, so
+    // Core reports when the laptop opened it.
+    event(QStringLiteral("running"), QString());
+    auto refused = std::make_shared<std::optional<Response>>();
+    auto returned = std::make_shared<bool>(false);
+    const auto waitingBefore = m_codingCalls.keys();
+    codingCall(*row, deviceId, login ? QStringLiteral("coding_login") : QStringLiteral("coding_install"),
+               {{QStringLiteral("agent"), agent}},
+               [event, login, refused, returned, name](const Response &r) {
+        if (!r.ok) {
+            event(QStringLiteral("failed"), r.errorMessage);
+            if (!*returned)
+                *refused = r; // refused before anything ran: the RPC says why, too
+            return;
+        }
+        if (login)
+            event(r.result.value(QStringLiteral("opened")).toBool() ? QStringLiteral("done") : QStringLiteral("failed"),
+                  r.result.value(QStringLiteral("opened")).toBool()
+                      ? QString()
+                      : QStringLiteral("%1 couldn't open a sign-in window.").arg(name));
+    });
+    *returned = true;
+    if (*refused)
+        return Response::failure(req.id, (*refused)->errorCode, (*refused)->errorMessage);
+    QJsonObject result{{QStringLiteral("started"), true}, {QStringLiteral("device_id"), deviceId},
+                       {QStringLiteral("agent"), agent}, {QStringLiteral("action"), action}};
+    // Policy may still want the user's OK (Ask mode, or no security reviewer):
+    // the apps then show that approval card right on the row, not elsewhere.
+    for (const auto &actionId : m_codingCalls.keys()) {
+        if (waitingBefore.contains(actionId))
+            continue;
+        if (const auto a = m_actions.get(actionId); a && a->status == QStringLiteral("awaiting_approval") &&
+                                                    !a->approvalId.isEmpty()) {
+            result.insert(QStringLiteral("approval_id"), a->approvalId);
+            event(QStringLiteral("running"), QStringLiteral("Waiting for your OK."), a->approvalId);
+        }
+    }
+    return Response::success(req.id, result);
+}
+
+// ---------------------------------------------------------------------------
 // events from the laptop
 
 bool ControlServer::codingEventFrame(const QString &deviceId, const QJsonObject &event)

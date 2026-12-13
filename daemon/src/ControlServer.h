@@ -2258,6 +2258,10 @@ public:
     void codingCall(const SessionRow &row, const QString &deviceId, const QString &tool,
                     const QJsonObject &arguments, std::function<void(const Response &)> done);
     void codingActionSettled(const ActionRow &a);
+    // coding.install / coding.login {device_id, agent}: the user's own Install /
+    // Sign in button for a laptop's CLI. Runs the laptop's coding_install /
+    // coding_login through codingCall; progress is broadcast as coding.install.
+    Response codingSetupRequest(const Request &req);
     // Online laptops that share a coding environment with this conversation's bot.
     QStringList codingDevicesFor(const SessionRow &row);
     QJsonArray codingInventory(const SessionRow *row);

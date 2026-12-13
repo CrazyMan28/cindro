@@ -2599,6 +2599,13 @@ worker session in between. The server never runs these CLIs.
 - **CLI jobs:** 4 h budget, no 200-step cap; laptop offline keeps the job running ("Laptop offline: …"); a
   sessions snapshot after a provider restart fails jobs whose session stopped, with a `resume_session` hint.
 - **`coding_stop` is allowed even after the user pressed Stop in the chat** (that Stop is what asks for it).
+- **Settings' Install / Sign in never dead-ends** (`CodingAgentsList.qml`): every online laptop's rows call
+  `coding.install` / `coding.login` (`codingSetupRequest`: runs as a bot the laptop's coding is shared with, from
+  its standing conversation; no task yet → the click becomes its user intent) unless this is a Linux laptop with
+  the local `cindro-coding-provider` helper. No terminal instructions on the page (no `install.sh`). On Windows,
+  this PC is the ENGINE's provider id (`windowsProviderSetup` status `device_id`), not `thisDeviceId()`, and an
+  unshared PC gets "Let bots code on this PC" inline. `platformOs` exists so `desktop/tests/test_coding_agents_list.py`
+  can test the Windows layout on Linux.
 - **Dev image:** the Ubuntu `cindro-dev` image needs `libqt6sql6-sqlite`, or every DB-backed test and jarvisd
   fail with "can not load requested driver 'QSQLITE'".
 - **Verify:** `coding-workers/tests`, `job_store_test`, `scripts/coding_worker_smoke.py --jarvisd

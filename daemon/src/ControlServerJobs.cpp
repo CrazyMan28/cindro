@@ -150,7 +150,8 @@ bool ControlServer::isJobsMethod(const QString &m)
            m == QStringLiteral("bots.architecture.set") || m == QStringLiteral("notes.list") ||
            m == QStringLiteral("notes.put") || m == QStringLiteral("notes.remove") ||
            m == QStringLiteral("jobs.respond") || m == QStringLiteral("jobs.message") ||
-           m == QStringLiteral("coding.agents");
+           m == QStringLiteral("coding.agents") || m == QStringLiteral("coding.install") ||
+           m == QStringLiteral("coding.login");
 }
 
 QString ControlServer::botArchitecture(const QString &botId) const
@@ -1389,6 +1390,8 @@ Response ControlServer::dispatchJobs(const Request &req)
     }
     if (m == QStringLiteral("coding.agents"))
         return Response::success(req.id, {{QStringLiteral("devices"), codingInventory(nullptr)}});
+    if (m == QStringLiteral("coding.install") || m == QStringLiteral("coding.login"))
+        return codingSetupRequest(req); // Settings' Install / Sign in on any laptop
     if (m == QStringLiteral("jobs.respond") || m == QStringLiteral("jobs.message")) {
         // The user's own answer from a job card or the big view's composer.
         const QString id = p.value(QStringLiteral("id")).toString();

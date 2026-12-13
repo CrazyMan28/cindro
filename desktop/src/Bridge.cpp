@@ -2945,7 +2945,9 @@ static bool isJobsRpc(const QString &method)
         || method == QStringLiteral("jobs.cancel") || method == QStringLiteral("bots.architecture.get")
         // CLI coding workers (docs/CODING_WORKERS.md)
         || method == QStringLiteral("jobs.respond") || method == QStringLiteral("jobs.message")
-        || method == QStringLiteral("coding.agents");
+        || method == QStringLiteral("coding.agents")
+        // Install / Sign in on a laptop through Core (any laptop, and this PC on Windows)
+        || method == QStringLiteral("coding.install") || method == QStringLiteral("coding.login");
 }
 
 void Bridge::jobsCall(const QString &method, const QVariantMap &params)
@@ -2984,8 +2986,9 @@ bool Bridge::runCodingProvider(const QString &action, const QString &agent)
         return false;
     const QString exe = codingProviderPath();
     if (exe.isEmpty()) {
-        emit codingProviderFinished(action, agent, false,
-                                    tr("Install Cindro coding provider first (packaging/install.sh)"));
+        // No terminal instructions: the page falls back to installing through
+        // Core (coding.install), and Windows never has this Linux helper.
+        emit codingProviderFinished(action, agent, false, tr("Coding agents aren't set up in this Cindro yet."));
         return false;
     }
     auto *proc = new QProcess(this);
