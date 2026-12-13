@@ -113,13 +113,16 @@ Two extra Plan-review blockers apply to every unit:
 
 ## 6. The setup chat (everything the user approved)
 
-**Setup is not only the first run.** Anything in Cindro is set up, changed or fixed from any chat
-with the same cards: another brain, the phone, phone calls, PC access, accounts, devices, voice,
-routines, safety, keys and more. The full plan, with the card catalog, is in **`SETUP-CHAT.md`**.
-The summary of the first run follows.
+**There is no set flow and no script.** Setup is a conversation with a capable AI that has real
+tools. Anything the user has in mind, in any order and at any time, gets set up or done from chat:
+another brain, the phone, phone calls, PC access, accounts, devices, voice, routines, safety,
+keys, or anything else. The AI does the work itself and shows a card only for the user's part
+(a sign-in, a secret, a QR scan, a choice, an OK). It ends when the user says it ends. Secrets
+never reach the model, and risky changes still need the user's OK. The full plan is in
+**`SETUP-CHAT.md`**.
 
-The first run is one chat with Cindro. The daemon owns the setup map; the model only talks and
-shows cards.
+The list below is the approved content of a first conversation (look, cards and moments). It is
+an example, not a fixed order.
 
 1. **Wake.**
    - The screen starts black. A point of light breathes twice, swells into Cindro's face, and the

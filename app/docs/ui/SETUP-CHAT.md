@@ -12,18 +12,35 @@
 
 ## 1. The idea
 
-**The chat is the control panel.** Anything in Cindro can be set up, changed or fixed by asking
-in any chat. Cindro answers with a **setup card** right there:
-- add another brain
-- pair the phone
-- turn on phone calls
-- let bots use this PC
-- connect GitHub
-- add a key
-- set a briefing time
+> **The user, 2026-12-13:** *"I don't want a set flow. Anything I have in mind, anything I want set
+> up or done, the chat can do it. It ends when I say it does. Not a set script, not just cards.
+> The AI actually has to be powerful."*
 
-The first run is just the first trip through the same cards. Nothing needs a settings page. The
-Cindro sheet's tiles only open the same cards.
+**No script.** Setup is not a fixed sequence of steps or cards. It is a conversation with a
+capable AI that has real tools.
+- The user says anything, in any order, at any time: "set up my phone", "add Gemini as a
+  backup", "let Forge code on my laptop", "make calls work", "move everything from my old PC",
+  "why can't Atlas read my calendar?", or something nobody planned for.
+- Cindro works out what that needs, does the work itself with its tools, checks it really works,
+  and says so in plain words.
+- **It ends when the user says it ends.** There is no "step 4 of 7" and no forced order.
+- The first run is just the first conversation. The example in §5 shows how one might go; it is
+  not a script.
+
+**The AI does the work; cards are only for the user's part.** Cindro configures, installs,
+connects, tests and fixes things itself through Core's tools. It brings up a card only when it
+needs something only the user can give:
+- a sign-in in the browser;
+- a secret, through a vault card;
+- a QR scan or a fingerprint;
+- a choice that is genuinely the user's;
+- an OK for something risky, through an approval.
+
+Everything else just happens in the conversation, with live status by the face and a proof at
+the end.
+
+Nothing needs a settings page. The Cindro sheet's tiles only show what is set up, and tapping one
+starts the same conversation ("Let's fix phone calls").
 
 ## 2. How a card gets in front of you (six ways, one card)
 
@@ -92,7 +109,13 @@ Every card ends with a real test and shows what came back:
 | A key | "Checked the key with OpenAI: it works." |
 | PC access | Each permission has a 3-second **Show me** demo (opens Notepad, types "hello", lists Documents). |
 
-## 5. The first run (one path through the cards)
+## 5. The first run: an example conversation (not a script)
+
+This is how a first conversation **might** go, taken from the approved mockup. The AI chooses
+what to say and do from what the user says and what it finds. The user can go anywhere at any
+moment ("actually, set up my phone first", "skip all that, let's just talk", "can you also make
+it call me every morning?"). Nothing below is a fixed order. Only the look, the motion and the
+card designs are fixed.
 
 1. **Wake.**
    - The screen starts black. A point of light breathes twice, then swells into Cindro's face.
@@ -148,9 +171,9 @@ Every card ends with a real test and shows what came back:
 10. **"You're set, Sam."** Rows check off in turn (done, partly done or later), each later one with
     **Do it now**. Chips: **Show me around** (a 4-stop tour) and **Start a task**.
 
-All through the first run:
-- **Progress dots** at the top: Brain, Accounts, Devices, Phone, Bots. They fill as you go; tap one
-  to jump to its card or reopen it from the tray.
+All through the first run (and any later setup conversation):
+- **A glance at what's set up** (Brain, Accounts, Devices, Phone, Bots) fills in as things really
+  work. It is a picture of what is done, not a to-do order. Tap one to talk about it.
 - **The status line by the face** always says what is happening ("Looking around this PC",
   "Waiting for you in ChatGPT", "Making your bots").
 - **Talk any time.** Ask "What's the difference between Codex and Claude?" and you get a real
@@ -326,33 +349,65 @@ Each entry lists:
   check and apply (host only). Restore point (with "This will: …").
 - **Core:** `update.check` / `update.apply`, restore *(verify)*.
 
-## 7. What Core owns (the setup map)
+## 7. What Core gives the AI (power, with guard rails)
 
-The daemon owns setup; the app and the model only show it.
+The AI is the one doing setup, so it needs real power. Core gives it that, and keeps the few
+things that must stay safe.
 
-- **A setup map.** Every step above is a node with:
-  - an id;
-  - a state (`not_started`, `offered`, `in_progress`, `proving`, `done`, `failed`, `later`);
-  - a detector (what is already there);
-  - a real test (the proof);
-  - the card it shows.
-- **`setup.state` RPC and `setup.changed` events.** Every surface (desktop, Android, every chat)
-  shows the same state. Finish setting up is just "every node in `later`".
-- **The model can only show cards.** A tool like "show setup card <step>" is all it gets. Steps
-  complete only on Core's own events (sign-in done, test passed), never on the model's word.
-- **Secrets never reach the model.** The vault stores the value, and the model's transcript gets
-  only `<name> saved (…abc)`. The paste guard runs in the app before sending, and Core redacts as
-  a second line of defence.
-- **Detectors:** Codex, Claude Code, a ChatGPT sign-in, Tailscale, gh, keys in the environment,
-  Ollama, the phone, the laptop.
-- **Anticipation:** Core pre-runs the next node's detectors while the user reads.
+- **Real tools for everything in §6.** Every RPC the app can call to set something up is also
+  available to Cindro as a tool. Examples:
+  - sign-ins (start the ChatGPT code, start Claude);
+  - accounts (Google, GitHub);
+  - tool connections and add-ons;
+  - devices, pairing and lending;
+  - phone and call settings;
+  - voices;
+  - bots (propose, hire, identity, brain per role);
+  - routines and briefings;
+  - folders;
+  - permissions (through approvals).
 
-The setup-map RPC names above are new. They need a Core unit: tasks V1 and V2 in the todo list.
+  Plus:
+  - running commands on this PC or the laptop, to install Codex or Claude Code, check versions
+    and run tests;
+  - **reading the current state of anything**.
+
+  The AI decides the order and what to do; Core does not script it.
+- **Discovery.** A "what's set up and what's possible" tool returns the live state of every area,
+  with detectors: Codex, Claude Code, a ChatGPT sign-in, Tailscale, gh, keys in the environment,
+  Ollama, the phone, laptops, accounts, sign-ins that are about to expire. The AI uses it to make
+  suggestions and to answer "what can you do?".
+- **Cards are a tool too.** The AI can show a card for the user's part (sign-in, vault, QR,
+  choice, fingerprint test, approval). The card's result comes back to the AI as a tool result, so
+  the conversation just carries on.
+- **"Done" means proven.** What the glance and the Connected tiles show as set up comes from Core's
+  own checks (a sign-in finished, a test call answered, a test approval signed), not from the AI
+  saying so. If the AI thinks something works and Core's check says no, the AI is told and fixes
+  it.
+- **The guard rails stay:**
+  - **Secrets never reach the model.** The vault stores the value, and the transcript gets only
+    `<name> saved (…abc)`. The paste guard runs in the app before sending, and Core redacts as a
+    second line of defence.
+  - **Risky changes need the user.** Loosening permissions, letting bots run commands without
+    asking, and paying for things all go through approvals ("Waiting for your phone").
+  - **The user can stop anything** (STOP, or just "stop").
+- **`setup.state` and `setup.changed`.** The live picture of what's set up, the same on every
+  surface. The glance, the Connected tiles and the "Finish setting up" list (things the user said
+  "later" to) all read from it.
+- **Anticipation.** While the user reads, Core pre-runs checks the AI is likely to need next.
+
+The new pieces (the setup tools for the AI, discovery, `setup.state` and `setup.changed`, cards as
+a tool with results) need Core units: tasks V1, V2, V5 and V18 in the todo list.
 
 ## 8. Build order
 
-1. **Core:** the setup map, detectors, `setup.state` / `setup.changed`, the show-card tool, proof
-   runners (V1, V2, V5, V18).
+1. **Core:**
+   - Setup tools for the AI covering everything in §6.
+   - Discovery and detectors.
+   - Cards as a tool whose result goes back to the AI.
+   - Proof checks, and `setup.state` / `setup.changed`.
+   - Tests: a live test where the AI, given only "set up phone calls", does the work and shows only
+     the cards it needs (V1, V2, V5, V18).
 2. **App:** the card system in B+ style (the shared card shell, live rows, ring, proof pill, vault
    card, paste guard, intent chips, Finish setting up tray, progress dots). Strict TDD: Vitest
    for state, Playwright for flows, and a live test against real jarvisd. The vault value is
