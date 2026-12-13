@@ -140,14 +140,16 @@ def _load_rows(tmp_path):
     harness = tmp_path / "Rows.qml"
     harness.write_text("""import QtQuick
 import CindroSidebar
-Item { width: 500; height: 600
+Item { width: 500; height: 600; Component.onCompleted: Theme.detailedChat = true
   Column { width: 500
     ChatDelegate { objectName: "bot"; index: 0; kind: "message"; role: "assistant"; toolName: ""; streaming: false
       text: "The whole bot reply"; %(c)s }
     ChatDelegate { objectName: "user"; index: 1; kind: "message"; role: "user"; toolName: ""; streaming: false
       text: "my own words"; %(c)s }
-    ChatDelegate { objectName: "res"; index: 2; kind: "tool_result"; role: ""; toolName: "t"; streaming: false
-      simpleProjection: false; text: "full tool output"; %(c)s }
+    // Every transcript folds tool_call + tool_result into one "tool" card; in
+    // Detailed mode its expanded OUTPUT section carries the copy button.
+    ChatDelegate { objectName: "res"; index: 2; kind: "tool"; role: "tool"; toolName: "t"; streaming: false
+      simpleProjection: false; text: '{"i":"","o":"full tool output","d":true}'; %(c)s }
   }
 }
 """ % {"c": common})
@@ -200,6 +202,11 @@ def test_user_and_tool_output_copy_their_own_text(app, tmp_path):
     QTest.mouseMove(view, user.mapToScene(QPointF(450, 20)).toPoint())
     QTest.qWait(250)
     _click(view, [c for c in _copies(user) if c.property("visible")][0])
-    _click(view, [c for c in _copies(root.findChild(QObject, "res")) if c.property("visible")][0])
+    res = root.findChild(QObject, "res")
+    card = res.findChild(QObject, "toolCard")
+    assert card is not None, "the tool row renders as one tool card in Detailed mode"
+    card.setProperty("expanded", True)
+    QTest.qWait(100)
+    _click(view, [c for c in _copies(res) if c.property("visible")][0])
     assert bridge.copied == ["my own words", "full tool output"]
     view.close()

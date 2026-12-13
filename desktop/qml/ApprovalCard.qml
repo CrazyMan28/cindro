@@ -232,6 +232,19 @@ Item {
                         wrapMode: Text.Wrap
                     }
                 }
+                // A worker's or helper's ask shown in the bot's chat: which job it is
+                // for (docs/TALKER_WORKER.md › Approvals from workers). Model-written.
+                Text {
+                    objectName: "approvalFor"
+                    Layout.fillWidth: true
+                    visible: !!card.ask.jobTitle
+                    text: card.ask.jobTitle ? qsTr("For %1").arg(card.ask.jobTitle) : ""
+                    textFormat: Text.PlainText
+                    color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
+                    elide: Text.ElideRight
+                    maximumLineCount: 2
+                    wrapMode: Text.Wrap
+                }
                 Text {
                     Layout.fillWidth: true
                     text: card.managed ? card.stateLabel(card.record.status) : card.canRespond

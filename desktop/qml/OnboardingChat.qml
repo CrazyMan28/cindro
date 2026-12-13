@@ -4,6 +4,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import "WidgetState.js" as WidgetState
 import "Configuration.js" as Configuration
+import "ModelSettings.js" as Models
 
 Rectangle {
     id: setup
@@ -23,6 +24,10 @@ Rectangle {
     property bool waiting: false
     property string partial: ""
     property var login: ({})
+    // ChatGPT sign-in status, shown beside its own buttons (not errorText,
+    // whose Retry re-runs the chat turn).
+    property string loginStatus: ""
+    property bool loginFailed: false
     property string qrSvg: ""
     property var voices: []
     property var standingBots: []
@@ -151,7 +156,12 @@ Rectangle {
                 setup.call("get")
                 bridge.teamCall("bots.list", {})
                 if (!setup.reviewing) bridge.onboardingHistory(setup.lastSeq)
-            } else setup.waiting = false
+            } else {
+                setup.waiting = false
+                setup.login = ({}) // a restarted daemon is no longer polling for this code
+                setup.loginStatus = ""
+                setup.loginFailed = false
+            }
         }
         function onOnboardingState(incoming, error) {
             if (error) { setup.errorText = error; setup.waiting = false; return }
@@ -189,9 +199,34 @@ Rectangle {
         function onVoiceCloneResult(ok, error) { setup.voiceError = ok ? "" : error }
         function onIntelResult(method, result, error) {
             if (method === "auth.chatgpt.login") {
-                if (error) setup.errorText = error
-                else setup.login = result
+                // Show only a code Codex still polls for (Models.chatgptLogin).
+                const shown = setup.login
+                const next = Models.chatgptLogin(shown, result, error)
+                setup.login = next
+                if (next.userCode) {
+                    setup.loginStatus = ""
+                    setup.loginFailed = false
+                } else if (next !== shown) {
+                    setup.loginFailed = !!(error || result.error)
+                    setup.loginStatus = error || result.error || (result.success ? qsTr("Signed in to ChatGPT.") : "")
+                }
             }
+        }
+    }
+    function chatgptSignIn(fresh) {
+        setup.loginStatus = ""
+        setup.loginFailed = false
+        bridge.intelCall("auth.chatgpt.login", {device: true, fresh: !!fresh})
+    }
+    Timer {
+        // A code past its poll window is dead even if its end event was missed.
+        interval: 5000
+        repeat: true
+        running: !!setup.login.userCode
+        onTriggered: if (Models.chatgptLoginExpired(setup.login, Date.now())) {
+            setup.login = ({})
+            setup.loginFailed = true
+            setup.loginStatus = qsTr("That code expired. Press Get a new code.")
         }
     }
     Timer {
@@ -401,15 +436,43 @@ Rectangle {
                                 else setup.call("select_model", replacement.value())
                             }
                         }
-                        Btn { text: qsTr("Sign in to Codex"); onClicked: bridge.intelCall("auth.chatgpt.login", {device: true}) }
+                        Btn {
+                            objectName: "chatgptSignIn"
+                            visible: !setup.login.userCode && !setup.loginFailed
+                            text: qsTr("Sign in to Codex")
+                            onClicked: setup.chatgptSignIn(false)
+                        }
                         Btn { text: qsTr("Provider settings"); onClicked: setup.openSettings("models") }
                         Btn { text: qsTr("Refresh"); onClicked: setup.call("get") }
                     }
-                    Copy { visible: !!setup.login.userCode; text: qsTr("Enter this device code in your browser: %1").arg(setup.login.userCode || "") }
-                    Btn {
-                        visible: !!setup.login.verificationUrl
-                        text: qsTr("Open sign-in")
-                        onClicked: Qt.openUrlExternally(setup.login.verificationUrl)
+                    Copy { objectName: "chatgptCode"; visible: !!setup.login.userCode; text: qsTr("Enter this device code in your browser: %1").arg(setup.login.userCode || "") }
+                    Copy {
+                        visible: !!setup.login.userCode
+                        color: Tokens.mut
+                        text: qsTr("If ChatGPT refuses the code, turn on device code sign-in in ChatGPT Settings, Security.")
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        visible: !!setup.login.userCode || setup.loginFailed
+                        Btn {
+                            objectName: "chatgptOpenSignIn"
+                            visible: !!setup.login.userCode
+                            enabled: !!Models.chatgptSignInUrl(setup.login)
+                            text: qsTr("Open sign-in")
+                            onClicked: {
+                                const url = Models.chatgptSignInUrl(setup.login)
+                                if (url) Qt.openUrlExternally(url)
+                            }
+                        }
+                        // Cancels the shown code and starts a fresh one.
+                        Btn { objectName: "chatgptNewCode"; text: qsTr("Get a new code"); onClicked: setup.chatgptSignIn(true) }
+                    }
+                    Copy {
+                        objectName: "chatgptLoginStatus"
+                        visible: !!setup.loginStatus
+                        color: setup.loginFailed ? Tokens.red : Tokens.fg
+                        text: setup.loginStatus
                     }
                 }
                 Repeater {

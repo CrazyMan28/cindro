@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 DESIGN = Path(__file__).resolve().parent
+ROOT = DESIGN.parent
 FACE = json.loads((DESIGN / "face-spec.json").read_text())
 TOK = json.loads((DESIGN / "tokens.json").read_text())
 HEX = re.compile(r"^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
@@ -95,4 +96,29 @@ def test_desktop_face_motion_matches_fixtures():
     if not node:
         pytest.skip("node not installed")
     r = subprocess.run([node, str(DESIGN / "test_face_motion_qml.mjs")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_tool_word_groups_cover_the_daemon_reserved_prefixes():
+    """Every flat `<group>__<tool>` prefix the daemon reserves must be a group in
+    tool-words.json (both ToolWords ports check they match the fixture), or a
+    Detailed row would read the group as a device ("Opened example.com on browser")."""
+    import re
+    src = (ROOT / "daemon/src/ControlServerDeviceProvider.cpp").read_text()
+    body = re.search(r"isGatewayGroupPrefix\(const QString &prefix\)\s*\{(.*?)\n\}", src, re.S)
+    assert body, "ControlServer::isGatewayGroupPrefix not found"
+    reserved = set(re.findall(r'QStringLiteral\("([^"]+)"\)', body.group(1)))
+    assert len(reserved) >= 10, reserved
+    groups = set(json.loads((DESIGN / "tool-words.json").read_text())["groups"])
+    assert reserved <= groups, f"missing from tool-words.json groups: {sorted(reserved - groups)}"
+
+
+def test_desktop_tool_words_match_fixture():
+    """desktop/qml/ToolWords.js must reproduce tool-words.json (Android: ToolWordsTest.kt)."""
+    import shutil
+    import pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    r = subprocess.run([node, str(DESIGN / "test_tool_words_qml.mjs")], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr

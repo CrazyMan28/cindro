@@ -4,6 +4,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Effects
 import CindroSidebar
+import "ToolRows.js" as ToolRows
 
 // COMPUTER page — "Jarvis drives your computer".
 //
@@ -69,17 +70,11 @@ Item {
             break
         case "tool_call":
             page.thinking = false
-            txModel.append({ "kind":"tool_call", "role":"tool",
-                "text": ev.args !== undefined ? JSON.stringify(ev.args) : "",
-                "callId": ev.call_id !== undefined ? ev.call_id : "",
-                "toolName": ev.name !== undefined ? ev.name : "tool",
-                "approvalId":"", "risk":"", "ok":true, "streaming":false })
+            ToolRows.append(txModel, ev)
             break
         case "tool_result":
-            txModel.append({ "kind":"tool_result", "role":"tool",
-                "text": ev.output !== undefined ? ("" + ev.output) : "",
-                "callId": ev.call_id !== undefined ? ev.call_id : "",
-                "toolName":"", "approvalId":"", "risk":"", "ok": ev.ok !== false, "streaming":false })
+            // Folded into its call's row, which then reads as done.
+            ToolRows.append(txModel, ev)
             break
         case "approval":
             page.thinking = false
