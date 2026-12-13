@@ -73,6 +73,36 @@ describe("shared clock", () => {
     expect(clock.now()).toBe(0);
   });
 
+  it("keeps one frame loop when the last subscriber leaves and a new one joins inside a tick", () => {
+    const f = fakes();
+    const clock = createClock(f.env);
+    const seen: number[] = [];
+    let swapped = false;
+    const off = clock.subscribe(() => {
+      if (swapped) return;
+      swapped = true;
+      off();
+      clock.subscribe((t) => seen.push(t));
+    });
+    f.frame();
+    expect(f.frames()).toBe(1);
+    f.frame();
+    f.frame();
+    expect(f.frames()).toBe(1);
+    expect(seen).toEqual([32, 48]);
+  });
+
+  it("does not call a subscriber removed earlier in the same tick", () => {
+    const f = fakes();
+    const clock = createClock(f.env);
+    const seen: string[] = [];
+    let offB = () => undefined as void;
+    clock.subscribe(() => { seen.push("a"); offB(); });
+    offB = clock.subscribe(() => seen.push("b"));
+    f.frame();
+    expect(seen).toEqual(["a"]);
+  });
+
   it("a subscriber that throws does not stop the others", () => {
     const f = fakes();
     const clock = createClock(f.env);
