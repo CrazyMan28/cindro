@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import ev from "../../../tests/vectors/events.json";
+import { ms } from "../../design/motion";
 import { emptyState, ingest, type AppState, type Input } from "../ingest";
 import { formatActivity, makeActivitySelector, selectActivity, STILL_WORKING_MS } from "./activity";
 
@@ -97,6 +98,29 @@ describe("selectActivity ladder", () => {
     const s = state(e(ev.job_needs_input, T));
     const repaired = ingest(s, { type: "rpc", method: "jobs.list", params: {}, result: { jobs: [] }, at: T });
     expect(selectActivity(repaired, "exec", T + 1000).kind).toBe("idle");
+  });
+});
+
+describe("the turn's end holds for doneHold, then the line goes idle", () => {
+  const T = 10_000;
+  const hold = ms("doneHold");
+
+  it("Done shows for doneHold after a finished turn", () => {
+    const s = state(se(1, { kind: "turn_started" }, T), se(2, { kind: "final" }, T));
+    expect(selectActivity(s, "exec", T + hold - 1)).toEqual({ kind: "done", text: "Done" });
+    expect(selectActivity(s, "exec", T + hold + 1).kind).toBe("idle");
+  });
+
+  // DESIGN 8.2: Stop resolves to "Stopped" on final{cancelled:true}, never "Done".
+  it("a stopped turn reads Stopped, never Done, for the same hold", () => {
+    const s = state(se(1, { kind: "turn_started" }, T), se(2, { kind: "final", cancelled: true }, T));
+    expect(selectActivity(s, "exec", T + 1)).toEqual({ kind: "stopped", text: "Stopped" });
+    expect(selectActivity(s, "exec", T + hold + 1).kind).toBe("idle");
+  });
+
+  it("a turn that failed is never Done", () => {
+    const s = state(se(1, { kind: "turn_started" }, T), se(2, { kind: "error", message: "boom" }, T), se(3, { kind: "final" }, T));
+    expect(selectActivity(s, "exec", T + 1).kind).not.toBe("done");
   });
 });
 

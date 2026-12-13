@@ -62,6 +62,30 @@ describe("sessions slice", () => {
     expect(s.sessions.s?.tool).toEqual({ name: "start_job", since: 7_010, title: "Investigate the build" });
   });
 
+  // Stop publishes final{cancelled:true} (ControlServer.cpp cancelSession): that turn stopped.
+  it("a cancelled final is a stop, not a finish", () => {
+    const s = run([sessionEvent("s", 1, { kind: "turn_started" }, 1, 100), sessionEvent("s", 2, { kind: "final", cancelled: true }, 2, 200)]);
+    expect(s.sessions.s).toMatchObject({ working: false, stoppedAt: 200 });
+    expect(s.sessions.s?.finishedAt).toBeUndefined();
+  });
+
+  it("a turn that had an error is not finished by its final", () => {
+    const s = run([sessionEvent("s", 1, { kind: "turn_started" }, 1, 100), sessionEvent("s", 2, { kind: "error", message: "boom" }, 2, 200), sessionEvent("s", 3, { kind: "final" }, 3, 300)]);
+    expect(s.sessions.s?.error).toBe("boom");
+    expect(s.sessions.s?.finishedAt).toBeUndefined();
+  });
+
+  it("the next turn clears the last turn's stop", () => {
+    const s = run([sessionEvent("s", 1, { kind: "final", cancelled: true }, 1, 100), sessionEvent("s", 2, { kind: "turn_started" }, 2, 200)]);
+    expect(s.sessions.s?.stoppedAt).toBeUndefined();
+  });
+
+  it("a history's final is not a fresh finish: opening an old chat shows no Done", () => {
+    const s = ingest(emptyState(), rpc("session.history", { session_id: "s" }, { session: { id: "s", state: "idle" }, events: [{ seq: 0, ts: 1, ev: { kind: "turn_started" } }, { seq: 1, ts: 2, ev: { kind: "final" } }, { seq: 2, ts: 3, ev: { kind: "turn_started" } }, { seq: 3, ts: 4, ev: { kind: "final", cancelled: true } }] }));
+    expect(s.sessions.s?.finishedAt).toBeUndefined();
+    expect(s.sessions.s?.stoppedAt).toBeUndefined();
+  });
+
   it("an error ends the turn", () => {
     const s = run([sessionEvent("s", 1, { kind: "turn_started" }), sessionEvent("s", 2, { kind: "thinking", text: "hmm" }), sessionEvent("s", 3, { kind: "error", message: "boom" })]);
     expect(s.sessions.s).toMatchObject({ working: false, thinking: false, error: "boom" });
