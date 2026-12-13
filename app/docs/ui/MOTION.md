@@ -33,7 +33,7 @@ its own duration or curve.
 | `big` | 420 ms, spring (stiffness 260, damping 30) | shared-element moves between places |
 | `land` | soft spring (stiffness 300, damping 22), one small overshoot | things that arrive: a pill, a born bot, a "Done" card |
 | `stagger` | 40 ms per item, at most 8 items, then all at once | lists on first appearance |
-| `breathe` | 2.4 s loop | the needs-you glow, an idle face |
+| `breathe` | 2.4 s loop | the needs-you glow (a face's own idle loop comes from the face spec, below) |
 | `fade` | 120 ms opacity | everything when reduced motion is on |
 
 - **Built with:** `motion` (`layout`, `layoutId`, `AnimatePresence`). Every animation is
@@ -52,6 +52,49 @@ its own duration or curve.
 - **Low-power mode.** Entered on Linux WebKitGTK when the frame probe (§6) measures slow frames,
   or on Android in battery saver: no backdrop blur, no particles, shadows baked as flat
   borders. The look stays B+.
+
+### 2.1 The bot face (F03, from the shared face spec)
+
+The face is the one place whose motion values come from outside `src/design/motion.ts`. They
+come from the shared `design/face-spec.json`, so the face moves the same in the app, on Android
+and in QML (the Rule 0 exception, DESIGN.md). `src/face/` reads the spec; it never hard-codes a
+face timing. Every loop and trick is a Web Animation on the compositor, and React never renders
+per frame.
+
+- **State change: never a snap.** When the state changes, the face eases from wherever it is to
+  the new loop's first frame. The ease takes `interaction.lookTransitionMs` (500 ms) on
+  `details.lookCurve`, and then the loop starts. Glances and pointer tracking move the eyes on
+  the same 500 ms `lookCurve`.
+- **State loops.** One loop per state (`stateLoops`). Loops marked `tempo` are multiplied by
+  the personality's tempo (calm 1.35 down to zippy 0.7). `surprised` plays once.
+- **Blinks: only open eyes blink.** Only the `normal` and `wide` expressions blink. Happy or
+  sleep arcs, a wink, hearts and dizzy rings never squash. A blink comes every 2.3–5.6 s (times
+  tempo). It closes over 85 ms, stays shut until 110 ms, then opens over 85 ms. 22% of blinks
+  are doubles, with a 240 ms gap.
+- **Glances.** A glance comes every 1.6–4.2 s (times tempo), within ±4.2 × ±2.6 viewBox units.
+  A sleeping or thinking face does not glance; thinking holds its `thinkingLook`.
+- **Pointer tracking.** A pointer over the face, or up to one face width beyond its edge, turns
+  the eyes up to 4 × 3 units towards it. When the pointer leaves, the eyes go back to their last
+  glance.
+- **Tricks: one at a time.**
+  - **Idle tricks:** from the personality's list, every 6.5–13.5 s (times tempo). They play only
+    in idle, happy, working, thinking and talking. A trick's expression (love, dizzy, wink, wide,
+    happy) is held for 1150 ms.
+  - **Taps:** a tap plays a random tap trick, with its expression held 1200 ms.
+  - **A tap is ignored while a trick plays.** That includes the trick's expression hold. The
+    `FaceHandle.play()` hook for later units is ignored the same way.
+- **Hover and press.** Hover squashes the face (1.04 × 0.97) over 250 ms on `hoverCurve`. Press
+  squashes it further (1.12 × 0.86) over 80 ms on `pressCurve`.
+- **Headroom.** Hop lifts the body about 10% of the face size above its box, and bigjump about
+  14%. The SVG overflows visibly. Leave that much free space above a face (or pad it) wherever
+  it must not overlap.
+- **Still faces.** Reduced motion, a face under 22 px (`minLiveSizePx`) and an offline face hold
+  a still pose: no loops, tricks, blinks, glances, tracking, hover or press. Busy decor (orbit,
+  waves, zz) is drawn only at 32 px and up (`minDecorSizePx`). A badge is never smaller than it
+  is on a 40 px face (`badgeMinPx`).
+- **Not the face's job.** The wake, the needs-you glow and bots being born are separate layers
+  around `Face`, built once by the units named in PLAN.md F03 ("Not in F03"). They use the
+  canvas layer above and the `FaceHandle` hooks.
 
 ## 3. Signature moments (where the animation is the feature)
 

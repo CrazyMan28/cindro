@@ -58,7 +58,9 @@ app/
   src/
     main.tsx  app.tsx
     design/          tokens.css tokens.ts (generated) theme.css.ts motion.ts
-    face/            Face.tsx faceMath.ts (face-spec → SVG) faceState.ts
+    face/            spec.ts (typed design/face-spec.json, the Rule 0 exception) faceMath.ts (sampler, keyframes)
+                     faceState.ts (Core's ladder mirror, clientFaceState, labels) personality.ts (tempo, tricks,
+                     blink and glance plans) Face.tsx (SVG + Web Animations, FaceHandle) face.css.ts
     protocol/
       link/          CoreLink.ts (interface) TauriLink.ts WsLink.ts FakeLink.ts
       contractA/     methods/*.ts (Zod schemas per family) events.ts errors.ts
