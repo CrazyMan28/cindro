@@ -118,7 +118,8 @@ export const holdRing = style({
   fill: "none",
   strokeWidth: vars.size.holdStroke,
   strokeLinecap: "round",
-  stroke: vars.semantic.needsYou,
+  // The ring's fill on the ink pill: terracotta tuned for contrast on fg (needsYouOnInk).
+  stroke: vars.color.needsYouOnInk,
   strokeDasharray: "100",
   strokeDashoffset: "100",
   selectors: {
@@ -126,7 +127,8 @@ export const holdRing = style({
   },
 });
 
-export const holdTrack = style({ stroke: vars.color.mut, opacity: vars.opacity.track, strokeDashoffset: "0" });
+/** The empty ring: the pill's own ink, faint. */
+export const holdTrack = style({ stroke: "currentColor", opacity: vars.opacity.track, strokeDashoffset: "0" });
 
 export const toggleRow = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s5 });
 
@@ -138,11 +140,12 @@ export const toggle = style({
   borderRadius: vars.radius.pill,
   border: "none",
   background: vars.color.line2,
+  // The off state's 3:1 edge (WCAG 1.4.11); on and pending fill the track instead.
+  boxShadow: `inset 0 0 0 ${vars.size.hairline} ${vars.color.controlLine}`,
   cursor: "pointer",
   transition: `background-color ${vars.duration.card} ${vars.curve.out}`,
   selectors: {
-    "&:focus-visible": focusRing,
-    '&[data-state="on"]': { background: vars.semantic.verified },
+    '&[data-state="on"]': { background: vars.semantic.verified, boxShadow: "none" },
     '&[data-state="pending"]': {
       background: `linear-gradient(90deg, ${vars.semantic.needsYou} 50%, ${vars.color.line2} 50%)`,
       cursor: "progress",
@@ -155,12 +158,14 @@ export const toggle = style({
       width: vars.size.knob,
       height: vars.size.knob,
       borderRadius: vars.radius.pill,
-      background: vars.color.s1,
+      background: vars.color.knob,
       boxShadow: vars.elevation.e1.shadow,
       transition: `transform ${vars.duration.card} ${vars.curve.out}`,
     },
     '&[data-state="on"]::after': { transform: `translateX(${vars.size.knobTravel})` },
     '&[data-state="pending"]::after': { transform: `translateX(${vars.size.knobPending})` },
+    // Last, so the ring wins over the state's own box-shadow.
+    "&:focus-visible": focusRing,
   },
 });
 
@@ -199,7 +204,7 @@ export const skeleton = style({ display: "flex", flexDirection: "column", gap: v
 export const skeletonBar = style({
   height: vars.size.skeletonBar,
   borderRadius: vars.radius.pill,
-  background: `linear-gradient(90deg, ${vars.color.s3} 25%, ${vars.color.s4} 50%, ${vars.color.s3} 75%)`,
+  background: `linear-gradient(90deg, ${vars.color.s4} 25%, ${vars.color.s4Hover} 50%, ${vars.color.s4} 75%)`,
   backgroundSize: "200% 100%",
   animation: `${shimmer} ${vars.duration.shimmer} linear infinite`,
   "@media": { "(prefers-reduced-motion: reduce)": { animation: "none" } },
