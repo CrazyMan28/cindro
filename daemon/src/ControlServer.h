@@ -1131,14 +1131,23 @@ private:
     // before acting at/above the user's configured permission_level. Returns a
     // clause to append after the co-work guide (empty when level == "low" and
     // no HIGH-risk confirm is wanted — but we always confirm the worst).
-    QString permissionPolicyClause() const;
+    // `tools` is the session's real tools/list (promptToolNames): a clause
+    // names a tool only when the session has it.
+    QString permissionPolicyClause(const QSet<QString> &tools) const;
     // Soft behavioral clause for the current agent_mode (plan/build/coworker),
     // appended to the co-work preamble right after permissionPolicyClause().
     // Empty for the balanced "coworker" default (the guide already covers it).
-    QString modePolicyClause() const;
-    // Always-present clause advertising the self-initiated Plan Mode entry path
+    QString modePolicyClause(const QSet<QString> &tools) const;
+    // Clause advertising the self-initiated Plan Mode entry path
     // (enter_plan_mode/exit_plan_mode), independent of the current agent_mode.
+    // Sent only to sessions whose catalog has the plan tools.
     QString planToolsClause() const;
+    // Prompts must never name a tool the session lacks
+    // (scripts/prompt_catalog_smoke.py). The names in this session's
+    // tools/list; empty when the session has no Cindro tools at all.
+    QSet<QString> promptToolNames(const QString &sid);
+    // True when `tool` is listed, bare or as "<server>__<tool>".
+    static bool offersTool(const QSet<QString> &tools, const QString &tool);
 
     // Render the base system block (memory) injected into ApiBrain's system
     // prompt at session.create time.
@@ -2113,7 +2122,7 @@ private:
     void saveProactiveCfg();
     QString preferredTimeZone(const QString &sessionId = {}) const;
     QJsonObject currentTimeContext(const QString &sessionId) const;
-    QString withCurrentTime(const QString &sessionId, const QString &text) const;
+    QString withCurrentTime(const QString &sessionId, const QString &text, const QSet<QString> &tools) const;
     DeliveryPolicy deliveryPolicy();
     void syncBriefingSchedules();
     qint64 modeHoldFor(const Notification &n, qint64 nowMs);
@@ -2372,7 +2381,7 @@ private:
     MemoryAccess memoryAccessForSession(const QString &sid);
     MemoryAccess memoryAccessForRequest(const Request &req);
     QString memoryEpoch(const QString &sid);
-    QString compileTurnContext(const QString &sid, const QString &text);
+    QString compileTurnContext(const QString &sid, const QString &text, const QSet<QString> &tools);
     void noteMemoryEvent(const QString &sid, const NormalizedBrainEvent &ev);
     void noteTurnEpisode(const QString &sid);
     void noteTaskEpisode(const QString &sid, const QString &itemId, const QString &title,

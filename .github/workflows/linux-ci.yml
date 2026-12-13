@@ -149,6 +149,19 @@ jobs:
           python3 scripts/workspace_conflict_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/workspace_retention_smoke.py --jarvisd build/daemon/jarvisd
 
+      - name: Prompts name only tools the session has (every session kind, both roles)
+        env:
+          PYTHONPATH: ""
+        run: |
+          # The phone server answers calls, so the phone agent's prompt is checked too.
+          dnf -y install --setopt=install_weak_deps=False nodejs22-npm
+          (cd phone/server && npm ci && npm run build)
+          # Each kind (executive, talker, job worker, specialist, PLAN mode, setup,
+          # phone agent) must have every tool its prompts, skills and preambles name.
+          # It starts talker workers (bubblewrap), so it runs as the unprivileged user.
+          runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/prompt_catalog_smoke.py --jarvisd build/daemon/jarvisd --require-phone
+          runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/prompt_catalog_smoke.py --jarvisd build/daemon/jarvisd --role server --require-phone
+
       - name: Security modes, settings and authorization through real Core
         env:
           PYTHONPATH: ""

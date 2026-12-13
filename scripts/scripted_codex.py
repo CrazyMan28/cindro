@@ -6,7 +6,7 @@ session's MCP gateway (`-c mcp_servers.cindro_gateway.url=...` plus the
 CINDRO_GATEWAY_TOKEN env var). At each turn/start this fixture:
 
   * asks that gateway for tools/list, exactly as the real provider would, so
-    the log holds the tool catalog the model saw for that turn;
+    the log holds the tool catalog (names and descriptions) the model saw;
   * logs the thread instructions in force (thread/start params) and the turn
     input to $HOME/.codex_log (JSON lines, one per turn);
   * answers with the reply of the first rule in $HOME/.codex_replies.json
@@ -17,6 +17,7 @@ Import FAKE_CODEX for smoke_lib.Daemon(fake_codex=...), then read_log(home).
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import shlex
@@ -79,7 +80,9 @@ def gateway_tools():
     try:
         call("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
                             "clientInfo": {"name": "scripted-codex", "version": "1"}})
-        return sorted(t["name"] for t in call("tools/list", {}).get("tools", []))
+        tools = call("tools/list", {}).get("tools", [])
+        return sorted(({"name": t["name"], "description": t.get("description", "")} for t in tools),
+                      key=lambda t: t["name"])
     except Exception as error:
         return {"error": str(error)}
 
@@ -181,11 +184,18 @@ def set_replies(home: str, rules: list[tuple[str, str]]) -> None:
 
 
 def read_log(home: str) -> list[dict]:
-    try:
-        with open(os.path.join(home, ".codex_log")) as fh:
-            return [json.loads(line) for line in fh if line.strip()]
-    except FileNotFoundError:
-        return []
+    """Every logged turn: the daemon's HOME and, on a server, each sandboxed
+    worker's own HOME (worker-sandboxes/<session>/state)."""
+    paths = [os.path.join(home, ".codex_log")] + sorted(glob.glob(os.path.join(
+        home, ".local", "share", "jarvis", "worker-sandboxes", "*", "state", ".codex_log")))
+    entries: list[dict] = []
+    for path in paths:
+        try:
+            with open(path) as fh:
+                entries += [json.loads(line) for line in fh if line.strip()]
+        except FileNotFoundError:
+            pass
+    return entries
 
 
 def session_of(entry: dict) -> str:

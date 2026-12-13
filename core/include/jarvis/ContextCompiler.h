@@ -181,4 +181,10 @@ struct HandoffInputs {
 };
 QString buildHandoff(const HandoffInputs &in, int maxTokens);
 
+// The tool hints these blocks carry. A session without the named tools gets
+// them removed (ControlServer::compileTurnContext): prompts never name a tool
+// the session does not have.
+inline constexpr char kMemoryExpandHint[] = "; ask memory_expand / history_expand for the originals";
+inline constexpr char kHistoryExpandHint[] = "(history_expand gives the exact earlier turns if you need them.)";
+
 } // namespace jarvis

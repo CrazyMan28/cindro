@@ -2602,3 +2602,30 @@ worker session in between. The server never runs these CLIs.
   fail with "can not load requested driver 'QSQLITE'".
 - **Verify:** `coding-workers/tests`, `job_store_test`, `scripts/coding_worker_smoke.py --jarvisd
   build/daemon/jarvisd` (real jarvisd + provider + fake CLIs; asserts every talker tool returns in < 5 s).
+
+## New subsystems (2026-12-13) — no raw markers in chat; prompts name only real tools
+
+**What:** `core/src/InternalMarkers.cpp` strips `CINDRO_CARD` lines, `BEGIN/END SKILL` delimiters and
+Cindro's own context headers (`[TALKER MODE]`, `[CHAT EVENTS]`, `[JOB job_…]`, ...) from model-authored
+text. The daemon applies it to every non-user message it persists or broadcasts (`scrubModelMessage` in
+`onBrainEvent` and `publishLifecycleEvent`), to history/replay/search (`transcriptEvent`), to
+`sessionTranscript`, `send_message`, the phone agent's `say`, worker results and coding results. Every
+prompt part in `sendToSession` (policy, mode and plan clauses, the canonical sentences, the clock block,
+the memory header hint) names a tool only when `promptToolNames(sid)` (the session's real tools/list)
+has it.
+
+**Gotchas**
+- **`MessageDelta` never leaves the daemon** (`onBrainEvent` drops it); clients type out the final
+  Message. Don't start forwarding deltas: a half-streamed `CINDRO_CARD` line could not be scrubbed.
+- **Adding a tool name to any prompt?** Gate it on `offersTool(promptTools, ...)` or
+  `scripts/prompt_catalog_smoke.py` fails. It drives the executive, talker, job worker, specialist,
+  PLAN mode, setup and the phone agent through real jarvisd with a scripted Codex that reads each turn's
+  tools/list, in laptop and `--role server` (CI runs both, with the phone server built).
+- **Setup is a classic conversation:** `isTalkerSession` is false while onboarding is active (the skill
+  needs `team__setup_card` and plain text). The phase change drops the brain, so the talker starts clean.
+- **`bots.architecture.set` retires an idle brain** (busy: rebinds on the next idle send) so the
+  first-turn policy text matches the new catalog. Codex developer instructions only ever append.
+- **Desktop catalog descriptions:** sentences naming a sibling tool that policy hides (PLAN mode hides all
+  write tools) are dropped (`withoutUnlistedSiblings`). Regex escapes in `QStringLiteral` need `\\b`/`\\1`.
+- **Server-role workers run with HOME in `worker-sandboxes/<sid>/state`**; `scripted_codex.read_log`
+  reads those logs too.

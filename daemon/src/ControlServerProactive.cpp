@@ -205,14 +205,21 @@ QJsonObject ControlServer::currentTimeContext(const QString &sessionId) const
             {QStringLiteral("unix_ms"), utc.toMSecsSinceEpoch()}};
 }
 
-QString ControlServer::withCurrentTime(const QString &sessionId, const QString &text) const
+QString ControlServer::withCurrentTime(const QString &sessionId, const QString &text, const QSet<QString> &tools) const
 {
     const QJsonObject clock = currentTimeContext(sessionId);
+    // Name the clock tools only to a session that has them (a talker, a
+    // worker or the phone agent does not).
+    QString hints;
+    if (tools.contains(QStringLiteral("native__schedule_reminder")))
+        hints += QStringLiteral(" For a relative reminder, use native__schedule_reminder with a relative `when` such as "
+                                "`in 5 minutes`. Core resolves the deadline.");
+    if (tools.contains(QStringLiteral("native__time_now")))
+        hints += QStringLiteral(" Use native__time_now to refresh the clock.");
     return QStringLiteral("[Cindro Core clock for this turn] Local time is %1 (%2, %3). UTC is %4. "
-                          "Use the current local time for dates and times you present to the user. For a relative "
-                          "reminder, use native__schedule_reminder when available, with a relative `when` such as "
-                          "`in 5 minutes`. Core resolves the deadline. Use native__time_now to refresh the clock.\n---\n%5")
-        .arg(str(clock, "local_time"), str(clock, "time_zone"), str(clock, "abbreviation"), str(clock, "utc_time"), text);
+                          "Use the current local time for dates and times you present to the user.%5\n---\n%6")
+        .arg(str(clock, "local_time"), str(clock, "time_zone"), str(clock, "abbreviation"), str(clock, "utc_time"),
+             hints, text);
 }
 
 DeliveryPolicy ControlServer::deliveryPolicy()

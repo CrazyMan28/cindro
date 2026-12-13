@@ -168,6 +168,12 @@ bool ControlServer::isTalkerSession(const QString &sid)
 {
     if (sid.isEmpty() || !m_jobs.isOpen())
         return false;
+    // Setup is a classic conversation: the onboarding skill works through
+    // the card tools (team__setup_card, ...) and plain chat text, which a
+    // talker has neither of. Finishing setup changes phase, which drops the
+    // brain, so the next turn starts as a talker with the talker catalog.
+    if (isActiveOnboarding(sid))
+        return false;
     const QString botId = m_store.standingBot(sid);
     if (botId.isEmpty() || botArchitecture(botId) != QStringLiteral("talker"))
         return false;
@@ -1373,9 +1379,27 @@ Response ControlServer::dispatchJobs(const Request &req)
             m_memSettings.insert(QStringLiteral("bot_architecture"), all);
             saveMemorySettings();
             // The standing session's next tools/list must see the new catalog.
+            // An idle brain is retired, like a setup phase change: its
+            // first-turn policy text named the old catalog's tools, and that
+            // text stays in a live adapter's thread instructions. The next
+            // turn reopens the provider thread with the new catalog's rules.
             if (const QString sid = m_store.standingSession(id); !sid.isEmpty())
-                if (Brain *brain = m_brains.value(sid))
-                    brain->invalidateGatewayTools();
+                if (Brain *brain = m_brains.value(sid)) {
+                    if (!brain->isBusy()) {
+                        m_brains.remove(sid);
+                        brain->disconnect(this);
+                        brain->deleteLater();
+                        m_policyGuided.remove(sid);
+                        m_coworkGuided.remove(sid);
+                        // The session's gateway token stays: the catalog is
+                        // computed per call, so nothing it grants changed.
+                    } else {
+                        // Mid-turn: the next idle send rebuilds the brain
+                        // and resends the preamble (the Plan-mode rebind path).
+                        brain->invalidateGatewayTools();
+                        m_pendingPlanModeRebind.insert(sid);
+                    }
+                }
             broadcastAdminEvent(QStringLiteral("bots.changed"), {{QStringLiteral("id"), id}});
         }
         return Response::success(req.id, {{QStringLiteral("id"), id},

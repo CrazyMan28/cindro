@@ -173,11 +173,20 @@ QString ControlServer::memoryEpoch(const QString &sid)
 
 // ---- per turn ---------------------------------------------------------------------------
 
-QString ControlServer::compileTurnContext(const QString &sid, const QString &text)
+QString ControlServer::compileTurnContext(const QString &sid, const QString &text, const QSet<QString> &tools)
 {
+    // The memory header and the handoff package point at the expand tools;
+    // drop those hints where the session does not have them.
+    const auto withoutAbsentTools = [&tools](QString block) {
+        if (!offersTool(tools, QStringLiteral("memory_expand")) || !offersTool(tools, QStringLiteral("history_expand")))
+            block.replace(QLatin1String(kMemoryExpandHint), QString());
+        if (!offersTool(tools, QStringLiteral("history_expand")))
+            block.replace(QLatin1String(kHistoryExpandHint), QString());
+        return block;
+    };
     QString prefix;
     if (m_handoff.contains(sid))
-        prefix = m_handoff.take(sid) + QStringLiteral("\n---\n");
+        prefix = withoutAbsentTools(m_handoff.take(sid)) + QStringLiteral("\n---\n");
     if (!m_memory.isOpen())
         return prefix;
     const auto row = m_store.get(sid);
@@ -222,7 +231,7 @@ QString ControlServer::compileTurnContext(const QString &sid, const QString &tex
     meter.insert(QStringLiteral("turn"), turn);
     m_ctxMeter.insert(sid, meter);
     broadcastAdminEvent(QStringLiteral("context.meter"), meter);
-    return c.block.isEmpty() ? prefix : prefix + c.block;
+    return c.block.isEmpty() ? prefix : prefix + withoutAbsentTools(c.block);
 }
 
 void ControlServer::noteMemoryEvent(const QString &sid, const NormalizedBrainEvent &ev)

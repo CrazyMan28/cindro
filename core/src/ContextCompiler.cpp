@@ -293,7 +293,8 @@ CompiledContext ContextCompiler::select(const QVector<ContextItem> &candidates, 
         }
     }
     if (!block.isEmpty())
-        out.block = QStringLiteral("## Cindro memory (use if relevant; ask memory_expand / history_expand for the originals)\n") + block;
+        out.block = QStringLiteral("## Cindro memory (use if relevant") + QLatin1String(kMemoryExpandHint) +
+                    QStringLiteral(")\n") + block;
     return out;
 }
 
@@ -564,7 +565,7 @@ QString buildHandoff(const HandoffInputs &in, int maxTokens)
     }
     if (!recent.isEmpty())
         s += QStringLiteral("Latest turns:\n") + recent.join(QLatin1Char('\n')) + QLatin1Char('\n');
-    s += QStringLiteral("(history_expand gives the exact earlier turns if you need them.)");
+    s += QLatin1String(kHistoryExpandHint);
     return s;
 }
 
