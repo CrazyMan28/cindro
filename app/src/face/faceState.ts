@@ -3,14 +3,20 @@
  * `face_state` from real signals; the client adds only what it alone knows: offline (Core is
  * unreachable), listening (voice open here) and talking (speaking here). A face never shows a
  * state the bot is not really in.
+ *
+ * `truthfulState()` is the reference mirror of Core's ladder (core/BotFaceState). Tests use it,
+ * and the fake daemon (FakeCore) uses it to produce realistic `face_state` values. The app never
+ * uses it to override Core's `face_state`: the app shows Core's state via `clientFaceState()`.
  */
 import { faceSpec, type StateName } from "./spec";
 
 /** The ladder, highest first: the spec's rule order. */
 export const LADDER: readonly StateName[] = faceSpec.truthfulStates.rules.map((r) => r.state);
 
-const HAPPY_MS = 30_000;
-const SURPRISED_MS = 1_000;
+/** Core's kHappyWindowMs (core/BotFaceState.h): "task verified in the last 30 s". Keep in step. */
+export const HAPPY_WINDOW_MS = 30_000;
+/** Core's kSurprisedWindowMs (core/BotFaceState.h): "new event arrived in the last 1 s". Keep in step. */
+export const SURPRISED_WINDOW_MS = 1_000;
 
 export interface FaceSignals {
   now: number;
@@ -28,7 +34,8 @@ export interface FaceSignals {
   lastEventAt?: number;
 }
 
-const within = (at: number | undefined, now: number, ms: number) => at !== undefined && now - at <= ms;
+/** Core's within(): 0 means never, a future time (clock skew) is not recent, the window end is exclusive. */
+const within = (at: number | undefined, now: number, ms: number) => at !== undefined && at > 0 && now >= at && now - at < ms;
 
 /** Each rule's test, in ladder order (the spec words them; this is what they mean). */
 const RULES: Record<StateName, (s: FaceSignals) => boolean> = {
@@ -42,11 +49,12 @@ const RULES: Record<StateName, (s: FaceSignals) => boolean> = {
   using_tool: (s) => Boolean(s.toolInFlight),
   working: (s) => Boolean(s.workerRunning),
   thinking: (s) => Boolean(s.modelTurn),
-  happy: (s) => within(s.verifiedAt, s.now, HAPPY_MS),
-  surprised: (s) => within(s.lastEventAt, s.now, SURPRISED_MS),
+  happy: (s) => within(s.verifiedAt, s.now, HAPPY_WINDOW_MS),
+  surprised: (s) => within(s.lastEventAt, s.now, SURPRISED_WINDOW_MS),
   idle: () => true,
 };
 
+/** The reference ladder (Core's BotFaceState::compute). For tests and FakeCore, never to override Core. */
 export function truthfulState(s: FaceSignals): StateName {
   return LADDER.find((state) => RULES[state](s)) ?? "idle";
 }
