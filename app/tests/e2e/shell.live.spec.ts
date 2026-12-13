@@ -1,0 +1,29 @@
+import { expect, test } from "@playwright/test";
+import { startJarvisd, type Jarvisd } from "../contract/harness/jarvisd";
+
+/**
+ * F09 live (@live): the app connects to a real jarvisd and the pill says Connected; with jarvisd
+ * killed it says "Reconnecting in N s · Retry now"; after a restart it is Connected again.
+ */
+let d: Jarvisd | undefined;
+test.afterEach(async () => { await d?.stop(); d = undefined; });
+
+test("@live the pill follows a real Core through a crash and a restart", async ({ page }) => {
+  test.setTimeout(120_000);
+  d = await startJarvisd();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const frag = new URLSearchParams({ core: d.url, key: d.adminToken }).toString();
+  await page.goto(`/home#${frag}`);
+  const pill = page.getByRole("status", { name: "Connection" });
+  await expect(pill).toContainText("Connected", { timeout: 20_000 });
+  // The key never stays in the address bar.
+  expect(new URL(page.url()).hash).toBe("");
+
+  await d.kill();
+  await expect(pill).toContainText(/Reconnecting in \d+ s/, { timeout: 20_000 });
+  await expect(pill.getByRole("button", { name: "Retry now" })).toBeVisible();
+
+  await d.restart();
+  await pill.getByRole("button", { name: "Retry now" }).click();
+  await expect(pill).toContainText("Connected", { timeout: 30_000 });
+});

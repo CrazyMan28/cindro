@@ -22,6 +22,18 @@ describe("browserCsp", () => {
   });
 });
 
+describe("browserCsp for a dev-link build (F09)", () => {
+  const prod = { "default-src": "'self'", "connect-src": "ipc: http://ipc.localhost" };
+  it("adds loopback WebSockets only when asked", () => {
+    expect(browserCsp(prod, { devLink: true })).toBe("default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*");
+    expect(browserCsp(prod)).toBe("default-src 'self'");
+    expect(browserCsp(prod, { devLink: false })).toBe("default-src 'self'");
+  });
+  it("keeps sources a policy already has", () => {
+    expect(browserCsp({ "connect-src": "ipc: ws:" }, { devLink: true })).toBe("connect-src ws: 'self' ws://127.0.0.1:* ws://localhost:*");
+  });
+});
+
 describe("tauri.conf.json security", () => {
   const { csp, devCsp } = tauriSecurity();
 
