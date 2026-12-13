@@ -110,8 +110,16 @@ test.describe("fonts", () => {
 
   test("the preloaded fonts arrive before the first contentful paint", async ({ page }) => {
     await gallery(page);
-    const t = await page.evaluate(() => {
-      const fcp = performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? 0;
+    const t = await page.evaluate(async () => {
+      // Paint entries are queued asynchronously: wait for the FCP entry rather than reading early.
+      const fcp = await new Promise<number>((done) => {
+        new PerformanceObserver((list, obs) => {
+          const e = list.getEntriesByName("first-contentful-paint")[0];
+          if (!e) return;
+          obs.disconnect();
+          done(e.startTime);
+        }).observe({ type: "paint", buffered: true });
+      });
       const fonts = performance
         .getEntriesByType("resource")
         .filter((e): e is PerformanceResourceTiming => /\/(Inter-Variable|InstrumentSerif-Regular)-[\w-]+\.woff2$/.test(e.name))
