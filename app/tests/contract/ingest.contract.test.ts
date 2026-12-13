@@ -51,17 +51,52 @@ describe("stores against live jarvisd", () => {
     unsub();
     off();
 
+    const histResult = (await link.callRaw("session.history", { session_id: sid })) as { session?: { state?: unknown } };
+    // Core's session row says the turn is over (SessionStore state; the ingest uses it to end a
+    // turn whose final never arrived).
+    expect(histResult.session?.state).toBe("idle");
     const fromHistory = ingest(emptyState(), {
       type: "rpc",
       method: "session.history",
       params: { session_id: sid },
-      result: await link.callRaw("session.history", { session_id: sid }),
+      result: histResult,
       at: Date.now(),
     }).sessions[sid];
     expect(live?.messages.map(shape)).toEqual(fromHistory?.messages.map(shape));
     expect(live?.lastSeq).toBe(fromHistory?.lastSeq);
     expect(live?.messages.filter((m) => m.role === "user" && m.text === "INGEST_LIVE please")).toHaveLength(1);
     expect(kinds.has("thinking")).toBe(true);
+    // Done only for a turn that finished well: an errored or stopped turn never reads Done.
+    expect(live?.error).toBeUndefined();
+    expect(live?.stoppedAt).toBeUndefined();
+    expect(live?.finishedAt).toBeTypeOf("number");
     expect(selectActivity(store.getState().data, "exec", Date.now()).kind).toBe("done");
+    expect(fromHistory?.working).toBe(false);
   }, 120_000);
+
+  // The list results are the only repair for records Core drops without an event, so their
+  // shapes must be what ingest reads: approval.pending {approvals}, question.list {questions},
+  // jobs.list {jobs}, phone.calls.list {live}.
+  it("the list results replace stale approvals, questions, jobs and calls", async () => {
+    d = await startJarvisd();
+    link = new WsLink({ url: d.url, token: d.adminToken, outbox: memoryStore() });
+    await link.connect();
+    const store = createAppStore();
+    const stale = [
+      { event: "approval.requested", data: { approval_id: "gone_ap", session_id: "", question: "Old?" } },
+      { event: "question.asked", data: { question_id: "gone_q", session_id: "s", question: "Old?", options: [] } },
+      { event: "job.changed", data: { id: "gone_job", session_id: "s", state: "running", active: true } },
+      { event: "phone.call.changed", data: { call_id: "gone_call", bot_id: "exec", state: "active" } },
+    ];
+    for (const event of stale) store.getState().ingest({ type: "event", event, at: Date.now() });
+    expect(selectActivity(store.getState().data, "exec", Date.now()).kind).toBe("needs_ok");
+    for (const [method, key] of [["approval.pending", "approvals"], ["question.list", "questions"], ["jobs.list", "jobs"], ["phone.calls.list", "live"]] as const) {
+      const result = await link.callRaw(method, {});
+      expect(Array.isArray((result as Record<string, unknown>)[key]), `${method}.${key}`).toBe(true);
+      store.getState().applyResult(method, {}, result);
+    }
+    const data = store.getState().data;
+    expect([Object.keys(data.approvals), Object.keys(data.questions), Object.keys(data.jobs), Object.keys(data.calls)]).toEqual([[], [], [], []]);
+    expect(selectActivity(data, "exec", Date.now()).kind).toBe("idle");
+  }, 60_000);
 });
