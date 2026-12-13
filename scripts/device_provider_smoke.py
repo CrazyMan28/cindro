@@ -496,6 +496,14 @@ async def exercise_one_pair_setup(daemon, admin, sid, phone):
         action = await call_raw(auth, "remote__echo", target | {"schema_hash": spec["schema_hash"],
             "operation_key": "one_pair_setup_1", "arguments": {"value": "one pairing"}})
         assert action["status"] == "awaiting_approval", action
+        # The approval names the device and a short place in plain words, never its id.
+        pending = (await admin.call("action.get", {"action_id": action["action_id"]}))["action"]
+        name = (await live()).get("name") or pending["changes"]["device_name"]
+        assert pending["changes"]["device_name"] == name and pending["changes"]["place"] == "app list", pending
+        assert pending["label"] == f"Use “echo” on {name} (app list)", pending["label"]
+        assert pending["target_label"] == f"{name} (app list)", pending
+        assert pending["target"].startswith("device:") and identity.device_id not in pending["label"] + pending["target_label"]
+        ok(True, f"device approval reads in plain words: {pending['label']!r}")
         assert "__error__" not in await phone.approve(action["approval_id"], session_id=sid)
         assert (await action_outcome(admin, action["action_id"]))["status"] == "completed"
         assert fixture.executions == 1

@@ -184,6 +184,12 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
         targetLabel = schedule ? schedule->name : args.value(QStringLiteral("name")).toString();
     } else if (canonical.target == QStringLiteral("calendar:primary")) {
         targetLabel = QStringLiteral("Primary calendar");
+    } else if (canonical.target.startsWith(QStringLiteral("device:"))) {
+        // "device:<id>/<environment>" is an id; people know the device by name.
+        const QString name = changes.value(QStringLiteral("device_name")).toString();
+        const QString place = changes.value(QStringLiteral("place")).toString();
+        if (!name.isEmpty())
+            targetLabel = place.isEmpty() ? name : QStringLiteral("%1 (%2)").arg(name, place);
     } else if (canonical.target.startsWith(QStringLiteral("repo:"))) {
         targetLabel = canonical.target.mid(5);
         if (args.contains(QStringLiteral("number")))

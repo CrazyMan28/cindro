@@ -221,12 +221,17 @@ data class ApprovalCardEvent(
     val inTranscript: Boolean = false,
     val kind: String = "",
     val actionId: String = "",
+    /** The card's structured detail; for a device call this is the daemon's `changes`. */
+    val detail: JsonObject? = null,
 ) {
+    /** The title a person reads: plain words for device calls, the daemon's title otherwise. */
+    val plainTitle: String get() = ApprovalWords.title("", detail) ?: title
+
     companion object {
         /** The button label for a choice — identical to the desktop's labels. */
         fun label(choice: String): String = when (choice) {
             "once" -> "Allow once"
-            "task" -> "Allow for this task"
+            "task" -> "Always for this job"
             "standing" -> "Always allow"
             else -> "Deny"
         }
@@ -280,6 +285,7 @@ data class ApprovalCardEvent(
                 inTranscript = d.get("chat_transcript")?.takeIf { it.isJsonPrimitive }?.asBoolean == true,
                 kind = d.s("kind").orEmpty(),
                 actionId = c.s("action_id") ?: d.s("action_id").orEmpty(),
+                detail = detail,
             )
         }
     }

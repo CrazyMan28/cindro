@@ -157,7 +157,7 @@ class ApprovalActivity : FragmentActivity() {
                     }
                     Text(label, style = MaterialTheme.typography.labelLarge, color = labelColor)
                     Spacer(Modifier.height(8.dp))
-                    Text(action?.label ?: pending?.title ?: title, style = MaterialTheme.typography.titleLarge)
+                    Text(action?.plainTitle ?: pending?.plainTitle ?: title, style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(8.dp))
                     if (!hideResolvedDetails && action != null) ActionContext(action, detailsOpen)
                     else if (!hideResolvedDetails && body.isNotBlank()) Text(body, style = MaterialTheme.typography.bodyMedium)
@@ -246,7 +246,7 @@ class ApprovalActivity : FragmentActivity() {
                 putExtra(EXTRA_APPROVAL_ID, c.approvalId)
                 putExtra(EXTRA_ACTION_ID, c.actionId)
                 putExtra(EXTRA_SESSION_ID, c.sessionId.orEmpty())
-                putExtra(EXTRA_TITLE, c.title)
+                putExtra(EXTRA_TITLE, c.plainTitle)
                 putExtra(EXTRA_BODY, listOf(c.question, c.why)
                     .filter { it.isNotBlank() && it != c.title }.distinct().joinToString("\n\n"))
                 putExtra(EXTRA_ACTION_DETAILS, listOf(

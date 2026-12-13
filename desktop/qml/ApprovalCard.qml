@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic
+import "ApprovalText.js" as ApprovalText
 
 // The trusted approval controls and the Core action outcome share one card.
 Item {
@@ -28,6 +29,14 @@ Item {
     readonly property string taskSummary: (record.task_scope || {}).objective || c.task_label || ""
     readonly property bool reviewerCalled: record.reviewer_called === true || c.reviewer_called === true
     readonly property var reviewerVerdict: record.reviewer_verdict || c.reviewer_verdict || ""
+    // What the bot wants to do, in plain words. Device calls carry internals
+    // (device ids, tool names) that only belong under Details.
+    readonly property var changes: record.changes || c.detail || ({})
+    readonly property string botName: record.bot_name || bot.name || qsTr("Cindro")
+    readonly property string deviceTitle: ApprovalText.deviceTitle(botName, changes)
+    readonly property string command: ApprovalText.commandFor(changes)
+    readonly property var argumentLines: ApprovalText.argumentLines(changes)
+    readonly property string plainTarget: (deviceTitle || ApprovalText.isRawTarget(target)) ? "" : target
     readonly property string proposal: (record.changes || {}).text || (c.detail || {}).text || ""
     readonly property string outcome: (typeof record.error === "string" ? record.error
         : (record.error || {}).message) || record.result_summary || (!managed ? ask.actionError || "" : "")
@@ -168,7 +177,8 @@ Item {
                     Layout.fillWidth: true
                     Text {
                         Layout.fillWidth: true
-                        readonly property string summary: card.record.label || card.ask.question || card.c.title || qsTr("Approval needed")
+                        readonly property string summary: card.deviceTitle || card.record.label || card.ask.question
+                            || card.c.title || qsTr("Approval needed")
                         text: summary.replace(/^admin wants to /i, "").replace(/^./, letter => letter.toUpperCase())
                         textFormat: Text.PlainText
                         color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold
@@ -183,8 +193,7 @@ Item {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: [card.record.bot_name || card.bot.name || qsTr("Cindro"),
-                           card.time(card.record.created_at || card.ask.at)].filter(Boolean).join(" · ")
+                    text: [card.botName, card.time(card.record.created_at || card.ask.at)].filter(Boolean).join(" · ")
                     textFormat: Text.PlainText
                     color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
                     wrapMode: Text.Wrap
@@ -202,8 +211,8 @@ Item {
 
         Text {
             Layout.fillWidth: true
-            visible: !!card.target
-            text: card.target
+            visible: !!card.plainTarget
+            text: card.plainTarget
             textFormat: Text.PlainText
             color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
         }
@@ -214,6 +223,32 @@ Item {
             textFormat: Text.PlainText
             color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
         }
+        // The exact command, the thing the user is really approving.
+        Rectangle {
+            Layout.fillWidth: true
+            visible: !!card.command
+            radius: 10
+            color: Tokens.bg
+            border.width: 1
+            border.color: Tokens.line2
+            implicitHeight: commandText.implicitHeight + 20
+            Text {
+                id: commandText
+                objectName: "approvalCommand"
+                width: parent.width - 20; x: 10; y: 10
+                text: card.command
+                textFormat: Text.PlainText
+                color: Tokens.fg; font.family: Theme.fontMono; font.pixelSize: 12; wrapMode: Text.WrapAnywhere
+                maximumLineCount: card.open ? 40 : 8; elide: Text.ElideRight
+            }
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: card.argumentLines.length > 0
+            text: card.argumentLines.join("\n")
+            textFormat: Text.PlainText
+            color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.WrapAnywhere
+        }
         Text {
             Layout.fillWidth: true
             visible: !!card.taskSummary
@@ -223,22 +258,8 @@ Item {
         }
         Text {
             Layout.fillWidth: true
-            visible: !!card.effectiveMode
-            text: [qsTr("Mode: %1").arg(card.effectiveMode === "Auto" ? qsTr("Auto-review") : card.effectiveMode),
-                   card.reviewerCalled ? qsTr("Reviewer: %1").arg(typeof card.reviewerVerdict === "string"
-                        ? card.reviewerVerdict : card.reviewerVerdict.verdict || qsTr("Called")) : qsTr("Reviewer not called")]
-                  .join(" · ")
-            textFormat: Text.PlainText
-            color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
-        }
-        Text {
-            Layout.fillWidth: true
-            visible: card.managed && !!text
-            text: [card.decisionLabel(card.record.decision_source),
-                   card.continuationLabel(card.record.continuation),
-                   card.record.status === "awaiting_approval" && card.record.expires_at
-                        ? qsTr("Approval expires %1").arg(card.time(card.record.expires_at)) : ""]
-                .filter(Boolean).join(" · ")
+            visible: card.managed && card.record.status === "awaiting_approval" && !!card.record.expires_at
+            text: qsTr("Expires %1").arg(card.time(card.record.expires_at))
             textFormat: Text.PlainText
             color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
         }
@@ -261,7 +282,9 @@ Item {
 
         Rectangle {
             Layout.fillWidth: true
-            visible: card.open || Theme.detailedChat
+            // Ids, tool names, policy rules and raw results are for checking, not
+            // for deciding: only shown when the user asks for Details.
+            visible: card.open
             radius: 12
             color: Tokens.s1
             border.width: 1
@@ -271,7 +294,15 @@ Item {
                 id: technical
                 width: parent.width - 20; x: 10; y: 10
                 text: [card.record.tool || card.c.what, card.record.operation,
-                       card.record.target_label ? card.record.target : "",
+                       card.record.target || card.c.target,
+                       card.changes.tool && card.changes.environment
+                            ? qsTr("Tool %1 in %2").arg(card.changes.tool).arg(card.changes.environment) : "",
+                       card.effectiveMode ? [qsTr("Mode: %1").arg(card.effectiveMode === "Auto" ? qsTr("Auto-review") : card.effectiveMode),
+                            card.reviewerCalled ? qsTr("Reviewer: %1").arg(typeof card.reviewerVerdict === "string"
+                                ? card.reviewerVerdict : card.reviewerVerdict.verdict || qsTr("Called")) : qsTr("Reviewer not called")]
+                            .join(" · ") : "",
+                       card.managed ? [card.decisionLabel(card.record.decision_source),
+                            card.continuationLabel(card.record.continuation)].filter(Boolean).join(" · ") : "",
                        card.record.action_id, card.record.task_id, card.ask.id || card.record.approval_id,
                        card.c.rule ? qsTr("Rule %1").arg(card.c.rule) : "",
                        (card.c.rule_ids || []).length ? qsTr("Rules: %1").arg(card.c.rule_ids.join(", ")) : "",
@@ -327,7 +358,7 @@ Item {
             Btn {
                 objectName: "approvalTask"
                 visible: card.canRespond && !card.waiting && card.risk !== "high" && card.choices.includes("task")
-                small: true; text: qsTr("For this task")
+                small: true; text: qsTr("Always for this job")
                 onClicked: card.decide("task")
             }
             Btn {
@@ -354,6 +385,7 @@ Item {
                 onClicked: bridge.cancelAction(card.record.action_id)
             }
             Btn {
+                objectName: "approvalDetails"
                 visible: card.managed || !!card.c.what || !!card.c.detail
                 small: true; variant: "ghost"; text: card.open ? qsTr("Hide details") : qsTr("Details")
                 onClicked: card.open = !card.open
@@ -362,7 +394,7 @@ Item {
         Text {
             Layout.fillWidth: true
             visible: card.canRespond
-            text: qsTr("Approval requires independent authentication. Allow once authorizes only this bound action.")
+            text: card.command ? qsTr("Only this one command is allowed.") : qsTr("Only this one action is allowed.")
             textFormat: Text.PlainText
             color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; wrapMode: Text.Wrap
         }
@@ -381,7 +413,7 @@ Item {
                 Layout.fillWidth: true
                 text: qsTr("Allow %1 to perform this action on %2 without asking again.")
                     .arg(card.record.bot_name || card.bot.name || card.c.bot_id || qsTr("this bot"))
-                    .arg(card.target || qsTr("this exact resource"))
+                    .arg(card.record.target_label || card.plainTarget || qsTr("this exact resource"))
                 textFormat: Text.PlainText; wrapMode: Text.Wrap
                 color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14
             }

@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
@@ -27,6 +28,7 @@ import com.cindro.app.approvals.ApprovalFlow
 import com.cindro.app.fcm.JarvisNotifier
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.protocol.ApprovalCardEvent
+import com.cindro.app.protocol.ApprovalWords
 import com.cindro.app.ui.design.CindroButton
 import com.cindro.app.ui.design.CindroButtonVariant
 import com.cindro.app.ui.design.CindroChip
@@ -55,8 +57,11 @@ internal fun InlineApprovalCard(repo: JarvisRepository, approval: ApprovalCardEv
     var busy by remember(approval.approvalId) { mutableStateOf(false) }
     val shape = RoundedCornerShape(DesignTokens.radiusModal.dp)
     val allowScope = inlineAllowScope(approval.choices)
-    val body = listOf(approval.question, approval.why)
+    // A device call's question repeats its title, so show only why it asks.
+    val device = ApprovalWords.isDeviceAction(approval.detail)
+    val body = (if (device) listOf(approval.why) else listOf(approval.question, approval.why))
         .firstOrNull { it.isNotBlank() && it != approval.title }.orEmpty()
+    val command = ApprovalWords.command(approval.detail)
 
     fun review() {
         if (connected) context.startActivity(ApprovalActivity.intent(context, approval))
@@ -106,7 +111,7 @@ internal fun InlineApprovalCard(repo: JarvisRepository, approval: ApprovalCardEv
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                approval.title.ifBlank { "Approval needed" }, color = c.fg,
+                approval.plainTitle.ifBlank { "Approval needed" }, color = c.fg,
                 style = DesignTokens.typeH2.toTextStyle(), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
@@ -114,6 +119,10 @@ internal fun InlineApprovalCard(repo: JarvisRepository, approval: ApprovalCardEv
         }
         if (body.isNotBlank()) {
             Text(body, color = c.mut, style = DesignTokens.typeSmall.toTextStyle(), maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+        if (command.isNotBlank()) {
+            Text(command, color = c.fg, style = DesignTokens.typeSmall.toTextStyle().copy(fontFamily = FontFamily.Monospace),
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
         Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CindroButton(

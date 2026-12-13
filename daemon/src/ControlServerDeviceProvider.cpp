@@ -84,6 +84,56 @@ QString environmentLabel(const QString &environmentId)
     return environmentId;
 }
 
+// A short, plain place on the device for approval cards ("PowerShell", "your
+// Chrome"). The approval card says "<bot> wants to run this on <device>
+// (<place>)", so this must read naturally inside parentheses. For the terminal
+// it names the exact shell the command runs in.
+QString environmentPlace(const QString &environmentId, const QJsonObject &arguments)
+{
+    if (environmentId == QStringLiteral("windows_terminal")) {
+        const QString shell = arguments.value(QStringLiteral("shell")).toString();
+        if (shell == QStringLiteral("powershell"))
+            return QStringLiteral("PowerShell");
+        if (shell == QStringLiteral("pwsh"))
+            return QStringLiteral("PowerShell 7");
+        if (shell == QStringLiteral("cmd"))
+            return QStringLiteral("CMD");
+        if (shell == QStringLiteral("bash"))
+            return QStringLiteral("Git Bash");
+        if (shell == QStringLiteral("wsl"))
+            return QStringLiteral("WSL");
+        return QStringLiteral("the terminal");
+    }
+    if (environmentId == QStringLiteral("windows_chrome"))
+        return QStringLiteral("your Chrome");
+    if (environmentId == QStringLiteral("windows_real"))
+        return QStringLiteral("your desktop");
+    if (environmentId == QStringLiteral("windows_workspace"))
+        return QStringLiteral("shared folders");
+    if (environmentId == QStringLiteral("windows_inventory"))
+        return QStringLiteral("app list");
+    if (environmentId == QStringLiteral("coding"))
+        return QStringLiteral("coding agents");
+    return {};
+}
+
+// The approval title and phone notification for a device call, in plain words:
+// "Run a command on PC-01 (PowerShell)" rather than tool and environment ids.
+QString remoteActionLabel(const QString &tool, const QString &deviceName, const QString &place)
+{
+    QString what;
+    if (tool == QStringLiteral("shell_run") || tool == QStringLiteral("shell_start"))
+        what = QStringLiteral("Run a command");
+    else if (tool == QStringLiteral("shell_input"))
+        what = QStringLiteral("Type into a running command");
+    else if (tool == QStringLiteral("shell_cancel"))
+        what = QStringLiteral("Stop a running command");
+    else
+        what = QStringLiteral("Use “%1”").arg(QString(tool).replace(QLatin1Char('_'), QLatin1Char(' ')));
+    return place.isEmpty() ? QStringLiteral("%1 on %2").arg(what, deviceName)
+                           : QStringLiteral("%1 on %2 (%3)").arg(what, deviceName, place);
+}
+
 bool isRemoteControlTool(const QString &name)
 {
     return name == QStringLiteral("list_devices") || name == QStringLiteral("select_target") ||
@@ -1330,11 +1380,15 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     if (decision.decision == QStringLiteral("deny"))
         return Response::failure(0, QStringLiteral("policy_denied"), decision.reason);
     if (!execution) {
-        return requestNativeAction(row, remotePrefix + tool,
-            QStringLiteral("Use %1 on %2 — %3").arg(QString(tool).replace(QLatin1Char('_'), QLatin1Char(' ')),
-                Redactor::redact(device->name), environmentLabel(environmentId)), args, action, decision, mode, decision.decision == QStringLiteral("ask"),
+        // The device's name and a short place let every approval card say what
+        // and where in plain words; the ids stay alongside for Details.
+        const QString deviceName = Redactor::redact(device->name);
+        const QString place = environmentPlace(environmentId, args.value(QStringLiteral("arguments")).toObject());
+        return requestNativeAction(row, remotePrefix + tool, remoteActionLabel(tool, deviceName, place),
+            args, action, decision, mode, decision.decision == QStringLiteral("ask"),
             [&] {
                 QJsonObject changes{{QStringLiteral("device"), id}, {QStringLiteral("environment"), environmentId},
+                    {QStringLiteral("device_name"), deviceName}, {QStringLiteral("place"), place},
                     {QStringLiteral("where"), environmentLabel(environmentId)},
                     {QStringLiteral("tool"), tool}, {QStringLiteral("arguments"), redactNativeToolResult(args.value(QStringLiteral("arguments")).toObject())}};
                 if (flatAddressing)

@@ -814,7 +814,9 @@ private fun DiffBubble(item: ChatItem.Diff) {
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval, String) -> Unit) {
-    val detailed = LocalDetailedChat.current
+    // Ids, tool names and policy rules only appear when the user asks for
+    // Details — not automatically in Detailed chat — so the card reads plainly.
+    var showDetails by remember(item.approvalId) { mutableStateOf(false) }
     val action = item.action
     val legacyActionState = item.actionState.takeIf { action == null }
     val pending = item.resolved == null && legacyActionState == null &&
@@ -837,17 +839,35 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
             Spacer(Modifier.height(6.dp))
             val card = item.card
             if (action != null) {
-                Text(action.label, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
-                com.cindro.app.ui.shell.ActionContext(action, detailed)
+                Text(action.plainTitle, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                com.cindro.app.ui.shell.ActionContext(action, showDetails)
+                if (showDetails) {
+                    Text(
+                        listOf(action.tool, action.operation, action.target, action.id, action.taskId, action.approvalId)
+                            .filter(String::isNotBlank).joinToString("\n"),
+                        color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             } else if (card != null && card.what.isNotBlank()) {
                 // E08.09: the same structured card as the desktop.
-                Text(card.title, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                val device = com.cindro.app.protocol.ApprovalWords.isDeviceAction(card.detail)
+                Text(card.plainTitle, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
                 if (card.why.isNotBlank()) {
                     Text(card.why, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
                 }
-                if (item.summary.isNotBlank() && item.summary != card.title && item.summary != card.why)
+                if (!device && item.summary.isNotBlank() && item.summary != card.title && item.summary != card.why)
                     Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
-                if (detailed) {
+                val command = com.cindro.app.protocol.ApprovalWords.command(card.detail)
+                if (command.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    MonoBlock(command.take(4000))
+                }
+                val argumentLines = com.cindro.app.protocol.ApprovalWords.argumentLines(card.detail)
+                if (argumentLines.isNotEmpty()) {
+                    Text(argumentLines.joinToString("\n"), color = JarvisPalette.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (showDetails) {
                     Text(
                         "What: ${card.what}" + if (card.target.isNotBlank()) "  →  ${card.target}" else "",
                         color = JarvisPalette.TextSecondary,
@@ -866,14 +886,20 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                     Text("Safer: ${card.safer.joinToString(" · ")}", color = JarvisPalette.TextSecondary,
                         style = MaterialTheme.typography.labelSmall)
                 }
-                if (detailed && card.actionHash.isNotBlank()) {
+                if (showDetails && card.actionHash.isNotBlank()) {
                     Text("action ${card.actionHash.take(12)} · policy rev ${card.policyRev}",
                         color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall)
                 }
             } else {
                 Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
             }
-            Spacer(Modifier.height(12.dp))
+            if (action != null || (card != null && card.what.isNotBlank())) {
+                TextButton(onClick = { showDetails = !showDetails }) {
+                    Text(if (showDetails) "Hide details" else "Details")
+                }
+            } else {
+                Spacer(Modifier.height(12.dp))
+            }
             if (legacyActionState != null) {
                 val status = when (legacyActionState) {
                     "approved" -> "Approved"
