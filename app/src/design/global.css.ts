@@ -1,24 +1,38 @@
 import { globalFontFace, globalStyle } from "@vanilla-extract/css";
-import geistMono from "../../../design/fonts/GeistMono-Variable.ttf";
-import geist from "../../../design/fonts/Geist-Variable.ttf";
+import inter from "../assets/fonts/Inter-Variable.woff2";
+import serifItalic from "../assets/fonts/InstrumentSerif-Italic.woff2";
+import serif from "../assets/fonts/InstrumentSerif-Regular.woff2";
 import { vars } from "./theme.css";
 
-globalFontFace("Geist", { src: `url(${geist}) format("truetype")`, fontWeight: "100 900", fontDisplay: "swap" });
-globalFontFace("Geist Mono", { src: `url(${geistMono}) format("truetype")`, fontWeight: "100 900", fontDisplay: "swap" });
+// Self-hosted, SIL OFL 1.1 (licences next to the files in src/assets/fonts).
+globalFontFace("Inter", { src: `url(${inter}) format("woff2")`, fontWeight: "100 900", fontDisplay: "swap" });
+globalFontFace("Instrument Serif", { src: `url(${serif}) format("woff2")`, fontWeight: "400", fontStyle: "normal", fontDisplay: "swap" });
+globalFontFace("Instrument Serif", { src: `url(${serifItalic}) format("woff2")`, fontWeight: "400", fontStyle: "italic", fontDisplay: "swap" });
 
 globalStyle("html, body", {
   margin: 0,
   background: vars.color.bg,
-  color: vars.color.fg,
+  color: vars.color.text,
   fontFamily: vars.font.sans,
   fontSize: vars.font.sizeBase,
   lineHeight: vars.font.lineHeight,
+  fontFeatureSettings: '"cv11", "ss01"',
   WebkitFontSmoothing: "antialiased",
+  textRendering: "optimizeLegibility",
 });
 
 globalStyle("*, *::before, *::after", { boxSizing: "border-box" });
 
-globalStyle(':root[data-motion="reduced"] *', {
-  animation: "none !important",
-  transition: "none !important",
+globalStyle("::selection", { background: vars.semantic.needsYouDim, color: vars.color.fg });
+
+// Keyboard users see focus; pointer users don't get rings on click.
+globalStyle(":focus-visible", { outline: `2px solid ${vars.color.focus}`, outlineOffset: 2 });
+globalStyle(":focus:not(:focus-visible)", { outline: "none" });
+
+// Reduced motion (OS setting or Cindro sheet → You): every move becomes a short fade.
+globalStyle(':root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after', {
+  animationDuration: `${vars.duration.fade} !important`,
+  animationIterationCount: "1 !important",
+  transitionProperty: "opacity !important",
+  transitionDuration: `${vars.duration.fade} !important`,
 });

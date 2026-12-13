@@ -12,9 +12,15 @@ const map = <T extends object>(o: T, name: (k: string) => string) =>
 const typeVars = Object.fromEntries(
   Object.keys(tokens.type).map((t) => [
     t,
-    { size: `type-${kebab(t)}-size`, weight: `type-${kebab(t)}-weight`, tracking: `type-${kebab(t)}-tracking`, line: `type-${kebab(t)}-line` },
+    {
+      family: `type-${kebab(t)}-family`,
+      size: `type-${kebab(t)}-size`,
+      weight: `type-${kebab(t)}-weight`,
+      tracking: `type-${kebab(t)}-tracking`,
+      line: `type-${kebab(t)}-line`,
+    },
   ]),
-) as { [K in keyof typeof tokens.type]: { size: string; weight: string; tracking: string; line: string } };
+) as { [K in keyof typeof tokens.type]: { family: string; size: string; weight: string; tracking: string; line: string } };
 
 const levels = ["e0", "e1", "e2", "e3", "e4", "glass"] as const;
 const elevationVars = Object.fromEntries(
@@ -32,16 +38,17 @@ const durationVars = Object.fromEntries(
 
 export const vars = createGlobalThemeContract({
   color: map(tokens.color, kebab),
-  semantic: { ...map(tokens.semantic, kebab), ...Object.fromEntries(Object.keys(tokens.semantic).map((k) => [`${k}Dim`, `${kebab(k)}-dim`])) } as {
-    needsYou: string; failed: string; verified: string; info: string;
-    needsYouDim: string; failedDim: string; verifiedDim: string; infoDim: string;
-  },
+  semantic: {
+    ...map(tokens.semantic, kebab),
+    ...Object.fromEntries(Object.keys(tokens.semantic).map((k) => [`${k}Dim`, `${kebab(k)}-dim`])),
+  } as { [K in keyof typeof tokens.semantic | `${keyof typeof tokens.semantic}Dim`]: string },
   bot: Object.fromEntries(tokens.botPalette.map((_, i) => [i, `bot-${String(i)}`])),
-  font: { sans: "font-sans", mono: "font-mono", sizeBase: "font-size-base", lineHeight: "line-height" },
+  font: { sans: "font-sans", serif: "font-serif", mono: "font-mono", sizeBase: "font-size-base", lineHeight: "line-height" },
   radius: map(tokens.radius, (k) => `radius-${kebab(k)}`),
   space: map(tokens.space, (k) => `space-${kebab(k)}`),
   type: typeVars,
-  curve: { ease: "ease", spring: "spring", soft: "soft" },
+  curve: { ease: "ease", out: "out", soft: "soft" },
+  pressScale: "press-scale",
   duration: durationVars,
   tint: map(tokens.tint, (k) => `tint-${kebab(k)}`),
   elevation: elevationVars,

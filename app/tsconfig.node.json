@@ -5,5 +5,5 @@
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
     "types": ["node", "vite/client"]
   },
-  "include": ["*.ts", "tools", "tests", "src/**/*.test.ts", "src/**/*.test.tsx"]
+  "include": ["*.ts", "design", "tools", "tests", "src/**/*.test.ts", "src/**/*.test.tsx"]
 }

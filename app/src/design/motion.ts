@@ -1,24 +1,19 @@
 /**
- * Motion values for `motion/react`, all from design/tokens.json (DESIGN.md §7).
- * Components never hold raw durations or curves; they use these.
+ * Motion values for `motion/react` (MOTION.md §2). Components never hold raw durations,
+ * curves or springs; they use these names: tap, fade, card, big, land, and stagger().
  */
 import { type MotionToken, type SpringToken, tokens } from "./tokens";
 
-type NumericMotion = { [K in MotionToken]: (typeof tokens.motion)[K] extends number ? K : never }[MotionToken];
 type Curve = readonly [number, number, number, number];
+type Motion = typeof tokens.motion;
+type DurationKey = { [K in MotionToken]: Motion[K] extends number ? K : never }[MotionToken];
 
 export const durations = Object.fromEntries(
   Object.entries(tokens.motion).filter(([, v]) => typeof v === "number"),
-) as { readonly [K in NumericMotion]: (typeof tokens.motion)[K] };
+) as { readonly [K in DurationKey]: Motion[K] };
 
-export const ms = (name: NumericMotion): number => durations[name];
-export const seconds = (name: NumericMotion): number => durations[name] / 1000;
-
-export const ease = {
-  ease: tokens.motion.ease as unknown as Curve,
-  spring: tokens.motion.spring as unknown as Curve,
-  soft: tokens.motion.soft as unknown as Curve,
-};
+export const ms = (name: DurationKey): number => durations[name];
+export const seconds = (name: DurationKey): number => durations[name] / 1000;
 
 export interface SpringTransition {
   type: "spring";
@@ -26,13 +21,35 @@ export interface SpringTransition {
   damping: number;
   mass: number;
 }
+export interface TweenTransition {
+  duration: number;
+  ease: Curve;
+}
+export type Transition = SpringTransition | TweenTransition;
 
 export const springs = Object.fromEntries(
   Object.entries(tokens.springs).map(([k, v]) => [k, { type: "spring", ...v }]),
 ) as { readonly [K in SpringToken]: SpringTransition };
 
-/** Enter: opacity 0→1, y +12→0, scale .98→1 with `ease`, at the element class's duration. */
-export const enter = (name: NumericMotion) => ({ duration: seconds(name), ease: ease.ease });
+const curve = (c: readonly number[]) => c as unknown as Curve;
 
-/** Exit: fade only, 150 ms, `soft`. */
-export const exit = () => ({ duration: seconds("fast"), ease: ease.soft });
+/** The named moves. Interruptible by construction: motion retargets from the current velocity. */
+export const motion = {
+  /** Press feedback, toggles, chips. */
+  tap: { duration: seconds("tap"), ease: curve(tokens.motion.out) },
+  /** Everything under reduced motion; quiet cross-fades. */
+  fade: { duration: seconds("fade"), ease: curve(tokens.motion.ease) },
+  /** Cards enter or leave, sheets, toasts. */
+  card: springs.card,
+  /** Shared-element moves between places. */
+  big: springs.big,
+  /** Things that arrive: a pill, a born bot, a Done card. One small overshoot. */
+  land: springs.land,
+} as const satisfies Record<string, Transition>;
+
+/** Delay for the i-th item of a list on first appearance: 40 ms each, capped at 8 items. */
+export const stagger = (i: number): number =>
+  (Math.min(Math.max(i, 0), ms("staggerMax")) * ms("stagger")) / 1000;
+
+/** Reduced motion turns every move into a fade. Pass the current preference. */
+export const reduced = (t: Transition, prefersReduced = true): Transition => (prefersReduced ? motion.fade : t);
