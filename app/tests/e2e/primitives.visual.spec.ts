@@ -7,7 +7,7 @@ for (const theme of ["dark", "light"] as const) {
       await page.setViewportSize({ width, height: 1400 });
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto(`/?gallery&theme=${theme}`);
-      await expect(page.getByRole("region", { name: "Button" })).toBeVisible();
+      await expect(page.getByRole("region", { name: "Button", exact: true })).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await page.evaluate(() => document.fonts.ready);
       await expect(page).toHaveScreenshot(`primitives-${theme}-${size}.png`, { fullPage: true });

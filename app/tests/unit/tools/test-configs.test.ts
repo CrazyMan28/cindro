@@ -10,7 +10,8 @@ describe("playwright webServer", () => {
 
   it("always builds and serves the code under test (never reuses a running server)", () => {
     expect(server.reuseExistingServer).toBe(false);
-    expect(server.command).toMatch(/^bun run build && /);
+    // The e2e build may set VITE_* flags (e.g. VITE_GALLERY=1) but must still rebuild first.
+    expect(server.command).toMatch(/^(VITE_[A-Z_]+=\S+ )*bun run build && /);
     expect(server.command).toMatch(/--strictPort/);
   });
 

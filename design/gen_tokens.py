@@ -13,6 +13,10 @@ the Linux + Windows desktop app (QML) and Android (Compose). web/, tui/ and cli/
   android/app/src/main/assets/face-spec.json              face spec for Compose
   android/app/src/main/java/com/cindro/app/ui/design/CindroIconPaths.kt  line-icon paths from
                                                           desktop/qml/Icons.js for Compose
+  app/src/design/tokens.css                               the React app's CSS custom properties
+  app/src/design/tokens.ts                                the same tokens as a typed TS object
+
+  --target web    only the React app's files (app/src/design/tokens.{css,ts})
 """
 from __future__ import annotations
 
@@ -187,7 +191,97 @@ def gen_kotlin_icons(icons: dict[str, str]) -> str:
     return "\n".join(out) + "\n"
 
 
-def outputs():
+def kebab(k: str) -> str:
+    return re.sub(r"([A-Z])", lambda m: "-" + m.group(1).lower(), k)
+
+
+def css_num(v) -> str:
+    return str(int(v)) if float(v).is_integer() else repr(float(v))
+
+
+def css_hex(v: str) -> str:
+    """tokens.json writes alpha first (#AARRGGBB, for Qt and Compose); CSS wants #RRGGBBAA."""
+    return "#" + v[3:] + v[1:3] if len(v) == 9 else v
+
+
+def web_colors(c: dict) -> list[str]:
+    return [f"  --{kebab(k)}: {css_hex(v)};" for k, v in c.items()]
+
+
+def web_elevation(levels: dict, glass: dict) -> list[str]:
+    out = []
+    for name, lvl in levels.items():
+        out.append(f"  --{name}-bg: var(--{kebab(lvl['surface'])});")
+        out.append(f"  --{name}-border: {('var(--' + kebab(lvl['border']) + ')') if lvl['border'] else 'transparent'};")
+        out.append(f"  --{name}-shadow: {lvl['shadow']};")
+    out.append(f"  --glass-surface: var(--{kebab(glass['surface'])});")
+    out.append(f"  --glass-alpha: {css_num(glass['alpha'])};")
+    out.append(f"  --glass-blur: {css_num(glass['blur'])}px;")
+    return out
+
+
+def gen_web_css(t) -> str:
+    """CSS custom properties. Dark is the default; light and system-light override colours and elevation."""
+    lines = [f"/* {HEADER} */", "", ':root,', ':root[data-theme="dark"] {']
+    lines += web_colors(t["color"])
+    for role, colour in t["semantic"].items():
+        lines.append(f"  --{kebab(role)}: var(--{kebab(colour)});")
+        lines.append(f"  --{kebab(role)}-dim: var(--{kebab(colour)}-dim);")
+    for i, v in enumerate(t["botPalette"]):
+        lines.append(f"  --bot-{i}: {v};")
+    f = t["font"]
+    lines.append("  --font-sans: " + ", ".join(f'"{x}"' if " " in x else x for x in f["sans"]) + ";")
+    lines.append("  --font-mono: " + ", ".join(f'"{x}"' if " " in x else x for x in f["mono"]) + ";")
+    lines.append(f"  --font-size-base: {f['sizeBase']}px;")
+    lines.append(f"  --line-height: {css_num(f['lineHeight'])};")
+    for k, v in t["radius"].items():
+        lines.append(f"  --radius-{kebab(k)}: {v}px;")
+    for k, v in t["space"].items():
+        lines.append(f"  --space-{kebab(k)}: {v}px;")
+    for name, st in t["type"].items():
+        lines.append(f"  --type-{kebab(name)}-size: {css_num(st['size'])}px;")
+        lines.append(f"  --type-{kebab(name)}-weight: {st['weight']};")
+        lines.append(f"  --type-{kebab(name)}-tracking: {css_num(st['tracking'])}px;")
+        lines.append(f"  --type-{kebab(name)}-line: {css_num(st['line'])};")
+    m = t["motion"]
+    for k in MOTION_CURVES:
+        lines.append(f"  --{kebab(k)}: cubic-bezier({', '.join(str(float(x)) for x in m[k])});")
+    for k, v in motion_scalars(m):
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 100:
+            lines.append(f"  --dur-{kebab(k)}: {v}ms;")
+    for k, v in t["tint"].items():
+        unit = "px" if "blur" in k.lower() else ""
+        lines.append(f"  --tint-{kebab(k)}: {css_num(v)}{unit};")
+    lines += web_elevation(t["elevation"]["dark"], t["glass"]["dark"])
+    lines.append("  color-scheme: dark;")
+    lines.append("}")
+    light = web_colors(t["light"]) + web_elevation(t["elevation"]["light"], t["glass"]["light"]) + ["  color-scheme: light;"]
+    lines += ["", ':root[data-theme="light"] {', *light, "}", "",
+              "@media (prefers-color-scheme: light) {", '  :root[data-theme="system"] {',
+              *["  " + x for x in light], "  }", "}", ""]
+    return "\n".join(lines)
+
+
+def gen_web_ts(t) -> str:
+    data = {k: v for k, v in t.items() if k != "comment"}
+    return (f"// {HEADER}\n\n"
+            f"export const tokens = {json.dumps(data, indent=1, ensure_ascii=False)} as const;\n\n"
+            "export type Tokens = typeof tokens;\n"
+            "export type ColorToken = keyof Tokens[\"color\"];\n"
+            "export type MotionToken = keyof Tokens[\"motion\"];\n"
+            "export type SpringToken = keyof Tokens[\"springs\"];\n")
+
+
+def web_outputs(t):
+    return {
+        ROOT / "app/src/design/tokens.css": gen_web_css(t),
+        ROOT / "app/src/design/tokens.ts": gen_web_ts(t),
+    }
+
+
+def outputs(target: str | None = None):
+    if target == "web":
+        return web_outputs(load()[0])
     t, face = load()
     face_json = json.dumps(face, indent=1) + "\n"
     return {
@@ -196,13 +290,18 @@ def outputs():
         ROOT / "android/app/src/main/java/com/cindro/app/ui/design/DesignTokens.kt": gen_kotlin(t),
         ROOT / "android/app/src/main/assets/face-spec.json": face_json,
         ROOT / "android/app/src/main/java/com/cindro/app/ui/design/CindroIconPaths.kt": gen_kotlin_icons(load_icons()),
+        **web_outputs(t),
     }
 
 
 def main(argv):
     check = "--check" in argv
+    target = argv[argv.index("--target") + 1] if "--target" in argv else None
+    if target not in (None, "web"):
+        print(f"unknown --target {target!r} (only: web)")
+        return 2
     stale = []
-    for path, text in outputs().items():
+    for path, text in outputs(target).items():
         cur = path.read_text() if path.exists() else None
         if cur != text:
             stale.append(path.relative_to(ROOT))

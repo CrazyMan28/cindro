@@ -12,15 +12,15 @@ describe("Skeleton", () => {
     render(<Skeleton loading onRetry={() => undefined}>{content}</Skeleton>);
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.queryByText("Real content")).toBeNull();
-    act(() => vi.advanceTimersByTime(149));
+    act(() => { vi.advanceTimersByTime(149); });
     expect(screen.queryByRole("status")).toBeNull();
-    act(() => vi.advanceTimersByTime(1));
+    act(() => { vi.advanceTimersByTime(1); });
     expect(screen.getByRole("status", { name: "Loading" })).toBeInTheDocument();
   });
 
   it("never flashes when the data is quick", () => {
     const { rerender } = render(<Skeleton loading onRetry={() => undefined}>{content}</Skeleton>);
-    act(() => vi.advanceTimersByTime(100));
+    act(() => { vi.advanceTimersByTime(100); });
     rerender(<Skeleton loading={false} onRetry={() => undefined}>{content}</Skeleton>);
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.getByText("Real content")).toBeVisible();
@@ -28,12 +28,12 @@ describe("Skeleton", () => {
 
   it("stays at least 300 ms once shown", () => {
     const { rerender } = render(<Skeleton loading onRetry={() => undefined}>{content}</Skeleton>);
-    act(() => vi.advanceTimersByTime(200)); // shown at 150
+    act(() => { vi.advanceTimersByTime(200); }); // shown at 150
     rerender(<Skeleton loading={false} onRetry={() => undefined}>{content}</Skeleton>);
     expect(screen.getByRole("status", { name: "Loading" })).toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(249)); // 449
+    act(() => { vi.advanceTimersByTime(249); }); // 449
     expect(screen.queryByText("Real content")).toBeNull();
-    act(() => vi.advanceTimersByTime(1)); // 450 = 150 + 300
+    act(() => { vi.advanceTimersByTime(1); }); // 450 = 150 + 300
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.getByText("Real content")).toBeVisible();
   });
@@ -41,9 +41,9 @@ describe("Skeleton", () => {
   it("after 8 s says Core is slow and offers Retry", () => {
     const retry = vi.fn();
     render(<Skeleton loading onRetry={retry}>{content}</Skeleton>);
-    act(() => vi.advanceTimersByTime(7999));
+    act(() => { vi.advanceTimersByTime(7999); });
     expect(screen.queryByText("Still loading · cindro-core is slow")).toBeNull();
-    act(() => vi.advanceTimersByTime(1));
+    act(() => { vi.advanceTimersByTime(1); });
     expect(screen.getByText("Still loading · cindro-core is slow")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(retry).toHaveBeenCalledTimes(1);

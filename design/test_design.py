@@ -145,10 +145,13 @@ def test_web_tokens_match_json(tmp_path):
     assert ts == want
     css = (root / "app/src/design/tokens.css").read_text()
     dark, _, rest = css.partition('[data-theme="light"]')
+    # tokens.json writes alpha first (#AARRGGBB, as Qt and Compose read it); CSS reads #RRGGBBAA.
+    css_hex = lambda v: "#" + v[3:] + v[1:3] if len(v) == 9 else v
+    assert css_hex("#1fff5a5f") == "#ff5a5f1f"
     for k, v in TOK["color"].items():
-        assert f"--{_kebab(k)}: {v};" in dark, k
+        assert f"--{_kebab(k)}: {css_hex(v)};" in dark, k
     for k, v in TOK["light"].items():
-        assert f"--{_kebab(k)}: {v};" in rest, k
+        assert f"--{_kebab(k)}: {css_hex(v)};" in rest, k
     for i, v in enumerate(TOK["botPalette"]):
         assert f"--bot-{i}: {v};" in dark
     for k, v in TOK["motion"].items():

@@ -14,8 +14,10 @@ describe("EmptyState", () => {
 
   it("requires an action (type)", () => {
     expectTypeOf<Pick<EmptyStateProps, "action">>().toEqualTypeOf<{ action: Action }>();
-    // @ts-expect-error an empty state without an action is a dead end
-    render(<EmptyState title="Nothing here" />);
+    // Type-checked only (never rendered): an empty state without an action is a dead end.
+    // @ts-expect-error action is required
+    const deadEnd = () => <EmptyState title="Nothing here" />;
+    expect(typeof deadEnd).toBe("function");
   });
 });
 

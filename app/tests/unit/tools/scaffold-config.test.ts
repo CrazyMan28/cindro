@@ -78,8 +78,11 @@ describe("dead config", () => {
     expect(read("eslint.config.js")).not.toMatch(/allowDefaultProject/);
   });
 
-  it("stylelint names the unit that wires it to vanilla-extract *.css.ts", () => {
-    expect(read("stylelint.config.js")).toMatch(/TODO\(F02\).*\.css\.ts/s);
+  it("raw style values are refused in plain CSS (stylelint) and in *.css.ts / TS (ESLint)", () => {
+    expect(read("stylelint.config.js")).toMatch(/"color-no-hex": true/);
+    const eslint = read("eslint.config.js");
+    expect(eslint).toMatch(/"cindro\/no-raw-style-values": "error"/);
+    expect(eslint).toMatch(/files: \["src\/\*\*\/\*\.\{ts,tsx\}"\]/);
   });
 });
 

@@ -13,7 +13,7 @@ object DesignTokens {
     val line2 = Color(0xFF2A2A2F)
     val fg = Color(0xFFEDEDEF)
     val mut = Color(0xFF8D8D95)
-    val faint = Color(0xFF777780)
+    val faint = Color(0xFF7E7E87)
     val amber = Color(0xFFF5A524)
     val red = Color(0xFFFF5A5F)
     val green = Color(0xFF3DDC97)
@@ -116,10 +116,19 @@ object DesignTokens {
     const val motionToastRise = 16
     const val motionPageBlur = 6
     const val motionTileLift = 3
+    const val motionTap = 120
+    const val motionCard = 220
+    const val motionHold = 600
+    const val motionSkeletonDelay = 150
+    const val motionSkeletonMin = 300
+    const val motionSkeletonSlow = 8000
+    const val motionDoneHold = 6000
+    const val motionCopied = 1500
     val curveEase = floatArrayOf(0.2f, 0.8f, 0.2f, 1.0f)
     val curveSpring = floatArrayOf(0.34f, 1.56f, 0.64f, 1.0f)
     val curveSoft = floatArrayOf(0.4f, 0.0f, 0.2f, 1.0f)
     data class TypeStyle(val size: Float, val weight: Int, val tracking: Float, val line: Float)
+    val typeDisplay = TypeStyle(40.0f, 600, -1.2f, 1.1f)
     val typeH1 = TypeStyle(26.0f, 600, -0.65f, 1.2f)
     val typeH2 = TypeStyle(15.0f, 600, 0.0f, 1.3f)
     val typeLabel = TypeStyle(12.0f, 500, 0.84f, 1.3f)

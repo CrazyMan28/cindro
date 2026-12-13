@@ -18,19 +18,19 @@ describe("HoldButton", () => {
     const { onHold, b } = setup();
     fireEvent.pointerDown(b);
     expect(b).toHaveAttribute("data-holding", "true");
-    act(() => vi.advanceTimersByTime(599));
+    act(() => { vi.advanceTimersByTime(599); });
     expect(onHold).not.toHaveBeenCalled();
-    act(() => vi.advanceTimersByTime(1));
+    act(() => { vi.advanceTimersByTime(1); });
     expect(onHold).toHaveBeenCalledTimes(1);
   });
 
   it("cancels when released early", () => {
     const { onHold, b } = setup();
     fireEvent.pointerDown(b);
-    act(() => vi.advanceTimersByTime(300));
+    act(() => { vi.advanceTimersByTime(300); });
     fireEvent.pointerUp(b);
     expect(b).toHaveAttribute("data-holding", "false");
-    act(() => vi.advanceTimersByTime(1000));
+    act(() => { vi.advanceTimersByTime(1000); });
     expect(onHold).not.toHaveBeenCalled();
   });
 
@@ -38,20 +38,20 @@ describe("HoldButton", () => {
     const { onHold, b } = setup();
     fireEvent.pointerDown(b);
     fireEvent.pointerLeave(b);
-    act(() => vi.advanceTimersByTime(1000));
+    act(() => { vi.advanceTimersByTime(1000); });
     expect(onHold).not.toHaveBeenCalled();
   });
 
   it("holds from the keyboard too (Space or Enter held)", () => {
     const { onHold, b } = setup();
     fireEvent.keyDown(b, { key: " " });
-    act(() => vi.advanceTimersByTime(600));
+    act(() => { vi.advanceTimersByTime(600); });
     expect(onHold).toHaveBeenCalledTimes(1);
     fireEvent.keyUp(b, { key: " " });
     fireEvent.keyDown(b, { key: "Enter" });
-    act(() => vi.advanceTimersByTime(200));
+    act(() => { vi.advanceTimersByTime(200); });
     fireEvent.keyUp(b, { key: "Enter" });
-    act(() => vi.advanceTimersByTime(1000));
+    act(() => { vi.advanceTimersByTime(1000); });
     expect(onHold).toHaveBeenCalledTimes(1);
   });
 
@@ -59,9 +59,9 @@ describe("HoldButton", () => {
     const { onHold, b } = setup();
     fireEvent.click(b);
     fireEvent.keyDown(b, { key: "Enter" });
-    act(() => vi.advanceTimersByTime(300));
+    act(() => { vi.advanceTimersByTime(300); });
     fireEvent.keyDown(b, { key: "Enter", repeat: true });
-    act(() => vi.advanceTimersByTime(300));
+    act(() => { vi.advanceTimersByTime(300); });
     expect(onHold).toHaveBeenCalledTimes(1);
   });
 
