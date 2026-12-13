@@ -22,6 +22,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,7 +30,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -200,6 +203,70 @@ private fun StatusPill(line: StatusLineState, bot: ChatBotLook, m: MotionSpec, o
                     ),
                     maxLines = 1,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Detailed mode only: one card per running job of this chat, titled "<job>  ·  Worker
+ * for <bot>" so a worker reads as part of its bot's chat (one chat per bot), with its
+ * state in plain words and a Stop. Waiting-on-you jobs come first, in amber. Tapping a
+ * coding job opens its terminal ([onOpen]). Mirrors desktop JobCard.qml.
+ */
+@Composable
+internal fun DetailedJobCards(
+    jobs: List<ChatJob>,
+    botName: String,
+    onOpen: (ChatJob) -> Unit,
+    onStop: (ChatJob) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cards = detailedJobCards(jobs)
+    if (cards.isEmpty()) return
+    val c = cindroColors()
+    val shape = RoundedCornerShape(DesignTokens.radiusR2.dp)
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        cards.forEach { job ->
+            androidx.compose.runtime.key(job.id) {
+                val ink = if (job.needsInput) c.amber else c.fg
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .background(if (job.needsInput) c.amber.copy(alpha = DesignTokens.tintFill) else c.s1, shape)
+                        .border(1.dp, if (job.needsInput) c.amber.copy(alpha = DesignTokens.tintBorder) else c.line, shape)
+                        .then(
+                            if (job.isCoding) Modifier.clickable(role = Role.Button, onClickLabel = "Open the job") { onOpen(job) }
+                            else Modifier,
+                        )
+                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                        .semantics(mergeDescendants = true) {},
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            jobCardTitle(job, botName),
+                            color = c.fg,
+                            style = DesignTokens.typeLabel.toTextStyle(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            jobCardDetail(job),
+                            color = if (job.needsInput) ink else c.mut,
+                            style = DesignTokens.typeSmall.toTextStyle(),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(onClick = { onStop(job) }) {
+                        Text("Stop", color = c.red, style = DesignTokens.typeLabel.toTextStyle())
+                    }
+                }
             }
         }
     }

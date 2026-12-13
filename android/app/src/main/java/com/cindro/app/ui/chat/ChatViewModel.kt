@@ -626,6 +626,14 @@ class ChatViewModel(
         if (liveState.value.busy || jobs.isEmpty()) cancel()
     }
 
+    /** Stop one job from its Detailed-mode card (jobs.cancel). */
+    fun stopJob(id: String) {
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { repo.cancelJob(id) } }
+                .onFailure { e -> _uiState.update { it.copy(error = "Stop failed: ${e.message}") } }
+        }
+    }
+
     fun cancel() {
         // Flip back to idle right away (the daemon also broadcasts final{cancelled});
         // a failed cancel surfaces as an error instead of silently doing nothing.

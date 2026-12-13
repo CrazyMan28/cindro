@@ -16,6 +16,9 @@ Rectangle {
     property bool loading: false
     property string loadError: ""
     property int fetchedSteps: -1
+    // The bot this job works for; the card says "Worker for <bot>" so a job never
+    // looks like a separate chat or a separate bot.
+    property string botName: ""
     signal stopRequested(string jobId)
     signal toggleRequested()
     signal openRequested(string jobId)
@@ -131,7 +134,9 @@ Rectangle {
                        Behavior on rotation { NumberAnimation { duration: Theme.animatedDuration(Tokens.motionCollapse) } } }
                 Text {
                     Layout.fillWidth: true
-                    text: card.job.title || qsTr("Job")
+                    textFormat: Text.PlainText
+                    text: (card.job.title || qsTr("Job"))
+                          + (card.botName.length ? "  ·  " + qsTr("Worker for %1").arg(card.botName) : "")
                     color: Tokens.fg
                     font.family: Theme.fontSans
                     font.pixelSize: 13

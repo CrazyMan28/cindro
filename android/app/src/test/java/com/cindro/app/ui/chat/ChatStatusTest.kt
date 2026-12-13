@@ -386,4 +386,32 @@ class ChatStatusTest {
         assertTrue(line.focusIsCoding)
         assertFalse(statusLine(listOf(plain), busy = false, turnLabel = "", since = 0).focusIsCoding)
     }
+
+    // ------------------------------------------------------------ Detailed job cards
+
+    @Test
+    fun jobCardTitleSaysWhoseWorkerItIs() {
+        assertEquals("Fix the README  ·  Worker for Ada", jobCardTitle(job("a", title = "Fix the README"), "Ada"))
+        assertEquals("Job  ·  Worker for Ada", jobCardTitle(job("a"), "Ada"))
+        assertEquals("Fix the README", jobCardTitle(job("a", title = "Fix the README"), " "))
+    }
+
+    @Test
+    fun jobCardDetailIsPlainWords() {
+        assertEquals("Needs you · Which branch?", jobCardDetail(job("a", state = "needs_input", question = "Which branch?")))
+        assertEquals("Needs you", jobCardDetail(job("a", state = "needs_input")))
+        assertEquals("Reading README.md", jobCardDetail(job("a", status = "Reading README.md")))
+        assertEquals("Waiting to start", jobCardDetail(job("a", state = "queued")))
+        assertEquals("Working", jobCardDetail(job("a")))
+    }
+
+    @Test
+    fun detailedJobCardsListOnlyActiveJobsWaitingOnesFirst() {
+        val cards = detailedJobCards(listOf(
+            job("run", title = "Run"),
+            job("old", state = "done", active = false),
+            job("ask", state = "needs_input", title = "Ask"),
+        ))
+        assertEquals(listOf("ask", "run"), cards.map { it.id })
+    }
 }

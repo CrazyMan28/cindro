@@ -171,7 +171,7 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           python3 -m pip install "PySide6==6.10.2" pytest
-          python3 -m pytest desktop/tests/test_security_permissions.py desktop/tests/test_copy_button.py -q
+          python3 -m pytest desktop/tests/test_security_permissions.py desktop/tests/test_copy_button.py desktop/tests/test_helpers_list.py -q
 
       # E07: cindro-watchdog / cindro-backup / unit files, against the jarvisd just built
       # (crash-loop stop + phone alert, secrets-grep over a decrypted backup, ...).

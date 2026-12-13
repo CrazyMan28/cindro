@@ -19,13 +19,17 @@ from PySide6.QtTest import QTest
 
 
 class Bridge(QObject):
+    def __init__(self, detail="simple"):
+        super().__init__()
+        self.detail = detail
+
     connectedChanged = Signal()
     connected = Property(bool, lambda self: True, notify=connectedChanged)
     uiPrefs = Property("QVariantMap", lambda self: {}, constant=True)
 
     @Slot(str, result=str)
     def detailFor(self, _):
-        return "simple"
+        return self.detail
 
 
 @pytest.fixture(scope="module")
@@ -36,7 +40,7 @@ def app():
     return instance
 
 
-def _load(app, tmp_path, rows):
+def _load(app, tmp_path, rows, detail="detailed"):
     source = Path(__file__).resolve().parents[1] / "qml"
     module = tmp_path / "CindroSidebar"
     module.mkdir()
@@ -59,7 +63,8 @@ Item { width: 240; height: 400; property alias list: helpers
 """)
     view = QQuickView()
     view.engine().addImportPath(str(tmp_path))
-    view.rootContext().setContextProperty("bridge", Bridge())
+    view.bridge = Bridge(detail)  # keep it alive: QML holds no Python reference
+    view.rootContext().setContextProperty("bridge", view.bridge)
     view.setSource(QUrl.fromLocalFile(str(harness)))
     assert view.status() == QQuickView.Ready, [e.toString() for e in view.errors()]
     view.show()
@@ -86,5 +91,15 @@ def test_helpers_show_running_failed_and_recent_done_with_parent(app, tmp_path):
 
 def test_helpers_hidden_without_helpers(app, tmp_path):
     view, helpers = _load(app, tmp_path, [{"id": "parent", "parent": "", "status": "idle"}])
+    assert not helpers.property("visible")
+    view.close()
+
+
+def test_simple_mode_shows_one_chat_per_bot_without_helpers(app, tmp_path):
+    # Simple mode: the bot's own chat is the only place; its workers stay out of sight.
+    now = int(time.time() * 1000)
+    rows = [{"id": "parent", "parent": "", "standing_bot_id": "bot-a", "status": "idle", "updated": now},
+            {"id": "w1", "parent": "parent", "agent": "researcher", "status": "running", "updated": now}]
+    view, helpers = _load(app, tmp_path, rows, detail="simple")
     assert not helpers.property("visible")
     view.close()

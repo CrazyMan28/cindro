@@ -12,7 +12,9 @@ ColumnLayout {
     property int keepMinutes: 120    // finished helpers stay listed this long
     signal openHelper(string sessionId)
     spacing: 2
-    visible: helpers.length > 0
+    // One chat per bot: in Simple mode a bot's workers stay out of sight and the
+    // bot's own chat (with its status line) is the only place to look.
+    visible: Theme.detailedChat && helpers.length > 0
 
     // Daemon worker states -> what the user sees.
     function phase(status) {

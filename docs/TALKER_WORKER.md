@@ -213,3 +213,8 @@ when the result arrives) and reply chips under the latest talker message.
 Detailed mode adds every tool call, job cards with each step's inputs and
 outputs, and the talker's own tool calls. See the approved plan for the full
 visual spec.
+
+One chat per bot: a worker is part of its bot's chat, never a chat of its own.
+Simple mode shows no helper or subagent lists; their questions and results land
+in the bot's chat. Detailed mode titles each job card "<job> · Worker for <bot>"
+(desktop `JobCard.qml`, Android `DetailedJobCards`) and adds the helper list.

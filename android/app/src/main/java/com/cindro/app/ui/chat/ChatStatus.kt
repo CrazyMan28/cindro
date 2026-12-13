@@ -126,6 +126,26 @@ fun statusLine(jobs: List<ChatJob>, busy: Boolean, turnLabel: String, since: Lon
     )
 }
 
+/** A Detailed-mode job card's title: the job, then whose worker it is ("One chat per bot":
+ *  a worker is part of its bot's chat, never a separate chat). Mirrors desktop JobCard.qml. */
+fun jobCardTitle(job: ChatJob, botName: String): String {
+    val title = job.title.ifBlank { "Job" }
+    val bot = botName.trim()
+    return if (bot.isEmpty()) title else "$title  ·  Worker for $bot"
+}
+
+/** A job card's one-line state in plain words. */
+fun jobCardDetail(job: ChatJob): String = when {
+    job.needsInput -> if (job.question.isBlank()) "Needs you" else "Needs you · ${job.question}"
+    job.status.isNotBlank() -> job.status
+    job.state == "queued" -> "Waiting to start"
+    else -> "Working"
+}
+
+/** The jobs Detailed mode lists as cards: active ones, those waiting on the user first. */
+fun detailedJobCards(jobs: List<ChatJob>): List<ChatJob> =
+    jobs.filter { it.active }.sortedByDescending { it.needsInput }
+
 /** m:ss, or h:mm:ss past an hour. Negative durations read 0:00. */
 fun clock(ms: Long): String {
     val s = maxOf(0L, ms / 1000)

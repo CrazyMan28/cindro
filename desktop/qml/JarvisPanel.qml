@@ -2317,6 +2317,7 @@ Item {
                     Layout.fillWidth: true
                     visible: Theme.detailedChat || (!!job.agent && !!job.permission)
                     job: panel.jobById(jobId)
+                    botName: panel.botName
                     expanded: !!panel.expandedJobs[jobId]
                     onToggleRequested: panel.setJobExpanded(jobId, !expanded)
                     onStopRequested: function(id) { bridge.jobsCall("jobs.cancel", { "id": id }) }
@@ -2960,7 +2961,7 @@ Item {
             // ---- SUBAGENTS card (live child sessions) — click to watch one ----
             Rectangle {
                 Layout.fillWidth: true
-                visible: panel.hasSubagents
+                visible: panel.hasSubagents && Theme.detailedChat   // Simple: one chat per bot
                 implicitHeight: subCol.implicitHeight + 16
                 radius: Theme.radius
                 color: Theme.surface

@@ -603,6 +603,14 @@ fun ChatScreen(
                     )
                     if (replaceTaskScope) Text("Restate the full task in your next message. This replaces the current task scope without granting new resource access.", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
                 }
+                if (state.detailed && !readOnly) DetailedJobCards(
+                    jobs = state.jobs,
+                    botName = botLook.name,
+                    onOpen = { job ->
+                        if (job.isCoding && onOpenCodingJob != null) onOpenCodingJob(job.id)
+                    },
+                    onStop = { job -> viewModel.stopJob(job.id) },
+                )
                 ChatStatusLine(
                     line = statusRow,
                     bot = botLook,
