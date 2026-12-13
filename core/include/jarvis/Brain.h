@@ -30,6 +30,10 @@ public:
     // Cancel the in-flight turn (terminate the underlying process/request).
     virtual void cancel() = 0;
 
+    // Stop at once, whatever the provider does (emergency stop): a brain with
+    // a long-lived provider process kills it instead of asking it to stop.
+    virtual void forceStop() { cancel(); }
+
     // Respond to a pending approval request (allow / deny / always).
     virtual void respondApproval(const QString &approvalId, const QString &decision)
     {

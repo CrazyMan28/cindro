@@ -50,6 +50,9 @@ public:
         bool requireResume = false;
         bool useLocalEnvironment = false;
         int turnTimeoutMs = 0;
+        // After Stop, how long a provider may take to honour turn/interrupt
+        // before its process is killed (a hung provider never answers it).
+        int interruptGraceMs = 3000;
     };
     explicit CodexAppServerBrain(Options opts, QObject *parent = nullptr);
     ~CodexAppServerBrain() override;
