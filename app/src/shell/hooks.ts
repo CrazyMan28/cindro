@@ -1,6 +1,6 @@
 /** Small frame hooks: the window width and which place the route is. */
-import { useRouterState } from "@tanstack/react-router";
-import { useCallback, useSyncExternalStore } from "react";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useAppData } from "../services/services";
 import { sharedClock } from "../store/clock";
 import { type Approval, approvalLive } from "../store/ingest";
@@ -56,4 +56,31 @@ export function useNeedsYou(): number {
   );
   const live = useSyncExternalStore(subscribe, () => liveCount(approvals, sharedClock().now()), () => liveCount(approvals, 0));
   return live + questions;
+}
+
+const GO = { h: "/home", t: "/team", i: "/inbox" } as const;
+
+const typing = (t: EventTarget | null) =>
+  t instanceof HTMLElement && (t.isContentEditable || t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT");
+
+/** G then H, T or I jumps to Home, Team or Inbox (MOTION §4); never while typing. */
+export function useGoKeys(): void {
+  const navigate = useNavigate();
+  useEffect(() => {
+    let armed = false;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || typing(e.target)) {
+        armed = false;
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (armed && k in GO) {
+        e.preventDefault();
+        void navigate({ to: GO[k as keyof typeof GO] });
+      }
+      armed = k === "g" && !armed;
+    };
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); };
+  }, [navigate]);
 }

@@ -48,6 +48,9 @@ export const motion = {
   land: springs.land,
 } as const satisfies Record<string, Transition>;
 
+/** A layer that grows from the control that opened it starts at this scale (MOTION §3.6). */
+export const growFrom = { opacity: 0, scale: tokens.motion.growFrom } as const;
+
 /** Delay for the i-th item of a list on first appearance: 40 ms each for the first 8 items; the rest arrive with the 8th. */
 export const stagger = (i: number): number =>
   (Math.min(Math.max(i, 0), tokens.motion.staggerMax - 1) * ms("stagger")) / 1000;

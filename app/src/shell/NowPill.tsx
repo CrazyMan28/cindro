@@ -1,4 +1,4 @@
-/** What's happening now (BRIEF §3): how many bots are working. Quiet when nothing runs. */
+/** What's happening now (BRIEF §3): how many tasks are running. Quiet when nothing runs. */
 import { AnimatePresence, motion as m } from "motion/react";
 import { shell } from "../copy/strings";
 import { motion } from "../design/motion";

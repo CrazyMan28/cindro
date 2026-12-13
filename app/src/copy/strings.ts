@@ -6,6 +6,8 @@ export const ui = {
   thisWill: (effect: string) => `This will: ${effect}`,
   holdToConfirm: "Hold to confirm",
   holdCountdown: (seconds: string) => `Hold · ${seconds} s`,
+  /** STOP's count while held under reduced motion, in the word's place. */
+  holdSeconds: (seconds: string) => `${seconds} s`,
   waitingForFingerprint: "Waiting for your fingerprint",
   loading: "Loading",
   stillLoading: "Still loading · cindro-core is slow",
@@ -46,6 +48,8 @@ export const shell = {
   inboxNeedsYou: (n: number) => `Inbox, ${String(n)} needs you`,
   ask: "Ask",
   askPlaceholder: "Ask or tell Cindro anything",
+  /** The top bar's ask on medium widths. */
+  askShort: "Ask Cindro",
   stop: "STOP",
   cindro: "Cindro",
   close: "Close",

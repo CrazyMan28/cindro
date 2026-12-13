@@ -1,4 +1,5 @@
 /** The layer stack's context and hook (layers.tsx mounts the provider). */
+import { useIsPresent } from "motion/react";
 import { createContext, useContext, useEffect, useRef } from "react";
 
 export type Close = () => void;
@@ -9,10 +10,16 @@ export interface Stack {
 
 export const LayerContext = createContext<Stack | null>(null);
 
-/** While mounted, this layer is on top until a newer one opens; Esc calls `onClose`. */
+/**
+ * While mounted, this layer is on top until a newer one opens; Esc calls `onClose`. A layer on
+ * its way out (an exit animation under AnimatePresence) leaves the stack at once, so the next Esc
+ * reaches the layer under it.
+ */
 export function useLayer(onClose: Close, open = true): void {
   const stack = useContext(LayerContext);
+  const present = useIsPresent();
   const close = useRef(onClose);
   useEffect(() => { close.current = onClose; });
-  useEffect(() => (open && stack ? stack.push(close) : undefined), [stack, open]);
+  const live = open && present;
+  useEffect(() => (live && stack ? stack.push(close) : undefined), [stack, live]);
 }

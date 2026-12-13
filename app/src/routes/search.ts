@@ -37,7 +37,8 @@ export function parseSearch(raw: Record<string, unknown>): AppSearch {
   const out: AppSearch = {};
   const sheet = oneOf(SHEETS, raw.sheet);
   if (sheet) out.sheet = sheet;
-  if (typeof raw.ask === "string" && raw.ask.trim() !== "") out.ask = raw.ask.slice(0, ASK_MAX);
+  // Present (even empty) means Ask is open; its text is the draft.
+  if (typeof raw.ask === "string") out.ask = raw.ask.slice(0, ASK_MAX);
   const panel = token(raw.panel);
   if (panel) out.panel = panel;
   const card = token(raw.card);

@@ -181,7 +181,18 @@ export const tokens = {
   "focus": 2,
   "focusGap": 2,
   "underline": 3,
-  "hairline": 1
+  "hairline": 1,
+  "pillAction": 28,
+  "badge": 18,
+  "askBar": 520,
+  "askDialog": 640,
+  "askInputMin": 96,
+  "lede": 640,
+  "grainTile": 6,
+  "grainDot": 1.2,
+  "handleW": 40,
+  "handleH": 5,
+  "navDot": 5
  },
  "opacity": {
   "disabled": 0.5,
@@ -213,6 +224,13 @@ export const tokens = {
    "weight": 400,
    "tracking": -0.25,
    "line": 1.15
+  },
+  "ask": {
+   "family": "serif",
+   "size": 19,
+   "weight": 400,
+   "tracking": 0,
+   "line": 1.2
   },
   "h2": {
    "family": "sans",
@@ -347,7 +365,8 @@ export const tokens = {
   "pressScale": 0.97,
   "approveSquish": 0.96,
   "hoverLift": 1,
-  "nudge": 2
+  "nudge": 2,
+  "growFrom": 0.6
  },
  "durations": [
   "tap",

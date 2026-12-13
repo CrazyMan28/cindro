@@ -1,5 +1,16 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+/** The point a dialog grows from, in page coordinates, once its entrance has settled. */
+async function originOf(dialog: Locator): Promise<{ x: number; y: number }> {
+  await dialog.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  await dialog.page().waitForTimeout(400);
+  return dialog.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const [x, y] = getComputedStyle(el).transformOrigin.split(" ").map((v) => parseFloat(v));
+    return { x: r.left + (x ?? 0), y: r.top + (y ?? 0) };
+  });
+}
+
 /**
  * F09 review (A1, C1–C5, B3): the frame never pushes STOP or the Cindro face off-screen, at any
  * width, even with the longest status line ("Reconnecting in N s · Retry now"). The link points
@@ -46,7 +57,7 @@ for (const width of [600, 768, 800, 1024]) {
     expect(box?.height ?? 0).toBeLessThanOrEqual(48);
     // The words take one line: the words' box is no taller than one line, and stays inside the button.
     const fit = await ask.evaluate((el) => {
-      const words = [...el.querySelectorAll("span")].find((x) => (x.textContent ?? "").includes("Ask"));
+      const words = [...el.querySelectorAll("span")].find((x) => x.textContent.includes("Ask"));
       if (!words) return { lines: 0, inside: false };
       const r = words.getBoundingClientRect();
       const b = el.getBoundingClientRect();
@@ -73,15 +84,16 @@ test("holding STOP under reduced motion keeps its size (the count replaces the w
   await page.emulateMedia({ reducedMotion: "reduce" });
   await offline(page, 390);
   const stop = page.getByRole("button", { name: /STOP/ });
-  const before = await stop.boundingBox();
+  // Layout size (offset*), not the painted box: the press scale while held is feedback, not a shift.
+  const size = () => stop.evaluate((el) => ({ w: (el as HTMLElement).offsetWidth, h: (el as HTMLElement).offsetHeight }));
+  const before = await size();
   await stop.focus();
   await page.keyboard.down(" ");
   await page.waitForTimeout(250);
-  const during = await stop.boundingBox();
+  const during = await size();
   await expect(stop).toContainText(/\d\.\d/);
   await page.keyboard.up(" ");
-  expect(Math.abs((during?.width ?? 0) - (before?.width ?? 0))).toBeLessThanOrEqual(1);
-  expect(Math.abs((during?.height ?? 0) - (before?.height ?? 0))).toBeLessThanOrEqual(1);
+  expect(during).toEqual(before);
 });
 
 for (const width of [390, 1280]) {
@@ -92,14 +104,7 @@ for (const width of [390, 1280]) {
     await face.click();
     const sheet = page.getByRole("dialog", { name: "Cindro", exact: true });
     await expect(sheet).toBeVisible();
-    const origin = await sheet.evaluate((el) => {
-      const prev = el.style.transform;
-      el.style.transform = "none";
-      const r = el.getBoundingClientRect();
-      el.style.transform = prev;
-      const [x, y] = getComputedStyle(el).transformOrigin.split(" ").map((v) => parseFloat(v));
-      return { x: r.left + (x ?? 0), y: r.top + (y ?? 0) };
-    });
+    const origin = await originOf(sheet);
     if (!f) throw new Error("no face");
     expect(Math.abs(origin.x - (f.x + f.width / 2))).toBeLessThanOrEqual(2);
     expect(Math.abs(origin.y - (f.y + f.height / 2))).toBeLessThanOrEqual(2);
@@ -113,14 +118,7 @@ test("Ask grows from the ask bar", async ({ page }) => {
   await bar.click();
   const dialog = page.getByRole("dialog", { name: "Ask" });
   await expect(dialog).toBeVisible();
-  const origin = await dialog.evaluate((el) => {
-    const prev = el.style.transform;
-    el.style.transform = "none";
-    const r = el.getBoundingClientRect();
-    el.style.transform = prev;
-    const [x, y] = getComputedStyle(el).transformOrigin.split(" ").map((v) => parseFloat(v));
-    return { x: r.left + (x ?? 0), y: r.top + (y ?? 0) };
-  });
+  const origin = await originOf(dialog);
   if (!b) throw new Error("no bar");
   expect(Math.abs(origin.x - (b.x + b.width / 2))).toBeLessThanOrEqual(2);
   expect(Math.abs(origin.y - (b.y + b.height / 2))).toBeLessThanOrEqual(2);

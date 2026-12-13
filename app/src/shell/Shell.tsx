@@ -3,12 +3,11 @@
  * the columns, and lays out the bars around the routed page. /setup hides the bars.
  */
 import { Outlet } from "@tanstack/react-router";
+import { shell } from "../copy/strings";
 import { AskBar } from "./AskBar";
 import { BottomBar, CompactStrip } from "./BottomBar";
-import { useScreen, useWindowWidth } from "./hooks";
-import { shell } from "../copy/strings";
+import { useGoKeys, useScreen, useWindowWidth } from "./hooks";
 import { layout, SIZES } from "./layout";
-import { NowPill } from "./NowPill";
 import * as s from "./shell.css";
 import { Toaster } from "./Toaster";
 import { TopBar } from "./TopBar";
@@ -18,10 +17,11 @@ export function Shell() {
   const screen = useScreen();
   const l = layout(width, { screen });
   const compact = l.bar === "bottom";
+  useGoKeys();
 
   return (
     <div className={s.app} data-size={l.cls} data-screen={screen}>
-      {l.bar === "top" && <TopBar />}
+      {l.bar === "top" && <TopBar cls={l.cls} />}
       {compact && <CompactStrip />}
       <div className={s.centerWrap}>
         {l.columns.map((c) =>
@@ -34,18 +34,13 @@ export function Shell() {
               {c.name === "side" && c.width > SIZES.sideCollapsed && (
                 <div className={s.sidePanel}>
                   <h2 className={s.sectionTitle}>{shell.side.title}</h2>
-                  <p className={s.sectionEmpty}>{shell.side.empty}</p>
+                  <p className={s.sidePlaceholder}>{shell.side.empty}</p>
                 </div>
               )}
             </aside>
           ),
         )}
-        {compact && (
-          <>
-            <NowPill />
-            <AskBar floating />
-          </>
-        )}
+        {compact && <AskBar floating />}
       </div>
       {compact && <BottomBar />}
       <Toaster />

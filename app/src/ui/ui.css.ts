@@ -6,9 +6,10 @@
 import { keyframes, style, styleVariants } from "@vanilla-extract/css";
 import { vars } from "../design/theme.css";
 
+/** Keyboard focus: a real outline, so it survives forced colours and never paints a halo. */
 const focusRing = {
-  outline: "none",
-  boxShadow: `0 0 0 ${vars.size.focusGap} ${vars.color.bg}, 0 0 0 calc(${vars.size.focusGap} + ${vars.size.focus}) ${vars.color.focus}`,
+  outline: `${vars.size.focus} solid ${vars.color.focus}`,
+  outlineOffset: vars.size.focusGap,
 } as const;
 
 /** Press feedback in the same frame, released with the tap curve (MOTION §4). */
@@ -111,22 +112,33 @@ export const hold = style([
   },
 ]);
 
-/** The frame's STOP: chip height, red text and edge on the bar's surface; fills red while held. */
+/**
+ * The frame's STOP (B+ `.b-btn-stop`): chip height, transparent with a red edge and red text;
+ * a soft red on hover; full red only while held. Its footprint is pinned (never resizes).
+ */
 export const holdStop = style({
+  flex: "none",
   minHeight: vars.size.chip,
+  minWidth: `calc(${vars.size.chip} * 2.5)`,
   padding: `0 ${vars.space.s5} 0 ${vars.space.s3}`,
   gap: vars.space.s2,
-  background: vars.color.redDim,
+  whiteSpace: "nowrap",
+  background: "transparent",
   color: vars.color.redText,
-  borderColor: vars.color.red,
-  boxShadow: "none",
+  borderColor: "transparent",
+  boxShadow: `inset 0 0 0 ${vars.size.dotLine} ${vars.color.red}`,
   fontSize: vars.type.buttonSm.size,
   letterSpacing: vars.type.label.tracking,
   selectors: {
-    "&:hover": { background: vars.color.red, color: vars.color.inkFg },
-    '&[data-holding="true"]': { background: vars.color.red, color: vars.color.inkFg },
+    "&:hover": { background: vars.color.redDim },
+    '&[data-holding="true"], &[data-holding="true"]:hover': { background: vars.color.red, color: vars.color.inkFg },
   },
 });
+
+/** STOP's word and its count share one cell, so swapping them moves nothing. */
+export const holdFace = style({ display: "inline-grid", justifyItems: "center" });
+export const holdCell = style({ gridArea: "1 / 1" });
+export const holdHidden = style({ visibility: "hidden" });
 
 export const holdRing = style({
   width: vars.size.holdRing,
@@ -146,6 +158,8 @@ export const holdRing = style({
       // Outranks the global reduced-motion rule: the ring must fill exactly when the hold commits.
       animationDuration: `${vars.duration.hold} !important`,
     },
+    // On STOP's red the terracotta ring would vanish: it fills in the ink-on-red colour.
+    [`${holdStop} &`]: { stroke: vars.color.inkFg },
   },
 });
 
@@ -276,6 +290,8 @@ export const holdCount = style({
   fontSize: vars.type.timer.size,
   fontWeight: vars.type.timer.weight,
   fontVariantNumeric: vars.type.timer.numeric,
+  letterSpacing: 0,
+  whiteSpace: "nowrap",
 });
 
 export const srOnly = style({

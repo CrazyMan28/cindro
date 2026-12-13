@@ -1,6 +1,6 @@
 /**
  * Compact (BRIEF §3, PLAN F09): a top strip with the face, the status and STOP; the bottom bar
- * Home · Team · Inbox; the ask bar floats above it, with the NowPill.
+ * Home · Team · Inbox; the ask bar floats above it, with the Now pill (AskBar).
  */
 import { shell } from "../copy/strings";
 import { CindroFace } from "./CindroFace";
@@ -13,9 +13,12 @@ export function CompactStrip() {
   return (
     <header className={s.strip} data-region="strip">
       <CindroFace compact />
-      <LivePill compact />
-      <div className={s.spacer} />
-      <StopButton />
+      <div className={s.right}>
+        <LivePill compact />
+        <div className={s.fixed}>
+          <StopButton />
+        </div>
+      </div>
     </header>
   );
 }

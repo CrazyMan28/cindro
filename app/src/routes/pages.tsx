@@ -23,7 +23,7 @@ export function HomePage() {
       {pages.home.sections.map((sec) => (
         <section key={sec.title} className={s.section} aria-label={sec.title}>
           <h2 className={s.sectionTitle}>{sec.title}</h2>
-          <p className={s.sectionEmpty}>{sec.empty}</p>
+          <p className={s.sectionBody}>{sec.empty}</p>
         </section>
       ))}
     </Page>
