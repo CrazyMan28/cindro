@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blinkPlan, nextTrick, personality, tapTrick, TRICK_STATES } from "./personality";
+import { blinkPlan, glancePlan, nextTrick, personality, tapTrick, TRICK_STATES } from "./personality";
 import { faceSpec } from "./spec";
 
 /** A fixed sequence of "random" numbers, so picks are predictable. */
@@ -47,5 +47,18 @@ describe("blinkPlan", () => {
     const [lo] = faceSpec.timers.blinkMs;
     expect(blinkPlan(t, seq(0, 0.5))).toEqual({ inMs: lo * t.tempo, double: false });
     expect(blinkPlan(t, seq(0, faceSpec.timers.doubleBlinkChance - 0.01)).double).toBe(true);
+  });
+});
+
+describe("glancePlan", () => {
+  it("waits within glanceMs scaled by tempo and looks anywhere within glanceRange", () => {
+    const t = personality("zippy");
+    const [lo, hi] = faceSpec.timers.glanceMs;
+    const [rx, ry] = faceSpec.timers.glanceRange;
+    expect(glancePlan(t, seq(0, 0, 0.5))).toEqual({ inMs: lo * t.tempo, x: -rx, y: 0 });
+    const far = glancePlan(t, seq(0.999999, 0.999999, 0));
+    expect(far.inMs).toBeCloseTo(hi * t.tempo, 0);
+    expect(far.x).toBeCloseTo(rx, 4);
+    expect(far.y).toBe(-ry);
   });
 });

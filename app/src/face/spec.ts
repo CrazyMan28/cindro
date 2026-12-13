@@ -4,7 +4,7 @@
  * This is bot identity and behaviour, not look: the app's colours, type and motion tokens
  * stay in `app/design/` (Rule 0).
  */
-import raw from "../../../design/face-spec.json";
+import raw from "../../../design/face-spec.json" with { type: "json" };
 
 export type Pair = readonly [number, number];
 export type Curve = readonly [number, number, number, number];
@@ -32,6 +32,8 @@ export interface Trick {
   readonly same?: TrickName;
   readonly repeat?: number;
   readonly pivot?: Pair;
+  /** The layer the trick moves: the whole face (react, default) or just the eyes and mouth (look). */
+  readonly layer?: "react" | "look";
   readonly curve: Curve;
 }
 
@@ -50,6 +52,7 @@ export interface CircleBody { readonly circles: readonly (readonly [number, numb
 export type Body = PathBody | CircleBody;
 type Circle = readonly [number, number, number];
 type Ellipse4 = readonly [number, number, number, number];
+interface Badge { readonly badge: Circle; readonly color: string; readonly glyph: string }
 
 export interface FaceSpec {
   readonly viewBox: Ellipse4;
@@ -69,8 +72,11 @@ export interface FaceSpec {
     readonly glanceMs: Pair;
     readonly glanceRange: Pair;
     readonly trickMs: Pair;
+    readonly trickDurationMs: number;
+    readonly tapTrickDurationMs: number;
     readonly trickStates: readonly StateName[];
     readonly minLiveSizePx: number;
+    readonly minDecorSizePx: number;
   };
   readonly states: readonly StateName[];
   readonly stateLabels: Readonly<Record<StateName, string>>;
@@ -88,14 +94,14 @@ export interface FaceSpec {
     readonly thinkingLook: Pair;
   };
   readonly stateDecor: {
-    readonly working: { readonly orbit: readonly Circle[]; readonly spinMs: number };
-    readonly using_tool: { readonly orbit: readonly Circle[]; readonly spinMs: number };
+    readonly working: { readonly orbit: readonly Circle[]; readonly center: Pair; readonly spinMs: number };
+    readonly using_tool: { readonly orbit: readonly Circle[]; readonly center: Pair; readonly spinMs: number };
     readonly thinking: { readonly dots: readonly Circle[]; readonly staggerMs: number; readonly cycleMs: number };
     readonly listening: { readonly waves: readonly string[]; readonly cycleMs: number; readonly staggerMs: number };
     readonly sleeping: { readonly zz: readonly Pair[]; readonly cycleMs: number };
-    readonly blocked: { readonly badge: readonly [number, number, number]; readonly color: string };
-    readonly alert: { readonly badge: readonly [number, number, number]; readonly color: string };
-    readonly approval: { readonly badge: readonly [number, number, number]; readonly color: string };
+    readonly blocked: Badge;
+    readonly alert: Badge;
+    readonly approval: Badge;
     readonly offline: { readonly grayscale: number; readonly brightness: number; readonly opacity: number };
   };
   readonly layers: { readonly pivot: Pair };
@@ -120,12 +126,15 @@ export interface FaceSpec {
     readonly dizzyDash: number;
     readonly dizzyStroke: number;
     readonly orbitOpacity: number;
+    readonly edge: { readonly stroke: number; readonly opacity: number };
     readonly dotOpacity: Pair;
     readonly dotCurve: Curve;
     readonly wave: { readonly stroke: number; readonly peakAt: number; readonly peak: number; readonly dx: Pair; readonly curve: Curve };
     readonly zz: { readonly size: number; readonly peakAt: number; readonly peak: number; readonly drift: Pair; readonly curve: Curve };
     readonly zzStaggerMs: number;
     readonly badgeStroke: number;
+    readonly badgeGlyph: { readonly size: number; readonly baseline: number };
+    readonly badgeMinPx: number;
     readonly lookCurve: Curve;
     readonly hoverCurve: Curve;
     readonly pressCurve: Curve;

@@ -25,6 +25,25 @@ describe("B+ Paper plus tokens (BRIEF §1, look.css values)", () => {
     expect(tokens.light.glow).toBe("#ec963c99");
   });
 
+  it("face colours: rosy blush (never the failed red), an outline only on paper, a shadow that shows in dark", () => {
+    const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)) as [number, number, number];
+    for (const c of [tokens.color, tokens.light]) {
+      expect(c.faceBlush).not.toBe(c.red);
+      const [r, g, b] = rgb(c.faceBlush);
+      // Warm rosy pink: red leads, and blue sits above green.
+      expect(r).toBeGreaterThan(b);
+      expect(b).toBeGreaterThan(g);
+    }
+    expect(tokens.color.faceOutline).toBe("#00000000");
+    expect(tokens.light.faceOutline).toBe(tokens.light.line2);
+    expect(contrast(tokens.color.faceShadow, tokens.color.bg)).toBeGreaterThanOrEqual(3);
+    expect(tokens.light.faceShadow).toBe(tokens.light.faceInk);
+  });
+
+  it("has a bold weight for small glyphs (face zz and badge marks)", () => {
+    expect(tokens.font.weightBold).toBe(700);
+  });
+
   it("uses Instrument Serif for display and Inter for UI", () => {
     expect(tokens.font.serif[0]).toBe("Instrument Serif");
     expect(tokens.font.sans[0]).toBe("Inter");
