@@ -1,0 +1,22 @@
+{
+ "comment": "Contract A frame parsing (FEATURES X1). Shared by src/protocol/contractA/frames.test.ts and src-tauri/src/link/frames.rs tests.",
+ "cases": [
+  { "name": "ok response", "text": "{\"v\":1,\"id\":7,\"ok\":true,\"result\":{\"pong\":true}}", "want": { "kind": "response", "id": 7, "ok": true, "result": { "pong": true } } },
+  { "name": "error response", "text": "{\"v\":1,\"id\":8,\"ok\":false,\"error\":{\"code\":\"forbidden\",\"message\":\"no\"}}", "want": { "kind": "response", "id": 8, "ok": false, "error": { "code": "forbidden", "message": "no" } } },
+  { "name": "bad_request with id 0", "text": "{\"v\":1,\"id\":0,\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"malformed\"}}", "want": { "kind": "response", "id": 0, "ok": false, "error": { "code": "bad_request", "message": "malformed" } } },
+  { "name": "event", "text": "{\"v\":1,\"event\":\"session.event\",\"data\":{\"session_id\":\"s1\",\"seq\":3}}", "want": { "kind": "event", "event": "session.event", "data": { "session_id": "s1", "seq": 3 } } },
+  { "name": "event without data", "text": "{\"v\":1,\"event\":\"ping\"}", "want": { "kind": "event", "event": "ping", "data": null } },
+  { "name": "ok response without result", "text": "{\"v\":1,\"id\":2,\"ok\":true}", "want": { "kind": "response", "id": 2, "ok": true, "result": null } },
+  { "name": "error without message", "text": "{\"v\":1,\"id\":3,\"ok\":false,\"error\":{\"code\":\"stale\"}}", "want": { "kind": "response", "id": 3, "ok": false, "error": { "code": "stale", "message": "" } } },
+  { "name": "not JSON", "text": "{nope", "want": { "kind": "bad" } },
+  { "name": "not an object", "text": "[1,2]", "want": { "kind": "bad" } },
+  { "name": "wrong version", "text": "{\"v\":2,\"id\":1,\"ok\":true,\"result\":{}}", "want": { "kind": "bad" } },
+  { "name": "no id and no event", "text": "{\"v\":1,\"ok\":true}", "want": { "kind": "bad" } },
+  { "name": "id not an integer", "text": "{\"v\":1,\"id\":\"7\",\"ok\":true,\"result\":{}}", "want": { "kind": "bad" } },
+  { "name": "error response without error object", "text": "{\"v\":1,\"id\":4,\"ok\":false}", "want": { "kind": "response", "id": 4, "ok": false, "error": { "code": "unknown", "message": "" } } }
+ ],
+ "requests": [
+  { "id": 1, "method": "ping", "params": {}, "want": "{\"v\":1,\"id\":1,\"method\":\"ping\",\"params\":{}}" },
+  { "id": 42, "method": "status.get", "params": { "boot": true }, "want": "{\"v\":1,\"id\":42,\"method\":\"status.get\",\"params\":{\"boot\":true}}" }
+ ]
+}
