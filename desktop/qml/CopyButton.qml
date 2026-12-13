@@ -10,7 +10,6 @@ Rectangle {
     property string text: ""
     property string label: qsTr("Copy")
     property bool copied: false
-    signal copiedText(string text)
 
     implicitWidth: row.implicitWidth + 12
     implicitHeight: 24
@@ -26,13 +25,18 @@ Rectangle {
     Keys.onSpacePressed: cb.copy()
     Behavior on color { ColorAnimation { duration: Motion.fast } }
 
+    // Tool output can carry hidden terminal control codes (e.g. an "end of
+    // paste" escape plus a newline) that would run a command the moment it is
+    // pasted into a terminal. Keep tabs and newlines; drop every other control.
+    function clean(value) {
+        return String(value).replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "")
+    }
     function copy() {
         if (!cb.text.length) return
-        bridge.copyToClipboard(cb.text)
+        bridge.copyToClipboard(cb.clean(cb.text))
         cb.copied = true
         pop.restart()
         reset.restart()
-        cb.copiedText(cb.text)
     }
 
     Row {
