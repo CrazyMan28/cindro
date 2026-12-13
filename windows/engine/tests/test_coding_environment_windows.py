@@ -300,3 +300,20 @@ def test_desktop_setup_registers_coding_only_when_chosen(setup, repo):
     off = provider._desktop_setup(path, pending, None, request | {"settings": chosen | {"coding": False}})
     assert off["coding"] is False and "coding" not in off["registration"]["environments"]
     assert provider._read_config(path)["coding_directories"] == []
+
+
+def test_a_pc_that_never_shared_says_whether_it_has_coding_agents(setup, monkeypatch):
+    # Settings → Coding agents offers "Let bots code on this PC" from the first
+    # status reply, before anything is shared: every reply says if this engine
+    # has coding agents, including the not-enrolled and damaged ones.
+    path, pending, request, settings = setup
+    fresh = provider._desktop_setup(path, pending, None, request)
+    assert fresh["enrolled"] is False and fresh["coding_available"] is True
+    stopped = provider._desktop_setup(path, pending, None, request | {"settings": settings | {"enabled": False}})
+    assert stopped["coding_available"] is True
+    path.write_text("{not json", encoding="utf-8")
+    damaged = provider._desktop_setup(path, pending, None, request)
+    assert damaged["damaged"] is True and damaged["coding_available"] is True
+    monkeypatch.setattr(provider, "_CODING", None)
+    path.unlink()
+    assert provider._desktop_setup(path, pending, None, request)["coding_available"] is False

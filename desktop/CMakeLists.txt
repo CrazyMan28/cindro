@@ -99,6 +99,7 @@ qt_add_qml_module(cindro-sidebar
         qml/WidgetControls.qml
         qml/WidgetState.js
         qml/Lists.js
+        qml/SharingSettings.js
         qml/StandaloneWidget.qml
         qml/FloatingWidgetLayer.qml
         qml/SchedulesPage.qml
@@ -144,6 +145,7 @@ qt_add_qml_module(cindro-sidebar
         qml/BotDeskThumb.qml
         qml/SettingsShell.qml
         qml/WindowsSharing.qml
+        qml/WindowsCodingSetup.qml
         qml/ChromeConnectCard.qml
         qml/SetupCard.qml
         qml/ComputerSetupCard.qml
@@ -188,6 +190,7 @@ qt_add_qml_module(cindro-sidebar
         qml/CodingPermission.qml
         qml/CodingBigView.qml
         qml/CodingAgentsList.qml
+        qml/CodingSetupCard.qml
         qml/SuggestedReplies.qml
         qml/CopyButton.qml
         qml/BotFace.qml

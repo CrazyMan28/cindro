@@ -151,7 +151,8 @@ bool ControlServer::isJobsMethod(const QString &m)
            m == QStringLiteral("bots.architecture.set") || m == QStringLiteral("notes.list") ||
            m == QStringLiteral("notes.put") || m == QStringLiteral("notes.remove") ||
            m == QStringLiteral("jobs.respond") || m == QStringLiteral("jobs.message") ||
-           m == QStringLiteral("coding.agents");
+           m == QStringLiteral("coding.agents") || m == QStringLiteral("coding.install") ||
+           m == QStringLiteral("coding.login");
 }
 
 QString ControlServer::botArchitecture(const QString &botId) const
@@ -396,7 +397,8 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
     if (name == QStringLiteral("list_worker_sessions")) {
         const QJsonArray laptops = codingInventory(&row);
         if (laptops.isEmpty())
-            return done(QStringLiteral("No laptop with coding agents is online and shared with this bot."));
+            return done(QStringLiteral("No laptop with coding agents is online and shared with this bot. ") +
+                        presentCodingSetupCard(row, QStringLiteral("share"), QString(), QString()));
         return done(QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("laptops"), laptops}})
                                           .toJson(QJsonDocument::Compact)));
     }
@@ -1777,8 +1779,17 @@ Response ControlServer::dispatchJobs(const Request &req)
         return Response::success(req.id, {{QStringLiteral("cancelled"), cancelled}, {QStringLiteral("id"), id},
                                           {QStringLiteral("state"), after ? after->state : QString()}});
     }
-    if (m == QStringLiteral("coding.agents"))
-        return Response::success(req.id, {{QStringLiteral("devices"), codingInventory(nullptr)}});
+    if (m == QStringLiteral("coding.agents")) {
+        // The bots too, so a laptop no bot may code on yet offers the choice right there.
+        QJsonArray bots;
+        for (const BotRow &bot : m_team.bots(false, false))
+            bots.append(QJsonObject{{QStringLiteral("id"), bot.id},
+                                    {QStringLiteral("name"), bot.name.isEmpty() ? bot.id : bot.name}});
+        return Response::success(req.id, {{QStringLiteral("devices"), codingInventory(nullptr)},
+                                          {QStringLiteral("bots"), bots}});
+    }
+    if (m == QStringLiteral("coding.install") || m == QStringLiteral("coding.login"))
+        return codingSetupRequest(req); // Settings' Install / Sign in on any laptop
     if (m == QStringLiteral("jobs.respond") || m == QStringLiteral("jobs.message")) {
         // The user's own answer from a job card or the big view's composer.
         const QString id = p.value(QStringLiteral("id")).toString();

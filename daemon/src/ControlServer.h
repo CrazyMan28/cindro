@@ -1424,7 +1424,24 @@ private:
     };
     QHash<QString, CodingPermission> m_codingPermissions;   // job id -> the open CLI permission prompt
     QHash<QString, QStringList> m_codingTails;             // job id -> the last terminal lines
-    QHash<QString, std::function<void(const Response &)>> m_codingCalls; // action id -> waiter
+    // A laptop call Core waits on: its outcome, and (once) the approval it
+    // waits for, so Settings can show that card on the row.
+    struct CodingWaiter {
+        std::function<void(const Response &)> done;
+        std::function<void(const QString &approvalId)> awaiting;
+        bool announced = false;
+    };
+    QHash<QString, CodingWaiter> m_codingCalls;            // action id -> waiter
+    // coding.install / coding.login run under a one-off task of their own (see
+    // beginCodingSetupScope); what the bot's conversation had before comes back
+    // when the call is over.
+    struct CodingSetupScope {
+        QString intentId;
+        std::optional<IntentEnvelope> intent, actionIntent;
+        std::optional<QString> task, objective, origin;
+    };
+    QHash<QString, CodingSetupScope> m_codingSetupScopes;  // bot session -> the scope in force
+    QHash<QString, qint64> m_codingCardsShown;             // session|need|device|agent -> last shown
     QHash<QString, qint64> m_talkerUserAt;                 // talker session -> last user message
     QHash<QString, QString> m_talkerUserText;              // talker session -> that message's text
     bool m_codingInternalCall = false;
@@ -2254,10 +2271,31 @@ public:
     bool codingEventFrame(const QString &deviceId, const QJsonObject &event);
     void codingDeviceOffline(const QString &deviceId);
     // Run one coding_* tool on a laptop as the talker's bot. Core-only: a
-    // model never names these tools. done always runs exactly once.
-    void codingCall(const SessionRow &row, const QString &deviceId, const QString &tool,
-                    const QJsonObject &arguments, std::function<void(const Response &)> done);
-    void codingActionSettled(const ActionRow &a);
+    // model never names these tools. done always runs exactly once; awaiting
+    // runs (at most once) when the call waits for the user's approval, also
+    // when a security review creates that approval after this returns.
+    struct CodingCallStart {
+        std::optional<Response> settled; // it already finished (done ran): a refusal or the answer
+        QString actionId;                // otherwise the Action Core waits on, if it exists yet
+        QString approvalId;              // ... and the approval that Action waits for
+    };
+    CodingCallStart codingCall(const SessionRow &row, const QString &deviceId, const QString &tool,
+                               const QJsonObject &arguments, std::function<void(const Response &)> done,
+                               std::function<void(const QString &)> awaiting = {});
+    void codingActionUpdated(const ActionRow &a);
+    // coding.install / coding.login {device_id, agent}: the user's own Install /
+    // Sign in button for a laptop's CLI. Runs the laptop's coding_install /
+    // coding_login through codingCall; progress is broadcast as coding.install.
+    Response codingSetupRequest(const Request &req);
+    std::optional<SessionRow> codingSetupRow(const QString &deviceId, QString *busyBot);
+    QString beginCodingSetupScope(const SessionRow &row, const QString &text);
+    void endCodingSetupScope(const QString &sessionId, const QString &intentId);
+    void broadcastCodingInstall(const QString &deviceId, const QString &agent, const QString &action,
+                                const QString &state, const QString &message, const QString &approvalId = QString());
+    // The in-chat card with the setup buttons a bot gets when it can't code
+    // yet: need share | install | login. Returns the line for the tool result.
+    QString presentCodingSetupCard(const SessionRow &row, const QString &need, const QString &deviceId,
+                                   const QString &agent);
     // Online laptops that share a coding environment with this conversation's bot.
     QStringList codingDevicesFor(const SessionRow &row);
     QJsonArray codingInventory(const SessionRow *row);

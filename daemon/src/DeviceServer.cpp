@@ -1192,7 +1192,11 @@ QString DeviceServer::tierFor(const QString &method)
         method == QStringLiteral("widget.viewing") ||
         method == QStringLiteral("widget.pin") ||
         method == QStringLiteral("widget.unpin") ||
-        method == QStringLiteral("file.push"))
+        method == QStringLiteral("file.push") ||
+        // Install / Sign in on a laptop's coding agent: the laptop call itself
+        // still goes through policy, so its approval card is where the phone's
+        // fingerprint is asked, not here.
+        method == QStringLiteral("coding.install") || method == QStringLiteral("coding.login"))
         return QStringLiteral("action");
     if (method == QStringLiteral("approval.respond") ||
         method == QStringLiteral("mirror.start") ||
@@ -1312,6 +1316,7 @@ QJsonObject DeviceServer::capabilityMap()
         QStringLiteral("memory.list"),     QStringLiteral("memory.search"),
         QStringLiteral("ui.prefs.get"),    QStringLiteral("ui.prefs.set"),
         QStringLiteral("jobs.respond"), QStringLiteral("jobs.message"), QStringLiteral("coding.agents"),
+        QStringLiteral("coding.install"), QStringLiteral("coding.login"),
         QStringLiteral("jobs.list"), QStringLiteral("jobs.get"), QStringLiteral("jobs.cancel"),
         QStringLiteral("question.list"), QStringLiteral("question.answer"),
         QStringLiteral("notes.list"), QStringLiteral("notes.put"), QStringLiteral("notes.remove"),
