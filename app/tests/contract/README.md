@@ -13,19 +13,28 @@ The shared helpers live here too: `link-conformance.ts` (the suite every CoreLin
 
 ## F07 harness pieces
 
-- `harness/jarvisd.ts`: `startJarvisd({bin?, mockBrain?, env?})` gives `{url, pid, adminToken, …, log(), stop()}`.
-  It waits for the key files and the listening port; a daemon that dies at start fails at once with
-  its exit code and log. `stop()` ends the process and removes its HOME.
+- `harness/jarvisd.ts`: `startJarvisd({bin?, mockBrain?, env?, logDir?})` gives `{url, pid, adminToken, …, log(), stop({failed?})}`;
+  `withJarvisd(opts, fn)` stops it after `fn` and keeps the log when `fn` throws. The daemon gets an
+  allowlisted env and stub `claude`/`codex` first on PATH (no real model, no runner secrets), runs in
+  its own process group, and is checked to be the listener on its port (new ports if not). A daemon
+  that dies at start fails at once with its exit code and log. Shared values: `../vectors/harness.json`
+  (the Rust starter reads it too).
+- `harness/failures.ts`: `trackFailures()` for suites that start jarvisd in `beforeAll`, so
+  `stop({failed})` keeps the log in `app/test-results/jarvisd` (CI uploads it).
 - `harness/mockBrain.ts`: `startMockBrain(steps)`, a scripted OpenAI-compatible model. Point jarvisd
   at it with `startJarvisd({mockBrain})` (Core reads `JARVIS_API_BASE_URL`, loopback only).
 - `harness/session.ts`: `apiChat` (the Cindro talker chat on the api brain), `history`,
-  `untilEvents`, `untilEvent`, `untilCalled`, `allowWithPin`.
+  `untilEvents`, `untilEvent` (each event handed out once), `untilCalled`, `allowWithPin`.
 - `turn.contract.test.ts`: one full scripted turn (ask_user → answer → start_job → order_propose
   approval allowed with the PIN → order active → reply).
-- `../fake-daemon/`: `recorder.ts` (a recording proxy), `cassette.ts` (format and redaction),
-  `server.ts` (replays a cassette byte for byte and refuses anything it never saw) and `record.ts`.
-  Record with `JARVISD=… bun run cassettes:record [name]`; serve one with
+- `../fake-daemon/`: `recorder.ts` (a recording proxy, frames tagged by connection), `cassette.ts`
+  (format and redaction), `server.ts` (replays a cassette per connection, matching calls by method
+  and params, and refuses anything it never saw), `record.ts` and `drift.ts`.
+  Record with `JARVISD=… bun run cassettes:record [name]`; check for drift with
+  `JARVISD=… bun run cassettes:drift [name]`; serve one with
   `bun run fake-daemon --cassette <name>.json [--port N]`.
+- The harness's own tests run without jarvisd, against a stand-in daemon:
+  `../unit/harness/` (env, lifecycle, ports, logs, mock brain, session) and `../unit/fake-daemon/`.
 
 Everything live in one go, from the repo root:
 
