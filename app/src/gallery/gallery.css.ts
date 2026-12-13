@@ -6,7 +6,7 @@ export const page = style({
   flexDirection: "column",
   gap: vars.space.s8,
   padding: vars.space.s7,
-  maxWidth: 760,
+  maxWidth: vars.size.page,
   margin: "0 auto",
 });
 export const title = style({
@@ -21,7 +21,7 @@ export const storyTitle = style({
   fontSize: vars.type.label.size,
   fontWeight: vars.type.label.weight,
   letterSpacing: vars.type.label.tracking,
-  textTransform: "uppercase",
+  textTransform: vars.type.label.transform,
   color: vars.color.mut,
 });
 export const row = style({ display: "flex", flexWrap: "wrap", alignItems: "center", gap: vars.space.s3 });

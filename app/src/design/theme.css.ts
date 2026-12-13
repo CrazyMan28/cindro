@@ -18,9 +18,23 @@ const typeVars = Object.fromEntries(
       weight: `type-${kebab(t)}-weight`,
       tracking: `type-${kebab(t)}-tracking`,
       line: `type-${kebab(t)}-line`,
+      /** uppercase for caps styles (label), else none. */
+      transform: `type-${kebab(t)}-transform`,
+      /** tabular-nums for tabular styles (timer), else normal. */
+      numeric: `type-${kebab(t)}-numeric`,
     },
   ]),
-) as { [K in keyof typeof tokens.type]: { family: string; size: string; weight: string; tracking: string; line: string } };
+) as {
+  [K in keyof typeof tokens.type]: {
+    family: string;
+    size: string;
+    weight: string;
+    tracking: string;
+    line: string;
+    transform: string;
+    numeric: string;
+  };
+};
 
 const levels = ["e0", "e1", "e2", "e3", "e4", "glass"] as const;
 const elevationVars = Object.fromEntries(
@@ -42,6 +56,9 @@ export const vars = createGlobalThemeContract({
   font: { sans: "font-sans", serif: "font-serif", mono: "font-mono", sizeBase: "font-size-base", lineHeight: "line-height" },
   radius: map(tokens.radius, (k) => `radius-${kebab(k)}`),
   space: map(tokens.space, (k) => `space-${kebab(k)}`),
+  size: map(tokens.size, (k) => `size-${kebab(k)}`),
+  opacity: map(tokens.opacity, (k) => `opacity-${kebab(k)}`),
+  weight: map(tokens.weight, (k) => `weight-${kebab(k)}`),
   type: typeVars,
   curve: { ease: "ease", out: "out", soft: "soft" },
   pressScale: "press-scale",

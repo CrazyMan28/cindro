@@ -26,7 +26,7 @@ globalStyle("*, *::before, *::after", { boxSizing: "border-box" });
 globalStyle("::selection", { background: vars.semantic.needsYouDim, color: vars.color.fg });
 
 // Keyboard users see focus; pointer users don't get rings on click.
-globalStyle(":focus-visible", { outline: `2px solid ${vars.color.focus}`, outlineOffset: 2 });
+globalStyle(":focus-visible", { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap });
 globalStyle(":focus:not(:focus-visible)", { outline: "none" });
 
 // Reduced motion (OS setting or Cindro sheet → You): every move becomes a short fade.

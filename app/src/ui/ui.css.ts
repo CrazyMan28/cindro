@@ -8,7 +8,7 @@ import { vars } from "../design/theme.css";
 
 const focusRing = {
   outline: "none",
-  boxShadow: `0 0 0 2px ${vars.color.bg}, 0 0 0 4px ${vars.color.focus}`,
+  boxShadow: `0 0 0 ${vars.size.focusGap} ${vars.color.bg}, 0 0 0 calc(${vars.size.focusGap} + ${vars.size.focus}) ${vars.color.focus}`,
 } as const;
 
 /** Press feedback in the same frame, released with the tap curve (MOTION §4). */
@@ -22,7 +22,7 @@ const press = {
   selectors: {
     "&:focus-visible": focusRing,
     "&:active:not(:disabled)": { transform: `scale(${vars.pressScale})` },
-    "&:disabled": { opacity: 0.45, cursor: "not-allowed" },
+    "&:disabled": { opacity: vars.opacity.disabled, cursor: "not-allowed" },
   },
 } as const;
 
@@ -35,10 +35,10 @@ const buttonBase = style([
     alignItems: "center",
     justifyContent: "center",
     gap: vars.space.s3,
-    minHeight: 44,
+    minHeight: vars.size.control,
     padding: `0 ${vars.space.s6}`,
     borderRadius: vars.radius.pill,
-    border: "1px solid transparent",
+    border: `${vars.size.hairline} solid transparent`,
     fontFamily: vars.type.button.family,
     fontSize: vars.type.button.size,
     fontWeight: vars.type.button.weight,
@@ -93,7 +93,7 @@ export const footnote = style({
   color: vars.color.mut,
 });
 
-export const effect = style([footnote, { maxWidth: 320 }]);
+export const effect = style([footnote, { maxWidth: vars.size.measure }]);
 
 const fill = keyframes({ from: { strokeDashoffset: "100" }, to: { strokeDashoffset: "0" } });
 
@@ -111,12 +111,12 @@ export const hold = style([
 ]);
 
 export const holdRing = style({
-  width: 20,
-  height: 20,
+  width: vars.size.holdRing,
+  height: vars.size.holdRing,
   flex: "none",
   transform: "rotate(-90deg)",
   fill: "none",
-  strokeWidth: 3.5,
+  strokeWidth: vars.size.holdStroke,
   strokeLinecap: "round",
   stroke: vars.semantic.needsYou,
   strokeDasharray: "100",
@@ -126,15 +126,15 @@ export const holdRing = style({
   },
 });
 
-export const holdTrack = style({ stroke: vars.color.mut, opacity: 0.35, strokeDashoffset: "0" });
+export const holdTrack = style({ stroke: vars.color.mut, opacity: vars.opacity.track, strokeDashoffset: "0" });
 
 export const toggleRow = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s5 });
 
 export const toggle = style({
   position: "relative",
   flex: "none",
-  width: 46,
-  height: 28,
+  width: vars.size.toggleW,
+  height: vars.size.toggleH,
   borderRadius: vars.radius.pill,
   border: "none",
   background: vars.color.line2,
@@ -150,17 +150,17 @@ export const toggle = style({
     "&::after": {
       content: "",
       position: "absolute",
-      top: 3,
-      left: 3,
-      width: 22,
-      height: 22,
+      top: vars.size.knobInset,
+      left: vars.size.knobInset,
+      width: vars.size.knob,
+      height: vars.size.knob,
       borderRadius: vars.radius.pill,
       background: vars.color.s1,
       boxShadow: vars.elevation.e1.shadow,
       transition: `transform ${vars.duration.card} ${vars.curve.out}`,
     },
-    '&[data-state="on"]::after': { transform: "translateX(18px)" },
-    '&[data-state="pending"]::after': { transform: "translateX(9px)" },
+    '&[data-state="on"]::after': { transform: `translateX(${vars.size.knobTravel})` },
+    '&[data-state="pending"]::after': { transform: `translateX(${vars.size.knobPending})` },
   },
 });
 
@@ -176,7 +176,7 @@ export const state = style({
   padding: vars.space.s7,
   borderRadius: vars.radius.card,
   background: vars.elevation.e2.bg,
-  border: `1px solid ${vars.elevation.e2.border}`,
+  border: `${vars.size.hairline} solid ${vars.elevation.e2.border}`,
   boxShadow: vars.elevation.e2.shadow,
 });
 
@@ -197,7 +197,7 @@ const shimmer = keyframes({ from: { backgroundPosition: "200% 0" }, to: { backgr
 export const skeleton = style({ display: "flex", flexDirection: "column", gap: vars.space.s3 });
 
 export const skeletonBar = style({
-  height: 14,
+  height: vars.size.skeletonBar,
   borderRadius: vars.radius.pill,
   background: `linear-gradient(90deg, ${vars.color.s3} 25%, ${vars.color.s4} 50%, ${vars.color.s3} 75%)`,
   backgroundSize: "200% 100%",
@@ -214,11 +214,11 @@ export const laneItem = style({
   fontSize: vars.type.small.size,
   color: vars.color.mut,
   selectors: {
-    '&[aria-current="step"]': { color: vars.color.fg, fontWeight: 500 },
+    '&[aria-current="step"]': { color: vars.color.fg, fontWeight: vars.weight.medium },
     '&[data-state="done"]': { color: vars.color.greenText },
   },
 });
-export const glyph = style({ width: 16, textAlign: "center" });
+export const glyph = style({ width: vars.size.glyph, textAlign: "center" });
 
 export const srOnly = style({
   position: "absolute",
@@ -236,10 +236,10 @@ export const chip = style([
     display: "inline-flex",
     alignItems: "center",
     gap: vars.space.s2,
-    minHeight: 34,
+    minHeight: vars.size.chip,
     padding: `0 ${vars.space.s5}`,
     borderRadius: vars.radius.pill,
-    border: `1px dashed ${vars.color.line2}`,
+    border: `${vars.size.hairline} dashed ${vars.color.line2}`,
     background: "transparent",
     color: vars.color.mut,
     fontFamily: vars.type.chip.family,
@@ -274,11 +274,12 @@ export const link = style({
   background: "none",
   border: "none",
   padding: 0,
-  minHeight: 44,
+  minHeight: vars.size.control,
   color: vars.color.blueText,
-  fontSize: vars.type.small.size,
+  fontSize: vars.type.link.size,
+  fontWeight: vars.type.link.weight,
   cursor: "pointer",
   textDecoration: "underline",
-  textUnderlineOffset: 3,
+  textUnderlineOffset: vars.size.underline,
   selectors: { "&:focus-visible": focusRing },
 });
