@@ -12,16 +12,22 @@ import { shell } from "../copy/strings";
 import { ms } from "../design/motion";
 import type { CoreLink } from "../protocol/link/CoreLink";
 import { createQueryClient } from "../query/client";
+import { attachInvalidation } from "../query/invalidation";
 import { persistQueryCache, type PersistStore, restoreQueryCache } from "../query/persist";
 import { createConnectionStore, type ConnectionState } from "../store/connection";
 import { type AppState, type AppStore, createAppStore } from "../store/ingest";
 
-/** What the stores are seeded from on every connect. */
+/**
+ * What the stores are seeded from on every connect. The four list results (F08 Outcome,
+ * ARCHITECTURE 5.1) replace what they cover, because Core drops some records without an event;
+ * bots.list maps standing sessions to their bots.
+ */
 export const SEED_CALLS = [
   ["bots.list", {}],
   ["jobs.list", {}],
   ["approval.pending", {}],
   ["question.list", {}],
+  ["phone.calls.list", {}],
 ] as const;
 
 export interface Toast {
@@ -41,7 +47,14 @@ export interface Services {
   connection: StoreApi<ConnectionState> | null;
   query: QueryClient;
   toasts: StoreApi<ToastStore>;
-  /** Stops saving the Query cache (tests; the app keeps its services for its whole life). */
+  /** Starts saving the Query cache; returns the stop. AppProvider runs it in an effect. */
+  start(): () => void;
+  /**
+   * Feeds the stores from the link (events, query invalidation) and re-seeds them once per
+   * connect; connects the link if it is idle. Returns the stop. AppProvider runs it in an effect.
+   */
+  follow(): () => void;
+  /** Stops whatever `start` started (tests and the provider's cleanup). */
   dispose(): void;
 }
 
@@ -64,17 +77,55 @@ function createToasts(): StoreApi<ToastStore> {
   return store;
 }
 
-/** The Query cache is restored from `persist` at once and saved to it from then on. */
+/**
+ * The Query cache is restored from `persist` at once (into this client only, so making services
+ * twice, as StrictMode does, leaks nothing); saving starts only with `start()`.
+ */
 export function createServices(link: CoreLink | null, opts: { persist?: PersistStore | null } = {}): Services {
   const query = createQueryClient();
-  const stopPersist = opts.persist ? (restoreQueryCache(query, opts.persist), persistQueryCache(query, opts.persist)) : () => undefined;
+  const persist = opts.persist ?? null;
+  if (persist) restoreQueryCache(query, persist);
+  const running = new Set<() => void>();
+  const app = createAppStore();
+  // Seeded for the link's current connection; kept across a re-run of `follow` (StrictMode).
+  let seeded = false;
   return {
     link,
-    app: createAppStore(),
+    app,
     connection: link ? createConnectionStore(link) : null,
     query,
     toasts: createToasts(),
-    dispose: stopPersist,
+    follow() {
+      if (!link) return () => undefined;
+      const seedOnce = () => {
+        if (seeded) return;
+        seeded = true;
+        void seed(link, app);
+      };
+      const offs = [
+        app.getState().attach(link),
+        attachInvalidation(link, query),
+        link.onState((st) => {
+          if (st === "connected") seedOnce();
+          else seeded = false;
+        }),
+      ];
+      if (link.state === "connected") seedOnce();
+      else if (link.state !== "connecting") void link.connect().catch(() => undefined);
+      return () => { for (const off of offs) off(); };
+    },
+    start() {
+      if (!persist) return () => undefined;
+      const stop = persistQueryCache(query, persist);
+      running.add(stop);
+      return () => {
+        if (running.delete(stop)) stop();
+      };
+    },
+    dispose() {
+      for (const stop of [...running]) stop();
+      running.clear();
+    },
   };
 }
 
