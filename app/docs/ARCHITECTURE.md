@@ -78,12 +78,18 @@ app/
                      (later units add their slices: see §5.1)
     query/           client.ts keys.ts invalidation.ts (event → query keys) persist.ts (F09)
     routes/          router.tsx (code-based routes, F09) search.ts (params and fallbacks) pages.tsx
-    shell/           Shell TopBar BottomBar (+ the compact strip) NavLinks AskBar ConnectionPill
-                     LivePill NowPill StopButton CindroFace (+ the Cindro sheet) Toaster layers
-                     layerStack MotionRoot useReducedMotion hooks layout.ts shell.css.ts (F09)
+                     (the places' frames; a page body waits for Core: Ready, X9)
+    shell/           Shell TopBar BottomBar (+ the compact strip) NavLinks AskBar (+ the Ask dialog,
+                     S10 fills it) ConnectionPill LivePill NowPill StopButton CindroFace (+ the Cindro
+                     sheet) Toaster layers layerStack urlLayer (?sheet= ?ask=) dialog (focus, grow
+                     from the trigger) MotionRoot useReducedMotion hooks layout.ts shell.css.ts (F09)
+                     ActivityRail (S02) NowSheet (S07); no Spine, TitleBar or Lens
     services/        services.ts (stores, toasts and the hooks components use) AppProvider.tsx
                      linkFactory.ts (TauriLink, or the VITE_DEV_LINK WsLink) (F09)
     screens/         wake/ connect/ home/ bots/ chat/ panel/ stage/ inbox/ call/ voice/ settings/ overlays/
+                     (M1 on: each replaces its F09 frame in routes/pages.tsx. bots/ is the /team
+                     routes, stage/ the /team/$botId/task/$kind routes, settings/ the panels inside
+                     the Cindro sheet's tiles; there is no Spine, Settings tab or settings window)
     cards/           registry.ts NoticeCard ApprovalCard QuestionCard JobCard PlanCard TodoCard
                      SetupCard/* SecureFieldCard ConnectorCard DeviceCodeCard FileOfferCard DiffCard ...
     ui/              Button CommitButton HoldButton Toggle3 EmptyState ErrorState Skeleton NextLane
@@ -316,7 +322,7 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
 
 - Used for request/response reads that are not event streams: settings panels, lists (`mcp.list`, `memory.search`, `skills.list`…), `models.overview`, `devices.overview`, `home.summary`.
 - `query/invalidation.ts` maps events to keys (for example `devices.changed` → `['devices']`, `policy.changed` → `['policy']`, `ui.manifest.changed` → `['manifest']`). Events win; there is no polling while connected. Refetch on reconnect (seeded from `link.state`, so a link already connected at attach counts as the first connect). `job.changed` invalidates no query: it fires on every status line and the jobs slice carries the row. (F08: the map lists only names Core sends — `broadcastAdminEvent` plus the `ui.manifest.changed` and `tui.layout.changed` frames ControlServer builds directly — and a test pins that.)
-- **Cache persistence (F09, `query/persist.ts`):** the Query cache is saved (throttled, 1 s) to the webview's own storage, which in the Tauri app lives in the app's data folder, and restored at start for the "From 3 min ago" offline views (`fromAgo` reads each query's `dataUpdatedAt`). The `vault`, `secrets`, `auth` and `activity` roots are never written and never restored. A save older than 7 days, from another version or unreadable is dropped.
+- **Cache persistence (F09, `query/persist.ts`):** the Query cache is saved (throttled, 1 s, and flushed on `pagehide` and when the page is hidden) to the webview's own storage, which in the Tauri app lives in the app's data folder, and restored at start for the "From 3 min ago" offline views (`fromAgo` reads each query's `dataUpdatedAt`). Only an **allowlist** of key roots is saved (`PERSIST_ROOTS`; a test pins every `qk` root as persist or never): `auth` is never saved, and `vault`, `secrets` and `activity` have no root, so nothing under them can be. A save older than 7 days, from another version, unreadable or holding a malformed entry is dropped quietly. Restored queries are marked stale (no refetch while offline), so the first connect refetches them. The save is not keyed to a Core: S01 clears it on a re-pair to another Core.
 - **Mutations:** optimistic only for the low-risk set (DESIGN.md §8.2). Rollback triggers the shake-back.
 
 ### 5.3 Routing (TanStack Router)
@@ -336,8 +342,9 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
 
 (F09 follows ui/BRIEF.md §3: Home · Team · Inbox in a top bar on desktop and a bottom bar on compact, no Spine, no Settings tab.)
 
-- **Deep links:** `cindro://chat/<sid>`, `/bot/<id>`, `/unlock/<challenge>`, `/voice`, `/preview/<id>` are mapped by `native/deepLinks.ts` (`mapDeepLink`: ids `[A-Za-z0-9_.:-]` ≤ 128; `%`, `..`, extra segments, other schemes and `settings` are refused; a chat link resolves through the stores to the bot page or the child chat). On Android a launch whose referrer is another app is ignored. Native delivery of the URL is N/A-unit work.
-- **The link in a browser build (F09, `services/linkFactory.ts`):** Tauri always gets TauriLink. A browser build has no link, except a `VITE_DEV_LINK=1` build (dev and the e2e build, never release), which reads `#core=<ws url>&key=<key>` once (ws/wss to loopback only), wipes it from the address bar at once, and opens a WsLink. Its preview CSP adds `ws://127.0.0.1:*` and `ws://localhost:*` (`browserCsp(…, {devLink:true})`).
+- **Deep links:** `cindro://chat/<sid>`, `/bot/<id>`, `/unlock/<challenge>`, `/voice`, `/preview/<id>` are mapped by `native/deepLinks.ts` (`mapDeepLink`: ids start alphanumeric, then `[A-Za-z0-9_.:-]`, ≤ 128; `%`, `..`, extra segments, other schemes and `settings` are refused; a chat link resolves through the stores to the bot page or the child chat). The origin is `own`, `other` or `unknown`: a launch from another app is ignored, and from an unknown origin on Android an unlock or voice link carries `?confirm` so the screen asks before acting. Native must pass an origin that can't be spoofed (`getLaunchedFromPackage` on API 34+, or a nonce in its own PendingIntents; the referrer extra is not enough). Native delivery of the URL is N/A-unit work.
+- **Overlays in the URL (F09, `shell/urlLayer.ts`):** opening `?sheet=` or `?ask=` pushes a history entry tagged with the layer (`state.layer`); closing goes Back when the layer owns the entry, otherwise replaces, so the system and browser Back close it and a reload keeps it open.
+- **The link in a browser build (F09, `services/linkFactory.ts`):** Tauri always gets TauriLink. A browser build has no link, except a `VITE_DEV_LINK=1` build (dev and the e2e build, never release), which reads `#core=<ws url>&key=<key>` once (`ws://` to 127.0.0.1 or localhost only; `wss:` and other hosts are refused), wipes it from the address bar at once, and opens a WsLink; any later fragment holding `key=` is wiped too. Its preview CSP adds `ws://127.0.0.1:*` and `ws://localhost:*` (`browserCsp(…, {devLink:true})`).
 - **Android back:** integrated with the router, with predictive back feeding the Motion shared-element progress.
 
 ---
@@ -354,7 +361,7 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
 
 - `design/motion.ts` exports the springs and durations from tokens. Components never contain raw numbers (lint). Timers that are not motion (a debounce, the native push) use `wait(name)` over the `timing` tokens; components never call `setInterval` (the shared clock, §5.1).
 - `<MotionConfig reducedMotion>` follows the native reduced-motion value, the in-app override and `--reduced-motion`.
-- Shared elements use `layoutId` inside one `<LayoutGroup>` at the root. The live canvas uses a portal host (`<CanvasPortal id="desk:<botId>">`), so the DOM node moves without remounting.
+- Shared elements use `layoutId` inside one `<LayoutGroup>` at the root (F09: `MotionRoot` wraps the app in it; the nav's "you are here" pill and dot use it). Sheets and dialogs grow from their trigger (`shell/dialog.ts` sets the transform-origin there; `growFrom` token). The live canvas uses a portal host (`<CanvasPortal id="desk:<botId>">`), so the DOM node moves without remounting.
 - Tests: `vi.mock('motion/react')` with an inspector that records `transition` props, then asserts token names rather than timings.
 
 ### 6.3 Primitives and the card registry
@@ -448,14 +455,14 @@ Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` 
 
 ## 9. Security
 
-- **Admin token never reaches JS.** Rust reads it and builds the URL. The webview cannot read `$HOME/.config/jarvis` (Tauri fs scope excludes it).
+- **Admin token never reaches JS.** Rust reads it and builds the URL. The webview cannot read `$HOME/.config/jarvis` (Tauri fs scope excludes it). The one exception is the browser test layer: a `VITE_DEV_LINK=1` build (dev and e2e only, never a release or the Tauri app) takes a key from `#core=…&key=…` for a loopback jarvisd, wipes it from the address bar at once, and never persists it (§5.3).
 - **Secure cards.** `<SecureField>` holds the value in a DOM ref. On submit it calls `link.call(method, params, {secure:true})`:
   - It skips the outbox, the Query cache, devtools frame recording, `--log-ui` and the fake-daemon recorder.
   - The Rust link redacts the params from its own logs.
   - The value is zeroed after send.
 
   The model never sees it, because the call goes straight to Core (`vault.add`, `connector.*.set`, …) and the chat receives only Core's "saved" event. A unit test with a spy logger and a Playwright test that scans every captured frame, log line and storage key enforce this.
-- **CSP:** `default-src 'self'; img-src 'self' data: blob:; style-src 'self'; connect-src ipc: http://ipc.localhost; frame-src cindro-app: http://cindro-app.localhost`. There is no remote script. The bot-app scheme has a different origin per platform: `cindro-app://<botId>/` on Linux (WebKitGTK), `http://cindro-app.localhost/` on Windows (WebView2) and Android. Both are listed; never widen `frame-src` to `http:` or `*`. The dev policy (`devCsp`) adds `connect-src ws:` for the Vite HMR socket (`ws://127.0.0.1:1420` on desktop, `ws://<TAURI_DEV_HOST>:1421` on a phone). The browser test layers serve the production policy minus the IPC sources from `vite preview` (`tools/csp.ts`), so the Playwright smoke reports CSP violations the webview would.
+- **CSP:** `default-src 'self'; img-src 'self' data: blob:; style-src 'self'; connect-src ipc: http://ipc.localhost; frame-src cindro-app: http://cindro-app.localhost`. There is no remote script. The bot-app scheme has a different origin per platform: `cindro-app://<botId>/` on Linux (WebKitGTK), `http://cindro-app.localhost/` on Windows (WebView2) and Android. Both are listed; never widen `frame-src` to `http:` or `*`. The dev policy (`devCsp`) adds `connect-src ws:` for the Vite HMR socket (`ws://127.0.0.1:1420` on desktop, `ws://<TAURI_DEV_HOST>:1421` on a phone). The browser test layers serve the production policy minus the IPC sources from `vite preview` (`tools/csp.ts`), so the Playwright smoke reports CSP violations the webview would; the e2e build's policy adds only the loopback `ws:` sources its dev link needs.
 - **Bot apps (ST.App)** load from a custom protocol `cindro-app://<botId>/` into an iframe with `sandbox="allow-scripts allow-forms"` (no `allow-same-origin`), so they get no IPC access. They communicate only through a narrow `postMessage` schema.
 - **Markdown** is sanitized (`rehype-sanitize` with a strict schema). The daemon's QR SVG is sanitized with DOMPurify's SVG profile before rendering.
 - **Approvals** are never optimistic. Proofs are signed only in native code. The JS layer never sees key material.
