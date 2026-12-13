@@ -408,12 +408,42 @@ mod core_side {
     }
 
     /// Hello → challenge with server proof → sig → `ack` (after `edit`), then idles.
-    pub async fn reconnect(mut ws: fake::Ws, v: Value, edit: impl FnOnce(&mut Value)) {
+    pub async fn reconnect(ws: fake::Ws, v: Value, edit: impl FnOnce(&mut Value)) {
+        reconnect_inner(ws, v, edit, false).await;
+    }
+
+    /// Like `reconnect`, with an event frame before the challenge and before the ack.
+    pub async fn reconnect_with_events(ws: fake::Ws, v: Value) {
+        reconnect_inner(ws, v, |_| {}, true).await;
+    }
+
+    /// The server proof is not a signature by the presented key.
+    pub async fn reconnect_forged(mut ws: fake::Ws, v: Value) {
+        let _hello = fake::recv(&mut ws).await;
+        fake::send(
+            &mut ws,
+            json!({"challenge": v["challenge_b64"], "server_sig": v["challenge_sig_b64"],
+                   "server_pk": v["server"]["server_pk_b64"]}),
+        )
+        .await;
+        while fake::recv(&mut ws).await != Value::Null {}
+    }
+
+    async fn reconnect_inner(
+        mut ws: fake::Ws,
+        v: Value,
+        edit: impl FnOnce(&mut Value),
+        events: bool,
+    ) {
+        let event = json!({"v": 1, "event": "devices.changed", "data": {}});
         let k = key(&v);
         let hello = fake::recv(&mut ws).await;
         let nonce = unb64(hello["client_nonce"].as_str().unwrap());
         let challenge = unb64(v["challenge_b64"].as_str().unwrap());
         let proof = k.sign(&[b"cindro-server-auth-v1".as_slice(), &nonce, &challenge].concat());
+        if events {
+            fake::send(&mut ws, event.clone()).await;
+        }
         fake::send(
             &mut ws,
             json!({"challenge": b64(&challenge), "server_sig": b64(&proof.to_bytes()),
@@ -435,6 +465,9 @@ mod core_side {
             "fp": v["server"]["fp"], "capabilities": {"session.list": "read"},
             "heartbeat_ms": 1000, "launcher_preview_sig": b64(&grant.to_bytes())});
         edit(&mut ack);
+        if events {
+            fake::send(&mut ws, event).await;
+        }
         fake::send(&mut ws, ack).await;
         while fake::recv(&mut ws).await != Value::Null {}
     }
@@ -506,4 +539,186 @@ fn a_device_close_is_classified_by_its_reason_not_its_code() {
             wipe_previews: true
         }
     );
+}
+
+// ---- handshake error paths ----
+
+fn hello_then(
+    reply: Option<&'static str>,
+    close: Option<&'static str>,
+) -> impl FnOnce(fake::Ws) -> futures_util::future::BoxFuture<'static, ()> {
+    move |mut ws| {
+        Box::pin(async move {
+            use futures_util::SinkExt;
+            use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+            use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+            use tokio_tungstenite::tungstenite::Message;
+            let _hello = fake::recv(&mut ws).await;
+            if let Some(r) = reply {
+                fake::send_text(&mut ws, r).await;
+            }
+            if let Some(reason) = close {
+                ws.send(Message::Close(Some(CloseFrame {
+                    code: CloseCode::Policy,
+                    reason: reason.into(),
+                })))
+                .await
+                .ok();
+            }
+            while fake::recv(&mut ws).await != Value::Null {}
+        })
+    }
+}
+
+async fn connect_to(url: &str, role: Role) -> Result<device::Authed, device::DeviceError> {
+    let id = Identity::from_seed(seed(&v()));
+    device::connect(url, &id, &info(), &pin(&v()), role).await
+}
+
+#[tokio::test]
+async fn an_id0_error_then_a_close_is_refused_with_its_code() {
+    let url = fake::serve(hello_then(
+        Some(r#"{"v":1,"id":0,"ok":false,"error":{"code":"not_paired","message":"device not paired"}}"#),
+        Some("not paired"),
+    ))
+    .await;
+    match connect_to(&url, Role::Client).await {
+        Err(device::DeviceError::Refused { code, kind }) => {
+            assert_eq!(code, "not_paired");
+            assert!(kind.terminal && kind.wipe_previews);
+        }
+        Err(e) => panic!("expected Refused, got {e:?}"),
+        Ok(_) => panic!("expected Refused"),
+    }
+}
+
+#[tokio::test]
+async fn a_close_without_an_error_is_closed_with_its_reason() {
+    let url = fake::serve(hello_then(None, Some("provider protocol required"))).await;
+    match connect_to(&url, Role::Client).await {
+        Err(device::DeviceError::Closed { reason, kind }) => {
+            assert_eq!(reason, "provider protocol required");
+            assert!(kind.terminal);
+        }
+        Err(e) => panic!("expected Closed, got {e:?}"),
+        Ok(_) => panic!("expected Closed"),
+    }
+}
+
+#[tokio::test]
+async fn a_frame_that_is_not_json_is_a_protocol_error() {
+    let url = fake::serve(hello_then(Some("this is not json"), None)).await;
+    match connect_to(&url, Role::Client).await {
+        Err(device::DeviceError::Protocol(_)) => {}
+        Err(e) => panic!("expected Protocol, got {e:?}"),
+        Ok(_) => panic!("expected Protocol"),
+    }
+}
+
+#[tokio::test]
+async fn the_handshake_deadline_is_overall_and_pings_do_not_reset_it() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let url = fake::serve(|mut ws| async move {
+        let _hello = fake::recv(&mut ws).await;
+        // Keep the socket busy with pings, never answer.
+        for _ in 0..100 {
+            if ws.send(Message::Ping(vec![1].into())).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let id = Identity::from_seed(seed(&v()));
+    let started = std::time::Instant::now();
+    let got = device::connect_within(
+        &url,
+        &id,
+        &info(),
+        &pin(&v()),
+        Role::Client,
+        std::time::Duration::from_millis(400),
+    )
+    .await;
+    assert!(matches!(got, Err(device::DeviceError::Protocol(_))));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn event_frames_before_the_challenge_and_the_ack_are_skipped() {
+    let v0 = v();
+    // Core pushes events (e.g. devices.changed) on the socket: the handshake skips them.
+    let url = fake::serve(move |ws| core_side::reconnect_with_events(ws, v0)).await;
+    let authed = connect_to(&url, Role::Client).await.expect("authenticates");
+    assert_eq!(
+        authed.device_id,
+        v()["device"]["device_id"].as_str().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_phone_still_checks_the_signature_of_a_changed_server_key() {
+    // The pinned key is another one, so this server's key is an fp mismatch for the phone.
+    let other = Identity::generate();
+    let pin_other = Pin {
+        fp: identity::fingerprint_for(&other.public_key()),
+        server_pk_b64: other.public_b64(),
+    };
+    let id = Identity::from_seed(seed(&v()));
+
+    let url = fake::serve(|ws| core_side::reconnect(ws, v(), |_| {})).await;
+    let warned = device::connect(&url, &id, &info(), &pin_other, Role::Phone)
+        .await
+        .expect("a phone continues with a warning");
+    assert_eq!(warned.fp_warning, Some(ServerProofError::FpMismatch));
+    assert!(warned.launcher_preview_sig.is_none());
+
+    let url = fake::serve(|ws| core_side::reconnect_forged(ws, v())).await;
+    match device::connect(&url, &id, &info(), &pin_other, Role::Phone).await {
+        Err(device::DeviceError::ServerProof(ServerProofError::BadServerSig)) => {}
+        Err(e) => panic!("expected BadServerSig, got {e:?}"),
+        Ok(_) => panic!("a forged proof must not pass, even with a warning"),
+    }
+
+    let url = fake::serve(|ws| core_side::reconnect(ws, v(), |_| {})).await;
+    match device::connect(&url, &id, &info(), &pin_other, Role::Client).await {
+        Err(device::DeviceError::ServerProof(ServerProofError::FpMismatch)) => {}
+        Err(e) => panic!("expected FpMismatch, got {e:?}"),
+        Ok(_) => panic!("a client must refuse a changed key"),
+    }
+}
+
+/// A small-order public key with R = identity and s = 0 "verifies" any message under the
+/// lax check; verify_strict refuses it.
+#[test]
+fn server_proof_and_grants_use_strict_verification() {
+    let mut weak = [0u8; 32];
+    weak[0] = 1; // the identity point
+    let weak_b64 = base64::engine::general_purpose::STANDARD.encode(weak);
+    let mut sig = [0u8; 64];
+    sig[0] = 1; // R = identity, s = 0
+    let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig);
+    let weak_pin = Pin {
+        fp: identity::fingerprint_for(&weak),
+        server_pk_b64: weak_b64.clone(),
+    };
+    let v = v();
+    let frame =
+        json!({"challenge": v["challenge_b64"], "server_sig": sig_b64, "server_pk": weak_b64});
+    assert_eq!(
+        verify_server(&frame, &weak_pin, &nonce(&v)),
+        Err(ServerProofError::BadServerSig)
+    );
+    assert!(!verify_launcher_grant(
+        &weak_pin,
+        &nonce(&v),
+        v["challenge_b64"].as_str().unwrap(),
+        "65b60673d6ed884b",
+        &sig_b64
+    ));
 }
