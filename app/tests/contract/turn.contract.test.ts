@@ -7,9 +7,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import "../../src/protocol/contractA/methods/core";
 import { WsLink } from "../../src/protocol/link/WsLink";
 import { startJarvisd, type Jarvisd } from "./harness/jarvisd";
+import { trackFailures } from "./harness/failures";
 import { startMockBrain, type MockBrain } from "./harness/mockBrain";
 import { allowWithPin, apiChat, history, untilCalled, untilEvent } from "./harness/session";
 
+const failed = trackFailures();
 let d: Jarvisd | undefined;
 let brain: MockBrain | undefined;
 let link: WsLink | undefined;
@@ -42,7 +44,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   link?.close();
-  await d?.stop();
+  await d?.stop({ failed: failed() });
   await brain?.close();
 });
 

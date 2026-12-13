@@ -18,13 +18,7 @@ vi.mock("../../contract/harness/ports", async (orig) => {
   return { freePort: vi.fn(real.freePort) };
 });
 
-const { startJarvisd } = harness;
-// The API under test (typed here until the harness has it).
-type Opts = harness.JarvisdOpts & { logDir?: string };
-type Stop = (o?: { failed?: boolean }) => Promise<string | undefined>;
-const jarvisdPath = harness.jarvisdPath as (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => string;
-const stopOf = (d: harness.Jarvisd): Stop => (o) => (d.stop as (o?: { failed?: boolean }) => Promise<string | undefined>)(o);
-type WithJarvisd = (o: Opts, fn: (d: harness.Jarvisd) => Promise<unknown>) => Promise<unknown>;
+const { startJarvisd, jarvisdPath, withJarvisd } = harness;
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) await f();
@@ -77,7 +71,7 @@ describe.skipIf(process.platform === "win32")("logs on failure", () => {
   it("stop({failed}) prints the daemon's log tail and keeps a copy in test-results/jarvisd", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const d = await startJarvisd({ bin: fake() });
-    const saved = await stopOf(d)({ failed: true });
+    const saved = await d.stop({ failed: true });
     expect(saved).toBeTypeOf("string");
     cleanup.push(() => { if (saved) rmSync(saved, { force: true }); });
     expect(saved).toContain(join("test-results", "jarvisd"));
@@ -88,7 +82,7 @@ describe.skipIf(process.platform === "win32")("logs on failure", () => {
 
   it("a passing stop() keeps nothing", async () => {
     const d = await startJarvisd({ bin: fake() });
-    expect(await stopOf(d)()).toBeUndefined();
+    expect(await d.stop()).toBeUndefined();
   });
 
   it("withJarvisd stops the daemon and keeps its log only when the body throws", async () => {
@@ -96,7 +90,6 @@ describe.skipIf(process.platform === "win32")("logs on failure", () => {
     const out = mkdtempSync(join(tmpdir(), "cindro-wj-"));
     cleanup.push(() => { rmSync(out, { recursive: true, force: true }); });
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const withJarvisd = (harness as unknown as { withJarvisd: WithJarvisd }).withJarvisd;
     let home = "";
     await expect(withJarvisd({ bin: fake(), logDir: out }, (d) => {
       home = d.home;

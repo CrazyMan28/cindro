@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import "../../src/protocol/contractA/methods/core";
 import { WsLink } from "../../src/protocol/link/WsLink";
-import { startJarvisd } from "./harness/jarvisd";
+import { startJarvisd, withJarvisd } from "./harness/jarvisd";
 import { startMockBrain } from "./harness/mockBrain";
 import { apiChat, history, untilEvents } from "./harness/session";
 
@@ -46,19 +46,22 @@ describe("live harness", () => {
 
   it("points api sessions at the mock brain: a scripted turn streams to final", async () => {
     const brain = await startMockBrain([{ when: (r) => r.lastUserText().includes("MOCK_HELLO"), say: "Hi, I am the scripted model." }]);
-    const d = await startJarvisd({ mockBrain: brain });
-    const link = new WsLink({ url: d.url, token: d.adminToken });
     try {
-      await link.connect();
-      const sid = await apiChat(link);
-      await link.callRaw("session.send", { session_id: sid, text: "MOCK_HELLO there" });
-      const events = await untilEvents(link, sid, (evs) => evs.some((e) => e.kind === "final"), 30_000);
-      expect(events.some((e) => e.kind === "message" && e.role === "assistant" && String(e.text).includes("scripted model")) ||
-        (await history(link, sid)).some((e) => typeof e.text === "string" && e.text.includes("scripted model"))).toBe(true);
-      await brain.drained(5_000);
+      await withJarvisd({ mockBrain: brain }, async (d) => {
+        const link = new WsLink({ url: d.url, token: d.adminToken });
+        try {
+          await link.connect();
+          const sid = await apiChat(link);
+          await link.callRaw("session.send", { session_id: sid, text: "MOCK_HELLO there" });
+          const events = await untilEvents(link, sid, (evs) => evs.some((e) => e.kind === "final"), 30_000);
+          expect(events.some((e) => e.kind === "message" && e.role === "assistant" && String(e.text).includes("scripted model")) ||
+            (await history(link, sid)).some((e) => typeof e.text === "string" && e.text.includes("scripted model"))).toBe(true);
+          await brain.drained(5_000);
+        } finally {
+          link.close();
+        }
+      });
     } finally {
-      link.close();
-      await d.stop();
       await brain.close();
     }
   }, 90_000);

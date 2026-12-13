@@ -3,10 +3,11 @@
  * HOME with free ports. Tests read its tokens here, in Node; the app never does (TauriLink).
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import WebSocket from "ws";
 import { freePort } from "./ports";
 
 /** The values both harnesses share (the Rust twin reads the same file). */
@@ -94,6 +95,8 @@ export interface JarvisdOpts {
   mockBrain?: { baseUrl: string };
   /** Extra environment for the daemon. */
   env?: Record<string, string>;
+  /** Where stop({failed: true}) keeps the daemon's log; default app/test-results/jarvisd. */
+  logDir?: string;
 }
 
 export interface Jarvisd {
@@ -105,21 +108,62 @@ export interface Jarvisd {
   home: string;
   pid: number;
   log(): string;
-  stop(): Promise<void>;
+  /**
+   * Ends the daemon and its children and removes HOME. With `failed`, first prints the log's
+   * tail and keeps a copy in `logDir` (CI uploads app/test-results); returns the copy's path.
+   */
+  stop(opts?: { failed?: boolean }): Promise<string | undefined>;
 }
 
-/** Where the built daemon is: $JARVISD, else the repo's build/daemon/jarvisd. */
-export function jarvisdPath(): string {
-  return process.env.JARVISD ?? resolve(import.meta.dirname, "../../../../build/daemon/jarvisd");
+/** Where the built daemon is: $JARVISD, else the repo's build/daemon/jarvisd (.exe on Windows). */
+export function jarvisdPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  return env.JARVISD ?? resolve(import.meta.dirname, `../../../../build/daemon/jarvisd${platform === "win32" ? ".exe" : ""}`);
 }
 
-/** True once something accepts TCP on the port. */
+const DEFAULT_LOG_DIR = resolve(import.meta.dirname, "../../../test-results/jarvisd");
+
+/** True once something accepts TCP on the port (false after the connect timeout). */
 const listening = (port: number) =>
   new Promise<boolean>((ok) => {
     const s = connect(port, "127.0.0.1");
+    s.setTimeout(HARNESS.connect_timeout_ms, () => { s.destroy(); ok(false); });
     s.once("connect", () => { s.destroy(); ok(true); });
     s.once("error", () => { s.destroy(); ok(false); });
   });
+
+/**
+ * True when the listener on `url` is the daemon we started: it answers `ping` for our admin key.
+ * (A port freePort handed out can be taken by something else before jarvisd binds it; another
+ * jarvisd refuses our key, anything else is not Contract A.)
+ */
+const answersOurPing = (url: string, token: string, ms: number) =>
+  new Promise<boolean>((ok) => {
+    const ws = new WebSocket(`${url}?token=${encodeURIComponent(token)}`);
+    const done = (v: boolean) => {
+      clearTimeout(t);
+      ws.removeAllListeners();
+      ws.on("error", () => undefined);
+      ws.terminate();
+      ok(v);
+    };
+    const t = setTimeout(() => { done(false); }, ms);
+    ws.once("open", () => { ws.send(JSON.stringify({ v: 1, id: 1, method: "ping", params: {} })); });
+    ws.once("message", (raw: Buffer) => {
+      try {
+        const f = JSON.parse(raw.toString("utf8")) as { id?: unknown; ok?: unknown };
+        done(f.id === 1 && f.ok === true);
+      } catch {
+        done(false);
+      }
+    });
+    ws.once("close", () => { done(false); });
+    ws.once("error", () => { done(false); });
+  });
+
+/** Jarvisd's own words when its port is taken (Core: "failed to listen on …: … already in use"). */
+const PORT_TAKEN = /failed to listen|address already in use|already in use/i;
+
+class PortConflict extends Error {}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -202,9 +246,39 @@ function spawnDaemon(bin: string, env: NodeJS.ProcessEnv, logPath: string) {
   };
 }
 
+/**
+ * Starts jarvisd in a throwaway HOME (ARCHITECTURE 10.2). When the ports it was given turn out
+ * to be taken, it starts again with new ones (up to `port_attempts` times).
+ */
 export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
   const bin = opts.bin ?? jarvisdPath();
   if (!existsSync(bin)) throw new Error(`jarvisd not built at ${bin} (set JARVISD or build the daemon)`);
+  let conflict: Error | undefined;
+  for (let attempt = 0; attempt < HARNESS.port_attempts; attempt++) {
+    try {
+      return await startOnce(bin, opts);
+    } catch (e) {
+      if (!(e instanceof PortConflict)) throw e;
+      conflict = e;
+    }
+  }
+  throw new Error(`jarvisd found its ports taken ${String(HARNESS.port_attempts)} times; last: ${conflict?.message ?? ""}`);
+}
+
+/** Runs `fn` with a live daemon and stops it after; the daemon's log is kept when `fn` throws. */
+export async function withJarvisd<T>(opts: JarvisdOpts, fn: (d: Jarvisd) => Promise<T>): Promise<T> {
+  const d = await startJarvisd(opts);
+  let failed = true;
+  try {
+    const r = await fn(d);
+    failed = false;
+    return r;
+  } finally {
+    await d.stop({ failed });
+  }
+}
+
+async function startOnce(bin: string, opts: JarvisdOpts): Promise<Jarvisd> {
   const home = mkdtempSync(join(tmpdir(), "cindro-contract-"));
   const cfg = join(home, ".config", "jarvis");
   mkdirSync(cfg, { recursive: true });
@@ -213,6 +287,7 @@ export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
   writeFileSync(join(cfg, "config.toml"), `let_jarvis_use_computer = false\n[ports]\ncontrol = ${String(controlPort)}\ndevice = ${String(devicePort)}\n`);
   const env = daemonEnv(home, { ...(opts.mockBrain ? { JARVIS_API_BASE_URL: opts.mockBrain.baseUrl } : {}), ...opts.env });
   const logPath = join(home, "jarvisd.log");
+  const readLog = () => (existsSync(logPath) ? readFileSync(logPath, "utf8") : "");
   const removeHome = () => { rmSync(home, { recursive: true, force: true, maxRetries: 5 }); };
   hookRunnerExit();
   const d = spawnDaemon(bin, env, logPath);
@@ -223,47 +298,64 @@ export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
     },
   };
   live.add(entry);
+  const url = `ws://127.0.0.1:${String(controlPort)}/control/ws`;
 
   const adminPath = join(cfg, "admin", "admin_token");
   const enginePath = join(cfg, "control_token");
   const polls = HARNESS.startup_limit_ms / HARNESS.poll_ms;
   const limit = `${String(HARNESS.startup_limit_ms / 1000)} s`;
-  const fail = async (why: string): Promise<never> => {
+  const fail = async (why: string, portTaken = false): Promise<never> => {
     await d.end();
-    const log = readFileSync(logPath, "utf8").slice(-4000);
+    const log = readLog();
     live.delete(entry);
     removeHome();
-    throw new Error(`${why}:\n${log}`);
+    const msg = `${why}:\n${log.slice(-4000)}`;
+    throw portTaken || PORT_TAKEN.test(log) ? new PortConflict(msg) : new Error(msg);
+  };
+  const died = async () => {
+    await sleep(HARNESS.poll_ms); // let its last output reach the log
+    return fail(d.why());
   };
   // A loaded CI box can take well over 10 s to bring jarvisd up; one that died says so at once.
   for (let i = 0; i < polls && !(existsSync(adminPath) && existsSync(enginePath)); i++) {
-    if (d.exited()) {
-      await sleep(HARNESS.poll_ms); // let its last output reach the log
-      await fail(d.why());
-    }
+    if (d.exited()) await died();
     await sleep(HARNESS.poll_ms);
   }
   if (!existsSync(adminPath) || !existsSync(enginePath)) await fail(`jarvisd did not write its control keys within ${limit}`);
+  const adminToken = readFileSync(adminPath, "utf8").trim();
   // The keys are written before the control socket listens.
   for (let i = 0; i < polls && !(await listening(controlPort)); i++) {
-    if (d.exited()) await fail(d.why());
+    if (d.exited()) await died();
     await sleep(HARNESS.poll_ms);
   }
   if (!(await listening(controlPort))) await fail(`jarvisd did not listen on ${String(controlPort)} within ${limit}`);
-  const stop = async () => {
+  if (!(await answersOurPing(url, adminToken, HARNESS.startup_limit_ms / 4))) {
+    if (d.exited()) await died();
+    await fail(`the listener on ${String(controlPort)} is not the jarvisd we started (it did not answer our ping)`, true);
+  }
+  const logDir = opts.logDir ?? DEFAULT_LOG_DIR;
+  const stop = async (o: { failed?: boolean } = {}) => {
     await d.end();
+    let saved: string | undefined;
+    if (o.failed && existsSync(logPath)) {
+      mkdirSync(logDir, { recursive: true });
+      saved = join(logDir, `jarvisd-${String(d.pid)}-${String(Date.now())}.log`);
+      copyFileSync(logPath, saved);
+      console.error(`jarvisd log (pid ${String(d.pid)}, kept at ${saved}), last lines:\n${readLog().slice(-4000)}`);
+    }
     live.delete(entry);
     removeHome();
+    return saved;
   };
   return {
-    url: `ws://127.0.0.1:${String(controlPort)}/control/ws`,
+    url,
     controlPort,
     devicePort,
-    adminToken: readFileSync(adminPath, "utf8").trim(),
+    adminToken,
     engineToken: readFileSync(enginePath, "utf8").trim(),
     home,
     pid: d.pid,
-    log: () => readFileSync(logPath, "utf8"),
+    log: readLog,
     stop,
   };
 }
