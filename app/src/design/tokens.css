@@ -160,12 +160,16 @@
   --dur-fade: 120ms;
   --dur-card: 220ms;
   --dur-big: 420ms;
+  --dur-stagger: 40ms;
   --dur-breathe: 2400ms;
+  --dur-glow-settle: 400ms;
+  --dur-peek: 400ms;
   --dur-hold: 600ms;
   --dur-skeleton-delay: 150ms;
   --dur-skeleton-min: 300ms;
   --dur-skeleton-slow: 8000ms;
   --dur-done-hold: 6000ms;
+  --dur-undo-hold: 6000ms;
   --dur-copied: 1500ms;
   --dur-shimmer: 1600ms;
   --press-scale: 0.97;

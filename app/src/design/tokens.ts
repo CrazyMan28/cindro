@@ -275,23 +275,40 @@ export const tokens = {
   "stagger": 40,
   "staggerMax": 8,
   "breathe": 2400,
+  "glowSettle": 400,
+  "peek": 400,
   "hold": 600,
   "skeletonDelay": 150,
   "skeletonMin": 300,
   "skeletonSlow": 8000,
   "doneHold": 6000,
+  "undoHold": 6000,
   "copied": 1500,
   "shimmer": 1600,
   "pressScale": 0.97,
+  "approveSquish": 0.96,
   "hoverLift": 1,
   "nudge": 2
  },
+ "durations": [
+  "tap",
+  "fade",
+  "card",
+  "big",
+  "stagger",
+  "breathe",
+  "glowSettle",
+  "peek",
+  "hold",
+  "skeletonDelay",
+  "skeletonMin",
+  "skeletonSlow",
+  "doneHold",
+  "undoHold",
+  "copied",
+  "shimmer"
+ ],
  "springs": {
-  "tap": {
-   "stiffness": 600,
-   "damping": 40,
-   "mass": 1
-  },
   "card": {
    "stiffness": 420,
    "damping": 34,
@@ -395,4 +412,5 @@ export const tokens = {
 export type Tokens = typeof tokens;
 export type ColorToken = keyof Tokens["color"];
 export type MotionToken = keyof Tokens["motion"];
+export type DurationToken = Tokens["durations"][number];
 export type SpringToken = keyof Tokens["springs"];

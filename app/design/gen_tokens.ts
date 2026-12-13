@@ -27,6 +27,8 @@ export interface TokenFile {
   space: Record<string, number>;
   type: Record<string, TypeStyle>;
   motion: Record<string, number | number[]>;
+  /** The motion keys that are durations in ms. Everything else in motion is a curve, count, scale or offset. */
+  durations: string[];
   springs: Record<string, { stiffness: number; damping: number; mass: number }>;
   tint: Record<string, number>;
   elevation: { dark: Record<string, Level>; light: Record<string, Level> };
@@ -54,8 +56,14 @@ function elevation(levels: Record<string, Level>, glass: Glass): string[] {
   return out;
 }
 
-/** Only motion scalars of 100 or more are durations; smaller ones are counts, scales and offsets. */
-export const isDuration = (v: unknown): v is number => typeof v === "number" && v >= 100;
+/** The named durations, checked: each must be a number in `motion`. */
+export function durations(t: TokenFile): [string, number][] {
+  return t.durations.map((k) => {
+    const v = t.motion[k];
+    if (typeof v !== "number") throw new Error(`tokens.json: durations names "${k}", which is not a number in motion`);
+    return [k, v];
+  });
+}
 
 export function genCss(t: TokenFile): string {
   const lines = [`/* ${HEADER} */`, "", ":root,", ':root[data-theme="dark"] {', ...colours(t.color)];
@@ -81,8 +89,8 @@ export function genCss(t: TokenFile): string {
   }
   for (const [k, v] of Object.entries(t.motion)) {
     if (Array.isArray(v)) lines.push(`  --${kebab(k)}: cubic-bezier(${v.map(num).join(", ")});`);
-    else if (isDuration(v)) lines.push(`  --dur-${kebab(k)}: ${num(v)}ms;`);
   }
+  for (const [k, v] of durations(t)) lines.push(`  --dur-${kebab(k)}: ${num(v)}ms;`);
   lines.push(`  --press-scale: ${num(t.motion.pressScale as number)};`);
   for (const [k, v] of Object.entries(t.tint)) lines.push(`  --tint-${kebab(k)}: ${num(v)}${k.toLowerCase().includes("blur") ? "px" : ""};`);
   lines.push(...elevation(t.elevation.dark, t.glass.dark), "  color-scheme: dark;", "}");
@@ -114,6 +122,7 @@ export function genTs(t: TokenFile): string {
     "export type Tokens = typeof tokens;",
     'export type ColorToken = keyof Tokens["color"];',
     'export type MotionToken = keyof Tokens["motion"];',
+    'export type DurationToken = Tokens["durations"][number];',
     'export type SpringToken = keyof Tokens["springs"];',
     "",
   ].join("\n");
@@ -130,7 +139,14 @@ export function outputs(root: string): Record<string, string> {
 export function main(argv: string[], root: string): number {
   const check = argv.includes("--check");
   const stale: string[] = [];
-  for (const [path, text] of Object.entries(outputs(root))) {
+  let out: Record<string, string>;
+  try {
+    out = outputs(root);
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    return 2;
+  }
+  for (const [path, text] of Object.entries(out)) {
     const cur = existsSync(path) ? readFileSync(path, "utf8") : null;
     if (cur === text) continue;
     stale.push(relative(root, path));
