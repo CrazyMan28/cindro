@@ -348,11 +348,17 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
         return false;
 
     if (name == QStringLiteral("send_message")) {
-        const QString body = args.value(QStringLiteral("text")).toString().trimmed();
+        const QString raw = args.value(QStringLiteral("text")).toString().trimmed();
         const QStringList replies = replyChips(args.value(QStringLiteral("suggested_replies")),
                                                kMaxReplies, kMaxReplyChars);
-        if (body.isEmpty() || body.size() > 8000)
+        if (raw.isEmpty() || raw.size() > 8000)
             return fail(QStringLiteral("text is required (at most 8000 characters)."));
+        // Internal marker lines (setup card proposals, context headers) are
+        // never shown or spoken; a message of nothing else is refused.
+        const QString body = InternalMarkers::strip(raw).text.trimmed();
+        if (body.isEmpty())
+            return fail(QStringLiteral("Nothing was sent: the user never sees internal card or context lines. "
+                                       "Write the message in plain words."));
         auto ev = NormalizedBrainEvent::message(QStringLiteral("assistant"), body);
         ev.fields.insert(QStringLiteral("via"), QStringLiteral("send_message"));
         if (!replies.isEmpty())

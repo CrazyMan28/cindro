@@ -47,6 +47,7 @@ add_library(jarvis-core STATIC
     src/TeamStore.cpp
     src/ToolLabeler.cpp
     src/ToolStatus.cpp
+    src/InternalMarkers.cpp
     src/Intelligence.cpp
     src/CodexAppServerBrain.cpp
     src/Proactive.cpp
@@ -371,6 +372,10 @@ add_test(NAME task_store_test COMMAND task_store_test)
 add_executable(tool_status_test tests/tool_status_test.cpp)
 target_link_libraries(tool_status_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME tool_status_test COMMAND tool_status_test)
+
+add_executable(internal_markers_test tests/internal_markers_test.cpp)
+target_link_libraries(internal_markers_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME internal_markers_test COMMAND internal_markers_test)
 
 add_executable(job_store_test tests/job_store_test.cpp)
 target_link_libraries(job_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)

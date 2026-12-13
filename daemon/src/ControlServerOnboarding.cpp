@@ -550,32 +550,49 @@ void ControlServer::filterOnboardingEvent(const QString &id, NormalizedBrainEven
     }
     if (event.kind != Kind::Message || str(event.fields, "role") != QStringLiteral("assistant"))
         return;
-    const QString prefix = QStringLiteral("CINDRO_CARD ");
+    // Card lines (and any other internal marker) never reach the chat. Only an
+    // active setup without native card tools may turn them into proposals.
+    const auto stripped = InternalMarkers::strip(event.fields.value(QStringLiteral("text")).toString());
     const auto tools = m_sessionDiagnostics.value(id).value(QStringLiteral("native_tools")).toArray();
     const bool nativeCards = tools.contains(QStringLiteral("team__setup_card"));
-    QStringList visible;
-    for (const QString &line : event.fields.value(QStringLiteral("text")).toString().split(QLatin1Char('\n'))) {
-        QString trimmed = line.trimmed();
-        if (trimmed.startsWith(QLatin1Char('`')) && trimmed.endsWith(QLatin1Char('`')))
-            trimmed = trimmed.mid(1, trimmed.size() - 2);
-        if (!trimmed.startsWith(prefix)) {
-            visible.append(line);
-            continue;
-        }
-        if (nativeCards) {
-            m_audit.record(QStringLiteral("onboarding.card.present"), false, QStringLiteral("low"),
-                           QStringLiteral("native_tool_required"), id);
-        } else if (isActiveOnboarding(id) && m_onboardingCards.value(id).size() < 4) {
-            const auto doc = trimmed.size() <= 10000
-                ? QJsonDocument::fromJson(trimmed.mid(prefix.size()).toUtf8()) : QJsonDocument();
-            if (doc.isObject() && !cleanCard(doc.object()).isEmpty())
-                m_onboardingCards[id].append(doc.object());
+    const auto refuse = [&](const QString &code) {
+        m_audit.record(QStringLiteral("onboarding.card.present"), false, QStringLiteral("low"), code, id);
+    };
+    if (nativeCards) {
+        for (qsizetype i = 0; i < stripped.cards.size() + stripped.invalidCards; ++i)
+            refuse(QStringLiteral("native_tool_required"));
+    } else if (isActiveOnboarding(id)) {
+        for (const QJsonObject &card : stripped.cards) {
+            if (m_onboardingCards.value(id).size() >= 4)
+                break;
+            if (!cleanCard(card).isEmpty())
+                m_onboardingCards[id].append(card);
             else
-                m_audit.record(QStringLiteral("onboarding.card.present"), false, QStringLiteral("low"),
-                               doc.isObject() ? QStringLiteral("invalid_fields") : QStringLiteral("invalid_json"), id);
+                refuse(QStringLiteral("invalid_fields"));
         }
+        for (int i = 0; i < stripped.invalidCards; ++i)
+            refuse(QStringLiteral("invalid_json"));
     }
-    event.fields.insert(QStringLiteral("text"), Redactor::redact(visible.join(QLatin1Char('\n')).trimmed()));
+    event.fields.insert(QStringLiteral("text"), Redactor::redact(stripped.text.trimmed()));
+}
+
+bool ControlServer::scrubModelMessage(const QString &sid, NormalizedBrainEvent &event)
+{
+    if (event.kind != NormalizedBrainEvent::Kind::Message)
+        return true;
+    // The user's own words are theirs; everything a model or a bot wrote is scrubbed.
+    const QString role = event.fields.value(QStringLiteral("role")).toString();
+    if (role == QStringLiteral("user") || event.fields.value(QStringLiteral("source")) == QStringLiteral("human_inbox"))
+        return true;
+    const auto stripped = InternalMarkers::strip(event.fields.value(QStringLiteral("text")).toString());
+    if (stripped.removed == 0)
+        return true;
+    event.fields.insert(QStringLiteral("text"), stripped.text);
+    // A card line outside an active setup is never presented: the native card
+    // tools (team__setup_card, team__propose_specialist) are the only way.
+    m_audit.record(QStringLiteral("chat.marker.stripped"), false, QStringLiteral("low"),
+                   QStringLiteral("removed %1 internal line(s)").arg(stripped.removed), sid);
+    return !stripped.text.trimmed().isEmpty();
 }
 
 QJsonObject ControlServer::presentOnboardingCard(const QString &sid, const QJsonObject &proposal, bool standingReview)

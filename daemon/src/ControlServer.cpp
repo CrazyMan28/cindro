@@ -139,6 +139,22 @@ NormalizedBrainEvent transcriptEvent(NormalizedBrainEvent event)
     if (isLegacyWorkspaceConflictPrompt(event)) {
         event.kind = NormalizedBrainEvent::Kind::Unknown;
         event.fields = {};
+        return event;
+    }
+    // A model message an older build stored with internal marker lines
+    // (CINDRO_CARD, echoed context headers) is shown without them.
+    if (event.kind == NormalizedBrainEvent::Kind::Message &&
+        event.fields.value(QStringLiteral("role")) != QStringLiteral("user") &&
+        event.fields.value(QStringLiteral("source")) != QStringLiteral("human_inbox")) {
+        const auto stripped = InternalMarkers::strip(event.fields.value(QStringLiteral("text")).toString());
+        if (stripped.removed > 0) {
+            if (stripped.text.trimmed().isEmpty()) {
+                event.kind = NormalizedBrainEvent::Kind::Unknown;
+                event.fields = {};
+            } else {
+                event.fields.insert(QStringLiteral("text"), stripped.text);
+            }
+        }
     }
     return event;
 }
@@ -4345,7 +4361,7 @@ QString ControlServer::subagentSummary(const QString &sessionId)
         const QJsonObject o = e.ev.toJson();
         if (o.value(QStringLiteral("kind")).toString() == QStringLiteral("message") &&
             o.value(QStringLiteral("role")).toString() == QStringLiteral("assistant")) {
-            const QString t = o.value(QStringLiteral("text")).toString();
+            const QString t = InternalMarkers::strip(o.value(QStringLiteral("text")).toString()).text;
             if (!t.trimmed().isEmpty())
                 last = t;
         }
@@ -5577,7 +5593,8 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     if (!m_sessionAgentPrompt.value(sessionId).trimmed().isEmpty())
         instructions += QStringLiteral("\nResponsibilities: ") + m_sessionAgentPrompt.value(sessionId).left(4000);
     if (canonical && m_store.standingBot(sessionId) == QStringLiteral("exec") && !onboarding)
-        instructions += QStringLiteral("\nYou are in operational mode. Use the supplied native tools and policies for regular work.");
+        instructions += QStringLiteral("\nYou are in operational mode. Use the supplied native tools and policies for regular work. "
+            "Setup has ended, so its CINDRO_CARD line fallback is off: never write such lines, the user never sees them.");
     if (onboarding) {
         const QString skill = onboardingPrompt(*setupRow);
         if (!skill.isEmpty())
@@ -6863,7 +6880,7 @@ QJsonArray ControlServer::searchHitsToJson(const QVector<SessionSearchHit> &hits
         o.insert(QStringLiteral("seq"), h.seq);
         o.insert(QStringLiteral("ts"), h.ts);
         o.insert(QStringLiteral("score"), h.score);
-        o.insert(QStringLiteral("ev"), h.ev.toJson());
+        o.insert(QStringLiteral("ev"), transcriptEvent(h.ev).toJson());
         QJsonArray ctx;
         for (const StoredEvent &se : h.context) {
             QJsonObject c;
@@ -15873,6 +15890,12 @@ int ControlServer::publishLifecycleEvent(const QString &sessionId,
                                           const NormalizedBrainEvent &evIn)
 {
     NormalizedBrainEvent ev = evIn;
+    // Model-authored text from tools (send_message), Core's own deliveries and
+    // teammate transcripts: no internal marker line is stored or shown. Callers
+    // that must refuse an empty result (send_message) check before calling;
+    // anything else with nothing left is not published and counts as delivered.
+    if (!scrubModelMessage(sessionId, ev))
+        return 0;
     noteFaceEvent(sessionId, ev);
     ev.seq = m_store.appendEvent(sessionId, ev, &ev.ts); // E05.01: live seq == stored seq
     if (ev.seq < 0 && (ev.kind == NormalizedBrainEvent::Kind::ChatCard || ev.kind == NormalizedBrainEvent::Kind::Attachment ||
@@ -16015,6 +16038,10 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
          (managedWorker && m_actions.hasContinuationWork(sessionId)));
     if (suspended)
         ev.fields.insert(QStringLiteral("waiting_for_action"), true);
+    // Streamed text never leaves the daemon: a delta cannot be scrubbed before
+    // its line is complete, so a "CINDRO_CARD {...}" line would flash on screen
+    // before the final message replaced it. Clients reveal the final, scrubbed
+    // Message instead (scripts/no_raw_markers_smoke.py checks no client gets one).
     if (ev.kind == NormalizedBrainEvent::Kind::MessageDelta)
         return;
     if (onboarding) {
@@ -16025,6 +16052,8 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
         if (ev.kind == NormalizedBrainEvent::Kind::Final &&
             !ev.fields.value(QStringLiteral("cancelled")).toBool())
             commitOnboardingCards(sessionId);
+    } else if (!scrubModelMessage(sessionId, ev)) {
+        return; // only internal marker lines: nothing to show (deltas are never sent, above)
     }
 
     if (setupRow && setupRow->standingBotId == QStringLiteral("exec") &&

@@ -329,8 +329,12 @@ QJsonArray ControlServer::sessionTranscript(const QString &sid, int maxMessages)
         if (e.ev.kind != NormalizedBrainEvent::Kind::Message)
             continue;
         const QString role = e.ev.fields.value(QStringLiteral("role")).toString();
-        const QString text = e.ev.fields.value(QStringLiteral("text")).toString();
-        if (text.isEmpty())
+        QString text = e.ev.fields.value(QStringLiteral("text")).toString();
+        // The model must not relearn internal marker lines (CINDRO_CARD,
+        // context headers) from its own history, e.g. via prior_conversation.
+        if (role != QStringLiteral("user"))
+            text = InternalMarkers::strip(text).text;
+        if (text.trimmed().isEmpty())
             continue;
         // Streamed assistant chunks for one turn are joined.
         if (!out.isEmpty() && role == QStringLiteral("assistant") &&

@@ -136,6 +136,9 @@ jobs:
           # coding provider). Fails when a talker tool is unlabelled or blocks for
           # more than a few seconds (docs/CODING_WORKERS.md).
           runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/job_worker_smoke.py --jarvisd build/daemon/jarvisd
+          # No CINDRO_CARD / context-header line reaches a chat, a worker result,
+          # a replay or the phone, in any session kind (it starts a talker worker).
+          runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/no_raw_markers_smoke.py --jarvisd build/daemon/jarvisd
           runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/coding_worker_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/local_provider_host_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/reminder_smoke.py --jarvisd build/daemon/jarvisd

@@ -13,6 +13,7 @@
 #include "jarvis/AgentDesktop.h"
 #include "jarvis/DesktopLease.h"
 #include "jarvis/AuditLog.h"
+#include "jarvis/InternalMarkers.h"
 #include "jarvis/AuthChallengeStore.h"
 #include "jarvis/Config.h"
 #include "jarvis/DeviceRegistry.h"
@@ -2339,6 +2340,10 @@ public:
                                                   QString *error) const;
     QString onboardingPrompt(const SessionRow &row);
     void filterOnboardingEvent(const QString &id, NormalizedBrainEvent &event);
+    // Drops internal marker lines (CINDRO_CARD proposals, echoed context
+    // headers; jarvis/InternalMarkers.h) from a model-authored message before
+    // it is stored or shown. Returns false when nothing visible is left.
+    bool scrubModelMessage(const QString &sid, NormalizedBrainEvent &event);
     void commitOnboardingCards(const QString &id);
     Response applyOnboardingCard(const Request &req, const QJsonObject &card);
     static bool isExecutiveConversation(const SessionRow &row);
