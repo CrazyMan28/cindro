@@ -243,7 +243,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest desktop/tests/test_helpers_list.py desktop/tests/test_bot_chat_workers.py desktop/tests/test_desktop_consent.py desktop/tests/test_copy_button.py -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pytest desktop/tests/test_security_permissions.py -q
+          python -m pytest desktop/tests/test_security_permissions.py desktop/tests/test_tool_rows.py -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest packaging/tests/test_windows_payload_verifier.py -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -652,7 +652,8 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
     val running = item.output == null && item.ok == null && item.images.isEmpty()
     var expanded by remember { mutableStateOf(false) }
     val detailed = LocalDetailedChat.current
-    val canExpand = detailed && (!item.argsJson.isNullOrBlank() || !item.output.isNullOrBlank() || item.detail.isNotEmpty())
+    // Detailed always has something behind the expander: at least the raw tool name.
+    val canExpand = detailed
     GlowCard(modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(
@@ -675,23 +676,19 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
                         tint = JarvisPalette.Success, modifier = Modifier.size(18.dp),
                     )
                 }
-                // Simple: the server's label; Detailed: label + the real tool name.
-                val lbl = item.label?.takeIf { it.isNotBlank() } ?: "Used a tool"
+                // Simple: the server's label. Detailed (I4): one plain sentence from the tool
+                // name and its key argument (ToolWords, shared with the desktop through
+                // design/tool-words.json); the raw name and JSON sit behind the expander.
+                val lbl = if (detailed) ToolWords.describe(item.name, item.argsJson, !running, item.label)
+                else ToolWords.clean(item.label).ifEmpty { "Used a tool" }
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = "  $lbl",
                         style = MaterialTheme.typography.titleMedium,
                         color = JarvisPalette.TextPrimary,
-                        maxLines = 1,
+                        maxLines = if (detailed) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    if (detailed) {
-                        Text(
-                            text = "  ${item.name}" + (item.server?.takeIf { it.isNotBlank() }?.let { "  · $it" } ?: ""),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = JarvisPalette.TextSecondary,
-                            maxLines = 1,
-                        )
-                    }
                 }
                 Text(
                     text = if (running) "In progress" else if (item.ok == false) "Failed" else "Done",
@@ -719,12 +716,17 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
                     }
                 }
             }
+                    Spacer(Modifier.height(8.dp))
+                    Text("tool", style = MaterialTheme.typography.labelSmall, color = JarvisPalette.Accent)
+                    Spacer(Modifier.height(2.dp))
+                    // Raw, but never invisible: control and bidi characters show as \uXXXX.
+                    MonoBlock(ToolWords.reveal(item.name + (item.server?.takeIf { it.isNotBlank() }?.let { "  · $it" } ?: "")))
                     item.argsJson?.takeIf { it.isNotBlank() && it != "{}" }?.let { args ->
                         Spacer(Modifier.height(8.dp))
                         Text("parameters", style = MaterialTheme.typography.labelSmall,
                             color = JarvisPalette.Accent)
                         Spacer(Modifier.height(2.dp))
-                        MonoBlock(args)
+                        MonoBlock(ToolWords.reveal(args.take(4000)))
                     }
                     if (item.output?.isNotBlank() == true && item.images.isEmpty()) {
                         Spacer(Modifier.height(8.dp))
@@ -781,7 +783,7 @@ private fun ToolCallBody(item: ChatItem.ToolCall, showOutput: Boolean) {
             } else if (showOutput) {
                 item.output?.takeIf { it.isNotBlank() }?.let { out ->
                     Spacer(Modifier.height(6.dp))
-                    MonoBlock(out.take(2000))
+                    MonoBlock(ToolWords.reveal(out.take(2000)))
                     // Copies the full output, even past the 2000 shown, so say it was cut.
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(

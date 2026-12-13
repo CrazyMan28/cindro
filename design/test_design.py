@@ -96,3 +96,14 @@ def test_desktop_face_motion_matches_fixtures():
         pytest.skip("node not installed")
     r = subprocess.run([node, str(DESIGN / "test_face_motion_qml.mjs")], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_desktop_tool_words_match_fixture():
+    """desktop/qml/ToolWords.js must reproduce tool-words.json (Android: ToolWordsTest.kt)."""
+    import shutil
+    import pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    r = subprocess.run([node, str(DESIGN / "test_tool_words_qml.mjs")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr

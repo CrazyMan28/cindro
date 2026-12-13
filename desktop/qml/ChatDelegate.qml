@@ -3,6 +3,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Effects
 import CindroSidebar
+import "ToolWords.js" as ToolWords
 
 // One row in the chat transcript. Renders by `kind`:
 //   message (user right / accent-tinted, assistant left / surface),
@@ -268,6 +269,7 @@ Item {
         id: unifiedToolComp
         Rectangle {
             id: toolCard
+            objectName: "toolCard"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.leftMargin: 42
@@ -287,10 +289,14 @@ Item {
                 ? outputText.substring(0, 4000) + "\n… (" + outputText.length + " chars, truncated)"
                 : outputText
             readonly property string server: td.s || ""
+            // I4: the row reads as one plain sentence ("Ran a command on yourmom
+            // (PowerShell): Get-ChildItem"); the raw name and JSON sit behind the
+            // expander, with hidden characters made visible (ToolWords.reveal).
+            readonly property string sentence: ToolWords.describe(del.toolName, inputText, toolDone, td.l || "")
             property bool expanded: false
             activeFocusOnTab: del.presentationActive
             Accessible.role: Accessible.Button
-            Accessible.name: toolCard.td.l || del.toolName
+            Accessible.name: toolCard.sentence
             Accessible.description: expanded ? qsTr("Hide tool details") : qsTr("Show tool details")
             Accessible.onPressAction: expanded = !expanded
             Keys.onReturnPressed: expanded = !expanded
@@ -325,7 +331,7 @@ Item {
                 anchors.topMargin: 8
                 spacing: 6
 
-                // ---- header: status + name + server + state + chevron ----
+                // ---- header: status + sentence + state + chevron ----
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 9
@@ -342,31 +348,17 @@ Item {
                         color: del.ok ? Theme.success : Theme.danger
                         font.pixelSize: 14; font.weight: Font.Bold
                     }
-                    // Simple: the server's human label ("Checking your schedule").
-                    // Detailed: the label plus the real tool name.
                     Text {
-                        visible: (toolCard.td.l || "").length > 0
-                        text: toolCard.td.l || ""
+                        objectName: "toolSentence"
+                        Layout.fillWidth: true
+                        text: toolCard.sentence
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
                         color: Theme.text
                         font.pixelSize: 12
                         font.weight: Font.Medium
                     }
-                    Text {
-                        visible: Theme.detailedChat || (toolCard.td.l || "").length === 0
-                        text: del.toolName
-                        color: Theme.accentBright
-                        font.family: Theme.fontMono
-                        font.pixelSize: (toolCard.td.l || "").length > 0 ? 10 : 12
-                        font.weight: Font.Medium
-                    }
-                    Text {
-                        visible: toolCard.server.length > 0
-                        text: "· " + toolCard.server
-                        color: Theme.textFaint
-                        font.family: Theme.fontMono
-                        font.pixelSize: 10
-                    }
-                    Item { Layout.fillWidth: true }
                     Text {
                         text: !toolCard.toolDone ? "running…"
                               : (del.ok ? "done" : "failed")
@@ -386,7 +378,7 @@ Item {
                 // ---- Detailed: the per-tool record (E13.10) ----
                 GridLayout {
                     readonly property var rec: toolCard.td.x || null
-                    visible: Theme.detailedChat && rec !== null
+                    visible: toolCard.expanded && Theme.detailedChat && rec !== null
                     Layout.fillWidth: true
                     columns: 2
                     columnSpacing: 10
@@ -421,13 +413,12 @@ Item {
                     }
                 }
 
-                // ---- collapsed: a single-line preview ----
+                // ---- collapsed: a single-line, cleaned preview of the result ----
                 Text {
-                    visible: !toolCard.expanded
-                           && (toolCard.outputText.length > 0 || toolCard.inputText.length > 0)
+                    objectName: "toolPreview"
+                    visible: !toolCard.expanded && text.length > 0
                     Layout.fillWidth: true
-                    text: toolCard.outputText.length > 0 ? toolCard.outputText
-                                                         : toolCard.inputText
+                    text: ToolWords.clean(toolCard.outputText.substring(0, 2000), 300)
                     color: Theme.textFaint
                     elide: Text.ElideRight
                     maximumLineCount: 1
@@ -436,22 +427,42 @@ Item {
                     textFormat: Text.PlainText
                 }
 
-                // ---- expanded: INPUT params + OUTPUT ----
+                // ---- expanded: the raw tool name, INPUT params + OUTPUT ----
                 ColumnLayout {
+                    objectName: "toolRaw"
                     visible: toolCard.expanded
                     Layout.fillWidth: true
                     spacing: 3
                     Text {
+                        text: "TOOL"
+                        color: Theme.accent
+                        font.pixelSize: 9; font.family: Theme.fontDisplay
+                        font.letterSpacing: Theme.trackMid; font.weight: Font.DemiBold
+                    }
+                    Text {
+                        objectName: "toolRawName"
+                        Layout.fillWidth: true
+                        text: ToolWords.reveal(del.toolName) + (toolCard.server.length > 0
+                              ? "  · " + ToolWords.reveal(toolCard.server) : "")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        color: Theme.accentBright
+                        font.family: Theme.fontMono
+                        font.pixelSize: 11
+                    }
+                    Text {
                         visible: toolCard.inputText.length > 0
+                        Layout.topMargin: 5
                         text: "INPUT"
                         color: Theme.accent
                         font.pixelSize: 9; font.family: Theme.fontDisplay
                         font.letterSpacing: Theme.trackMid; font.weight: Font.DemiBold
                     }
                     Text {
+                        objectName: "toolRawInput"
                         visible: toolCard.inputText.length > 0
                         Layout.fillWidth: true
-                        text: toolCard.inputText
+                        text: ToolWords.reveal(toolCard.inputText.substring(0, 4000))
                         color: Theme.textMuted
                         wrapMode: Text.Wrap
                         font.family: Theme.fontMono
@@ -461,7 +472,7 @@ Item {
                     RowLayout {
                         visible: toolCard.outputText.length > 0
                         Layout.fillWidth: true
-                        Layout.topMargin: toolCard.inputText.length > 0 ? 5 : 0
+                        Layout.topMargin: 5
                         Text {
                             text: del.ok ? "OUTPUT" : "FAULT"
                             color: del.ok ? Theme.success : Theme.danger
@@ -474,7 +485,7 @@ Item {
                     Text {
                         visible: toolCard.outputText.length > 0
                         Layout.fillWidth: true
-                        text: toolCard.outputClamped
+                        text: ToolWords.reveal(toolCard.outputClamped)
                         color: Theme.textMuted
                         wrapMode: Text.Wrap
                         maximumLineCount: 24
@@ -741,10 +752,13 @@ Item {
     Component {
         id: toolCallComp
         Rectangle {
+            id: callChip
             anchors.left: parent.left
             radius: Theme.radiusXs
-            width: Math.min(parent.width, chipRow.implicitWidth + 30)
-            implicitHeight: chipRow.implicitHeight + 16
+            // I4: a plain sentence; the raw name and arguments open on click.
+            property bool expanded: false
+            width: expanded ? parent.width : Math.min(parent.width, chipRow.implicitWidth + 30)
+            implicitHeight: chipCol.implicitHeight + 16
             color: Theme.surfaceDeep
             border.color: Theme.accentDim
             border.width: 1
@@ -757,12 +771,21 @@ Item {
                 color: Theme.accent
             }
 
-            RowLayout {
-                id: chipRow
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: callChip.expanded = !callChip.expanded
+            }
+            ColumnLayout {
+                id: chipCol
                 anchors.left: parent.left
+                anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.leftMargin: 14
                 anchors.rightMargin: 14
+                spacing: 4
+            RowLayout {
+                id: chipRow
                 spacing: 9
 
                 // small working bot face — the "Cindro is calling a tool" mark
@@ -774,28 +797,26 @@ Item {
                     state: "working"
                 }
                 Text {
-                    text: "▸ MODULE"
-                    color: Theme.accent
-                    opacity: 0.7
-                    font.family: Theme.fontDisplay
-                    font.pixelSize: 8
-                    font.letterSpacing: Theme.trackMid
-                }
-                Text {
-                    text: del.toolName
+                    objectName: "toolSentence"
+                    Layout.maximumWidth: del.width - 70
+                    text: ToolWords.describe(del.toolName, del.text, false, "")
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
                     color: Theme.accentBright
                     font.weight: Font.Medium
                     font.pixelSize: 12
-                    font.family: Theme.fontMono
                 }
-                Text {
-                    Layout.maximumWidth: del.width * 0.5
-                    text: del.text
-                    color: Theme.textFaint
-                    elide: Text.ElideRight
-                    font.pixelSize: 11
-                    font.family: Theme.fontMono
-                }
+            }
+            Text {
+                visible: callChip.expanded
+                Layout.fillWidth: true
+                text: ToolWords.reveal(del.toolName) + "\n" + ToolWords.reveal(del.text.substring(0, 4000))
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+                color: Theme.textFaint
+                font.pixelSize: 11
+                font.family: Theme.fontMono
+            }
             }
         }
     }
