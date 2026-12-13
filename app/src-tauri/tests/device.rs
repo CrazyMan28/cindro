@@ -936,3 +936,463 @@ mod keychain {
         );
     }
 }
+
+// ---- DeviceConn: the supervised device connection ----
+
+mod supervised {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use cindro_sidebar_lib::identity::Identity;
+    use cindro_sidebar_lib::link::device_conn::{
+        DeviceConn, DeviceConnOpts, DeviceEmitter, DeviceState,
+    };
+    use cindro_sidebar_lib::link::handshake::Role;
+    use ed25519_dalek::Signer;
+    use futures_util::SinkExt;
+    use serde_json::{json, Value};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+    use tokio_tungstenite::tungstenite::Message;
+
+    use super::{core_side, fake, info, pin, seed, v};
+
+    /// What a fake Core does with one connection.
+    #[derive(Clone)]
+    pub enum Plan {
+        /// Handshake, then serve heartbeats and pings until the client goes.
+        Serve,
+        /// Handshake, then close with 1008 and this reason after a while.
+        CloseAfter(u64, &'static str),
+        /// Refuse the hello with an id-0 error and a close.
+        Refuse(&'static str, &'static str),
+    }
+
+    #[derive(Default)]
+    pub struct Seen {
+        pub connections: usize,
+        pub nonces: Vec<String>,
+        pub heartbeats: Vec<Value>,
+        pub pings: usize,
+    }
+
+    /// A Core that follows `plans` per connection (the last one repeats).
+    pub async fn core(plans: Vec<Plan>) -> (String, Arc<Mutex<Seen>>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let log = Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Ok((s, _)) = l.accept().await {
+                let n = {
+                    let mut g = log.lock().unwrap();
+                    g.connections += 1;
+                    g.connections - 1
+                };
+                let plan = plans.get(n).or(plans.last()).cloned().unwrap();
+                let log = Arc::clone(&log);
+                tokio::spawn(async move {
+                    let Ok(ws) = tokio_tungstenite::accept_async(s).await else {
+                        return;
+                    };
+                    serve_one(ws, plan, log).await;
+                });
+            }
+        });
+        (format!("ws://{addr}/device/ws"), seen)
+    }
+
+    async fn serve_one(mut ws: fake::Ws, plan: Plan, log: Arc<Mutex<Seen>>) {
+        let v = v();
+        let k = core_side::key(&v);
+        let hello = fake::recv(&mut ws).await;
+        let nonce_b64 = hello["client_nonce"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        log.lock().unwrap().nonces.push(nonce_b64.clone());
+        if let Plan::Refuse(code, reason) = plan {
+            fake::send(
+                &mut ws,
+                json!({"v":1,"id":0,"ok":false,"error":{"code":code,"message":code}}),
+            )
+            .await;
+            close(&mut ws, reason).await;
+            return;
+        }
+        let nonce = core_side::unb64(&nonce_b64);
+        let challenge = core_side::unb64(v["challenge_b64"].as_str().unwrap());
+        let proof = k.sign(&[b"cindro-server-auth-v1".as_slice(), &nonce, &challenge].concat());
+        fake::send(&mut ws, json!({"challenge": v["challenge_b64"],
+            "server_sig": core_side::b64(&proof.to_bytes()), "server_pk": v["server"]["server_pk_b64"]})).await;
+        let _sig = fake::recv(&mut ws).await;
+        let device_id = v["device"]["device_id"].as_str().unwrap();
+        let grant = k.sign(
+            &[
+                b"cindro-launcher-preview-v1".as_slice(),
+                &nonce,
+                &challenge,
+                device_id.as_bytes(),
+            ]
+            .concat(),
+        );
+        fake::send(
+            &mut ws,
+            json!({"ok": true, "authed": true, "device_id": device_id,
+            "fp": v["server"]["fp"], "capabilities": {"session.list": "read"},
+            "heartbeat_ms": 1000, "launcher_preview_sig": core_side::b64(&grant.to_bytes())}),
+        )
+        .await;
+        fake::send(
+            &mut ws,
+            json!({"v": 1, "event": "devices.changed", "data": {"n": 1}}),
+        )
+        .await;
+        let deadline = match plan {
+            Plan::CloseAfter(ms, _) => {
+                Some(tokio::time::Instant::now() + Duration::from_millis(ms))
+            }
+            _ => None,
+        };
+        loop {
+            let next = async {
+                match deadline {
+                    Some(d) => tokio::time::timeout_at(d, fake::recv(&mut ws)).await.ok(),
+                    None => Some(fake::recv(&mut ws).await),
+                }
+            };
+            let Some(req) = next.await else {
+                if let Plan::CloseAfter(_, reason) = plan {
+                    close(&mut ws, reason).await;
+                }
+                return;
+            };
+            if req == Value::Null {
+                return;
+            }
+            let id = req["id"].clone();
+            let result = match req["method"].as_str() {
+                Some("device.heartbeat") => {
+                    log.lock().unwrap().heartbeats.push(req["params"].clone());
+                    json!({"ok": true, "next_heartbeat_ms": 1000})
+                }
+                Some("ping") => {
+                    log.lock().unwrap().pings += 1;
+                    json!({"pong": true})
+                }
+                _ => json!({"echo": req["params"]}),
+            };
+            fake::send(
+                &mut ws,
+                json!({"v": 1, "id": id, "ok": true, "result": result}),
+            )
+            .await;
+        }
+    }
+
+    async fn close(ws: &mut fake::Ws, reason: &'static str) {
+        ws.send(Message::Close(Some(CloseFrame {
+            code: CloseCode::Policy,
+            reason: reason.into(),
+        })))
+        .await
+        .ok();
+        let _ = fake::recv(ws).await;
+    }
+
+    #[derive(Default)]
+    pub struct Heard {
+        pub states: Mutex<Vec<DeviceState>>,
+        pub events: Mutex<Vec<Value>>,
+    }
+    impl DeviceEmitter for Heard {
+        fn state(&self, s: &DeviceState) {
+            self.states.lock().unwrap().push(s.clone());
+        }
+        fn event(&self, ev: &Value) {
+            self.events.lock().unwrap().push(ev.clone());
+        }
+    }
+    impl Heard {
+        pub async fn until(&self, what: &str, f: impl Fn(&[DeviceState]) -> bool) {
+            for _ in 0..800 {
+                if f(&self.states.lock().unwrap()) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("never {what}: {:?}", self.states.lock().unwrap());
+        }
+    }
+
+    fn opts(url: &str, role: Role) -> DeviceConnOpts {
+        let mut o = DeviceConnOpts::new(url.to_string(), info(), pin(&v()), role);
+        o.ping_every = Duration::from_millis(150);
+        o.handshake = Duration::from_secs(2);
+        o.random = Arc::new(|| 0.5);
+        o
+    }
+
+    fn start(o: DeviceConnOpts) -> (DeviceConn, Arc<Heard>) {
+        let heard = Arc::new(Heard::default());
+        let conn = DeviceConn::start(Arc::new(Identity::from_seed(seed(&v()))), o, heard.clone());
+        (conn, heard)
+    }
+
+    fn connected(s: &[DeviceState]) -> usize {
+        s.iter()
+            .filter(|s| matches!(s, DeviceState::Connected { .. }))
+            .count()
+    }
+
+    #[test]
+    fn states_serialise_as_the_webview_reads_them() {
+        assert_eq!(
+            serde_json::to_value(DeviceState::Connecting).unwrap(),
+            json!({"state": "connecting"})
+        );
+        assert_eq!(
+            serde_json::to_value(DeviceState::Connected {
+                latency_ms: Some(23)
+            })
+            .unwrap(),
+            json!({"state": "connected", "latencyMs": 23})
+        );
+        assert_eq!(
+            serde_json::to_value(DeviceState::Offline {
+                retry_in_ms: 500,
+                attempt: 1
+            })
+            .unwrap(),
+            json!({"state": "offline", "retryInMs": 500, "attempt": 1})
+        );
+        assert_eq!(
+            serde_json::to_value(DeviceState::Blocked {
+                reason: "revoked".into()
+            })
+            .unwrap(),
+            json!({"state": "blocked", "reason": "revoked"})
+        );
+        assert_eq!(
+            serde_json::to_value(DeviceState::FpWarning { latency_ms: None }).unwrap(),
+            json!({"state": "fp_warning"})
+        );
+    }
+
+    #[test]
+    fn blocked_reasons_name_what_happened() {
+        use cindro_sidebar_lib::link::device_conn::blocked_reason;
+        assert_eq!(blocked_reason("device revoked"), "revoked");
+        assert_eq!(blocked_reason("not paired"), "not_paired");
+        assert_eq!(blocked_reason("not_paired"), "not_paired");
+        assert_eq!(blocked_reason("bad signature"), "bad_signature");
+        assert_eq!(blocked_reason("bad_signature"), "bad_signature");
+        assert_eq!(
+            blocked_reason("the same machine came online as another OS"),
+            "same_machine"
+        );
+        assert_eq!(blocked_reason("bad pubkey"), "bad_pubkey");
+        assert_eq!(blocked_reason("something new"), "other");
+    }
+
+    #[tokio::test]
+    async fn heartbeats_with_object_caps_pings_for_latency_and_forwards_events() {
+        let (url, seen) = core(vec![Plan::Serve]).await;
+        let mut o = opts(&url, Role::Client);
+        let caps = json!({"claude_version": "2.1.0"});
+        o.caps = caps.as_object().cloned();
+        let (conn, heard) = start(o);
+        heard
+            .until("a latency", |s| {
+                s.iter().any(|s| {
+                    matches!(
+                        s,
+                        DeviceState::Connected {
+                            latency_ms: Some(_)
+                        }
+                    )
+                })
+            })
+            .await;
+        assert_eq!(heard.states.lock().unwrap()[0], DeviceState::Connecting);
+        assert!(conn.launcher_grant().is_some());
+        // The first heartbeat goes at once, with the caps as an object.
+        for _ in 0..200 {
+            if !seen.lock().unwrap().heartbeats.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(seen.lock().unwrap().heartbeats[0], json!({"caps": caps}));
+        assert!(seen.lock().unwrap().pings >= 1);
+        assert_eq!(heard.events.lock().unwrap()[0]["event"], "devices.changed");
+        // After auth the link speaks Contract A.
+        let r = conn
+            .call("x.echo", json!({"a": 1}), Some(Duration::from_secs(2)))
+            .await
+            .unwrap();
+        assert_eq!(r, json!({"echo": {"a": 1}}));
+        conn.close().await;
+        assert_eq!(
+            heard.states.lock().unwrap().last(),
+            Some(&DeviceState::Idle)
+        );
+    }
+
+    #[tokio::test]
+    async fn missed_heartbeats_reconnects_with_backoff_and_a_fresh_nonce() {
+        let (url, seen) = core(vec![
+            Plan::CloseAfter(150, "missed heartbeats"),
+            Plan::Serve,
+        ])
+        .await;
+        let (conn, heard) = start(opts(&url, Role::Client));
+        heard.until("connected twice", |s| connected(s) >= 2).await;
+        assert!(heard
+            .states
+            .lock()
+            .unwrap()
+            .contains(&DeviceState::Offline {
+                retry_in_ms: 500,
+                attempt: 1
+            }));
+        let nonces = seen.lock().unwrap().nonces.clone();
+        assert_eq!(nonces.len(), 2);
+        assert_ne!(nonces[0], nonces[1]);
+        assert!(conn.launcher_grant().is_some());
+        conn.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_revoke_blocks_wipes_the_grant_and_never_retries() {
+        let (url, seen) = core(vec![Plan::CloseAfter(150, "device revoked"), Plan::Serve]).await;
+        let (conn, heard) = start(opts(&url, Role::Client));
+        heard
+            .until("blocked", |s| {
+                s.contains(&DeviceState::Blocked {
+                    reason: "revoked".into(),
+                })
+            })
+            .await;
+        assert!(conn.launcher_grant().is_none());
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(seen.lock().unwrap().connections, 1);
+        conn.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_kill_switch_wipes_the_grant_but_retries() {
+        let (url, seen) = core(vec![
+            Plan::CloseAfter(150, "device stopped by a kill switch"),
+            Plan::Serve,
+        ])
+        .await;
+        let (conn, heard) = start(opts(&url, Role::Client));
+        heard
+            .until("offline", |s| {
+                s.iter().any(|s| matches!(s, DeviceState::Offline { .. }))
+            })
+            .await;
+        assert!(conn.launcher_grant().is_none());
+        heard.until("connected again", |s| connected(s) >= 2).await;
+        assert_eq!(seen.lock().unwrap().connections, 2);
+        conn.close().await;
+    }
+
+    #[tokio::test]
+    async fn not_paired_at_the_handshake_blocks() {
+        let (url, _seen) = core(vec![Plan::Refuse("not_paired", "not paired")]).await;
+        let (conn, heard) = start(opts(&url, Role::Client));
+        heard
+            .until("blocked", |s| {
+                s.contains(&DeviceState::Blocked {
+                    reason: "not_paired".into(),
+                })
+            })
+            .await;
+        conn.close().await;
+    }
+
+    #[tokio::test]
+    async fn the_other_os_taking_over_blocks_instead_of_kicking_back() {
+        let (url, seen) = core(vec![
+            Plan::CloseAfter(150, "the same machine came online as another OS"),
+            Plan::Serve,
+        ])
+        .await;
+        let (conn, heard) = start(opts(&url, Role::Client));
+        heard
+            .until("blocked", |s| {
+                s.contains(&DeviceState::Blocked {
+                    reason: "same_machine".into(),
+                })
+            })
+            .await;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(seen.lock().unwrap().connections, 1);
+        conn.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_core_backs_off_500_ms_doubling() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let (conn, heard) = start(opts(
+            &format!("ws://127.0.0.1:{port}/device/ws"),
+            Role::Client,
+        ));
+        heard
+            .until("two retries", |s| {
+                s.contains(&DeviceState::Offline {
+                    retry_in_ms: 1000,
+                    attempt: 2,
+                })
+            })
+            .await;
+        assert!(heard
+            .states
+            .lock()
+            .unwrap()
+            .contains(&DeviceState::Offline {
+                retry_in_ms: 500,
+                attempt: 1
+            }));
+        conn.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_client_is_blocked_by_a_changed_server_key_and_a_phone_is_warned() {
+        let other = Identity::generate();
+        let pin_other = cindro_sidebar_lib::link::handshake::Pin {
+            fp: cindro_sidebar_lib::identity::fingerprint_for(&other.public_key()),
+            server_pk_b64: other.public_b64(),
+        };
+        let (url, _seen) = core(vec![Plan::Serve]).await;
+        let mut o = opts(&url, Role::Client);
+        o.pin = pin_other.clone();
+        let (conn, heard) = start(o);
+        heard
+            .until("blocked", |s| {
+                s.contains(&DeviceState::Blocked {
+                    reason: "fp_mismatch".into(),
+                })
+            })
+            .await;
+        conn.close().await;
+
+        let mut o = opts(&url, Role::Phone);
+        o.pin = pin_other;
+        let (conn, heard) = start(o);
+        heard
+            .until("warned", |s| {
+                s.iter().any(|s| matches!(s, DeviceState::FpWarning { .. }))
+            })
+            .await;
+        assert!(conn.launcher_grant().is_none());
+        conn.close().await;
+    }
+}

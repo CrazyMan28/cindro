@@ -351,3 +351,83 @@ async fn rust_device_link_pairs_authenticates_heartbeats_and_ends_on_revoke() {
         }
     }
 }
+
+/// The supervised DeviceConn heartbeats on its own: with a 1 s heartbeat Core would close a
+/// silent one-shot socket after about 3 s ("missed heartbeats"); this one stays connected.
+#[tokio::test]
+async fn a_supervised_device_conn_stays_connected_with_a_fast_heartbeat() {
+    use std::sync::Arc;
+
+    use cindro_sidebar_lib::identity::{desktop_kind, Identity};
+    use cindro_sidebar_lib::link::device;
+    use cindro_sidebar_lib::link::device_conn::{
+        DeviceConn, DeviceConnOpts, DeviceEmitter, DeviceState,
+    };
+    use cindro_sidebar_lib::link::handshake::{parse_pair_payload, PairInfo, Role};
+
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<DeviceState>>);
+    impl DeviceEmitter for Heard {
+        fn state(&self, s: &DeviceState) {
+            self.0.lock().unwrap().push(s.clone());
+        }
+        fn event(&self, _ev: &Value) {}
+    }
+
+    let d = start();
+    let admin = admin_conn(&d).await;
+    let url = format!("ws://127.0.0.1:{}/device/ws", d.device_port);
+    let id = Arc::new(Identity::generate());
+    let info = PairInfo {
+        name: "supervised".into(),
+        kind: desktop_kind().into(),
+        platform: "linux".into(),
+        machine_id: "rs-supervised".into(),
+    };
+    let started = admin
+        .call("devices.pair_start", json!({"role": "client"}), Some(CALL))
+        .await
+        .expect("pair_start");
+    let qr = parse_pair_payload(started["payload"].as_str().unwrap()).unwrap();
+    let paired = device::pair(&url, &id, &info, &qr.code, qr.fp.as_deref(), Role::Client)
+        .await
+        .expect("pairs");
+
+    let heard = Arc::new(Heard::default());
+    let mut opts = DeviceConnOpts::new(url, info, paired.pin, Role::Client);
+    opts.ping_every = Duration::from_millis(500);
+    let conn = DeviceConn::start(Arc::clone(&id), opts, heard.clone());
+    let end = Instant::now() + CALL;
+    while !heard
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|s| matches!(s, DeviceState::Connected { .. }))
+    {
+        assert!(
+            Instant::now() < end,
+            "never connected: {:?}",
+            heard.0.lock().unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    {
+        let states = heard.0.lock().unwrap();
+        assert!(
+            !states
+                .iter()
+                .any(|s| matches!(s, DeviceState::Offline { .. } | DeviceState::Blocked { .. })),
+            "it dropped: {states:?}; jarvisd log:\n{}",
+            d.log()
+        );
+    }
+    assert!(conn.call("ping", json!({}), Some(CALL)).await.is_ok());
+    assert!(
+        conn.launcher_grant().is_some(),
+        "a normal reconnect is granted"
+    );
+    conn.close().await;
+    assert_eq!(heard.0.lock().unwrap().last(), Some(&DeviceState::Idle));
+}
