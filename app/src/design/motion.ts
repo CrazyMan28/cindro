@@ -47,9 +47,9 @@ export const motion = {
   land: springs.land,
 } as const satisfies Record<string, Transition>;
 
-/** Delay for the i-th item of a list on first appearance: 40 ms each, capped at 8 items. */
+/** Delay for the i-th item of a list on first appearance: 40 ms each for the first 8 items; the rest arrive with the 8th. */
 export const stagger = (i: number): number =>
-  (Math.min(Math.max(i, 0), tokens.motion.staggerMax) * ms("stagger")) / 1000;
+  (Math.min(Math.max(i, 0), tokens.motion.staggerMax - 1) * ms("stagger")) / 1000;
 
 /** Reduced motion turns every move into a fade. The caller passes the current preference. */
 export const reduced = (t: Transition, prefersReduced: boolean): Transition => (prefersReduced ? motion.fade : t);
