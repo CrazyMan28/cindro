@@ -1,0 +1,206 @@
+{
+ "comment": "Contract C handshake vectors (FEATURES C.qr-pairing, C.reconnect-auth, C.launcher-preview-widget). Fixed seeds; Ed25519 is deterministic. Shared by src/protocol/contractC/*.test.ts and src-tauri/tests/device.rs. The server seed is here only to regenerate the file; clients never hold it.",
+ "device": {
+  "seed_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+  "pubkey_b64": "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=",
+  "device_id": "65b60673d6ed884b"
+ },
+ "server": {
+  "seed_hex": "65666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f8081828384",
+  "server_pk_b64": "2inpWwLgD/oVZFd1+x0roiKhlDOV7qBrlOLAV7e+adA=",
+  "fp": "bbc3f7d0c18ed599"
+ },
+ "client_nonce_b64": "PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw=",
+ "challenge_b64": "yMnKy8zNzs/Q0dLT1NXW19jZ2tvc3d7f4OHi4+Tl5uc=",
+ "server_sig_b64": "jK2xt72umLUFes30EJOg5tEZshYit9Stdm4PVIzU0cZDvVnzDG+fL4+IjUCxs4mkQ5pylK6Vs1E+xxWdTf1NCw==",
+ "challenge_sig_b64": "Ol/B7ykbRIjiVye7Usn3beGlBZmOcMC6w0jY3M5Gual6uFThBYGaEX6EGYsaoiA18lOClS4sJoPZjv1VWYseCQ==",
+ "launcher_preview_sig_b64": "EPikoTuZ+gZm5QxuD49zEdnY4JCUFmyQow8SjJ1RObXXtQyyov3fLa0/78g73uxrv7+WeULJDNPcVe/EcVnLBQ==",
+ "device_backoff": [
+  {
+   "attempt": 0,
+   "r": 0.5,
+   "ms": 500.0
+  },
+  {
+   "attempt": 0,
+   "r": 0.0,
+   "ms": 400.0
+  },
+  {
+   "attempt": 0,
+   "r": 0.999,
+   "ms": 599.8
+  },
+  {
+   "attempt": 1,
+   "r": 0.5,
+   "ms": 1000.0
+  },
+  {
+   "attempt": 2,
+   "r": 0.25,
+   "ms": 1800.0
+  },
+  {
+   "attempt": 4,
+   "r": 0.5,
+   "ms": 8000.0
+  },
+  {
+   "attempt": 5,
+   "r": 0.5,
+   "ms": 15000.0
+  },
+  {
+   "attempt": 6,
+   "r": 0.5,
+   "ms": 15000.0
+  },
+  {
+   "attempt": 40,
+   "r": 1.0,
+   "ms": 18000.0
+  }
+ ],
+ "pair_payloads_comment": "The QR text devices.pair_start returns as `payload` (core/src/PairingManager.cpp: jarvis://pair?host=<host:port>&code=<code>&fp=<fp>). The QR fp is the trust anchor at pairing.",
+ "pair_payloads": [
+  {
+   "raw": "jarvis://pair?host=100.101.102.103:8796&code=482913&fp=bbc3f7d0c18ed599",
+   "want": {
+    "host": "100.101.102.103:8796",
+    "code": "482913",
+    "fp": "bbc3f7d0c18ed599"
+   }
+  },
+  {
+   "raw": "  JARVIS://pair?host=cindro-core.tail1234.ts.net:8796&code=000123&fp=bbc3f7d0c18ed599\n",
+   "want": {
+    "host": "cindro-core.tail1234.ts.net:8796",
+    "code": "000123",
+    "fp": "bbc3f7d0c18ed599"
+   }
+  },
+  {
+   "raw": "jarvis://pair?host=127.0.0.1:8796&code=123456",
+   "want": {
+    "host": "127.0.0.1:8796",
+    "code": "123456",
+    "fp": null
+   }
+  },
+  {
+   "raw": "jarvis://pair?host=127.0.0.1:8796&code=123456&fp=",
+   "want": {
+    "host": "127.0.0.1:8796",
+    "code": "123456",
+    "fp": null
+   }
+  },
+  {
+   "raw": "jarvis://pair?code=123456&fp=bbc3f7d0c18ed599",
+   "want": null
+  },
+  {
+   "raw": "jarvis://pair?host=127.0.0.1:8796&fp=bbc3f7d0c18ed599",
+   "want": null
+  },
+  {
+   "raw": "https://example.com/pair?host=127.0.0.1:8796&code=123456",
+   "want": null
+  },
+  {
+   "raw": "123456",
+   "want": null
+  }
+ ],
+ "closes_comment": "Device close reasons (DeviceServer closes device sockets with 1008 for every reason) and id-0 handshake errors. A kill switch wipes launcher previews but is not terminal: the device stays paired and Android retries with backoff. 'the same machine came online as another OS' is terminal so two apps on one machine with different identities never kick each other in a loop.",
+ "closes": [
+  {
+   "reason": "device revoked",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "reason": "not paired",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "reason": "bad signature",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "reason": "device stopped by a kill switch",
+   "terminal": false,
+   "wipe_previews": true
+  },
+  {
+   "reason": "the same machine came online as another OS",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "reason": "bad pair code",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "reason": "bad pubkey",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "reason": "provider protocol required",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "reason": "missed heartbeats",
+   "terminal": false,
+   "wipe_previews": false
+  },
+  {
+   "reason": "unauthorized",
+   "terminal": false,
+   "wipe_previews": false
+  },
+  {
+   "reason": "",
+   "terminal": false,
+   "wipe_previews": false
+  }
+ ],
+ "handshake_errors": [
+  {
+   "code": "not_paired",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "code": "bad_signature",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "code": "bad_pair_code",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "code": "bad_pubkey",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "code": "no_challenge",
+   "terminal": false,
+   "wipe_previews": false
+  },
+  {
+   "code": "unauthorized",
+   "terminal": false,
+   "wipe_previews": false
+  }
+ ]
+}

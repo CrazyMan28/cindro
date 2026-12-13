@@ -106,6 +106,40 @@ export const errors = {
     why: "This kind of device isn't allowed to approve it.",
     fix: "Open settings",
   },
+  /** App-only (F05 TierGate): the phone's fingerprint prompt was declined or failed. */
+  not_confirmed: {
+    what: "You didn't confirm it",
+    why: "This needs your fingerprint, and it wasn't given.",
+    fix: "Try again",
+  },
+  /** App-only (F05 WsLink device mode): Cindro Core presented a key other than the paired one. */
+  fp_mismatch: {
+    what: "Cindro Core's key changed",
+    why: "This isn't the Cindro Core this device paired with, so it won't connect.",
+    fix: "Pair again",
+  },
+  /** App-only (F05): Cindro Core could not prove it holds its key. */
+  bad_server_sig: {
+    what: "Cindro Core couldn't prove who it is",
+    why: "Its answer wasn't signed by the key this device paired with.",
+    fix: "Pair again",
+  },
+  no_server_proof: {
+    what: "Cindro Core didn't prove who it is",
+    why: "It answered without the signed proof this device needs.",
+    fix: "Pair again",
+  },
+  /** Contract C refusals: the device is no longer paired, or its key was not accepted. */
+  not_paired: {
+    what: "This device isn't paired any more",
+    why: "It was removed from Cindro Core, or never finished pairing.",
+    fix: "Pair again",
+  },
+  bad_signature: {
+    what: "Cindro Core didn't accept this device",
+    why: "This device's key didn't match the one it paired with.",
+    fix: "Pair again",
+  },
   emergency_stop: {
     what: "Everything is stopped",
     why: "The emergency stop is on.",

@@ -5,11 +5,15 @@
  * of them: offline refusal, request_id, in_progress retries, timeouts, late replies, result
  * checks, events and diagnostics. A transport only moves one request and its reply.
  */
-import { CoreError, OfflineError, ShapeError, TimeoutError, toCoreError } from "../contractA/errors";
+import { CoreError, OfflineError, ShapeError, TimeoutError, toCoreError, type CopyOpts, type LinkRole } from "../contractA/errors";
+import type { Capabilities } from "../contractC/capabilities";
+import type { TierGate } from "../contractC/tierGate";
 import "../contractA/methods";
 import { methodDef, methodMeta, type MethodName, type ParamsOf, type ResultOf } from "../contractA/registry";
 import { newRequestId } from "../requestId";
 import { timeoutFor } from "../timeouts";
+
+export type { LinkRole };
 
 export type LinkState = "idle" | "connecting" | "connected" | "offline" | "no_token" | "blocked";
 export const LINK_STATES: readonly LinkState[] = ["idle", "connecting", "connected", "offline", "no_token", "blocked"];
@@ -33,12 +37,23 @@ export interface CallOpts {
   timeoutMs?: number | null;
   /** Sent as params.request_id; retries reuse it (FEATURES X4). */
   requestId?: string;
+  /** What the phone's fingerprint prompt says for a biometric-tier call (TierGate). Defaults to the method. */
+  reason?: string;
+  /**
+   * A secure call (ARCHITECTURE 9): its params must never be recorded. The links themselves
+   * keep no params; anything that records calls (outbox, recorders, devtools) must skip it.
+   */
+  secure?: boolean;
 }
 
 export type Params = Record<string, unknown>;
 
 export interface CoreLink {
   readonly state: LinkState;
+  /** `admin` for the admin app (Contract A); `client` or `phone` for a paired device (Contract C). */
+  readonly role: LinkRole;
+  /** The server's capability map from the last auth ack; `null` for an admin link. */
+  readonly capabilities: Capabilities | null;
   /** When the next automatic reconnect runs (epoch ms), or undefined when none is scheduled. */
   readonly nextRetryAt: number | undefined;
   /** Reconnects scheduled since the link was last connected (0 while connected or idle). */
@@ -82,16 +97,16 @@ function listeners<T>() {
 }
 
 /** Normalises whatever a transport rejected with into the app's errors: always a CoreError. */
-export function asCoreError(e: unknown): CoreError {
+export function asCoreError(e: unknown, opts: CopyOpts = {}): CoreError {
   if (e instanceof CoreError) return e;
   // Tauri rejects with the command's serialized error: `{code, message, state?}`.
   if (e && typeof e === "object" && typeof (e as { code?: unknown }).code === "string") {
     const { code, message } = e as { code: string; message?: unknown };
     if (code === "offline") return new OfflineError();
-    return toCoreError({ code, message: typeof message === "string" ? message : "" });
+    return toCoreError({ code, message: typeof message === "string" ? message : "" }, opts);
   }
-  if (e instanceof Error) return new CoreError("unknown", e.message);
-  return new CoreError("unknown", typeof e === "string" ? e : "");
+  if (e instanceof Error) return new CoreError("unknown", e.message, opts);
+  return new CoreError("unknown", typeof e === "string" ? e : "", opts);
 }
 
 export abstract class BaseLink implements CoreLink {
@@ -111,6 +126,17 @@ export abstract class BaseLink implements CoreLink {
   }
   get attempt(): number {
     return this.attempts;
+  }
+  /** An admin link unless a transport speaks as a paired device. */
+  get role(): LinkRole {
+    return "admin";
+  }
+  get capabilities(): Capabilities | null {
+    return null;
+  }
+  /** The TierGate a device link runs before every call; an admin link has none. */
+  protected get gate(): TierGate | null {
+    return null;
   }
 
   abstract connect(): Promise<void>;
@@ -206,6 +232,12 @@ export abstract class BaseLink implements CoreLink {
     if (opts.requestId !== undefined && opts.requestId.length > REQUEST_ID_MAX) {
       throw new CoreError("bad_request", `request_id is longer than ${String(REQUEST_ID_MAX)} characters`);
     }
+    const gate = this.role === "admin" ? null : this.gate;
+    if (gate) {
+      // Never ask for a fingerprint for a call that cannot be sent.
+      if (this.current !== "connected") throw new OfflineError();
+      await gate.check(method, opts.reason ?? method);
+    }
     const requestId = opts.requestId ?? (meta?.mutating ? newRequestId() : undefined);
     const sent = requestId === undefined ? params : { ...params, request_id: requestId };
     const timeout = opts.timeoutMs !== undefined ? opts.timeoutMs : meta?.timeoutMs !== undefined ? meta.timeoutMs : timeoutFor(method);
@@ -243,7 +275,7 @@ export abstract class BaseLink implements CoreLink {
         (e: unknown) => {
           if (timedOut) return;
           clearTimeout(timer);
-          reject(asCoreError(e));
+          reject(asCoreError(e, { role: this.role }));
         },
       );
     });

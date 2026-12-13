@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Main window. Least privilege: only the permissions the app uses. F04: listen for link events and states, and the three link commands.",
+  "description": "Main window. Least privilege: only the permissions the app uses. F04: listen for link events and states, and the three link commands. F05: the four device-link commands.",
   "windows": [
     "main"
   ],
@@ -15,6 +15,10 @@
     "core:event:allow-unlisten",
     "allow-link-connect",
     "allow-link-call",
-    "allow-link-close"
+    "allow-link-close",
+    "allow-device-pair",
+    "allow-device-connect",
+    "allow-device-call",
+    "allow-device-close"
   ]
 }
