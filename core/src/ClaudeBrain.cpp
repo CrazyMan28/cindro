@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcessEnvironment>
@@ -184,14 +185,18 @@ QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &ima
     if (!m_opts.cwd.isEmpty())
         args << (QStringLiteral("--add-dir=") + m_opts.cwd);
     // Grant Read access to the attachment dir(s) so the model can open the images.
+    // A conversation-only brain has no Read tool: its images are sent inside the
+    // turn (see turnInput), so it gets no extra directory access at all.
     QStringList imgDirs;
-    for (const QString &img : images) {
+    for (const QString &img : m_opts.conversationOnly ? QStringList() : images) {
         const QString d = QFileInfo(img).absolutePath();
         if (!d.isEmpty() && !imgDirs.contains(d)) {
             imgDirs << d;
             args << (QStringLiteral("--add-dir=") + d);
         }
     }
+    if (m_opts.conversationOnly && !images.isEmpty())
+        args << QStringLiteral("--input-format") << QStringLiteral("stream-json");
     // Conversation continuity: turn 1 fixes the session id; every later turn
     // resumes it so the model keeps the full chat history.
     if (!m_started)
@@ -257,6 +262,64 @@ QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &ima
     return args;
 }
 
+namespace {
+
+// The image formats the model accepts, recognised by their leading bytes (the
+// file name is whatever the client sent, so the extension is not trusted).
+QString sniffImageType(const QByteArray &bytes)
+{
+    if (bytes.startsWith("\x89PNG\r\n\x1a\n"))
+        return QStringLiteral("image/png");
+    if (bytes.startsWith("\xff\xd8\xff"))
+        return QStringLiteral("image/jpeg");
+    if (bytes.startsWith("GIF87a") || bytes.startsWith("GIF89a"))
+        return QStringLiteral("image/gif");
+    if (bytes.size() >= 12 && bytes.startsWith("RIFF") && bytes.mid(8, 4) == "WEBP")
+        return QStringLiteral("image/webp");
+    return {};
+}
+
+} // namespace
+
+QByteArray ClaudeBrain::turnInput(const QString &prompt, const QStringList &images) const
+{
+    if (!m_opts.conversationOnly || images.isEmpty())
+        return prompt.toUtf8();
+    // The model API refuses an image whose base64 form exceeds 5 MB, which would
+    // fail the whole turn; such a file is left out and the model is told.
+    constexpr qint64 kMaxImageBase64 = 5 * 1024 * 1024;
+    QJsonArray content;
+    int skipped = 0;
+    for (const QString &path : images) {
+        QFile file(path);
+        const QFileInfo info(path);
+        QByteArray bytes;
+        if (info.isFile() && (info.size() + 2) / 3 * 4 <= kMaxImageBase64 && file.open(QIODevice::ReadOnly))
+            bytes = file.readAll();
+        const QString type = sniffImageType(bytes);
+        if (type.isEmpty()) {
+            ++skipped;
+            continue;
+        }
+        content.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
+            {QStringLiteral("source"), QJsonObject{{QStringLiteral("type"), QStringLiteral("base64")},
+                                                   {QStringLiteral("media_type"), type},
+                                                   {QStringLiteral("data"), QString::fromLatin1(bytes.toBase64())}}}});
+    }
+    QString text = prompt;
+    if (!content.isEmpty())
+        text += QStringLiteral("\n\n[The user attached %1 image(s). They are included in this message: "
+                               "look at them directly.]").arg(content.size());
+    if (skipped > 0)
+        text += QStringLiteral("\n\n[%1 attached file(s) could not be included: not a PNG, JPEG, GIF or WebP "
+                               "image, or too large. Ask the user to send it again as a smaller image.]").arg(skipped);
+    content.prepend(QJsonObject{{QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), text}});
+    const QJsonObject line{{QStringLiteral("type"), QStringLiteral("user")},
+        {QStringLiteral("message"), QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                                {QStringLiteral("content"), content}}}};
+    return QJsonDocument(line).toJson(QJsonDocument::Compact) + '\n';
+}
+
 void ClaudeBrain::send(const QString &text, const QStringList &images)
 {
     if (m_busy) {
@@ -318,8 +381,10 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
     // Multimodal: `claude -p` has no base64 image flag, but its Read tool renders
     // local image files. The daemon decoded the phone's {mime,b64} attachments to
     // file paths; tell the model to view each, and grant access via --add-dir.
+    // A conversation-only brain has no Read tool; turnInput() puts its images in
+    // the message itself instead.
     QString promptText = text;
-    if (!images.isEmpty()) {
+    if (!images.isEmpty() && !m_opts.conversationOnly) {
         QString note = QStringLiteral("\n\n[The user attached %1 image file(s). "
             "View each with your Read tool:").arg(images.size());
         for (const QString &img : images)
@@ -383,7 +448,7 @@ void ClaudeBrain::send(const QString &text, const QStringList &images)
     }
     // Feed the prompt via stdin (claude -p reads it there), then EOF so the one-shot
     // turn runs. Command-line-safe on every platform — no cmd.exe / .cmd arg mangling.
-    m_proc->write(promptText.toUtf8());
+    m_proc->write(turnInput(promptText, images));
     m_proc->closeWriteChannel();
 }
 

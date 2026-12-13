@@ -46,7 +46,7 @@ construction:
 | Tool | What it does |
 |---|---|
 | `send_message{text, suggested_replies?}` | the only way text reaches the user; up to 4 reply chips |
-| `start_job{title, instructions, device_hint?}` | creates a job and its worker; returns `job_id` |
+| `start_job{title, instructions, device_hint?, attachments?}` | creates a job and its worker; returns `job_id`. `attachments: true` gives the worker the chat's latest attached images |
 | `check_job{job_id?}` | state, status line, elapsed time, last steps, latest output (all active jobs by default) |
 | `cancel_job{job_id}` | stops the worker and marks the job cancelled |
 | `message_job{job_id, text}` | adds a correction or extra information to the job inbox |
@@ -204,6 +204,13 @@ As built:
   sent, so that turn already has the `[WORKER]` preamble and the worker tools.
 - Messages to a worker (`message_job`) are delivered at its next turn boundary;
   an answer to `ask_user` (card or `message_job`) is delivered at once.
+- The talker sees attached images itself. A Claude talker has no native tools
+  (`--tools=`), so its images go inside the turn as base64 blocks over
+  `--input-format stream-json` (`ClaudeBrain::turnInput`), never through Read;
+  Codex gets them as `localImage`, the API brain as base64 parts. When a job
+  needs the picture, `start_job{attachments:true}` copies the chat's latest
+  images into the worker's own `attachments/<worker>/` folder and sends them
+  with its first turn; the talker never passes a file path.
 
 ## UI
 

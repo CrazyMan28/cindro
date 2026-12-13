@@ -108,6 +108,13 @@ public:
     // carries only a path — see writeSystemPromptFile().
     QStringList buildArgs(const QString &prompt, const QStringList &images = {});
 
+    // What send() writes to the CLI's stdin for this turn. Normally the prompt
+    // text. A conversation-only brain has no Read tool, so its attached images
+    // travel inside the turn instead: one stream-json user message with a text
+    // block and a base64 image block per readable PNG/JPEG/GIF/WebP file (paired
+    // with `--input-format stream-json` in buildArgs). Public for the ctest.
+    QByteArray turnInput(const QString &prompt, const QStringList &images) const;
+
 private slots:
     void onReadyReadStdout();
     void onReadyReadStderr();

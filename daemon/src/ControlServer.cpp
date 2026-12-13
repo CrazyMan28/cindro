@@ -5043,6 +5043,10 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     m_agentDesktops.touchSession(sessionId);
 #endif
 
+    // Remember a talker chat's latest attached images: the talker sees them in
+    // its own turn, and start_job{attachments:true} hands these to a worker.
+    if (!structured && turnSource == QStringLiteral("user") && !images.isEmpty() && isTalkerSession(sessionId))
+        m_talkerImages.insert(sessionId, images);
     // If the brain is mid-turn (or winding down after the `final` event), QUEUE
     // this turn and flush it on turnFinished — never reject the user's message.
     // Only the newest queued turn is kept (a rapid double-send coalesces).
@@ -10348,6 +10352,9 @@ Response ControlServer::handleAgentsRemove(const Request &req)
 
 Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
 {
+    // Set only by startJob (never from request params): the chat's images for
+    // this worker's first turn.
+    const QStringList jobImages = std::exchange(m_pendingJobImages, QStringList());
     const QJsonObject p = req.params;
     const QString agent = p.value(QStringLiteral("agent")).toString().trimmed();
     const QString task = p.value(QStringLiteral("task")).toString();
@@ -10470,7 +10477,19 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
         m_subagentPendingWake.insert(sid, parent);
     if (managed)
         m_activeNativeWorkers.insert(sid);
-    if (!sendToSession(sid, taskWithSummary, {}, &err, managed ? QStringLiteral("worker") : QString())) {
+    // Copy the job's images into the worker's own attachment folder: a scoped
+    // worker can only be given files under attachments/<its session>/.
+    QStringList workerImages;
+    if (!jobImages.isEmpty()) {
+        const QString dir = dataDir() + QStringLiteral("/attachments/") + safeSessionSegment(sid);
+        QDir().mkpath(dir);
+        for (const QString &image : jobImages) {
+            const QString copy = dir + QLatin1Char('/') + QFileInfo(image).fileName();
+            if (QFile::exists(copy) || QFile::copy(image, copy))
+                workerImages << copy;
+        }
+    }
+    if (!sendToSession(sid, taskWithSummary, workerImages, &err, managed ? QStringLiteral("worker") : QString())) {
         m_subagentPendingWake.remove(sid);
         if (managed)
             cancelSession(sid, nullptr);

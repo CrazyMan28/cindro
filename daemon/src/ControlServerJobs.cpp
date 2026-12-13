@@ -12,11 +12,13 @@
 #include "ControlServer.h"
 
 #include "jarvis/Brain.h"
+#include "jarvis/DataPaths.h"
 #include "jarvis/Redactor.h"
 
 #include <algorithm>
 
 #include <QDateTime>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTimer>
@@ -171,6 +173,10 @@ QJsonArray ControlServer::talkerGatewayTools() const
         {{QStringLiteral("title"), stringProp(QStringLiteral("A short title the user will recognise, at most 6 words."), 80)},
          {QStringLiteral("instructions"), stringProp(QStringLiteral("Everything the worker needs to do the task."), 16000)},
          {QStringLiteral("device_hint"), stringProp(QStringLiteral("Optional device the work is about, e.g. laptop or phone."), 40)},
+         {QStringLiteral("attachments"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+             {QStringLiteral("description"), QStringLiteral("Optional: true to give the worker the images from the user's "
+                 "latest message with attachments, when the work needs the image itself (e.g. add this screenshot "
+                 "to a document). Not needed to look at an image: you see it yourself.")}}},
          {QStringLiteral("agent"), enumProp(QStringLiteral("Optional: run this coding CLI on the laptop as the worker."),
              {QStringLiteral("claude_code"), QStringLiteral("codex"), QStringLiteral("cursor")})},
          {QStringLiteral("repo"), stringProp(QStringLiteral("With agent: the shared folder on the laptop, by name or path."), 400)},
@@ -338,8 +344,13 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
     // both an in-daemon worker and a coding agent on the laptop.
     if (name == QStringLiteral("start_job") && m_talkerTurnItems.contains(row.id) && !m_talkerTurnUser.contains(row.id))
         return fail(QStringLiteral("Ask the user before starting a job about something Core brought up."));
-    if (name == QStringLiteral("start_job") && args.contains(QStringLiteral("agent")))
+    const bool withImages = name == QStringLiteral("start_job") && args.value(QStringLiteral("attachments")).toBool();
+    if (name == QStringLiteral("start_job") && args.contains(QStringLiteral("agent"))) {
+        if (withImages)
+            return fail(QStringLiteral("attachments cannot be passed to a coding agent on the laptop. "
+                                       "Start the job without agent, or describe the image in the instructions."));
         return startCodingJob(row, args, text, isError, later, deferred);
+    }
     if (name == QStringLiteral("list_worker_sessions")) {
         const QJsonArray laptops = codingInventory(&row);
         if (laptops.isEmpty())
@@ -354,8 +365,24 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
         const QString hint = args.value(QStringLiteral("device_hint")).toString().simplified().left(40);
         if (title.isEmpty() || instructions.isEmpty())
             return fail(QStringLiteral("title and instructions are required."));
+        // Only images Core itself saved for this chat's latest user message can
+        // go along (under attachments/<chat>/; a client-supplied path elsewhere
+        // never reaches a worker), and the talker never names a file path.
+        QStringList images;
+        if (withImages) {
+            const QString root = QFileInfo(dataDir() + QStringLiteral("/attachments/") + row.id).canonicalFilePath();
+            for (const QString &path : m_talkerImages.value(row.id)) {
+                const QFileInfo file(path);
+                if (!root.isEmpty() && file.isFile() && !file.isSymLink() &&
+                    file.canonicalFilePath().startsWith(root + QLatin1Char('/')))
+                    images << path;
+            }
+            if (images.isEmpty())
+                return fail(QStringLiteral("There are no attached images in this chat to pass on."));
+        }
         QString startError;
-        const QString jobId = startJob(row.id, title, instructions, hint, QStringLiteral("user"), QString(), &startError);
+        const QString jobId = startJob(row.id, title, instructions, hint, QStringLiteral("user"), QString(), &startError,
+                                       images);
         if (jobId.isEmpty())
             return fail(startError);
         return done(compact({{QStringLiteral("job_id"), jobId}, {QStringLiteral("state"), QStringLiteral("running")}}));
@@ -506,7 +533,8 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
 // start_job; anything else is work Core started on its own (E46), which runs
 // unattended: its intent is the fixed, approved instructions, never the chat's.
 QString ControlServer::startJob(const QString &chatSid, const QString &title, const QString &instructions,
-                                const QString &hint, const QString &origin, const QString &originRef, QString *err)
+                                const QString &hint, const QString &origin, const QString &originRef, QString *err,
+                                const QStringList &images)
 {
     const auto setErr = [&](const QString &m) { if (err) *err = m; };
     const QString jobId = m_jobs.createJob(chatSid, title, instructions, hint, origin, originRef);
@@ -518,6 +546,9 @@ QString ControlServer::startJob(const QString &chatSid, const QString &title, co
     QString task = QStringLiteral("[JOB %1] %2\n\n%3").arg(jobId, title, instructions);
     if (!hint.isEmpty())
         task += QStringLiteral("\n\nDevice: ") + hint;
+    if (!images.isEmpty())
+        task += QStringLiteral("\n\nThe user's attached image(s) come with this message: look at them directly. "
+                               "They are not files on the user's computers, so do not search for them there.");
     Response response;
     {
         // The talker's gateway already authenticated this conversation.
@@ -527,11 +558,13 @@ QString ControlServer::startJob(const QString &chatSid, const QString &title, co
         // instructions are built (the [WORKER] preamble, ask_user, device
         // tools). talkerWorkerPreamble consumes this hint.
         m_pendingJobDispatch = jobId;
+        m_pendingJobImages = images; // handleAgentsDispatch sends them with the first turn
         response = handleAgentsDispatch({0, QStringLiteral("agents.dispatch"),
             {{QStringLiteral("agent"), QStringLiteral("job: ") + title.left(40)},
              {QStringLiteral("task"), task},
              {QStringLiteral("parent_session_id"), chatSid}}});
         m_pendingJobDispatch.clear();
+        m_pendingJobImages.clear();
     }
     if (!response.ok) {
         m_jobs.finish(jobId, QStringLiteral("failed"), QString(), response.errorMessage);
@@ -1167,6 +1200,10 @@ QString ControlServer::talkerWorkerPreamble(const QString &sid)
             "- For anything that needs tools (files, commands, the web, apps, devices, research), call start_job with a "
             "short title and complete instructions, then tell the user you started it. Never claim work is done "
             "before its job result arrives.\n"
+            "- Images the user attaches are in their message and you can see them directly. Describe, read and "
+            "answer about them yourself; never start a job just to look at an image. Only when the work needs the "
+            "image itself (e.g. put this screenshot in a file), call start_job with attachments: true so the worker "
+            "gets it too; never pass an image's file path.\n"
             "- When asked how it is going, call check_job and answer in one or two sentences.\n"
             "- To stop work, call cancel_job. To pass a correction or the user's answer to a job, call message_job.\n"
             "- When you need the user's decision before you can go on, call ask_user (a question card with tappable "

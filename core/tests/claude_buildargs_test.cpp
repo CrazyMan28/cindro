@@ -13,6 +13,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QString>
@@ -271,6 +272,90 @@ int main()
         const QStringList args = brain.buildArgs(prompt);
         const int i = args.indexOf(QStringLiteral("--settings"));
         check(i >= 0 && args.value(i + 1) == opts.settingsPath, "--settings <hook file> passed");
+    }
+
+    // Case 9: a CONVERSATION-ONLY (talker) turn with images. Such a brain runs with
+    // `--tools=` (no Read), so the old "view each with your Read tool" note left the
+    // model blind and it delegated a job just to look at the picture. The images must
+    // travel INSIDE the turn as base64 content blocks over `--input-format stream-json`,
+    // while the brain keeps zero native tools and gains no extra directory access.
+    {
+        const QString dir = QDir::tempPath() + QStringLiteral("/jarvis_claude_talker_images");
+        QDir(dir).removeRecursively();
+        QDir().mkpath(dir);
+        // A real 1x1 PNG (signature + IHDR is all the sniffer needs, but keep it whole).
+        const QByteArray png = QByteArray::fromBase64(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC");
+        const QString pngPath = dir + QStringLiteral("/img_1_0.png");
+        {
+            QFile f(pngPath);
+            check(f.open(QIODevice::WriteOnly) && f.write(png) == png.size(), "wrote the fixture PNG");
+        }
+        const QString textPath = dir + QStringLiteral("/img_1_1.png"); // not really an image
+        {
+            QFile f(textPath);
+            check(f.open(QIODevice::WriteOnly) && f.write("#!/bin/sh\necho hi\n") > 0, "wrote the fake image");
+        }
+
+        ClaudeBrain::Options opts;
+        opts.configDir = tmpCfg;
+        opts.cwd = QStringLiteral("/home/user/project");
+        opts.conversationOnly = true;
+        ClaudeBrain brain(opts);
+
+        const QStringList plain = brain.buildArgs(prompt);
+        check(plain.contains(QStringLiteral("--tools=")), "conversation-only: no native tools");
+        check(!plain.contains(QStringLiteral("--input-format")),
+              "conversation-only without images: plain-text stdin, unchanged");
+
+        const QStringList args = brain.buildArgs(prompt, {pngPath});
+        check(args.contains(QStringLiteral("--tools=")),
+              "conversation-only with images: still no native tools (no Read)");
+        const int fi = args.indexOf(QStringLiteral("--input-format"));
+        check(fi >= 0 && args.value(fi + 1) == QStringLiteral("stream-json"),
+              "conversation-only with images: --input-format stream-json");
+        check(!args.contains(QStringLiteral("--add-dir=") + dir),
+              "conversation-only with images: no directory access is granted for them");
+        check(!args.contains(QStringLiteral("--allowedTools")) && !args.contains(QStringLiteral("Read")),
+              "conversation-only with images: Read is never enabled");
+
+        const QByteArray payload = brain.turnInput(prompt, {pngPath, textPath});
+        check(payload.endsWith('\n') && payload.count('\n') == 1, "the turn is ONE stream-json line");
+        const QJsonObject line = QJsonDocument::fromJson(payload).object();
+        check(line.value(QStringLiteral("type")).toString() == QStringLiteral("user"),
+              "stream-json line is a user message");
+        const QJsonObject msg = line.value(QStringLiteral("message")).toObject();
+        check(msg.value(QStringLiteral("role")).toString() == QStringLiteral("user"), "message role is user");
+        const QJsonArray content = msg.value(QStringLiteral("content")).toArray();
+        check(content.size() == 2, "content = the text block + the one real image");
+        const QJsonObject textBlock = content.at(0).toObject();
+        const QString said = textBlock.value(QStringLiteral("text")).toString();
+        check(textBlock.value(QStringLiteral("type")).toString() == QStringLiteral("text") &&
+                  said.startsWith(prompt), "the text block carries the user's words");
+        check(said.contains(QStringLiteral("included in this message")) &&
+                  !said.contains(QStringLiteral("Read tool")),
+              "the note says the image is in the message (no Read tool instruction)");
+        check(!said.contains(dir), "the note does not expose Core file paths");
+        check(said.contains(QStringLiteral("could not be included")),
+              "a file that is not an image is reported, not sent");
+        const QJsonObject image = content.at(1).toObject();
+        const QJsonObject source = image.value(QStringLiteral("source")).toObject();
+        check(image.value(QStringLiteral("type")).toString() == QStringLiteral("image") &&
+                  source.value(QStringLiteral("type")).toString() == QStringLiteral("base64") &&
+                  source.value(QStringLiteral("media_type")).toString() == QStringLiteral("image/png") &&
+                  source.value(QStringLiteral("data")).toString().toLatin1() == png.toBase64(),
+              "the image block carries the PNG bytes as base64 with its media type");
+
+        // Without images a conversation-only turn stays the bare prompt on stdin.
+        check(brain.turnInput(prompt, {}) == prompt.toUtf8(),
+              "conversation-only without images: stdin is the plain prompt");
+        // A classic (tool-using) brain keeps the plain-text stdin and its Read note.
+        ClaudeBrain::Options classicOpts;
+        classicOpts.configDir = tmpCfg;
+        ClaudeBrain classic(classicOpts);
+        check(classic.turnInput(QStringLiteral("hi"), {pngPath}) == QByteArray("hi"),
+              "classic brain: stdin stays plain text");
+        QDir(dir).removeRecursively();
     }
 
     if (g_failures) {

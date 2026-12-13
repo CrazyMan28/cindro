@@ -1402,6 +1402,10 @@ private:
     // the only text allowed to become user intent (empty = keep the intent).
     QHash<QString, QString> m_talkerTurnIntent;
     QString m_pendingJobDispatch;                   // job id start_job is dispatching a worker for
+    // Talker sid -> the images of the user's latest message with attachments, so
+    // start_job{attachments:true} can hand them to the worker (never a client path).
+    QHash<QString, QStringList> m_talkerImages;
+    QStringList m_pendingJobImages;                 // images start_job passes to the worker it dispatches
     // CLI coding workers (ControlServerCoding.cpp)
     struct CodingDevice {
         QJsonArray agents;            // the laptop's latest agents snapshot
@@ -2185,7 +2189,8 @@ private:
     void runBriefingWithLead(const QString &kind);
     void chiefJobEnded(const JobRow &job, const QString &state, const QString &detail);
     QString startJob(const QString &chatSid, const QString &title, const QString &instructions,
-                     const QString &hint, const QString &origin, const QString &originRef, QString *err);
+                     const QString &hint, const QString &origin, const QString &originRef, QString *err,
+                     const QStringList &images = {});
     CanonicalAction orderAction(const StandingOrder &o) const;
     void ordersTick();
     void runOrder(const StandingOrder &o, bool manual);
