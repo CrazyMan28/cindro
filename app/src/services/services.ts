@@ -12,6 +12,7 @@ import { shell } from "../copy/strings";
 import { ms } from "../design/motion";
 import type { CoreLink } from "../protocol/link/CoreLink";
 import { createQueryClient } from "../query/client";
+import { persistQueryCache, type PersistStore, restoreQueryCache } from "../query/persist";
 import { createConnectionStore, type ConnectionState } from "../store/connection";
 import { type AppState, type AppStore, createAppStore } from "../store/ingest";
 
@@ -40,6 +41,8 @@ export interface Services {
   connection: StoreApi<ConnectionState> | null;
   query: QueryClient;
   toasts: StoreApi<ToastStore>;
+  /** Stops saving the Query cache (tests; the app keeps its services for its whole life). */
+  dispose(): void;
 }
 
 /** Toasts stay as long as an Undo would (BRIEF §4). */
@@ -61,13 +64,17 @@ function createToasts(): StoreApi<ToastStore> {
   return store;
 }
 
-export function createServices(link: CoreLink | null): Services {
+/** The Query cache is restored from `persist` at once and saved to it from then on. */
+export function createServices(link: CoreLink | null, opts: { persist?: PersistStore | null } = {}): Services {
+  const query = createQueryClient();
+  const stopPersist = opts.persist ? (restoreQueryCache(query, opts.persist), persistQueryCache(query, opts.persist)) : () => undefined;
   return {
     link,
     app: createAppStore(),
     connection: link ? createConnectionStore(link) : null,
-    query: createQueryClient(),
+    query,
     toasts: createToasts(),
+    dispose: stopPersist,
   };
 }
 

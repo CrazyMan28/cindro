@@ -3,10 +3,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo } from "react";
 import type { CoreLink } from "../protocol/link/CoreLink";
 import { attachInvalidation } from "../query/invalidation";
+import { localPersistStore } from "../query/persist";
 import { createServices, seed, ServicesContext } from "./services";
 
 export function AppProvider({ link, children }: { link: CoreLink | null; children: ReactNode }) {
-  const services = useMemo(() => createServices(link), [link]);
+  const services = useMemo(() => createServices(link, { persist: localPersistStore() }), [link]);
 
   useEffect(() => {
     if (!link) return;

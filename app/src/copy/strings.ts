@@ -74,6 +74,14 @@ export const shell = {
   },
 } as const;
 
+/** How old a view restored from the saved cache is (PLAN F09). */
+export const freshness = {
+  justNow: "From just now",
+  minutes: (n: number) => `From ${String(n)} min ago`,
+  hours: (n: number) => `From ${String(n)} h ago`,
+  days: (n: number) => (n === 1 ? "From 1 day ago" : `From ${String(n)} days ago`),
+} as const;
+
 /** The places (PLAN F09): frames M1 fills in. */
 export const pages = {
   home: {

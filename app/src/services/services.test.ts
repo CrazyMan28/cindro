@@ -10,7 +10,7 @@ describe("createServices and the Query cache", () => {
     try {
       const store = memoryPersistStore();
       const before = new QueryClient();
-      const stop = persistQueryCache(before, store, { throttleMs: 10, now: () => 1 });
+      const stop = persistQueryCache(before, store, { throttleMs: 10 });
       before.setQueryData(["bots"], [{ id: "exec" }]);
       vi.advanceTimersByTime(10);
       stop();
