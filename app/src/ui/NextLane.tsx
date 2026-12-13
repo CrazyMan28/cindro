@@ -10,7 +10,7 @@ export interface LaneStep {
   fix?: Action;
 }
 
-const glyphs = { done: "✓", current: "●", next: "◌" } as const;
+const glyphs = { done: "✓", current: "●", next: "" } as const;
 const words = { done: ui.stepDone, current: ui.stepNow, next: ui.stepNext } as const;
 
 /** A checklist strip on multi-step cards; each step can carry an in-place fix. */
@@ -24,7 +24,7 @@ export function NextLane({ label, steps }: { label: string; steps: LaneStep[] })
           data-state={step.state}
           aria-current={step.state === "current" ? "step" : undefined}
         >
-          <span className={s.glyph} aria-hidden="true">
+          <span className={step.state === "next" ? s.glyphRing : s.glyph} aria-hidden="true">
             {glyphs[step.state]}
           </span>
           <span>

@@ -5,6 +5,7 @@
 export const ui = {
   thisWill: (effect: string) => `This will: ${effect}`,
   holdToConfirm: "Hold to confirm",
+  holdCountdown: (seconds: string) => `Hold · ${seconds} s`,
   waitingForFingerprint: "Waiting for your fingerprint",
   loading: "Loading",
   stillLoading: "Still loading · cindro-core is slow",

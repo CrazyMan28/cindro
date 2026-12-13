@@ -52,7 +52,7 @@ export function Skeleton({ loading, onRetry, lines = 3, children }: SkeletonProp
   return (
     <div className={s.skeleton} role="status" aria-label={ui.loading}>
       {Array.from({ length: lines }, (_, i) => (
-        <div key={i} className={s.skeletonBar} />
+        <div key={i} className={i === lines - 1 ? s.skeletonBarLast : s.skeletonBar} />
       ))}
       {slow && (
         <div className={s.note}>

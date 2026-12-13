@@ -99,10 +99,15 @@ def test_desktop_face_motion_matches_fixtures():
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-import shutil  # noqa: E402
-
 def test_design_md_new_tokens_exist():
-    """DESIGN.md §4/§7: new tokens are added to tokens.json first, never hard-coded in the app."""
+    """Pins the tokens once added here for the React app (type.display, the tap/card/hold,
+    skeleton*, doneHold and copied motion values, springs, elevation, glass).
+
+    They are dead now: the app owns its look in app/design/tokens.json and never reads this
+    file (Rule 0). Desktop QML and Android Compose don't use them either: the motion and
+    display values are emitted into Tokens.qml / DesignTokens.kt but nothing reads them, and
+    springs, elevation and glass are not emitted at all. They are kept, not deleted, until the
+    QML and Compose UI is removed (app/docs/PLAN.md M7)."""
     assert TOK["type"]["display"] == {"size": 40, "weight": 600, "tracking": -1.2, "line": 1.1}
     m = TOK["motion"]
     assert (m["skeletonDelay"], m["skeletonMin"], m["skeletonSlow"], m["doneHold"]) == (150, 300, 8000, 6000)
