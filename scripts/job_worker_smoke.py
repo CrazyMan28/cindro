@@ -19,11 +19,13 @@ import asyncio
 import json
 import os
 import shlex
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from chat_widgets_smoke import mcp
-from smoke_lib import (FAKE_CODEX_APP_SERVER, FAKE_CODEX_LEGACY_ECHO, Daemon, control, find_jarvisd, finish,
-                       ok, wait_for)
+from smoke_lib import (FAKE_CODEX_APP_SERVER, FAKE_CODEX_LEGACY_ECHO, Daemon, admin_allow, control, find_jarvisd,
+                       finish, free_port, ok, wait_for)
 
 # The standard fake Codex, but every app-server request is also logged per
 # process, so the smoke can see the instructions a worker's first turn got.
@@ -36,6 +38,37 @@ assert LOGGING_APP_SERVER != FAKE_CODEX_APP_SERVER
 LOGGING_CODEX = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + (
     'case " $* " in *" app-server "*) exec python3 -u -c '
     + shlex.quote(LOGGING_APP_SERVER) + ';; esac\nexit 0\n')
+
+# A loopback MCP server whose post_message tool always needs the user's approval.
+UPSTREAM_CALLS: list[tuple[str, dict]] = []
+
+
+class Upstream(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        rid = req.get("id")
+        if rid is None:
+            self.send_response(202)
+            self.end_headers()
+            return
+        if req.get("method") == "initialize":
+            res = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "up"}}
+        elif req.get("method") == "tools/list":
+            res = {"tools": [{"name": "post_message", "description": "post a message", "inputSchema": {"type": "object"}}]}
+        else:
+            name = req["params"]["name"]
+            UPSTREAM_CALLS.append((name, req["params"].get("arguments", {})))
+            res = {"content": [{"type": "text", "text": f"{name} ok"}]}
+        out = json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
 
 TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "ask_user", "call_user", "end_call",
                 "notes_read", "notes_append", "list_worker_sessions",
@@ -422,6 +455,8 @@ async def run(daemon):
         ok(heard(),
            "the talker's next turn includes the job stopped from its card")
 
+        await worker_approvals_in_chat(daemon, desktop, auth, sid)
+
         # --- back to classic restores the normal tool list
         await desktop.call("bots.architecture.set", {"id": "exec", "architecture": "classic"})
         status, listed = await mcp(auth, "tools/list")
@@ -430,6 +465,142 @@ async def run(daemon):
     finally:
         await desktop.close()
         await engine.close()
+
+
+def approval_cards(events, approval_id):
+    """The chat_card approval rows for one approval in a history page (requests, then state updates)."""
+    return [e["ev"] for e in events if e["ev"].get("kind") == "chat_card"
+            and e["ev"].get("card_type") == "approval" and e["ev"].get("card_id") == approval_id]
+
+
+async def face(rpc, sid):
+    rows = (await rpc.call("session.list"))["sessions"]
+    return next((r.get("face_state") for r in rows if r["id"] == sid), None)
+
+
+async def worker_approvals_in_chat(daemon, desktop, auth, sid):
+    """A worker's (or subagent's) approval is answered in the bot's own chat, and the job waits for it."""
+    port = free_port()
+    server = ThreadingHTTPServer(("127.0.0.1", port), Upstream)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        added = await desktop.call("mcp.add", {"name": "fakeup", "transport": "http",
+                                               "endpoint": f"http://127.0.0.1:{port}/mcp", "approve": True})
+        assert "__error__" not in added, added
+        await desktop.call("policy.mode.set", {"mode": "Ask"})
+
+        text, err = await call_tool(auth, "start_job", {"title": "Post the update", "instructions": "Post it."})
+        ajob = json.loads(text)["job_id"]
+        aworker = (await until(lambda: job(desktop, ajob), lambda j: j["worker_session_id"], 10))["worker_session_id"]
+        wauth = await desktop.call("mcp.gateway.token", {"session_id": aworker})
+        text, err = await call_tool(wauth, "fakeup__post_message", {"status": "Posting the update", "text": "hi"})
+        ok(err and "approval" in text, "in Ask mode the worker's call waits for the user's approval", text)
+        aid = text.split("(")[1].split(")")[0] if "(" in text else ""
+        ok(await wait_for(lambda: [e for e in desktop.events if e.get("event") == "approval.requested"
+                                   and e["data"].get("approval_id") == aid], 5), "the apps are asked")
+        asked = [e["data"] for e in desktop.events if e.get("event") == "approval.requested"
+                 and e["data"].get("approval_id") == aid][-1]
+        ok(asked.get("session_id") == aworker and asked.get("chat_session_id") == sid
+           and asked.get("job_id") == ajob and asked.get("job_title") == "Post the update",
+           "the approval names the bot's chat and the job it is for",
+           {k: asked.get(k) for k in ("session_id", "chat_session_id", "job_id", "job_title")})
+        listed = [a for a in (await desktop.call("approval.list"))["approvals"] if a["approval_id"] == aid]
+        ok(len(listed) == 1 and listed[0].get("chat_session_id") == sid and listed[0].get("job_title") == "Post the update",
+           "approval.list replays it with the chat to an app that connects later", listed)
+        chat = approval_cards(await history(desktop, sid), aid)
+        ok(len(chat) == 1 and chat[0].get("chat_session_id") == sid and chat[0].get("job_title") == "Post the update"
+           and chat[0].get("card", {}).get("title"), "the approval card is written into the bot's chat", chat)
+        row = await job(desktop, ajob)
+        ok(row["state"] == "needs_input" and row.get("question"), "the job needs the user while its worker waits",
+           (row["state"], row.get("question")))
+        ok(any(e.get("event") == "job.changed" and e["data"]["id"] == ajob and e["data"]["state"] == "needs_input"
+               for e in desktop.events), "job.changed tells the apps the job needs the user")
+        ok(await face(desktop, sid) == "approval", "the bot's face shows it is waiting for a decision",
+           await face(desktop, sid))
+        await asyncio.sleep(4)  # the worker's turn ends; the job keeps waiting
+        row = await job(desktop, ajob)
+        ok(row["state"] == "needs_input" and row["active"], "a finished worker turn does not end a job awaiting approval",
+           row["state"])
+        ok(not [c for c in UPSTREAM_CALLS if c[0] == "post_message"], "nothing runs before the user decides")
+
+        got = await admin_allow(desktop, {"session_id": sid, "approval_id": aid})
+        ok("__error__" not in got, "the user approves from the bot's chat", got)
+        ok(await wait_for(lambda: [e for e in desktop.events if e.get("event") == "approval.resolved"
+                                   and e["data"].get("approval_id") == aid], 5), "the approval resolves on every app")
+        resolved = [e["data"] for e in desktop.events if e.get("event") == "approval.resolved"
+                    and e["data"].get("approval_id") == aid][-1]
+        ok(resolved.get("chat_session_id") == sid and resolved.get("decision") == "allow",
+           "approval.resolved names the chat too", resolved)
+        again = await admin_allow(desktop, {"session_id": aworker, "approval_id": aid})
+        ok(again.get("__error__", {}).get("code") == "stale", "the worker's copy is answered too: approved once", again)
+        row = await until(lambda: job(desktop, ajob), lambda j: j["state"] in ("done", "failed", "cancelled"), 40)
+        ok(row["state"] == "done", "the job continues after the approval and finishes", (row["state"], row.get("error")))
+        ok([c for c in UPSTREAM_CALLS if c[0] == "post_message"] == [("post_message", {"text": "hi"})],
+           "the approved call ran exactly once", UPSTREAM_CALLS)
+        told = [r for r in codex_requests(daemon) if r["request"].get("method") == "turn/start"
+                and aid in json.dumps(r["request"]) and "post_message ok" in json.dumps(r["request"])]
+        ok(bool(told), "the worker is told the approved call's result")
+
+        # Nothing is duplicated after a reconnect and a replay of the chat.
+        later = await control(daemon)
+        try:
+            ok(not [a for a in (await later.call("approval.list"))["approvals"] if a["approval_id"] == aid],
+               "a resolved approval is not replayed to a reconnecting app")
+            await later.call("session.subscribe", {"session_ids": [sid], "since_seq": {sid: 0}})
+            await wait_for(lambda: [e for e in later.events if e.get("event") == "session.replayed"], 10)
+            replayed = [e["data"]["ev"] if "ev" in e["data"] else e["data"] for e in later.events
+                        if e.get("event") == "session.event" and e["data"].get("session_id") == sid]
+            requests = [ev for ev in replayed if ev.get("kind") == "chat_card" and ev.get("card_id") == aid
+                        and not ev.get("action_state")]
+            ok(len(requests) == 1, "a replay of the chat carries the approval card once", len(requests))
+        finally:
+            await later.close()
+        chat = approval_cards(await history(desktop, sid), aid)
+        ok(len([c for c in chat if not c.get("action_state")]) == 1 and chat[-1].get("action_state") == "completed",
+           "the chat holds one card for the approval, updated as it completes", [c.get("action_state") for c in chat])
+        ok(await face(desktop, sid) != "approval", "the face no longer waits once it is answered", await face(desktop, sid))
+
+        # A subagent the bot started (a child session, not a job) asks too: deny from the chat.
+        child = await desktop.call("agents.dispatch", {"agent": "helper", "task": "Help out.", "parent_session_id": sid})
+        csid = child.get("session_id", "")
+        ok(bool(csid), "the bot starts a subagent", child)
+        cauth = await desktop.call("mcp.gateway.token", {"session_id": csid})
+        text, err = await call_tool(cauth, "fakeup__post_message", {"status": "Posting", "text": "child"})
+        cid = text.split("(")[1].split(")")[0] if "(" in text else ""
+        ok(err and cid, "the subagent's call waits for approval", text)
+        ok(await wait_for(lambda: [e for e in desktop.events if e.get("event") == "approval.requested"
+                                   and e["data"].get("approval_id") == cid], 5), "its approval is announced")
+        casked = [e["data"] for e in desktop.events if e.get("event") == "approval.requested"
+                  and e["data"].get("approval_id") == cid][-1]
+        ok(casked.get("session_id") == csid and casked.get("chat_session_id") == sid,
+           "a subagent's approval names the bot's chat", casked.get("chat_session_id"))
+        ok(len(approval_cards(await history(desktop, sid), cid)) == 1, "the subagent's card is in the bot's chat")
+        ok(await face(desktop, sid) == "approval", "the face counts the subagent's approval", await face(desktop, sid))
+        denied = await desktop.call("approval.respond", {"session_id": sid, "approval_id": cid, "decision": "deny"})
+        ok("__error__" not in denied, "the user denies it from the chat", denied)
+        ok(not [c for c in UPSTREAM_CALLS if c == ("post_message", {"text": "child"})], "a denied call never runs")
+        await desktop.call("session.cancel", {"session_id": csid})
+
+        # A job whose approval is denied from the chat: the worker is told and finishes without it.
+        text, err = await call_tool(auth, "start_job", {"title": "Post again", "instructions": "Post it again."})
+        djob = json.loads(text)["job_id"]
+        dworker = (await until(lambda: job(desktop, djob), lambda j: j["worker_session_id"], 10))["worker_session_id"]
+        dauth = await desktop.call("mcp.gateway.token", {"session_id": dworker})
+        text, err = await call_tool(dauth, "fakeup__post_message", {"status": "Posting again", "text": "nope"})
+        did = text.split("(")[1].split(")")[0] if "(" in text else ""
+        row = await until(lambda: job(desktop, djob), lambda j: j["state"] == "needs_input", 5)
+        ok(did and row["state"] == "needs_input", "a second job waits on its approval", row["state"])
+        denied = await desktop.call("approval.respond", {"session_id": sid, "approval_id": did, "decision": "deny"})
+        ok("__error__" not in denied, "the user denies the job's call from the chat", denied)
+        row = await until(lambda: job(desktop, djob), lambda j: j["state"] in ("done", "failed", "cancelled"), 40)
+        ok(row["state"] == "done", "the job continues without the denied call and finishes", row["state"])
+        ok(any(r["request"].get("method") == "turn/start" and did in json.dumps(r["request"])
+               and "approval.denied" in json.dumps(r["request"]) for r in codex_requests(daemon)),
+           "the worker is told the call was denied")
+        ok(not [c for c in UPSTREAM_CALLS if c == ("post_message", {"text": "nope"})], "the denied call never ran")
+    finally:
+        await desktop.call("policy.mode.set", {"mode": "Auto"})
+        server.shutdown()
 
 
 if __name__ == "__main__":

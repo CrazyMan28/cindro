@@ -254,6 +254,9 @@ public:
     // Re-show the open daemon questions of the current session (ask_user from the
     // talker or a job worker). Idempotent: the chat skips a card it already has.
     Q_INVOKABLE void surfaceQuestions();
+    // An ask belongs to the open chat when it was raised there or, for a job
+    // worker's or helper's ask, when that chat is its chat_session_id.
+    static bool askBelongsToChat(const QString &sessionId, const QString &chatSessionId, const QString &openChat);
     // Answer a model ask_user question (writes the answer file the engine polls).
     Q_INVOKABLE void answerQuestion(const QString &id, const QString &answer);
 
@@ -1329,8 +1332,10 @@ signals:
     // files; a single explicit tag from the source of truth is more robust.
     // A daemon question was answered somewhere else, or its asker ended: drop its card.
     void questionResolved(const QString &id);
+    // `title` names the job a worker's (or helper's) card is for, shown as
+    // "For <job>" in the bot's chat; empty for the talker's own asks.
     void agentQuestion(const QString &id, const QString &question,
-                       const QStringList &options, const QString &kind);
+                       const QStringList &options, const QString &kind, const QString &title);
 
     // The model rendered a custom widget (render_widget MCP tool, file bus
     // ~/.local/share/jarvis/widgets.jsonl). `widget` = {ts, title, id, spec} with
@@ -1647,6 +1652,10 @@ private:
         QString question;
         qint64 at = 0;
         bool waitingFinger = false; // E10.06: allowed here, waiting for the phone
+        // A job worker's or helper's ask: the bot chat it shows in, and its job.
+        QString chatSessionId;
+        QString jobTitle;
+        bool transcript = false; // the chat transcript carries its card
     };
     QHash<QString, DaemonAsk> m_daemonAsks;
     // ask_user questions from the daemon (talker or job worker): id -> {session_id,
@@ -1656,6 +1665,7 @@ private:
     void noteOpenQuestion(const QJsonObject &q);
     QVariantMap m_approvalOutcomes;
     void surfaceDaemonAsk(const QJsonObject &data, bool announce = true);
+    void emitDaemonAsk(const QString &id, const DaemonAsk &ask, QStringList options);
     QHash<QString, QVariantMap> m_actions;
     QHash<QString, QVariantMap> m_inspectedActions;
     QSet<QString> m_actionInspections;

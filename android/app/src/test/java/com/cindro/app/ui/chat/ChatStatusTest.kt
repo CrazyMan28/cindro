@@ -487,4 +487,14 @@ class ChatStatusTest {
             helpers = listOf(helper("kid", title = "Find flights")))
         assertEquals("Running tests", withJob.text)
     }
+
+    // ------------------------------------------------------------ worker cards
+
+    @Test
+    fun workerCardsSayWhichJobTheyAreFor() {
+        assertEquals("For Pick a colour", forJobLabel("Pick a colour"))
+        assertEquals("For Post the update", forJobLabel("  Post the update "))
+        assertNull(forJobLabel(""))
+        assertNull(forJobLabel("   "))
+    }
 }

@@ -488,7 +488,15 @@ void ControlServer::publishApprovalExecution(const ApprovalRow &row, const QStri
                        {QStringLiteral("action_state"), state}};
     if (state == QStringLiteral("failed"))
         fields.insert(QStringLiteral("action_error"), row.executionResult.value(QStringLiteral("error")));
+    const QJsonObject link = approvalLinkFields(row.payload);
+    for (auto it = link.constBegin(); it != link.constEnd(); ++it)
+        fields.insert(it.key(), it.value());
     publishLifecycleEvent(row.sessionId, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard, fields));
+    // The bot's chat shows the same card (a job worker's or subagent's ask).
+    const QString chat = link.value(QStringLiteral("chat_session_id")).toString();
+    if (!chat.isEmpty() && chat != row.sessionId && m_store.get(chat))
+        publishLifecycleEvent(chat, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard, fields));
+    deliverJobApprovalOutcome(row, state);
 }
 
 void ControlServer::finishApprovalExecution(const QString &id, const Response &result)

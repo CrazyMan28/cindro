@@ -482,15 +482,17 @@ class ChatViewModel(
 
     /** Append a widget, or replace an existing one with the same id in place. */
     private fun showPendingApproval(card: ApprovalCardEvent) {
-        if (card.approvalId in closedCards ||
-            (card.sessionId != null && card.sessionId != liveState.value.sessionId)) return
+        // A job worker's or helper's ask shows in its bot's chat (chat_session_id);
+        // approval.respond from this chat resolves it (the daemon accepts either session).
+        if (card.approvalId in closedCards || !card.belongsTo(liveState.value.sessionId)) return
         pendingCards[card.approvalId] = card
         val existing = liveState.value.items.filterIsInstance<ChatItem.Approval>()
             .firstOrNull { it.approvalId == card.approvalId }
         if (existing?.card?.inTranscript == true) {
             upsertApproval(existing.copy(
                 card = existing.card.copy(challenge = card.challenge, choices = card.choices,
-                    actionId = card.actionId.ifBlank { existing.card.actionId }),
+                    actionId = card.actionId.ifBlank { existing.card.actionId },
+                    jobTitle = existing.card.jobTitle.ifBlank { card.jobTitle }),
                 resolved = null,
             ))
         } else if (!card.inTranscript) {
@@ -918,6 +920,9 @@ class ChatViewModel(
                             addProperty("approval_id", id)
                             addProperty("chat_transcript", true)
                             add("card", ev.obj("card"))
+                            // A job worker's or helper's card in this chat: the job it is for.
+                            for (key in listOf("chat_session_id", "job_id", "job_title"))
+                                ev.str(key)?.let { addProperty(key, it) }
                         }
                         val actionState = ev.str("action_state")
                         val previous = if (actionState != null)
@@ -928,7 +933,8 @@ class ChatViewModel(
                         val pending = pendingCards[id]
                         val card = display.copy(challenge = pending?.challenge,
                             choices = pending?.choices ?: display.choices,
-                            actionId = display.actionId.ifBlank { pending?.actionId.orEmpty() })
+                            actionId = display.actionId.ifBlank { pending?.actionId.orEmpty() },
+                            jobTitle = display.jobTitle.ifBlank { pending?.jobTitle.orEmpty() })
                         upsertApproval(ChatItem.Approval("approval-$id", id, card.why.ifBlank { card.title },
                             card.risk, resolved = if (pending == null) repo.approvalOutcomes.value[id] ?: "closed" else null, card = card,
                             action = findApprovalAction(id), actionState = actionState, actionError = ev.str("action_error")))

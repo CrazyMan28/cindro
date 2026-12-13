@@ -2476,6 +2476,14 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
   - Closing is centralised: `announceJob` closes a job's card whenever the job is not `needs_input`; `queueTalkerUserMessage` closes the talker's own card; `talkerStopped` closes it on Stop. Add new job-ending paths through `announceJob` and they close the card for free.
   - Desktop re-shows open cards with `bridge.surfaceQuestions()` after every history load (history never contains them); the chat dedupes by id. Android keeps them in `ChatUiState.questions` and replays `question.list` on every connect.
   - The file-bus `ask_user` of the computer-use engine (`ask_bus.ask`) is unchanged and still drives the desktop card for classic bots. The gateway tool and the engine tool share a name, not a path.
+- **Approvals from workers and helpers land in the bot's chat** (`docs/TALKER_WORKER.md` › Approvals from workers).
+  - Before this, an approval asked by a worker went only to the worker's session, which Simple mode hides. The job looked like it was running, its turn ended, and it finished "done" without the call ever running. Approving from the chat failed with `no_session`.
+  - `registerAsk` stamps `chat_session_id` / `job_id` / `job_title` into the approval **payload** (`approvalChatLink`), so `approval.list`, a restart and `approval.resolved` all keep them. Write the card into both transcripts with the same `card_id`, and dedupe by `card_id`. Don't open a second approval.
+  - `respondApprovalFor` must use `approvalSessionMatches` (the asker's session **or** its chat). Add any new session check the same way.
+  - Job state: `jobApprovalRaised` sets the job to `needs_input` and `jobApprovalReleased` clears it, but only if the question is still the approval's. It never clobbers an `ask_user` question. Any new path that resolves or reaps an approval must call `jobApprovalReleased` (or go through `announceApprovalResolved`), or the job stays amber forever.
+  - The worker's turn has already ended when the user answers. `publishApprovalExecution` → `deliverJobApprovalOutcome` wakes it once with the outcome as a Core event, and adds it to `m_subagentPendingWake` so that turn's end reaches `finishJobWorkerTurn`. Helpers that are not job workers get the card and the face state, but no wake.
+  - Desktop: `Bridge::askBelongsToChat` filters non-transcript asks to their chat, and `surfaceQuestions()` re-shows them when the chat opens. `agentQuestion` has a 5th `title` arg ("For <job>"). Android: `ApprovalCardEvent.belongsTo(openChat)`.
+  - Test: `scripts/job_worker_smoke.py` › `worker_approvals_in_chat` (fake loopback MCP server in Ask mode).
 
 **Desktop**
 - **Fractional `font.pixelSize` literal = app-wide segfault.**

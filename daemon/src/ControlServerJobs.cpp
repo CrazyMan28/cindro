@@ -1325,6 +1325,144 @@ void ControlServer::checkJobBudgets()
     }
 }
 
+// ---------------------------------------------------------------------------
+// Approvals from workers and subagents (docs/TALKER_WORKER.md › Approvals).
+// Simple mode hides workers, so an approval raised in a job's worker or in a
+// subagent the bot started is linked to the bot's chat: the card is written
+// there too (same id), the events name the chat, and either session may
+// answer it once. A job waits (needs_input) while its worker's ask is open.
+
+QJsonObject ControlServer::approvalChatLink(const QString &sessionId)
+{
+    if (sessionId.isEmpty())
+        return {};
+    if (m_jobs.isOpen())
+        if (const auto job = m_jobs.jobForWorker(sessionId);
+            job && job->active() && !job->chatSessionId.isEmpty() && job->chatSessionId != sessionId)
+            return {{QStringLiteral("chat_session_id"), job->chatSessionId}, {QStringLiteral("job_id"), job->id},
+                    {QStringLiteral("job_title"), job->title}};
+    const auto row = m_store.get(sessionId);
+    if (!row || row->parentSessionId.isEmpty())
+        return {};
+    // A subagent (agents.dispatch / agent_start): the top of its parent chain.
+    QString top = row->parentSessionId;
+    for (int depth = 0; depth < 8; ++depth) {
+        const auto parent = m_store.get(top);
+        if (!parent)
+            return {};
+        if (parent->parentSessionId.isEmpty() || parent->parentSessionId == top)
+            break;
+        top = parent->parentSessionId;
+    }
+    if (top == sessionId)
+        return {};
+    const QString title = Redactor::redact((row->agent.isEmpty() ? row->title : row->agent).simplified()).left(80);
+    QJsonObject link{{QStringLiteral("chat_session_id"), top}};
+    if (!title.isEmpty())
+        link.insert(QStringLiteral("job_title"), title);
+    return link;
+}
+
+QJsonObject ControlServer::approvalLinkFields(const QJsonObject &payload)
+{
+    QJsonObject link;
+    for (const auto &key : {QStringLiteral("chat_session_id"), QStringLiteral("job_id"), QStringLiteral("job_title")})
+        if (const QString value = payload.value(key).toString(); !value.isEmpty())
+            link.insert(key, value);
+    return link.contains(QStringLiteral("chat_session_id")) ? link : QJsonObject{};
+}
+
+bool ControlServer::approvalSessionMatches(const QString &approvalSession, const QJsonObject &payload,
+                                           const QString &caller)
+{
+    const QString chat = payload.value(QStringLiteral("chat_session_id")).toString();
+    return caller == approvalSession || (!chat.isEmpty() && caller == chat);
+}
+
+void ControlServer::jobApprovalRaised(const QString &approvalId, const QJsonObject &payload, const QString &question)
+{
+    const QString jobId = payload.value(QStringLiteral("job_id")).toString();
+    if (jobId.isEmpty() || !m_jobs.isOpen())
+        return;
+    const auto job = m_jobs.job(jobId);
+    if (!job || !job->active() || job->isCli())
+        return;
+    if (job->state == QStringLiteral("needs_input")) {
+        // Already waiting: on another approval of this job (keep that line), or
+        // on an ask_user question, which keeps its own card and state.
+        for (auto it = m_jobApprovalWaits.cbegin(); it != m_jobApprovalWaits.cend(); ++it)
+            if (it.value() == job->question &&
+                m_approvalLinks.value(it.key()).value(QStringLiteral("job_id")).toString() == jobId) {
+                m_jobApprovalWaits.insert(approvalId, job->question);
+                return;
+            }
+        return;
+    }
+    // The status line reads "Needs you · <what>": the ask without its policy reason.
+    QString what = question.section(QStringLiteral(" — "), 0, 0).simplified().left(200);
+    if (what.isEmpty())
+        what = QStringLiteral("An approval");
+    if (!m_jobs.setNeedsInput(jobId, what, {}))
+        return;
+    m_jobApprovalWaits.insert(approvalId, what);
+    announceJob(jobId);
+}
+
+void ControlServer::jobApprovalReleased(const QString &approvalId)
+{
+    const QJsonObject link = m_approvalLinks.take(approvalId);
+    const QString question = m_jobApprovalWaits.take(approvalId);
+    const QString jobId = link.value(QStringLiteral("job_id")).toString();
+    if (jobId.isEmpty() || question.isEmpty() || !m_jobs.isOpen())
+        return;
+    for (auto it = m_jobApprovalWaits.cbegin(); it != m_jobApprovalWaits.cend(); ++it)
+        if (m_approvalLinks.value(it.key()).value(QStringLiteral("job_id")).toString() == jobId)
+            return; // another of its worker's asks is still open
+    const auto job = m_jobs.job(jobId);
+    if (!job || !job->active() || job->state != QStringLiteral("needs_input") || job->question != question)
+        return;
+    m_jobs.clearNeedsInput(jobId);
+    announceJob(jobId);
+}
+
+// An approval Core runs itself (a gateway call: action_execution) has
+// settled. The worker ended its turn waiting for it, so its outcome is the
+// worker's next turn; a turn still running gets it queued behind.
+void ControlServer::deliverJobApprovalOutcome(const ApprovalRow &row, const QString &state)
+{
+    static const QSet<QString> settled{QStringLiteral("completed"), QStringLiteral("failed"),
+        QStringLiteral("denied"), QStringLiteral("expired"), QStringLiteral("cancelled")};
+    const QString jobId = row.payload.value(QStringLiteral("job_id")).toString();
+    if (!settled.contains(state) || jobId.isEmpty() || !m_jobs.isOpen() || m_jobApprovalOutcomes.contains(row.id))
+        return;
+    const auto job = m_jobs.job(jobId);
+    if (!job || !job->active() || job->workerSessionId != row.sessionId)
+        return;
+    jobApprovalReleased(row.id);
+    m_jobApprovalOutcomes.insert(row.id);
+    QJsonObject event{{QStringLiteral("event"), QStringLiteral("approval.") + state},
+                      {QStringLiteral("approval_id"), row.id},
+                      {QStringLiteral("tool"), row.payload.value(QStringLiteral("action_execution")).toObject()
+                                                   .value(QStringLiteral("tool"))},
+                      {QStringLiteral("provenance"), QStringLiteral("cindro_core")}};
+    if (state == QStringLiteral("completed"))
+        event.insert(QStringLiteral("result"), QJsonObject{{QStringLiteral("output"),
+            row.executionResult.value(QStringLiteral("output")).toString().left(2500)}});
+    else if (state == QStringLiteral("failed"))
+        event.insert(QStringLiteral("error"),
+                     Redactor::redact(row.executionResult.value(QStringLiteral("error")).toString()).left(400));
+    else
+        event.insert(QStringLiteral("next_step"), state == QStringLiteral("denied")
+            ? QStringLiteral("The user denied this call. Do not retry it; finish the job without it or say what is missing.")
+            : QStringLiteral("This approval is no longer valid. Ask again only if the job still needs it."));
+    ActorScope actor(this, QStringLiteral("daemon"));
+    // The finished-turn hook must fire again for this turn.
+    m_subagentPendingWake.insert(job->workerSessionId, job->chatSessionId);
+    QString error;
+    if (!sendToSession(job->workerSessionId, coreEventPrompt({event}), {}, &error, QStringLiteral("event")))
+        qWarning("jarvisd: job %s approval outcome not delivered: %s", qPrintable(jobId), qPrintable(error));
+}
+
 Response ControlServer::dispatchJobs(const Request &req)
 {
     const QJsonObject p = req.params;

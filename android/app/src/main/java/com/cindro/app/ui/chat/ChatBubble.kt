@@ -834,6 +834,10 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                     color = riskColor,
                 )
             }
+            item.card?.jobTitle?.let(::forJobLabel)?.let {
+                Text(it, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
             Spacer(Modifier.height(6.dp))
             val card = item.card
             if (action != null) {

@@ -2285,6 +2285,21 @@ public:
     void talkerStopped(const QString &sid);
     // The talker's tool cap: end only the talker's current turn.
     void interruptTalkerTurn(const QString &sid);
+    // Approvals of job workers and subagents land in the bot's chat
+    // (docs/TALKER_WORKER.md › Approvals from workers). The link
+    // {chat_session_id, job_id?, job_title} rides in the approval payload.
+    QJsonObject approvalChatLink(const QString &sessionId);
+    static QJsonObject approvalLinkFields(const QJsonObject &payload);
+    static bool approvalSessionMatches(const QString &approvalSession, const QJsonObject &payload,
+                                       const QString &caller);
+    void jobApprovalRaised(const QString &approvalId, const QJsonObject &payload, const QString &question);
+    void jobApprovalReleased(const QString &approvalId);
+    void deliverJobApprovalOutcome(const ApprovalRow &row, const QString &state);
+    QHash<QString, QJsonObject> m_approvalLinks; // pending approval id -> its chat link
+    QHash<QString, QString> m_jobApprovalWaits;   // approval id -> the needs_input question it set on its job
+    QSet<QString> m_jobApprovalOutcomes;          // approval ids whose outcome a worker already got
+    // The source-marked prompt of a Core event delivery (shared with sendStructuredTurn).
+    static QString coreEventPrompt(const QJsonArray &events);
     int retryTalkerEvents(const QString &sid, const QList<qint64> &ids);
     // E21.02: the first-run conversation's resumable state (ControlServerOnboarding.cpp)
     static bool isOnboardingMethod(const QString &m);

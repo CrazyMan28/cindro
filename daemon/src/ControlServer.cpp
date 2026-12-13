@@ -5937,7 +5937,8 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
             || pendingPayload.contains(QStringLiteral("action_execution"))))
             return fail(QStringLiteral("emergency_stopped"), QStringLiteral("Resume Cindro before applying this approval."));
         if (auto pend = m_pendingApprovals.constFind(approvalId);
-            pend != m_pendingApprovals.constEnd() && !sessionId.isEmpty() && pend->sessionId != sessionId
+            pend != m_pendingApprovals.constEnd() && !sessionId.isEmpty() &&
+            !approvalSessionMatches(pend->sessionId, pend->payload, sessionId)
             && !approvalId.startsWith(QStringLiteral("ask-")) && !approvalId.startsWith(QStringLiteral("plan-"))
             && !approvalId.startsWith(QStringLiteral("install-")))
             return fail(QStringLiteral("no_session"), QStringLiteral("no pending approval matches this id/session"));
@@ -5972,7 +5973,7 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                         QStringLiteral("no pending approval matches this id/session"));
         }
         if ((it->expiresAt != 0 && now > it->expiresAt) ||
-            (!sessionId.isEmpty() && it->sessionId != sessionId))
+            (!sessionId.isEmpty() && !approvalSessionMatches(it->sessionId, it->payload, sessionId)))
             return fail(QStringLiteral("no_session"),
                         QStringLiteral("no pending approval matches this id/session"));
         if (decision != QStringLiteral("allow") && decision != QStringLiteral("always") &&
@@ -7066,6 +7067,7 @@ void ControlServer::reapResolvedApprovals()
                     {QStringLiteral("session_id"), it->sessionId}, {QStringLiteral("decision"), ra.decision}});
             }
             it = m_pendingApprovals.erase(it);
+            jobApprovalReleased(approvalId);
             if (m_actions.byApproval(approvalId))
                 announceApprovalResolved({{QStringLiteral("approval_id"), approvalId},
                     {QStringLiteral("session_id"), ra.sessionId}, {QStringLiteral("decision"), ra.decision}});
@@ -7103,6 +7105,11 @@ QString ControlServer::registerAsk(const QString &kind, const QString &askKind,
         binding.insert(QStringLiteral("intent_id"), effectiveIntent(sessionId).intentId);
         pa.payload.insert(QStringLiteral("binding"), binding);
     }
+    // A job worker's or subagent's ask is shown and answered in the bot's chat.
+    const QJsonObject chatLink = approvalChatLink(sessionId);
+    for (auto it = chatLink.constBegin(); it != chatLink.constEnd(); ++it)
+        pa.payload.insert(it.key(), it.value());
+    const QString chatSid = chatLink.value(QStringLiteral("chat_session_id")).toString();
     if (managed) {
         managed->approvalId = id;
         managed->expiresAt = pa.expiresAt;
@@ -7159,17 +7166,27 @@ QString ControlServer::registerAsk(const QString &kind, const QString &askKind,
         else if (pa.payload.value(QStringLiteral("action_execution")).toObject().value(QStringLiteral("tool"))
                      .toString().startsWith(QStringLiteral("native__schedule_")))
             display.insert(QStringLiteral("detail"), source.value(QStringLiteral("detail")));
-        if (publishLifecycleEvent(sessionId, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard,
-            {{QStringLiteral("card_id"), id}, {QStringLiteral("card_type"), QStringLiteral("approval")},
-             {QStringLiteral("card"), display}})) < 0) {
+        QJsonObject cardFields{{QStringLiteral("card_id"), id}, {QStringLiteral("card_type"), QStringLiteral("approval")},
+                               {QStringLiteral("card"), display}};
+        for (auto it = chatLink.constBegin(); it != chatLink.constEnd(); ++it)
+            cardFields.insert(it.key(), it.value());
+        if (publishLifecycleEvent(sessionId, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard, cardFields)) < 0) {
             m_approvalStore.resolve(id, QStringLiteral("deny"), QStringLiteral("daemon"),
                                     QStringLiteral("Could not persist the approval card."));
             return {};
         }
         m_cardPresentedThisTurn.insert(sessionId);
+        // The same card (same id, so apps and replays merge it) in the bot's own
+        // chat: Simple mode hides workers, so this is where the user sees it.
+        if (!chatSid.isEmpty() &&
+            publishLifecycleEvent(chatSid, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard, cardFields)) < 0)
+            qWarning("jarvisd: approval %s card not written to chat %s", qPrintable(id), qPrintable(chatSid));
     }
     m_pendingApprovals.insert(id, pa);
+    if (!chatSid.isEmpty())
+        m_approvalLinks.insert(id, chatLink);
     broadcastAdminEvent(QStringLiteral("approval.requested"), pendingAskJson(id, pa));
+    jobApprovalRaised(id, pa.payload, question);
     return id;
 }
 
@@ -7191,6 +7208,10 @@ QJsonObject ControlServer::pendingAskJson(const QString &id, const PendingApprov
         o.insert(QStringLiteral("action_id"), pa.payload.value(QStringLiteral("managed_action_id")));
     if (pa.payload.value(QStringLiteral("chat_transcript")).toBool())
         o.insert(QStringLiteral("chat_transcript"), true);
+    // A worker's or subagent's ask: the bot chat that shows it (and the job).
+    const QJsonObject link = approvalLinkFields(pa.payload);
+    for (auto it = link.constBegin(); it != link.constEnd(); ++it)
+        o.insert(it.key(), it.value());
     // E10.04: what the phone signs.
     o.insert(QStringLiteral("challenge"),
              const_cast<ControlServer *>(this)->challengeFor(id).toJson());
@@ -7302,8 +7323,20 @@ Response ControlServer::eventsSinceResponse(const Request &req)
 
 // E05.03: one place that announces a resolution — desktop admin clients, every
 // authed device (approvalResolved -> DeviceServer), and the global event log.
-void ControlServer::announceApprovalResolved(const QJsonObject &ev)
+void ControlServer::announceApprovalResolved(const QJsonObject &resolved)
 {
+    // A worker's or subagent's ask closes in the bot's chat too, and its job
+    // no longer waits on the user.
+    QJsonObject ev = resolved;
+    const QString resolvedId = ev.value(QStringLiteral("approval_id")).toString();
+    QJsonObject link = m_approvalLinks.value(resolvedId);
+    if (link.isEmpty() && m_approvalStore.isOpen())
+        if (const auto row = m_approvalStore.get(resolvedId))
+            link = approvalLinkFields(row->payload);
+    for (auto it = link.constBegin(); it != link.constEnd(); ++it)
+        if (!ev.contains(it.key()))
+            ev.insert(it.key(), it.value());
+    jobApprovalReleased(resolvedId);
     onPhoneCallApprovalResolved(ev); // a bot's call waiting for the user's OK
     if (const auto action = m_actions.byApproval(ev.value(QStringLiteral("approval_id")).toString())) {
         publishAction(*action);
@@ -7349,6 +7382,8 @@ void ControlServer::restorePersistedApprovals()
         pa.risk = row.risk;
         pa.payload = row.payload;
         m_pendingApprovals.insert(row.id, pa);
+        if (const auto link = approvalLinkFields(row.payload); !link.isEmpty())
+            m_approvalLinks.insert(row.id, link);
         ++restored;
     }
     for (const ApprovalRow &row : m_approvalStore.resolvedSince(now - 10 * 60 * 1000)) {
@@ -15950,8 +15985,10 @@ QString ControlServer::faceStateFor(const QString &sessionId, qint64 nowMs) cons
     // The daemon is answering, so the bot is reachable; offline is the
     // client's call (lost connection / device unreachable).
     sig.available = true;
+    // Its own asks, and those of its job workers and subagents (shown in this chat).
     for (auto it = m_pendingApprovals.cbegin(); it != m_pendingApprovals.cend(); ++it) {
-        if (it->sessionId == sessionId && it->expiresAt > nowMs) {
+        if ((it->sessionId == sessionId ||
+             it->payload.value(QStringLiteral("chat_session_id")).toString() == sessionId) && it->expiresAt > nowMs) {
             sig.decisionPending = true;
             break;
         }

@@ -2,6 +2,8 @@ package com.cindro.app.protocol
 
 import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -37,5 +39,29 @@ class ApprovalCardTest {
         assertEquals(listOf("once", "deny"), d.choices)
         assertNull(parse("""{"event":"approval.resolved","data":{"approval_id":"a"}}"""))
         assertNull(parse("""{"event":"approval.requested","data":{}}"""))
+    }
+
+    /** A job worker's or helper's approval carries the bot chat it shows in (docs/TALKER_WORKER.md). */
+    @Test
+    fun workerApprovalCarriesItsChatAndJob() {
+        val c = parse(
+            """{"event":"approval.requested","data":{"approval_id":"ask-9","session_id":"worker-a",
+              "chat_session_id":"chat-a","job_id":"job_1","job_title":"Post the update","question":"q",
+              "card":{"title":"Post it","choices":["once","deny"]}}}""",
+        )!!
+        assertEquals("chat-a", c.chatSessionId)
+        assertEquals("job_1", c.jobId)
+        assertEquals("Post the update", c.jobTitle)
+        assertTrue(c.belongsTo("chat-a"))    // the bot's chat shows it
+        assertTrue(c.belongsTo("worker-a"))  // so does the worker's own session
+        assertFalse(c.belongsTo("chat-b"))   // never another bot's chat
+        assertFalse(c.belongsTo(null))
+        val plain = parse("""{"event":"approval.requested","data":{"approval_id":"a","session_id":"s1"}}""")!!
+        assertNull(plain.chatSessionId)
+        assertEquals("", plain.jobTitle)
+        assertTrue(plain.belongsTo("s1"))
+        assertFalse(plain.belongsTo("s2"))
+        val global = parse("""{"event":"approval.requested","data":{"approval_id":"g"}}""")!!
+        assertTrue(global.belongsTo("s2"))   // no session: shown in any open chat
     }
 }

@@ -1346,7 +1346,8 @@ Item {
         // "Request Changes" option labels independently in both this file and
         // ChatDelegate.qml; a single explicit tag from the source of truth is
         // more robust against a future relabeling.
-        function onAgentQuestion(id, question, options, kind) {
+        // `title` is the job a worker's or helper's card is for ("For <job>").
+        function onAgentQuestion(id, question, options, kind, title) {
             // Idempotent: a re-surfaced daemon question (reconnect, history reload)
             // must not stack a second card.
             for (var qi = 0; qi < chatModel.count; qi++) {
@@ -1357,7 +1358,7 @@ Item {
             chatModel.append({
                 "kind": "question", "role": "system",
                 "text": JSON.stringify({ "q": question, "options": options || [],
-                                         "kind": kind || "" }),
+                                         "kind": kind || "", "for": title || "" }),
                 "callId": "", "toolName": "", "approvalId": id, "risk": "", "ok": true,
                 "streaming": false
             })
