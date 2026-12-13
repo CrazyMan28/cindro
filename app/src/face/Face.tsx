@@ -5,9 +5,9 @@
  * from effects; a trick's expression swap is a data attribute set directly on the SVG. Reduced
  * motion (OS or Cindro setting), tiny faces and offline faces hold a still pose.
  *
- * Headroom: hop and bigjump lift the body about 12% of the face's size above its box (and the
- * badge and thinking dots sit in the viewBox padding). The SVG overflows visibly, so give a face
- * that much free space above it, or wrap it in padding.
+ * Headroom: hop lifts the body about 10% of the face's size above its box and bigjump about 14%
+ * (the badge and thinking dots sit in the viewBox padding). The SVG overflows visibly, so give a
+ * face that much free space above it (or wrap it in padding) where it must not overlap.
  */
 import { useCallback, useEffect, useId, useImperativeHandle, useRef, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import * as s from "./face.css";
