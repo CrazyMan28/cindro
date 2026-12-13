@@ -4,6 +4,9 @@
  *
  * Only names Core really sends are listed (daemon/src: broadcastAdminEvent, plus the
  * `ui.manifest.changed` and `tui.layout.changed` frames ControlServer builds directly).
+ *
+ * `job.changed` is not listed: it fires on every status line, and the store's jobs slice
+ * (store/ingest.ts) carries the row itself. A jobs query (history) refetches on reconnect.
  */
 import type { QueryClient } from "@tanstack/react-query";
 import type { CoreEvent, LinkState } from "../protocol/link/CoreLink";
@@ -23,7 +26,6 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "workspace.changed": ["workspace"],
   "workspace.roots.changed": ["workspace"],
   "workspace.folders.changed": ["workspace"],
-  "job.changed": ["jobs"],
   "coding.changed": ["coding"],
   "desktop.changed": ["desktop"],
   "onboarding.changed": ["onboarding"],
@@ -38,13 +40,15 @@ export function invalidationFor(event: string): readonly (readonly string[])[] {
 }
 
 interface EventSource {
+  readonly state: LinkState;
   onEvent(fn: (e: CoreEvent) => void): () => void;
   onState(fn: (s: LinkState) => void): () => void;
 }
 
 /** Wire a link to a query client; returns the stop function. */
 export function attachInvalidation(link: EventSource, client: QueryClient): () => void {
-  let everConnected = false;
+  // onState does not replay the current state: a link already connected counts as the first connect.
+  let everConnected = link.state === "connected";
   let dropped = false;
   const offEvent = link.onEvent((e) => {
     for (const queryKey of invalidationFor(e.event)) void client.invalidateQueries({ queryKey });
