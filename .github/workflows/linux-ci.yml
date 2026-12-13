@@ -127,7 +127,10 @@ jobs:
           python3 scripts/onboarding_pair_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/native_capabilities_smoke.py --jarvisd build/daemon/jarvisd
           # A sandboxed worker's signed write survives a Core restart, then reports to its parent.
-          python3 scripts/managed_worker_smoke.py --jarvisd build/daemon/jarvisd
+          # The worker runs under bubblewrap: container root has no CAP_SYS_ADMIN, so
+          # Core's sandbox probe fails and the worker fails closed. Run as the user
+          # verified above, like the other sandboxed-worker smokes.
+          runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/managed_worker_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/action_continuation_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/connector_actions_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/mcp_gateway_smoke.py --jarvisd build/daemon/jarvisd
@@ -197,8 +200,9 @@ jobs:
           python3 scripts/operator_gate_async_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/approval_binding_smoke.py --jarvisd build/daemon/jarvisd
           # Emergency stop from the phone kills hung providers (a codex app-server that
-          # never answers), denies pending asks, and survives a restart.
-          python3 scripts/emergency_stop_smoke.py --jarvisd build/daemon/jarvisd
+          # never answers), denies pending asks, and survives a restart. Its E44.05 hook
+          # check needs the bubblewrap hook sandbox, which container root cannot create.
+          runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/emergency_stop_smoke.py --jarvisd build/daemon/jarvisd
 
       - name: Security interface rendering, layouts and interactions
         env:
