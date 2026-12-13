@@ -76,9 +76,13 @@ app/
                      security) connection.ts (F06) clock.ts reminders.ts view.ts
                      selectors/activity.ts (selectActivity) selectors/security.ts
                      (later units add their slices: see §5.1)
-    query/           client.ts keys.ts invalidation.ts (event → query keys)
-    routes/          __root.tsx home.tsx bots.tsx bots.$botId.tsx stage.$kind.tsx inbox.$segment.tsx
-    shell/           Spine TabBar TitleBar NowPill NowSheet ActivityRail Lens Toaster StopButton ModeChip
+    query/           client.ts keys.ts invalidation.ts (event → query keys) persist.ts (F09)
+    routes/          router.tsx (code-based routes, F09) search.ts (params and fallbacks) pages.tsx
+    shell/           Shell TopBar BottomBar (+ the compact strip) NavLinks AskBar ConnectionPill
+                     LivePill NowPill StopButton CindroFace (+ the Cindro sheet) Toaster layers
+                     layerStack MotionRoot useReducedMotion hooks layout.ts shell.css.ts (F09)
+    services/        services.ts (stores, toasts and the hooks components use) AppProvider.tsx
+                     linkFactory.ts (TauriLink, or the VITE_DEV_LINK WsLink) (F09)
     screens/         wake/ connect/ home/ bots/ chat/ panel/ stage/ inbox/ call/ voice/ settings/ overlays/
     cards/           registry.ts NoticeCard ApprovalCard QuestionCard JobCard PlanCard TodoCard
                      SetupCard/* SecureFieldCard ConnectorCard DeviceCodeCard FileOfferCard DiffCard ...
@@ -312,7 +316,7 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
 
 - Used for request/response reads that are not event streams: settings panels, lists (`mcp.list`, `memory.search`, `skills.list`…), `models.overview`, `devices.overview`, `home.summary`.
 - `query/invalidation.ts` maps events to keys (for example `devices.changed` → `['devices']`, `policy.changed` → `['policy']`, `ui.manifest.changed` → `['manifest']`). Events win; there is no polling while connected. Refetch on reconnect (seeded from `link.state`, so a link already connected at attach counts as the first connect). `job.changed` invalidates no query: it fires on every status line and the jobs slice carries the row. (F08: the map lists only names Core sends — `broadcastAdminEvent` plus the `ui.manifest.changed` and `tui.layout.changed` frames ControlServer builds directly — and a test pins that.)
-- **Cache persistence:** the Query cache is persisted (Tauri store) for the "From 3 min ago" offline views. The persister excludes the vault, secrets and Activity record.
+- **Cache persistence (F09, `query/persist.ts`):** the Query cache is saved (throttled, 1 s) to the webview's own storage, which in the Tauri app lives in the app's data folder, and restored at start for the "From 3 min ago" offline views (`fromAgo` reads each query's `dataUpdatedAt`). The `vault`, `secrets`, `auth` and `activity` roots are never written and never restored. A save older than 7 days, from another version or unreadable is dropped.
 - **Mutations:** optimistic only for the low-risk set (DESIGN.md §8.2). Rollback triggers the shake-back.
 
 ### 5.3 Routing (TanStack Router)
@@ -320,16 +324,20 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
 | Path | Screen |
 |---|---|
 | `/` → `/home` | Home |
-| `/bots` | Bots index |
-| `/bots/$botId` | Chat (the bot's standing session) |
-| `/bots/$botId/s/$sessionId` | Subagent / child chat (breadcrumb) |
-| `/bots/$botId/stage/$kind` | Stage (computer, app, code, browser, canvas, replay) |
-| `/inbox/$segment` | Inbox (needs-you, updates, messages) |
-| `/onboarding` | Executive chat in Stage mode (nav hidden) |
-| `/connect` | W1 |
-| Search params | `?settings=<section>/<panel>`, `?lens=<q>`, `?panel=activity|tasks|library`, `?card=<id>` (scroll + pulse) |
+| `/team` | Team (the bots) |
+| `/team/$botId` | The bot's page: its standing chat |
+| `/team/$botId/s/$sessionId` | A child chat |
+| `/team/$botId/task/$kind` | Task screen (computer, app, code, browser, canvas, replay); another kind goes to the bot's page |
+| `/inbox` → `/inbox/needs-you` | Inbox (needs-you, updates, messages); another segment goes to needs-you |
+| `/setup` | The setup chat (bars hidden) |
+| `/connect` | Pair with Cindro Core |
+| any other path | → `/home` |
+| Search params | `?sheet=you|connected|safety|about` (the Cindro sheet, which replaces Settings), `?ask=` (≤ 500 chars), `?panel=`, `?card=<id>` (scroll + pulse), and from deep links `?unlock=`, `?voice=1`, `?preview=`. Unknown values are dropped (`routes/search.ts`); overlays live in the URL so Back closes them. |
 
-- **Deep links:** `cindro://chat/<sid>`, `/bot/<id>`, `/unlock/<challenge>`, `/voice`, `/preview/<id>` are mapped by `native/deepLinks.ts`. On Android a launch whose referrer is another app is ignored.
+(F09 follows ui/BRIEF.md §3: Home · Team · Inbox in a top bar on desktop and a bottom bar on compact, no Spine, no Settings tab.)
+
+- **Deep links:** `cindro://chat/<sid>`, `/bot/<id>`, `/unlock/<challenge>`, `/voice`, `/preview/<id>` are mapped by `native/deepLinks.ts` (`mapDeepLink`: ids `[A-Za-z0-9_.:-]` ≤ 128; `%`, `..`, extra segments, other schemes and `settings` are refused; a chat link resolves through the stores to the bot page or the child chat). On Android a launch whose referrer is another app is ignored. Native delivery of the URL is N/A-unit work.
+- **The link in a browser build (F09, `services/linkFactory.ts`):** Tauri always gets TauriLink. A browser build has no link, except a `VITE_DEV_LINK=1` build (dev and the e2e build, never release), which reads `#core=<ws url>&key=<key>` once (ws/wss to loopback only), wipes it from the address bar at once, and opens a WsLink. Its preview CSP adds `ws://127.0.0.1:*` and `ws://localhost:*` (`browserCsp(…, {devLink:true})`).
 - **Android back:** integrated with the router, with predictive back feeding the Motion shared-element progress.
 
 ---
