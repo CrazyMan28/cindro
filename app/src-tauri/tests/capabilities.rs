@@ -46,7 +46,8 @@ fn the_main_window_is_granted_exactly_the_link_commands() {
 }
 
 /// Every command `generate_handler!` registers is declared in build.rs and granted to the main
-/// window, and nothing else is: the three lists cannot drift apart (F05 adds device commands).
+/// window, and nothing else is: the three lists cannot drift apart (F05 adds device commands, F06
+/// the outbox ones).
 #[test]
 fn handler_build_manifest_and_capability_list_the_same_commands() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -101,6 +102,12 @@ fn handler_build_manifest_and_capability_list_the_same_commands() {
         "device_connect",
         "device_call",
         "device_close",
+        // F06: the outbox and the window's watched sessions.
+        "link_send",
+        "link_watch",
+        "link_outbox",
+        "link_outbox_retry",
+        "link_outbox_discard",
     ] {
         assert!(handled.iter().any(|h| h == c), "{c} is registered");
     }
