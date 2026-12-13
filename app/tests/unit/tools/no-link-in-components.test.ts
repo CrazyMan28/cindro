@@ -29,7 +29,7 @@ tester.run("cindro/no-link-in-components", rule, {
     { code: 'import { FakeLink } from "../../protocol/link/FakeLink";', filename: "/repo/app/src/routes/chat.tsx", errors: [{ messageId: "link" }] },
     { code: "const r = fetch('/x');", filename: "/repo/app/src/ui/Thing.tsx", errors: [{ messageId: "network" }] },
     { code: "const w = new WebSocket('ws://x');", filename: "/repo/app/src/screens/Home.tsx", errors: [{ messageId: "network" }] },
-    { code: "link.callRaw('ping', {});", filename: "/repo/app/src/ui/Thing.tsx", errors: [{ messageId: "call" }] },
-    { code: "props.link.call('ping', {});", filename: "C:\\repo\\app\\src\\ui\\Thing.tsx", errors: [{ messageId: "call" }] },
+    { code: "link.callRaw('ping', {});", filename: "/repo/app/src/ui/Thing.tsx", errors: [{ messageId: "network" }] },
+    { code: "props.link.call('ping', {});", filename: "C:\\repo\\app\\src\\ui\\Thing.tsx", errors: [{ messageId: "network" }] },
   ],
 });

@@ -26,7 +26,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+toml = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
 tokio-tungstenite = "0.29"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 ed25519-dalek = "2"
@@ -35,6 +36,28 @@ base64 = "0.22"
 getrandom = "0.3"
 # Seed copies are wiped on drop.
 zeroize = "1"
+# F11: the app config dir before Tauri is up (hotkey.json), as Tauri's app_config_dir() finds it.
+dirs = "7"
+
+# F11 single instance on Linux: flock, umask and getuid.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# F11 single instance on Windows: the instance mutex, the named pipe and its user-only DACL
+# (Security, Security_Authorization), the server's session and user (RemoteDesktop,
+# Threading), LocalAppData as Qt finds it (UI_Shell, System_Com) and AllowSetForegroundWindow.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Com",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # The device seed lives in the OS keychain on desktop: Secret Service on Linux,
 # Credential Manager on Windows. Android keeps it in the Keystore (M5).
@@ -44,10 +67,16 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "wi
 [features]
 # Live tests against a real jarvisd (tests/contract.rs); CI's app-contract job runs them.
 contract = []
+# Live desktop tests that launch the real binary (tests/desktop_live.rs); need a display.
+desktop-live = []
 
 [[test]]
 name = "contract"
 required-features = ["contract"]
+
+[[test]]
+name = "desktop_live"
+required-features = ["desktop-live"]
 
 [profile.release]
 codegen-units = 1

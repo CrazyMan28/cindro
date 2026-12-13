@@ -33,12 +33,19 @@ describe("package.json: verify matches CI", () => {
       "bun run typecheck",
       "bun run test:unit",
       "bun run test:contract",
+      "bun run test:contract:rust",
       "bun run test:browser",
       "bun run lint:rust",
       "bun run test:rust",
       "bun run verify:android",
     ]);
     expect(pkg.scripts["verify:android"]).toBe("bun tools/verify-android.ts");
+  });
+
+  it("runs the Rust contract twin against live jarvisd as its own script, like CI's app-contract", () => {
+    expect(pkg.scripts["test:contract:rust"]).toBe(
+      "cargo test --manifest-path src-tauri/Cargo.toml --locked --features contract --test contract",
+    );
   });
 
   it("measures coverage in the unit layer with an exactly pinned provider", () => {
@@ -107,6 +114,7 @@ describe("src-tauri", () => {
     type Preview = {
       productName?: string;
       mainBinaryName?: string;
+      identifier?: string;
       bundle?: { windows?: { nsis?: { startMenuFolder?: string } } };
     };
     const preview = readJson("src-tauri/tauri.preview.conf.json") as Preview;
@@ -118,6 +126,9 @@ describe("src-tauri", () => {
     expect(preview.productName).toBe("Cindro Preview");
     expect(preview.mainBinaryName).toBe("cindro-preview");
     expect(preview.bundle?.windows?.nsis?.startMenuFolder).toBe("Cindro Preview");
+    // Its own identifier: the single-instance endpoint follows it (cindro-preview, not the Qt
+    // app's cindro-sidebar), and so do its config and data dirs.
+    expect(preview.identifier).toBe("com.cindro.preview");
   });
 });
 

@@ -204,7 +204,7 @@ Sim.inventory = {
   {"id":"N.chrome-extension-guide","title":"Add the Chrome/Edge extension","platforms":"W L","where":{"screen":"pair-sheet","how":"Browser tab: Open extensions page (address copied), Open the extension folder, paste the one-time code."}},
   {"id":"N.window-modes-linux","title":"Float and Dock (layer-shell)","platforms":"L","where":{"screen":"dock","how":"Same Float / Dock layout as on Windows (Linux docks as a side panel)."}},
   {"id":"N.window-modes-windows","title":"Placement, dock to edge, hide","platforms":"W","where":{"screen":"dock","how":"Window menu: Dock right / Float / Hide; size and position are remembered."}},
-  {"id":"N.single-instance-linux","title":"Single instance (Linux)","platforms":"L","where":{"screen":"win-desktop","how":"Click the launcher again: the running window toggles instead of a second copy opening."}},
+  {"id":"N.single-instance-linux","title":"Single instance (Linux)","platforms":"L","where":{"screen":"win-desktop","how":"Click the launcher again: the running window comes forward instead of a second copy opening. The --toggle keybind (Sway, KDE) shows or hides it."}},
   {"id":"N.single-instance-windows","title":"Single instance (Windows)","platforms":"W","where":{"screen":"win-desktop","how":"Click the Start shortcut while Cindro runs: the existing window comes forward."}},
   {"id":"N.global-hotkey","title":"Global hotkey","platforms":"W L","where":{"screen":"summon-bar","how":"Press Win+Space (sim button): the summon bar appears over any app; Change shortcut offers Ctrl+Alt+J."}},
   {"id":"N.tray-icon","title":"Tray icon","platforms":"W","where":{"screen":"win-tray-menu","how":"Hover the tray icon for the top activity line; right-click for the menu."}},

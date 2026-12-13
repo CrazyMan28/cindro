@@ -4230,7 +4230,7 @@
    "platforms": "L",
    "where": {
     "screen": "win-desktop",
-    "how": "Click the launcher again: the running window toggles instead of a second copy opening."
+    "how": "Click the launcher again: the running window comes forward instead of a second copy opening. The --toggle keybind (Sway, KDE) shows or hides it."
    }
   },
   {
