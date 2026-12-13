@@ -22,3 +22,25 @@ export const ui = {
   askCindro: "Ask Cindro instead",
   askCindroPrefill: (panel: string) => `Help me with ${panel}: `,
 } as const;
+
+/** Contract A error codes in plain words, with the one fix the user can take (FEATURES X3). */
+export const errors = {
+  forbidden: { title: "This app needs Cindro's admin key", fix: "Repair" },
+  bad_request: { title: "Cindro Core couldn't read that request" },
+  unknown_method: { title: "Cindro Core is older than this app", fix: "Update Cindro Core" },
+  not_found: { title: "That isn't there any more" },
+  unavailable: { title: "Cindro Core is restarting", fix: "Retry" },
+  no_session: { title: "That chat isn't open any more" },
+  stale: { title: "Something changed meanwhile", fix: "Refresh" },
+  in_progress: { title: "Still working on it" },
+  proof_required: { title: "Confirm it's you first", fix: "Confirm" },
+  bad_proof: { title: "That confirmation didn't match", fix: "Try again" },
+  bad_pin: { title: "That PIN isn't right", fix: "Try again" },
+  locked_out: { title: "Too many tries · wait a moment" },
+  independent_authorization_required: { title: "This needs a second way to confirm", fix: "Set a recovery PIN" },
+  channel_not_allowed: { title: "This device can't do that" },
+  emergency_stop: { title: "Everything is stopped", fix: "Resume" },
+  timeout: { title: "Cindro Core didn't answer", fix: "Retry" },
+  offline: { title: "Connect to Cindro Core first", fix: "Retry" },
+  unknown: { title: "Something went wrong", fix: "Retry" },
+} as const;

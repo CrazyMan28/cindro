@@ -1,9 +1,14 @@
 //! Cindro app shell (Tauri 2) for Windows, Linux and Android.
 //!
-//! F01 scope: the Tauri builder, the main window and a display-free `--selftest`.
-//! The connection (CoreLink), launch-flag parser and desktop natives arrive in later units.
+//! F01: the Tauri builder, the main window and a display-free `--selftest`.
+//! F04: the Contract A link to Cindro Core (`config`, `link`). Launch flags and desktop
+//! natives arrive in later units.
+
+pub mod config;
+pub mod link;
 
 use std::ffi::OsStr;
+use std::sync::Arc;
 
 use tauri::utils::assets::AssetKey;
 
@@ -115,6 +120,12 @@ pub fn run_selftest() -> i32 {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(Arc::new(link::tauri_cmds::Link::default()))
+        .invoke_handler(tauri::generate_handler![
+            link::tauri_cmds::link_connect,
+            link::tauri_cmds::link_call,
+            link::tauri_cmds::link_close
+        ])
         .run(context())
         .expect("error while running the Cindro app");
 }

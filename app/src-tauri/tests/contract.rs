@@ -22,7 +22,11 @@ impl Drop for Daemon {
 }
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 fn start() -> (Daemon, std::path::PathBuf) {
@@ -32,7 +36,11 @@ fn start() -> (Daemon, std::path::PathBuf) {
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::create_dir_all(home.join("run")).unwrap();
     let (cp, dp) = (free_port(), free_port());
-    std::fs::write(cfg.join("config.toml"), format!("let_jarvis_use_computer = false\n[ports]\ncontrol = {cp}\ndevice = {dp}\n")).unwrap();
+    std::fs::write(
+        cfg.join("config.toml"),
+        format!("let_jarvis_use_computer = false\n[ports]\ncontrol = {cp}\ndevice = {dp}\n"),
+    )
+    .unwrap();
     let child = Command::new(bin)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -55,7 +63,11 @@ fn start() -> (Daemon, std::path::PathBuf) {
 #[tokio::test]
 async fn rust_link_talks_to_a_live_jarvisd() {
     let (_d, cfg) = start();
-    let vars: HashMap<String, String> = [("JARVIS_CONFIG_DIR".to_string(), cfg.to_string_lossy().into_owned())].into();
+    let vars: HashMap<String, String> = [(
+        "JARVIS_CONFIG_DIR".to_string(),
+        cfg.to_string_lossy().into_owned(),
+    )]
+    .into();
     let r = config::resolve(&vars, false).unwrap();
     let mut conn = None;
     for _ in 0..100 {
@@ -67,7 +79,11 @@ async fn rust_link_talks_to_a_live_jarvisd() {
     }
     let conn = conn.expect("connects to jarvisd");
     assert!(conn.call("ping", json!({}), None).await.is_ok());
-    assert!(conn.call("status.get", json!({}), None).await.unwrap().is_object());
+    assert!(conn
+        .call("status.get", json!({}), None)
+        .await
+        .unwrap()
+        .is_object());
     match conn.call("no.such.method", json!({}), None).await {
         Err(CallError::Core { code, .. }) => assert_eq!(code, "unknown_method"),
         x => panic!("{x:?}"),

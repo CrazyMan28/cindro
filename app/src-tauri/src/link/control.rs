@@ -1,0 +1,203 @@
+//! One Contract A control connection: correlates replies by id, forwards events, and says
+//! why it closed. Reconnecting is the caller's job (tauri_cmds).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::stream::SplitSink;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+use super::frames::{encode_request, parse, Frame};
+
+type Sink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
+type Reply = Result<Value, CallError>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallError {
+    /// Core answered with an error.
+    Core { code: String, message: String },
+    /// No answer in time.
+    Timeout,
+    /// The connection is gone; the call may or may not have run.
+    Closed,
+}
+
+/// Why a connection ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    /// Still open.
+    Open,
+    /// Core refused the key (close 1008 "unauthorized").
+    Unauthorized,
+    /// Core went away or the network dropped.
+    Lost,
+}
+
+struct Inner {
+    sink: tokio::sync::Mutex<Sink>,
+    pending: Mutex<HashMap<i64, oneshot::Sender<Reply>>>,
+    next: AtomicU64,
+    closed: watch::Receiver<CloseReason>,
+}
+
+#[derive(Clone)]
+pub struct ControlConn {
+    inner: Arc<Inner>,
+}
+
+impl ControlConn {
+    /// Opens the socket. The receiver yields every event as `{"event", "data"}` and ends when
+    /// the connection closes.
+    pub async fn connect(
+        url: &str,
+    ) -> Result<(ControlConn, mpsc::UnboundedReceiver<Value>), String> {
+        // Never echo the URL: it carries the key.
+        let (ws, _) = tokio_tungstenite::connect_async(url)
+            .await
+            .map_err(|e| format!("could not reach Cindro Core: {}", redact(&e.to_string())))?;
+        let (sink, mut stream) = ws.split();
+        let (closed_tx, closed_rx) = watch::channel(CloseReason::Open);
+        let inner = Arc::new(Inner {
+            sink: tokio::sync::Mutex::new(sink),
+            pending: Mutex::new(HashMap::new()),
+            next: AtomicU64::new(1),
+            closed: closed_rx,
+        });
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let reader = Arc::clone(&inner);
+        tokio::spawn(async move {
+            let mut reason = CloseReason::Lost;
+            while let Some(msg) = stream.next().await {
+                match msg {
+                    Ok(Message::Text(t)) => match parse(t.as_str()) {
+                        Frame::Event { event, data } => {
+                            let _ = ev_tx.send(json!({"event": event, "data": data}));
+                        }
+                        Frame::Ok { id, result } => reader.answer(id, Ok(result)),
+                        Frame::Err { id, code, message } => {
+                            reader.answer(id, Err(CallError::Core { code, message }))
+                        }
+                        Frame::Bad => {}
+                    },
+                    Ok(Message::Close(frame)) => {
+                        if frame.is_some_and(|f| f.code == CloseCode::Policy) {
+                            reason = CloseReason::Unauthorized;
+                        }
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            let waiting: Vec<_> = reader
+                .pending
+                .lock()
+                .map(|mut p| p.drain().collect())
+                .unwrap_or_default();
+            for (_, tx) in waiting {
+                let _ = tx.send(Err(CallError::Closed));
+            }
+            let _ = closed_tx.send(reason);
+        });
+        Ok((ControlConn { inner }, ev_rx))
+    }
+
+    /// A fresh request id, starting at 1.
+    pub fn next_id(&self) -> u64 {
+        self.inner.next.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Why the connection ended, or `Open`.
+    pub fn close_reason(&self) -> CloseReason {
+        *self.inner.closed.borrow()
+    }
+
+    /// Resolves when the connection ends.
+    pub async fn closed(&self) -> CloseReason {
+        let mut rx = self.inner.closed.clone();
+        let _ = rx.wait_for(|r| *r != CloseReason::Open).await;
+        let reason = *rx.borrow();
+        reason
+    }
+
+    /// Sends one request and waits for its reply. `None` waits until the connection ends.
+    pub async fn call(&self, method: &str, params: Value, timeout: Option<Duration>) -> Reply {
+        if self.close_reason() != CloseReason::Open {
+            return Err(CallError::Closed);
+        }
+        let id = self.next_id();
+        let key = id as i64;
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut p) = self.inner.pending.lock() {
+            p.insert(key, tx);
+        }
+        let text = encode_request(id, method, &params);
+        if self
+            .inner
+            .sink
+            .lock()
+            .await
+            .send(Message::text(text))
+            .await
+            .is_err()
+        {
+            self.inner.forget(key);
+            return Err(CallError::Closed);
+        }
+        let reply = async { rx.await.unwrap_or(Err(CallError::Closed)) };
+        match timeout {
+            None => reply.await,
+            Some(d) => match tokio::time::timeout(d, reply).await {
+                Ok(r) => r,
+                Err(_) => {
+                    self.inner.forget(key);
+                    Err(CallError::Timeout)
+                }
+            },
+        }
+    }
+
+    /// Closes the socket.
+    pub async fn close(&self) {
+        let _ = self.inner.sink.lock().await.close().await;
+    }
+}
+
+impl Inner {
+    fn answer(&self, id: i64, reply: Reply) {
+        let tx = self.pending.lock().ok().and_then(|mut p| p.remove(&id));
+        if let Some(tx) = tx {
+            let _ = tx.send(reply);
+        }
+    }
+    fn forget(&self, id: i64) {
+        if let Ok(mut p) = self.pending.lock() {
+            p.remove(&id);
+        }
+    }
+}
+
+/// Masks `token=…` in error text.
+pub fn redact(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("token=") {
+        out.push_str(&rest[..i + 6]);
+        out.push_str("‹redacted›");
+        let tail = &rest[i + 6..];
+        let end = tail
+            .find(|c: char| c == '&' || c == '#' || c.is_whitespace() || c == '"')
+            .unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}

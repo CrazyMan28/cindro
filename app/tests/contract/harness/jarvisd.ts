@@ -31,10 +31,11 @@ const freePort = () =>
     s.on("error", fail);
     s.listen(0, "127.0.0.1", () => {
       const a = s.address();
-      s.close(() => ok(typeof a === "object" && a ? a.port : 0));
+      s.close(() => { ok(typeof a === "object" && a ? a.port : 0); });
     });
   });
 
+const STARTUP_POLLS = 900;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function startJarvisd(): Promise<Jarvisd> {
@@ -57,16 +58,20 @@ export async function startJarvisd(): Promise<Jarvisd> {
 
   const adminPath = join(cfg, "admin", "admin_token");
   const enginePath = join(cfg, "control_token");
-  for (let i = 0; i < 200 && !(existsSync(adminPath) && existsSync(enginePath)); i++) await sleep(50);
-  if (!existsSync(adminPath)) {
+  // A loaded CI box can take well over 10 s to bring jarvisd up.
+  for (let i = 0; i < STARTUP_POLLS && !(existsSync(adminPath) && existsSync(enginePath)); i++) await sleep(50);
+  if (!existsSync(adminPath) || !existsSync(enginePath)) {
     proc.kill("SIGKILL");
-    throw new Error(`jarvisd did not write its admin token:\n${readFileSync(logPath, "utf8").slice(-4000)}`);
+    const log = readFileSync(logPath, "utf8").slice(-4000);
+    rmSync(home, { recursive: true, force: true });
+    throw new Error(`jarvisd did not write its control keys within ${String((STARTUP_POLLS * 50) / 1000)} s:\n${log}`);
   }
   const stop = async () => {
-    if (proc.exitCode === null) {
+    const running = () => proc.exitCode === null && proc.signalCode === null;
+    if (running()) {
       proc.kill("SIGTERM");
-      for (let i = 0; i < 100 && proc.exitCode === null; i++) await sleep(50);
-      if (proc.exitCode === null) proc.kill("SIGKILL");
+      for (let i = 0; i < 100 && running(); i++) await sleep(50);
+      if (running()) proc.kill("SIGKILL");
     }
     rmSync(home, { recursive: true, force: true });
   };

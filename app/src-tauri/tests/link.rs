@@ -12,7 +12,9 @@ use cindro_sidebar_lib::link::frames::{encode_request, parse};
 use serde_json::{json, Value};
 
 fn vectors(name: &str) -> Value {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/vectors").join(name);
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/vectors")
+        .join(name);
     serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
 }
 
@@ -24,7 +26,11 @@ fn frames_match_the_shared_vectors() {
         assert_eq!(got, c["want"], "case {}", c["name"]);
     }
     for r in v["requests"].as_array().unwrap() {
-        let got = encode_request(r["id"].as_u64().unwrap(), r["method"].as_str().unwrap(), &r["params"]);
+        let got = encode_request(
+            r["id"].as_u64().unwrap(),
+            r["method"].as_str().unwrap(),
+            &r["params"],
+        );
         assert_eq!(got, r["want"].as_str().unwrap());
     }
 }
@@ -33,46 +39,88 @@ fn frames_match_the_shared_vectors() {
 fn backoff_matches_the_shared_vectors() {
     let v = vectors("backoff.json");
     for c in v["cases"].as_array().unwrap() {
-        let got = control_delay_ms(c["attempt"].as_u64().unwrap() as u32, c["r"].as_f64().unwrap());
+        let got = control_delay_ms(
+            c["attempt"].as_u64().unwrap() as u32,
+            c["r"].as_f64().unwrap(),
+        );
         let want = c["ms"].as_f64().unwrap();
-        assert!((got - want).abs() < 1e-3, "attempt {} r {}: {got} vs {want}", c["attempt"], c["r"]);
+        assert!(
+            (got - want).abs() < 1e-3,
+            "attempt {} r {}: {got} vs {want}",
+            c["attempt"],
+            c["r"]
+        );
     }
 }
 
 fn vars(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-    pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect()
 }
 
 #[test]
 fn config_dir_resolution() {
-    assert_eq!(config::config_dir(&vars(&[("JARVIS_CONFIG_DIR", "/x/cfg"), ("HOME", "/h")]), false), Some(PathBuf::from("/x/cfg")));
-    assert_eq!(config::config_dir(&vars(&[("HOME", "/h")]), false), Some(PathBuf::from("/h/.config/jarvis")));
+    assert_eq!(
+        config::config_dir(
+            &vars(&[("JARVIS_CONFIG_DIR", "/x/cfg"), ("HOME", "/h")]),
+            false
+        ),
+        Some(PathBuf::from("/x/cfg"))
+    );
+    assert_eq!(
+        config::config_dir(&vars(&[("HOME", "/h")]), false),
+        Some(PathBuf::from("/h/.config/jarvis"))
+    );
     // Windows uses %USERPROFILE%\.config\jarvis, never %APPDATA%.
     assert_eq!(
-        config::config_dir(&vars(&[("USERPROFILE", "C:\\Users\\a"), ("APPDATA", "C:\\Users\\a\\AppData\\Roaming")]), true),
+        config::config_dir(
+            &vars(&[
+                ("USERPROFILE", "C:\\Users\\a"),
+                ("APPDATA", "C:\\Users\\a\\AppData\\Roaming")
+            ]),
+            true
+        ),
         Some(PathBuf::from("C:\\Users\\a").join(".config").join("jarvis"))
     );
     assert_eq!(config::config_dir(&vars(&[]), false), None);
     // An empty JARVIS_CONFIG_DIR does not count.
-    assert_eq!(config::config_dir(&vars(&[("JARVIS_CONFIG_DIR", ""), ("HOME", "/h")]), false), Some(PathBuf::from("/h/.config/jarvis")));
+    assert_eq!(
+        config::config_dir(&vars(&[("JARVIS_CONFIG_DIR", ""), ("HOME", "/h")]), false),
+        Some(PathBuf::from("/h/.config/jarvis"))
+    );
 }
 
 #[test]
 fn control_port_from_config_toml() {
     assert_eq!(config::control_port(""), 8795);
-    assert_eq!(config::control_port("[ports]\ncontrol = 9100\ndevice = 9101\n"), 9100);
-    assert_eq!(config::control_port("x = 1\n[ports]\ndevice = 9101\n"), 8795);
+    assert_eq!(
+        config::control_port("[ports]\ncontrol = 9100\ndevice = 9101\n"),
+        9100
+    );
+    assert_eq!(
+        config::control_port("x = 1\n[ports]\ndevice = 9101\n"),
+        8795
+    );
     assert_eq!(config::control_port("not toml ["), 8795);
     assert_eq!(config::control_port("[ports]\ncontrol = 0\n"), 8795);
 }
 
 fn tmp() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("cindro-cfg-{}-{}", std::process::id(), rand_suffix()));
+    let d = std::env::temp_dir().join(format!(
+        "cindro-cfg-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
 fn rand_suffix() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
 }
 
 #[test]
@@ -81,7 +129,10 @@ fn admin_token_first_then_legacy_control_token() {
     assert!(config::read_token(&d).is_err());
     std::fs::write(d.join("control_token"), "legacy\n").unwrap();
     let t = config::read_token(&d).unwrap();
-    assert_eq!((t.value.as_str(), t.source), ("legacy", TokenSource::LegacyControl));
+    assert_eq!(
+        (t.value.as_str(), t.source),
+        ("legacy", TokenSource::LegacyControl)
+    );
     std::fs::create_dir_all(d.join("admin")).unwrap();
     std::fs::write(d.join("admin/admin_token"), "  adm1n \n").unwrap();
     let t = config::read_token(&d).unwrap();
@@ -120,7 +171,13 @@ mod server {
                     let ws = tokio_tungstenite::accept_async(s).await.unwrap();
                     let (tx, mut rx) = ws.split();
                     let tx = std::sync::Arc::new(tokio::sync::Mutex::new(tx));
-                    tx.lock().await.send(Message::text(json!({"v":1,"event":"hello","data":{"n":1}}).to_string())).await.ok();
+                    tx.lock()
+                        .await
+                        .send(Message::text(
+                            json!({"v":1,"event":"hello","data":{"n":1}}).to_string(),
+                        ))
+                        .await
+                        .ok();
                     while let Some(Ok(m)) = rx.next().await {
                         let Ok(text) = m.to_text() else { continue };
                         let req: Value = serde_json::from_str(text).unwrap_or(Value::Null);
@@ -129,12 +186,21 @@ mod server {
                         let tx = tx.clone();
                         tokio::spawn(async move {
                             let reply = match method.as_str() {
-                                "slow" => { tokio::time::sleep(std::time::Duration::from_millis(80)).await; json!({"v":1,"id":id,"ok":true,"result":{"who":"slow"}}) }
+                                "slow" => {
+                                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                                    json!({"v":1,"id":id,"ok":true,"result":{"who":"slow"}})
+                                }
                                 "fast" => json!({"v":1,"id":id,"ok":true,"result":{"who":"fast"}}),
                                 "hang" => return,
-                                _ => json!({"v":1,"id":id,"ok":false,"error":{"code":"unknown_method","message":"nope"}}),
+                                _ => {
+                                    json!({"v":1,"id":id,"ok":false,"error":{"code":"unknown_method","message":"nope"}})
+                                }
                             };
-                            tx.lock().await.send(Message::text(reply.to_string())).await.ok();
+                            tx.lock()
+                                .await
+                                .send(Message::text(reply.to_string()))
+                                .await
+                                .ok();
                         });
                     }
                 });
@@ -148,7 +214,10 @@ mod server {
 async fn control_conn_correlates_by_id_and_maps_errors() {
     let url = server::start().await;
     let (conn, mut events) = ControlConn::connect(&url).await.unwrap();
-    let ev = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+    let ev = tokio::time::timeout(Duration::from_secs(2), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(ev, json!({"event":"hello","data":{"n":1}}));
 
     let slow = conn.call("slow", json!({}), Some(Duration::from_secs(2)));
@@ -158,10 +227,16 @@ async fn control_conn_correlates_by_id_and_maps_errors() {
     assert_eq!(f.unwrap(), json!({"who":"fast"}));
 
     match conn.call("other", json!({}), None).await {
-        Err(CallError::Core { code, message }) => assert_eq!((code.as_str(), message.as_str()), ("unknown_method", "nope")),
+        Err(CallError::Core { code, message }) => assert_eq!(
+            (code.as_str(), message.as_str()),
+            ("unknown_method", "nope")
+        ),
         x => panic!("{x:?}"),
     }
-    match conn.call("hang", json!({}), Some(Duration::from_millis(50))).await {
+    match conn
+        .call("hang", json!({}), Some(Duration::from_millis(50)))
+        .await
+    {
         Err(CallError::Timeout) => {}
         x => panic!("{x:?}"),
     }
