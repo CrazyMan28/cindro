@@ -15,13 +15,20 @@ use super::resume::Cursor;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendClass {
     Sent,
-    /// Not now (offline, timeout, in_progress, unavailable): keep it, stop the flush.
+    /// Not now (offline, timeout, in_progress, unavailable, desktop_busy): keep it, stop the
+    /// flush, try again later.
     Retry,
     /// Core refused it for good: keep it as failed until retry or discard.
     Failed,
 }
 
-const RETRY: [&str; 4] = ["offline", "timeout", "in_progress", "unavailable"];
+const RETRY: [&str; 5] = [
+    "offline",
+    "timeout",
+    "in_progress",
+    "unavailable",
+    "desktop_busy",
+];
 
 /// What a session.send reply means: a result, or Core's `(code, message)`.
 pub fn classify(reply: &Result<Value, (String, String)>) -> SendClass {
@@ -39,9 +46,29 @@ pub struct OutboxMessage {
     pub text: String,
     #[serde(default)]
     pub images: Option<Vec<Value>>,
-    /// The chat bubble's id; kept so Core and the UI can match the echo.
+    /// The chat bubble's id, when it is a lowercase UUID: it becomes the item's request_id too.
+    /// Core's device channel honours client_message_id only when it equals request_id (and
+    /// admin session.send ignores it), so anything else is not sent.
     #[serde(default)]
     pub client_message_id: Option<String>,
+}
+
+/// What Core's device channel accepts as a client_message_id (DeviceServer devSessionSend):
+/// a lowercase UUID.
+pub fn is_message_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, &c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_digit() || (b'a'..=b'f').contains(&c),
+        })
+}
+
+/// The request_id (and client_message_id) of a message: the caller's UUID, else a fresh one.
+pub fn message_id(given: Option<String>) -> String {
+    given
+        .filter(|g| is_message_id(g))
+        .unwrap_or_else(new_request_id)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -54,6 +81,7 @@ pub struct Failure {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct OutboxItem {
     pub request_id: String,
+    /// Always equal to request_id.
     pub client_message_id: String,
     pub session_id: String,
     pub text: String,
@@ -162,10 +190,15 @@ impl Outbox {
         &self.items
     }
 
+    /// Appends a message; the same client_message_id twice gives back the item already kept.
     pub fn enqueue(&mut self, msg: OutboxMessage, now_ms: u64, time_zone: &str) -> OutboxItem {
+        let id = message_id(msg.client_message_id);
+        if let Some(kept) = self.items.iter().find(|i| i.request_id == id) {
+            return kept.clone();
+        }
         let item = OutboxItem {
-            request_id: new_request_id(),
-            client_message_id: msg.client_message_id.unwrap_or_else(new_request_id),
+            request_id: id.clone(),
+            client_message_id: id,
             session_id: msg.session_id,
             text: msg.text,
             images: msg.images,

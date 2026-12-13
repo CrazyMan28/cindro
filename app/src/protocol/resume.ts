@@ -141,7 +141,8 @@ function asPage(v: unknown): Page | undefined {
  * Catches up on global events from `gseq`, page by page while Core says has_more (at most 20
  * pages). session.event topics are skipped: session.subscribe's replay already covered them.
  * With no stored gseq one limit-1 call only learns where the log is. A refusal or a malformed
- * page ends paging with what it has.
+ * page ends paging with what it has. The last page's last_gseq is where the log ends, so a log
+ * that was reset (last_gseq below the stored gseq) moves the cursor back to it.
  */
 export async function eventsSince(
   call: (params: Record<string, unknown>) => Promise<unknown>,
@@ -161,7 +162,8 @@ export async function eventsSince(
       at = Math.max(at, e.gseq);
     }
     if (!page.has_more) {
-      at = Math.max(at, page.last_gseq);
+      // The log's end; below where we were means Core's event log was reset.
+      at = page.last_gseq;
       break;
     }
     if (page.events.length === 0) break;

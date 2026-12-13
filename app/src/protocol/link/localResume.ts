@@ -6,7 +6,7 @@
  * carries how many new events came back.
  */
 import { CoreError, type LinkRole } from "../contractA/errors";
-import { Outbox, type OutboxItem, type OutboxMessage, type OutboxStore, type SendReply } from "../outbox";
+import { messageId, Outbox, type OutboxItem, type OutboxMessage, type OutboxStore, type SendReply } from "../outbox";
 import { newRequestId } from "../requestId";
 import { eventsSince, ReplayCounter, subscribeParams, SubscriptionUnion, type SeqMap } from "../resume";
 import type { CallOpts, CoreEvent, Params } from "./CoreLink";
@@ -159,10 +159,14 @@ export class LocalResume {
   async send(msg: OutboxMessage, secure: boolean): Promise<SendOutcome> {
     if (secure) {
       if (!this.host.connected()) throw offlineSecure(this.host.role());
-      const request_id = newRequestId();
-      const params: Params = { session_id: msg.session_id, text: msg.text };
+      const request_id = messageId(msg.client_message_id, () => newRequestId());
+      const params: Params = {
+        session_id: msg.session_id,
+        text: msg.text,
+        time_zone: this.box.timeZone(),
+        client_message_id: request_id,
+      };
       if (msg.images !== undefined) params.images = msg.images;
-      if (msg.client_message_id !== undefined) params.client_message_id = msg.client_message_id;
       await this.host.call("session.send", params, { requestId: request_id, secure: true });
       return { status: "sent", request_id };
     }

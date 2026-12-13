@@ -105,8 +105,10 @@ fn as_page(v: &Value) -> Option<Page> {
 /// Catches up on global events from `start`, page by page while Core says has_more (at most 20
 /// pages). session.event topics are skipped: session.subscribe's replay covered them. With no
 /// stored gseq one limit-1 call only learns where the log is. A refusal or a malformed page ends
-/// paging with what it has. Returns the events as `{event, data, gseq}` and the new gseq; -1
-/// means "still unknown" (no stored gseq and Core did not say).
+/// paging with what it has. The last page's last_gseq is where the log ends, so a log that was
+/// reset (last_gseq below the stored gseq) moves the cursor back to it. Returns the events as
+/// `{event, data, gseq}` and the new gseq; -1 means "still unknown" (no stored gseq and Core did
+/// not say).
 pub async fn events_since<F, Fut>(mut call: F, start: Option<i64>) -> (Vec<Value>, i64)
 where
     F: FnMut(Value) -> Fut,
@@ -140,7 +142,8 @@ where
             at = at.max(g);
         }
         if !page.has_more {
-            at = at.max(page.last_gseq);
+            // The log's end; below where we were means Core's event log was reset.
+            at = page.last_gseq;
             break;
         }
         if page.events.is_empty() {

@@ -671,14 +671,17 @@ impl Link {
             if self.current().is_none() {
                 return Err(LinkErr::offline_secure());
             }
-            let request_id = super::outbox::new_request_id();
-            let mut p =
-                json!({"session_id": msg.session_id, "text": msg.text, "request_id": request_id});
+            let request_id = super::outbox::message_id(msg.client_message_id);
+            let zone = self.res().time_zone.clone();
+            let mut p = json!({
+                "session_id": msg.session_id,
+                "text": msg.text,
+                "time_zone": zone,
+                "client_message_id": request_id,
+                "request_id": request_id,
+            });
             if let Some(images) = msg.images {
                 p["images"] = json!(images);
-            }
-            if let Some(cmid) = msg.client_message_id {
-                p["client_message_id"] = json!(cmid);
             }
             self.call("session.send", p).await?;
             return Ok(SendOutcome {

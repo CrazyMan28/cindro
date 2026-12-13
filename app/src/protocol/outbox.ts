@@ -11,12 +11,24 @@ export interface OutboxMessage {
   session_id: string;
   text: string;
   images?: unknown[];
-  /** The chat bubble's id; kept so Core and the UI can match the echo. */
+  /**
+   * The chat bubble's id, when it is a lowercase UUID: it becomes the item's request_id too.
+   * Core's device channel honours client_message_id only when it equals request_id (and admin
+   * session.send ignores it), so anything else is not sent; the returned request_id is the id.
+   */
   client_message_id?: string;
 }
 
+/** What Core's device channel accepts as a client_message_id (DeviceServer devSessionSend). */
+export const MESSAGE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** The request_id (and client_message_id) of a message: the caller's UUID, else a fresh one. */
+export const messageId = (given: string | undefined, fresh: () => string): string =>
+  given !== undefined && MESSAGE_ID.test(given) ? given : fresh();
+
 export interface OutboxItem {
   request_id: string;
+  /** Always equal to request_id. */
   client_message_id: string;
   session_id: string;
   text: string;
@@ -33,8 +45,8 @@ export interface OutboxItem {
 export type SendReply = { ok: true; result: unknown } | { ok: false; code: string; message?: string };
 export type SendClass = "sent" | "retry" | "failed";
 
-/** Codes that mean "not now": keep the item, stop the flush, try again on the next connect. */
-const RETRY = new Set(["offline", "timeout", "in_progress", "unavailable"]);
+/** Codes that mean "not now": keep the item, stop the flush, try again later. */
+const RETRY = new Set(["offline", "timeout", "in_progress", "unavailable", "desktop_busy"]);
 
 export function classifySend(reply: SendReply): SendClass {
   if (reply.ok) return "sent";
@@ -166,14 +178,23 @@ export class Outbox {
     this.cursor.onChange(() => { this.save(); });
   }
 
+  /** The IANA zone messages are stamped with (secure sends too, which are never kept). */
+  timeZone(): string {
+    return this.zone();
+  }
+
   items(): OutboxItem[] {
     return this.list.map((i) => ({ ...i }));
   }
 
+  /** Appends a message; the same client_message_id twice gives back the item already kept. */
   enqueue(msg: OutboxMessage): OutboxItem {
+    const id = messageId(msg.client_message_id, this.newId);
+    const kept = this.list.find((i) => i.request_id === id);
+    if (kept) return { ...kept };
     const item: OutboxItem = {
-      request_id: this.newId(),
-      client_message_id: msg.client_message_id ?? newRequestId(),
+      request_id: id,
+      client_message_id: id,
       session_id: msg.session_id,
       text: msg.text,
       time_zone: this.zone(),
