@@ -270,6 +270,14 @@ class JarvisRepository(
     /** `coding.agents` → `{devices:[{device_id, name, online, agents:[...], sessions:[...]}]}`. */
     suspend fun codingAgents(): JsonObject = client.request("coding.agents").orThrow()
 
+    /**
+     * Install (`coding.install`) or open the sign-in of (`coding.login`) [agent] on a laptop.
+     * Returns `{started, action, approval_id?}`; progress arrives as coding.install pushes.
+     */
+    suspend fun codingSetup(login: Boolean, deviceId: String, agent: String): JsonObject =
+        client.request(if (login) "coding.login" else "coding.install",
+            Params.of("device_id" to deviceId, "agent" to agent)).orThrow()
+
     /** `coding.changed` / `coding.install` pushes as (event, data). */
     val codingEvents: SharedFlow<Pair<String, JsonObject>> get() = client.codingEvents
 
@@ -1148,7 +1156,10 @@ class JarvisRepository(
             "memory.add", "memory.remove",
             "skills.create", "skills.invoke", "skills.remove",
             "mcp.remove", "mcp.set_enabled", "mcp.test", "mcp.cli_set_enabled",
-            "input.event" -> Tier.ACTION
+            "input.event",
+            // Deliberately not biometric here: Core turns each into an approval card, and
+            // Allow on that card is where the fingerprint is asked (docs/CODING_WORKERS.md).
+            "coding.install", "coding.login" -> Tier.ACTION
 
             // Biometric: anything that changes config/secrets or seizes the screen.
             "approval.respond", "settings.set", "mcp.add",

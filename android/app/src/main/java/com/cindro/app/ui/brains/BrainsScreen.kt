@@ -136,6 +136,7 @@ fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
     var accountError by remember { mutableStateOf<String?>(null) }
     var limits by remember { mutableStateOf(JsonObject()) }
     var login by remember { mutableStateOf(JsonObject()) }
+    var loginStatus by remember { mutableStateOf("") }
     var reloadAccount by remember { mutableStateOf(0) }
     LaunchedEffect(repo, connection, reloadAccount) {
         if (connection != DeviceClient.State.CONNECTED) {
@@ -143,6 +144,7 @@ fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
             accountError = null
             limits = JsonObject()
             login = JsonObject()
+            loginStatus = ""
             return@LaunchedEffect
         }
         requestResult { repo.rpc("auth.chatgpt.status") }.onSuccess {
@@ -157,12 +159,24 @@ fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
         }.onFailure { accountError = it.message ?: "Account status unavailable" }
     }
     LaunchedEffect(repo, login.s("loginId")) {
-        if (login.s("loginId").isNotBlank()) while (true) { delay(2500); reloadAccount++ }
+        if (login.s("loginId").isNotBlank()) while (true) {
+            delay(2500)
+            if (ChatgptLogin.expired(login, System.currentTimeMillis())) {
+                login = JsonObject()
+                loginStatus = "That code expired. Press Get a new code."
+            }
+            reloadAccount++
+        }
     }
     LaunchedEffect(repo) {
         repo.modelEvents.collect { (name, data) ->
             if (name == "auth.chatgpt.login") {
-                login = JsonObject()
+                // F1: drop the code only when its own sign-in ended (or on sign-out);
+                // a new code broadcast by the daemon replaces it.
+                val shown = login
+                login = ChatgptLogin.next(shown, data)
+                if (login.s("userCode").isNotBlank()) loginStatus = ""
+                else if (login !== shown) loginStatus = ChatgptLogin.status(data).first
                 reloadAccount++
             } else if (name == "usage.chatgpt.limits") {
                 limits = data.obj("rateLimits")
@@ -321,7 +335,7 @@ fun BrainsScreen(repo: JarvisRepository, onBack: () -> Unit) {
         selectedProvider?.let { item ->
             if (overview != null) ProviderSheet(
                 repo, overview, item, health(item.id, overview, account, accountError), account, login,
-                onLogin = { login = it }, onRefresh = { vm.refresh(true); reloadAccount++ }, onDismiss = { selectedProvider = null },
+                onLogin = { login = it; loginStatus = "" }, loginStatus = loginStatus, onRefresh = { vm.refresh(true); reloadAccount++ }, onDismiss = { selectedProvider = null },
             )
         }
     }
@@ -408,6 +422,7 @@ private fun ProviderSheet(
     account: JsonObject?,
     login: JsonObject,
     onLogin: (JsonObject) -> Unit,
+    loginStatus: String,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -458,16 +473,23 @@ private fun ProviderSheet(
                     ModelAction("Sign out", enabled = !busy) { action("auth.chatgpt.logout", JsonObject(), "Sign out of ChatGPT") }
                 else {
                     ModelCopy("Enable device-code sign-in in ChatGPT → Settings → Security.")
+                    if (loginStatus.isNotBlank() && login.s("userCode").isBlank()) Text(loginStatus, color = DesignTokens.amber)
                     if (login.s("loginId").isNotBlank()) {
                         Text("Enter ${login.s("userCode")} in your browser", color = JarvisPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
                         login.s("verificationUrl").takeIf { it.startsWith("https://") }?.let { url ->
                             ModelAction("Open sign-in", primary = true) { uri.openUri(url) }
                         }
+                        // F1: cancel the shown code and start a new one.
+                        ModelAction("Get a new code", enabled = !busy) {
+                            action("auth.chatgpt.login", JsonObject().apply {
+                                addProperty("device", true); addProperty("fresh", true)
+                            }, "Connect ChatGPT")
+                        }
                         ModelAction("Cancel", enabled = !busy) {
                             action("auth.chatgpt.cancel", payload("login_id" to login.s("loginId")), "Cancel ChatGPT sign-in")
                         }
                     } else if (account?.flag("signed_in") == false) {
-                        ModelAction("Connect ChatGPT", primary = true, enabled = !busy) {
+                        ModelAction(if (loginStatus.isNotBlank()) "Get a new code" else "Connect ChatGPT", primary = true, enabled = !busy) {
                             action("auth.chatgpt.login", JsonObject().apply { addProperty("device", true) }, "Connect ChatGPT")
                         }
                     }

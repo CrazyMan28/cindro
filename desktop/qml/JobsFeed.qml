@@ -46,8 +46,9 @@ Item {
     }
     function labelOf(job) {
         var state = typeof job === "object" && job ? job.state : job
+        // The same words as the chat's job cards and Android.
         return waitingOf(job) ? qsTr("Waiting for your OK")
-             : state === "running" ? "In progress" : state === "queued" ? "Queued"
+             : state === "running" ? "Working" : state === "queued" ? "Waiting to start"
              : state === "needs_input" ? "Needs you" : state === "done" ? "Done"
              : state === "failed" ? "Failed" : state === "cancelled" ? "Cancelled" : (state || "")
     }

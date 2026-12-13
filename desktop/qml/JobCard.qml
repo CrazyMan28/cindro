@@ -16,6 +16,9 @@ Rectangle {
     property bool loading: false
     property string loadError: ""
     property int fetchedSteps: -1
+    // The bot this job works for; the card says "Worker for <bot>" so a job never
+    // looks like a separate chat or a separate bot.
+    property string botName: ""
     signal stopRequested(string jobId)
     signal toggleRequested()
     signal openRequested(string jobId)
@@ -28,8 +31,9 @@ Rectangle {
     readonly property bool waitingForOk: active && !!job.waiting_for_approval
     readonly property string waitingLabel: waitingForOk ? "" + (job.waiting_for_approval.label || "") : ""
     readonly property bool needsYou: state_ === "needs_input" || waitingForOk
+    // The same words as the status line and Android (ChatStatus.kt jobPhrase).
     readonly property string stateText: waitingForOk ? qsTr("Waiting for your OK") : needsYou ? qsTr("Needs you")
-        : state_ === "running" ? qsTr("In progress") : state_ === "queued" ? qsTr("Queued")
+        : state_ === "running" ? qsTr("Working") : state_ === "queued" ? qsTr("Waiting to start")
         : state_ === "done" ? qsTr("Done") : state_ === "failed" ? qsTr("Failed")
         : state_ === "cancelled" ? qsTr("Cancelled") : state_
     readonly property string stateKind: needsYou ? "warn" : state_ === "done" ? "ok"
@@ -51,9 +55,12 @@ Rectangle {
         card.fetchedSteps = card.job.step_count || 0
         bridge.jobsCall("jobs.get", { "id": card.job.id, "last": 40 })
     }
-    function shown(v) {
+    function full(v) {
         if (v === undefined || v === null) return ""
-        var s = typeof v === "string" ? v : JSON.stringify(v, null, 1)
+        return typeof v === "string" ? v : JSON.stringify(v, null, 1)
+    }
+    function shown(v) {
+        var s = full(v)
         return s.length > 1500 ? s.substring(0, 1500) + "\n…" : s
     }
     onExpandedChanged: if (expanded && !cli) fetch()
@@ -85,8 +92,11 @@ Rectangle {
     }
     NeedGlow { anchors.fill: parent; active: card.needsYou && !card.cli; radius: card.radius; z: -1 }
 
+    readonly property string workerFor: botName.length ? qsTr("Worker for %1").arg(botName) : ""
+    readonly property string accessibleName: [job.title || qsTr("Job"), workerFor, stateText]
+        .filter(function (x) { return x.length > 0 }).join(", ")
     Accessible.role: Accessible.Button
-    Accessible.name: (job.title || qsTr("Job")) + ", " + stateText
+    Accessible.name: accessibleName
     Accessible.description: expanded ? qsTr("Hide steps") : qsTr("Show steps")
     Accessible.onPressAction: card.cli ? card.openRequested(card.job.id) : card.toggleRequested()
     activeFocusOnTab: !cli          // the CLI card takes focus itself
@@ -98,6 +108,7 @@ Rectangle {
         visible: card.cli
         width: parent.width
         job: card.cli ? card.job : ({})
+        botName: card.botName
         onOpenRequested: function (id) { card.openRequested(id) }
         onStopRequested: function (id) { card.stopRequested(id) }
     }
@@ -130,14 +141,27 @@ Rectangle {
                 spacing: 8
                 Icon { name: "right"; size: 12; color: Tokens.faint; rotation: card.expanded ? 90 : 0
                        Behavior on rotation { NumberAnimation { duration: Theme.animatedDuration(Tokens.motionCollapse) } } }
+                // Only the title elides; "Worker for <bot>" always shows in full.
                 Text {
+                    objectName: "jobCardTitle"
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 24
+                    textFormat: Text.PlainText
                     text: card.job.title || qsTr("Job")
                     color: Tokens.fg
                     font.family: Theme.fontSans
                     font.pixelSize: 13
                     font.weight: Font.Medium
                     elide: Text.ElideRight
+                }
+                Text {
+                    objectName: "jobCardBot"
+                    visible: card.workerFor.length > 0
+                    textFormat: Text.PlainText
+                    text: card.workerFor
+                    color: Tokens.mut
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
                 }
                 Chip { objectName: "jobStateChip"; text: card.stateText; kind: card.stateKind; visible: card.stateText.length > 0 }
                 Chip { visible: ("" + (card.job.device_hint || "")).length > 0; text: card.job.device_hint || ""; icon: "laptop" }
@@ -162,15 +186,16 @@ Rectangle {
 
         // status / question line under the header
         Text {
+            objectName: "jobCardDetail"
             Layout.fillWidth: true
             Layout.leftMargin: 32
             Layout.rightMargin: 12
             Layout.bottomMargin: 8
-            objectName: "jobStatusLine"
             visible: text.length > 0
+            textFormat: Text.PlainText
             text: card.waitingForOk ? (card.waitingLabel.length ? qsTr("Waiting for your OK: %1").arg(card.waitingLabel)
                                                                 : qsTr("Waiting for your OK"))
-                : card.needsYou && card.job.question ? card.job.question
+                : card.needsYou && card.job.question ? qsTr("Needs you · %1").arg(card.job.question)
                 : card.active ? (card.job.status || "") : (card.job.error || card.job.result || "")
             color: card.needsYou ? Tokens.amber : Tokens.mut
             font.family: Theme.fontSans
@@ -178,6 +203,14 @@ Rectangle {
             wrapMode: Text.Wrap
             maximumLineCount: card.expanded ? 6 : 2
             elide: Text.ElideRight
+        }
+        // The finished job's answer (or error), whole, even past the lines shown.
+        CopyButton {
+            Layout.leftMargin: 26
+            Layout.bottomMargin: 6
+            visible: card.expanded && !card.active && !card.needsYou && text.length > 0
+            text: card.job.error || card.job.result || ""
+            label: qsTr("Copy result")
         }
 
         // ---- steps ----------------------------------------------------------
@@ -285,7 +318,12 @@ Rectangle {
                                 Layout.bottomMargin: 4
                                 spacing: 2
                                 visible: card.shown(modelData[1]).length > 0
-                                Text { text: modelData[0]; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11 }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text { text: modelData[0]; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11 }
+                                    Item { Layout.fillWidth: true }
+                                    CopyButton { implicitHeight: 18; text: card.full(modelData[1]); label: modelData[0] === "args" ? qsTr("Copy input") : qsTr("Copy output") }
+                                }
                                 Text {
                                     Layout.fillWidth: true
                                     text: card.shown(modelData[1])

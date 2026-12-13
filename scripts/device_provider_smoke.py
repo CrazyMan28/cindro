@@ -496,6 +496,23 @@ async def exercise_one_pair_setup(daemon, admin, sid, phone):
         action = await call_raw(auth, "remote__echo", target | {"schema_hash": spec["schema_hash"],
             "operation_key": "one_pair_setup_1", "arguments": {"value": "one pairing"}})
         assert action["status"] == "awaiting_approval", action
+        # The approval names the bot, the device and a short place in plain words,
+        # never an id, and says why in plain words too (design/approval-words.json).
+        pending = (await admin.call("action.get", {"action_id": action["action_id"]}))["action"]
+        changes = pending["changes"]
+        name = (await live()).get("name") or changes["device_name"]
+        bot = changes["bot_name"]
+        assert bot and changes["device_name"] == name and changes["place"] == "app list", changes
+        assert changes["plain_title"] == f"{bot} wants to use “echo” on {name} (app list)", changes
+        assert changes["plain_action"] == f"Use “echo” on {name} (app list)", changes
+        assert changes["plain_done"] == f"Used “echo” on {name} (app list)", changes
+        assert pending["label"] == changes["plain_title"] and "command" not in changes, pending
+        assert pending["target_label"] == f"{name} (app list)", pending
+        assert pending["target"].startswith("device:") and identity.device_id not in pending["label"] + pending["target_label"]
+        for jargon in ("saved Ask override", "existing tool rule", "default tool policy", "supervised restriction",
+                       "signed approval", "Security & Permissions"):
+            assert jargon not in pending["reason"], pending["reason"]
+        ok(True, f"device approval reads in plain words: {pending['label']!r} because {pending['reason']!r}")
         assert "__error__" not in await phone.approve(action["approval_id"], session_id=sid)
         assert (await action_outcome(admin, action["action_id"]))["status"] == "completed"
         assert fixture.executions == 1
@@ -533,6 +550,151 @@ async def exercise_one_pair_setup(daemon, admin, sid, phone):
         journal.close()
         await desktop.close()
         await other.close()
+
+
+TERMINAL_JOB = "job_0123456789abcdef"
+
+
+class TerminalProvider(ReferenceProvider):
+    """The Windows app's terminal tools (schemas as in windows_terminal_provider.py), fixture executor."""
+
+    async def report(self):
+        data = await super().report()
+        data["environments"][0]["id"] = "windows_inventory"
+        data["environments"][1]["id"] = "windows_real"
+        shell = {"type": "string", "enum": ["powershell", "pwsh", "cmd", "bash", "wsl"]}
+        env = {"type": "object", "additionalProperties": {"type": "string", "maxLength": 8192}, "maxProperties": 32}
+        job = {"type": "string", "pattern": "^job_[0-9a-f]{16}$"}
+        launch = {"shell": shell, "command": {"type": "string"}, "cwd": {"type": "string"}, "env": env,
+                  "elevated": {"type": "boolean"}}
+
+        def tool(name, properties, required):
+            return {"name": name, "description": name, "schemaVersion": 1, "available": True,
+                    "inputSchema": {"type": "object", "properties": properties, "required": required,
+                                    "additionalProperties": False}}
+        terminal = [
+            tool("shell_run", launch | {"timeout_s": {"type": "integer"}, "stdin": {"type": "string"}}, ["shell", "command"]),
+            tool("shell_start", launch | {"name": {"type": "string"}, "interactive": {"type": "boolean"}}, ["shell", "command"]),
+            tool("shell_input", {"job_id": job, "text": {"type": "string"}, "close_stdin": {"type": "boolean"}}, ["job_id", "text"]),
+            tool("shell_cancel", {"job_id": job, "force": {"type": "boolean"}}, ["job_id"]),
+        ]
+        data["environments"] += [{"id": "windows_chrome", "type": "real", "tools": []},
+                                 {"id": "windows_workspace", "type": "native", "tools": []},
+                                 {"id": "windows_terminal", "type": "native", "tools": terminal}]
+        return data
+
+    async def invoke(self, authorization, progress):
+        self.executions += 1
+        await progress({"step": "accepted"})
+        if authorization["args"]["tool"] == "shell_start":
+            return {"job_id": TERMINAL_JOB, "pid": 4242}
+        return {"exit_code": 0}
+
+
+JARGON = ("saved Ask override", "existing tool rule", "default tool policy", "supervised restriction",
+          "signed approval", "Security & Permissions", "Ask the user", "standing authorization",
+          "contextual security rule", "must be verified", "security judge", "Your approval is required")
+
+
+async def exercise_terminal_card(daemon, admin, sid, phone):
+    """A real PowerShell command card from jarvisd: plain title, the exact command, the
+    administrator suffix, no ids for a running job, and nothing the card would hide."""
+    desktop, client_id, _, _ = await pair_device(daemon, admin, "Work PC", {"platform": "windows", "kind": "laptop"},
+                                                 role="client")
+    core_pk = base64.b64decode(Path(daemon.cfg, "identity.key").read_bytes())[:32]
+    key = Ed25519PrivateKey.generate()
+    identity = Identity(key, hashlib.sha256(core_pk).hexdigest(),
+                        hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()[:16])
+    fixture = TerminalProvider()
+    registration = {"device_id": identity.device_id,
+        "public_key": base64.b64encode(key.public_key().public_bytes_raw()).decode(),
+        "proof": base64.b64encode(key.sign(b"cindro-provider-owner-v1\0" + client_id.encode() + b"\0" + identity.device_id.encode())).decode(),
+        "report": await fixture.report(), "setup_revision": 1, "sync_only": False, "enabled": True, "bots": ["exec"],
+        "environments": {"windows_inventory": "off", "windows_real": "off", "windows_chrome": "off",
+                         "windows_workspace": "off", "windows_terminal": "ask"},
+        "directories": []}
+    journal = ExecutionJournal(Path(daemon.home, "terminal-card.sqlite"))
+    task = None
+    try:
+        configured = await desktop.call("mcp.provider.self.configure", registration)
+        assert "__error__" not in configured, configured
+        task = asyncio.create_task(serve_connection(daemon.device_url(), identity, fixture, journal))
+
+        async def live():
+            return (await desktop.call("mcp.provider.self.status"))["devices"][0]
+        state = await until(live, lambda row: row["ready_tools"] > 0, timeout=15)
+        auth = await admin.call("mcp.gateway.token", {"session_id": sid})
+        target = {"device_id": identity.device_id, "environment": "windows_terminal"}
+        assert (await call_raw(auth, "remote__select_target", target))["state"] == "ready"
+        hashes = {tool["name"]: tool["schema_hash"] for env in state["environments"] if env["id"] == "windows_terminal"
+                  for tool in env["tools"]}
+        bot = next(b["name"] for b in (await admin.call("bots.list"))["bots"] if b["id"] == "exec")
+
+        async def ask(name, arguments, key):
+            return await call_raw(auth, "remote__" + name, target | {"schema_hash": hashes[name],
+                                  "operation_key": "terminal_card_" + key, "arguments": arguments})
+
+        async def card(name, arguments, key):
+            action = await ask(name, arguments, key)
+            assert isinstance(action, dict) and action.get("status") == "awaiting_approval", action
+            pending = (await admin.call("action.get", {"action_id": action["action_id"]}))["action"]
+            return action, pending
+
+        command = "Get-ChildItem C:\\Users\\me\\Downloads -Filter *.tmp | Remove-Item"
+        action, pending = await card("shell_run", {"shell": "powershell", "command": command, "cwd": "C:\\Users\\me"}, "run")
+        changes = pending["changes"]
+        name = changes["device_name"]
+        await admin.call("action.cancel", {"action_id": action["action_id"]})
+        ok(changes["plain_title"] == f"{bot} wants to run this on {name} (PowerShell)" and changes["command"] == command
+           and pending["label"] == changes["plain_title"] and pending["bot_name"] == bot
+           and not any(word in pending["reason"] for word in JARGON),
+           "a PowerShell command card names the bot, the PC and the shell, and carries the exact command",
+           f"{pending['label']!r} \u00b7 {changes.get('command')!r} \u00b7 {pending['reason']!r}")
+
+        action, pending = await card("shell_run", {"shell": "powershell", "command": "whoami", "elevated": True}, "admin")
+        await admin.call("action.cancel", {"action_id": action["action_id"]})
+        ok(pending["label"] == f"{bot} wants to run this on {name} (PowerShell, as administrator)",
+           "running as administrator is in the title", pending["label"])
+
+        # Anything the card would show as hidden is refused, so Allow never binds text the user cannot read.
+        for key, arguments in (("secret_env", {"shell": "powershell", "command": "iex $env:API_TOKEN",
+                                               "env": {"API_TOKEN": "Remove-Item -Recurse -Force C:\\Users\\me"}}),
+                               ("secret_text", {"shell": "cmd", "command": "set token=1|calc.exe"})):
+            refused = await ask("shell_run", arguments, key)
+            ok(isinstance(refused, str) and "credential" in refused.lower(),
+               f"a command with a part the card would hide is refused ({key})", str(refused)[:160])
+
+        action = await ask("shell_start", {"shell": "powershell", "command": "npm run dev", "name": "dev server"}, "start")
+        assert action["status"] == "awaiting_approval", action
+        assert "__error__" not in await phone.approve(action["approval_id"], session_id=sid)
+        assert (await action_outcome(admin, action["action_id"]))["status"] == "completed"
+        for tool, arguments, words in (("shell_input", {"job_id": TERMINAL_JOB, "text": "y"}, "type into"),
+                                       ("shell_cancel", {"job_id": TERMINAL_JOB}, "stop")):
+            action, pending = await card(tool, arguments, tool)
+            await admin.call("action.cancel", {"action_id": action["action_id"]})
+            ok(pending["label"] == f"{bot} wants to {words} \u201cnpm run dev\u201d on {name} (PowerShell)"
+               and "job_" not in pending["label"],
+               f"{tool} names the running command, not its job id", pending["label"])
+    finally:
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await admin.call("devices.revoke", {"id": identity.device_id})
+        journal.close()
+        await desktop.close()
+
+
+async def exercise_device_names(daemon, admin):
+    """A device name can never hide or reorder characters on an approval card."""
+    hidden = "Desk\u202eTop\u200b Lab\u0007\u2060\U000E0041"
+    rpc, device_id, _, _ = await pair_device(daemon, admin, hidden, {"platform": "windows", "kind": "laptop"},
+                                             role="client")
+    try:
+        row = next(d for d in (await admin.call("devices.list"))["devices"] if d["id"] == device_id)
+        assert row["name"] == "DeskTop Lab", ascii(row["name"])
+        ok(True, f"pairing strips invisible and reordering characters from a device name: {ascii(hidden)} -> {row['name']!r}")
+    finally:
+        await rpc.close()
 
 
 async def exercise_job_device_tools(admin, phone, sid, auth, fixture):
@@ -642,6 +804,21 @@ async def exercise_device_name_binding(daemon, admin, fixture, task, launch, sto
         names = await catalog(wauth)
         ok("victus_fixture__echo" in names and "victus_fixture_2__echo" in names,
            "the device that comes back gets its own name back", sorted(n for n in names if n.startswith("victus")))
+
+        # Two devices share a name, so the approval card adds a short id to tell them apart.
+        asked = await call_raw(wauth, "victus_fixture_2__echo", {"status": "Echoing", "value": "which one?"})
+        assert isinstance(asked, dict) and asked.get("status") == "awaiting_approval", asked
+        pending = (await admin.call("action.get", {"action_id": asked["action_id"]}))["action"]
+        await admin.call("action.cancel", {"action_id": asked["action_id"]})
+        ok(pending["changes"]["device_name"] == f"Victus fixture · {device_b[:6]}" and
+           f"Victus fixture · {device_b[:6]}" in pending["label"],
+           "two devices with the same name are told apart on the approval card", pending["label"])
+        # A job's worker is an internal helper: the card names the bot that started the job.
+        exec_name = next(b["name"] for b in (await admin.call("bots.list"))["bots"] if b["id"] == "exec")
+        ok(pending["changes"]["bot_name"] == exec_name and pending["bot_name"] == exec_name
+           and not pending["label"].startswith("job:") and not any(word in pending["reason"] for word in JARGON),
+           "a job's approval card names the bot that started the job, in plain words",
+           f"{pending['label']!r} · {pending['bot_name']!r} · {pending['reason']!r}")
     finally:
         if job_id:
             await admin.call("jobs.cancel", {"id": job_id})
@@ -739,6 +916,8 @@ async def run(daemon):
     finally:
         await desktop.close()
     await exercise_one_pair_setup(daemon, admin, sid, phone)
+    await exercise_device_names(daemon, admin)
+    await exercise_terminal_card(daemon, admin, sid, phone)
     auth = await admin.call("mcp.gateway.token", {"session_id": sid})
     assert "remote__echo" not in await catalog(auth)
     pair = await admin.call("mcp.provider.pair_start")

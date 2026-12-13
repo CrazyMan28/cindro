@@ -98,6 +98,8 @@ qt_add_qml_module(cindro-sidebar
         qml/WidgetChart.qml
         qml/WidgetControls.qml
         qml/WidgetState.js
+        qml/Lists.js
+        qml/SharingSettings.js
         qml/StandaloneWidget.qml
         qml/FloatingWidgetLayer.qml
         qml/SchedulesPage.qml
@@ -133,6 +135,8 @@ qt_add_qml_module(cindro-sidebar
         qml/Btn.qml
         qml/Chip.qml
         qml/ApprovalCard.qml
+        qml/ApprovalText.js
+        qml/CommandBox.qml
         qml/DecisionCard.qml
         qml/Rise.qml
         qml/BootSequence.qml
@@ -143,6 +147,7 @@ qt_add_qml_module(cindro-sidebar
         qml/BotDeskThumb.qml
         qml/SettingsShell.qml
         qml/WindowsSharing.qml
+        qml/WindowsCodingSetup.qml
         qml/ChromeConnectCard.qml
         qml/SetupCard.qml
         qml/ComputerSetupCard.qml
@@ -187,7 +192,9 @@ qt_add_qml_module(cindro-sidebar
         qml/CodingPermission.qml
         qml/CodingBigView.qml
         qml/CodingAgentsList.qml
+        qml/CodingSetupCard.qml
         qml/SuggestedReplies.qml
+        qml/CopyButton.qml
         qml/BotFace.qml
         qml/BotAppearance.qml
         qml/ColorSwatches.qml
@@ -199,6 +206,10 @@ qt_add_qml_module(cindro-sidebar
         # Face motion math (face-spec.json motionModel); checked against
         # design/face-fixtures.json by design/test_face_motion_qml.mjs.
         qml/FaceMotion.js
+        # Plain-sentence tool rows (I4); checked against design/tool-words.json by
+        # design/test_tool_words_qml.mjs, Android's ToolWordsTest.kt reads the same file.
+        qml/ToolWords.js
+        qml/ToolRows.js
     # Geist + Geist Mono (SIL OFL 1.1, see fonts/OFL.txt): static weights instanced
     # from design/fonts by fonts/make_static_fonts.py. Served at
     # :/qt/qml/CindroSidebar/fonts/* and registered by Theme.qml's FontLoaders.
@@ -262,9 +273,20 @@ if(QMLTESTRUNNER)
     set_tests_properties(session_reconcile PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 30)
+    add_test(NAME lists_qml
+             COMMAND ${QMLTESTRUNNER} -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_lists.qml)
+    set_tests_properties(lists_qml PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 30)
     add_test(NAME widget_state_qml
              COMMAND ${QMLTESTRUNNER} -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_widget_state.qml)
     set_tests_properties(widget_state_qml PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 30)
+    # F1: the ChatGPT device code shown is the one Codex still polls for.
+    add_test(NAME chatgpt_login_qml
+             COMMAND ${QMLTESTRUNNER} -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_chatgpt_login.qml)
+    set_tests_properties(chatgpt_login_qml PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 30)
 endif()

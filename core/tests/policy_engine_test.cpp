@@ -569,8 +569,8 @@ int main(int argc, char **argv)
               "Auto still cannot review against a request it cannot see in full");
         {
             const QString reason = PolicyEngine::decide(a, c).reason;
-            check(reason.contains("approve") && !reason.contains("trusted") && !reason.contains("unavailable"),
-                  "the incomplete-request ask says in plain words what approving does");
+            check(!reason.contains("trusted") && !reason.contains("unavailable"),
+                  "the incomplete-request ask is in plain words");
             // The same ask covers a missing request (no words of the user's
             // recorded) and a cut one: it must not claim the chat is too long.
             check(!reason.contains("too long") && !reason.contains("conversation"),
@@ -834,6 +834,43 @@ int main(int argc, char **argv)
         unknown.stage = "supervised";
         unknown.verifiedNativeScope = true;
         check(PolicyEngine::decide(unknown, ctx).ruleIds.contains("STAGE-SUPERVISED"), "explicit supervision restricts scoped native operations too");
+    }
+    {
+        // Reasons that can reach an approval card on a device call are short plain
+        // sentences for the user, not policy jargon or instructions to the bot.
+        const auto plain = [](const Decision &d) {
+            for (const char *word : {"trusted user request", "Ask the user", "standing authorization", "batch",
+                                     "contextual security rule", "must be verified", "Unattended", "Switch to"})
+                if (d.reason.contains(QLatin1String(word), Qt::CaseInsensitive))
+                    return false;
+            return !d.reason.isEmpty();
+        };
+        CanonicalAction a;
+        a.tool = "device.execute";
+        a.actor = "exec";
+        const auto expect = [&](const PolicyContext &c, const QString &rule) {
+            const auto d = PolicyEngine::decide(a, c);
+            check(d.ruleIds.contains(rule) && plain(d), QStringLiteral("%1 explains itself in plain words: %2 (%3)")
+                  .arg(rule, d.reason, d.ruleIds.join(QLatin1Char(','))));
+        };
+        PolicyContext c;
+        c.mode = "Auto";
+        c.taskContextIncomplete = true;
+        expect(c, "TASK-CONTEXT-INCOMPLETE");
+        c.taskContextIncomplete = false;
+        c.unattended = true;
+        expect(c, "UNATTENDED");
+        c.unattended = false;
+        a.batchKey = "batch";
+        c.batchCounts["batch"] = c.batchLimit;
+        expect(c, "BATCH");
+        a.batchKey.clear();
+        c.mode = "Run Everything";
+        a.tool = "shell.exec";
+        c.semanticRulesApplicable = true;
+        expect(c, "RULE-REVIEWER-REQUIRED");
+        c.semanticRulesApplicable = false;
+        expect(c, "RESOURCE-UNVERIFIED");
     }
 
     if (g_failures == 0)

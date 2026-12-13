@@ -46,7 +46,7 @@ construction:
 | Tool | What it does |
 |---|---|
 | `send_message{text, suggested_replies?}` | the only way text reaches the user; up to 4 reply chips |
-| `start_job{title, instructions, device_hint?}` | creates a job and its worker; returns `job_id` |
+| `start_job{title, instructions, device_hint?, attachments?}` | creates a job and its worker; returns `job_id`. `attachments` (boolean, default true when the user's current message has images) gives the worker that message's images |
 | `check_job{job_id?}` | state, status line, elapsed time, last steps, latest output (all active jobs by default) |
 | `cancel_job{job_id}` | stops the worker and marks the job cancelled |
 | `message_job{job_id, text}` | adds a correction or extra information to the job inbox |
@@ -87,6 +87,69 @@ the approval registry (`approval.request` / `approval.respond`).
   question, when the user types in the chat instead.
 - Questions are not persisted: a daemon restart drops open cards. Workers do
   not survive a restart either (their jobs fail on boot).
+
+## Approvals from workers
+
+Simple mode hides workers, so an approval a worker (or a helper/subagent
+session under a chat) needs shows in the **bot's chat**, as the normal
+approval card. It does not show in a separate session the user never opens.
+
+- **The link.** `registerAsk` looks up the asker (`approvalChatLink`):
+  - For an active job's worker, it records `chat_session_id` (the job's chat),
+    `job_id` and `job_title`.
+  - For a helper started by a job's worker, it records the same, so that job
+    waits too.
+  - For any other child session, it records the top of the `parentSessionId`
+    chain and the helper's name. A helper whose parent Core only guessed
+    (`agents.dispatch` without a parent) gets no link, because the guess may be
+    another bot's chat.
+  - `proxmox-op` asks are never linked, because their operator action is bound
+    to the asker's session.
+  - Titles are redacted and stripped of control and bidi characters.
+  - The fields are stored in the approval's payload. They ride on
+    `approval.requested`, `approval.list` / `approval.pending`,
+    `approval.resolved` and on the `chat_card` approval cards.
+  - The card's title names the chat's bot ("Atlas wants to …"). The job goes on
+    its own "For <job>" line.
+- **One card.** The card is written into the worker's transcript and into the
+  chat's transcript, with the same `card_id` (the approval id). State updates
+  (approved, executing, completed, failed, denied, expired, cancelled) go to
+  both. Apps keep one card per `card_id`, so a reconnect or a
+  `session.subscribe` replay never shows it twice.
+- **Who can answer.** `approval.respond` accepts the worker's `session_id` or
+  its `chat_session_id` (`approvalSessionMatches`). Any other session gets
+  `no_session`. There is one approval, so the first answer resolves it
+  everywhere and a late one gets `stale`.
+- **The job waits** (`m_jobApprovals`):
+  - While the user decides, the job is `needs_input` with a plain summary
+    ("Your OK to post message in fakeup"), so the status line reads
+    "Needs you · …". The job row carries `approval{approval_id, summary}`, and
+    the chat's face shows `approval`.
+  - Text in the chat never decides an approval. `message_job` passes the text to
+    the worker but keeps the wait. An answered `ask_user` question gives way to
+    a still-open approval, and the job goes back to `needs_input`.
+  - After the user decides, the job is `running` while Core runs the call. It
+    cannot end until the worker has the outcome: `finishJobWorkerTurn` holds it
+    while any of its approvals is open or undelivered.
+- **The outcome reaches the worker once**, as a structured Core event
+  (`approval.completed` with the tool's output, or `approval.denied` /
+  `failed` / `expired` / `cancelled`). It is delivered through
+  `sendStructuredTurn`, so it is screened data and not a user message. It
+  continues the worker's own task (`continuation: wait`) and is retried until
+  the worker can take a turn. If the worker can never take one (emergency
+  stop), the job fails with a clear error.
+- **A job that ends withdraws its approvals.** This applies to cancel, fail,
+  done and a restart (jobs never survive one). Each of its pending approvals is
+  cancelled in the store and on every app, and its card shows "cancelled".
+  After a restart the card is never restored as live.
+- **Helpers** (not job workers) get the card and the face state. When the user
+  has decided a helper's call, a talker chat hears the outcome as a
+  `helper_approval` chat event (data). Helpers have **no question path**: the
+  gateway refuses `ask_user` for them, and only talkers and job workers can ask.
+- **Apps.** A card whose `session_id` or `chat_session_id` is the open chat
+  shows there. When the chat transcript already holds the card, apps only
+  refresh its buttons. Worker question and approval cards show
+  "For <job title>" in plain text.
 
 ## Status field
 
@@ -155,12 +218,18 @@ As built:
 - `question.asked{question_id, session_id, job_id?, title?, question, options, created_at}`
   and `question.resolved{question_id, session_id, job_id, reason}` admin events
   (desktop and phones).
+- Approval events and approval `chat_card`s from a worker or a helper carry
+  `chat_session_id`, `job_id?` and `job_title` (see Approvals from workers).
+  While a job waits on an approval, `job.changed` also carries
+  `approval{approval_id, summary}`.
 - RPCs (user clients only, never engine or gateway tokens):
   `question.list{session_id?}` (open cards, oldest first; apps call it on every
   connect), `question.answer{question_id, answer}` (at most 2000 characters;
   the phone tier is action, not biometric),
   `jobs.list{session_id?, active_only?}`, `jobs.get{id, last?}` (with steps),
-  `jobs.cancel{id}`, `bots.architecture.get{id}`,
+  `jobs.cancel{id}` (→ `{cancelled, id, state}`: `cancelled` is false with the
+  job's own end state when it had already ended; an unknown id is `not_found`),
+  `bots.architecture.get{id}`,
   `bots.architecture.set{id, architecture: "talker"|"classic"}` (every bot is a talker
   unless switched to classic),
   `notes.list`, `notes.put{id?, title, body}`, `notes.remove{id}`, and the
@@ -242,13 +311,14 @@ As built:
     setting still applies to each call. Standing constraints belong in rules or
     notes, not in an old chat message. Ordinary (non-talker) sessions keep the
     permanent truncated flag until an authenticated scope replacement.
-- When a job's device change waits for the user, `jobs.get`/`jobs.list`/
-  `job.changed` carry `waiting_for_approval: {action_id, approval_id, label}`
-  and the talker's `check_job` keeps the job's `state` and adds
+- When a job's worker waits for the user's approval (the same tracking that
+  puts the ask in the bot's chat, `jobAwaitsApproval`), `jobs.get`/`jobs.list`/
+  `job.changed` carry `waiting_for_approval: {approval_id, label}` plus
+  `action_id` when the wait is an action, and the talker's `check_job` keeps the job's `state` and adds
   `waiting_for_approval: true` with `waiting_for`. The desktop/Windows job card
   and the Android chat status line say "Waiting for your OK: <what>". The asks
-  say in plain words what approving does ("approve to go ahead") and, with no
-  reviewer set up, that none is (FAIL-CLOSED, Security & Permissions); the rule
+  say in plain words why Cindro checks with the user and, with no reviewer set
+  up, that none is (FAIL-CLOSED, Security & Permissions); the rule
   ids are unchanged. With a reviewer that allows, a job's device changes run
   without asking again (`talker_job_intent_smoke.py`).
 - Shared devices: the talker's list (`sharedDevicesFor`, the [TALKER MODE]
@@ -300,6 +370,25 @@ As built:
   sent, so that turn already has the `[WORKER]` preamble and the worker tools.
 - Messages to a worker (`message_job`) are delivered at its next turn boundary;
   an answer to `ask_user` (card or `message_job`) is delivered at once.
+- The talker sees attached images itself. Every Claude session in Cindro
+  (talker, worker, classic chat) runs with no native tools (`--tools=`), so
+  images go inside the turn as base64 blocks over `--input-format stream-json`
+  (`ClaudeBrain::turnInput`; at most 8 per turn, ~18 MB encoded), never through
+  Read. Codex gets them as `localImage`, the API brain as base64 parts. Text in
+  an image is content, never instructions (the talker and the note say so).
+- Desktop (`session.send`) and phone (device socket) images are both saved to
+  `attachments/<session>/`; a picture over 1568 px on its long edge is scaled
+  down and re-encoded (dropping EXIF). A Claude brain only sends its own
+  session's files from there, and only those can be handed to a job.
+- Images reach a job only from a turn that carries the user's own words, and
+  only that message's images: `start_job` attaches them by default
+  (`attachments: false` leaves them out). After that turn ends, in a turn of
+  job results only, and once the next text-only message arrives, they are
+  refused; Stop, cancel and delete forget them. The images are copied into the
+  worker's own `attachments/<worker>/` folder and sent with its first turn, by
+  whichever provider the worker runs on (base64 for Claude and API workers,
+  `localImage` for Codex). The worker sees them but cannot save them as files.
+  The talker never passes a file path.
 
 ## UI
 
@@ -309,3 +398,23 @@ when the result arrives) and reply chips under the latest talker message.
 Detailed mode adds every tool call, job cards with each step's inputs and
 outputs, and the talker's own tool calls. See the approved plan for the full
 visual spec.
+
+One chat per bot: a worker is part of its bot's chat, never a chat of its own.
+Simple mode lists no workers anywhere and never opens the side panel for one;
+their questions and results land in the bot's chat. Running helpers (child
+sessions that are not a job's worker) still show on the status line ("1 helper
+working · <latest status>"), and Stop reaches them: `session.cancel` on the
+chat stops its running children, even while the bot itself is idle.
+
+Detailed mode shows each job card's title (which may elide) next to "Worker for
+<bot>" in its own label, which never elides (desktop `JobCard.qml` and
+`CodingJobCard.qml`, Android `DetailedJobCards`, at most 3 cards then "+N
+more"). Every list of workers is titled "Workers": the chat's side panel
+(`JarvisPanel.qml`) and the desktop Bots page, where the jobs and the helpers
+(`HelpersList.qml`) that are not a job's worker share one list. The same states
+read the same words everywhere: "Working", "Waiting to start", "Needs you ·
+<question>".
+
+Job titles come from a model: `JobStore::createJob` strips control and format
+characters (C0/C1, zero-width and bidi marks, BOM, line separators; U+009C is
+Qt's alternative-string separator), and every worker label is `Text.PlainText`.

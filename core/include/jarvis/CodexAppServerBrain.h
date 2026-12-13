@@ -69,12 +69,18 @@ public:
     // account-only instance never starts a thread.
     void setAccountOnly(bool on) { m_accountOnly = on; }
     void accountRequest(const QString &method, const QJsonObject &params = {});
+    // Kill the app-server now (pending account requests fail, appServerStopped
+    // fires); the next request starts a new one.
+    void stopAppServer();
     QJsonObject threadParams() const;
 
 signals:
     void providerThreadOpened(bool resumed);
     void accountResult(const QString &method, const QJsonObject &result, const QString &error);
     void accountNotice(const QString &method, const QJsonObject &params);
+    // The app-server process ended. A sign-in it was polling for died with it:
+    // the device code it handed out will never complete.
+    void appServerStopped(const QString &error);
 
 private:
     void ensureStarted();

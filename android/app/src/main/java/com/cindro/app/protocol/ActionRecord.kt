@@ -28,7 +28,18 @@ data class ActionRecord(
     val resultSummary: String,
     val result: JsonObject?,
     val error: String,
+    /** The daemon's structured `changes` (device, tool, arguments) for plain-words approvals. */
+    val changeDetail: JsonObject? = null,
 ) {
+    /** The title a person reads: plain words for device calls, the daemon's label otherwise. */
+    val plainTitle: String get() = ApprovalWords.title(changeDetail, status).ifEmpty { label }
+
+    /**
+     * The bot a person reads: for a device call, the bot whose permission it uses
+     * (for a job, the bot that started it, not the job's worker); "A bot" if unknown.
+     */
+    val shownBotName: String get() = ApprovalWords.botName(changeDetail, botName)
+
     val stateLabel: String get() = when (status) {
         "requested" -> "Requested"
         "evaluating_policy" -> "Checking permissions"
@@ -115,6 +126,7 @@ data class ActionRecord(
                 resultSummary = data.text("result_summary"),
                 result = data.obj("result"),
                 error = data.text("error").ifBlank { data.obj("error")?.text("message").orEmpty() },
+                changeDetail = data.obj("changes"),
             )
         }
     }

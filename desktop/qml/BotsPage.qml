@@ -8,8 +8,10 @@ import QtQuick.Controls.Basic
 // thinks on cindro-core", panel toggle); right, the BotPanel. Picking a bot
 // opens its ONE standing session (E13).
 // M4 (8i): columns 240 / flex / 320. Under 1100px the panel is an overlay that
-// slides in from the right. Detailed mode adds TEMPORARY WORKERS: every
-// active talker/worker job (JobsFeed) with its state chip and status.
+// slides in from the right. Detailed mode adds Workers: every active
+// talker/worker job (JobsFeed) with its state chip and status, then the
+// helpers bots started (HelpersList) that are not a job's worker. Simple
+// mode lists no workers at all (one chat per bot).
 Item {
     id: page
     property alias chat: chatPanel
@@ -73,11 +75,12 @@ Item {
         else
             openError = "Connect to cindro-core to open this conversation."
     }
-    // Session tree for the Helpers list; refreshed while this page is open.
+    // Session tree for the Workers list; refreshed while this page is open in
+    // Detailed mode (Simple shows no workers, so it never polls).
     property var helperRows: []
     Timer {
         interval: 3000; repeat: true; triggeredOnStart: true
-        running: page.active && bridge.connected && !page.demo
+        running: page.active && bridge.connected && !page.demo && Theme.detailedChat
         onTriggered: bridge.loadSubAgentTree()
     }
     function togglePin(id) {
@@ -235,24 +238,21 @@ Item {
                                         onClicked: page.pick(modelData.id) }
                         }
                     }
-                    // Helpers (temporary workers) bots started, live.
-                    HelpersList {
-                        Layout.fillWidth: true
-                        bots: page.bots
-                        rows: page.helperRows
-                        onOpenHelper: function (sid) { bridge.openSession(sid) }
-                    }
-                    // Detailed: every active talker/worker job (jobs.list, no session)
+                    // Detailed: one "Workers" list. Every active talker/worker job
+                    // (jobs.list), then the helpers bots started that are not a job's
+                    // worker session (those are already listed as their job).
                     ColumnLayout {
                         id: workers
+                        objectName: "botsWorkers"
                         readonly property var jobs: page.jobsFeed ? page.jobsFeed.active : []
-                        visible: Theme.detailedChat && page.jobsFeed !== null
+                        visible: Theme.detailedChat
                         Layout.fillWidth: true
                         spacing: 2
-                        Text { Layout.leftMargin: 8; Layout.topMargin: 12; Layout.bottomMargin: 4; text: "TEMPORARY WORKERS"; color: Tokens.faint
+                        Text { Layout.leftMargin: 8; Layout.topMargin: 12; Layout.bottomMargin: 4; text: qsTr("Workers"); color: Tokens.faint
                                font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium; font.letterSpacing: 0.84 }
-                        Text { visible: workers.jobs.length === 0; Layout.leftMargin: 8; Layout.fillWidth: true; wrapMode: Text.WordWrap
-                               text: "No workers running."; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
+                        Text { visible: workers.jobs.length === 0 && !helpersList.visible; Layout.leftMargin: 8; Layout.fillWidth: true
+                               wrapMode: Text.WordWrap; text: qsTr("No workers running."); color: Tokens.faint
+                               font.family: Theme.fontSans; font.pixelSize: 12 }
                         Repeater {
                             model: workers.jobs
                             delegate: Rectangle {
@@ -271,17 +271,27 @@ Item {
                                     spacing: 3
                                     RowLayout {
                                         Layout.fillWidth: true; spacing: 6
-                                        Text { Layout.fillWidth: true; text: wrow.modelData.title || "Job"; color: Tokens.fg; elide: Text.ElideRight
+                                        Text { Layout.fillWidth: true; text: wrow.modelData.title || "Job"; textFormat: Text.PlainText
+                                               color: Tokens.fg; elide: Text.ElideRight
                                                font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
                                         Chip { kind: page.jobsFeed.kindOf(wrow.modelData); text: page.jobsFeed.labelOf(wrow.modelData) }
                                     }
-                                    Text { Layout.fillWidth: true; visible: text.length > 0; elide: Text.ElideRight
+                                    Text { Layout.fillWidth: true; visible: text.length > 0; elide: Text.ElideRight; textFormat: Text.PlainText
                                            text: (wrow.modelData.status || "") + (wrow.modelData.state === "running" ? "  " + page.jobsFeed.elapsed(wrow.modelData) : "")
                                            color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 12 }
                                 }
                                 MouseArea { id: wma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                             onClicked: if (wrow.modelData.session_id && !page.demo) bridge.openSession(wrow.modelData.session_id) }
                             }
+                        }
+                        HelpersList {
+                            id: helpersList
+                            Layout.fillWidth: true
+                            showHeader: false
+                            bots: page.bots
+                            rows: page.helperRows
+                            hideIds: workers.jobs.map(function (j) { return "" + (j.worker_session_id || "") })
+                            onOpenHelper: function (sid) { bridge.openSession(sid) }
                         }
                     }
                 }

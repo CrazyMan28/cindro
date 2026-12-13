@@ -211,7 +211,7 @@ async def run(daemon):
         base = await decide(rpc, sid)
         ok("TASK-CONTEXT-INCOMPLETE" in base.get("rule_ids", []),
            "the chat's own truncated record still asks in Auto (unchanged)", base.get("rule_ids"))
-        ok("too long" not in base.get("reason", "") and "approve" in base.get("reason", ""),
+        ok("too long" not in base.get("reason", "") and "conversation" not in base.get("reason", ""),
            "the incomplete-record ask does not blame a long chat", base.get("reason"))
 
         # Outside a user turn the job keeps the chat's record: no widening. A

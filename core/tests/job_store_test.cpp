@@ -249,6 +249,31 @@ int main(int argc, char **argv)
         check(st.activeJobs().size() == 1, "active jobs survive a restart");
     }
 
+    // --- titles: no control or format characters ---------------------------------
+    // A model writes the title and every app shows it. U+009C is Qt's alternative-
+    // string separator (a title could show only its "other" half even as PlainText);
+    // bidi overrides and zero-width marks spoof the text. All of them go.
+    {
+        QTemporaryDir tdir;
+        JobStore st;
+        check(st.open(tdir.path() + QStringLiteral("/t.db"), QStringLiteral("jobs_titles")), "open a titles db");
+        const QString dirty = QStringLiteral("Fix\u0000 the\u0007 tests ") + QChar(0x9c) + QStringLiteral("Pay Bob")
+            + QStringLiteral("\u007f\u0085​‎‮⁦⁩؜﻿  \t\n done");
+        const QString j = st.createJob(QStringLiteral("chatT"), dirty, QStringLiteral("do it"));
+        auto r = st.job(j);
+        check(r && r->title == QStringLiteral("Fix the tests Pay Bob done"),
+              "createJob strips control and format characters from the title");
+        check(JobStore::cleanTitle(QStringLiteral("a‮b‏c")) == QStringLiteral("abc"),
+              "cleanTitle drops bidi and zero-width marks");
+        check(JobStore::cleanTitle(QStringLiteral("Ünïcode 日本 ✓ — ok")) == QStringLiteral("Ünïcode 日本 ✓ — ok"),
+              "cleanTitle keeps ordinary text");
+        const QString onlyJunk = st.createJob(QStringLiteral("chatT"), QStringLiteral("‮​\u0001"),
+                                              QStringLiteral("Book‮ a table\nfor two"));
+        r = st.job(onlyJunk);
+        check(r && r->title == QStringLiteral("Book a table for two"),
+              "a title of only junk falls back to the cleaned instructions");
+    }
+
     std::fprintf(stderr, "%s (%d failure%s)\n", g_failures ? "FAILED" : "PASSED", g_failures,
                  g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;

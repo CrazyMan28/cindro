@@ -2,7 +2,7 @@
 
 The daemon adds waiting_for_approval {action_id, approval_id, label} to a job
 while its worker's action waits on an approval card. The card and the shared
-JobsFeed helpers (BotPanel, Home, Bots pages) must show it, not "In progress".
+JobsFeed helpers (BotPanel, Home, Bots pages) must show it, not just "Working".
 Desktop and the Windows edition share these files.
 """
 
@@ -91,7 +91,7 @@ def test_card_and_feed_say_the_job_waits_for_your_ok(app, tmp_path):
     card.setProperty("job", WAITING)
     QTest.qWait(50)
     chip = card.findChild(QObject, "jobStateChip")
-    line = card.findChild(QObject, "jobStatusLine")
+    line = card.findChild(QObject, "jobCardDetail")
     assert chip.property("text") == "Waiting for your OK"
     assert line.property("text") == "Waiting for your OK: Run Get-ChildItem in PowerShell on Windows PC"
     assert card.property("needsYou") is True
@@ -105,9 +105,9 @@ def test_without_an_open_approval_the_card_is_unchanged(app, tmp_path):
     plain = {k: v for k, v in WAITING.items() if k != "waiting_for_approval"}
     card.setProperty("job", plain)
     QTest.qWait(50)
-    assert card.findChild(QObject, "jobStateChip").property("text") == "In progress"
-    assert card.findChild(QObject, "jobStatusLine").property("text") == "Running a command on the PC"
-    assert call(feed, "labelOf", plain) == "In progress" and call(feed, "labelOf", "needs_input") == "Needs you"
+    assert card.findChild(QObject, "jobStateChip").property("text") == "Working"
+    assert card.findChild(QObject, "jobCardDetail").property("text") == "Running a command on the PC"
+    assert call(feed, "labelOf", plain) == "Working" and call(feed, "labelOf", "needs_input") == "Needs you"
     # A finished job never shows an old wait.
     ended = dict(WAITING, active=False, state="done", result="Listed.")
     card.setProperty("job", ended)

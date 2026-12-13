@@ -1,0 +1,604 @@
+{
+ "about": "Plain words for approval cards. The daemon sends `changes` (ControlServerDeviceProvider.cpp callRemoteDevice; see docs/ARCHITECTURE.md). desktop/qml/ApprovalText.js and Android ApprovalWords.kt must give exactly these values (desktop/tests/test_approval_card.py, ApprovalWordsTest.kt): title(changes, status), command, stdin, stats = commandStats, lines(changes), lines_all = lines(changes, all), details, warning, risk_shown = risk(changes, risk), fits_inline, cut = isCut(command, closed), ready = readyToApprove(changes, code closed, details closed), ready_open = readyToApprove(changes, opened, opened), block_reason.",
+ "cases": [
+  {
+   "name": "shell command waiting for approval",
+   "changes": {
+    "arguments": {
+     "command": "Get-ChildItem C:\\Users\\me\\Downloads | Remove-Item",
+     "cwd": "C:\\Users\\me",
+     "elevated": false,
+     "env": {
+      "LOG_DIR": "C:\\Logs",
+      "PROFILE_MODE": "fast"
+     },
+     "shell": "powershell",
+     "stdin": "first line of input\nsecond line of input that is rather long and must never be cut short on the card because the user approves every character of it, all xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     "timeout_s": 60
+    },
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "environment": "windows_terminal",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC",
+    "bot_name": "Cindro",
+    "device_name": "Work PC",
+    "place": "PowerShell",
+    "plain_title": "Cindro wants to run this on Work PC (PowerShell)",
+    "plain_action": "Run a command on Work PC (PowerShell)",
+    "plain_done": "Ran a command on Work PC (PowerShell)",
+    "command": "Get-ChildItem C:\\Users\\me\\Downloads | Remove-Item"
+   },
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "stdin": "first line of input\nsecond line of input that is rather long and must never be cut short on the card because the user approves every character of it, all xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "lines": [
+    "Folder: C:\\Users\\me",
+    "As administrator: no",
+    "Environment: LOG_DIR=C:\\Logs",
+    "Environment: PROFILE_MODE=fast"
+   ],
+   "lines_all": [
+    "Folder: C:\\Users\\me",
+    "As administrator: no",
+    "Environment: LOG_DIR=C:\\Logs",
+    "Environment: PROFILE_MODE=fast"
+   ],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": false,
+   "cut": false,
+   "ready": true,
+   "ready_open": true,
+   "block_reason": "",
+   "title": "Cindro wants to run this on Work PC (PowerShell)",
+   "command": "Get-ChildItem C:\\Users\\me\\Downloads | Remove-Item",
+   "stats": "1 line · 49 chars",
+   "details": [
+    "command = Get-ChildItem C:\\Users\\me\\Downloads | Remove-Item",
+    "cwd = C:\\Users\\me",
+    "elevated = false",
+    "env.LOG_DIR = C:\\Logs",
+    "env.PROFILE_MODE = fast",
+    "shell = powershell",
+    "stdin = first line of input⏎second line of input that is rather long and must never be cut short on the card because the user approves every character of it, all xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "timeout_s = 60"
+   ]
+  },
+  {
+   "name": "a part an older daemon hid can't be allowed",
+   "changes": {
+    "arguments": {
+     "command": "iex $env:API_TOKEN",
+     "env": {
+      "API_TOKEN": "[REDACTED]"
+     },
+     "shell": "powershell"
+    },
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "environment": "windows_terminal",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC",
+    "bot_name": "Cindro",
+    "device_name": "Work PC",
+    "place": "PowerShell",
+    "plain_title": "Cindro wants to run this on Work PC (PowerShell)",
+    "plain_action": "Run a command on Work PC (PowerShell)",
+    "plain_done": "Ran a command on Work PC (PowerShell)",
+    "command": "iex $env:API_TOKEN"
+   },
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "stdin": "",
+   "lines": [
+    "Environment: API_TOKEN=(value hidden)"
+   ],
+   "lines_all": [
+    "Environment: API_TOKEN=(value hidden)"
+   ],
+   "warning": "Part of this command is hidden",
+   "risk_shown": "medium",
+   "fits_inline": false,
+   "cut": false,
+   "ready": false,
+   "ready_open": false,
+   "block_reason": "Part of this command is hidden, so it can't be allowed.",
+   "title": "Cindro wants to run this on Work PC (PowerShell)",
+   "command": "iex $env:API_TOKEN",
+   "stats": "1 line · 18 chars",
+   "details": [
+    "command = iex $env:API_TOKEN",
+    "env.API_TOKEN = (value hidden)",
+    "shell = powershell"
+   ]
+  },
+  {
+   "name": "the same command after it ran",
+   "changes": {
+    "arguments": {
+     "command": "dir",
+     "shell": "powershell"
+    },
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "environment": "windows_terminal",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC",
+    "bot_name": "Cindro",
+    "device_name": "Work PC",
+    "place": "PowerShell",
+    "plain_title": "Cindro wants to run this on Work PC (PowerShell)",
+    "plain_action": "Run a command on Work PC (PowerShell)",
+    "plain_done": "Ran a command on Work PC (PowerShell)",
+    "command": "dir"
+   },
+   "status": "completed",
+   "risk": "medium",
+   "stdin": "",
+   "lines": [],
+   "lines_all": [],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": true,
+   "cut": false,
+   "ready": true,
+   "ready_open": true,
+   "block_reason": "",
+   "title": "Ran a command on Work PC (PowerShell)",
+   "command": "dir",
+   "stats": "1 line · 3 chars",
+   "details": [
+    "command = dir",
+    "shell = powershell"
+   ]
+  },
+  {
+   "name": "a denied command reads as what was asked",
+   "changes": {
+    "arguments": {
+     "command": "dir",
+     "shell": "cmd"
+    },
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "environment": "windows_terminal",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC",
+    "bot_name": "Cindro",
+    "device_name": "Work PC",
+    "place": "CMD",
+    "plain_title": "Cindro wants to run this on Work PC (CMD)",
+    "plain_action": "Run a command on Work PC (CMD)",
+    "plain_done": "Ran a command on Work PC (CMD)",
+    "command": "dir"
+   },
+   "status": "denied",
+   "risk": "medium",
+   "stdin": "",
+   "lines": [],
+   "lines_all": [],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": true,
+   "cut": false,
+   "ready": true,
+   "ready_open": true,
+   "block_reason": "",
+   "title": "Run a command on Work PC (CMD)",
+   "command": "dir",
+   "stats": "1 line · 3 chars",
+   "details": [
+    "command = dir",
+    "shell = cmd"
+   ]
+  },
+  {
+   "name": "elevated runs are high risk",
+   "changes": {
+    "arguments": {
+     "command": "whoami\nnet user",
+     "elevated": true,
+     "shell": "powershell"
+    },
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "environment": "windows_terminal",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC",
+    "bot_name": "Cindro",
+    "device_name": "Work PC",
+    "place": "PowerShell, as administrator",
+    "plain_title": "Cindro wants to run this on Work PC (PowerShell, as administrator)",
+    "plain_action": "Run a command on Work PC (PowerShell, as administrator)",
+    "plain_done": "Ran a command on Work PC (PowerShell, as administrator)",
+    "command": "whoami\nnet user"
+   },
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "stdin": "",
+   "lines": [
+    "As administrator: yes"
+   ],
+   "lines_all": [
+    "As administrator: yes"
+   ],
+   "warning": "",
+   "risk_shown": "high",
+   "fits_inline": false,
+   "cut": false,
+   "ready": true,
+   "ready_open": true,
+   "block_reason": "",
+   "title": "Cindro wants to run this on Work PC (PowerShell, as administrator)",
+   "command": "whoami\nnet user",
+   "stats": "2 lines · 15 chars",
+   "details": [
+    "command = whoami⏎net user",
+    "elevated = true",
+    "shell = powershell"
+   ]
+  },
+  {
+   "name": "hidden characters become visible",
+   "changes": {
+    "arguments": {
+     "command": "echo ok\u009cRemove-Item $HOME\u202e #\u2060x\udb40\udc41\u00ad",
+     "shell": "bash"
+    },
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "environment": "windows_terminal",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC",
+    "bot_name": "Cindro",
+    "device_name": "Lab\u200bPC",
+    "place": "Git Bash",
+    "plain_title": "Cindro wants to run this on Lab\u200bPC (Git Bash)",
+    "plain_action": "Run a command on Lab\u200bPC (Git Bash)",
+    "plain_done": "Ran a command on Lab\u200bPC (Git Bash)",
+    "command": "echo ok\u009cRemove-Item $HOME\u202e #\u2060x\udb40\udc41\u00ad"
+   },
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "stdin": "",
+   "lines": [],
+   "lines_all": [],
+   "warning": "This command has hidden characters",
+   "risk_shown": "medium",
+   "fits_inline": false,
+   "cut": false,
+   "ready": true,
+   "ready_open": true,
+   "block_reason": "",
+   "title": "Cindro wants to run this on Lab⟨U+200B⟩PC (Git Bash)",
+   "command": "echo ok⟨U+009C⟩Remove-Item $HOME⟨U+202E⟩ #⟨U+2060⟩x⟨U+E0041⟩⟨U+00AD⟩",
+   "stats": "1 line · 32 chars",
+   "details": [
+    "command = echo ok⟨U+009C⟩Remove-Item $HOME⟨U+202E⟩ #⟨U+2060⟩x⟨U+E0041⟩⟨U+00AD⟩",
+    "shell = bash"
+   ]
+  },
+  {
+   "name": "a Windows line ending is just a new line",
+   "changes": {
+    "arguments": {
+     "command": "dir\r\nwhoami",
+     "shell": "cmd"
+    },
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "environment": "windows_terminal",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC",
+    "bot_name": "Cindro",
+    "device_name": "Work PC",
+    "place": "CMD",
+    "plain_title": "Cindro wants to run this on Work PC (CMD)",
+    "plain_action": "Run a command on Work PC (CMD)",
+    "plain_done": "Ran a command on Work PC (CMD)",
+    "command": "dir\r\nwhoami"
+   },
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "stdin": "",
+   "lines": [],
+   "lines_all": [],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": true,
+   "cut": false,
+   "ready": true,
+   "ready_open": true,
+   "block_reason": "",
+   "title": "Cindro wants to run this on Work PC (CMD)",
+   "command": "dir\nwhoami",
+   "stats": "2 lines · 10 chars",
+   "details": [
+    "command = dir⏎whoami",
+    "shell = cmd"
+   ]
+  },
+  {
+   "name": "a long command must be opened before it is allowed",
+   "changes": {
+    "arguments": {
+     "command": "Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Remove-Item C:\\ -Recurse",
+     "shell": "powershell"
+    },
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "environment": "windows_terminal",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC",
+    "bot_name": "Cindro",
+    "device_name": "Work PC",
+    "place": "PowerShell",
+    "plain_title": "Cindro wants to run this on Work PC (PowerShell)",
+    "plain_action": "Run a command on Work PC (PowerShell)",
+    "plain_done": "Ran a command on Work PC (PowerShell)",
+    "command": "Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Remove-Item C:\\ -Recurse"
+   },
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "stdin": "",
+   "lines": [],
+   "lines_all": [],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": false,
+   "cut": true,
+   "ready": false,
+   "ready_open": true,
+   "block_reason": "Open the whole command above to allow it.",
+   "title": "Cindro wants to run this on Work PC (PowerShell)",
+   "command": "Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Remove-Item C:\\ -Recurse",
+   "stats": "1 line · 1214 chars",
+   "details": [
+    "command = Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Write-Output ok; Remove-Item C:\\ -Recurse",
+    "shell = powershell"
+   ]
+  },
+  {
+   "name": "typing into a running command names it, not its job id",
+   "changes": {
+    "arguments": {
+     "job_id": "job_0123456789abcdef",
+     "text": "y"
+    },
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "environment": "windows_terminal",
+    "tool": "shell_input",
+    "where": "PowerShell/CMD on your Windows PC",
+    "bot_name": "Cindro",
+    "device_name": "Work PC",
+    "place": "PowerShell",
+    "plain_title": "Cindro wants to type into “npm run dev” on Work PC (PowerShell)",
+    "plain_action": "Type into “npm run dev” on Work PC (PowerShell)",
+    "plain_done": "Typed into “npm run dev” on Work PC (PowerShell)",
+    "command": "y"
+   },
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "stdin": "",
+   "lines": [],
+   "lines_all": [],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": true,
+   "cut": false,
+   "ready": true,
+   "ready_open": true,
+   "block_reason": "",
+   "title": "Cindro wants to type into “npm run dev” on Work PC (PowerShell)",
+   "command": "y",
+   "stats": "1 line · 1 char",
+   "details": [
+    "job_id = job_0123456789abcdef",
+    "text = y"
+   ]
+  },
+  {
+   "name": "another device tool lists every argument, never JSON",
+   "changes": {
+    "environment": "windows_workspace",
+    "tool": "read_file",
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "arguments": {
+     "a1": "1",
+     "a2": "2",
+     "a3": "3",
+     "a4": "4",
+     "constructor": "kept as a value",
+     "max_bytes": 4096,
+     "names": [
+      "a",
+      "b"
+     ],
+     "note": "line one\nline two",
+     "options": {
+      "raw": true
+     },
+     "path": "C:\\Share\\notes.txt"
+    },
+    "bot_name": "Helper",
+    "device_name": "Work PC",
+    "place": "shared folders",
+    "plain_title": "Helper wants to use “read file” on Work PC (shared folders)",
+    "plain_action": "Use “read file” on Work PC (shared folders)",
+    "plain_done": "Used “read file” on Work PC (shared folders)"
+   },
+   "status": "awaiting_approval",
+   "risk": "low",
+   "stdin": "",
+   "lines": [
+    "A1: 1",
+    "A2: 2",
+    "A3: 3",
+    "A4: 4",
+    "Constructor: kept as a value",
+    "Max bytes: 4096",
+    "Names › 0: a",
+    "Names › 1: b",
+    "+3 more in Details"
+   ],
+   "lines_all": [
+    "A1: 1",
+    "A2: 2",
+    "A3: 3",
+    "A4: 4",
+    "Constructor: kept as a value",
+    "Max bytes: 4096",
+    "Names › 0: a",
+    "Names › 1: b",
+    "Note: line one⏎line two",
+    "Options › raw: yes",
+    "Path: C:\\Share\\notes.txt"
+   ],
+   "warning": "",
+   "risk_shown": "low",
+   "fits_inline": false,
+   "cut": false,
+   "ready": false,
+   "ready_open": true,
+   "block_reason": "Open Details to see every setting before you allow it.",
+   "title": "Helper wants to use “read file” on Work PC (shared folders)",
+   "command": "",
+   "stats": "",
+   "details": [
+    "a1 = 1",
+    "a2 = 2",
+    "a3 = 3",
+    "a4 = 4",
+    "constructor = kept as a value",
+    "max_bytes = 4096",
+    "names.0 = a",
+    "names.1 = b",
+    "note = line one⏎line two",
+    "options.raw = true",
+    "path = C:\\Share\\notes.txt"
+   ]
+  },
+  {
+   "name": "a nested environment value is listed, never [object Object]",
+   "changes": {
+    "arguments": {
+     "command": "set",
+     "env": {
+      "X": {
+       "a": 1
+      }
+     },
+     "shell": "cmd"
+    },
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "environment": "windows_terminal",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC",
+    "bot_name": "Cindro",
+    "device_name": "Work PC",
+    "place": "CMD",
+    "plain_title": "Cindro wants to run this on Work PC (CMD)",
+    "plain_action": "Run a command on Work PC (CMD)",
+    "plain_done": "Ran a command on Work PC (CMD)",
+    "command": "set"
+   },
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "stdin": "",
+   "lines": [
+    "Environment: X.a=1"
+   ],
+   "lines_all": [
+    "Environment: X.a=1"
+   ],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": false,
+   "cut": false,
+   "ready": true,
+   "ready_open": true,
+   "block_reason": "",
+   "title": "Cindro wants to run this on Work PC (CMD)",
+   "command": "set",
+   "stats": "1 line · 3 chars",
+   "details": [
+    "command = set",
+    "env.X.a = 1",
+    "shell = cmd"
+   ]
+  },
+  {
+   "name": "an older daemon without plain words leaves the title to the card",
+   "changes": {
+    "environment": "windows_terminal",
+    "tool": "shell_run",
+    "arguments": {
+     "command": "dir",
+     "shell": "cmd"
+    }
+   },
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "stdin": "",
+   "lines": [],
+   "lines_all": [],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": true,
+   "cut": false,
+   "ready": true,
+   "ready_open": true,
+   "block_reason": "",
+   "title": "",
+   "command": "dir",
+   "stats": "1 line · 3 chars",
+   "details": [
+    "command = dir",
+    "shell = cmd"
+   ]
+  },
+  {
+   "name": "a shell call whose command can't be shown can't be allowed",
+   "changes": {
+    "environment": "windows_terminal",
+    "tool": "shell_run",
+    "arguments": {
+     "shell": "cmd"
+    }
+   },
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "stdin": "",
+   "lines": [],
+   "lines_all": [],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": false,
+   "cut": false,
+   "ready": false,
+   "ready_open": false,
+   "block_reason": "The command could not be shown, so it can't be allowed.",
+   "title": "",
+   "command": "",
+   "stats": "",
+   "details": [
+    "shell = cmd"
+   ]
+  },
+  {
+   "name": "not a device call",
+   "changes": {
+    "text": "Create a managed workspace"
+   },
+   "status": "awaiting_approval",
+   "risk": "low",
+   "stdin": "",
+   "lines": [],
+   "lines_all": [],
+   "warning": "",
+   "risk_shown": "low",
+   "fits_inline": true,
+   "cut": false,
+   "ready": true,
+   "ready_open": true,
+   "block_reason": "",
+   "title": "",
+   "command": "",
+   "stats": "",
+   "details": []
+  }
+ ]
+}

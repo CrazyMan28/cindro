@@ -60,6 +60,7 @@ import com.cindro.app.ui.chat.ChatItem
 import com.cindro.app.ui.chat.ChatMarkdown
 import com.cindro.app.ui.chat.TypingIndicator
 import com.cindro.app.ui.chat.WidgetBubble
+import com.cindro.app.ui.brains.ChatgptLogin
 import com.cindro.app.ui.theme.JarvisPalette
 import com.cindro.app.ui.face.BotFace
 import com.cindro.app.ui.face.FaceSignals
@@ -122,6 +123,9 @@ fun ExecutiveOnboardingScreen(
     var partial by remember { mutableStateOf("") }
     var modelOpen by remember { mutableStateOf(false) }
     var login by remember { mutableStateOf(JsonObject()) }
+    // ChatGPT sign-in status, shown beside "Get a new code" (not `error`, which is the chat's).
+    var loginStatus by remember { mutableStateOf("") }
+    var loginFailed by remember { mutableStateOf(false) }
     var didReopen by remember { mutableStateOf(false) }
     val sid = setup.text("session_id")
     val executive = setup.getAsJsonObject("executive") ?: JsonObject()
@@ -160,6 +164,20 @@ fun ExecutiveOnboardingScreen(
         setup = incoming
         busy = incoming.flag("busy")
     }
+    // F1: show only a code Codex still polls for (same rule as the desktop).
+    fun applyLogin(result: JsonObject, failure: String = "") {
+        val shown = login
+        val next = ChatgptLogin.next(shown, result, failure)
+        login = next
+        if (next.text("userCode").isNotEmpty()) {
+            loginStatus = ""
+            loginFailed = false
+        } else if (next !== shown) {
+            val (text, failed) = ChatgptLogin.status(result, failure)
+            loginStatus = text
+            loginFailed = failed
+        }
+    }
     fun run(action: suspend () -> Unit) {
         scope.launch {
             error = ""
@@ -179,6 +197,25 @@ fun ExecutiveOnboardingScreen(
         }
     }
     LaunchedEffect(pushed, online) { if (online) pushed?.let(::accept) }
+    LaunchedEffect(online) {
+        // A restarted daemon no longer polls for the shown code.
+        if (!online) { login = JsonObject(); loginStatus = ""; loginFailed = false }
+    }
+    LaunchedEffect(repo) {
+        repo.modelEvents.collect { (name, data) -> if (name == "auth.chatgpt.login") applyLogin(data) }
+    }
+    LaunchedEffect(login) {
+        // Past expiresAt the code is dead even if its end event was missed (app in the background).
+        while (login.text("userCode").isNotEmpty()) {
+            if (ChatgptLogin.expired(login, System.currentTimeMillis())) {
+                login = JsonObject()
+                loginStatus = "That code expired. Press Get a new code."
+                loginFailed = true
+                break
+            }
+            delay(5000)
+        }
+    }
     LaunchedEffect(online) {
         if (!online) { sending = false; return@LaunchedEffect }
         try {
@@ -380,20 +417,40 @@ fun ExecutiveOnboardingScreen(
                     ModelSelection(providers, selection, "Switch model", online && !busy) { value ->
                         run { accept(repo.rpc("onboarding.select_model", value)) }
                     }
-                Row {
-                    TextButton(onClick = {
-                        run {
-                            if (Biometric.authenticate(activity, "Sign in to Codex", "Connect your ChatGPT account to cindro-core")) {
-                                login = repo.rpc("auth.chatgpt.login", JsonObject().apply { addProperty("device", true) })
-                            }
+                // fresh = "Get a new code": cancel the shown code and start a new one.
+                fun chatgptSignIn(fresh: Boolean) {
+                    scope.launch {
+                        if (!Biometric.authenticate(activity, "Sign in to Codex", "Connect your ChatGPT account to cindro-core")) return@launch
+                        loginStatus = ""
+                        loginFailed = false
+                        try {
+                            applyLogin(repo.rpc("auth.chatgpt.login", JsonObject().apply {
+                                addProperty("device", true)
+                                addProperty("fresh", fresh)
+                            }))
+                        } catch (e: CancellationException) { throw e
+                        } catch (e: Exception) {
+                            applyLogin(JsonObject(), e.message.orEmpty().ifEmpty { "Sign-in did not start. Press Get a new code." })
                         }
-                    }, enabled = online) { Text("Sign in to Codex") }
+                    }
+                }
+                Row {
+                    if (login.text("userCode").isEmpty() && !loginFailed)
+                        TextButton(onClick = { chatgptSignIn(false) }, enabled = online) { Text("Sign in to Codex") }
                     TextButton(onClick = { onOpen("brains") }) { Text("Model profiles") }
                 }
                 if (login.text("userCode").isNotEmpty()) {
                     Text("Enter this code in your browser: ${login.text("userCode")}", color = JarvisPalette.TextPrimary)
-                    TextButton(onClick = { uri.openUri(login.text("verificationUrl")) },
-                        enabled = login.text("verificationUrl").startsWith("https://")) { Text("Open sign-in") }
+                    Text("If ChatGPT refuses the code, turn on device code sign-in in ChatGPT Settings, Security.",
+                        color = JarvisPalette.TextSecondary)
+                }
+                if (loginStatus.isNotEmpty())
+                    Text(loginStatus, color = if (loginFailed) JarvisPalette.Warning else JarvisPalette.TextPrimary)
+                if (login.text("userCode").isNotEmpty() || loginFailed) Row {
+                    val signInUrl = ChatgptLogin.signInUrl(login)
+                    if (login.text("userCode").isNotEmpty())
+                        TextButton(onClick = { uri.openUri(signInUrl) }, enabled = signInUrl.isNotEmpty()) { Text("Open sign-in") }
+                    TextButton(onClick = { chatgptSignIn(true) }, enabled = online) { Text("Get a new code") }
                 }
             }
             if (progressOpen) item {

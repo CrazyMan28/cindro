@@ -213,6 +213,8 @@ void CodexAppServerBrain::processStopped(const QString &error)
             emit accountResult(method, QJsonObject(), error);
     for (const auto &request : queued)
         emit accountResult(request.first, QJsonObject(), error);
+    if (m_accountOnly)
+        emit appServerStopped(error);
     if (m_busy) {
         emit event(sessionId(), NormalizedBrainEvent::error(error));
         finishTurn();
@@ -265,6 +267,17 @@ void CodexAppServerBrain::accountRequest(const QString &method, const QJsonObjec
         return;
     }
     request(method, params);
+}
+
+void CodexAppServerBrain::stopAppServer()
+{
+    if (!m_proc)
+        return;
+    m_proc->kill();
+    // finished() -> processStopped() runs here, so nothing is written to the
+    // dying process and the next accountRequest starts a fresh one.
+    if (m_proc)
+        m_proc->waitForFinished(3000);
 }
 
 void CodexAppServerBrain::send(const QString &text, const QStringList &images)

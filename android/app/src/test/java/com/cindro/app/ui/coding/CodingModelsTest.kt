@@ -202,4 +202,101 @@ class CodingModelsTest {
         assertEquals("Installing…", CodingInstall("d", "codex", "running").text)
         assertNull(CodingInstall.from(obj("""{"device_id":"d1"}""")))
     }
+    // ------------------------------------------------------------ Install / Sign in on the phone
+
+    private val laptop = CodingDevice("d1", "Victus", online = true, agents = emptyList())
+    private val missing = CodingAgentInfo("codex", "Codex", installed = false, version = "", signedIn = false)
+    private val signedOut = missing.copy(installed = true)
+    private val ready = signedOut.copy(signedIn = true)
+
+    @Test
+    fun parsesSharedAndTheInstallAction() {
+        val r = obj("""{"devices":[{"device_id":"d1","name":"Victus","online":true,"shared":false,"agents":[]},
+            {"device_id":"d2","online":true,"agents":[]}]}""")
+        val devices = parseCodingAgents(r)
+        assertEquals(false, devices[0].shared)
+        // An older Core doesn't say: don't hide the buttons on a guess.
+        assertNull(devices[1].shared)
+        val i = CodingInstall.from(obj("""{"device_id":"d1","agent":"codex","state":"running","action":"login","approval_id":"ask-1"}"""))!!
+        assertEquals("login", i.action)
+        assertEquals("ask-1", i.approvalId)
+        assertEquals("install", CodingInstall.from(obj("""{"agent":"codex","state":"running"}"""))!!.action)
+    }
+
+    @Test
+    fun anOnlineSharedLaptopOffersInstallThenSignIn() {
+        val a = codingRowState(laptop, missing, null)
+        assertTrue(a.canInstall)
+        assertFalse(a.canSignIn)
+        assertEquals("Not installed", a.line)
+        val b = codingRowState(laptop, signedOut, null)
+        assertFalse(b.canInstall)
+        assertTrue(b.canSignIn)
+        val c = codingRowState(laptop, ready, null)
+        assertFalse(c.canInstall || c.canSignIn)
+        assertEquals("Installed · Signed in", c.line)
+    }
+
+    @Test
+    fun offlineOrUnsharedLaptopsOfferNoButtons() {
+        assertFalse(codingRowState(laptop.copy(online = false), missing, null).canInstall)
+        val unshared = codingRowState(laptop.copy(shared = false), missing, null)
+        assertFalse(unshared.canInstall || unshared.canSignIn)
+        assertTrue(codingRowState(laptop.copy(shared = true), signedOut, null).canSignIn)
+    }
+
+    @Test
+    fun aRunningInstallShowsProgressAndItsApproval() {
+        val s = codingRowState(laptop, missing, CodingInstall("d1", "codex", "running", "Waiting for your OK.", approvalId = "ask-7"))
+        assertTrue(s.busy)
+        assertFalse(s.canInstall)
+        assertEquals("Waiting for your OK.", s.line)
+        assertEquals("ask-7", s.approvalId)
+        assertEquals("Opening sign-in…", codingRowState(laptop, signedOut, CodingInstall("d1", "codex", "running", action = "login")).line)
+        assertEquals("Installing…", codingRowState(laptop, missing, CodingInstall("d1", "codex", "running")).line)
+    }
+
+    @Test
+    fun aFailureIsPlainWithTryAgainAndTheRawTextBehindDetails() {
+        val f = codingRowState(laptop, missing, CodingInstall("d1", "codex", "failed", "npm ERR! code EACCES /usr/lib"))
+        assertTrue(f.failed)
+        assertEquals("Couldn't install Codex on Victus. Try again.", f.line)
+        assertEquals("install", f.retry)
+        assertEquals("npm ERR! code EACCES /usr/lib", f.details)
+        assertFalse(f.line.contains("npm"))
+        val g = codingRowState(laptop, signedOut, CodingInstall("d1", "codex", "failed", "boom", action = "login"))
+        assertEquals("Couldn't open Codex's sign-in on Victus. Try again.", g.line)
+        assertEquals("login", g.retry)
+    }
+
+    @Test
+    fun finishSigningInClearsOnceSignedIn() {
+        val done = CodingInstall("d1", "codex", "done", action = "login")
+        assertEquals("Finish signing in on Victus.", codingRowState(laptop, signedOut, done).line)
+        assertEquals("Installed · Signed in", codingRowState(laptop, ready, done).line)
+    }
+
+    @Test
+    fun noRowSendsTheUserToTheLaptopsSettings() {
+        val rows = listOf(missing, signedOut, ready).flatMap { a ->
+            listOf(null, CodingInstall("d1", a.agent, "failed", "x"), CodingInstall("d1", a.agent, "done", action = "login"))
+                .flatMap { i -> listOf(laptop, laptop.copy(online = false), laptop.copy(shared = false)).map { codingRowState(it, a, i).line } }
+        } + listOf(codingDeviceNote(laptop.copy(shared = false)), codingDeviceNote(laptop.copy(online = false)))
+        rows.forEach { assertFalse(it, it.contains("Settings") || it.contains("terminal")) }
+        assertEquals("Bots can't code on Victus yet. Open Cindro on Victus and choose which bots may.",
+            codingDeviceNote(laptop.copy(shared = false)))
+        assertEquals("Offline. Turn Victus on and open Cindro there.", codingDeviceNote(laptop.copy(online = false)))
+        assertEquals("", codingDeviceNote(laptop))
+    }
+    @Test
+    fun aLaterRunningPushKeepsTheApprovalItWaitsOn() {
+        val waiting = CodingInstall("d1", "codex", "running", "Waiting for your OK.", approvalId = "ask-1")
+        val kept = mergeCodingInstall(waiting, CodingInstall("d1", "codex", "running", "Installing…"))
+        assertEquals("ask-1", kept.approvalId)
+        assertEquals("Installing…", kept.message)
+        // A finished install starts clean, and a new approval replaces the old one.
+        assertEquals("", mergeCodingInstall(waiting, CodingInstall("d1", "codex", "done")).approvalId)
+        assertEquals("ask-2", mergeCodingInstall(waiting, waiting.copy(approvalId = "ask-2")).approvalId)
+        assertEquals("login", mergeCodingInstall(null, CodingInstall("d1", "codex", "running", action = "login")).action)
+    }
 }

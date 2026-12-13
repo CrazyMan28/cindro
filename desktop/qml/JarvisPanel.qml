@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Effects
 import QtQuick.Dialogs
 import CindroSidebar
+import "Lists.js" as Lists
 import "WidgetState.js" as WidgetState
 
 // The full Jarvis content panel: model picker + chat transcript + composer.
@@ -55,17 +56,18 @@ Item {
         if (!ev) return ""
         if (ev.briefing) return ev.briefing.kind === "morning" ? qsTr("Morning brief") : qsTr("Brief")
         var p = ev.proactive
-        if (!p || !Array.isArray(p.items) || !p.items.length) return ""
-        var it = p.items[0]
+        var items = p ? Lists.toArray(p.items) : []
+        if (!items.length) return ""
+        var it = items[0]
         var names = { "gmail": qsTr("Email"), "calendar": qsTr("Calendar"), "github": qsTr("GitHub"), "job": qsTr("Job") }
         var src = names[it.source] || qsTr("Heads-up")
-        if (p.items.length > 1) return qsTr("%1 and %2 more").arg(src).arg(p.items.length - 1)
+        if (items.length > 1) return qsTr("%1 and %2 more").arg(src).arg(items.length - 1)
         var who = it.source === "gmail" ? ("" + (it.sender || "")).replace(/<.*>/, "").replace(/"/g, "").trim() : ""
         return who.length ? src + " · " + who : src
     }
     function suggestionReplies(ev) {
-        var r = ev && ev.suggested_replies
-        return Array.isArray(r) ? r.filter(x => typeof x === "string" && x.trim().length).slice(0, 4) : []
+        // Lists from Bridge are Qt wrappers, not JS Arrays (Lists.js).
+        return Lists.suggestedReplies(ev)
     }
     // Talker jobs for this chat (jobs.list + job.changed), for the status line.
     property var chatJobs: []
@@ -426,6 +428,17 @@ Item {
     // Each: {id,title,agent,status}. Click one to open it + watch its tool calls.
     property var subagents: []
     readonly property bool hasSubagents: panel.subagents.length > 0
+    // The helpers still running, minus talker job workers (their job already counts).
+    // Simple mode lists none of them, so the status line counts these and Stop
+    // reaches them (session.cancel on this chat stops its running children).
+    readonly property var runningHelpers: {
+        var jobWorkers = panel.chatJobs.map(function (j) { return "" + (j.worker_session_id || "") })
+        return panel.subagents.filter(function (k) {
+            return (k.status === "running" || k.status === "starting") && jobWorkers.indexOf(k.id) < 0
+        })
+    }
+    // Anything the composer's Stop can end: the bot's turn, its jobs, its helpers.
+    readonly property bool workRunning: panel.busy || panel.chatJobs.length > 0 || panel.runningHelpers.length > 0
     // If the CURRENT session is itself a subagent (has a parent), this holds the
     // parent id so we can show a "← Main agent" button to jump back.
     property string currentParentId: ""
@@ -550,7 +563,12 @@ Item {
         chatModel.append({ "kind":"message","role":"user","text":"Refactor the auth module and add tests.","callId":"","toolName":"","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"message","role":"assistant","text":"On it. I'll inspect the current auth flow, extract the token logic into a service, then add coverage. Starting with a quick scan.","callId":"","toolName":"","approvalId":"","risk":"","ok":true,"streaming":false })
         // the unified tool row the live path builds (label from the daemon's ToolLabeler)
+        // (I4) Detailed mode reads each as a sentence from desktop/qml/ToolWords.js.
+        chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\n  \"shell\": \"powershell\",\n  \"command\": \"Get-ChildItem C:\\\\Users\\\\me\\\\src\"\n}", o: "    Directory: C:\\Users\\me\\src\n\nMode  LastWriteTime  Name\nd----  12/13/2026     auth", d: true, l: "Listing the project folder", s: "cindro_gateway" }),"callId":"c0","toolName":"mcp__cindro_gateway__office_pc__shell_run","approvalId":"","risk":"","ok":true,"streaming":false })
+        chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"app\":\"chrome\"}", o: "Chrome is open on the agent desktop.", d: true, l: "Opening an app" }),"callId":"c3","toolName":"computer_use__app_launch","approvalId":"","risk":"","ok":true,"streaming":false })
+        chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"file_path\":\"/home/me/src/README.md\"}", o: "# Auth service\nIssues and verifies session tokens.", d: true, l: "Reading a file" }),"callId":"c4","toolName":"Read","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"cmd\":\"rg -n 'token' src/auth\"}", o: "src/auth/login.ts:42  const token = sign(user)\nsrc/auth/mw.ts:11   verify(token)", d: true, l: "Searching the code" }),"callId":"c1","toolName":"shell","approvalId":"","risk":"","ok":true,"streaming":false })
+        chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"text\":\"Token logic now lives in src/auth/token.ts\"}", o: "ok", d: true, l: "" }),"callId":"c5","toolName":"mcp__cindro__notes_append","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"path\":\"src/auth/token.ts\"}", o: "", d: false, l: "Editing src/auth/token.ts" }),"callId":"c2","toolName":"write_file","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"diff","role":"tool","text":"--- a/src/auth/token.ts\n+++ b/src/auth/token.ts\n+export function sign(user) {\n+  return jwt(user, KEY)\n-  // old inline impl\n }","callId":"","toolName":"src/auth/token.ts","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"approval","role":"system","text":"Run the test suite with network access enabled?","callId":"","toolName":"","approvalId":"a1","risk":"medium","ok":true,"streaming":false })
@@ -559,6 +577,12 @@ Item {
         chatModel.append({ "kind":"message","role":"assistant","text":"The tests are running on your laptop now. Want me to open a pull request when they pass?","callId":"sugg-demo","toolName":"","approvalId":"","risk":"","ok":true,"streaming":false })
         panel.suggestions = ["Yes, open it", "Just tell me the result", "Stop the job"]
         panel.suggestionsKey = "sugg-demo"
+        // --demo-helper: a running helper (a classic bot's subagent) instead of a job
+        if (Qt.application.arguments.indexOf("--demo-helper") !== -1) {
+            panel.subagents = [{ "id": "demo-helper", "title": "Comparing flight prices", "agent": "researcher",
+                                 "status": "running", "updated": Date.now() }]
+            return
+        }
         // one running job for the status line
         panel.chatJobs = [{ "id": "job_demo", "title": "Run the auth tests", "status": "Running the test suite",
                             "state": "running", "active": true, "started": Date.now() - 83000, "status_at": Date.now() }]
@@ -650,6 +674,14 @@ Item {
             if (partialIndex >= 0) {
                 chatModel.setProperty(partialIndex, "text", ev.text || "")
                 panel.finishPartial()
+                // The streamed reply keeps its chips too (finishPartial cleared its id).
+                var streamedReplies = panel.suggestionReplies(ev)
+                if (streamedReplies.length) {
+                    var streamedKey = "sugg-" + Date.now() + "-" + partialIndex
+                    chatModel.setProperty(partialIndex, "callId", streamedKey)
+                    panel.suggestions = streamedReplies
+                    panel.suggestionsKey = streamedKey
+                } else if (ev.aside !== true) panel.clearSuggestions()
                 break
             }
             if (msgRole === "user") panel.clearSuggestions()
@@ -1068,7 +1100,8 @@ Item {
                             "id": rid,
                             "title": "" + (r.title !== undefined ? r.title : ""),
                             "agent": "" + (r.agent !== undefined ? r.agent : (r.brain !== undefined ? r.brain : "")),
-                            "status": rstatus
+                            "status": rstatus,
+                            "updated": updated
                         })
                 }
                 // Is the CURRENT session itself a child? remember its parent.
@@ -1082,7 +1115,10 @@ Item {
         // open the panel (unless the user dismissed it for this session) + refresh
         // the list so it shows up immediately.
         function onAgentDispatched(sessionId, agent) {
-            panel.autoOpenPeek()
+            // Simple mode: one chat per bot. The status line shows the helper; the
+            // side panel (with its Workers list) is Detailed-only.
+            if (Theme.detailedChat)
+                panel.autoOpenPeek()
             panel.refreshSubagents()
         }
 
@@ -1315,7 +1351,8 @@ Item {
         // "Request Changes" option labels independently in both this file and
         // ChatDelegate.qml; a single explicit tag from the source of truth is
         // more robust against a future relabeling.
-        function onAgentQuestion(id, question, options, kind) {
+        // `title` is the job a worker's or helper's card is for ("For <job>").
+        function onAgentQuestion(id, question, options, kind, title) {
             // Idempotent: a re-surfaced daemon question (reconnect, history reload)
             // must not stack a second card.
             for (var qi = 0; qi < chatModel.count; qi++) {
@@ -1326,7 +1363,7 @@ Item {
             chatModel.append({
                 "kind": "question", "role": "system",
                 "text": JSON.stringify({ "q": question, "options": options || [],
-                                         "kind": kind || "" }),
+                                         "kind": kind || "", "for": title || "" }),
                 "callId": "", "toolName": "", "approvalId": id, "risk": "", "ok": true,
                 "streaming": false
             })
@@ -2307,6 +2344,7 @@ Item {
                     Layout.fillWidth: true
                     visible: Theme.detailedChat || (!!job.agent && !!job.permission)
                     job: panel.jobById(jobId)
+                    botName: panel.botName
                     expanded: !!panel.expandedJobs[jobId]
                     onToggleRequested: panel.setJobExpanded(jobId, !expanded)
                     onStopRequested: function(id) { bridge.jobsCall("jobs.cancel", { "id": id }) }
@@ -2319,10 +2357,12 @@ Item {
         // One live row while anything runs: the chat's talker jobs, or the classic
         // turn's latest tool status. Tapping a job opens Detailed mode.
         StatusLine {
+            objectName: "chatStatusLine"
             Layout.fillWidth: true
             Layout.leftMargin: panel.compact ? 0 : 14
             Layout.rightMargin: panel.compact ? 0 : 14
             jobs: panel.chatJobs
+            helpers: panel.runningHelpers
             busy: panel.busy
             label: panel.turnStatus
             since: panel.busySince
@@ -2624,7 +2664,7 @@ Item {
                 Rectangle {
                     Layout.alignment: Qt.AlignBottom
                     Layout.bottomMargin: 6
-                    visible: (panel.busy || panel.chatJobs.length > 0) && !sendWrap.stop
+                    visible: panel.workRunning && !sendWrap.stop
                     Layout.preferredWidth: 32; Layout.preferredHeight: 32; radius: 16
                     color: stopMa.containsMouse ? Theme.danger : "transparent"
                     border.width: 1
@@ -2642,20 +2682,22 @@ Item {
                         onClicked: panel.stopTurn()
                     }
                     ToolTip.visible: stopMa.containsMouse
-                    ToolTip.text: panel.chatJobs.length ? qsTr("Stop the running work") : qsTr("Stop the current turn")
+                    ToolTip.text: panel.chatJobs.length || panel.runningHelpers.length ? qsTr("Stop the running work")
+                                                                                       : qsTr("Stop the current turn")
                 }
 
                 // glowing circular send button — becomes a red STOP button while the
                 // model's turn is in flight (panel.busy), so the user can cancel.
                 Item {
                     id: sendWrap
+                    objectName: "sendButton"
                     Layout.alignment: Qt.AlignBottom
                     Layout.bottomMargin: 2
                     width: 34; height: 34
                     // Busy with an EMPTY composer -> the button stops the turn. Busy with
                     // text typed -> it SENDS (the daemon queues it behind the running
                     // turn), and the separate stop button beside it stays available.
-                    readonly property bool stop: (panel.busy || panel.chatJobs.length > 0) && inputArea.text.trim().length === 0
+                    readonly property bool stop: panel.workRunning && inputArea.text.trim().length === 0
                                                  && panel.pendingImages.length === 0
                     property bool ready: stop || (bridge.connected && inputArea.text.trim().length > 0)
 
@@ -2734,8 +2776,8 @@ Item {
         }
     }
 
-    // ---- "← Main agent" pill: shown when viewing a SUBAGENT's session, jumps back
-    // to the parent (main agent) chat. Floats at the top-left of the transcript.
+    // ---- "Back to <bot>" pill: shown when viewing a helper's session, jumps back
+    // to the bot's own chat. Floats at the top-left of the transcript.
     Rectangle {
         id: backToParentPill
         visible: panel.currentParentId.length > 0
@@ -2753,9 +2795,9 @@ Item {
         Row {
             id: backRow; anchors.centerIn: parent; spacing: 6
             Text { anchors.verticalCenter: parent.verticalCenter; text: "←"; color: Theme.violet; font.pixelSize: 13 }
-            Text { anchors.verticalCenter: parent.verticalCenter; text: "MAIN AGENT"
-                color: Theme.violet; font.family: Theme.fontDisplay; font.pixelSize: 9
-                font.letterSpacing: 1.4; font.weight: Font.DemiBold }
+            Text { objectName: "backToBot"; anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Back to %1").arg(panel.botName); textFormat: Text.PlainText
+                color: Theme.violet; font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.Medium }
         }
         MouseArea {
             id: backMa; anchors.fill: parent; hoverEnabled: true
@@ -2831,9 +2873,10 @@ Item {
                 Rectangle { Layout.alignment: Qt.AlignVCenter; width: 6; height: 6; radius: 3
                     color: bridge.driving ? Theme.danger
                            : (panel.showDesktop ? Theme.success : Theme.accent) }
-                Text { text: bridge.driving ? "Cindro is driving"
+                Text { objectName: "peekTitle"
+                       text: bridge.driving ? "Cindro is driving"
                              : (panel.showDesktop ? "Agent desktop"
-                                : (panel.hasSubagents && !panel.hasPlan ? "Subagents" : "Plan"))
+                                : (panel.hasSubagents && !panel.hasPlan && Theme.detailedChat ? qsTr("Workers") : "Plan"))
                     color: Theme.text; font.family: Theme.fontDisplay; font.pixelSize: 11; font.weight: Font.DemiBold }
                 Item { Layout.fillWidth: true }
                 Text { text: "✕"; color: Theme.textMuted; font.pixelSize: 13
@@ -2947,10 +2990,11 @@ Item {
                 }
             }
 
-            // ---- SUBAGENTS card (live child sessions) — click to watch one ----
+            // ---- Workers card (live child sessions), Detailed only — click to watch one ----
             Rectangle {
+                objectName: "workersCard"
                 Layout.fillWidth: true
-                visible: panel.hasSubagents
+                visible: panel.hasSubagents && Theme.detailedChat   // Simple: one chat per bot
                 implicitHeight: subCol.implicitHeight + 16
                 radius: Theme.radius
                 color: Theme.surface
@@ -2963,12 +3007,12 @@ Item {
                     spacing: 6
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { text: "✦  SUBAGENTS"; color: Theme.violet; font.family: Theme.fontDisplay
-                            font.pixelSize: 10; font.letterSpacing: 1.4; font.weight: Font.DemiBold }
+                        Text { text: qsTr("Workers"); color: Theme.violet; font.family: Theme.fontSans
+                            font.pixelSize: 12; font.weight: Font.Medium }
                         Item { Layout.fillWidth: true }
                         Rectangle { radius: 5; implicitWidth: subN.implicitWidth + 12; implicitHeight: 16
                             color: Qt.rgba(0.694, 0.294, 1.0, 0.14)
-                            Text { id: subN; anchors.centerIn: parent; text: "" + panel.subagents.length
+                            Text { id: subN; anchors.centerIn: parent; text: "" + panel.subagents.length; textFormat: Text.PlainText
                                 color: Theme.violet; font.family: Theme.fontDisplay; font.pixelSize: 9 } }
                     }
                     Repeater {
@@ -2988,18 +3032,21 @@ Item {
                                 spacing: 8
                                 // status dot: pulse while running
                                 Rectangle {
+                                    id: workerDot
                                     Layout.alignment: Qt.AlignVCenter
                                     width: 7; height: 7; radius: 3.5
                                     readonly property bool running: modelData.status === "running" || modelData.status === "starting"
                                     color: running ? Theme.success : (modelData.status === "error" ? Theme.danger : Theme.textFaint)
                                     SequentialAnimation on opacity {
-                                        running: parent.running; loops: Animation.Infinite
+                                        running: workerDot.running; loops: Animation.Infinite
                                         NumberAnimation { from: 1.0; to: 0.35; duration: 700; easing.type: Easing.InOutSine }
                                         NumberAnimation { from: 0.35; to: 1.0; duration: 700; easing.type: Easing.InOutSine }
                                     }
                                 }
+                                // A model names helpers: PlainText, or an <img src> fetches a URL.
                                 Text {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: (modelData.agent && modelData.agent.length ? modelData.agent + " · " : "") +
                                           (modelData.title && modelData.title.length ? modelData.title : modelData.id)
                                     color: Theme.text
@@ -3022,6 +3069,7 @@ Item {
                                     Text {
                                         id: badge
                                         anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: parent.isError ? "ERROR" : parent.isRunning ? "RUNNING" : "DONE"
                                         color: parent.isError ? Theme.danger
                                                : parent.isRunning ? Theme.violet : Theme.success
@@ -3348,10 +3396,12 @@ Item {
     // Cancel the model mid-turn (Stop button). Sends session.cancel and clears the
     // in-flight state locally so the composer flips back to the send arrow at once.
     function stopTurn() {
-        // Stop also ends this chat's running jobs (a talker's workers).
+        // Stop also ends this chat's running jobs (a talker's workers) and its
+        // helpers: session.cancel on this chat stops its running children too, so
+        // it goes out whenever helpers run, even while the bot itself is idle.
         for (var i = 0; i < panel.chatJobs.length; ++i)
             bridge.jobsCall("jobs.cancel", { "id": panel.chatJobs[i].id })
-        if (panel.busy || !panel.chatJobs.length) bridge.cancelSession()
+        if (panel.busy || !panel.chatJobs.length || panel.runningHelpers.length) bridge.cancelSession()
         panel.freezeThinkingRow()
         panel.busy = false
         panel.thinking = false
