@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 // F12 DoD: a 1920 px frame decodes within 8 ms (median) in the browser, the way decodeFrame
-// does it: createImageBitmap(new Blob([jpeg], {type: "image/jpeg"})), then close.
+// does it: ImageDecoder where the webview has it (Chromium, so WebView2 and Android), else
+// createImageBitmap(new Blob([jpeg], {type: "image/jpeg"})); then close.
 test.describe("binary frames", () => {
   test("decodeFrame's path decodes a 1920×1080 JPEG within 8 ms", async ({ page }) => {
     const src = readFileSync(join(import.meta.dirname, "../../src/protocol/frames/binaryFrame.ts"), "utf8");
+    expect(src).toContain("new Decoder({ data:");
     expect(src).toContain('createImageBitmap');
     expect(src).toContain('type: "image/jpeg"');
     await page.goto("/");
@@ -24,19 +26,28 @@ test.describe("binary frames", () => {
           if ((x * y) % 5 === 0) { g.fillStyle = "#eee"; g.fillRect(x + 4, y + 6, 30, 10); }
         }
       }
-      const blob = await new Promise<Blob>((r) => { c.toBlob((b) => { r(b!); }, "image/jpeg", 0.85); });
+      const blob = await new Promise<Blob>((r, j) => { c.toBlob((b) => { if (b) r(b); else j(new Error("no blob")); }, "image/jpeg", 0.85); });
       const jpeg = new Uint8Array(await blob.arrayBuffer());
       const times: number[] = [];
       let w = 0;
       for (let i = 0; i < 25; i++) {
         const t0 = performance.now();
-        const bmp = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
-        times.push(performance.now() - t0);
-        w = bmp.width;
-        bmp.close();
+        if ("ImageDecoder" in window) {
+          const d = new ImageDecoder({ data: jpeg.slice(), type: "image/jpeg" });
+          const { image } = await d.decode();
+          d.close();
+          times.push(performance.now() - t0);
+          w = image.displayWidth;
+          image.close();
+        } else {
+          const bmp = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
+          times.push(performance.now() - t0);
+          w = bmp.width;
+          bmp.close();
+        }
       }
       const warm = times.slice(5).sort((a, b) => a - b);
-      return { median: warm[Math.floor(warm.length / 2)]!, width: w, bytes: jpeg.length };
+      return { median: warm[Math.floor(warm.length / 2)] ?? Infinity, width: w, bytes: jpeg.length };
     });
     expect(width).toBe(1920);
     expect(bytes).toBeLessThan(2 * 1024 * 1024);
