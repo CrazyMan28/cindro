@@ -78,7 +78,9 @@ app/
     ui/              Button CommitButton HoldButton Toggle3 EmptyState ErrorState Skeleton NextLane
                      SecureField CopyButton IntentChip AskCindro ReceiptPill HostOnlyNote
     native/          index.ts (typed wrappers over Tauri commands; no-op fakes in browser/test)
-    copy/            strings.ts glossary.ts intents.ts
+                     uiIntent.ts (the cross-window `ui-intent` schema, §6.4)
+    copy/            strings.ts glossary.json (the one glossary source) glossary.ts
+                     intents.ts (the composer's IntentChip table, S05)
   src-tauri/
     Cargo.toml tauri.conf.json capabilities/*.json
     src/
@@ -314,7 +316,7 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
   | `overlay-<monitor>` | On demand | Click-through Driving overlay |
   | `consent` | On demand | Windows only |
 - Every window's `TauriLink` attaches to the **same Rust CoreLink**. Rust keeps the union of session subscriptions and viewer leases per window, and drops a window's share when it closes.
-- Cross-window UI intents travel on one Tauri event channel, `ui-intent`: `{type:'open-chat'|'open-settings'|'focus-card'|'summon-expand', …}`. The main window handles them. Settings is **not** a window (DESIGN.md §6.12).
+- Cross-window UI intents travel on one Tauri event channel, `ui-intent`: `{type:'open-chat'|'open-settings'|'focus-card'|'summon-expand', …}`. The schema is `src/native/uiIntent.ts` (`UI_INTENT_EVENT`, `parseIntent`); `open-settings.section` is one of the six section ids of DESIGN.md §6.12 (`you`, `bots`, `connections`, `permissions`, `vault`, `usage`). The main window handles them. Settings is **not** a window (DESIGN.md §6.12).
 - The main webview is kept alive while hidden (never destroyed), so Summon's "Open in Cindro" is instant.
 - **Capabilities:** secondary windows get least privilege, for example `capabilities/popout.json` has no fs, no shell and no dialog.
 

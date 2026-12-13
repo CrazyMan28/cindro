@@ -1,6 +1,6 @@
 // @ts-check
 /** cindro/empty-state-action: EmptyState and ErrorState always offer a way forward (DESIGN.md §5, X10). */
-import { isTest, jsxName, norm } from "./util.js";
+import { appPath, isTest, jsxName } from "./util.js";
 
 /** @type {import("eslint").Rule.RuleModule} */
 const rule = {
@@ -11,7 +11,7 @@ const rule = {
     schema: [],
   },
   create(context) {
-    if (isTest(norm(context.filename))) return {};
+    if (isTest(appPath(context))) return {};
     return {
       /** @param {any} node */
       JSXOpeningElement(node) {

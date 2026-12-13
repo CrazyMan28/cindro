@@ -3,9 +3,9 @@
  * cindro/no-link-in-components: components never talk to Core or the network directly;
  * effects live in services/ hooks (ARCHITECTURE §6, F08).
  */
-import { isTest, lastName, norm } from "./util.js";
+import { appPath, isTest, lastName } from "./util.js";
 
-const ALLOWED_DIRS = /\/src\/(services|native|protocol|store|query)\//;
+const ALLOWED_DIRS = /^src\/(services|native|protocol|store|query)\//;
 const LINK_IMPORT = /(^|\/)protocol\/link\/|^@tauri-apps\/api\/core$/;
 const LINKISH = /^(link|core|corelink)$/i;
 
@@ -21,7 +21,7 @@ const rule = {
     schema: [],
   },
   create(context) {
-    const file = norm(context.filename);
+    const file = appPath(context);
     if (!file.endsWith(".tsx") || isTest(file) || ALLOWED_DIRS.test(file)) return {};
     return {
       /** @param {any} node */

@@ -1,6 +1,6 @@
 // @ts-check
 /** cindro/no-raw-motion-values: UI timing comes from the motion tokens (design/motion.ts), never literals. */
-import { isTest, lastName, norm, numberOf, propKey } from "./util.js";
+import { appPath, isTest, lastName, numberOf, propKey } from "./util.js";
 
 const MOTION_PROPS = new Set(["transition", "animate", "initial", "exit", "whileHover", "whileTap", "whileFocus", "whileInView", "whileDrag"]);
 const TIMING = new Set(["duration", "delay", "endDelay", "stiffness", "damping", "mass", "bounce", "repeatDelay", "staggerChildren", "delayChildren", "visualDuration"]);
@@ -15,7 +15,7 @@ const rule = {
     schema: [],
   },
   create(context) {
-    const file = norm(context.filename);
+    const file = appPath(context);
     if (!file.endsWith(".tsx") || isTest(file)) return {};
 
     /** @param {any} obj Report raw timing numbers and ease arrays in a motion object. */

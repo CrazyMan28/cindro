@@ -1,6 +1,6 @@
 // @ts-check
 /** cindro/no-raw-ids-in-simple: ids, fingerprints and hashes show only in Detailed (P.simple-detailed). */
-import { insideDetailed, isDetailedFile, isTest, lastName, norm } from "./util.js";
+import { appPath, insideDetailed, isDetailedFile, isTest, lastName } from "./util.js";
 
 const ID = /^(id|uuid|fp|fingerprint|hash|sha|seq)$|Id$|_id$|Uuid$|Fp$|_fp$|_hash$/;
 
@@ -20,7 +20,7 @@ const rule = {
     schema: [],
   },
   create(context) {
-    const file = norm(context.filename);
+    const file = appPath(context);
     if (!file.endsWith(".tsx") || isTest(file) || isDetailedFile(file)) return {};
     return {
       /** @param {any} node */

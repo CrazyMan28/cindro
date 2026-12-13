@@ -401,8 +401,8 @@ Three segments (§2). The list has rows with face, source line, title, time and 
 
 | Section | Rows (advanced options in More) |
 |---|---|
-| **You** | Account & names · Look (theme dark/light/system, Detail level Simple/Detailed + per screen, motion Full/Reduced/Follow system, Reduce transparency, Wake animation) · Notifications · Modes · Voice (provider, voice library, speak replies, "Hey Cindro") · Shortcut · Start at sign-in · Lock app (fingerprint / PIN) |
-| **Bots** | Per bot: Bot Studio (face, name, colour, personality, voice, folder on this computer) · Brains (Chat / Work / Phone tabs: provider, model, effort, fallback, "Use default"; global defaults on the Overview tab) · Phone line (voice + sample, speed, model) · Memory · Skills · Routines (schedules, check-ins, workflows) · Chief of staff · Queue · Teammates · Custom agents · Architecture (More) |
+| **You** | Account & names · Look (theme dark/light/system, Detail level Simple/Detailed + per screen, motion Full/Reduced/Follow system, Reduce transparency, Wake animation) · Notifications · Modes · Voice (voice service, voice library, speak replies, "Hey Cindro") · Shortcut · Start at sign-in · Lock app (fingerprint / PIN) |
+| **Bots** | Per bot: Bot Studio (face, name, colour, personality, voice, folder on this computer) · Brains (Chat / Work / Phone tabs: service, model, effort, fallback, "Use default"; global defaults on the Overview tab) · Phone line (voice + sample, speed, model) · Memory · Skills · Routines (timed, recurring look-ins, workflows) · Chief of staff · Queue · Teammates · Custom agents · Architecture (More) |
 | **Connections** | Accounts (Google, GitHub, Canvas + per-bot access + mail watch) · Devices (this computer: Sharing, Chrome, coding agents, mode, Forget server; laptops; phones; Chrome extension; what bots may use) · Folders & sync · Tool connections & Add-ons · Phone calls (setup checklist, Twilio verify, caller IDs, who answers, screening, Texts, Bluetooth relay under More) · Remote machines & Proxmox |
 | **Permissions** | Overview (first: mode, Safety reviewer health, problems each with a fix) · Mode per bot · Rules (Always ask / Allow without asking / Never allow) · Standing OKs · Safety reviewer · House rules · Off switches · Restore points · Activity record · Incidents · Domains |
 | **Vault** | Keys · Sign-ins (ChatGPT, Claude) · Passwords (Vaultwarden "Cindro" collection, per-site "log in by itself" / "ask me each time") · Recovery PIN · Browser profiles (More) |
@@ -420,9 +420,9 @@ Three segments (§2). The list has rows with face, source line, title, time and 
 ### 6.14 Android-native surfaces
 
 - **Ongoing notification:** "Cindro connected" plus the top ActivityLine and **Stop all**.
-- **Approval notification:** call category, full-screen intent, public version "Cindro needs your approval". Actions: Deny (no fingerprint) and Approve (opens `ApprovalActivity`).
-- **Channels:** Urgent · Important · Briefs · Digest · Approvals · Updates · Wake. The bot face is the large icon. Later / Not important actions.
-- **Widgets:** live card tiles (compact, default, tall, xtall), bot face, launcher previews.
+- **Needs-your-OK notification:** call category, full-screen intent, public version "Cindro needs your OK". Actions: Deny (no fingerprint) and Approve (opens `ApprovalActivity`).
+- **Channels:** Urgent · Important · Briefs · Digest · Needs your OK · Updates · Wake. The bot face is the large icon. Later / Not important actions.
+- **Home-screen widgets:** Live card tiles (compact, default, tall, xtall), bot face, launcher previews.
 - **Quick Settings tile:** "Talk to Cindro".
 - **Share target:** "Send to Cindro".
 
@@ -537,13 +537,15 @@ The OS setting is read natively on each platform. The `--reduced-motion` flag an
 
 ## 9. Plain-words glossary (copy lint, F10)
 
+The table lives in `app/src/copy/glossary.json`, the one source read by `src/copy/glossary.ts` and by the `cindro/glossary-copy` lint; a test keeps this table equal to it, row for row. Words are listed singular. Plurals (sessions, policies, kill switches), any case, and spaces, hyphens or line breaks between the words of a term (kill-switch, audit⏎log) all match. Verbs match too: "Schedule a call", "Choose a provider" and "Grant it" fail.
+
 | Internal | Shown to the user |
 |---|---|
 | session | chat |
 | job / worker | task ("Worker for Atlas" only in Detailed) |
 | task queue | Queue |
 | daemon / jarvisd | Cindro Core / cindro-core |
-| MCP server | Tool connection |
+| MCP server / MCP | Tool connection |
 | plugin | Add-on |
 | connector | Account |
 | approval | Needs your OK |
@@ -554,16 +556,35 @@ The OS setting is read natively on each platform. The `--reduced-motion` flag an
 | kill switch | Off switch |
 | snapshot | Restore point |
 | audit log | Activity record |
-| lend | What bots may use here |
+| lend / lending | What bots may use here |
 | provider | Sharing |
 | outpost | Remote machine |
 | widget | Live card |
-| emergency.stop | STOP (everything) |
+| emergency.stop / emergency stop | STOP (everything) |
 | profile (model) | Brain |
 | schedule / check-in | Routine |
 
-The lint fails the build when a banned internal term appears in user-facing strings outside Detailed-only components.
+**Allowed phrases.** A banned word may appear only inside one of these fixed phrases (`allow` in `glossary.json`):
 
+- **Safety reviewer** (and plural): the shown word for judge and reviewer. "reviewer" on its own fails.
+- **Privacy policy**: the legal page.
+- **browser profile** (and plural): Chrome's own word, in Vault under More.
+- **home-screen widget** (and plural, "home screen widget" too): Android's own word for launcher widgets.
+- **Grant … access** ("Grant access", "Grant microphone access", up to three words between): Android permission flows.
+
+**What the lint checks.** In `src/copy/`: every string value (not keys, imports, types, `z.literal(…)` arguments, `switch` cases or lookups by key). In `.tsx` under `src/`: JSX text; strings inside JSX expressions (`{"…"}`, `{ok && "…"}`, template literals, both sides of a ternary); the visible props (`title`, `label`, `aria-label`, `aria-description`, `placeholder`, `alt`, `footnote`, `tooltip`, `description`, and the `src/ui` text props `what`, `why`, `body`, `effect`, `panel`, `parts`); and the text keys of object literals (`label`, `title`, `what`, `why`, `body`, `effect`, …), which covers `action={{ label }}` and `steps={[{ label }]}`. It reports every banned word in a string, not only the first.
+
+**Dead ends** (§0 rule 4, P.no-dead-ends). The same lint fails copy that sends the user off to do it by hand: "run this command", "type the command", "open a terminal", "in a terminal", "from the command line", "go to Settings". The fix is an action in place (a button that runs it, or one that opens the right Settings panel), and the copy says so.
+
+**Exemptions** (Detailed-only places, where internal words may show):
+
+- `<Detailed>` and `<DetailedOnly>`: anything inside these two elements. No other element name counts.
+- `detailed:` keys in copy (`{ detailed: { worker: "Worker for Atlas" } }`) and `const detailed = …`.
+- Files in a `/detailed/` folder under `src/`.
+- Files named `*Detailed.tsx` or `*DetailedOnly.tsx` under `src/`. Other names that merely contain "Detailed" (`DetailedToggle.tsx`) are checked.
+- Tests (`*.test.ts(x)`) and style files (`*.css.ts`) are not copy.
+
+The lint fails the build when a banned internal term or a dead end appears in user-facing strings outside these places.
 ---
 
 ## 10. Key flows
