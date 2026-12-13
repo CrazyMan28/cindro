@@ -1,17 +1,35 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import type { TokenFile } from "../../../design/gen_tokens.ts";
 
 const APP = resolve(__dirname, "../../..");
+const REPO = resolve(APP, "..");
 const GEN = join(APP, "design/gen_tokens.ts");
 
-/** A scratch app root holding only what the generator reads. */
+const scratches: string[] = [];
+afterAll(() => {
+  for (const d of scratches) rmSync(d, { recursive: true, force: true });
+});
+
+/** A scratch app root holding only what the generator reads (removed after the run). */
 function scratch(): string {
   const root = mkdtempSync(join(tmpdir(), "cindro-tokens-"));
+  scratches.push(root);
   cpSync(join(APP, "design"), join(root, "design"), { recursive: true });
   return root;
+}
+
+const kebab = (k: string) => k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+
+/** The body of the first `selector {` block in tokens.css, up to its closing brace. */
+function block(css: string, selector: string): string {
+  const start = css.indexOf(`${selector} {`);
+  if (start < 0) throw new Error(`no ${selector} block`);
+  const body = css.slice(start + selector.length + 2);
+  return body.slice(0, body.indexOf("\n}"));
 }
 
 const run = (root: string, ...args: string[]) =>
@@ -44,7 +62,6 @@ describe("app/design/gen_tokens.ts (the app's own token generator)", () => {
     expect(run(root).status).toBe(0);
     const css = readFileSync(join(root, "src/design/tokens.css"), "utf8");
     const json = JSON.parse(readFileSync(join(root, "design/tokens.json"), "utf8")) as { durations: string[] };
-    const kebab = (k: string) => k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
     const emitted = [...css.matchAll(/--dur-([a-z-]+):/g)].map((m) => m[1]);
     expect(emitted.sort()).toEqual(json.durations.map(kebab).sort());
     expect(css).toContain("--dur-stagger: 40ms;");
@@ -76,6 +93,35 @@ describe("app/design/gen_tokens.ts (the app's own token generator)", () => {
     expect(r.stdout + r.stderr).toContain("ease");
   });
 
+  it("writes every colour, bot colour, semantic role and elevation level into the right theme block", () => {
+    const root = scratch();
+    expect(run(root).status).toBe(0);
+    const css = readFileSync(join(root, "src/design/tokens.css"), "utf8");
+    const t = JSON.parse(readFileSync(join(root, "design/tokens.json"), "utf8")) as TokenFile;
+    const dark = block(css, ':root[data-theme="dark"]');
+    // The explicit light block, not its copy under @media (prefers-color-scheme: light).
+    const light = block(css, '\n:root[data-theme="light"]');
+    const missing: string[] = [];
+    const want = (where: string, text: string, line: string) => {
+      if (!text.includes(`\n  ${line}`)) missing.push(`${where}: ${line}`);
+    };
+    for (const [k, v] of Object.entries(t.color)) want("dark", dark, `--${kebab(k)}: ${v};`);
+    for (const [k, v] of Object.entries(t.light)) want("light", light, `--${kebab(k)}: ${v};`);
+    t.botPalette.forEach((v, i) => { want("dark", dark, `--bot-${String(i)}: ${v};`); });
+    for (const [role, colour] of Object.entries(t.semantic)) {
+      want("dark", dark, `--${kebab(role)}: var(--${kebab(colour)});`);
+      want("dark", dark, `--${kebab(role)}-dim: var(--${kebab(colour)}-dim);`);
+    }
+    for (const [theme, text] of [["dark", dark], ["light", light]] as const) {
+      for (const [lvl, l] of Object.entries(t.elevation[theme])) {
+        want(theme, text, `--${lvl}-bg: var(--${kebab(l.surface)});`);
+        want(theme, text, `--${lvl}-border: ${l.border ? `var(--${kebab(l.border)})` : "transparent"};`);
+        want(theme, text, `--${lvl}-shadow: ${l.shadow};`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
   it("--check passes on the committed files", () => {
     const r = spawnSync("bun", [GEN, "--check"], { cwd: APP, encoding: "utf8" });
     expect(r.status, r.stdout + r.stderr).toBe(0);
@@ -93,7 +139,23 @@ describe("app/design/gen_tokens.ts (the app's own token generator)", () => {
   });
 });
 
-describe("Rule 0: the app never reads the repo-root design/ folder", () => {
+/**
+ * Paths in `text` (from the file at `file`) that lead into the repo-root design/ look: its
+ * tokens.json, fonts/ or gen_tokens.py. `./` and `../` paths resolve against the file's folder;
+ * a bare `design/...` is app-relative (scripts run in app/). The shared face spec
+ * (design/face-spec.json, face-fixtures.json) is a behaviour contract with Core, not the look.
+ */
+function rootLookReads(file: string, text: string): string[] {
+  const look = ["tokens.json", "fonts", "gen_tokens.py"].map((p) => join(REPO, "design", p));
+  return [...text.matchAll(/((?:\.\.?\/)*)design\/[\w.\-/]+/g)]
+    .filter((m) => {
+      const at = resolve(m[1] ? dirname(file) : APP, m[0]);
+      return look.some((l) => at === l || at.startsWith(l + sep));
+    })
+    .map((m) => m[0]);
+}
+
+describe("Rule 0: the app's look never comes from the repo-root design/ folder", () => {
   const SKIP = new Set(["node_modules", "dist", "coverage", "test-results", "target", "gen", ".turbo", "docs"]);
   const files: string[] = [];
   const walk = (d: string) => {
@@ -106,11 +168,21 @@ describe("Rule 0: the app never reads the repo-root design/ folder", () => {
   };
   walk(APP);
 
-  it("no source or config file points outside app/ at design/", () => {
+  it("resolves paths instead of matching strings (self-check)", () => {
+    const at = (p: string) => join(APP, p);
+    expect(rootLookReads(at("tools/x.ts"), 'read("../design/tokens.json")')).toEqual([]);
+    expect(rootLookReads(at("tools/x.ts"), 'read("design/tokens.json")')).toEqual([]);
+    expect(rootLookReads(at("tools/x.ts"), 'read("../../design/face-spec.json")')).toEqual([]);
+    expect(rootLookReads(at("src/design/x.ts"), 'import t from "../../../design/tokens.json"')).toEqual(["../../../design/tokens.json"]);
+    expect(rootLookReads(at("src/x.css"), 'url("../../design/fonts/Geist.woff2")')).toEqual(["../../design/fonts/Geist.woff2"]);
+    expect(rootLookReads(at("tools/x.ts"), 'spawn("python3", ["../../design/gen_tokens.py"])')).toEqual(["../../design/gen_tokens.py"]);
+  });
+
+  it("no source or config file reads the root design/ tokens, fonts or generator", () => {
     const bad = files
-      .filter((f) => !f.endsWith("gen_tokens.test.ts"))
-      .filter((f) => /\.\.\/(\.\.\/)*design\/(tokens\.json|fonts|gen_tokens\.py)|design\/gen_tokens\.py/.test(readFileSync(f, "utf8")))
-      .map((f) => relative(APP, f));
+      // This test reads the root tokens on purpose, to compare (below).
+      .filter((f) => f !== __filename)
+      .flatMap((f) => rootLookReads(f, readFileSync(f, "utf8")).map((p) => `${relative(APP, f)}: ${p}`));
     expect(bad).toEqual([]);
   });
 
