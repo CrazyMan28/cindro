@@ -75,6 +75,62 @@ describe("sessions slice", () => {
     expect(s.sessions.s_exec?.lastSeq).toBe(2);
   });
 
+  const history = (events: { seq: number; ts?: number; ev: Record<string, unknown> }[], session: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): Input =>
+    rpc("session.history", { session_id: "s" }, { session: { id: "s", ...session }, events: events.map((r) => ({ ts: 1, ...r })), ...extra });
+
+  // Core's session row says whether a turn runs (SessionStore state: running while a turn runs,
+  // then idle / error / waiting_action). A daemon that died mid-turn leaves no final in history.
+  it("a history that ends mid-turn is not working when Core says the session is not running", () => {
+    const rows = [{ seq: 0, ev: { kind: "turn_started" } }, { seq: 1, ev: { kind: "thinking", text: "hm" } }];
+    const idle = ingest(emptyState(), history(rows, { state: "idle" })).sessions.s;
+    expect(idle).toMatchObject({ working: false, thinking: false, lastSeq: 1 });
+    const running = ingest(emptyState(), history(rows, { state: "running" })).sessions.s;
+    expect(running).toMatchObject({ working: true, thinking: true });
+  });
+
+  it("Core's idle state does not end a live turn the history has not seen yet", () => {
+    const live = run([sessionEvent("s", 8, { kind: "turn_started" }, 100)]);
+    const merged = ingest(live, history([{ seq: 7, ev: { kind: "final" } }], { state: "idle" })).sessions.s;
+    expect(merged).toMatchObject({ working: true, lastSeq: 8 });
+  });
+
+  it("a history page newer than live replays its rows on top of the live turn", () => {
+    const live = run([
+      sessionEvent("s", 5, { kind: "turn_started" }, 1000),
+      sessionEvent("s", 6, { kind: "tool_call", call_id: "c", name: "files.list", args: {} }, 1100),
+    ]);
+    const before = live.sessions.s;
+    const merged = ingest(live, history([{ seq: 7, ts: 1200, ev: { kind: "message", role: "assistant", text: "partial" } }], { state: "running" }, { last_seq: 7 })).sessions.s;
+    expect(merged).toMatchObject({ working: true, lastSeq: 7, turnStartedAt: before?.turnStartedAt });
+    expect(merged?.tool?.name).toBe("files.list");
+    expect(merged?.messages.map((m) => m.text)).toEqual(["partial"]);
+  });
+
+  it("a live error survives a history page", () => {
+    const live = run([sessionEvent("s", 2, { kind: "turn_started" }, 10), sessionEvent("s", 3, { kind: "error", message: "boom" }, 20)]);
+    const merged = ingest(live, history([{ seq: 1, ev: { kind: "message", role: "user", text: "go" } }], { state: "error" })).sessions.s;
+    expect(merged?.error).toBe("boom");
+    expect(merged?.messages.map((m) => m.text)).toEqual(["go"]);
+  });
+
+  // A compact history caps long fields (capField), so the live copy of a row is the better one.
+  it("on a duplicate seq the live copy wins over the history copy", () => {
+    const live = run([sessionEvent("s", 3, { kind: "message", role: "assistant", text: "FULL LONG ANSWER" }, 10)]);
+    const merged = ingest(live, history([{ seq: 3, ev: { kind: "message", role: "assistant", text: "FULL", truncated: true } }], { state: "idle" })).sessions.s;
+    expect(merged?.messages.map((m) => m.text)).toEqual(["FULL LONG ANSWER"]);
+  });
+
+  it("older history rows slot in by seq and unsequenced messages keep their place", () => {
+    const live = run([
+      sessionEvent("s", 5, { kind: "message", role: "user", text: "five" }, 10),
+      sessionEvent("s", undefined, { kind: "message", role: "system", text: "local" }),
+      sessionEvent("s", 9, { kind: "message", role: "assistant", text: "nine" }, 20),
+    ]);
+    const merged = ingest(live, history([1, 5, 7, 9].map((seq) => ({ seq, ev: { kind: "message", role: "user", text: `h${String(seq)}` } })), { state: "idle" })).sessions.s;
+    expect(merged?.messages.map((m) => m.text)).toEqual(["h1", "five", "local", "h7", "nine"]);
+    expect(merged?.lastSeq).toBe(9);
+  });
+
   it("bots.list maps each bot's standing session", () => {
     const s = ingest(emptyState(), { type: "rpc", method: "bots.list", params: {}, result: { bots: [{ id: "exec", standing_session_id: "s_exec" }, { id: "mia", standing_session_id: "s_mia" }, { id: "x" }] }, at: 1 });
     expect(s.sessionBots).toEqual({ s_exec: "exec", s_mia: "mia" });
