@@ -457,13 +457,18 @@ Item {
                         font.pixelSize: 11
                         textFormat: Text.PlainText
                     }
-                    Text {
+                    RowLayout {
                         visible: toolCard.outputText.length > 0
+                        Layout.fillWidth: true
                         Layout.topMargin: toolCard.inputText.length > 0 ? 5 : 0
-                        text: del.ok ? "OUTPUT" : "FAULT"
-                        color: del.ok ? Theme.success : Theme.danger
-                        font.pixelSize: 9; font.family: Theme.fontDisplay
-                        font.letterSpacing: Theme.trackMid; font.weight: Font.DemiBold
+                        Text {
+                            text: del.ok ? "OUTPUT" : "FAULT"
+                            color: del.ok ? Theme.success : Theme.danger
+                            font.pixelSize: 9; font.family: Theme.fontDisplay
+                            font.letterSpacing: Theme.trackMid; font.weight: Font.DemiBold
+                        }
+                        Item { Layout.fillWidth: true }
+                        CopyButton { text: toolCard.outputText; label: qsTr("Copy output") }
                     }
                     Text {
                         visible: toolCard.outputText.length > 0
@@ -626,8 +631,23 @@ Item {
                   ? del.text.substring(0, del.maxMessageChars)
                     + "\n… (" + del.text.length + " chars — truncated for display)"
                   : del.text
+            // Copy shows on hover (and stays reachable with Tab).
+            HoverHandler { id: msgHover }
+            readonly property bool showActions: (msgHover.hovered || userCopy.activeFocus || botCopy.activeFocus
+                                                 || userCopy.copied || botCopy.copied) && !del.streaming
 
             // ---- you ----
+            CopyButton {
+                id: userCopy
+                visible: del.isUser
+                anchors.right: userBubble.left
+                anchors.rightMargin: 6
+                anchors.verticalCenter: userBubble.verticalCenter
+                text: del.isUser ? del.text : ""
+                label: qsTr("Copy message")
+                opacity: msgRow.showActions ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+            }
             Rectangle {
                 id: userBubble
                 visible: del.isUser
@@ -686,6 +706,14 @@ Item {
                         markdown: del.isUser ? "" : del.text
                         streaming: del.streaming && del.isAssistant && del.presentationActive
 
+                    }
+                    CopyButton {
+                        id: botCopy
+                        Layout.leftMargin: -6
+                        text: del.isUser ? "" : del.text
+                        label: qsTr("Copy message")
+                        opacity: msgRow.showActions ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: Motion.fast } }
                     }
                     SuggestedReplies {
                         Layout.fillWidth: true
@@ -819,6 +847,7 @@ Item {
                         opacity: 0.9
                     }
                     Item { Layout.fillWidth: true }
+                    CopyButton { text: del.text; label: qsTr("Copy output") }
                     Text {
                         visible: resCard.clamped
                         text: resCard.expanded ? "▴ collapse" : "▾ expand"

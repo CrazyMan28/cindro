@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cindro.app.JarvisApp
+import com.cindro.app.ui.design.CindroIcon
 import com.cindro.app.ui.design.CindroKind
 import com.cindro.app.ui.design.DesignTokens
 import com.cindro.app.ui.design.Toasts
@@ -408,8 +409,57 @@ private fun MessageBubble(
             if (isTeammate) Text(display, color = ink, style = style)
             else ChatMarkdown(display, style = style, color = ink)
             if (truncation != null) Text(truncation, color = cindroColors().mut, style = DesignTokens.typeSmall.toTextStyle())
+            // One tap copies the whole message (not just the capped display), like desktop.
+            if (!streamingNow) CopyIconButton(item.text, label = "Copy message")
         }
     }
+}
+
+/**
+ * A small copy icon: one tap puts [text] on the clipboard, the icon turns into a
+ * check and a "Copied" toast shows. Same look and words as the desktop CopyButton.
+ */
+@Composable
+internal fun CopyIconButton(text: String, label: String = "Copy", modifier: Modifier = Modifier) {
+    if (text.isBlank()) return
+    val c = cindroColors()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(COPIED_RESET_MS)
+            copied = false
+        }
+    }
+    Box(
+        modifier
+            .size(32.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClickLabel = label) {
+                if (copyText(context, text)) {
+                    copied = true
+                    Toasts.show("Copied", icon = "check", kind = CindroKind.Ok)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        CindroIcon(
+            if (copied) "check" else "copy", 16.dp,
+            if (copied) c.green else c.mut,
+            contentDescription = if (copied) "Copied" else label,
+        )
+    }
+}
+
+/** How long the copy icon shows its check before going back (desktop uses the same). */
+internal const val COPIED_RESET_MS = 1400L
+
+private fun copyText(context: android.content.Context, text: String): Boolean {
+    if (text.isBlank()) return false
+    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+        as? android.content.ClipboardManager ?: return false
+    cm.setPrimaryClip(android.content.ClipData.newPlainText("Cindro chat", text))
+    return true
 }
 
 /** The user's bubble: s3 with a line2 hairline, corners 18/18/4/18, padding 14×9, at most 72% wide. */
@@ -721,6 +771,8 @@ private fun ToolCallBody(item: ChatItem.ToolCall, showOutput: Boolean) {
                 item.output?.takeIf { it.isNotBlank() }?.let { out ->
                     Spacer(Modifier.height(6.dp))
                     MonoBlock(out.take(2000))
+                    // Copies the full output, even past the 2000 shown.
+                    CopyIconButton(out, label = "Copy output")
                 }
             }
         }

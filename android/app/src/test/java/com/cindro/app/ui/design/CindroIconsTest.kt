@@ -45,7 +45,7 @@ class CindroIconsTest {
 
     @Test
     fun theIconsTheComponentsUseExist() {
-        for (name in listOf("check", "x", "hand", "dot3", "alert", "plus")) {
+        for (name in listOf("check", "x", "hand", "dot3", "alert", "plus", "copy")) {
             assertTrue("missing icon $name", CindroIcons.has(name))
         }
     }
