@@ -1,0 +1,36 @@
+<section class="band" id="firstrun"><div class="wrap">
+<h2>First run and sign-in, exactly as it will look</h2>
+<p class="lead">The same flow plays in both apps below. It loops on its own; tap a step to jump to it. Windows and Linux are the same desktop app. Android is the phone app.</p>
+<div class="fr-ctl" role="group" aria-label="First-run steps">
+<button class="fr-play" id="frPlay" type="button">Pause</button>
+<div class="fr-steps" id="frSteps"></div>
+</div>
+<div class="fr-stage">
+ <figure class="fr-dev fr-desk">
+  <div class="fr-winbar"><span class="fr-mini"></span><b>Cindro</b><span class="fr-sp"></span><i>&#8211;</i><i>&#9633;</i><i>&#10005;</i></div>
+  <div class="fr-deskbody"><div class="fr-rail"><span></span><span></span><span></span><span class="fr-railgap"></span><span></span></div><div class="fr-screen" id="frDesk" data-p="desk"></div></div>
+  <figcaption>Windows and Linux</figcaption>
+ </figure>
+ <figure class="fr-dev fr-phone">
+  <div class="fr-notch"></div>
+  <div class="fr-status"><b>9:41</b><span>&#9679;&#9679;&#9679; &#9646;</span></div>
+  <div class="fr-screen" id="frDroid" data-p="droid"></div>
+  <div class="fr-gesture"></div>
+  <figcaption>Android</figcaption>
+ </figure>
+</div>
+<p class="fr-now" id="frNow" aria-live="polite"></p>
+
+<h3 style="margin-top:34px">My ideas, in detail</h3>
+<div class="fr-ideas">
+ <div><h4>1. Wake, about 2 seconds</h4><p>The screen starts black. A single point of light breathes twice, then swells into Cindro's face. The eyes open from a thin line and blink once. A ring of tiny particles in the bot's colour flies out and fades, and a soft glow settles behind the face. The word Cindro fades in under it. Any tap or key skips it. With reduced motion turned on, the face just fades in.</p></div>
+ <div><h4>2. Hello</h4><p>The face glides from the centre into the chat header and shrinks as it goes, so you see the same character become the app. The chat fades in around it. The first message types itself out at reading speed, then two chips rise in one after the other: Let's go, and Later. The line next to the face reads "Setting things up".</p></div>
+ <div><h4>3. Pick a brain</h4><p>A card rises from the message box (Android: a bottom sheet slides up). It has three big tiles: ChatGPT, Claude, and Paste an API key. Each tile lifts a little on hover or touch and ripples when tapped. No settings page, no nested menus.</p></div>
+ <div><h4>4. The sign-in code</h4><p>The card flips to show the code in big letters, one character at a time. One button: Copy and open. A ring around a small face counts down the 15 minutes. The status line pulses "Waiting for you in ChatGPT". If ChatGPT says no, the card shows ChatGPT's real error in plain words and one button to fix it (for example, turning on device sign-in in ChatGPT's security settings).</p></div>
+ <div><h4>5. Signed in</h4><p>The card shrinks into a green pill: Signed in · ChatGPT. The face in the header does a little bounce and throws off a burst of particles. The progress dots at the top fill in: You, Brain, then Phone, Laptop, Connections. Cindro asks about the next thing on its own.</p></div>
+ <div><h4>6. Secure cards for keys</h4><p>When a key is needed, the card has a lock, one masked field and the line "Goes straight to Cindro's vault. I never see it." Save turns into a green check. The bot only ever hears "saved". The same card style covers GitHub, the laptop, phone calls, devices and briefings: every setup is a card in this chat.</p></div>
+ <div><h4>7. You're set</h4><p>A summary card checks off each item in turn. The face settles into its idle breathing, the chips switch to Show me around and Start a task, and you're in your normal chat. Anything skipped stays one tap away: "Set up my phone" in any chat brings the same card back.</p></div>
+ <div><h4>Same app on both</h4><p>Same face, colours, words, card shapes and timing. The only differences are layout: on Windows and Linux cards rise inside the chat column above the message box; on Android they come up as bottom sheets and the chips scroll sideways. Both use one set of motion values: 120 ms taps, 220 ms cards, 420 ms big moves, a soft spring for anything that lands, 40 ms between staggered items.</p></div>
+ <div><h4>How it gets built</h4><p>Windows and Linux: QML with ShaderEffect particles and a shared Motion token file. Android: Compose with Canvas particles and the same token values. Both run at 60 fps on the GPU, and I record a video of each to check against this page before it ships.</p></div>
+</div>
+</div></section>
