@@ -8,6 +8,7 @@ Compose UI after the parity gate and the owner's sign-off. What already exists i
 Owner's order (2026-12-13):
 1. Finish the UI: PLAN.md M0–M6, built, tested, live-tested, and merged when green.
 2. Then the setup chat (SETUP-CHAT.md §8 build order).
-3. Then removal (PLAN.md M7).
+3. Then removal (PLAN.md M7). **Owner, 2026-12-13:** no sign-off is needed to delete the QML
+   and Compose UI. The old code stays on the old branches; just delete it from main when M7 comes.
 
 **Working rule:** never stop at a PR to watch CI. CI runs in the background, and I keep building.

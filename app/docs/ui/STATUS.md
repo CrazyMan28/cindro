@@ -12,7 +12,7 @@ workflow or doc, check this list. Reuse; never regenerate.**
 | **Build plan**: 8 milestones, 68 units (M0 F00–F13, M1 S01–S12, M2 P01–P09, M3 L01–L08, M4 N01–N09, M5 A01–A08, M6 V01–V04, M7 R01–R04), with a TDD loop, a review gate, and parity and removal gates | `app/docs/PLAN.md` | Earlier workflow |
 | **Design**: anticipation, glossary, flows, a11y, decisions (§8–§12) | `app/docs/DESIGN.md` | Earlier workflow |
 | **Architecture and protocol** | `app/docs/ARCHITECTURE.md` | Earlier workflow |
-| **Ripping out QML and Compose**: already planned as PLAN.md **M7 (R01–R04)**, gated on parity (V01) and the owner's sign-off | `app/docs/PLAN.md` §4 M7, §5 | Earlier workflow |
+| **Ripping out QML and Compose**: already planned as PLAN.md **M7 (R01–R04)**, gated on parity (V01). **The owner waived the sign-off (2026-12-13): delete it from main when M7 comes; the old code stays on old branches.** | `app/docs/PLAN.md` §4 M7, §5 | Earlier workflow |
 | **F01 scaffold**: React root, Tauri shell with `--selftest`, Android project, CI | `app/`, `.github/workflows/app-ci.yml` | Done, reviewed |
 | **F02 tokens and primitives**: tokens, theme, motion, contrast, and 13 primitives (Button, HoldButton, CommitButton, Skeleton, EmptyState, ErrorState, CopyButton, IntentChip, ReceiptPill, Toggle3, AskCindro, NextLane, HostOnlyNote) plus the gallery, with tests | `app/src/design`, `app/src/ui`, `app/src/gallery` | Done (placeholder values; re-skin to B+ only) |
 | **F00 looks**: five clickable prototypes; the owner picked B+ | `app/docs/looks/sim/`, artifacts | Done |
