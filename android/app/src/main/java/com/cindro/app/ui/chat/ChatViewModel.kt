@@ -662,8 +662,9 @@ class ChatViewModel(
         if (state.busy || jobs.isEmpty() || state.helpers.isNotEmpty()) cancel()
     }
 
-    /** Stop one job (jobs.cancel). A second tap while it is in flight does nothing; a job
-     *  that already ended (`not_found`) is what Stop wanted, not an error. */
+    /** Stop one job (jobs.cancel). A second tap while it is in flight does nothing. A job
+     *  that already ended replies `cancelled: false` (not an error), and an unknown or
+     *  removed job (`not_found`) is also what Stop wanted, so neither shows an error. */
     fun stopJob(id: String) {
         if (id in liveState.value.stoppingJobs) return
         liveState.update { it.copy(stoppingJobs = it.stoppingJobs + id) }

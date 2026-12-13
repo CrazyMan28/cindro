@@ -803,8 +803,10 @@ void ControlServer::failJob(const QString &jobId, const QString &error)
     if (!job || !job->active())
         return;
     m_jobs.finish(jobId, QStringLiteral("failed"), QString(), error);
-    QString ignored;
-    cancelJob(jobId, QString(), &ignored); // stops the worker; the row is already final
+    releaseJobWork(*job); // stops the worker; the row is already final
+    // Its own audit line: nobody pressed Stop on a job that failed by itself.
+    m_audit.record(QStringLiteral("jobs.fail"), false, QStringLiteral("low"),
+                   QStringLiteral("job %1 failed: %2").arg(jobId, error.left(200)), job->chatSessionId);
     if (chiefOwns(*job) && m_chief.isOpen()) {
         announceJob(jobId);
         chiefJobEnded(*job, QStringLiteral("failed"), error);
@@ -818,7 +820,43 @@ void ControlServer::failJob(const QString &jobId, const QString &error)
     QTimer::singleShot(0, this, [this, chat] { drainTalker(chat); });
 }
 
-bool ControlServer::cancelJob(const QString &jobId, const QString &reason, QString *error, bool *wasActive)
+void ControlServer::releaseJobWork(const JobRow &job)
+{
+    // Only what this job still owns. A finished CLI job's laptop session can be
+    // resumed by a newer job (start_job resume_session), and a worker session
+    // could be handed to a newer job: those belong to the newer job now, and a
+    // late Stop on the old one must not kill them.
+    if (job.isCli()) {
+        const auto owner = m_jobs.jobForExternal(job.deviceId, job.externalSession);
+        if (!owner || owner->id == job.id)
+            stopCodingSession(job, QStringLiteral("stop")); // the CLI on the laptop stops too
+    }
+    const QString worker = job.workerSessionId;
+    if (worker.isEmpty())
+        return;
+    if (const auto owner = m_jobs.jobForWorker(worker); owner && owner->id != job.id)
+        return;
+    m_subagentPendingWake.remove(worker);
+    // Always, even without a live brain: a managed worker drops its
+    // provider between turns but may still hold approvals, Actions,
+    // remote calls and leases. cancelSession refuses (harmlessly) a
+    // session with nothing left to stop, so revoke the remote side here too.
+    if (m_store.get(worker)) {
+        QString ignored;
+        cancelSession(worker, &ignored);
+    }
+    revokeRemoteCalls({}, worker);
+    revokeRemoteLeases({}, worker);
+    // The latch also makes the gateway refuse a late approval replay or
+    // tool call from this worker; nothing sends it a new turn (its job ended).
+    m_userStopped.insert(worker);
+    releaseWorkerDesktop(worker);
+    if (const auto bot = botRowOf(worker); bot && bot->kind == QStringLiteral("worker"))
+        m_team.setArchived(bot->id, true);
+    m_activeNativeWorkers.remove(worker);
+}
+
+bool ControlServer::cancelJob(const QString &jobId, const QString &reason, QString *error, bool *cancelled)
 {
     const auto job = m_jobs.job(jobId);
     if (!job) {
@@ -826,39 +864,19 @@ bool ControlServer::cancelJob(const QString &jobId, const QString &reason, QStri
             *error = QStringLiteral("No such job.");
         return false;
     }
-    const bool active = job->active();
-    if (wasActive)
-        *wasActive = active;
-    if (active)
-        m_jobs.finish(jobId, QStringLiteral("cancelled"), QString(), reason);
-    if (job->isCli())
-        stopCodingSession(*job, QStringLiteral("stop")); // the CLI on the laptop stops too
-    const QString worker = job->workerSessionId;
-    if (!worker.isEmpty()) {
-        m_subagentPendingWake.remove(worker);
-        // Always, even without a live brain: a managed worker drops its
-        // provider between turns but may still hold approvals, Actions,
-        // remote calls and leases. cancelSession refuses (harmlessly) a
-        // session with nothing left to stop, so revoke the remote side here too.
-        if (m_store.get(worker)) {
-            QString ignored;
-            cancelSession(worker, &ignored);
-        }
-        revokeRemoteCalls({}, worker);
-        revokeRemoteLeases({}, worker);
-        // The latch also makes the gateway refuse a late approval replay or
-        // tool call from this worker; nothing sends it a new turn (its job ended).
-        m_userStopped.insert(worker);
-        releaseWorkerDesktop(worker);
-        if (const auto bot = botRowOf(worker); bot && bot->kind == QStringLiteral("worker"))
-            m_team.setArchived(bot->id, true);
-        m_activeNativeWorkers.remove(worker);
-    }
-    // A Stop on a job that already ended only tidies a lingering worker up:
+    // Cancelled only when the row really moved to "cancelled": a job that had
+    // already ended (or whose row could not be written) keeps its own state.
+    const bool didCancel = job->active() && m_jobs.finish(jobId, QStringLiteral("cancelled"), QString(), reason);
+    if (cancelled)
+        *cancelled = didCancel;
+    releaseJobWork(*job);
+    // A Stop on a job that already ended only tidies up what it still owns:
     // the audit says so instead of claiming a cancel that never happened.
+    const auto after = m_jobs.job(jobId);
     m_audit.record(QStringLiteral("jobs.cancel"), true, QStringLiteral("low"),
-                   active ? QStringLiteral("cancelled job %1").arg(jobId)
-                          : QStringLiteral("stop on job %1 that had already ended (%2)").arg(jobId, job->state),
+                   didCancel ? QStringLiteral("cancelled job %1").arg(jobId)
+                             : QStringLiteral("stop on job %1 that had already ended (%2)")
+                                   .arg(jobId, after ? after->state : job->state),
                    job->chatSessionId);
     announceJob(jobId);
     return true;
@@ -1384,25 +1402,21 @@ Response ControlServer::dispatchJobs(const Request &req)
         const QString id = p.value(QStringLiteral("id")).toString();
         const auto before = m_jobs.job(id);
         const QString reason = QStringLiteral("Stopped by the user.");
-        bool wasActive = false;
-        if (!cancelJob(id, reason, &error, &wasActive))
+        bool cancelled = false;
+        if (!cancelJob(id, reason, &error, &cancelled))
             return Response::failure(req.id, QStringLiteral("not_found"), error);
-        // A job that had already ended is not cancelled: say so honestly, with
-        // the state it ended in. Not an error, because the job is stopped, which
-        // is what Stop wanted; any lingering worker was still tidied up above.
-        if (!wasActive) {
-            const auto after = m_jobs.job(id);
-            return Response::success(req.id, {{QStringLiteral("cancelled"), false}, {QStringLiteral("id"), id},
-                                              {QStringLiteral("state"), after ? after->state : QString()}});
-        }
         // Like talkerStopped: the talker learns what was stopped at its next
         // turn, even when the Stop came from a job card while it was idle.
-        if (before && isTalkerSession(before->chatSessionId))
+        if (cancelled && before && isTalkerSession(before->chatSessionId))
             m_jobs.enqueueEvent(before->chatSessionId, QStringLiteral("job_result"),
                 {{QStringLiteral("job_id"), id}, {QStringLiteral("title"), before->title},
                  {QStringLiteral("state"), QStringLiteral("cancelled")}, {QStringLiteral("error"), reason}});
-        return Response::success(req.id, {{QStringLiteral("cancelled"), true}, {QStringLiteral("id"), id},
-                                          {QStringLiteral("state"), QStringLiteral("cancelled")}});
+        // The job's real state, read back. A job that had already ended says
+        // cancelled:false with the state it ended in. Not an error: the job is
+        // stopped, which is what Stop wanted.
+        const auto after = m_jobs.job(id);
+        return Response::success(req.id, {{QStringLiteral("cancelled"), cancelled}, {QStringLiteral("id"), id},
+                                          {QStringLiteral("state"), after ? after->state : QString()}});
     }
     if (m == QStringLiteral("coding.agents"))
         return Response::success(req.id, {{QStringLiteral("devices"), codingInventory(nullptr)}});
