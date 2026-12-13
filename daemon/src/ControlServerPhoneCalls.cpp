@@ -1290,9 +1290,10 @@ bool ControlServer::handlePhoneAgentTool(const SessionRow &row, const QString &n
         return reply(QStringLiteral("The call has ended."), true);
     PhoneAgentState &st = m_phoneAgents[row.id];
     if (name == QStringLiteral("say")) {
-        const QString said = args.value(QStringLiteral("text")).toString().trimmed().left(400);
+        // Internal marker lines (setup cards, context headers) are never spoken.
+        const QString said = InternalMarkers::strip(args.value(QStringLiteral("text")).toString()).text.trimmed().left(400);
         if (said.isEmpty())
-            return reply(QStringLiteral("text is required."), true);
+            return reply(QStringLiteral("text is required, in plain spoken words."), true);
         if (st.interrupted)
             return reply(QStringLiteral("The user spoke over you; this was not said. Answer their new words."), false);
         st.said = true;

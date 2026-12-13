@@ -13,6 +13,7 @@
 #include "jarvis/AgentDesktop.h"
 #include "jarvis/DesktopLease.h"
 #include "jarvis/AuditLog.h"
+#include "jarvis/InternalMarkers.h"
 #include "jarvis/AuthChallengeStore.h"
 #include "jarvis/Config.h"
 #include "jarvis/DeviceRegistry.h"
@@ -1130,14 +1131,27 @@ private:
     // before acting at/above the user's configured permission_level. Returns a
     // clause to append after the co-work guide (empty when level == "low" and
     // no HIGH-risk confirm is wanted — but we always confirm the worst).
-    QString permissionPolicyClause() const;
+    // `tools` is the session's real tools/list (promptToolNames): a clause
+    // names a tool only when the session has it.
+    QString permissionPolicyClause(const QSet<QString> &tools) const;
     // Soft behavioral clause for the current agent_mode (plan/build/coworker),
     // appended to the co-work preamble right after permissionPolicyClause().
     // Empty for the balanced "coworker" default (the guide already covers it).
-    QString modePolicyClause() const;
-    // Always-present clause advertising the self-initiated Plan Mode entry path
+    QString modePolicyClause(const QSet<QString> &tools) const;
+    // Clause advertising the self-initiated Plan Mode entry path
     // (enter_plan_mode/exit_plan_mode), independent of the current agent_mode.
+    // Sent only to sessions whose catalog has the plan tools.
     QString planToolsClause() const;
+    // Prompts must never name a tool the session lacks
+    // (scripts/prompt_catalog_smoke.py). The names in this session's
+    // tools/list; empty when the session has no Cindro tools at all.
+    QSet<QString> promptToolNames(const QString &sid);
+    // True when `tool` is listed, bare or as "<server>__<tool>".
+    static bool offersTool(const QSet<QString> &tools, const QString &tool);
+    // `text` without the sentences that name a tool this session lacks: not in
+    // `tools` (its gateway catalog) and, when `engine` (a laptop session's
+    // brain is given the engine directly), not an engine tool either.
+    static QString withoutUnavailableTools(const QString &text, const QSet<QString> &tools, bool engine);
 
     // Render the base system block (memory) injected into ApiBrain's system
     // prompt at session.create time.
@@ -1393,7 +1407,16 @@ private:
     // Per session: gateway tools whose own schema already defines `status`
     // (forwarded as-is instead of being stripped; see ToolStatus).
     QHash<QString, QSet<QString>> m_statusOwnerTools;
-    QJsonArray gatewayCatalog(const SessionRow &row, bool talker); // raw tools before ToolStatus
+    // Raw tools before ToolStatus. `discover` false (prompt building) never
+    // probes an upstream (no process spawn, no network, no nested event loop,
+    // no pin/quarantine bookkeeping): discovered tools come from the session's
+    // last tools/list, or the approved pins before its first listing.
+    QJsonArray gatewayCatalog(const SessionRow &row, bool talker, bool discover = true);
+    // Names in each session's last tools/list (gatewayHandle).
+    QHash<QString, QSet<QString>> m_lastListedTools;
+    // Why gatewayHandle refuses every Cindro tool in this session (empty when
+    // it does not). promptToolNames mirrors it.
+    QString gatewayRefusal(const QString &sessionId);
     static QSet<QString> statusOwners(const QJsonArray &tools);
     // Talker/worker architecture (docs/TALKER_WORKER.md).
     JobStore m_jobs;
@@ -1523,7 +1546,7 @@ private:
     QJsonObject m_localWorkspaceBindings;
     bool m_localWorkspaceBindingsLoaded = false;
     Response dispatchBrainTeam(const QString &sessionId, const QString &tool, const QJsonObject &args);
-    QJsonArray gatewayTools(const QString &sessionId);
+    QJsonArray gatewayTools(const QString &sessionId, bool discover = true);
     struct LiveDeviceProvider {
         QString generation;
         QJsonObject report;
@@ -1806,6 +1829,9 @@ private:
         std::optional<IntentEnvelope> chain;
     };
     QHash<QString, HeldTurn> m_injectionHeld;
+    // Sessions whose held turn the user just allowed and whose brain had been
+    // retired meanwhile: respondApprovalFor resends it once past the gate.
+    QSet<QString> m_injectionApprovedOnce;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
     // so a fast follow-up is never rejected as "brain is busy".
     QHash<QString, HeldTurn> m_pendingTurns;
@@ -2166,7 +2192,7 @@ private:
     void saveProactiveCfg();
     QString preferredTimeZone(const QString &sessionId = {}) const;
     QJsonObject currentTimeContext(const QString &sessionId) const;
-    QString withCurrentTime(const QString &sessionId, const QString &text) const;
+    QString withCurrentTime(const QString &sessionId, const QString &text, const QSet<QString> &tools) const;
     DeliveryPolicy deliveryPolicy();
     void syncBriefingSchedules();
     qint64 modeHoldFor(const Notification &n, qint64 nowMs);
@@ -2464,6 +2490,10 @@ public:
                                                   QString *error) const;
     QString onboardingPrompt(const SessionRow &row);
     void filterOnboardingEvent(const QString &id, NormalizedBrainEvent &event);
+    // Drops internal marker lines (CINDRO_CARD proposals, echoed context
+    // headers; jarvis/InternalMarkers.h) from a model-authored message before
+    // it is stored or shown. Returns false when nothing visible is left.
+    bool scrubModelMessage(const QString &sid, NormalizedBrainEvent &event);
     void commitOnboardingCards(const QString &id);
     Response applyOnboardingCard(const Request &req, const QJsonObject &card);
     static bool isExecutiveConversation(const SessionRow &row);
@@ -2492,7 +2522,7 @@ private:
     MemoryAccess memoryAccessForSession(const QString &sid);
     MemoryAccess memoryAccessForRequest(const Request &req);
     QString memoryEpoch(const QString &sid);
-    QString compileTurnContext(const QString &sid, const QString &text);
+    QString compileTurnContext(const QString &sid, const QString &text, const QSet<QString> &tools);
     void noteMemoryEvent(const QString &sid, const NormalizedBrainEvent &ev);
     void noteTurnEpisode(const QString &sid);
     void noteTaskEpisode(const QString &sid, const QString &itemId, const QString &title,

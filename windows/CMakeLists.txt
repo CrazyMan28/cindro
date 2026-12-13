@@ -185,6 +185,7 @@ add_library(jarvis-core STATIC
     ${CORE_DIR}/src/TeamStore.cpp      # M3 E13
     ${CORE_DIR}/src/ToolLabeler.cpp    # M3 E13
     ${CORE_DIR}/src/ToolStatus.cpp     # required tool `status` arg
+    ${CORE_DIR}/src/InternalMarkers.cpp # no CINDRO_CARD / context headers in chat
     ${CORE_DIR}/src/Intelligence.cpp   # M3 E14
     ${CORE_DIR}/src/CodexAppServerBrain.cpp # M3 E14.14
     ${CORE_DIR}/src/Proactive.cpp      # M3 E15

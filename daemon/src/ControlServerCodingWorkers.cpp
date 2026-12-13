@@ -727,8 +727,8 @@ bool ControlServer::codingEventFrame(const QString &deviceId, const QJsonObject 
         return true;
     } else if (kind == QStringLiteral("result")) {
         const bool ok = event.value(QStringLiteral("ok")).toBool(true);
-        QString body = text(event.value(QStringLiteral("text")), 8000);
-        if (body.isEmpty())
+        QString body = InternalMarkers::strip(text(event.value(QStringLiteral("text")), 8000)).text;
+        if (body.trimmed().isEmpty())
             body = ok ? QStringLiteral("(the coding agent returned no text)") : QStringLiteral("The coding CLI stopped with an error.");
         m_codingPermissions.remove(jobId);
         m_jobs.finish(jobId, ok ? QStringLiteral("done") : QStringLiteral("failed"), body,
@@ -801,7 +801,7 @@ bool ControlServer::startCodingJob(const SessionRow &row, const QJsonObject &arg
         return true;
     };
     const QString agent = args.value(QStringLiteral("agent")).toString();
-    const QString title = args.value(QStringLiteral("title")).toString().simplified().left(80);
+    const QString title = InternalMarkers::strip(args.value(QStringLiteral("title")).toString()).text.simplified().left(80);
     const QString instructions = args.value(QStringLiteral("instructions")).toString().trimmed();
     const QString repo = args.value(QStringLiteral("repo")).toString().trimmed().left(400);
     const QString mode = args.value(QStringLiteral("mode")).toString();
