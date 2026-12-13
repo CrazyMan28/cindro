@@ -227,7 +227,8 @@ var spec = {
    "thinking",
    "talking"
   ],
-  "minLiveSizePx": 22
+  "minLiveSizePx": 22,
+  "minDecorSizePx": 32
  },
  "states": [
   "idle",
@@ -465,14 +466,18 @@ var spec = {
    "orbit": [
     [
      50,
-     0,
+     2,
      3.4
     ],
     [
-     50,
-     100,
+     99.24,
+     60.68,
      2.4
     ]
+   ],
+   "center": [
+    50,
+    52
    ],
    "spinMs": 1600,
    "tempoScaled": true
@@ -525,7 +530,8 @@ var spec = {
     16,
     7
    ],
-   "color": "amber"
+   "color": "amber",
+   "glyph": "?"
   },
   "alert": {
    "badge": [
@@ -533,7 +539,8 @@ var spec = {
     16,
     7
    ],
-   "color": "red"
+   "color": "red",
+   "glyph": "!"
   },
   "offline": {
    "grayscale": 1,
@@ -546,20 +553,25 @@ var spec = {
     16,
     6
    ],
-   "color": "amber"
+   "color": "amber",
+   "glyph": "!"
   },
   "using_tool": {
    "orbit": [
     [
      50,
-     0,
+     2,
      3
     ],
     [
      50,
-     180,
+     102,
      2.4
     ]
+   ],
+   "center": [
+    50,
+    52
    ],
    "spinMs": 1850,
    "tempoScaled": true
@@ -1372,6 +1384,10 @@ var spec = {
   "dizzyDash": 20,
   "dizzyStroke": 2.2,
   "orbitOpacity": 0.85,
+  "edge": {
+   "stroke": 0.8,
+   "opacity": 0.35
+  },
   "dotOpacity": [
    0.15,
    1.0
@@ -1413,6 +1429,11 @@ var spec = {
    ]
   },
   "badgeStroke": 2,
+  "badgeGlyph": {
+   "size": 1.3,
+   "baseline": 0.42
+  },
+  "badgeMinPx": 40,
   "lookCurve": [
    0.3,
    1.45,

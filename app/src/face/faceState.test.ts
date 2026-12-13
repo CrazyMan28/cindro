@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { clientFaceState, faceLabel, LADDER, stateLabel, toFaceState, truthfulState, type FaceSignals } from "./faceState";
+import {
+  clientFaceState,
+  faceLabel,
+  HAPPY_WINDOW_MS,
+  LADDER,
+  stateLabel,
+  SURPRISED_WINDOW_MS,
+  toFaceState,
+  truthfulState,
+  type FaceSignals,
+} from "./faceState";
 import { faceSpec } from "./spec";
 
 const NOW = 1_000_000;
@@ -39,6 +49,21 @@ describe("truthfulStates ladder (first match wins)", () => {
   it("happy lasts 30 s and surprised 1 s, then fall back to idle", () => {
     expect(truthfulState({ ...quiet, verifiedAt: NOW - 30_001 })).toBe("idle");
     expect(truthfulState({ ...quiet, lastEventAt: NOW - 1_001 })).toBe("idle");
+  });
+
+  it("keeps Core's windows (core/BotFaceState: kHappyWindowMs 30 s, kSurprisedWindowMs 1 s)", () => {
+    expect(HAPPY_WINDOW_MS).toBe(30_000);
+    expect(SURPRISED_WINDOW_MS).toBe(1_000);
+  });
+
+  it("matches Core's within(): the window end is exclusive, 0 means never, a future time is not recent", () => {
+    expect(truthfulState({ ...quiet, verifiedAt: NOW - HAPPY_WINDOW_MS })).toBe("idle");
+    expect(truthfulState({ ...quiet, lastEventAt: NOW - SURPRISED_WINDOW_MS })).toBe("idle");
+    expect(truthfulState({ ...quiet, verifiedAt: NOW })).toBe("happy");
+    expect(truthfulState({ now: 10_000, verifiedAt: 0 })).toBe("idle");
+    expect(truthfulState({ now: 500, lastEventAt: 0 })).toBe("idle");
+    expect(truthfulState({ ...quiet, verifiedAt: NOW + 5 })).toBe("idle");
+    expect(truthfulState({ ...quiet, lastEventAt: NOW + 5 })).toBe("idle");
   });
 });
 

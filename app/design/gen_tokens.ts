@@ -22,7 +22,7 @@ export interface TokenFile {
   light: Record<string, string>;
   semantic: Record<string, string>;
   botPalette: string[];
-  font: { sans: string[]; serif: string[]; mono: string[]; sizeBase: number; lineHeight: number };
+  font: { sans: string[]; serif: string[]; mono: string[]; sizeBase: number; lineHeight: number; weightBold: number };
   radius: Record<string, number>;
   space: Record<string, number>;
   type: Record<string, TypeStyle>;
@@ -69,6 +69,7 @@ export function genCss(t: TokenFile): string {
   lines.push(`  --font-mono: ${family(t.font.mono)};`);
   lines.push(`  --font-size-base: ${num(t.font.sizeBase)}px;`);
   lines.push(`  --line-height: ${num(t.font.lineHeight)};`);
+  lines.push(`  --font-weight-bold: ${num(t.font.weightBold)};`);
   for (const [k, v] of Object.entries(t.radius)) lines.push(`  --radius-${kebab(k)}: ${num(v)}px;`);
   for (const [k, v] of Object.entries(t.space)) lines.push(`  --space-${kebab(k)}: ${num(v)}px;`);
   for (const [name, s] of Object.entries(t.type)) {
