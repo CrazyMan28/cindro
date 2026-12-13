@@ -1,0 +1,302 @@
+{
+ "about": "Plain words for approval cards. The daemon sends `changes` (ControlServerDeviceProvider.cpp callRemoteDevice); desktop/qml/ApprovalText.js and android ApprovalWords.kt must render every case exactly like this (desktop/tests/test_approval_card.py, ApprovalWordsTest.kt).",
+ "cases": [
+  {
+   "name": "shell command waiting for approval",
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "changes": {
+    "arguments": {
+     "command": "Get-ChildItem C:\\Users\\me\\Downloads | Remove-Item",
+     "cwd": "C:\\Users\\me",
+     "elevated": false,
+     "env": {
+      "API_TOKEN": "[REDACTED]",
+      "PROFILE_MODE": "fast"
+     },
+     "shell": "powershell",
+     "stdin": "first line of input\nsecond line of input that is rather long and must never be cut short on the card because the user approves every character of it, all xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     "timeout_s": 60
+    },
+    "bot_name": "Cindro",
+    "command": "Get-ChildItem C:\\Users\\me\\Downloads | Remove-Item",
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "device_name": "yourmom",
+    "environment": "windows_terminal",
+    "place": "PowerShell",
+    "plain_action": "Run a command on yourmom (PowerShell)",
+    "plain_done": "Ran a command on yourmom (PowerShell)",
+    "plain_title": "Cindro wants to run this on yourmom (PowerShell)",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC"
+   },
+   "title": "Cindro wants to run this on yourmom (PowerShell)",
+   "command": "Get-ChildItem C:\\Users\\me\\Downloads | Remove-Item",
+   "stdin": "first line of input\nsecond line of input that is rather long and must never be cut short on the card because the user approves every character of it, all xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "stats": "1 line · 49 chars",
+   "lines": [
+    "Folder: C:\\Users\\me",
+    "As administrator: no",
+    "Environment: API_TOKEN=(value hidden)",
+    "Environment: PROFILE_MODE=fast"
+   ],
+   "details": [
+    "command = Get-ChildItem C:\\Users\\me\\Downloads | Remove-Item",
+    "cwd = C:\\Users\\me",
+    "elevated = false",
+    "env.API_TOKEN = (value hidden)",
+    "env.PROFILE_MODE = fast",
+    "shell = powershell",
+    "stdin = first line of input⏎second line of input that is rather long and must never be cut short on the card because the user approves every character of it, all xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "timeout_s = 60"
+   ],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": false
+  },
+  {
+   "name": "the same command after it ran",
+   "status": "completed",
+   "risk": "medium",
+   "changes": {
+    "arguments": {
+     "command": "dir",
+     "shell": "cmd"
+    },
+    "bot_name": "Cindro",
+    "command": "dir",
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "device_name": "yourmom",
+    "environment": "windows_terminal",
+    "place": "PowerShell",
+    "plain_action": "Run a command on yourmom (PowerShell)",
+    "plain_done": "Ran a command on yourmom (PowerShell)",
+    "plain_title": "Cindro wants to run this on yourmom (PowerShell)",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC"
+   },
+   "title": "Ran a command on yourmom (PowerShell)",
+   "command": "dir",
+   "stdin": "",
+   "stats": "1 line · 3 chars",
+   "lines": [],
+   "details": [
+    "command = dir",
+    "shell = cmd"
+   ],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": true
+  },
+  {
+   "name": "a denied command reads as what was asked",
+   "status": "denied",
+   "risk": "medium",
+   "changes": {
+    "arguments": {
+     "command": "dir",
+     "shell": "cmd"
+    },
+    "bot_name": "Cindro",
+    "command": "dir",
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "device_name": "yourmom",
+    "environment": "windows_terminal",
+    "place": "PowerShell",
+    "plain_action": "Run a command on yourmom (PowerShell)",
+    "plain_done": "Ran a command on yourmom (PowerShell)",
+    "plain_title": "Cindro wants to run this on yourmom (PowerShell)",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC"
+   },
+   "title": "Run a command on yourmom (PowerShell)",
+   "command": "dir",
+   "stdin": "",
+   "stats": "1 line · 3 chars",
+   "lines": [],
+   "details": [
+    "command = dir",
+    "shell = cmd"
+   ],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": true
+  },
+  {
+   "name": "elevated runs are high risk",
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "changes": {
+    "arguments": {
+     "command": "whoami\nnet user",
+     "elevated": true,
+     "shell": "powershell"
+    },
+    "bot_name": "Cindro",
+    "command": "whoami\nnet user",
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "device_name": "yourmom",
+    "environment": "windows_terminal",
+    "place": "PowerShell, as administrator",
+    "plain_action": "Run a command on yourmom (PowerShell)",
+    "plain_done": "Ran a command on yourmom (PowerShell)",
+    "plain_title": "Cindro wants to run this on yourmom (PowerShell, as administrator)",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC"
+   },
+   "title": "Cindro wants to run this on yourmom (PowerShell, as administrator)",
+   "command": "whoami\nnet user",
+   "stdin": "",
+   "stats": "2 lines · 15 chars",
+   "lines": [
+    "As administrator: yes"
+   ],
+   "details": [
+    "command = whoami⏎net user",
+    "elevated = true",
+    "shell = powershell"
+   ],
+   "warning": "",
+   "risk_shown": "high",
+   "fits_inline": false
+  },
+  {
+   "name": "hidden characters become visible",
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "changes": {
+    "arguments": {
+     "command": "echo ok\u009cRemove-Item $HOME\u202e #",
+     "shell": "bash"
+    },
+    "bot_name": "Cindro",
+    "command": "echo ok\u009cRemove-Item $HOME\u202e #",
+    "device": "3709f1c2a4b84e5d9c0e7a61b2d3c4e5",
+    "device_name": "Lab\u200bPC",
+    "environment": "windows_terminal",
+    "place": "PowerShell",
+    "plain_action": "Run a command on yourmom (PowerShell)",
+    "plain_done": "Ran a command on yourmom (PowerShell)",
+    "plain_title": "Cindro wants to run this on Lab\u200bPC (Git Bash)",
+    "tool": "shell_run",
+    "where": "PowerShell/CMD on your Windows PC"
+   },
+   "title": "Cindro wants to run this on Lab⟨U+200B⟩PC (Git Bash)",
+   "command": "echo ok⟨U+009C⟩Remove-Item $HOME⟨U+202E⟩ #",
+   "stdin": "",
+   "stats": "1 line · 42 chars",
+   "lines": [],
+   "details": [
+    "command = echo ok⟨U+009C⟩Remove-Item $HOME⟨U+202E⟩ #",
+    "shell = bash"
+   ],
+   "warning": "This command has hidden characters",
+   "risk_shown": "medium",
+   "fits_inline": false
+  },
+  {
+   "name": "another device tool lists its arguments, never JSON",
+   "status": "awaiting_approval",
+   "risk": "low",
+   "changes": {
+    "environment": "windows_workspace",
+    "tool": "read_file",
+    "device_name": "yourmom",
+    "place": "shared folders",
+    "plain_title": "Helper wants to use “read file” on yourmom (shared folders)",
+    "plain_action": "Use “read file” on yourmom (shared folders)",
+    "plain_done": "Used “read file” on yourmom (shared folders)",
+    "arguments": {
+     "a1": "1",
+     "a2": "2",
+     "a3": "3",
+     "a4": "4",
+     "constructor": "kept as a value",
+     "max_bytes": 4096,
+     "names": [
+      "a",
+      "b"
+     ],
+     "note": "line one\nline two",
+     "options": {
+      "raw": true
+     },
+     "path": "C:\\Share\\notes.txt"
+    }
+   },
+   "title": "Helper wants to use “read file” on yourmom (shared folders)",
+   "command": "",
+   "stdin": "",
+   "stats": "",
+   "lines": [
+    "A1: 1",
+    "A2: 2",
+    "A3: 3",
+    "A4: 4",
+    "Constructor: kept as a value",
+    "Max bytes: 4096",
+    "Names: 2 settings",
+    "Note: line one⏎line two",
+    "+2 more in Details"
+   ],
+   "details": [
+    "a1 = 1",
+    "a2 = 2",
+    "a3 = 3",
+    "a4 = 4",
+    "constructor = kept as a value",
+    "max_bytes = 4096",
+    "names.0 = a",
+    "names.1 = b",
+    "note = line one⏎line two",
+    "options.raw = true",
+    "path = C:\\Share\\notes.txt"
+   ],
+   "warning": "",
+   "risk_shown": "low",
+   "fits_inline": false
+  },
+  {
+   "name": "an older daemon without plain words leaves the title to the card",
+   "status": "awaiting_approval",
+   "risk": "medium",
+   "changes": {
+    "environment": "windows_terminal",
+    "tool": "shell_run",
+    "arguments": {
+     "command": "dir",
+     "shell": "cmd"
+    }
+   },
+   "title": "",
+   "command": "dir",
+   "stdin": "",
+   "stats": "1 line · 3 chars",
+   "lines": [],
+   "details": [
+    "command = dir",
+    "shell = cmd"
+   ],
+   "warning": "",
+   "risk_shown": "medium",
+   "fits_inline": true
+  },
+  {
+   "name": "not a device call",
+   "status": "awaiting_approval",
+   "risk": "low",
+   "changes": {
+    "text": "Create a managed workspace"
+   },
+   "title": "",
+   "command": "",
+   "stdin": "",
+   "stats": "",
+   "lines": [],
+   "details": [],
+   "warning": "",
+   "risk_shown": "low",
+   "fits_inline": true
+  }
+ ]
+}

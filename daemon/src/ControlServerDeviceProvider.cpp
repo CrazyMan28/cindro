@@ -92,17 +92,21 @@ QString environmentPlace(const QString &environmentId, const QJsonObject &argume
 {
     if (environmentId == QStringLiteral("windows_terminal")) {
         const QString shell = arguments.value(QStringLiteral("shell")).toString();
+        QString place = QStringLiteral("the terminal");
         if (shell == QStringLiteral("powershell"))
-            return QStringLiteral("PowerShell");
-        if (shell == QStringLiteral("pwsh"))
-            return QStringLiteral("PowerShell 7");
-        if (shell == QStringLiteral("cmd"))
-            return QStringLiteral("CMD");
-        if (shell == QStringLiteral("bash"))
-            return QStringLiteral("Git Bash");
-        if (shell == QStringLiteral("wsl"))
-            return QStringLiteral("WSL");
-        return QStringLiteral("the terminal");
+            place = QStringLiteral("PowerShell");
+        else if (shell == QStringLiteral("pwsh"))
+            place = QStringLiteral("PowerShell 7");
+        else if (shell == QStringLiteral("cmd"))
+            place = QStringLiteral("CMD");
+        else if (shell == QStringLiteral("bash"))
+            place = QStringLiteral("Git Bash");
+        else if (shell == QStringLiteral("wsl"))
+            place = QStringLiteral("WSL");
+        // Running as administrator belongs in the title, not only in the arguments.
+        if (arguments.value(QStringLiteral("elevated")).toBool())
+            place += QStringLiteral(", as administrator");
+        return place;
     }
     if (environmentId == QStringLiteral("windows_chrome"))
         return QStringLiteral("your Chrome");
@@ -117,21 +121,50 @@ QString environmentPlace(const QString &environmentId, const QJsonObject &argume
     return {};
 }
 
-// The approval title and phone notification for a device call, in plain words:
-// "Run a command on PC-01 (PowerShell)" rather than tool and environment ids.
-QString remoteActionLabel(const QString &tool, const QString &deviceName, const QString &place)
+// The plain words every surface shows for a device call, so the desktop card,
+// the phone, notifications and the history all say the same thing:
+//   title  "Cindro wants to run this on PC-01 (PowerShell)"  (while it waits)
+//   action "Run a command on PC-01 (PowerShell)"             (denied, expired, ...)
+//   done   "Ran a command on PC-01 (PowerShell)"             (completed)
+struct RemoteActionWords {
+    QString title, action, done;
+};
+
+RemoteActionWords remoteActionWords(const QString &tool, const QString &botName, const QString &deviceName,
+                                    const QString &place)
 {
-    QString what;
+    QString want, action, done;
+    if (tool == QStringLiteral("shell_run") || tool == QStringLiteral("shell_start")) {
+        want = QStringLiteral("run this");
+        action = QStringLiteral("Run a command");
+        done = QStringLiteral("Ran a command");
+    } else if (tool == QStringLiteral("shell_input")) {
+        want = QStringLiteral("type into a running command");
+        action = QStringLiteral("Type into a running command");
+        done = QStringLiteral("Typed into a running command");
+    } else if (tool == QStringLiteral("shell_cancel")) {
+        want = QStringLiteral("stop a running command");
+        action = QStringLiteral("Stop a running command");
+        done = QStringLiteral("Stopped a running command");
+    } else {
+        const QString words = QString(tool).replace(QLatin1Char('_'), QLatin1Char(' '));
+        want = QStringLiteral("use “%1”").arg(words);
+        action = QStringLiteral("Use “%1”").arg(words);
+        done = QStringLiteral("Used “%1”").arg(words);
+    }
+    const QString where = place.isEmpty() ? QStringLiteral(" on %1").arg(deviceName)
+                                          : QStringLiteral(" on %1 (%2)").arg(deviceName, place);
+    return {QStringLiteral("%1 wants to %2").arg(botName, want) + where, action + where, done + where};
+}
+
+// The argument holding the typed command, shown to the user in a code box.
+QString remoteCommandArgument(const QString &tool)
+{
     if (tool == QStringLiteral("shell_run") || tool == QStringLiteral("shell_start"))
-        what = QStringLiteral("Run a command");
-    else if (tool == QStringLiteral("shell_input"))
-        what = QStringLiteral("Type into a running command");
-    else if (tool == QStringLiteral("shell_cancel"))
-        what = QStringLiteral("Stop a running command");
-    else
-        what = QStringLiteral("Use “%1”").arg(QString(tool).replace(QLatin1Char('_'), QLatin1Char(' ')));
-    return place.isEmpty() ? QStringLiteral("%1 on %2").arg(what, deviceName)
-                           : QStringLiteral("%1 on %2 (%3)").arg(what, deviceName, place);
+        return QStringLiteral("command");
+    if (tool == QStringLiteral("shell_input"))
+        return QStringLiteral("text");
+    return {};
 }
 
 bool isRemoteControlTool(const QString &name)
@@ -1362,7 +1395,7 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         decision.decision = QStringLiteral("ask");
         decision.layer = QStringLiteral("mandatory_ask");
         decision.ruleIds = {QStringLiteral("GRANT-ASK")};
-        decision.reason = QStringLiteral("This bot has a saved Ask override for this device. Choose global approval behavior for this device in Security & Permissions to remove that override.");
+        decision.reason = QStringLiteral("You set this bot to ask you before each use of this device.");
     }
     if (reviewPending && !execution) {
         auto operation = action;
@@ -1382,15 +1415,39 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     if (!execution) {
         // The device's name and a short place let every approval card say what
         // and where in plain words; the ids stay alongside for Details.
-        const QString deviceName = Redactor::redact(device->name);
+        // Names are stripped of hidden characters (older pairings and bot names
+        // never were), and a device that shares its name with another paired
+        // device gets a short id so the user knows which one is meant.
+        QString deviceName = Redactor::redact(DeviceRegistry::plainName(device->name)).left(80);
+        const auto devices = m_deviceReg.list();
+        if (std::any_of(devices.cbegin(), devices.cend(), [&](const DeviceRow &other) {
+                return other.id != id && other.role == QStringLiteral("provider") &&
+                    DeviceRegistry::plainName(other.name).compare(DeviceRegistry::plainName(device->name), Qt::CaseInsensitive) == 0;
+            }))
+            deviceName += QStringLiteral(" · ") + id.left(6);
         const QString place = environmentPlace(environmentId, args.value(QStringLiteral("arguments")).toObject());
-        return requestNativeAction(row, remotePrefix + tool, remoteActionLabel(tool, deviceName, place),
+        auto bot = m_team.bot(nativeCompanionId(row));
+        // A job's worker is an internal helper ("job: <title>"); the user knows
+        // the bot that started the job, so the card names that one.
+        if (bot && bot->kind == QStringLiteral("worker") && !bot->parentId.isEmpty())
+            if (const auto parent = m_team.bot(bot->parentId))
+                bot = parent;
+        const QString plainBot = bot ? DeviceRegistry::plainName(bot->name) : QString();
+        const QString botName = plainBot.isEmpty() ? QStringLiteral("A bot") : Redactor::redact(plainBot).left(80);
+        const auto words = remoteActionWords(tool, botName, deviceName, place);
+        const QJsonObject shownArguments = redactNativeToolResult(args.value(QStringLiteral("arguments")).toObject());
+        const QString commandKey = remoteCommandArgument(tool);
+        return requestNativeAction(row, remotePrefix + tool, words.title,
             args, action, decision, mode, decision.decision == QStringLiteral("ask"),
             [&] {
                 QJsonObject changes{{QStringLiteral("device"), id}, {QStringLiteral("environment"), environmentId},
-                    {QStringLiteral("device_name"), deviceName}, {QStringLiteral("place"), place},
+                    {QStringLiteral("bot_name"), botName}, {QStringLiteral("device_name"), deviceName},
+                    {QStringLiteral("place"), place}, {QStringLiteral("plain_title"), words.title},
+                    {QStringLiteral("plain_action"), words.action}, {QStringLiteral("plain_done"), words.done},
                     {QStringLiteral("where"), environmentLabel(environmentId)},
-                    {QStringLiteral("tool"), tool}, {QStringLiteral("arguments"), redactNativeToolResult(args.value(QStringLiteral("arguments")).toObject())}};
+                    {QStringLiteral("tool"), tool}, {QStringLiteral("arguments"), shownArguments}};
+                if (!commandKey.isEmpty() && shownArguments.value(commandKey).isString())
+                    changes.insert(QStringLiteral("command"), shownArguments.value(commandKey));
                 if (flatAddressing)
                     changes.insert(QStringLiteral("addressing"), QStringLiteral("device_name"));
                 return changes;

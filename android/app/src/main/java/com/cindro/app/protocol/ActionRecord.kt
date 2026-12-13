@@ -32,7 +32,7 @@ data class ActionRecord(
     val changeDetail: JsonObject? = null,
 ) {
     /** The title a person reads: plain words for device calls, the daemon's label otherwise. */
-    val plainTitle: String get() = ApprovalWords.title(botName, changeDetail) ?: label
+    val plainTitle: String get() = ApprovalWords.title(changeDetail, status).ifEmpty { label }
 
     val stateLabel: String get() = when (status) {
         "requested" -> "Requested"

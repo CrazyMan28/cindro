@@ -1036,8 +1036,10 @@ Item {
             // immediately, so the user is prompted to say what to change.
             property bool requestingChanges: false
             // M4 / E18.10: a structured approval renders the SHARED ApprovalCard
-            // (same as Home); after a tap the forward / PIN states below take over.
-            readonly property bool sharedCard: qRoot.hasCard && !qRoot.answered && qRoot.forward.length === 0
+            // (same as Home). It shows the phone-waiting and recovery-PIN states
+            // itself, so it stays up after Allow once instead of falling back to
+            // the old layout with its internal ids.
+            readonly property bool sharedCard: qRoot.hasCard && !qRoot.answered
             implicitHeight: sharedCard ? sharedApproval.implicitHeight : qCol.implicitHeight + 28
             color: sharedCard ? "transparent" : Qt.rgba(0.0, 0.78, 0.92, 0.06)
             border.color: sharedCard ? "transparent" : Theme.accent

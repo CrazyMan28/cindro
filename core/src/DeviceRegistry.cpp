@@ -253,8 +253,23 @@ std::optional<DeviceRow> DeviceRegistry::get(const QString &id) const
     return std::nullopt;
 }
 
-DeviceRow DeviceRegistry::pair(const QByteArray &pubkey, const QString &name)
+QString DeviceRegistry::plainName(const QString &name)
 {
+    QString out;
+    out.reserve(name.size());
+    for (const QChar ch : name) {
+        const auto category = ch.category();
+        if (category == QChar::Other_Control || category == QChar::Other_Format ||
+            category == QChar::Separator_Line || category == QChar::Separator_Paragraph)
+            continue;
+        out.append(ch);
+    }
+    return out.simplified();
+}
+
+DeviceRow DeviceRegistry::pair(const QByteArray &pubkey, const QString &nameIn)
+{
+    const QString name = plainName(nameIn);
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const QString id = fingerprintFor(pubkey);
 
@@ -297,8 +312,9 @@ bool DeviceRegistry::revoke(const QString &id)
     return false;
 }
 
-bool DeviceRegistry::pairProvider(const QByteArray &pubkey, const QString &name, const QString &kind, const QString &platform)
+bool DeviceRegistry::pairProvider(const QByteArray &pubkey, const QString &nameIn, const QString &kind, const QString &platform)
 {
+    const QString name = plainName(nameIn);
     const QString id = fingerprintFor(pubkey);
     if (pubkey.size() != crypto_sign_PUBLICKEYBYTES || get(id) || keyInUse(pubkey))
         return false;

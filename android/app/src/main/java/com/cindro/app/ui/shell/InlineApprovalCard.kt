@@ -19,7 +19,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
@@ -37,6 +36,7 @@ import com.cindro.app.ui.design.DesignTokens
 import com.cindro.app.ui.design.Toasts
 import com.cindro.app.ui.design.cindroColors
 import com.cindro.app.ui.design.needGlow
+import com.cindro.app.ui.design.CommandBlock
 import com.cindro.app.ui.design.toTextStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -56,9 +56,14 @@ internal fun InlineApprovalCard(repo: JarvisRepository, approval: ApprovalCardEv
     val scope = rememberCoroutineScope()
     var busy by remember(approval.approvalId) { mutableStateOf(false) }
     val shape = RoundedCornerShape(DesignTokens.radiusModal.dp)
-    val allowScope = inlineAllowScope(approval.choices)
     // A device call's question repeats its title, so show only why it asks.
     val device = ApprovalWords.isDeviceAction(approval.detail)
+    // Allowed from Home only when this small card shows everything: a short
+    // command and nothing else. Anything more opens the full review instead.
+    val allowScope = inlineAllowScope(approval.choices)?.takeIf {
+        !device || (ApprovalWords.fitsInline(approval.detail) && ApprovalWords.readyToApprove(approval.detail, opened = false))
+    }
+    val risk = ApprovalWords.risk(approval.detail, approval.risk).ifBlank { "high" }
     val body = (if (device) listOf(approval.why) else listOf(approval.question, approval.why))
         .firstOrNull { it.isNotBlank() && it != approval.title }.orEmpty()
     val command = ApprovalWords.command(approval.detail)
@@ -76,7 +81,7 @@ internal fun InlineApprovalCard(repo: JarvisRepository, approval: ApprovalCardEv
                 val out = if (allow) {
                     ApprovalFlow.approve(
                         activity!!, repo, approval.sessionId.orEmpty(), approval.approvalId,
-                        approval.challenge, allowScope!!, approval.title,
+                        approval.challenge, allowScope!!, approval.plainTitle,
                     )
                 } else {
                     ApprovalFlow.deny(repo, approval.sessionId.orEmpty(), approval.approvalId)
@@ -112,18 +117,17 @@ internal fun InlineApprovalCard(repo: JarvisRepository, approval: ApprovalCardEv
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 approval.plainTitle.ifBlank { "Approval needed" }, color = c.fg,
-                style = DesignTokens.typeH2.toTextStyle(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = DesignTokens.typeH2.toTextStyle(), maxLines = if (device) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            CindroChip("${approval.risk.ifBlank { "high" }} risk", kind = approvalRiskKind(approval.risk), icon = "shield")
+            CindroChip("$risk risk", kind = approvalRiskKind(risk), icon = "shield")
         }
         if (body.isNotBlank()) {
             Text(body, color = c.mut, style = DesignTokens.typeSmall.toTextStyle(), maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
-        if (command.isNotBlank()) {
-            Text(command, color = c.fg, style = DesignTokens.typeSmall.toTextStyle().copy(fontFamily = FontFamily.Monospace),
-                maxLines = 3, overflow = TextOverflow.Ellipsis)
-        }
+        // Shown in full only when it fits; a longer one is read on the review screen.
+        if (command.isNotBlank() && allowScope != null) CommandBlock(command, "Command", expanded = true, onExpand = {})
+        else if (device) Text("Tap Review to see all of it before you allow it.", color = c.mut, style = DesignTokens.typeSmall.toTextStyle())
         Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CindroButton(
                 if (allowScope != null) ApprovalCardEvent.label(allowScope) else "Review",

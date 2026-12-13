@@ -286,7 +286,12 @@ object JarvisNotifier {
                 putExtra(com.cindro.app.approvals.ApprovalActivity.EXTRA_APPROVAL_ID, c.approvalId)
                 putExtra(com.cindro.app.approvals.ApprovalActivity.EXTRA_SESSION_ID, c.sessionId.orEmpty())
             }, flags)
-        val body = c.question.ifBlank { c.why }
+        // A device call: the plain title ("Cindro wants to run this on yourmom
+        // (PowerShell)") and, expanded, the exact command it would run.
+        val device = com.cindro.app.protocol.ApprovalWords.isDeviceAction(c.detail)
+        val command = com.cindro.app.protocol.ApprovalWords.command(c.detail)
+        val body = if (device) c.why.ifBlank { "Review it before it runs." } else c.question.ifBlank { c.why }
+        val expanded = if (command.isNotEmpty()) com.cindro.app.protocol.ApprovalWords.clip(command, 2000) else body
         val public = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("Cindro needs your approval")
@@ -295,9 +300,9 @@ object JarvisNotifier {
         val notif = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setColor(ACCENT)
-            .setContentTitle(c.title)
+            .setContentTitle(c.plainTitle)
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(expanded))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             // PRIVATE: the lock screen shows only the public version (no details).

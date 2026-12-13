@@ -20,8 +20,10 @@ Item {
     readonly property bool managed: !!record.action_id
     readonly property bool canRespond: bridge.connected && actionable && !!ask.id
         && (!managed || record.status === "awaiting_approval") && !(sessionAsk && (sessionChoice.length || approvalOutcome.length))
-    readonly property bool waiting: canRespond && ask.waiting === true
-    readonly property string risk: record.risk || c.risk || ask.risk || (managed ? "" : "medium")
+    // Sent to the phone for a fingerprint: the card keeps its plain words and
+    // says it is waiting, on every surface that hosts it.
+    property bool forwardedToPhone: false
+    readonly property bool waiting: canRespond && (ask.waiting === true || forwardedToPhone)
     readonly property var choices: c.choices || ["once", "deny"]
     readonly property string target: record.target_label || record.target || c.target || ""
     readonly property string reason: record.reason || c.why || ""
@@ -29,15 +31,25 @@ Item {
     readonly property string taskSummary: (record.task_scope || {}).objective || c.task_label || ""
     readonly property bool reviewerCalled: record.reviewer_called === true || c.reviewer_called === true
     readonly property var reviewerVerdict: record.reviewer_verdict || c.reviewer_verdict || ""
-    // What the bot wants to do, in plain words. Device calls carry internals
-    // (device ids, tool names) that only belong under Details.
+    readonly property string reviewerWord: typeof reviewerVerdict === "string" ? reviewerVerdict : reviewerVerdict.verdict || ""
+    // What the bot wants to do, in plain words (ApprovalText.js). Device calls
+    // carry internals (device ids, tool names) that only belong under Details.
     readonly property var changes: record.changes || c.detail || ({})
-    readonly property string botName: record.bot_name || bot.name || qsTr("Cindro")
-    readonly property string deviceTitle: ApprovalText.deviceTitle(botName, changes)
-    readonly property string command: ApprovalText.commandFor(changes)
-    readonly property var argumentLines: ApprovalText.argumentLines(changes)
-    readonly property string plainTarget: (deviceTitle || ApprovalText.isRawTarget(target)) ? "" : target
-    readonly property string proposal: (record.changes || {}).text || (c.detail || {}).text || ""
+    readonly property bool isDevice: ApprovalText.isDeviceAction(changes)
+    readonly property string wordsStatus: managed ? record.status : canRespond ? "awaiting_approval" : approvalOutcome
+    readonly property string plainTitle: ApprovalText.title(changes, wordsStatus)
+    readonly property string command: ApprovalText.command(changes)
+    readonly property string stdin: ApprovalText.stdin(changes)
+    readonly property var argumentLines: ApprovalText.lines(changes)
+    readonly property var detailLines: ApprovalText.details(changes)
+    readonly property string hiddenWarning: ApprovalText.warning(changes)
+    readonly property string risk: ApprovalText.risk(changes, record.risk || c.risk || ask.risk || (managed ? "" : "medium"))
+    readonly property string botName: ApprovalText.oneLine(record.bot_name || changes.bot_name || bot.name || "") || qsTr("A bot")
+    readonly property string plainTarget: (isDevice || ApprovalText.isRawTarget(target)) ? "" : ApprovalText.oneLine(target)
+    readonly property string proposal: ApprovalText.sanitize((record.changes || {}).text || (c.detail || {}).text || "")
+    // Nothing is approved unseen: a long command or input must be opened in full first.
+    readonly property bool codeCut: commandBox.cut || stdinBox.cut
+    property double now: Date.now()
     readonly property string outcome: (typeof record.error === "string" ? record.error
         : (record.error || {}).message) || record.result_summary || (!managed ? ask.actionError || "" : "")
     readonly property string approvalOutcome: ask.actionState
@@ -129,6 +141,7 @@ Item {
         function onApprovalForwarded(id, code, message) {
             if (id !== card.ask.id) return
             card.recoveryPin = ["no_approver", "bad_pin", "locked_out"].includes(code)
+            card.forwardedToPhone = code === "forwarded_to_phone"
             card.responseMessage = code === "forwarded_to_phone" ? "" : message
         }
     }
@@ -154,6 +167,12 @@ Item {
         }
     }
 
+    Timer {
+        interval: 30000; repeat: true
+        running: card.visible && card.managed && card.record.status === "awaiting_approval"
+        onTriggered: card.now = Date.now()
+    }
+
     ColumnLayout {
         id: col
         anchors.fill: parent
@@ -173,30 +192,35 @@ Item {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 3
+                Text {
+                    id: titleText
+                    Layout.fillWidth: true
+                    // Device titles come whole from the daemon and start with the bot's
+                    // own name (even one called "admin"); older titles may carry the
+                    // daemon's generic "admin wants to" prefix, which is dropped.
+                    text: card.plainTitle || ApprovalText.oneLine(card.record.label || card.ask.question || card.c.title
+                        || qsTr("Approval needed")).replace(/^admin wants to /i, "").replace(/^./, letter => letter.toUpperCase())
+                    textFormat: Text.PlainText
+                    color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
+                }
                 RowLayout {
                     Layout.fillWidth: true
-                    Text {
-                        Layout.fillWidth: true
-                        readonly property string summary: card.deviceTitle || card.record.label || card.ask.question
-                            || card.c.title || qsTr("Approval needed")
-                        text: summary.replace(/^admin wants to /i, "").replace(/^./, letter => letter.toUpperCase())
-                        textFormat: Text.PlainText
-                        color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14; font.weight: Font.DemiBold
-                        wrapMode: Text.Wrap
-                    }
+                    spacing: 8
                     Chip {
                         visible: !!card.risk
-                        Layout.alignment: Qt.AlignTop
                         kind: card.risk === "high" ? "bad" : card.risk === "low" ? "ok" : "warn"
                         text: card.risk ? qsTr("%1 risk").arg(card.risk) : ""
                     }
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: [card.botName, card.time(card.record.created_at || card.ask.at)].filter(Boolean).join(" · ")
-                    textFormat: Text.PlainText
-                    color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
-                    wrapMode: Text.Wrap
+                    Text {
+                        Layout.fillWidth: true
+                        // The bot is named once: not again here when the title already starts with it.
+                        text: [titleText.text.startsWith(card.botName + " ") ? "" : card.botName,
+                               card.time(card.record.created_at || card.ask.at)].filter(Boolean).join(" · ")
+                        textFormat: Text.PlainText
+                        color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13
+                        wrapMode: Text.Wrap
+                    }
                 }
                 Text {
                     Layout.fillWidth: true
@@ -223,31 +247,63 @@ Item {
             textFormat: Text.PlainText
             color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
         }
-        // The exact command, the thing the user is really approving.
-        Rectangle {
+        // Security notices that are not already in the reason: the reviewer
+        // could not be asked, or (for other approvals) the task is on hold.
+        Text {
             Layout.fillWidth: true
-            visible: !!card.command
-            radius: 10
-            color: Tokens.bg
-            border.width: 1
-            border.color: Tokens.line2
-            implicitHeight: commandText.implicitHeight + 20
-            Text {
-                id: commandText
-                objectName: "approvalCommand"
-                width: parent.width - 20; x: 10; y: 10
-                text: card.command
-                textFormat: Text.PlainText
-                color: Tokens.fg; font.family: Theme.fontMono; font.pixelSize: 12; wrapMode: Text.WrapAnywhere
-                maximumLineCount: card.open ? 40 : 8; elide: Text.ElideRight
-            }
+            readonly property bool awaiting: card.managed && card.record.status === "awaiting_approval"
+            text: !awaiting ? "" : [card.record.decision_source === "fail_closed" || !card.isDevice
+                                        ? card.decisionLabel(card.record.decision_source) : "",
+                                    card.isDevice ? "" : card.continuationLabel(card.record.continuation)]
+                                   .filter(Boolean).join(" · ")
+            visible: !!text
+            textFormat: Text.PlainText
+            color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
         }
         Text {
             Layout.fillWidth: true
-            visible: card.argumentLines.length > 0
-            text: card.argumentLines.join("\n")
+            visible: card.reviewerCalled && !!card.reviewerWord && card.reviewerWord !== "allow"
+            text: qsTr("Reviewer: %1").arg(card.reviewerWord)
             textFormat: Text.PlainText
-            color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.WrapAnywhere
+            color: Tokens.amber; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: !!card.hiddenWarning
+            text: card.hiddenWarning
+            textFormat: Text.PlainText
+            color: Tokens.red; font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold
+            wrapMode: Text.Wrap
+        }
+        // The exact command, the thing the user is really approving, and what it reads as input.
+        CommandBox {
+            id: commandBox
+            objectName: "approvalCommand"
+            Layout.fillWidth: true
+            caption: qsTr("Command")
+            code: card.command
+        }
+        CommandBox {
+            id: stdinBox
+            objectName: "approvalStdin"
+            Layout.fillWidth: true
+            caption: qsTr("Input")
+            code: card.stdin
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: card.argumentLines.length > 0
+            spacing: 2
+            Repeater {
+                model: card.argumentLines
+                Text {
+                    required property string modelData
+                    Layout.fillWidth: true
+                    text: modelData
+                    textFormat: Text.PlainText
+                    color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.WrapAnywhere
+                }
+            }
         }
         Text {
             Layout.fillWidth: true
@@ -258,8 +314,9 @@ Item {
         }
         Text {
             Layout.fillWidth: true
-            visible: card.managed && card.record.status === "awaiting_approval" && !!card.record.expires_at
-            text: qsTr("Expires %1").arg(card.time(card.record.expires_at))
+            text: card.managed && card.record.status === "awaiting_approval" && card.record.expires_at
+                ? ApprovalText.expiresIn(card.record.expires_at, card.now) : ""
+            visible: !!text
             textFormat: Text.PlainText
             color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
         }
@@ -268,7 +325,7 @@ Item {
             visible: !!card.proposal
             text: card.proposal
             textFormat: Text.PlainText
-            maximumLineCount: card.open ? 20 : 4; elide: Text.ElideRight
+            elide: Text.ElideNone
             color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
         }
         Text {
@@ -285,7 +342,7 @@ Item {
             // Ids, tool names, policy rules and raw results are for checking, not
             // for deciding: only shown when the user asks for Details.
             visible: card.open
-            radius: 12
+            radius: Tokens.radiusR2
             color: Tokens.s1
             border.width: 1
             border.color: Tokens.line
@@ -298,8 +355,7 @@ Item {
                        card.changes.tool && card.changes.environment
                             ? qsTr("Tool %1 in %2").arg(card.changes.tool).arg(card.changes.environment) : "",
                        card.effectiveMode ? [qsTr("Mode: %1").arg(card.effectiveMode === "Auto" ? qsTr("Auto-review") : card.effectiveMode),
-                            card.reviewerCalled ? qsTr("Reviewer: %1").arg(typeof card.reviewerVerdict === "string"
-                                ? card.reviewerVerdict : card.reviewerVerdict.verdict || qsTr("Called")) : qsTr("Reviewer not called")]
+                            card.reviewerCalled ? qsTr("Reviewer: %1").arg(card.reviewerWord || qsTr("Called")) : qsTr("Reviewer not called")]
                             .join(" · ") : "",
                        card.managed ? [card.decisionLabel(card.record.decision_source),
                             card.continuationLabel(card.record.continuation)].filter(Boolean).join(" · ") : "",
@@ -309,11 +365,12 @@ Item {
                        card.c.decision_layer ? qsTr("Decision layer: %1").arg(card.c.decision_layer) : "",
                        card.c.hash ? qsTr("Hash %1").arg(card.c.hash) : "",
                        (card.c.destinations || []).join(", "),
+                       card.detailLines.length ? qsTr("Arguments:") + "\n" + card.detailLines.join("\n") : "",
                        card.record.result ? JSON.stringify(card.record.result, null, 2).substring(0, 2400) : ""]
                       .filter(Boolean).join("\n")
                 textFormat: Text.PlainText
-                color: Tokens.mut; font.family: Theme.fontMono; font.pixelSize: 11; wrapMode: Text.WrapAnywhere
-                maximumLineCount: 24; elide: Text.ElideRight
+                // Wrap at word boundaries; only a long id breaks mid-word.
+                color: Tokens.mut; font.family: Theme.fontMono; font.pixelSize: 11; wrapMode: Text.Wrap
             }
         }
 
@@ -353,18 +410,22 @@ Item {
                 visible: card.canRespond
                 small: true; variant: "amber"; icon: "fingerprint"
                 text: card.waiting ? qsTr("Resend to phone") : qsTr("Allow once")
+                enabledBtn: !card.codeCut
                 onClicked: card.decide("once")
             }
             Btn {
                 objectName: "approvalTask"
                 visible: card.canRespond && !card.waiting && card.risk !== "high" && card.choices.includes("task")
-                small: true; text: qsTr("Always for this job")
+                // A task grant covers this job only (and ends within a day).
+                small: true; text: qsTr("Allow for this job")
+                enabledBtn: !card.codeCut
                 onClicked: card.decide("task")
             }
             Btn {
                 objectName: "approvalReusable"
                 visible: card.canRespond && !card.waiting && card.risk !== "high" && card.choices.includes("standing")
                 small: true; text: qsTr("Reusable permission…")
+                enabledBtn: !card.codeCut
                 onClicked: reusablePermission.open()
             }
             Btn {
@@ -379,7 +440,8 @@ Item {
                 onClicked: card.decide("deny", "Do the safer option instead: " + card.c.safer[0])
             }
             Btn {
-                visible: card.record.can_cancel === true
+                // While it waits, Deny is the way to stop it; one button for one choice.
+                visible: card.record.can_cancel === true && card.record.status !== "awaiting_approval"
                 small: true; variant: "danger"; text: qsTr("Cancel action")
                 enabledBtn: bridge.connected
                 onClicked: bridge.cancelAction(card.record.action_id)
@@ -393,8 +455,8 @@ Item {
         }
         Text {
             Layout.fillWidth: true
-            visible: card.canRespond
-            text: card.command ? qsTr("Only this one command is allowed.") : qsTr("Only this one action is allowed.")
+            visible: card.canRespond && !!card.command
+            text: qsTr("Allow once allows only this one command.")
             textFormat: Text.PlainText
             color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11; wrapMode: Text.Wrap
         }
@@ -412,8 +474,9 @@ Item {
             Text {
                 Layout.fillWidth: true
                 text: qsTr("Allow %1 to perform this action on %2 without asking again.")
-                    .arg(card.record.bot_name || card.bot.name || card.c.bot_id || qsTr("this bot"))
-                    .arg(card.record.target_label || card.plainTarget || qsTr("this exact resource"))
+                    .arg(card.botName)
+                    .arg(card.isDevice ? ApprovalText.oneLine(card.changes.device_name || "") || qsTr("this device")
+                         : card.record.target_label || card.plainTarget || qsTr("this exact resource"))
                 textFormat: Text.PlainText; wrapMode: Text.Wrap
                 color: Tokens.fg; font.family: Theme.fontSans; font.pixelSize: 14
             }

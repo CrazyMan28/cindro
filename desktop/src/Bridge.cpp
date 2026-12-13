@@ -5225,8 +5225,9 @@ void Bridge::surfaceDaemonAsk(const QJsonObject &data, bool announce)
         options.clear();
         for (const QJsonValue &c : card.value(QStringLiteral("choices")).toArray()) {
             const QString scope = c.toString();
+            // A task grant covers only this job and ends within a day: say "job", as every card does.
             const QString label = scope == QStringLiteral("once") ? QStringLiteral("Allow once")
-                                  : scope == QStringLiteral("task") ? QStringLiteral("Allow for this task")
+                                  : scope == QStringLiteral("task") ? QStringLiteral("Allow for this job")
                                   : scope == QStringLiteral("standing") ? QStringLiteral("Always allow")
                                                                          : QStringLiteral("Deny");
             options << label;

@@ -1,14 +1,11 @@
 package com.cindro.app.ui.shell
 
 import android.text.format.DateFormat
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -23,14 +20,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cindro.app.approvals.ApprovalActivity
 import com.cindro.app.protocol.ActionRecord
 import com.cindro.app.protocol.ApprovalCardEvent
 import com.cindro.app.protocol.ApprovalWords
+import com.cindro.app.ui.design.CommandBlock
 import com.cindro.app.ui.theme.GlowCard
 import com.cindro.app.ui.theme.JarvisPalette
 import java.util.Date
@@ -60,10 +56,17 @@ internal fun ActionHistoryCard(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(action.plainTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text(action.stateLabel, color = stateColor, style = MaterialTheme.typography.labelLarge)
-            ActionContext(action, expanded)
+            var codeOpen by rememberSaveable(action.id) { mutableStateOf(false) }
+            ActionContext(action, expanded, codeOpen) { codeOpen = true }
             if (expanded) {
-                val technical = listOf(action.tool, action.operation, action.target, action.id, action.taskId, action.approvalId,
-                    action.result?.toString()?.take(2400).orEmpty()).filter(String::isNotBlank).joinToString("\n")
+                // The raw target is listed here only when the card did not already show it.
+                val canonicalTarget = action.target.takeIf {
+                    action.targetLabel.isNotBlank() || ApprovalWords.isDeviceAction(action.changeDetail) || ApprovalWords.isRawTarget(it)
+                }.orEmpty()
+                val technical = (listOf(action.tool, action.operation, canonicalTarget, action.id, action.taskId, action.approvalId) +
+                    ApprovalWords.details(action.changeDetail) +
+                    listOf(action.result?.toString()?.let { ApprovalWords.clip(it, 2400) }.orEmpty()))
+                    .filter(String::isNotBlank).joinToString("\n")
                 Text(technical, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextFaint)
             }
             error?.let { Text(it, color = JarvisPalette.Error, style = MaterialTheme.typography.bodySmall) }
@@ -73,7 +76,8 @@ internal fun ActionHistoryCard(
                         Text("Review approval")
                     }
                 }
-                if (action.canCancel) {
+                // While it waits for approval, Deny on the review screen is the way to stop it.
+                if (action.canCancel && action.status != "awaiting_approval") {
                     OutlinedButton(enabled = connected && !canceling, onClick = {
                         scope.launch {
                             canceling = true
@@ -98,41 +102,63 @@ internal fun ActionHistoryCard(
     }
 }
 
-/** Plain-text context shared by history, approval review and the conversation. */
+/**
+ * Plain-text context shared by history, approval review and the conversation.
+ * [codeOpen] says whether a long command was opened in full ([onOpenCode]);
+ * the caller keeps Allow off until then (ApprovalWords.readyToApprove).
+ */
 @Composable
-internal fun ActionContext(action: ActionRecord, expanded: Boolean = false) {
+internal fun ActionContext(
+    action: ActionRecord,
+    expanded: Boolean = false,
+    codeOpen: Boolean = false,
+    onOpenCode: () -> Unit = {},
+) {
     val context = LocalContext.current
     fun dateTime(ms: Long): String {
         val date = Date(ms)
         return "${DateFormat.getMediumDateFormat(context).format(date)} ${DateFormat.getTimeFormat(context).format(date)}"
     }
-    val identity = listOf(action.botName, action.createdAt?.let(::dateTime).orEmpty(), action.risk.takeIf { it.isNotBlank() }
+    val changes = action.changeDetail
+    val device = ApprovalWords.isDeviceAction(changes)
+    // The bot is named once: not again here when the title already starts with it.
+    val bot = ApprovalWords.botName(action.botName).takeUnless { device && action.plainTitle.startsWith("$it ") }.orEmpty()
+    val risk = ApprovalWords.risk(changes, action.risk)
+    val identity = listOf(bot, action.createdAt?.let(::dateTime).orEmpty(), risk.takeIf { it.isNotBlank() }
         ?.let { "$it risk" }.orEmpty()).filter(String::isNotBlank).joinToString(" · ")
-    if (identity.isNotBlank()) Text(identity, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+    if (identity.isNotBlank()) Text(identity, style = MaterialTheme.typography.bodySmall,
+        color = if (risk == "high") JarvisPalette.Error else JarvisPalette.TextSecondary)
     // A device call already names the device and place in its title; a raw
     // "device:<id>/<environment>" target is an id, shown only under Details.
-    val device = ApprovalWords.isDeviceAction(action.changeDetail)
     val target = if (device) "" else action.targetLabel.ifBlank { action.target.takeUnless(ApprovalWords::isRawTarget).orEmpty() }
     if (target.isNotBlank()) Text(target, style = MaterialTheme.typography.bodyMedium)
     if (action.reason.isNotBlank())
         Text(action.reason, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
-    val command = ApprovalWords.command(action.changeDetail)
-    if (command.isNotBlank()) Text(
-        command, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-        color = JarvisPalette.TextPrimary, maxLines = if (expanded) 40 else 8, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.fillMaxWidth().background(JarvisPalette.Background, RoundedCornerShape(8.dp)).padding(10.dp),
-    )
-    val argumentLines = ApprovalWords.argumentLines(action.changeDetail)
-    if (argumentLines.isNotEmpty())
-        Text(argumentLines.joinToString("\n"), style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
-    if (expanded && action.decisionLabel.isNotBlank())
+    val waiting = action.status == "awaiting_approval"
+    // Security notices the reason does not already give: the reviewer could not be
+    // asked, or (for other approvals) the task is on hold.
+    if (waiting && (!device || action.decisionSource == "fail_closed") && action.decisionLabel.isNotBlank())
         Text(action.decisionLabel, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
-    if (action.changes.isNotBlank()) Text(action.changes, style = MaterialTheme.typography.bodySmall,
-        color = JarvisPalette.TextSecondary, maxLines = if (expanded) 20 else 4, overflow = TextOverflow.Ellipsis)
-    if (expanded && action.continuationLabel.isNotBlank())
+    if (waiting && !device && action.continuationLabel.isNotBlank())
         Text(action.continuationLabel, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
-    if (action.status == "awaiting_approval") action.expiresAt?.let {
-        Text("Approval expires ${dateTime(it)}", style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+    val warning = ApprovalWords.warning(changes)
+    if (warning.isNotEmpty())
+        Text(warning, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = JarvisPalette.Error)
+    CommandBlock(ApprovalWords.command(changes), "Command", codeOpen, onOpenCode)
+    CommandBlock(ApprovalWords.stdin(changes), "Input", codeOpen, onOpenCode)
+    ApprovalWords.lines(changes).forEach {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+    }
+    if (expanded && !(waiting && (!device || action.decisionSource == "fail_closed")) && action.decisionLabel.isNotBlank())
+        Text(action.decisionLabel, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+    if (action.changes.isNotBlank() && !device) Text(action.changes, style = MaterialTheme.typography.bodySmall,
+        color = JarvisPalette.TextSecondary)
+    if (expanded && !waiting && action.continuationLabel.isNotBlank())
+        Text(action.continuationLabel, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+    if (waiting) action.expiresAt?.let {
+        val minutes = Math.ceil((it - System.currentTimeMillis()) / 60000.0).toLong()
+        if (minutes > 0) Text(if (minutes < 90) "Expires in $minutes min" else "Expires in ${Math.round(minutes / 60.0)} h",
+            style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
     }
     val outcome = action.error.ifBlank { action.resultSummary }
     if (outcome.isNotBlank()) Text(outcome, style = MaterialTheme.typography.bodyMedium,

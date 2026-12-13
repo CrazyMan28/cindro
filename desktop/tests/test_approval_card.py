@@ -1,10 +1,14 @@
 """Approval card: plain words on the card, internals only behind "Details".
 
-Renders the real ApprovalCard.qml offscreen with a fake Bridge and a remote
-Windows PC approval shaped exactly like the daemon's action record and card.
-Set CINDRO_QML_CAPTURE_DIR to save a picture of the rendered card.
+Renders the real ApprovalCard.qml (and the chat row that hosts it) offscreen
+with a fake Bridge and a remote Windows PC approval shaped exactly like the
+daemon's action record and card. The plain-words helpers are checked against
+design/approval-words.json, which Android's ApprovalWordsTest reads too.
+Set CINDRO_QML_CAPTURE_DIR to save pictures of the rendered cards.
 """
 
+import copy
+import json
 import os
 import shutil
 import time
@@ -19,31 +23,41 @@ PySide6 = pytest.importorskip("PySide6")
 _dll_directory = os.add_dll_directory(str(Path(PySide6.__file__).parent)) if os.name == "nt" else None
 from PySide6.QtCore import Property, QObject, QPointF, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QFontDatabase, QGuiApplication
-from PySide6.QtQuick import QQuickItem, QQuickView
+from PySide6.QtQml import QJSEngine
+from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
 
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURE = json.loads((ROOT / "design" / "approval-words.json").read_text(encoding="utf-8"))
+CASES = {case["name"]: case for case in FIXTURE["cases"]}
 DEVICE = "3709f1c2a4b84e5d9c0e7a61b2d3c4e5"
 NOW = int(time.time() * 1000)
-FORBIDDEN = ("device:", "act_", "ask_", "remote__", "device.execute", "shell_run", "{")
+# Internals and policy wording that must never reach the face of the card.
+FORBIDDEN = ("device:", "act_", "ask_", "remote__", "device.execute", "shell_run", "{",
+             "independent authentication", "bound action", "Time limit", "Only this one action",
+             "existing tool rule", "default tool policy", "supervised restriction", "saved Ask override",
+             "signed approval", "[REDACTED]", "Cancel action")
 
 
 class Bridge(QObject):
     connectedChanged = Signal()
     actionsChanged = Signal()
+    approvalsChanged = Signal()
     approvalForwarded = Signal(str, str, str)
 
-    def __init__(self, actions, detailed):
+    def __init__(self, actions, detailed, card=None):
         super().__init__()
         self._actions = actions
         self._detailed = detailed
+        self._card = card or {}
         self.decisions = []
-        self.inspected = []
+        self.answers = []
 
     connected = Property(bool, lambda self: True, notify=connectedChanged)
     uiPrefs = Property("QVariantMap", lambda self: {"chat": "detailed" if self._detailed else "simple"}, constant=True)
     actionHistory = Property("QVariantList", lambda self: self._actions, notify=actionsChanged)
     approvalOutcomes = Property("QVariantMap", lambda self: {}, constant=True)
-    pendingApprovals = Property("QVariantList", lambda self: [], constant=True)
+    pendingApprovals = Property("QVariantList", lambda self: [], notify=approvalsChanged)
 
     @Slot(str, result=str)
     def detailFor(self, _):
@@ -53,13 +67,21 @@ class Bridge(QObject):
     def cachedAction(self, _):
         return {}
 
+    @Slot(str, result="QVariantMap")
+    def approvalCard(self, _):
+        return self._card
+
     @Slot(str, str, str)
     def decideApproval(self, ask_id, choice, note):
         self.decisions.append((ask_id, choice, note))
 
+    @Slot(str, str)
+    def answerQuestion(self, ask_id, answer):
+        self.answers.append((ask_id, answer))
+
     @Slot(str)
-    def inspectAction(self, action_id):
-        self.inspected.append(action_id)
+    def inspectAction(self, _):
+        pass
 
     @Slot(str)
     def cancelAction(self, _):
@@ -70,38 +92,34 @@ class Bridge(QObject):
         pass
 
 
-def changes(tool="shell_run", environment="windows_terminal", arguments=None, **extra):
-    return {"device": DEVICE, "environment": environment, "where": "PowerShell/CMD on your Windows PC",
-            "tool": tool, "arguments": arguments if arguments is not None else {
-                "shell": "powershell", "command": "Get-ChildItem C:\\Users\\me\\Downloads | Remove-Item",
-                "cwd": "C:\\Users\\me", "timeout_s": 60, "env": {"SECRET_LOOKING": "x"}}} | extra
-
-
-def remote_record(change, choices=("once", "deny")):
+def remote_record(change, choices=("once", "deny"), status="awaiting_approval", reason=None):
     """The daemon's action record (ActionRow::publicJson) and approval card for a device call."""
-    target = f"device:{DEVICE}/{change['environment']}"
+    change = copy.deepcopy(change)
+    target = f"device:{DEVICE}/{change.get('environment', 'windows_terminal')}"
     record = {"action_id": "act_9f3c1e2a77", "approval_id": "ask_77ab01cd", "session_id": "s1", "bot_id": "exec",
-              "task_id": "task_5521", "tool": "remote__" + change["tool"], "operation": "device.execute",
-              "continuation": "wait", "status": "awaiting_approval", "created_at": NOW, "expires_at": NOW + 600000,
-              "approval_required": True, "can_cancel": True, "label": "Use shell run on yourmom — PowerShell/CMD on your Windows PC",
-              "reason": "An existing tool rule requires your approval", "risk": "medium", "target": target,
-              "bot_name": "Cindro", "decision_source": "mandatory_ask", "changes": change}
+              "task_id": "task_5521", "tool": "remote__" + change.get("tool", "shell_run"), "operation": "device.execute",
+              "continuation": "wait", "status": status, "created_at": NOW, "expires_at": NOW + 600000,
+              "approval_required": True, "can_cancel": True, "label": change.get("plain_title", "Use shell run"),
+              "reason": reason or "You set this bot to ask you before each use of this device.", "risk": "medium",
+              "target": target, "target_label": "yourmom (PowerShell)", "bot_name": "Cindro",
+              "decision_source": "mandatory_ask", "changes": change}
     card = {"title": record["label"], "risk": "medium", "choices": list(choices), "continuation": "wait",
             "target": target, "what": "device.execute", "rule_ids": ["GRANT-ASK"], "hash": "9a8b7c6d5e",
-            "effective_mode": "Auto", "reviewer_called": False, "detail": change, "action_id": "act_9f3c1e2a77"}
+            "effective_mode": "Auto", "reviewer_called": False, "detail": change, "action_id": "act_9f3c1e2a77",
+            "action_hash": "9a8b7c6d5e4f3a2b1c", "policy_rev": 7, "why": record["reason"]}
     return record, {"id": "ask_77ab01cd", "card": card, "at": NOW}
 
 
 @pytest.fixture(scope="module")
 def app():
     instance = QGuiApplication.instance() or QGuiApplication([])
-    for font in (Path(__file__).resolve().parents[1] / "fonts").glob("*.ttf"):
+    for font in (ROOT / "desktop" / "fonts").glob("*.ttf"):
         QFontDatabase.addApplicationFont(str(font))
     return instance
 
 
-def _load(tmp_path, ask, actions=(), detailed=False):
-    source = Path(__file__).resolve().parents[1] / "qml"
+def _module(tmp_path):
+    source = ROOT / "desktop" / "qml"
     module = tmp_path / "CindroSidebar"
     module.mkdir()
     entries = ["module CindroSidebar"]
@@ -113,23 +131,31 @@ def _load(tmp_path, ask, actions=(), detailed=False):
                 entries.append(f"{single}{path.stem} 1.0 {path.name}")
     (module / "qmldir").write_text("\n".join(entries))
     shutil.copytree(source.parent / "fonts", tmp_path / "fonts")
+
+
+def _view(tmp_path, qml, bridge):
+    _module(tmp_path)
     harness = tmp_path / "Harness.qml"
-    harness.write_text("""import QtQuick
-import CindroSidebar
-Rectangle { width: 460; height: 560; color: Tokens.bg
-  ApprovalCard { id: card; objectName: "card"; x: 16; y: 16; width: 428; compact: false } }
-""")
-    bridge = Bridge(list(actions), detailed)
+    harness.write_text(qml)
     view = QQuickView()
     view.engine().addImportPath(str(tmp_path))
     view.rootContext().setContextProperty("bridge", bridge)
     view.setSource(QUrl.fromLocalFile(str(harness)))
     assert view.status() == QQuickView.Ready, [e.toString() for e in view.errors()]
     view.show()
+    view.bridge = bridge
+    return view
+
+
+def _load(tmp_path, ask, actions=(), detailed=False):
+    view = _view(tmp_path, """import QtQuick
+import CindroSidebar
+Rectangle { width: 460; height: 900; color: Tokens.bg
+  ApprovalCard { id: card; objectName: "card"; x: 16; y: 16; width: 428; compact: false } }
+""", Bridge(list(actions), detailed))
     card = view.rootObject().findChild(QObject, "card")
     card.setProperty("ask", ask)
     QTest.qWait(80)
-    view.bridge = bridge
     return view, card
 
 
@@ -139,15 +165,15 @@ def _items(item):
         yield from _items(child)
 
 
-def _shown_text(card):
-    """Every visible Text on the card, as the user would read it."""
-    return "\n".join(item.property("text") for item in _items(card)
+def _shown_text(root):
+    """Every visible text on the card, as the user would read it."""
+    return "\n".join(item.property("text") for item in _items(root)
                      if item.metaObject().className().startswith("QQuickText") and item.isVisible()
                      and item.property("text"))
 
 
-def _button(card, name):
-    return next(item for item in _items(card) if item.objectName() == name)
+def _named(root, name):
+    return next(item for item in _items(root) if item.objectName() == name)
 
 
 def _click(view, item):
@@ -168,67 +194,221 @@ def _capture(view, name):
         view.grabWindow().save(str(Path(folder) / name))
 
 
+# ---------------------------------------------------------------- shared words
+
+@pytest.fixture(scope="module")
+def words(app):
+    engine = QJSEngine()
+    source = (ROOT / "desktop" / "qml" / "ApprovalText.js").read_text(encoding="utf-8")
+    result = engine.evaluate(source.replace(".pragma library", "", 1))
+    assert not result.isError(), result.toString()
+
+    def call(expression, *values):
+        literals = ", ".join(json.dumps(value) for value in values)
+        out = engine.evaluate(f"JSON.stringify({expression}({literals}))")
+        assert not out.isError(), out.toString()
+        return json.loads(out.toString())
+    return call
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_words_match_the_shared_fixture(words, name):
+    case = CASES[name]
+    changes = case["changes"]
+    assert words("title", changes, case["status"]) == case["title"]
+    assert words("command", changes) == case["command"]
+    assert words("stdin", changes) == case["stdin"]
+    assert words("stats", case["command"]) == case["stats"]
+    assert words("lines", changes) == case["lines"]
+    assert words("details", changes) == case["details"]
+    assert words("warning", changes) == case["warning"]
+    assert words("risk", changes, case["risk"]) == case["risk_shown"]
+    assert words("fitsInline", changes) == case["fits_inline"]
+
+
+# ---------------------------------------------------------------- the card
+
 @pytest.mark.parametrize("detailed", [False, True])
 def test_remote_command_reads_in_plain_words(app, tmp_path, detailed):
-    record, ask = remote_record(changes(device_name="yourmom", place="PowerShell"))
+    case = CASES["shell command waiting for approval"]
+    record, ask = remote_record(case["changes"])
     view, card = _load(tmp_path, ask, [record], detailed)
     shown = _shown_text(card)
-    assert "Cindro wants to run this on yourmom (PowerShell)" in shown
-    assert "Get-ChildItem C:\\Users\\me\\Downloads | Remove-Item" in shown
-    assert "Folder: C:\\Users\\me" in shown
-    assert "Only this one command is allowed." in shown
-    assert "independent authentication" not in shown and "bound action" not in shown
+    assert case["title"] in shown
+    assert _named(card, "approvalCommand").property("code") == case["command"]
+    assert _named(card, "approvalStdin").property("code") == case["stdin"]  # in full, never cut
+    for line in case["lines"]:
+        assert line in shown, (line, shown)
+    assert "You set this bot to ask you before each use of this device." in shown
+    assert "Allow once allows only this one command." in shown
+    assert "Expires in 10 min" in shown
+    assert shown.count("Cindro") == 1, shown  # named once, in the title
     for internal in FORBIDDEN:
         assert internal not in shown, (internal, shown)
-    assert _button(card, "approvalOnce").property("text") == "Allow once"
-    assert _button(card, "approvalDeny").property("text") == "Deny"
-    assert not _button(card, "approvalTask").isVisible()  # this approval offers no job-wide choice
+    assert _named(card, "approvalOnce").property("text") == "Allow once"
+    assert _named(card, "approvalDeny").property("text") == "Deny"
+    # A job-wide grant is only offered where the daemon offers one; device calls ask every time.
+    assert not _named(card, "approvalTask").isVisible()
     _capture(view, f"approval_{'detailed' if detailed else 'simple'}.png")
 
-    _click(view, _button(card, "approvalDetails"))
+    _click(view, _named(card, "approvalDetails"))
     details = _shown_text(card)
-    for internal in ("act_9f3c1e2a77", "ask_77ab01cd", "task_5521", "remote__shell_run", "device.execute",
-                     f"device:{DEVICE}/windows_terminal", "GRANT-ASK"):
+    for internal in ["act_9f3c1e2a77", "ask_77ab01cd", "task_5521", "remote__shell_run", "device.execute",
+                     f"device:{DEVICE}/windows_terminal", "GRANT-ASK"] + case["details"]:
         assert internal in details, (internal, details)
     _capture(view, f"approval_{'detailed' if detailed else 'simple'}_details.png")
-    _click(view, _button(card, "approvalOnce"))
+    _click(view, _named(card, "approvalOnce"))
     assert view.bridge.decisions == [("ask_77ab01cd", "once", "")]
     _close(view)
 
 
-def test_card_without_action_record_uses_the_card_detail(app, tmp_path):
-    # Before the action history arrives the card has only the daemon's ask card.
-    _, ask = remote_record(changes(device_name="yourmom", place="CMD", arguments={"shell": "cmd", "command": "dir"}))
-    view, card = _load(tmp_path, ask, detailed=True)
+def test_long_command_is_never_cut_silently(app, tmp_path):
+    change = copy.deepcopy(CASES["shell command waiting for approval"]["changes"])
+    long_command = "\n".join(f"Write-Output step{i}" for i in range(40))
+    change["command"] = change["arguments"]["command"] = long_command
+    record, ask = remote_record(change)
+    view, card = _load(tmp_path, ask, [record])
     shown = _shown_text(card)
-    assert "Cindro wants to run this on yourmom (CMD)" in shown and "dir" in shown
-    for internal in FORBIDDEN:
-        assert internal not in shown, (internal, shown)
+    assert f"40 lines · {len(long_command)} chars" in shown
+    assert "continues, 30 more lines" in shown
+    once = _named(card, "approvalOnce")
+    assert not once.property("enabledBtn")  # nothing is approved unseen
+    _click(view, once)
+    assert view.bridge.decisions == []
+    _click(view, _named(card, "approvalCommandMore"))
+    assert "continues," not in _shown_text(card)
+    assert once.property("enabledBtn")
+    assert _named(card, "approvalCommand").property("code") == long_command
     _close(view)
 
 
-def test_other_device_tools_list_their_arguments_not_json(app, tmp_path):
-    change = changes("read_file", "windows_workspace", {"path": "C:\\Share\\notes.txt", "max_bytes": 4096,
-                                                         "options": {"raw": True}}, device_name="yourmom")
-    record, ask = remote_record(change, choices=("once", "task", "deny"))
+def test_hidden_characters_are_shown_and_flagged(app, tmp_path):
+    case = CASES["hidden characters become visible"]
+    record, ask = remote_record(case["changes"])
     view, card = _load(tmp_path, ask, [record])
     shown = _shown_text(card)
-    assert "Cindro wants to use “read file” on yourmom (shared folders)" in shown
-    assert "Path: C:\\Share\\notes.txt" in shown and "Max bytes: 4096" in shown
-    assert "Only this one action is allowed." in shown
-    for internal in FORBIDDEN + ("raw",):
+    assert case["title"] in shown and case["command"] in shown
+    assert "This command has hidden characters" in shown
+    for hidden in ("\u009c", "\u202e", "\u200b"):
+        assert hidden not in shown
+    _close(view)
+
+
+def test_elevated_command_is_high_risk(app, tmp_path):
+    case = CASES["elevated runs are high risk"]
+    record, ask = remote_record(case["changes"])
+    view, card = _load(tmp_path, ask, [record])
+    shown = _shown_text(card)
+    assert case["title"] in shown and "high risk" in shown and "As administrator: yes" in shown
+    _close(view)
+
+
+def test_other_device_tools_list_their_arguments(app, tmp_path):
+    case = CASES["another device tool lists its arguments, never JSON"]
+    record, ask = remote_record(case["changes"], choices=("once", "task", "deny"))
+    view, card = _load(tmp_path, ask, [record])
+    shown = _shown_text(card)
+    assert case["title"] in shown
+    for line in case["lines"]:
+        assert line in shown, (line, shown)
+    assert "allows only this one command" not in shown
+    for internal in FORBIDDEN:
         assert internal not in shown, (internal, shown)
-    task = _button(card, "approvalTask")
-    assert task.isVisible() and task.property("text") == "Always for this job"
+    task = _named(card, "approvalTask")
+    assert task.isVisible() and task.property("text") == "Allow for this job"
     _click(view, task)
     assert view.bridge.decisions == [("ask_77ab01cd", "task", "")]
     _close(view)
 
 
-def test_non_device_approval_keeps_its_own_title(app, tmp_path):
-    ask = {"id": "ask_1", "at": NOW, "card": {"title": "Send the weekly report to Alice", "risk": "low",
-                                              "choices": ["once", "deny"], "what": "mail.send", "target": "mail:alice"}}
-    view, card = _load(tmp_path, ask)
+def test_card_without_action_record_uses_the_card_detail(app, tmp_path):
+    case = CASES["shell command waiting for approval"]
+    _, ask = remote_record(case["changes"])
+    view, card = _load(tmp_path, ask, detailed=True)
     shown = _shown_text(card)
-    assert "Send the weekly report to Alice" in shown and "mail.send" not in shown
+    assert case["title"] in shown and case["command"] in shown
+    for internal in FORBIDDEN[:-1]:
+        assert internal not in shown, (internal, shown)
+    _close(view)
+
+
+def test_card_keeps_plain_words_while_waiting_for_the_phone(app, tmp_path):
+    case = CASES["shell command waiting for approval"]
+    record, ask = remote_record(case["changes"])
+    view, card = _load(tmp_path, ask, [record])
+    _click(view, _named(card, "approvalOnce"))
+    view.bridge.approvalForwarded.emit("ask_77ab01cd", "forwarded_to_phone", "")
+    QTest.qWait(60)
+    shown = _shown_text(card)
+    assert "Waiting for your fingerprint on your phone…" in shown and case["title"] in shown
+    _close(view)
+
+
+def test_past_actions_read_in_the_past_tense(app, tmp_path):
+    case = CASES["shell command waiting for approval"]
+    record, ask = remote_record(case["changes"], status="completed")
+    view, card = _load(tmp_path, ask, [record])
+    shown = _shown_text(card)
+    assert "Ran a command on yourmom (PowerShell)" in shown and "wants to" not in shown
+    _close(view)
+
+
+def test_reviewer_verdict_stays_on_the_card(app, tmp_path):
+    record, ask = remote_record(CASES["shell command waiting for approval"]["changes"])
+    ask["card"].update(reviewer_called=True, reviewer_verdict={"verdict": "ask"})
+    view, card = _load(tmp_path, ask, [record])
+    assert "Reviewer: ask" in _shown_text(card)
+    _close(view)
+
+
+def test_a_bot_named_admin_keeps_its_name(app, tmp_path):
+    change = copy.deepcopy(CASES["shell command waiting for approval"]["changes"])
+    change["plain_title"] = "admin wants to run this on yourmom (PowerShell)"
+    record, ask = remote_record(change)
+    view, card = _load(tmp_path, ask, [record])
+    assert "admin wants to run this on yourmom (PowerShell)" in _shown_text(card)
+    _close(view)
+
+
+def test_non_device_card_keeps_its_title_and_notices(app, tmp_path):
+    record = {"action_id": "act_2", "approval_id": "ask_2", "status": "awaiting_approval", "label": "Send the weekly report",
+              "risk": "low", "decision_source": "fail_closed", "continuation": "wait", "bot_name": "Ledger",
+              "created_at": NOW, "expires_at": NOW + 600000, "can_cancel": True}
+    ask = {"id": "ask_2", "at": NOW, "card": {"title": "Send the weekly report", "risk": "low",
+                                              "choices": ["once", "deny"], "what": "mail.send", "target": "mail:alice"}}
+    view, card = _load(tmp_path, ask, [record])
+    shown = _shown_text(card)
+    assert "Send the weekly report" in shown and "mail.send" not in shown
+    assert "Approval required while reviewer is unavailable" in shown
+    assert "Task suspended until this action resolves" in shown
+    assert "Cancel action" not in shown
+    _close(view)
+
+
+# ---------------------------------------------------------------- the chat row
+
+def test_chat_row_keeps_the_plain_card_after_allow_once(app, tmp_path):
+    """The chat row used to fall back to its old layout (What: device.execute →
+    device:…, policy rev) once the approval was sent to the phone."""
+    case = CASES["shell command waiting for approval"]
+    record, ask = remote_record(case["changes"])
+    bridge = Bridge([record], False, card=ask["card"])
+    text = json.dumps({"kind": "approval", "q": "Approve?", "options": ["Allow once", "Deny"]})
+    view = _view(tmp_path, """import QtQuick
+import CindroSidebar
+Rectangle { width: 520; height: 900; color: Tokens.bg
+  ChatDelegate { id: row; objectName: "row"; width: 480; index: 0; kind: "question"; role: ""
+    text: %s; callId: ""; toolName: ""; approvalId: "ask_77ab01cd"; risk: "medium"; ok: true; streaming: false } }
+""" % json.dumps(text), bridge)
+    QTest.qWait(120)
+    row = view.rootObject().findChild(QObject, "row")
+    assert case["title"] in _shown_text(row)
+    _click(view, _named(row, "approvalOnce"))
+    assert bridge.decisions == [("ask_77ab01cd", "once", "")]
+    bridge.approvalForwarded.emit("ask_77ab01cd", "forwarded_to_phone", "")
+    QTest.qWait(120)
+    shown = _shown_text(row)
+    assert case["title"] in shown and "Waiting for your fingerprint on your phone…" in shown
+    for internal in ("What: ", "device.execute", "device:", "policy rev"):
+        assert internal not in shown, (internal, shown)
     _close(view)

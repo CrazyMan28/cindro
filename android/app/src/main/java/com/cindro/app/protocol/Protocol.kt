@@ -225,13 +225,13 @@ data class ApprovalCardEvent(
     val detail: JsonObject? = null,
 ) {
     /** The title a person reads: plain words for device calls, the daemon's title otherwise. */
-    val plainTitle: String get() = ApprovalWords.title("", detail) ?: title
+    val plainTitle: String get() = ApprovalWords.title(detail, "awaiting_approval").ifEmpty { title }
 
     companion object {
         /** The button label for a choice — identical to the desktop's labels. */
         fun label(choice: String): String = when (choice) {
             "once" -> "Allow once"
-            "task" -> "Always for this job"
+            "task" -> "Allow for this job"
             "standing" -> "Always allow"
             else -> "Deny"
         }

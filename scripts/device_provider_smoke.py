@@ -496,14 +496,23 @@ async def exercise_one_pair_setup(daemon, admin, sid, phone):
         action = await call_raw(auth, "remote__echo", target | {"schema_hash": spec["schema_hash"],
             "operation_key": "one_pair_setup_1", "arguments": {"value": "one pairing"}})
         assert action["status"] == "awaiting_approval", action
-        # The approval names the device and a short place in plain words, never its id.
+        # The approval names the bot, the device and a short place in plain words,
+        # never an id, and says why in plain words too (design/approval-words.json).
         pending = (await admin.call("action.get", {"action_id": action["action_id"]}))["action"]
-        name = (await live()).get("name") or pending["changes"]["device_name"]
-        assert pending["changes"]["device_name"] == name and pending["changes"]["place"] == "app list", pending
-        assert pending["label"] == f"Use “echo” on {name} (app list)", pending["label"]
+        changes = pending["changes"]
+        name = (await live()).get("name") or changes["device_name"]
+        bot = changes["bot_name"]
+        assert bot and changes["device_name"] == name and changes["place"] == "app list", changes
+        assert changes["plain_title"] == f"{bot} wants to use “echo” on {name} (app list)", changes
+        assert changes["plain_action"] == f"Use “echo” on {name} (app list)", changes
+        assert changes["plain_done"] == f"Used “echo” on {name} (app list)", changes
+        assert pending["label"] == changes["plain_title"] and "command" not in changes, pending
         assert pending["target_label"] == f"{name} (app list)", pending
         assert pending["target"].startswith("device:") and identity.device_id not in pending["label"] + pending["target_label"]
-        ok(True, f"device approval reads in plain words: {pending['label']!r}")
+        for jargon in ("saved Ask override", "existing tool rule", "default tool policy", "supervised restriction",
+                       "signed approval", "Security & Permissions"):
+            assert jargon not in pending["reason"], pending["reason"]
+        ok(True, f"device approval reads in plain words: {pending['label']!r} because {pending['reason']!r}")
         assert "__error__" not in await phone.approve(action["approval_id"], session_id=sid)
         assert (await action_outcome(admin, action["action_id"]))["status"] == "completed"
         assert fixture.executions == 1
@@ -541,6 +550,19 @@ async def exercise_one_pair_setup(daemon, admin, sid, phone):
         journal.close()
         await desktop.close()
         await other.close()
+
+
+async def exercise_device_names(daemon, admin):
+    """A device name can never hide or reorder characters on an approval card."""
+    hidden = "Desk\u202eTop\u200b Lab\u0007"
+    rpc, device_id, _, _ = await pair_device(daemon, admin, hidden, {"platform": "windows", "kind": "laptop"},
+                                             role="client")
+    try:
+        row = next(d for d in (await admin.call("devices.list"))["devices"] if d["id"] == device_id)
+        assert row["name"] == "DeskTop Lab", ascii(row["name"])
+        ok(True, f"pairing strips invisible and reordering characters from a device name: {ascii(hidden)} -> {row['name']!r}")
+    finally:
+        await rpc.close()
 
 
 async def exercise_job_device_tools(admin, phone, sid, auth, fixture):
@@ -650,6 +672,19 @@ async def exercise_device_name_binding(daemon, admin, fixture, task, launch, sto
         names = await catalog(wauth)
         ok("victus_fixture__echo" in names and "victus_fixture_2__echo" in names,
            "the device that comes back gets its own name back", sorted(n for n in names if n.startswith("victus")))
+
+        # Two devices share a name, so the approval card adds a short id to tell them apart.
+        asked = await call_raw(wauth, "victus_fixture_2__echo", {"status": "Echoing", "value": "which one?"})
+        assert isinstance(asked, dict) and asked.get("status") == "awaiting_approval", asked
+        pending = (await admin.call("action.get", {"action_id": asked["action_id"]}))["action"]
+        await admin.call("action.cancel", {"action_id": asked["action_id"]})
+        ok(pending["changes"]["device_name"] == f"Victus fixture · {device_b[:6]}" and
+           f"Victus fixture · {device_b[:6]}" in pending["label"],
+           "two devices with the same name are told apart on the approval card", pending["label"])
+        # A job's worker is an internal helper: the card names the bot that started the job.
+        exec_name = next(b["name"] for b in (await admin.call("bots.list"))["bots"] if b["id"] == "exec")
+        ok(pending["changes"]["bot_name"] == exec_name and not pending["label"].startswith("job:"),
+           "a job's approval card names the bot that started the job", pending["label"])
     finally:
         if job_id:
             await admin.call("jobs.cancel", {"id": job_id})
@@ -684,6 +719,7 @@ async def run(daemon):
     finally:
         await desktop.close()
     await exercise_one_pair_setup(daemon, admin, sid, phone)
+    await exercise_device_names(daemon, admin)
     auth = await admin.call("mcp.gateway.token", {"session_id": sid})
     assert "remote__echo" not in await catalog(auth)
     pair = await admin.call("mcp.provider.pair_start")

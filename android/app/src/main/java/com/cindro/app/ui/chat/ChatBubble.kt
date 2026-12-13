@@ -817,6 +817,8 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
     // Ids, tool names and policy rules only appear when the user asks for
     // Details — not automatically in Detailed chat — so the card reads plainly.
     var showDetails by remember(item.approvalId) { mutableStateOf(false) }
+    // A long command must be opened in full before Allow is offered.
+    var codeOpen by remember(item.approvalId) { mutableStateOf(false) }
     val action = item.action
     val legacyActionState = item.actionState.takeIf { action == null }
     val pending = item.resolved == null && legacyActionState == null &&
@@ -840,43 +842,49 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
             val card = item.card
             if (action != null) {
                 Text(action.plainTitle, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
-                com.cindro.app.ui.shell.ActionContext(action, showDetails)
+                com.cindro.app.ui.shell.ActionContext(action, showDetails, codeOpen) { codeOpen = true }
                 if (showDetails) {
                     Text(
-                        listOf(action.tool, action.operation, action.target, action.id, action.taskId, action.approvalId)
+                        (listOf(action.tool, action.operation, action.target, action.id, action.taskId, action.approvalId) +
+                            com.cindro.app.protocol.ApprovalWords.details(action.changeDetail))
                             .filter(String::isNotBlank).joinToString("\n"),
                         color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall,
                     )
                 }
             } else if (card != null && card.what.isNotBlank()) {
                 // E08.09: the same structured card as the desktop.
-                val device = com.cindro.app.protocol.ApprovalWords.isDeviceAction(card.detail)
+                val words = com.cindro.app.protocol.ApprovalWords
+                val device = words.isDeviceAction(card.detail)
                 Text(card.plainTitle, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                val risk = words.risk(card.detail, card.risk)
+                if (device && risk == "high")
+                    Text("high risk", color = JarvisPalette.Error, style = MaterialTheme.typography.labelLarge)
                 if (card.why.isNotBlank()) {
                     Text(card.why, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
                 }
                 if (!device && item.summary.isNotBlank() && item.summary != card.title && item.summary != card.why)
                     Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
-                val command = com.cindro.app.protocol.ApprovalWords.command(card.detail)
-                if (command.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    MonoBlock(command.take(4000))
-                }
-                val argumentLines = com.cindro.app.protocol.ApprovalWords.argumentLines(card.detail)
-                if (argumentLines.isNotEmpty()) {
-                    Text(argumentLines.joinToString("\n"), color = JarvisPalette.TextSecondary,
-                        style = MaterialTheme.typography.bodySmall)
+                val warning = words.warning(card.detail)
+                if (warning.isNotEmpty())
+                    Text(warning, color = JarvisPalette.Error, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(6.dp))
+                com.cindro.app.ui.design.CommandBlock(words.command(card.detail), "Command", codeOpen, { codeOpen = true })
+                com.cindro.app.ui.design.CommandBlock(words.stdin(card.detail), "Input", codeOpen, { codeOpen = true })
+                words.lines(card.detail).forEach {
+                    Text(it, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
                 }
                 if (showDetails) {
                     Text(
-                        "What: ${card.what}" + if (card.target.isNotBlank()) "  →  ${card.target}" else "",
+                        (listOf("What: ${card.what}" + if (card.target.isNotBlank()) "  →  ${card.target}" else "") +
+                            words.details(card.detail)).joinToString("\n"),
                         color = JarvisPalette.TextSecondary,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 card.detailText?.takeIf { it.isNotBlank() }?.let {
                     Spacer(Modifier.height(6.dp))
-                    if (card.detailKind == "diff") DiffBlock(it) else MonoBlock(it.take(4000))
+                    // Shown in full up to a long limit, and always saying when it was cut.
+                    if (card.detailKind == "diff") DiffBlock(it) else MonoBlock(words.clip(words.sanitize(it), 4000))
                 }
                 if (card.destinations.isNotEmpty()) {
                     Text("Goes to: ${card.destinations.joinToString(", ")}", color = JarvisPalette.TextSecondary,
@@ -913,6 +921,7 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                 }
                 Text(status, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelLarge)
             } else if (pending && card != null) {
+                val ready = com.cindro.app.protocol.ApprovalWords.readyToApprove(action?.changeDetail ?: card.detail, codeOpen)
                 androidx.compose.foundation.layout.FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -923,15 +932,19 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                         } else if (choice == "once") {
                             HapticButton(
                                 onClick = { onApprove(item, "once") },
+                                enabled = ready,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = JarvisPalette.Accent, contentColor = JarvisPalette.OnAccent,
                                 ),
                             ) { Text(label) }
                         } else {
-                            HapticOutlinedButton(onClick = { onApprove(item, choice) }) { Text(label) }
+                            HapticOutlinedButton(onClick = { onApprove(item, choice) }, enabled = ready) { Text(label) }
                         }
                     }
                 }
+                if ("once" in card.choices && com.cindro.app.protocol.ApprovalWords.command(action?.changeDetail ?: card.detail).isNotEmpty())
+                    Text("Allow once allows only this one command.", color = JarvisPalette.TextSecondary,
+                        style = MaterialTheme.typography.labelSmall)
             } else if (!pending && action == null) {
                 Text(
                     com.cindro.app.protocol.ApprovalCardEvent.outcomeLabel(item.resolved) ?: "Approval outcome unavailable",

@@ -45,6 +45,8 @@ import com.cindro.app.net.DeviceClient
 import com.cindro.app.net.JarvisRepository
 import com.cindro.app.protocol.ActionRecord
 import com.cindro.app.protocol.ApprovalCardEvent
+import com.cindro.app.protocol.ApprovalWords
+import com.cindro.app.ui.design.CommandBlock
 import com.cindro.app.ui.shell.ActionContext
 import com.cindro.app.ui.theme.GlowCard
 import com.cindro.app.ui.theme.InterfaceAppearance
@@ -88,6 +90,7 @@ class ApprovalActivity : FragmentActivity() {
         val title = review.getStringExtra(EXTRA_TITLE) ?: "Cindro needs your approval"
         val body = review.getStringExtra(EXTRA_BODY).orEmpty()
         val actionDetails = review.getStringExtra(EXTRA_ACTION_DETAILS).orEmpty()
+        val command = review.getStringExtra(EXTRA_COMMAND).orEmpty()
         val risk = review.getStringExtra(EXTRA_RISK) ?: "high"
         val prefs by repo.uiPrefs.collectAsStateWithLifecycle()
         val actions by repo.actions.collectAsStateWithLifecycle()
@@ -130,11 +133,17 @@ class ApprovalActivity : FragmentActivity() {
             var status by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
             var detailsOpen by remember { mutableStateOf(false) }
+            var codeOpen by remember { mutableStateOf(false) }
             var selectedScope by remember { mutableStateOf("once") }
             val choices = pending?.choices.orEmpty().filterNot { it == "deny" }
             val scopeChoice = selectedScope.takeIf { it in choices } ?: choices.firstOrNull()
             val canRespond = connected && pending != null &&
                 (action == null || action.status == "awaiting_approval")
+            // A device call is approved only once its command can be read in full
+            // here (from the action record, or from the approval itself).
+            val changes = action?.changeDetail ?: pending?.detail
+            val device = ApprovalWords.isDeviceAction(changes)
+            val ready = ApprovalWords.readyToApprove(changes, codeOpen)
                 val hideResolvedDetails = !canRespond &&
                     getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
             Surface(Modifier.fillMaxSize()) {
@@ -159,8 +168,25 @@ class ApprovalActivity : FragmentActivity() {
                     Spacer(Modifier.height(8.dp))
                     Text(action?.plainTitle ?: pending?.plainTitle ?: title, style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(8.dp))
-                    if (!hideResolvedDetails && action != null) ActionContext(action, detailsOpen)
-                    else if (!hideResolvedDetails && body.isNotBlank()) Text(body, style = MaterialTheme.typography.bodyMedium)
+                    if (!hideResolvedDetails && action != null) ActionContext(action, detailsOpen, codeOpen) { codeOpen = true }
+                    else if (!hideResolvedDetails && device) {
+                        // No action record yet: the approval's own detail has the same words.
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            pending?.why?.takeIf { it.isNotBlank() }?.let {
+                                Text(it, style = MaterialTheme.typography.bodyMedium, color = JarvisPalette.TextSecondary)
+                            }
+                            val warning = ApprovalWords.warning(changes)
+                            if (warning.isNotEmpty()) Text(warning, style = MaterialTheme.typography.bodyMedium, color = JarvisPalette.Error)
+                            CommandBlock(ApprovalWords.command(changes), "Command", codeOpen, { codeOpen = true })
+                            CommandBlock(ApprovalWords.stdin(changes), "Input", codeOpen, { codeOpen = true })
+                            ApprovalWords.lines(changes).forEach {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
+                            }
+                        }
+                    } else if (!hideResolvedDetails && command.isNotBlank()) {
+                        // Opened from a notification before the approval loaded: the command it carried.
+                        CommandBlock(command, "Command", codeOpen, { codeOpen = true })
+                    } else if (!hideResolvedDetails && body.isNotBlank()) Text(body, style = MaterialTheme.typography.bodyMedium)
                     if (!hideResolvedDetails && actionDetails.isNotBlank()) {
                         TextButton(onClick = { detailsOpen = !detailsOpen }) {
                             Text(if (detailsOpen) "Hide action details" else "Review action details")
@@ -202,13 +228,13 @@ class ApprovalActivity : FragmentActivity() {
                                     } finally { busy = false }
                                 }
                             }) { Text("Deny") }
-                            Button(enabled = !busy && scopeChoice != null, onClick = {
+                            Button(enabled = !busy && scopeChoice != null && ready, onClick = {
                                 scope.launch {
                                     busy = true
                                     try {
                                         when (val out = ApprovalFlow.approve(
                                             this@ApprovalActivity, repo, pending.sessionId.orEmpty(), approvalId,
-                                            pending.challenge, scopeChoice ?: return@launch, pending.title,
+                                            pending.challenge, scopeChoice ?: return@launch, pending.plainTitle,
                                         )) {
                                             is ApprovalFlow.Outcome.Approved -> {
                                                 JarvisNotifier.cancelApproval(this@ApprovalActivity, approvalId)
@@ -222,6 +248,12 @@ class ApprovalActivity : FragmentActivity() {
                                     } finally { busy = false }
                                 }
                             }) { Text("Approve with fingerprint") }
+                            if (!ready) Text(
+                                if (device && ApprovalWords.expectsCommand(changes) && ApprovalWords.command(changes).isEmpty())
+                                    "The command could not be shown, so it can't be approved here."
+                                else "Open the whole command above to approve it.",
+                                style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary,
+                            )
                         } else {
                             TextButton(onClick = ::finish) { Text("Close") }
                         }
@@ -239,6 +271,7 @@ class ApprovalActivity : FragmentActivity() {
         const val EXTRA_BODY = "body"
         const val EXTRA_ACTION_DETAILS = "action_details"
         const val EXTRA_RISK = "risk"
+        const val EXTRA_COMMAND = "command"
 
         fun intent(context: Context, c: com.cindro.app.protocol.ApprovalCardEvent): Intent =
             Intent(context, ApprovalActivity::class.java).apply {
@@ -246,16 +279,19 @@ class ApprovalActivity : FragmentActivity() {
                 putExtra(EXTRA_APPROVAL_ID, c.approvalId)
                 putExtra(EXTRA_ACTION_ID, c.actionId)
                 putExtra(EXTRA_SESSION_ID, c.sessionId.orEmpty())
+                val device = ApprovalWords.isDeviceAction(c.detail)
                 putExtra(EXTRA_TITLE, c.plainTitle)
-                putExtra(EXTRA_BODY, listOf(c.question, c.why)
+                // A device call's question repeats its title: only why it asks.
+                putExtra(EXTRA_BODY, (if (device) listOf(c.why) else listOf(c.question, c.why))
                     .filter { it.isNotBlank() && it != c.title }.distinct().joinToString("\n\n"))
-                putExtra(EXTRA_ACTION_DETAILS, listOf(
-                    c.what.takeIf { it.isNotBlank() }?.let { "Action: $it" },
-                    c.target.takeIf { it.isNotBlank() }?.let { "Target: $it" },
+                putExtra(EXTRA_COMMAND, ApprovalWords.command(c.detail))
+                putExtra(EXTRA_ACTION_DETAILS, (listOf(
+                    c.what.takeIf { it.isNotBlank() && !device }?.let { "Action: $it" },
+                    c.target.takeIf { it.isNotBlank() && !ApprovalWords.isRawTarget(it) }?.let { "Target: $it" },
                     c.destinations.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "Goes to: "),
                     c.detailText?.takeIf { it.isNotBlank() },
-                ).filterNotNull().joinToString("\n\n"))
-                putExtra(EXTRA_RISK, c.risk)
+                ) + ApprovalWords.details(c.detail)).filterNotNull().joinToString("\n\n"))
+                putExtra(EXTRA_RISK, ApprovalWords.risk(c.detail, c.risk))
             }
     }
 }
