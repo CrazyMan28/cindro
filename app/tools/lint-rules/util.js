@@ -7,22 +7,30 @@ import { relative } from "node:path";
 export const norm = (filename) => filename.replace(/\\/g, "/");
 
 const isAbsolute = (/** @type {string} */ p) => p.startsWith("/") || /^[A-Za-z]:\//.test(p);
+/** Top-level folders of the app. */
+const APP_ROOTS = /^(src|tests|tools|design|public|docs|src-tauri)\//;
 
 /**
  * The linted file's path from the app root, with forward slashes: `src/ui/Button.tsx`,
- * `tests/fake/server.ts`. It is `path.relative(cwd, filename)`; a file outside the cwd (a
- * RuleTester path, another checkout) falls back to the part from its last `src/`. Rules match
- * on this, never on the absolute path, so folders above the app (`/home/ci/tests/…`,
- * `/x/detailed/…`) and Windows separators change nothing.
+ * `tests/fake/server.ts`. It is `path.relative(cwd, filename)` when ESLint runs in app/; when
+ * the cwd is elsewhere (above the app, a RuleTester, another checkout, a Windows path) it falls
+ * back to the part from the last `src/`. Rules match on this, never on the absolute path, so
+ * folders above the app (`/home/ci/tests/…`, `/x/detailed/…`) and separators change nothing.
  * @param {{ filename: string; cwd?: string }} context
  */
 export function appPath(context) {
   const file = norm(context.filename);
-  if (!isAbsolute(file)) return file.replace(/^\.\//, "");
-  const rel = context.cwd ? norm(relative(context.cwd, context.filename)) : "";
-  if (rel && !rel.startsWith("../") && !isAbsolute(rel)) return rel;
-  const i = file.lastIndexOf("/src/");
-  return i >= 0 ? file.slice(i + 1) : file.slice(file.lastIndexOf("/") + 1);
+  let rel = file;
+  if (isAbsolute(file) && context.cwd) {
+    const r = norm(relative(context.cwd, context.filename));
+    // A Windows path read on POSIX comes back as "…/C:/…": not inside the cwd.
+    if (r && !r.startsWith("../") && !isAbsolute(r) && !/(^|\/)[A-Za-z]:\//.test(r)) rel = r;
+  }
+  rel = rel.replace(/^\.\//, "");
+  // Above the app, the last `src/` is the app's (folders above it may look like app roots).
+  const i = rel.lastIndexOf("/src/");
+  if (i >= 0) return rel.slice(i + 1);
+  return APP_ROOTS.test(rel) || !rel.includes("/") ? rel : rel.slice(rel.lastIndexOf("/") + 1);
 }
 
 /** Test files (`*.test.ts(x)`, `*.spec.ts(x)`): every cindro rule skips them. @param {string} rel */
