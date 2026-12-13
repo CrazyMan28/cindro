@@ -21,6 +21,21 @@ const alive = (pid: number) => {
   }
 };
 
+/** True once `pid` is gone or only a zombie waiting for init to reap it (polls up to 2 s). */
+async function gone(pid: number): Promise<boolean> {
+  for (let i = 0; i < 80; i++) {
+    let state: string;
+    try {
+      state = readFileSync(`/proc/${String(pid)}/stat`, "utf8").split(") ")[1]?.[0] ?? "";
+    } catch {
+      return true;
+    }
+    if (state === "Z" || !alive(pid)) return true;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return false;
+}
+
 describe("live harness", () => {
   it("starts jarvisd, answers ping, and tears down: the process is gone and its HOME removed", async () => {
     const d = await startJarvisd();
@@ -66,12 +81,12 @@ describe("live harness", () => {
       const first = child();
       expect(alive(first)).toBe(true);
       await d.kill();
-      expect(alive(first)).toBe(false);
+      expect(await gone(first)).toBe(true);
       await d.restart();
       const second = child();
       expect(alive(second)).toBe(true);
       await d.stop();
-      expect(alive(second)).toBe(false);
+      expect(await gone(second)).toBe(true);
       expect(fds()).toBeLessThanOrEqual(before);
     } finally {
       await d.stop();

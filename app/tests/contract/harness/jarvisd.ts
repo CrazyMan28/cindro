@@ -3,7 +3,7 @@
  * HOME with free ports. Tests read its tokens here, in Node; the app never does (TauriLink).
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, openSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, openSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -74,18 +74,35 @@ export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
     // Appends on restart, so the log keeps both runs.
     const out = openSync(logPath, "a");
     spawnError = undefined;
-    proc = spawn(bin, [], { env, stdio: ["ignore", out, out], detached: true });
+    try {
+      proc = spawn(bin, [], { env, stdio: ["ignore", out, out], detached: true });
+    } finally {
+      // The child has its own copy; keeping ours would leak one per launch.
+      closeSync(out);
+    }
     proc.on("error", (e) => { spawnError = e; });
+  };
+  /** Signals the daemon's whole process group (it was started detached, as the group's leader). */
+  const signal = (sig: NodeJS.Signals) => {
+    const pid = proc.pid;
+    if (pid === undefined) return;
+    try {
+      process.kill(-pid, sig);
+    } catch {
+      proc.kill(sig);
+    }
   };
   launch();
 
   const adminPath = join(cfg, "admin", "admin_token");
   const enginePath = join(cfg, "control_token");
   const exited = () => proc.exitCode !== null || proc.signalCode !== null || spawnError !== undefined;
+  /** Throws with the log; a first start removes HOME, a failed restart keeps it (stop() removes it). */
+  let keepHome = false;
   const fail = (why: string): never => {
-    if (!exited()) proc.kill("SIGKILL");
+    if (!exited()) signal("SIGKILL");
     const log = readFileSync(logPath, "utf8").slice(-4000);
-    rmSync(home, { recursive: true, force: true });
+    if (!keepHome) rmSync(home, { recursive: true, force: true });
     throw new Error(`${why}:\n${log}`);
   };
   // A loaded CI box can take well over 10 s to bring jarvisd up; one that died says so at once.
@@ -110,17 +127,18 @@ export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
   await untilListening();
   const running = () => proc.exitCode === null && proc.signalCode === null;
   const kill = async () => {
-    if (running()) proc.kill("SIGKILL");
+    signal("SIGKILL");
     for (let i = 0; i < 200 && running(); i++) await sleep(25);
     // Until the port is free, a restart could not bind it.
     for (let i = 0; i < 200 && (await listening(controlPort)); i++) await sleep(25);
   };
   const stop = async () => {
     if (running()) {
-      proc.kill("SIGTERM");
+      signal("SIGTERM");
       for (let i = 0; i < 100 && running(); i++) await sleep(50);
-      if (running()) proc.kill("SIGKILL");
     }
+    // Whatever is left in the group (the daemon, or a child it left behind) goes now.
+    signal("SIGKILL");
     rmSync(home, { recursive: true, force: true });
   };
   return {
@@ -137,6 +155,7 @@ export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
     kill,
     restart: async () => {
       await kill();
+      keepHome = true;
       launch();
       await untilListening();
     },

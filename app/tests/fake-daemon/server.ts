@@ -2,8 +2,10 @@
  * The cassette daemon (F07): plays a cassette to whoever connects to `/control/ws`. Each frame
  * the client sends must match a recorded request (the method and params, ignoring the frame id
  * and `request_id`; F06 lets independent requests come in another order); Core's frames are sent
- * back as recorded, replies re-addressed to the client's id. A client that sends something the
- * cassette never saw is closed with 1011 and reported, never answered with made-up data.
+ * back as recorded, replies re-addressed to the client's id. So it is order-tolerant and rewrites
+ * ids: not a byte-for-byte replay. A client that sends something the cassette never saw is closed
+ * with 1011 and reported, never answered with made-up data, and so is one whose replies stall
+ * (a reply waiting on an earlier recorded request that does not come within `stallMs`).
  *
  * CLI (for e2e and manual runs): bun tests/fake-daemon/server.ts --cassette <name.json> [--port N]
  */
@@ -56,6 +58,7 @@ export async function startCassetteDaemon(cassette: Cassette, opts: CassetteDaem
   const wss = new WebSocketServer({ host: "127.0.0.1", port: opts.port ?? 0 });
   await new Promise<void>((r) => wss.once("listening", () => { r(); }));
   const frames = cassette.frames;
+  const stallMs = opts.stallMs ?? 2000;
 
   wss.on("connection", (ws, req) => {
     if (new URL(req.url ?? "/", "ws://x").pathname !== "/control/ws") {
@@ -69,6 +72,21 @@ export async function startCassetteDaemon(cassette: Cassette, opts: CassetteDaem
     const used = new Set<number>();
     const clientId = new Map<number, number>();
     let i = 0;
+    let stall: ReturnType<typeof setTimeout> | undefined;
+    /** A request has come whose reply waits behind frame i: if i does not move, say so. */
+    const watchStall = () => {
+      clearTimeout(stall);
+      stall = undefined;
+      const waiting = [...used].some((k) => k > i);
+      if (!waiting || i >= frames.length) return;
+      const at = i;
+      stall = setTimeout(() => {
+        if (i !== at || ws.readyState !== WebSocket.OPEN) return;
+        mismatches.push(`stalled at frame ${String(at)}: waiting for ${(frames[at]?.text ?? "").slice(0, 200)}`);
+        ws.close(1011, "cassette stalled");
+      }, stallMs);
+    };
+    ws.on("close", () => { clearTimeout(stall); });
     const flush = () => {
       while (i < frames.length) {
         const f = frames[i];
@@ -104,6 +122,7 @@ export async function startCassetteDaemon(cassette: Cassette, opts: CassetteDaem
       used.add(at);
       clientId.set(rid, cid);
       flush();
+      watchStall();
     });
   });
 
