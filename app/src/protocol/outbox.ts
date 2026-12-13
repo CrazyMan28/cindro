@@ -145,6 +145,9 @@ export interface FlushResult {
   stopped?: string;
 }
 
+/** How long a cursor move waits before the file is written: one write per burst of events. */
+export const CURSOR_SAVE_MS = 1000;
+
 const localZone = () => {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -161,6 +164,8 @@ export class Outbox {
   private readonly now: () => number;
   private readonly zone: () => string;
   private readonly newId: () => string;
+  private readonly saveDelay: number;
+  private saveTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly store: OutboxStore,
@@ -169,6 +174,7 @@ export class Outbox {
     this.now = opts.now ?? Date.now;
     this.zone = opts.timeZone ?? localZone;
     this.newId = opts.newId ?? (() => newRequestId());
+    this.saveDelay = opts.saveDelayMs ?? CURSOR_SAVE_MS;
     let file: ReturnType<typeof readFile>;
     try {
       file = readFile(store.load());
@@ -177,12 +183,22 @@ export class Outbox {
     }
     this.list = file.items;
     this.cursor = new Cursor(file.lastSeq, file.gseq);
-    this.cursor.onChange(() => { this.save(); });
+    // A cursor move is saved after a short wait (one write per burst of events); an item
+    // change is saved at once and takes any pending cursor move with it.
+    this.cursor.onChange(() => { this.scheduleSave(); });
   }
 
   /** Writes a pending cursor save now (the link stops or drops). */
   flushSaves() {
-    // not yet
+    if (this.saveTimer !== undefined) this.save();
+  }
+
+  private scheduleSave() {
+    if (this.saveTimer !== undefined) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = undefined;
+      this.save();
+    }, this.saveDelay);
   }
 
   /** The IANA zone messages are stamped with (secure sends too, which are never kept). */
@@ -286,6 +302,8 @@ export class Outbox {
   }
 
   private save() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
     const file: OutboxFile = { version: 1, items: this.list, last_seq: this.cursor.lastSeq() };
     const g = this.cursor.gseq;
     this.store.save(g === undefined ? file : { ...file, gseq: g });

@@ -181,11 +181,17 @@ struct Resume {
     subscribed_version: u64,
     /// A coalesced resubscribe is scheduled.
     sub_pending: bool,
+    /// A cursor save is scheduled.
+    save_pending: bool,
     time_zone: String,
 }
 
 /// Union changes within this window coalesce into one session.subscribe.
 const SUBSCRIBE_COALESCE_MS: u64 = 15;
+/// A cursor move is written after this long: one write per burst of events, not one per event.
+const CURSOR_SAVE_MS: u64 = 1000;
+/// Waits before flushing again after a retryable stop while connected (as the TS link).
+const REFLUSH_DELAYS_MS: [u64; 5] = [1000, 2000, 5000, 10_000, 30_000];
 
 /// Delays between in_progress retries of one session.send (as the TS link).
 const IN_PROGRESS_DELAYS_MS: [u64; 4] = [250, 500, 1000, 2000];
@@ -273,6 +279,8 @@ pub struct Link {
     flushing: tokio::sync::Mutex<()>,
     /// Wakes sends waiting for a resume to finish.
     resume_done: Notify,
+    /// A flush stopped on a retryable code: the connection's re-flush loop tries again later.
+    reflush: Notify,
 }
 
 impl Link {
@@ -291,10 +299,12 @@ impl Link {
                 union_version: 0,
                 subscribed_version: 0,
                 sub_pending: false,
+                save_pending: false,
                 time_zone: default_zone(),
             }),
             flushing: tokio::sync::Mutex::new(()),
             resume_done: Notify::new(),
+            reflush: Notify::new(),
             emitter,
             opts,
             shared: Mutex::new(Shared {
@@ -390,7 +400,12 @@ impl Link {
         // A loop of the old generation wakes, sees it, and stops.
         wake.notify_waiters();
         wake.notify_one();
-        self.res().resumed = None;
+        {
+            let mut r = self.res();
+            r.resumed = None;
+            // The last holder's close writes a pending cursor save now.
+            let _ = r.outbox.save_if_dirty();
+        }
         if let Some(c) = conn {
             c.close().await;
         }
@@ -452,7 +467,7 @@ impl Link {
         gen: u64,
     ) {
         while let Some(mut ev) = events.recv().await {
-            if self.gen() == gen && self.incoming(&mut ev) {
+            if self.gen() == gen && Link::incoming(&self, &mut ev) {
                 self.emitter.event(&ev);
             }
         }
@@ -462,6 +477,8 @@ impl Link {
             if r.resumed.as_ref().is_some_and(|c| c.same(&conn)) {
                 r.resumed = None;
             }
+            // A drop writes a pending cursor save now.
+            let _ = r.outbox.save_if_dirty();
         }
         self.resume_done.notify_waiters();
         let reason = conn.closed().await;
@@ -572,24 +589,60 @@ impl Link {
         done.is_some_and(|c| self.live(&c))
     }
 
-    /// Drops a seen session.event (false) and counts new ones into session.replayed.
-    fn incoming(&self, ev: &mut Value) -> bool {
-        let mut r = self.res();
-        let mut verdict = None;
-        if ev["event"] == "session.event" {
-            if let Some(sid) = ev["data"]["session_id"].as_str().map(str::to_string) {
-                let v = r.outbox.cursor_mut().note(&sid, ev["data"]["seq"].as_i64());
-                if v == Verdict::Duplicate {
-                    return false;
+    /// Drops a seen session.event (false) and counts new ones into session.replayed. A new
+    /// one moves the cursor, which is saved a little later (`cursor_moved`).
+    fn incoming(self: &Arc<Self>, ev: &mut Value) -> bool {
+        let mut moved = false;
+        {
+            let mut r = self.res();
+            let mut verdict = None;
+            if ev["event"] == "session.event" {
+                if let Some(sid) = ev["data"]["session_id"].as_str().map(str::to_string) {
+                    let v = r.outbox.cursor_mut().note(&sid, ev["data"]["seq"].as_i64());
+                    if v == Verdict::Duplicate {
+                        return false;
+                    }
+                    moved = v == Verdict::New;
+                    verdict = Some(v);
                 }
-                if v == Verdict::New {
-                    let _ = r.outbox.save();
-                }
-                verdict = Some(v);
             }
+            r.counter.note(ev, verdict);
         }
-        r.counter.note(ev, verdict);
+        if moved {
+            self.cursor_moved();
+        }
         true
+    }
+
+    /// The cursor moved: write it within CURSOR_SAVE_MS, once for a whole burst of events.
+    /// Item changes (enqueue, record, discard) are written at once and take it with them.
+    fn cursor_moved(self: &Arc<Self>) {
+        {
+            let mut r = self.res();
+            r.outbox.cursor_moved();
+            if r.save_pending {
+                return;
+            }
+            r.save_pending = true;
+        }
+        let link = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(CURSOR_SAVE_MS)).await;
+            let mut r = link.res();
+            r.save_pending = false;
+            let _ = r.outbox.save_if_dirty();
+        });
+    }
+
+    /// One of the link's own calls (subscribe, catch-up, flush): times out after
+    /// `call_timeout`, so a Core that stops answering never holds the flush.
+    async fn call_core(&self, method: &str, params: Value) -> Result<Value, LinkErr> {
+        let conn = self
+            .current()
+            .ok_or_else(|| LinkErr::offline("not connected"))?;
+        Ok(conn
+            .call(method, params, Some(self.opts.call_timeout))
+            .await?)
     }
 
     /// On every connect: subscribe, catch up, then flush. A step Core refuses is skipped.
@@ -603,7 +656,7 @@ impl Link {
         let (emitted, gseq) = events_since(
             move |p| {
                 let link = Arc::clone(&link);
-                async move { link.call("events.since", p).await.map_err(|_| ()) }
+                async move { link.call_core("events.since", p).await.map_err(|_| ()) }
             },
             start,
         )
@@ -614,10 +667,9 @@ impl Link {
         for e in &emitted {
             self.emitter.event(e);
         }
-        if gseq >= 0 {
-            let mut r = self.res();
-            r.outbox.cursor_mut().set_gseq(gseq);
-            let _ = r.outbox.save();
+        if gseq >= 0 && self.res().outbox.cursor().gseq() != Some(gseq) {
+            self.res().outbox.cursor_mut().set_gseq(gseq);
+            self.cursor_moved();
         }
         let stale = {
             let mut r = self.res();
@@ -633,6 +685,31 @@ impl Link {
             self.subscribe(false).await;
         }
         self.flush().await;
+        self.reflush_loop(conn).await;
+    }
+
+    /// While `conn` stays open: each time a flush stops on a retryable code, waits (with
+    /// backoff) and flushes again, so a queued message does not wait for the next connect.
+    async fn reflush_loop(&self, conn: ControlConn) {
+        let mut attempt = 0;
+        loop {
+            tokio::select! {
+                _ = self.reflush.notified() => {}
+                _ = conn.closed() => return,
+            }
+            let delay = REFLUSH_DELAYS_MS[attempt.min(REFLUSH_DELAYS_MS.len() - 1)];
+            attempt += 1;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
+                _ = conn.closed() => return,
+            }
+            if !self.live(&conn) {
+                return;
+            }
+            if !self.flush().await {
+                attempt = 0;
+            }
+        }
     }
 
     /// session.subscribe{mode: replace} of the union, with each session's cursor. `resume`: the
@@ -651,7 +728,7 @@ impl Link {
             params
         };
         // An older Core without session.subscribe still gets the rest of the resume.
-        let _ = self.call("session.subscribe", params).await;
+        let _ = self.call_core("session.subscribe", params).await;
     }
 
     /// The union changed: changes within a short window coalesce into one resubscribe, sent
@@ -691,11 +768,13 @@ impl Link {
         let watching = !ids.is_empty();
         let changed = {
             let mut r = self.res();
-            if r.outbox.cursor_mut().seed(&seen) {
-                let _ = r.outbox.save();
-            }
-            r.subs.set(holder, ids)
+            let seeded = r.outbox.cursor_mut().seed(&seen);
+            (r.subs.set(holder, ids), seeded)
         };
+        let (changed, seeded) = changed;
+        if seeded {
+            self.cursor_moved();
+        }
         {
             let mut s = self.lock();
             if watching {
@@ -740,7 +819,7 @@ impl Link {
             if let Some(images) = msg.images {
                 p["images"] = json!(images);
             }
-            self.call("session.send", p).await?;
+            self.call_core("session.send", p).await?;
             return Ok(SendOutcome {
                 status: SendStatus::Sent,
                 request_id,
@@ -789,18 +868,20 @@ impl Link {
         }
     }
 
-    /// Sends every waiting item in order, one at a time. A retryable reply stops it.
-    async fn flush(&self) {
+    /// Sends every waiting item in order, one at a time. A retryable reply stops it (true) and
+    /// wakes the connection's re-flush loop.
+    async fn flush(&self) -> bool {
         let _one = self.flushing.lock().await;
         loop {
             let Some(item) = self.res().outbox.next_unsent() else {
-                return;
+                return false;
             };
             let reply = self.send_item(&item).await;
             let class = self.res().outbox.record(&item.request_id, &reply);
             self.emit_outbox();
             if class == SendClass::Retry {
-                return;
+                self.reflush.notify_one();
+                return true;
             }
         }
     }
@@ -808,7 +889,7 @@ impl Link {
     async fn send_item(&self, item: &OutboxItem) -> Result<Value, (String, String)> {
         let mut delays = IN_PROGRESS_DELAYS_MS.iter();
         loop {
-            match self.call("session.send", item.params()).await {
+            match self.call_core("session.send", item.params()).await {
                 Ok(v) => return Ok(v),
                 Err(e) if e.code == "in_progress" => match delays.next() {
                     Some(&ms) => tokio::time::sleep(Duration::from_millis(ms)).await,

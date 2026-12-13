@@ -133,6 +133,8 @@ export function fakeTauri(core: FakeCore, opts: FakeTauriOpts = {}): FakeTauri {
         holders.delete(WINDOW);
         engine.drop(WINDOW);
         disconnect();
+        // As Rust: the last holder's close writes a pending cursor save.
+        engine.stop();
         emit(LINK_STATE, { state: "idle" });
         return Promise.resolve(null);
       }

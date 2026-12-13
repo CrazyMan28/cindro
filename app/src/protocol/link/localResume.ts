@@ -33,6 +33,9 @@ const codeOf = (e: unknown): { code: string; message: string } => {
   return { code: "unknown", message: e instanceof Error ? e.message : "" };
 };
 
+/** Waits before sending again after a retryable stop while connected (in_progress, timeout…). */
+export const REFLUSH_DELAYS_MS: readonly number[] = [1000, 2000, 5000, 10_000, 30_000];
+
 export const offlineSecure = (role: LinkRole) =>
   new CoreError("offline_secure", "a secure call is never queued: connect to Cindro Core first", { role });
 
@@ -47,6 +50,8 @@ export class LocalResume {
   private unionVersion = 0;
   private subscribedVersion = -1;
   private subTimer: ReturnType<typeof setTimeout> | undefined;
+  private reflushTimer: ReturnType<typeof setTimeout> | undefined;
+  private reflushAttempt = 0;
 
   constructor(
     store: OutboxStore,
@@ -82,6 +87,7 @@ export class LocalResume {
   connected() {
     const epoch = ++this.epoch;
     this.resumed = false;
+    this.reflushAttempt = 0;
     const run = this.resume(epoch).finally(() => {
       if (this.resuming === run) this.resuming = undefined;
     });
@@ -92,6 +98,9 @@ export class LocalResume {
   disconnected() {
     this.epoch++;
     this.resumed = false;
+    clearTimeout(this.reflushTimer);
+    this.reflushTimer = undefined;
+    this.box.flushSaves();
   }
 
   private async resume(epoch: number) {
@@ -135,8 +144,23 @@ export class LocalResume {
     await this.host.call("session.subscribe", params as unknown as Params).catch(() => undefined);
   }
 
-  private flush() {
-    return this.box.flush((item) => this.sendItem(item));
+  /** Flushes; a retryable stop while connected is tried again later, with backoff. */
+  private async flush() {
+    const r = await this.box.flush((item) => this.sendItem(item));
+    if (r.stopped === undefined) this.reflushAttempt = 0;
+    else this.scheduleReflush();
+    return r;
+  }
+
+  private scheduleReflush() {
+    if (this.reflushTimer !== undefined || !this.resumed || !this.host.connected()) return;
+    const delay = REFLUSH_DELAYS_MS[Math.min(this.reflushAttempt, REFLUSH_DELAYS_MS.length - 1)] ?? 0;
+    this.reflushAttempt++;
+    const epoch = this.epoch;
+    this.reflushTimer = setTimeout(() => {
+      this.reflushTimer = undefined;
+      if (epoch === this.epoch && this.resumed && this.host.connected()) void this.flush();
+    }, delay);
   }
 
   private sendItem(item: OutboxItem): Promise<SendReply> {
@@ -196,6 +220,7 @@ export class LocalResume {
     this.box.discard(requestId);
   }
 
+  /** The link was closed: no more timers, and a pending cursor save is written now. */
   stop() {
     clearTimeout(this.subTimer);
     this.subTimer = undefined;
