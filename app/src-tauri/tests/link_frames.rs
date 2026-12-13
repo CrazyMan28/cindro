@@ -23,8 +23,9 @@ fn frame(header: Value, n: usize) -> Vec<u8> {
     out
 }
 
-/// `desktop.watch` answers w1, w2, … (after 300 ms when `slow`); `desktop.unwatch` answers
-/// removed; `test.push {watch_id?, session_id?}` sends that frame back on the same socket.
+/// `desktop.watch` answers w1, w2, … per connection (after 300 ms when `slow`);
+/// `desktop.unwatch` answers removed; `test.push {watch_id?, session_id?}` sends that frame back
+/// on the same socket; `test.drop` cuts the connection.
 async fn core() -> String {
     core_with_log().await.0
 }
@@ -63,6 +64,8 @@ async fn core_with_log() -> (String, Log) {
                             json!({"watch_id": format!("w{n}"), "desk_id": "d", "up": true})
                         }
                         "desktop.unwatch" => json!({"removed": true}),
+                        // Cuts this connection, as a Core restart would.
+                        "test.drop" => break,
                         "test.push" => {
                             let bytes = match p["session_id"].as_str() {
                                 Some(sid) => {
@@ -317,4 +320,29 @@ async fn holds_says_which_windows_hold_the_link() {
     assert!(!link.holds("popout"));
     link.close("main").await;
     assert!(!link.holds("main"));
+}
+
+/// Core's watches belong to the socket: after a reconnect the old owners are forgotten, so a
+/// new socket's w1 is not sent to the window that owned the old w1.
+#[tokio::test]
+async fn owners_are_forgotten_on_a_new_connection() {
+    let url = core().await;
+    let rec = Arc::new(Rec::default());
+    let link = Link::new(rec.clone(), opts(&url));
+    link.connect("main").await.unwrap();
+    link.call_from("main", "desktop.watch", json!({"session_id":"s1"}))
+        .await
+        .unwrap();
+    let _ = link.call("test.drop", json!({})).await;
+    let end = Instant::now() + Duration::from_secs(3);
+    while link.call("ping", json!({})).await.is_err() {
+        assert!(Instant::now() < end, "the link reconnects");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    link.call("test.push", json!({"watch_id":"w1"}))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(rec.targets().is_empty(), "the old owner is gone");
+    link.close("main").await;
 }
