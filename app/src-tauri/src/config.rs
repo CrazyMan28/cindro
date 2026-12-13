@@ -1,4 +1,5 @@
-//! Where Cindro Core keeps its config and control keys (ARCHITECTURE 9, FEATURES X1).
+//! Where Cindro Core keeps its config and control keys (N.daemon-connect-local, ARCHITECTURE
+//! §4.2 and §9, FEATURES X1).
 //!
 //! The admin key is read here, in Rust, and never handed to the webview.
 
@@ -6,7 +7,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// Core's default control port (`config.toml [ports] control`).
+/// Core's default control port (`config.toml` `[ports] control` or `control_port`).
 pub const DEFAULT_CONTROL_PORT: u16 = 8795;
 
 /// `$JARVIS_CONFIG_DIR`, else `~/.config/jarvis` (on Windows `%USERPROFILE%\.config\jarvis`,
@@ -20,16 +21,56 @@ pub fn config_dir(vars: &HashMap<String, String>, windows: bool) -> Option<PathB
     Some(PathBuf::from(home).join(".config").join("jarvis"))
 }
 
-/// The control port from `config.toml`; the default when it is missing, zero or unreadable.
+/// `"x"` or `'x'` → `x`, as the daemon's `unquote`.
+fn unquote(v: &str) -> &str {
+    let v = v.trim();
+    let quoted = v.len() >= 2
+        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')));
+    if quoted {
+        &v[1..v.len() - 1]
+    } else {
+        v
+    }
+}
+
+/// The control port from `config.toml`, read with the daemon's own flat line parser
+/// (`Config::parseToml` in core/src/Config.cpp), not strict TOML: one `key = value` per line,
+/// `[section]` headers, `control_port` or `ports.control`, the last value wins, and a line the
+/// daemon ignores (bad TOML elsewhere in the file included) is ignored here too. The default
+/// when it is missing, zero, out of range or not a number.
 pub fn control_port(text: &str) -> u16 {
-    let Ok(doc) = text.parse::<toml::Table>() else {
-        return DEFAULT_CONTROL_PORT;
-    };
-    doc.get("ports")
-        .and_then(|p| p.get("control"))
-        .and_then(|v| v.as_integer())
-        .and_then(|n| u16::try_from(n).ok())
-        .filter(|&n| n != 0)
+    let mut section = String::new();
+    let mut port: Option<i64> = None;
+    for raw in text.split('\n') {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        let Some(eq) = line.find('=') else { continue };
+        let key = line[..eq].trim();
+        let mut value = unquote(&line[eq + 1..]);
+        if !value.starts_with('"') && !value.starts_with('\'') {
+            if let Some(hash) = value.find('#') {
+                value = value[..hash].trim();
+            }
+        }
+        let fq = if !section.is_empty() && !key.contains('.') {
+            format!("{section}.{key}")
+        } else {
+            key.to_string()
+        };
+        if fq == "control_port" || fq == "ports.control" {
+            if let Ok(p) = value.parse::<i64>() {
+                port = Some(p);
+            }
+        }
+    }
+    port.and_then(|p| u16::try_from(p).ok())
+        .filter(|&p| p != 0)
         .unwrap_or(DEFAULT_CONTROL_PORT)
 }
 

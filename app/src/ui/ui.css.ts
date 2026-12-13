@@ -8,7 +8,7 @@ import { vars } from "../design/theme.css";
 
 const focusRing = {
   outline: "none",
-  boxShadow: `0 0 0 2px ${vars.color.bg}, 0 0 0 4px ${vars.color.focus}`,
+  boxShadow: `0 0 0 ${vars.size.focusGap} ${vars.color.bg}, 0 0 0 calc(${vars.size.focusGap} + ${vars.size.focus}) ${vars.color.focus}`,
 } as const;
 
 /** Press feedback in the same frame, released with the tap curve (MOTION §4). */
@@ -17,16 +17,17 @@ const press = {
     `transform ${vars.duration.tap} ${vars.curve.out}`,
     `background-color ${vars.duration.tap} ${vars.curve.out}`,
     `color ${vars.duration.tap} ${vars.curve.out}`,
-    `box-shadow ${vars.duration.card} ${vars.curve.out}`,
+    `box-shadow ${vars.duration.tap} ${vars.curve.out}`,
   ].join(", "),
   selectors: {
     "&:focus-visible": focusRing,
     "&:active:not(:disabled)": { transform: `scale(${vars.pressScale})` },
-    "&:disabled": { opacity: 0.45, cursor: "not-allowed" },
+    "&:disabled": { opacity: vars.opacity.disabled, cursor: "not-allowed" },
   },
 } as const;
 
-export const stack = style({ display: "inline-flex", flexDirection: "column", gap: vars.space.s1 });
+/** A button with its footnote or effect line under it; the button keeps its own width. */
+export const stack = style({ display: "inline-flex", flexDirection: "column", alignItems: "flex-start", gap: vars.space.s1 });
 
 const buttonBase = style([
   press,
@@ -34,11 +35,11 @@ const buttonBase = style([
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    gap: vars.space.s2,
-    minHeight: 44,
-    padding: `0 ${vars.space.s5}`,
+    gap: vars.space.s3,
+    minHeight: vars.size.control,
+    padding: `0 ${vars.space.s6}`,
     borderRadius: vars.radius.pill,
-    border: "1px solid transparent",
+    border: `${vars.size.hairline} solid transparent`,
     fontFamily: vars.type.button.family,
     fontSize: vars.type.button.size,
     fontWeight: vars.type.button.weight,
@@ -93,7 +94,7 @@ export const footnote = style({
   color: vars.color.mut,
 });
 
-export const effect = style([footnote, { maxWidth: 320 }]);
+export const effect = style([footnote, { maxWidth: vars.size.measure }]);
 
 const fill = keyframes({ from: { strokeDashoffset: "100" }, to: { strokeDashoffset: "0" } });
 
@@ -105,62 +106,76 @@ export const hold = style([
     background: vars.color.fg,
     color: vars.color.inkFg,
     boxShadow: vars.elevation.e1.shadow,
-    paddingLeft: vars.space.s4,
+    paddingLeft: vars.space.s5,
     selectors: { '&[data-holding="true"]': { transform: `scale(${vars.pressScale})` } },
   },
 ]);
 
 export const holdRing = style({
-  width: 20,
-  height: 20,
+  width: vars.size.holdRing,
+  height: vars.size.holdRing,
   flex: "none",
   transform: "rotate(-90deg)",
   fill: "none",
-  strokeWidth: 3.5,
+  strokeWidth: vars.size.holdStroke,
   strokeLinecap: "round",
-  stroke: vars.semantic.needsYou,
+  // The ring's fill on the ink pill: terracotta tuned for contrast on fg (needsYouOnInk).
+  stroke: vars.color.needsYouOnInk,
   strokeDasharray: "100",
   strokeDashoffset: "100",
   selectors: {
-    [`${hold}[data-holding="true"] &`]: { animation: `${fill} ${vars.duration.hold} linear forwards` },
+    [`${hold}[data-holding="true"] &`]: {
+      animation: `${fill} ${vars.duration.hold} linear forwards`,
+      // Outranks the global reduced-motion rule: the ring must fill exactly when the hold commits.
+      animationDuration: `${vars.duration.hold} !important`,
+    },
   },
 });
 
-export const holdTrack = style({ stroke: vars.color.mut, opacity: 0.35, strokeDashoffset: "0" });
+/** The empty ring: the pill's own ink, faint. */
+export const holdTrack = style({ stroke: "currentColor", opacity: vars.opacity.track, strokeDashoffset: "0" });
 
-export const toggleRow = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s3 });
+export const toggleRow = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s5 });
 
 export const toggle = style({
   position: "relative",
   flex: "none",
-  width: 46,
-  height: 28,
+  width: vars.size.toggleW,
+  height: vars.size.toggleH,
   borderRadius: vars.radius.pill,
   border: "none",
   background: vars.color.line2,
+  // The off state's 3:1 edge (WCAG 1.4.11); on and pending fill the track instead.
+  boxShadow: `inset 0 0 0 ${vars.size.hairline} ${vars.color.controlLine}`,
   cursor: "pointer",
-  transition: `background-color ${vars.duration.card} ${vars.curve.out}`,
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}, box-shadow ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
-    "&:focus-visible": focusRing,
-    '&[data-state="on"]': { background: vars.semantic.verified },
+    '&[data-state="on"]': { background: vars.semantic.verified, boxShadow: "none" },
+    // Waiting on you: a soft terracotta track and a terracotta ring round the knob.
     '&[data-state="pending"]': {
-      background: `linear-gradient(90deg, ${vars.semantic.needsYou} 50%, ${vars.color.line2} 50%)`,
+      background: vars.semantic.needsYouDim,
+      boxShadow: `inset 0 0 0 ${vars.size.hairline} ${vars.semantic.needsYou}`,
       cursor: "progress",
     },
     "&::after": {
       content: "",
       position: "absolute",
-      top: 3,
-      left: 3,
-      width: 22,
-      height: 22,
+      top: vars.size.knobInset,
+      left: vars.size.knobInset,
+      width: vars.size.knob,
+      height: vars.size.knob,
       borderRadius: vars.radius.pill,
-      background: vars.color.s1,
+      background: vars.color.knob,
       boxShadow: vars.elevation.e1.shadow,
-      transition: `transform ${vars.duration.card} ${vars.curve.out}`,
+      transition: `transform ${vars.duration.tap} ${vars.curve.out}`,
     },
-    '&[data-state="on"]::after': { transform: "translateX(18px)" },
-    '&[data-state="pending"]::after': { transform: "translateX(9px)" },
+    '&[data-state="on"]::after': { transform: `translateX(${vars.size.knobTravel})` },
+    '&[data-state="pending"]::after': {
+      transform: `translateX(${vars.size.knobPending})`,
+      boxShadow: `0 0 0 ${vars.size.focus} ${vars.semantic.needsYou}`,
+    },
+    // Last, so the ring wins over the state's own box-shadow.
+    "&:focus-visible": focusRing,
   },
 });
 
@@ -172,11 +187,11 @@ export const state = style({
   display: "flex",
   flexDirection: "column",
   alignItems: "flex-start",
-  gap: vars.space.s3,
-  padding: vars.space.s5,
+  gap: vars.space.s4,
+  padding: vars.space.s7,
   borderRadius: vars.radius.card,
   background: vars.elevation.e2.bg,
-  border: `1px solid ${vars.elevation.e2.border}`,
+  border: `${vars.size.hairline} solid ${vars.elevation.e2.border}`,
   boxShadow: vars.elevation.e2.shadow,
 });
 
@@ -194,31 +209,57 @@ export const stateBody = style({ margin: 0, fontSize: vars.type.small.size, line
 
 const shimmer = keyframes({ from: { backgroundPosition: "200% 0" }, to: { backgroundPosition: "-200% 0" } });
 
-export const skeleton = style({ display: "flex", flexDirection: "column", gap: vars.space.s2 });
+export const skeleton = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, width: "100%", minWidth: 0 });
 
 export const skeletonBar = style({
-  height: 14,
+  height: vars.size.skeletonBar,
   borderRadius: vars.radius.pill,
-  background: `linear-gradient(90deg, ${vars.color.s3} 25%, ${vars.color.s4} 50%, ${vars.color.s3} 75%)`,
+  background: `linear-gradient(90deg, ${vars.color.s4} 25%, ${vars.color.s4Hover} 50%, ${vars.color.s4} 75%)`,
   backgroundSize: "200% 100%",
   animation: `${shimmer} ${vars.duration.shimmer} linear infinite`,
   "@media": { "(prefers-reduced-motion: reduce)": { animation: "none" } },
   selectors: { ':root[data-motion="reduced"] &': { animation: "none" } },
 });
 
-export const lane = style({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: vars.space.s2 });
+/** The last bar is shorter, like the end of a paragraph. */
+export const skeletonBarLast = style([skeletonBar, { width: "60%" }]);
+
+export const lane = style({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: vars.space.s3 });
 export const laneItem = style({
   display: "flex",
   alignItems: "center",
-  gap: vars.space.s2,
+  gap: vars.space.s3,
   fontSize: vars.type.small.size,
   color: vars.color.mut,
   selectors: {
-    '&[aria-current="step"]': { color: vars.color.fg, fontWeight: 500 },
+    '&[aria-current="step"]': { color: vars.color.fg, fontWeight: vars.weight.medium },
     '&[data-state="done"]': { color: vars.color.greenText },
   },
 });
-export const glyph = style({ width: 16, textAlign: "center" });
+export const glyph = style({ width: vars.size.glyph, textAlign: "center" });
+/** The next step's empty ring, drawn in CSS ("◌" is not in the bundled Inter subset). */
+export const glyphRing = style([
+  glyph,
+  {
+    selectors: {
+      "&::before": {
+        content: "",
+        display: "inline-block",
+        width: vars.size.dot,
+        height: vars.size.dot,
+        border: `${vars.size.dotLine} solid currentColor`,
+        borderRadius: vars.radius.pill,
+      },
+    },
+  },
+]);
+
+/** Reduced motion's countdown next to the label ("Hold · 0.4 s", DESIGN §7.5). */
+export const holdCount = style({
+  fontSize: vars.type.timer.size,
+  fontWeight: vars.type.timer.weight,
+  fontVariantNumeric: vars.type.timer.numeric,
+});
 
 export const srOnly = style({
   position: "absolute",
@@ -235,11 +276,11 @@ export const chip = style([
   {
     display: "inline-flex",
     alignItems: "center",
-    gap: vars.space.s1,
-    minHeight: 34,
-    padding: `0 ${vars.space.s4}`,
+    gap: vars.space.s2,
+    minHeight: vars.size.chip,
+    padding: `0 ${vars.space.s5}`,
     borderRadius: vars.radius.pill,
-    border: `1px dashed ${vars.color.line2}`,
+    border: `${vars.size.hairline} dashed ${vars.color.line2}`,
     background: "transparent",
     color: vars.color.mut,
     fontFamily: vars.type.chip.family,
@@ -261,24 +302,25 @@ export const pillBase = style({
   display: "inline-flex",
   alignItems: "center",
   gap: vars.space.s1,
-  padding: `${vars.space.s1} ${vars.space.s3}`,
+  padding: `${vars.space.s1} ${vars.space.s4}`,
   borderRadius: vars.radius.pill,
   fontSize: vars.type.chip.size,
   fontWeight: vars.type.chip.weight,
 });
 
-export const note = style({ display: "flex", flexDirection: "column", gap: vars.space.s2, fontSize: vars.type.small.size, color: vars.color.mut });
+export const note = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, fontSize: vars.type.small.size, color: vars.color.mut });
 
 export const link = style({
   alignSelf: "flex-start",
   background: "none",
   border: "none",
   padding: 0,
-  minHeight: 44,
+  minHeight: vars.size.control,
   color: vars.color.blueText,
-  fontSize: vars.type.small.size,
+  fontSize: vars.type.link.size,
+  fontWeight: vars.type.link.weight,
   cursor: "pointer",
   textDecoration: "underline",
-  textUnderlineOffset: 3,
+  textUnderlineOffset: vars.size.underline,
   selectors: { "&:focus-visible": focusRing },
 });

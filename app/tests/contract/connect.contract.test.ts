@@ -59,6 +59,21 @@ describe("Contract A against a live jarvisd", () => {
     expect((err as CoreError).code).toBe("forbidden");
   });
 
+  it("a wrong key reaches no_token promptly, never connected", async () => {
+    const wrong = new WsLink({ url: live().d.url, token: "not-the-key" });
+    const seen: string[] = [];
+    wrong.onState((s) => seen.push(s));
+    const started = Date.now();
+    const err = await wrong.connect().catch((e: unknown) => e);
+    const took = Date.now() - started;
+    wrong.close();
+    expect(err).toBeInstanceOf(CoreError);
+    expect((err as CoreError).code).toBe("no_token");
+    expect(seen).toContain("no_token");
+    expect(seen).not.toContain("connected");
+    expect(took).toBeLessThan(4000);
+  });
+
   it("a malformed frame gets bad_request with id 0", async () => {
     const ws = new WebSocket(`${live().d.url}?token=${encodeURIComponent(live().d.adminToken)}`);
     await new Promise((ok, fail) => {

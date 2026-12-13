@@ -14,6 +14,7 @@ use std::ffi::OsStr;
 use std::sync::Arc;
 
 use tauri::utils::assets::AssetKey;
+use tauri::Manager;
 
 /// The flag that makes the binary check itself and exit without opening a window.
 pub const SELFTEST_FLAG: &str = "--selftest";
@@ -123,13 +124,26 @@ pub fn run_selftest() -> i32 {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     builder(desktop::launch_flags::UiFlags::default())
+        .setup(|app| {
+            manage_link(app);
+            Ok(())
+        })
         .run(context())
         .expect("error while running the Cindro app");
 }
 
+/// The app-wide Contract A link (F04). `Builder::setup` replaces any earlier setup, so every
+/// entry point calls this from its one setup closure.
+fn manage_link(app: &mut tauri::App<tauri::Wry>) {
+    let emitter = Arc::new(link::tauri_cmds::TauriEmitter(app.handle().clone()));
+    app.manage(link::manager::Link::new(
+        emitter,
+        link::manager::LinkOpts::local(),
+    ));
+}
+
 fn builder(flags: desktop::launch_flags::UiFlags) -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
-        .manage(Arc::new(link::tauri_cmds::Link::default()))
         .manage(flags)
         .invoke_handler(tauri::generate_handler![
             link::tauri_cmds::link_connect,
@@ -198,6 +212,7 @@ where
     let first = flags.forward_command();
     builder(flags.ui())
         .setup(move |app| {
+            manage_link(app);
             if let Some(listener) = listener {
                 let handle = app.handle().clone();
                 let handler: si::Handler =

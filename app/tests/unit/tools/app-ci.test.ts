@@ -20,7 +20,7 @@ interface Job {
   steps: Step[];
 }
 interface Workflow {
-  on: { push: { branches: string[] } };
+  on: { push: { branches: string[]; paths: string[] }; pull_request: { paths: string[] } };
   concurrency: { group: string };
   env: Record<string, string>;
   jobs: Record<string, Job>;
@@ -91,8 +91,14 @@ describe("supply chain", () => {
 describe("caches", () => {
   it("saves Rust caches only from feat/react-app", () => {
     const rustCaches = allSteps.filter((s) => s.uses?.startsWith("Swatinem/rust-cache@"));
-    expect(rustCaches.length).toBe(4);
+    expect(rustCaches.length).toBe(5);
     for (const s of rustCaches) expect(s.with?.["save-if"]).toBe("${{ github.ref == 'refs/heads/feat/react-app' }}");
+  });
+
+  it("app-contract restores the Rust cache with the same pinned action as app-rust", () => {
+    const cache = (id: string) => steps(id).find((s) => s.uses?.startsWith("Swatinem/rust-cache@"));
+    expect(cache("app-contract")?.uses).toBe(cache("app-rust")?.uses);
+    expect(cache("app-contract")?.with?.workspaces).toBe("app/src-tauri -> target");
   });
 
   it("caches Bun installs keyed on the lockfile", () => {
@@ -107,6 +113,25 @@ describe("caches", () => {
     expect(
       steps("app-e2e-fake").some((s) => s.uses?.startsWith("actions/cache@") && s.with?.path === "~/.cache/ms-playwright"),
     ).toBe(true);
+  });
+});
+
+describe("gates", () => {
+  it("app-lint checks the method inventory against Core", () => {
+    expect(steps("app-lint").some((s) => s.run?.includes("bun tools/method-inventory.ts"))).toBe(true);
+  });
+
+  it("app-rust's clippy also compiles the live contract test", () => {
+    const clippy = steps("app-rust").find((s) => s.run?.includes("cargo clippy"));
+    expect(clippy?.run).toContain("--all-targets");
+    expect(clippy?.run).toContain("--features contract");
+    expect(clippy?.run).toContain("-D warnings");
+  });
+
+  it("a Core or daemon change re-runs the workflow (app-contract builds jarvisd)", () => {
+    for (const paths of [wf.on.push.paths, wf.on.pull_request.paths]) {
+      expect(paths).toEqual(expect.arrayContaining(["app/**", ".github/workflows/app-ci.yml", "daemon/**", "core/**"]));
+    }
   });
 });
 
@@ -169,6 +194,16 @@ describe("live single instance (PLAN F11)", () => {
   });
 
   it("lints the live test too", () => {
-    expect(runs().some((s) => s.run.includes("cargo clippy --all-targets --features desktop-live --locked -- -D warnings"))).toBe(true);
+    expect(runs().some((s) => s.run.includes("cargo clippy --all-targets --features contract,desktop-live --locked -- -D warnings"))).toBe(true);
+  });
+});
+
+describe("generated tokens", () => {
+  it("app-lint fails when src/design/tokens.{ts,css} drift from design/tokens.json", () => {
+    const pkg = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    expect(pkg.scripts["tokens:check"]).toBe("bun design/gen_tokens.ts --check");
+    expect(steps("app-lint").map((s) => s.run)).toContain("bun run tokens:check");
   });
 });

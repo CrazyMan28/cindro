@@ -36,7 +36,7 @@ This document describes how the app in `app/` is built, how it talks to Cindro C
 | Routing | **TanStack Router** (type-safe; memory history in Tauri, browser history in dev) | Overlays are search params, so deep links and back work |
 | Motion | **Motion** (`motion/react`), `LayoutGroup` + `layoutId` | View Transitions API only behind a capability probe |
 | Primitives | **Radix UI** primitives | Dialog, Popover, Tabs, Switch, ToggleGroup, Tooltip, DropdownMenu, ScrollArea, VisuallyHidden |
-| Styling | **vanilla-extract** (zero-runtime, typed) over **CSS custom properties** generated from `design/tokens.json` | Raw hex outside `tokens.css` is a stylelint error |
+| Styling | **vanilla-extract** (zero-runtime, typed) over **CSS custom properties** generated from the app's own `app/design/tokens.json` (B+, Rule 0) | Raw hex outside `tokens.css` is a stylelint error |
 | Icons | **lucide-react** | A fixed glossary in `icons.ts` |
 | Lists | **TanStack Virtual** | The thread, chat list, Activity record |
 | Markdown | `react-markdown` + `remark-gfm` + `rehype-sanitize`; **shiki** lazy-loaded for code | Links open in the system browser |
@@ -58,14 +58,17 @@ app/
   src/
     main.tsx  app.tsx
     design/          tokens.css tokens.ts (generated) theme.css.ts motion.ts
-    face/            Face.tsx faceMath.ts (face-spec → SVG) faceState.ts
+    face/            spec.ts (typed design/face-spec.json, the Rule 0 exception) faceMath.ts (sampler, keyframes)
+                     faceState.ts (Core's ladder mirror, clientFaceState, labels) personality.ts (tempo, tricks,
+                     blink and glance plans) Face.tsx (SVG + Web Animations, FaceHandle) face.css.ts
     protocol/
-      link/          CoreLink.ts (interface) TauriLink.ts WsLink.ts FakeLink.ts
-      contractA/     methods/*.ts (Zod schemas per family) events.ts errors.ts
+      link/          CoreLink.ts (interface + BaseLink) TauriLink.ts WsLink.ts FakeLink.ts
+      contractA/     registry.ts (defineMethod) methods/*.ts (Zod schemas per family) frames.ts
+                     errors.ts events.ts (F06)
       contractC/     capabilities.ts tierGate.ts launcherGrant.ts
       agentPhone/    AgentPhoneClient.ts CorePhoneBridge.ts NativePhoneBridge.ts frames.ts
       frames/        binaryFrame.ts (u32 BE header ≤4096 + JPEG ≤2 MiB)
-      redact.ts  requestId.ts  timeouts.ts
+      redact.ts  requestId.ts  timeouts.ts  backoff.ts
     store/           sessions.ts jobs.ts approvals.ts questions.ts bots.ts devices.ts prefs.ts
                      onboarding.ts proactive.ts inbox.ts phone.ts desktops.ts security.ts connection.ts
                      selectors/activity.ts (selectActivity) clock.ts
@@ -80,12 +83,14 @@ app/
     native/          index.ts (typed wrappers over Tauri commands; no-op fakes in browser/test)
     copy/            strings.ts glossary.ts intents.ts
   src-tauri/
-    Cargo.toml tauri.conf.json capabilities/*.json
+    Cargo.toml build.rs (declares the app's commands) tauri.conf.json capabilities/*.json
     src/
       main.rs lib.rs
-      link/          mod.rs control.rs device.rs handshake.rs backoff.rs outbox.rs subscriptions.rs
-                     frames.rs heartbeat.rs agent_phone.rs
-      config.rs      (admin_token, config.toml ports, remote_server.json)
+      link/          mod.rs control.rs (ControlConn, redact) manager.rs (the app-wide Link,
+                     reconnect loop, Emitter) tauri_cmds.rs (link_connect/call/close) backoff.rs
+                     frames.rs device.rs handshake.rs outbox.rs subscriptions.rs heartbeat.rs
+                     agent_phone.rs
+      config.rs      (admin_token, config.toml ports via the daemon's flat parser, remote_server.json)
       identity.rs    (ed25519 seed in OS keychain; migrates client_identity.key)
       desktop/       single_instance.rs hotkey.rs tray.rs notify.rs layer_shell.rs overlay.rs
                      reduced_motion.rs tailscale.rs judge.rs coding_provider.rs stats.rs mic.rs
@@ -96,18 +101,20 @@ app/
                      (Rust crate + android/ Kotlin; each with instrumented tests)
   tests/
     unit/ (co-located *.test.ts(x) preferred) 
-    contract/        harness/jarvisd.ts harness/mockBrain.ts *.contract.test.ts
+    contract/        harness/jarvisd.ts harness/mockBrain.ts *.contract.test.ts link-conformance.ts
+                     fakeDaemon.ts (FakeCore behind a WebSocket) fakeTauri.ts (FakeCore behind fake IPC)
+    vectors/         frames.json backoff.json (shared by the TS and Rust tests)
     fake-daemon/     server.ts cassettes/*.jsonl recorder.ts
     e2e/             *.spec.ts (Playwright; fake + live projects)
     visual/          *.visual.spec.ts (screenshots)
   tools/
-    method-inventory.ts   (greps daemon dispatch, diffs against FEATURES.md)
+    method-inventory.ts   (checks registry ⊆ Core's dispatch ∪ FEATURES.md Core gaps; CLI exits 1 on drift)
     lint-rules/           eslint-plugin-cindro (no-raw-style-values, empty-state-action, glossary-copy,
                           no-faint-on-raised, no-secret-log, one-primary-per-card, no-raw-ids-in-simple,
                           no-raw-motion-values, no-link-in-components)
 ```
 
-`design/gen_tokens.py` gains `--target web` (writes `app/src/design/tokens.{css,ts}`) and `--check`.
+The app's own generator, `app/design/gen_tokens.ts`, writes `app/src/design/tokens.{css,ts}` from `app/design/tokens.json`; `bun run tokens:check` (`--check`) fails on drift. It never reads the repo-root `design/` folder (Rule 0).
 
 ---
 
@@ -149,7 +156,7 @@ app/
   - `TauriLink` (production) is a thin IPC adapter.
   - `WsLink` (pure TS over `WebSocket`) is used by Vitest contract tests, Playwright and the browser-hosted dev server. It implements Contract A fully. For Contract C it takes an injected `Signer` (a test key).
   - `FakeLink` (in-memory) is for unit and component tests.
-- **Rust link** behaviour (handshake, backoff, outbox, frames) is tested in Rust (`cargo test`), with the same JSON test vectors as the TS suite under `tests/vectors/`.
+- **Rust link** behaviour (handshake, backoff, outbox, frames) is tested in Rust (`cargo test`), with the same JSON test vectors as the TS suite under `tests/vectors/`. The app-wide `Link` (`link/manager.rs`) emits through an `Emitter` trait, so its reconnect loop, generations and window refcount are tested against a local WebSocket server without a Tauri `AppHandle` (`tests/link_state.rs`).
 
 ---
 
@@ -158,33 +165,40 @@ app/
 ### 4.1 `CoreLink` API (TS)
 
 ```ts
-interface CoreLink {
-  state: Readable<LinkState>;   // 'connecting' | 'connected' | 'offline' | 'no_token' | 'blocked' ...
-  call<M extends MethodName>(method: M, params: Params<M>, opts?: CallOpts): Promise<Result<M>>;
-  events(): AsyncIterable<CoreEvent>;              // typed union, includes session.event
-  frames(): AsyncIterable<BinaryFrame>;            // {header, bytes: ArrayBuffer}
-  watchSessions(owner: string, ids: string[]): void; // union → session.subscribe
-  lease(scope: string, kind: 'chat'|'mirror'|'popout', active: boolean): void; // widget.viewing heartbeat
-  send(params: SessionSendParams): OutboxHandle;  // goes through the persisted outbox
-  role: 'admin' | 'client' | 'phone';
-  capabilities: Map<string, 'read'|'action'|'biometric'> | null;
+type LinkState = 'idle' | 'connecting' | 'connected' | 'offline' | 'no_token' | 'blocked';
+
+interface CoreLink {                                   // F04, src/protocol/link/CoreLink.ts
+  readonly state: LinkState;
+  readonly nextRetryAt: number | undefined;            // epoch ms of the next automatic reconnect
+  readonly attempt: number;                            // reconnects scheduled since last connected
+  connect(): Promise<void>;                            // rejects with a CoreError (offline, no_token, no_admin_key…)
+  retryNow(): Promise<void>;                           // "Retry now": reconnect at once, backoff starts over
+  close(): void;
+  call<M extends MethodName>(method: M, params: ParamsOf<M>, opts?: CallOpts): Promise<ResultOf<M>>;
+  callRaw(method: string, params?: Params, opts?: CallOpts): Promise<unknown>;
+  onState(fn): Unsubscribe;  onEvent(fn): Unsubscribe;  onDiagnostic(fn): Unsubscribe;
+  events(): AsyncIterable<CoreEvent>;                  // overflow past 1000 → diagnostic {kind:'dropped'}
+  setRetryDelays(ms: readonly number[]): void;         // in_progress retry pacing
 }
-interface CallOpts { timeoutMs?: number; requestId?: string; secure?: boolean; signal?: AbortSignal }
+interface CallOpts { timeoutMs?: number | null; requestId?: string }
 ```
 
-- **Typing.** `contractA/methods/*.ts` declares each method as `defineMethod('session.send', ParamsSchema, ResultSchema, { timeoutMs, idempotent, hostOnly, tier })`. `MethodName`, `Params<M>` and `Result<M>` derive from that registry. Events are declared the same way in `events.ts`, including every `NormalizedBrainEvent` kind.
-- **Validation.** Dev and test builds parse every result and event with Zod and fail loudly. Release builds skip the parse. Unknown event kinds go to `NoticeCard`, never to a crash.
-- **Correlation.** Responses are matched by `id`, never by order. Each request gets a monotonic id from Rust.
-- **Timeouts.** Default 15 s. Deferred families (`outpost.*`, `proxmox.*`, `proxmoxop.*`) get 300 s. `voice.*` gets 60 s. `desktop.watch` has no timeout (it ends on unwatch). A timeout rejects with `TimeoutError`, but a late response is still delivered to the event log for diagnostics.
-- **Idempotency.** Every mutating call gets `params.request_id` (a UUIDv7, 128 characters or less) unless the method is exempt (FEATURES.md X4). Retries reuse the id. `idempotent_replay:true` is treated as success. `in_progress` waits and retries with the same id (250 ms → 2 s, at most 5 attempts).
-- **Errors** map to `CoreError{code, message, fix?}`. `errors.ts` holds the table from code to plain-words copy and a fix action, for example `independent_authorization_required` → "Set a recovery PIN", or `unavailable` → "Cindro Core is restarting · Retry".
-- **Method inventory check.** `tools/method-inventory.ts` greps the dispatch tables in `daemon/src/ControlServer*.cpp` and `DeviceServer.cpp`. CI fails if the app registry declares a method Core does not handle, unless that method is listed under Core gaps in FEATURES.md.
+Owed by later units (not in F04's interface yet): `frames()` (binary frames, L units), `watchSessions()` and `send()` through the outbox (F06), `lease()` (`widget.viewing`, F12), `role` and `capabilities` (F05), `secure` and `signal` in `CallOpts` (F05/L units).
+
+- **States.** `idle` before `connect()` and after `close()`; `connecting`; `connected` only once Core has answered the first `ping` (Core accepts the WebSocket upgrade before it checks the key and then refuses with close 1008, so an open socket proves nothing); `offline` with `nextRetryAt`/`attempt` while a reconnect is scheduled; `no_token` when the key is refused or missing (no retry); `blocked` (Contract C fp mismatch, F05). TauriLink receives `{state, retryInMs?, attempt?}` on `link://state`, and `link_connect` returns the state it reached.
+- **Typing.** `contractA/registry.ts` holds the table; `contractA/methods/*.ts` declares each method as `defineMethod('session.send', ParamsSchema, ResultSchema, { timeoutMs, mutating, hostOnly })`. `MethodName`, `ParamsOf<M>` and `ResultOf<M>` derive from it by declaration merging. A method exempt from X4 is never `mutating`. Events are declared the same way in `events.ts` (F06), including every `NormalizedBrainEvent` kind.
+- **Validation.** Dev and test builds check params and results with Zod and fail loudly (`ShapeError`). Release builds still `safeParse` every result and log a `shape` diagnostic instead of throwing; nothing is skipped. Unknown event kinds go to `NoticeCard`, never to a crash.
+- **Correlation.** Responses are matched by `id`, never by order. Each request gets a monotonic id from the link that sends it (Rust for TauriLink).
+- **Timeouts.** Default 15 s. Deferred families (`outpost.*`, `proxmox.*`, `proxmoxop.*`) get 300 s. `voice.*` gets 60 s. `desktop.watch` has no timeout (it ends on unwatch). A timeout rejects with `TimeoutError` and the transport forgets the call, but a late response is still reported as a `late` diagnostic.
+- **Idempotency.** Every `mutating` call gets `params.request_id` (a UUIDv7) unless the method is exempt (FEATURES.md X4). A caller's `requestId` longer than 128 characters is refused client-side with `bad_request` (Core silently ignores longer ids). Retries reuse the id. `idempotent_replay:true` is treated as success. `in_progress` waits and retries with the same id (250 ms → 2 s, at most 5 attempts).
+- **Errors** map to `CoreError{code, message, copy}`; every rejection, connect included, is a `CoreError` (`asCoreError`). `copy` is `{what, why, fix}` (DESIGN §5, what `ErrorState` shows): `copy/strings.ts` `errors` has all three for every code, and `errors.ts` maps each to one fix action (Retry, Go back, Open settings, Repair, …). Offline reads "cindro-core isn't reachable · Retry" (X9). Examples: for example `independent_authorization_required` → "Set a recovery PIN", `unavailable` → "Cindro Core is restarting · Retry", `unknown_method` → "This app is newer than your Cindro Core · Update Cindro Core". `forbidden` reads "This app needs Cindro's admin key · Repair" for the admin app and "This device can't do that" for a client role (`errorCopy(code, {role})`).
+- **Method inventory check.** `tools/method-inventory.ts` greps the dispatch tables in `daemon/src/ControlServer*.cpp` and `DeviceServer.cpp` and checks that the app registry ⊆ Core's methods ∪ the Core gaps in FEATURES.md. `bun tools/method-inventory.ts` exits 1 and names the drift; `app-lint` runs it.
 
 ### 4.2 Contract A (local admin, desktop)
 
 - **Config dir:** `$JARVIS_CONFIG_DIR`, else `$HOME/.config/jarvis`. The same rule applies on Windows (`%USERPROFILE%\.config\jarvis`), never `%APPDATA%`.
 - **Token:** `admin/admin_token`, falling back to `control_token` only when the daemon is pre-E44 and the admin token is missing. The engine token gets `forbidden` for almost everything, so the UI then shows "This app needs Cindro's admin key" with a Repair action. The token is read in Rust only.
-- **Port:** `config.toml [ports] control` (default 8795). Rust watches `config.toml` and `admin_token` and reconnects when they change.
+- **Port:** `config.toml` `[ports] control` or top-level `control_port` (default 8795), read with the daemon's own flat line parser (`Config::parseToml`): quoted values, inline comments and lines that are not valid TOML elsewhere in the file never break it, and the last value wins. Rust watches `config.toml` and `admin_token` and reconnects when they change.
 - **On connect** (in order; TS `connection` slice drives it):
   1. `ping`.
   2. `ui.prefs.get`, `ui.manifest.get`.
@@ -195,7 +209,9 @@ interface CallOpts { timeoutMs?: number; requestId?: string; secure?: boolean; s
   7. `events.since{gseq}` for global topics.
   8. Flush the outbox.
   9. `agent_desktop.info`.
-- **Backoff:** 1 s doubling to 30 s with ±20% jitter. Never reopen a socket that is still connecting. "Retry now" resets the backoff.
+- **Backoff:** 1 s doubling to 30 s with ±20% jitter. Never reopen a socket that is still connecting (Rust serialises opens; WsLink dedupes `connect()`). "Retry now" resets the backoff and, in Rust, wakes the running loop. `close()` bumps a generation, so a retry timer, a sleeping loop or an in-flight connect from before it is a no-op and never reports `connected`.
+- **One link, many windows.** Each window holds the Rust link by its label (`link_connect`); `link_close` from one window releases only its hold, and the last one closes the socket. Every close emits `idle`.
+- **A refused key.** jarvisd before PR #854 sends close 1008 but keeps the TCP connection, so a browser-style client sits in `CLOSING` and never fires `close`. WsLink therefore treats a socket that closes during the ping handshake as a refused key, and a call that finds the socket `CLOSING` as a drop. Rust (tokio-tungstenite) reads the 1008 frame directly.
 - **Local-only file buses** (questions dir, `widgets.jsonl`, `agent_pointer.jsonl`) are read in Rust only when the link is local, and are surfaced as synthetic events with the same shape as their WS equivalents. In remote mode the WS events are the only source.
 
 ### 4.3 Contract C (Android phone, remote desktop client)
@@ -240,7 +256,8 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
 
 ### 4.7 Redaction and logging
 
-- All logging goes through `redact.ts` and Rust `redact.rs`. These mask `token`, `b64`, `audio_b64`, `data_b64`, `sig`, `proof`, `recovery_pin`, `api_key` and any param of a `secure:true` call.
+- All logging goes through `redact.ts` and Rust `link::control::redact` (there is no `redact.rs`). These mask `token`, `b64`, `audio_b64`, `data_b64`, `sig`, `proof`, `recovery_pin`, `api_key` and any param of a `secure:true` call.
+- A frame that is not Contract A is logged as a `bad_frame` diagnostic: its redacted JSON (first 200 characters), or only its byte length when it is not JSON.
 - The fake-daemon recorder uses the same redactor, so cassettes never contain secrets.
 
 ---
@@ -399,7 +416,7 @@ Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` 
 - **Markdown** is sanitized (`rehype-sanitize` with a strict schema). The daemon's QR SVG is sanitized with DOMPurify's SVG profile before rendering.
 - **Approvals** are never optimistic. Proofs are signed only in native code. The JS layer never sees key material.
 - **Host-only methods** are hidden for remote roles, and the server still enforces them.
-- **Tauri capabilities** are least privilege per window. The `shell` plugin is not enabled; process spawning happens only in the named Rust modules with allow-listed arguments.
+- **Tauri capabilities** are least privilege per window. `build.rs` declares the app's own commands (`AppManifest::commands`: `link_connect`, `link_call`, `link_close`), so each needs an explicit `allow-…` grant in `capabilities/main.json`; `tests/capabilities.rs` checks both. The `shell` plugin is not enabled; process spawning happens only in the named Rust modules with allow-listed arguments.
 
 ---
 
@@ -418,19 +435,21 @@ Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` 
 | Fake daemon | Node WS server replaying **recorded cassettes** | Deterministic flows for e2e and visual tests. Cassettes are **recorded from the real daemon** by the contract harness (`--record`) and redacted; nightly re-record plus diff flags protocol drift | Every PR |
 | E2E (fake) | **Playwright** (Chromium, WebKit as the WebKitGTK proxy) against the Vite app + fake daemon | Every DESIGN.md §10 flow and every screen's empty, error and offline state | Every PR |
 | **E2E (live)** | Playwright against the app + **real jarvisd** (+ mock brain) | The same specs tagged `@live`: send → stream → final; Stop → Stopped; approval request → respond with recovery PIN; question answer; job lifecycle; settings `needs_approval` path; pairing a fake phone via the Rust contract helper; reconnect with `since_seq` replay | Every PR (Linux), nightly (Windows) |
-| Visual | Playwright `toHaveScreenshot` | Every screen × {dark, light} × {390×844 compact, 1280×800 expanded, 1440×900 large} × {normal, reduced motion}; frozen clock and seeded faces; bundled fonts | Every PR; baselines updated only with reviewer approval |
+| Visual | Playwright `toHaveScreenshot` | Every screen × {dark, light} × {412×915 phone, 1280×800 desktop} (ui/MOTION.md §6.4) × {normal, reduced motion}; frozen clock and seeded faces; bundled fonts | Every PR; baselines updated only with reviewer approval |
 | Desktop shell | `tauri-driver` (WebDriver) on Linux (Xvfb + a headless wlroots compositor for layer-shell) and Windows | Launch, token read, connect to live jarvisd, `--selftest` exit 0, `--shot`, single instance (`--toggle`, pipe `present`), Dock surface created, overlay click-through flag set | PR (Linux), nightly (Windows) |
 | Android | Gradle `connectedAndroidTest` on an emulator (API 34, Google APIs) + Robolectric for pure-JVM pieces | Plugin tests (§8 table); a live handshake against jarvisd reachable at `10.0.2.2`; biometric via `adb emu finger touch` | Nightly + on plugin changes |
 | Live smoke scripts | The repo's existing `scripts/*.py` style | `app_live_smoke.py`: starts jarvisd, runs the built app with `--selftest --log-ui`, asserts `uistate:` lines for connect / chat / approval | Pre-merge on the self-hosted runner |
-| Lint | ESLint + `eslint-plugin-cindro`, stylelint, `tsc -b`, `gen_tokens.py --check`, `tools/method-inventory.ts` | Glossary copy, EmptyState/ErrorState require an action, no `faint` on s3/s4, no secret logging, one primary per card, no raw ids in Simple, no raw hex or durations | Every push |
+| Lint | ESLint + `eslint-plugin-cindro`, stylelint, `tsc -b`, `bun run tokens:check`, `tools/method-inventory.ts` | Glossary copy, EmptyState/ErrorState require an action, no `faint` on s3/s4, no secret logging, one primary per card, no raw ids in Simple, no raw hex or durations | Every push |
 | a11y | `@axe-core/playwright` per screen + keyboard-only specs | Zero serious violations; focus order snapshots | Every PR |
 
 ### 10.2 The live jarvisd harness (`tests/contract/harness/jarvisd.ts`)
 
-1. Create a temp dir and set `HOME`, `JARVIS_CONFIG_DIR` and `JARVIS_DATA_DIR` inside it.
-2. Write `config.toml` with free ports for `[ports]` control and device. Unit F07 verifies the key names against `core/` config parsing.
-3. Spawn `build/daemon/jarvisd` with `JARVIS_DEVICE_HEARTBEAT_MS=1000` for fast liveness tests.
-4. Wait for `admin/admin_token` and a successful `ping`.
+F04 built the harness; F07 extends it (mock brain, cassettes). The Rust twin lives in `src-tauri/tests/contract.rs` until F07 folds it in.
+
+1. Create a temp dir, set `HOME` and `XDG_RUNTIME_DIR` inside it, and drop every inherited `JARVIS_*`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `PYTHONPATH` (the config dir is then `<home>/.config/jarvis`).
+2. Write `config.toml` with free ports for `[ports]` control and device.
+3. Spawn `$JARVISD` (required; default `build/daemon/jarvisd`) with `JARVIS_DEVICE_HEARTBEAT_MS=1000` for fast liveness tests, its output going to `<home>/jarvisd.log`.
+4. Wait up to 45 s for both `admin/admin_token` and `control_token` to exist (the log is printed if they do not), then connect, retrying until the first `ping` succeeds. Every live call has a timeout.
 5. **Brain for deterministic turns:** start `mockBrain.ts`, a local OpenAI-compatible HTTP server with scripted streams (text, tool calls, `start_job`, `ask_user`, approval-triggering commands). Configure the API brain's base URL to it.
    - Unit F07 must confirm that ApiBrain accepts a custom base URL. If it cannot, F07 adds a **test-only scripted brain** behind an env flag in a separate Core PR, with its own ctest, and production behaviour unchanged.
 6. Tear down with SIGTERM, then remove the dir. On failure, logs are attached to the CI artifact.
@@ -474,10 +493,10 @@ These follow the repo's flow: work on `dev` → `qa` → PR to `main`. Full gate
 
 | Job | Runner | Steps |
 |---|---|---|
-| `app-lint` | ubuntu | `bun install --frozen-lockfile`, eslint, stylelint, `tsc -b` (app and node projects), `python3 design/gen_tokens.py --check`, `bun tools/method-inventory.ts` |
+| `app-lint` | ubuntu | `bun install --frozen-lockfile`, eslint, stylelint, `tsc -b` (app and node projects), `bun run tokens:check`, `bun tools/method-inventory.ts` |
 | `app-unit` | ubuntu | `vitest run --project unit --project component --coverage` |
-| `app-rust` | ubuntu + windows | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` |
-| `app-contract` | the Linux CI image (Qt + C++ toolchain) | Build `jarvisd` (`cmake -S . -B build -G Ninja && ninja -C build jarvisd`), then `vitest run --project contract` and `cargo test --test contract` |
+| `app-rust` | ubuntu + windows | `cargo fmt --check`, `cargo clippy --all-targets --features contract -D warnings` (compiles the live test too), `cargo test` |
+| `app-contract` | ubuntu runner, `fedora:44` container (the packages linux-ci installs) | Build `jarvisd` (`cmake -S . -B build -G Ninja`, `cmake --build build --target jarvisd`), then `bun run test:contract` and `cargo test --locked --features contract --test contract`, both with `JARVISD` set; Rust cache restored like `app-rust`. `app-ci` also runs on `daemon/**` and `core/**` changes for this job. |
 | `app-e2e-fake` | ubuntu | Playwright (chromium, webkit) against the fake daemon |
 | `app-e2e-live` | the Linux CI image | Playwright `@live` against the built jarvisd + mock brain |
 | `app-visual` | ubuntu (pinned fonts and image) | Playwright screenshots; artifacts on diff |
