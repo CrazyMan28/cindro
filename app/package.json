@@ -14,7 +14,7 @@
     "lint:es": "eslint . --max-warnings 0",
     "lint:style": "stylelint \"src/**/*.css\" --allow-empty-input",
     "tokens:check": "bun design/gen_tokens.ts --check",
-    "lint:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings",
+    "lint:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features contract --locked -- -D warnings",
     "typecheck": "tsc -b",
     "test:unit": "vitest run --project unit --project component --coverage",
     "test:contract": "vitest run --project contract --passWithNoTests",

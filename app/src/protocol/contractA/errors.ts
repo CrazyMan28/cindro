@@ -8,11 +8,15 @@ export type FixAction =
   | "refresh"
   | "confirm"
   | "recovery_pin.set"
-  | "emergency.resume";
+  | "emergency.resume"
+  | "go_back"
+  | "open_settings";
 
+/** What happened, why, and the one fix (DESIGN §5; `ErrorState` takes these). */
 export interface ErrorCopy {
-  title: string;
-  fix?: { label: string; action: FixAction };
+  what: string;
+  why: string;
+  fix: { label: string; action: FixAction };
 }
 
 /** Every code Core sends (FEATURES X3). */
@@ -23,8 +27,17 @@ export const KNOWN_CODES = [
 ] as const;
 export type KnownCode = (typeof KNOWN_CODES)[number];
 
-const ACTIONS: Partial<Record<keyof typeof words, FixAction>> = {
+const ACTIONS: Record<keyof typeof words, FixAction> = {
   forbidden: "repair_admin_key",
+  forbidden_client: "go_back",
+  bad_request: "go_back",
+  not_found: "go_back",
+  no_session: "go_back",
+  in_progress: "retry",
+  locked_out: "retry",
+  channel_not_allowed: "open_settings",
+  no_token: "repair_admin_key",
+  no_admin_key: "repair_admin_key",
   unknown_method: "update_core",
   unavailable: "retry",
   stale: "refresh",
@@ -41,11 +54,16 @@ const ACTIONS: Partial<Record<keyof typeof words, FixAction>> = {
 
 const isWord = (code: string): code is keyof typeof words => Object.hasOwn(words, code);
 
-export function errorCopy(code: string): ErrorCopy {
-  const key = isWord(code) ? code : "unknown";
-  const w: { title: string; fix?: string } = words[key];
-  const action = ACTIONS[key];
-  return w.fix && action ? { title: w.title, fix: { label: w.fix, action } } : { title: w.title };
+export interface CopyOpts {
+  /** Who is asking: `forbidden` means a missing admin key only for the admin app. */
+  role?: "admin" | "client";
+}
+
+export function errorCopy(code: string, opts: CopyOpts = {}): ErrorCopy {
+  const named = code === "forbidden" && opts.role === "client" ? "forbidden_client" : code;
+  const key = isWord(named) ? named : "unknown";
+  const w: { what: string; why: string; fix: string } = words[key];
+  return { what: w.what, why: w.why, fix: { label: w.fix, action: ACTIONS[key] } };
 }
 
 /** An error reply from Core: `{code, message}` plus the plain words to show. */

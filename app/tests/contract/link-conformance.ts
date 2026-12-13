@@ -14,6 +14,13 @@ export interface Harness {
 }
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+async function until(ok: () => boolean, ms = 3000) {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > end) throw new Error("condition not met in time");
+    await tick(10);
+  }
+}
 const QUICK = [5, 10, 20, 40];
 
 export function linkConformance(name: string, make: () => Promise<Harness>) {
@@ -127,6 +134,49 @@ export function linkConformance(name: string, make: () => Promise<Harness>) {
       const err = await h.link.callRaw("ping", {}).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(OfflineError);
       expect(h.core.seen("ping")).toHaveLength(0);
+    });
+
+    it("a refused key rejects connect with a CoreError and leaves the link in no_token", async () => {
+      h = await make();
+      const seen: string[] = [];
+      h.link.onState((s) => seen.push(s));
+      h.core.refuseKeys();
+      const err = await h.link.connect().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(CoreError);
+      expect((err as CoreError).code).toBe("no_token");
+      expect(h.link.state).toBe("no_token");
+      expect(seen).not.toContain("connected");
+    });
+
+    it("after a drop it says when it retries; retryNow reconnects at once and resets the count", async () => {
+      const { link, core } = await open();
+      expect(link.attempt).toBe(0);
+      expect(link.nextRetryAt).toBeUndefined();
+      core.drop();
+      await until(() => link.state === "offline");
+      expect(link.attempt).toBe(1);
+      expect(link.nextRetryAt).toBeGreaterThan(Date.now());
+      await link.retryNow();
+      expect(link.state).toBe("connected");
+      expect(link.attempt).toBe(0);
+      expect(link.nextRetryAt).toBeUndefined();
+    });
+
+    it("events() is done once returned, even for a later next()", async () => {
+      const { link } = await open();
+      const it = link.events()[Symbol.asyncIterator]();
+      await it.return?.();
+      await expect(it.next()).resolves.toEqual({ done: true, value: undefined });
+    });
+
+    it("refuses a request_id longer than Core accepts (128), without sending it", async () => {
+      const { link, core } = await open();
+      core.handle("make", () => ({ ok: true }));
+      const err = await link.callRaw("make", {}, { requestId: "x".repeat(129) }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(CoreError);
+      expect((err as CoreError).code).toBe("bad_request");
+      expect(core.seen("make")).toHaveLength(0);
+      await expect(link.callRaw("make", {}, { requestId: "y".repeat(128) })).resolves.toEqual({ ok: true });
     });
 
     it("rejects pending calls when the connection drops", async () => {

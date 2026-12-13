@@ -2,7 +2,7 @@
 # Job ids follow app/docs/ARCHITECTURE.md §12.
 #
 # Fast gates (pushes to feat/react-app, PRs that touch app/, manual runs):
-#   app-lint      eslint, stylelint, tsc -b, generated tokens up to date
+#   app-lint      eslint, stylelint, tsc -b, generated tokens up to date, the method inventory
 #   app-unit      Vitest (unit + component projects) with the coverage floor
 #   app-e2e-fake  Playwright smoke against the built app (vite preview, production CSP)
 #   app-rust      cargo fmt --check, clippy -D warnings, cargo test (Linux and Windows)
@@ -23,9 +23,10 @@ name: app-ci
 on:
   push:
     branches: ["feat/react-app"]
-    paths: ["app/**", ".github/workflows/app-ci.yml"]
+    # daemon/** and core/**: app-contract builds jarvisd from the commit, so a Core change re-runs it.
+    paths: ["app/**", ".github/workflows/app-ci.yml", "daemon/**", "core/**"]
   pull_request:
-    paths: ["app/**", ".github/workflows/app-ci.yml"]
+    paths: ["app/**", ".github/workflows/app-ci.yml", "daemon/**", "core/**"]
   workflow_dispatch:
 
 permissions:
@@ -71,6 +72,8 @@ jobs:
       - run: bun run lint
       - run: bun run typecheck
       - run: bun run tokens:check
+      # Every method the app declares is one Core handles or a listed Core gap (ARCHITECTURE 4.1).
+      - run: bun tools/method-inventory.ts
 
   app-unit:
     name: app-unit
@@ -186,7 +189,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: cargo clippy
         working-directory: app/src-tauri
-        run: cargo clippy --all-targets --locked -- -D warnings
+        # --features contract also compiles tests/contract.rs, which only app-contract runs.
+        run: cargo clippy --all-targets --features contract --locked -- -D warnings
       - name: cargo test
         working-directory: app/src-tauri
         run: cargo test --locked
@@ -235,6 +239,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app/src-tauri -> target
+          # PRs restore the base branch's cache but do not save their own (several GB each).
+          save-if: ${{ github.ref == 'refs/heads/feat/react-app' }}
       - name: Contract tests (Rust link against jarvisd)
         working-directory: app/src-tauri
         run: JARVISD="$GITHUB_WORKSPACE/build/daemon/jarvisd" cargo test --locked --features contract --test contract

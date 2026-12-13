@@ -107,6 +107,49 @@ fn control_port_from_config_toml() {
     assert_eq!(config::control_port("[ports]\ncontrol = 0\n"), 8795);
 }
 
+/// The daemon's flat line parser (core/src/Config.cpp `Config::parseToml`), not strict TOML.
+#[test]
+fn control_port_follows_the_daemons_parser() {
+    let cases: &[(&str, &str, u16)] = &[
+        ("top-level control_port", "control_port = 9200\n", 9200),
+        ("dotted ports.control", "ports.control = 9201\n", 9201),
+        ("quoted value", "[ports]\ncontrol = \"9202\"\n", 9202),
+        ("single quotes", "[ports]\ncontrol = '9203'\n", 9203),
+        ("inline comment", "[ports]\ncontrol = 9204 # moved\n", 9204),
+        (
+            "invalid TOML elsewhere",
+            "name = my laptop\npath = C:\\Users\\a\\x\"y\nbroken [\n[ports]\ncontrol = 9205\n",
+            9205,
+        ),
+        (
+            "the last value wins",
+            "control_port = 9100\n[ports]\ncontrol = 9206\n",
+            9206,
+        ),
+        (
+            "control_port inside another section",
+            "[x]\ncontrol_port = 9207\n",
+            8795,
+        ),
+        (
+            "the device port is not it",
+            "[ports]\ndevice = 9208\n",
+            8795,
+        ),
+        ("out of range", "[ports]\ncontrol = 70000\n", 8795),
+        ("not a number", "[ports]\ncontrol = abc\n", 8795),
+        ("CRLF line ends", "[ports]\r\ncontrol = 9209\r\n", 9209),
+        (
+            "a commented-out line",
+            "[ports]\n# control = 1\ncontrol = 9210\n",
+            9210,
+        ),
+    ];
+    for (name, text, want) in cases {
+        assert_eq!(config::control_port(text), *want, "{name}");
+    }
+}
+
 fn tmp() -> PathBuf {
     let d = std::env::temp_dir().join(format!(
         "cindro-cfg-{}-{}",
@@ -317,11 +360,14 @@ async fn a_1008_unauthorized_close_is_unauthorized_and_other_1008s_keep_their_re
 #[test]
 fn the_control_link_shows_no_token_after_a_1008_and_reconnects_otherwise() {
     use cindro_sidebar_lib::link::control::CloseReason;
-    use cindro_sidebar_lib::link::tauri_cmds::state_after_close;
-    assert_eq!(state_after_close(&CloseReason::Unauthorized), "no_token");
+    use cindro_sidebar_lib::link::manager::{state_after_close, LinkState};
+    assert_eq!(
+        state_after_close(&CloseReason::Unauthorized),
+        LinkState::NoToken
+    );
     assert_eq!(
         state_after_close(&CloseReason::Policy("loopback only".into())),
-        "no_token"
+        LinkState::NoToken
     );
-    assert_eq!(state_after_close(&CloseReason::Lost), "offline");
+    assert_eq!(state_after_close(&CloseReason::Lost), LinkState::Offline);
 }
