@@ -13,7 +13,7 @@
 //!   events.since, then flushes the outbox; seen session.events are dropped before any window
 //!   hears them, and session.replayed carries how many new events came back.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, Notify};
 
 use super::backoff::control_delay_ms;
 use super::control::{CallError, CloseReason, ControlConn};
+use super::frames::{split_binary, BinaryKind};
 use super::outbox::{Outbox, OutboxItem, OutboxMessage, SendClass};
 use super::resume::{events_since, subscribe_params, ReplayCounter, Verdict};
 use super::subscriptions::Subscriptions;
@@ -153,6 +154,9 @@ pub trait Emitter: Send + Sync + 'static {
     fn event(&self, ev: &Value);
     /// The outbox changed: every item still waiting, for every window (`link://outbox`).
     fn outbox(&self, _items: &[OutboxItem]) {}
+    /// F12: one binary frame, unchanged. `to` is the window that watched it, or `None` for
+    /// every window that asked for frames (the legacy `mirror.frame`).
+    fn frame(&self, _to: Option<&str>, _bytes: &[u8]) {}
 }
 
 /// What `send` did with a message: Core took it, or it waits for the next connect.
@@ -281,6 +285,9 @@ pub struct Link {
     resume_done: Notify,
     /// A flush stopped on a retryable code: the connection's re-flush loop tries again later.
     reflush: Notify,
+    /// F12: which window made each desktop watch (`watch_id` → window label). Core's watches
+    /// belong to the socket, so a new connection starts empty.
+    watch_owners: Mutex<HashMap<String, String>>,
 }
 
 impl Link {
@@ -305,6 +312,7 @@ impl Link {
             flushing: tokio::sync::Mutex::new(()),
             resume_done: Notify::new(),
             reflush: Notify::new(),
+            watch_owners: Mutex::new(HashMap::new()),
             emitter,
             opts,
             shared: Mutex::new(Shared {
@@ -373,8 +381,58 @@ impl Link {
         Ok(conn.call(method, params, None).await?)
     }
 
+    /// `call` on behalf of window `holder`: a `desktop.watch` it makes sends its frames to it,
+    /// until its `desktop.unwatch` or its close (F12).
+    pub async fn call_from(
+        &self,
+        holder: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, LinkErr> {
+        let unwatched = (method == "desktop.unwatch")
+            .then(|| params["watch_id"].as_str().map(str::to_string))
+            .flatten();
+        let result = self.call(method, params).await?;
+        let mut owners = self.owners();
+        if method == "desktop.watch" {
+            if let Some(id) = result["watch_id"].as_str() {
+                owners.insert(id.to_string(), holder.to_string());
+            }
+        }
+        if let Some(id) = unwatched {
+            owners.remove(&id);
+        }
+        Ok(result)
+    }
+
+    fn owners(&self) -> MutexGuard<'_, HashMap<String, String>> {
+        self.watch_owners.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Hands each good binary frame to the window it is for, while this generation lives.
+    async fn forward_frames(self: Arc<Self>, mut frames: mpsc::Receiver<Vec<u8>>, gen: u64) {
+        while let Some(bytes) = frames.recv().await {
+            if self.gen() != gen {
+                break;
+            }
+            let Ok(frame) = split_binary(&bytes) else {
+                continue;
+            };
+            match frame.kind {
+                BinaryKind::Desktop { watch_id, .. } => {
+                    let to = self.owners().get(&watch_id).cloned();
+                    if let Some(label) = to {
+                        self.emitter.frame(Some(&label), &bytes);
+                    }
+                }
+                BinaryKind::Mirror { .. } => self.emitter.frame(None, &bytes),
+            }
+        }
+    }
+
     /// Window `holder` lets go. The last one closes the link and every window hears `idle`.
     pub async fn close(self: &Arc<Self>, holder: &str) {
+        self.owners().retain(|_, label| label != holder);
         let changed = self.res().subs.drop_holder(holder);
         let others = {
             let mut s = self.lock();
@@ -452,6 +510,10 @@ impl Link {
             }
             s.conn = Some(conn.clone());
             s.attempt = 0;
+        }
+        self.owners().clear();
+        if let Some(frames) = conn.frames() {
+            tokio::spawn(Arc::clone(self).forward_frames(frames, gen));
         }
         self.emit(LinkState::Connected);
         tokio::spawn(Arc::clone(self).pump(conn.clone(), events, gen));

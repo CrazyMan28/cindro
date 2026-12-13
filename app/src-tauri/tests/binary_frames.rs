@@ -51,7 +51,9 @@ fn case_bytes(c: &Value) -> Vec<u8> {
             .collect();
     }
     let head = header_text(c).into_bytes();
-    let len = c["headerLen"].as_u64().map_or(head.len() as u32, |n| n as u32);
+    let len = c["headerLen"]
+        .as_u64()
+        .map_or(head.len() as u32, |n| n as u32);
     let mut out = len.to_be_bytes().to_vec();
     out.extend_from_slice(&head);
     out.extend(fake_jpeg(c["imageLen"].as_u64().unwrap_or(0) as usize));

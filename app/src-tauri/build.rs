@@ -13,6 +13,7 @@ fn main() {
             "link_outbox",
             "link_outbox_retry",
             "link_outbox_discard",
+            "link_frames",
             "device_pair",
             "device_connect",
             "device_call",

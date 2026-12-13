@@ -136,6 +136,7 @@ pub fn run() {
                 outbox,
             ));
             app.manage(Arc::new(link::device_cmds::DeviceLink::default()));
+            app.manage(Arc::new(link::tauri_cmds::FrameChannels::default()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -147,6 +148,7 @@ pub fn run() {
             link::tauri_cmds::link_outbox,
             link::tauri_cmds::link_outbox_retry,
             link::tauri_cmds::link_outbox_discard,
+            link::tauri_cmds::link_frames,
             link::device_cmds::device_pair,
             link::device_cmds::device_connect,
             link::device_cmds::device_call,

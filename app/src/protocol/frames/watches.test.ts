@@ -162,7 +162,7 @@ describe("desktop watches", () => {
     await flush();
     expect(a.errors).toHaveLength(1);
     expect(a.errors[0]).toBeInstanceOf(CoreError);
-    expect(a.errors[0]!.code).toBe("no_agent_desktop");
+    expect(a.errors[0]?.code).toBe("no_agent_desktop");
     await vi.advanceTimersByTimeAsync(6100);
     expect(t.watched()).toHaveLength(2);
   });

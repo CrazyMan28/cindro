@@ -66,11 +66,11 @@ describe("desktop watching against live jarvisd", () => {
       }
     };
     await until(() => watches.watchIds().length === 1);
-    const [id] = watches.watchIds();
+    const [id = ""] = watches.watchIds();
     off1();
     off2();
     await until(() => watches.watchIds().length === 0);
-    await expect(link.call("desktop.unwatch", { watch_id: id! })).resolves.toEqual({ removed: false });
+    await expect(link.call("desktop.unwatch", { watch_id: id })).resolves.toEqual({ removed: false });
     watches.dispose();
   });
 

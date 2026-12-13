@@ -30,7 +30,11 @@ function setup(refuse?: string) {
   return { core, link, services, frame };
 }
 
-const bitmap = () => ({ width: 2, height: 2, close: vi.fn() }) as unknown as ImageBitmap & { close: ReturnType<typeof vi.fn> };
+function bitmap(): { bmp: ImageBitmap; closed: ReturnType<typeof vi.fn> } {
+  const closed = vi.fn();
+  const bmp: unknown = { width: 2, height: 2, close: closed };
+  return { bmp: bmp as ImageBitmap, closed };
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -46,7 +50,7 @@ describe("useDesktopFrames", () => {
     const t = setup();
     await t.link.connect();
     const b = bitmap();
-    const decode = vi.fn(() => Promise.resolve(b));
+    const decode = vi.fn(() => Promise.resolve(b.bmp));
     const { getByTestId, unmount } = render(
       <ServicesContext.Provider value={t.services}><CanvasPortalProvider><Probe decode={decode} /></CanvasPortalProvider></ServicesContext.Provider>,
     );
@@ -56,7 +60,7 @@ describe("useDesktopFrames", () => {
     await flush();
     expect(getByTestId("state").textContent).toBe("live");
     expect(decode).toHaveBeenCalledOnce();
-    expect(b.close).toHaveBeenCalledOnce();
+    expect(b.closed).toHaveBeenCalledOnce();
     unmount();
     await flush();
     expect(t.core.seen("desktop.unwatch")).toEqual([{ watch_id: "w1" }]);
@@ -73,9 +77,9 @@ describe("useDesktopFrames", () => {
     await flush();
     expect(decode).toHaveBeenCalledTimes(1);
     const first = bitmap();
-    await act(async () => { gates[0]!(first); await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { gates[0]?.(first.bmp); await vi.advanceTimersByTimeAsync(0); });
     expect(decode).toHaveBeenCalledTimes(2);
-    expect(first.close).toHaveBeenCalledOnce();
+    expect(first.closed).toHaveBeenCalledOnce();
   });
 
   it("says why there is no picture", async () => {

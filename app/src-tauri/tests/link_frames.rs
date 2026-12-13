@@ -46,7 +46,9 @@ async fn core() -> String {
                         "desktop.unwatch" => json!({"removed": true}),
                         "test.push" => {
                             let bytes = match p["session_id"].as_str() {
-                                Some(sid) => frame(json!({"t":"mirror.frame","session_id":sid,"ts":1}), 8),
+                                Some(sid) => {
+                                    frame(json!({"t":"mirror.frame","session_id":sid,"ts":1}), 8)
+                                }
                                 None => frame(
                                     json!({"t":"desktop.frame","watch_id":p["watch_id"],"desk_id":"d"}),
                                     8,
@@ -86,7 +88,12 @@ impl Emitter for Rec {
 
 impl Rec {
     fn targets(&self) -> Vec<Option<String>> {
-        self.frames.lock().unwrap().iter().map(|(t, _)| t.clone()).collect()
+        self.frames
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(t, _)| t.clone())
+            .collect()
     }
 }
 
@@ -116,14 +123,31 @@ async fn desktop_frames_go_to_the_window_that_watched_and_mirror_frames_to_all()
     link.connect("main").await.unwrap();
     link.connect("popout").await.unwrap();
 
-    let w1 = link.call_from("main", "desktop.watch", json!({"session_id":"s1"})).await.unwrap();
-    let w2 = link.call_from("popout", "desktop.watch", json!({"session_id":"s1"})).await.unwrap();
-    assert_eq!((w1["watch_id"].as_str(), w2["watch_id"].as_str()), (Some("w1"), Some("w2")));
+    let w1 = link
+        .call_from("main", "desktop.watch", json!({"session_id":"s1"}))
+        .await
+        .unwrap();
+    let w2 = link
+        .call_from("popout", "desktop.watch", json!({"session_id":"s1"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        (w1["watch_id"].as_str(), w2["watch_id"].as_str()),
+        (Some("w1"), Some("w2"))
+    );
 
-    link.call("test.push", json!({"watch_id":"w1"})).await.unwrap();
-    link.call("test.push", json!({"watch_id":"w2"})).await.unwrap();
-    link.call("test.push", json!({"watch_id":"nobody"})).await.unwrap();
-    link.call("test.push", json!({"session_id":"s1"})).await.unwrap();
+    link.call("test.push", json!({"watch_id":"w1"}))
+        .await
+        .unwrap();
+    link.call("test.push", json!({"watch_id":"w2"}))
+        .await
+        .unwrap();
+    link.call("test.push", json!({"watch_id":"nobody"}))
+        .await
+        .unwrap();
+    link.call("test.push", json!({"session_id":"s1"}))
+        .await
+        .unwrap();
     until("three frames", || rec.targets().len() == 3).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
@@ -133,17 +157,31 @@ async fn desktop_frames_go_to_the_window_that_watched_and_mirror_frames_to_all()
     );
 
     // Unwatch forgets the owner; so does the window's close.
-    link.call_from("main", "desktop.unwatch", json!({"watch_id":"w1"})).await.unwrap();
+    link.call_from("main", "desktop.unwatch", json!({"watch_id":"w1"}))
+        .await
+        .unwrap();
     link.close("popout").await;
-    link.call("test.push", json!({"watch_id":"w1"})).await.unwrap();
-    link.call("test.push", json!({"watch_id":"w2"})).await.unwrap();
-    link.call("test.push", json!({"session_id":"s1"})).await.unwrap();
+    link.call("test.push", json!({"watch_id":"w1"}))
+        .await
+        .unwrap();
+    link.call("test.push", json!({"watch_id":"w2"}))
+        .await
+        .unwrap();
+    link.call("test.push", json!({"session_id":"s1"}))
+        .await
+        .unwrap();
     until("the mirror frame", || rec.targets().len() == 4).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(rec.targets().len(), 4);
     assert_eq!(rec.targets()[3], None);
     // The bytes are passed on unchanged.
     let (_, bytes) = rec.frames.lock().unwrap()[0].clone();
-    assert_eq!(bytes, frame(json!({"t":"desktop.frame","watch_id":"w1","desk_id":"d"}), 8));
+    assert_eq!(
+        bytes,
+        frame(
+            json!({"t":"desktop.frame","watch_id":"w1","desk_id":"d"}),
+            8
+        )
+    );
     link.close("main").await;
 }

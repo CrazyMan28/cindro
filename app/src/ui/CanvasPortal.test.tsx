@@ -19,11 +19,12 @@ describe("CanvasPortal", () => {
     const { getByTestId, rerender } = render(<CanvasPortalProvider><Mover where="a" /></CanvasPortalProvider>);
     const first = getByTestId("a").querySelector("canvas");
     expect(first).not.toBeNull();
-    first!.dataset.painted = "yes";
+    if (!first) throw new Error("no canvas");
+    first.dataset.painted = "yes";
     rerender(<CanvasPortalProvider><Mover where="b" /></CanvasPortalProvider>);
     const moved = getByTestId("b").querySelector("canvas");
     expect(moved).toBe(first);
-    expect(moved!.dataset.painted).toBe("yes");
+    expect(moved?.dataset.painted).toBe("yes");
     expect(getByTestId("a").querySelector("canvas")).toBeNull();
     expect(made.mock.calls.filter(([tag]) => tag === "canvas")).toHaveLength(1);
     made.mockRestore();
@@ -67,8 +68,8 @@ describe("CanvasPortal", () => {
     const c = getByTestId("slot").querySelector("canvas");
     act(() => { getByText("toggle").click(); });
     expect(getByTestId("slot").querySelector("canvas")).toBeNull();
-    expect(c!.isConnected).toBe(true);
-    expect(c!.closest("[data-canvas-park]")).not.toBeNull();
+    expect(c?.isConnected).toBe(true);
+    expect(c?.closest("[data-canvas-park]")).not.toBeNull();
     act(() => { getByText("toggle").click(); });
     expect(getByTestId("slot").querySelector("canvas")).toBe(c);
   });

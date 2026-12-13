@@ -280,10 +280,11 @@ A device link (`role` client or phone) runs its TierGate in `callRaw` before any
 
 ### 4.5 Binary frames
 
-- Rust splits `[u32 BE len][JSON header ≤4096][JPEG ≤2 MiB]`. Invalid sizes are dropped and counted.
-- The header and bytes go to the right window over a Tauri `Channel<ArrayBuffer>`.
-- TS decodes with `createImageBitmap(new Blob([bytes], {type:'image/jpeg'}))` and draws into the portalled `<canvas>` (DESIGN.md shared element #5). Bitmaps are closed after drawing.
-- A watch whose last frame is older than 6 s is restarted. Watchers are reference counted, and the widest requested width wins.
+- Both sides split `[u32 BE len][JSON header ≤4096][JPEG ≤2 MiB]` the same way (Rust `link::frames::split_binary`, TS `protocol/frames/binaryFrame.ts` `splitFrame`), pinned by `tests/vectors/binary-frames.json`. Rust drops a bad frame and counts it (`ControlConn::dropped_frames`); TS reports it as a `frame_dropped` diagnostic with its reason.
+- Rust's link sends a `desktop.frame` only to the window whose `link_call("desktop.watch")` got that `watch_id` (forgotten on `desktop.unwatch`, the window's `link_close` and a new `link_open`); a `mirror.frame` goes to every window. The bytes travel unchanged over a Tauri `Channel<ArrayBuffer>` opened by `link_frames`, behind a bounded queue of 4 frames, so a slow window drops frames rather than piling them up. WsLink (`binaryType = "arraybuffer"`) and FakeLink (`pushFrame`) give frames through the same `CoreLink.onFrame`.
+- Watches (`protocol/frames/watches.ts`, one per link): holders of one target and mode share one Core watch; the widest width wins, and a new widest width makes the new watch before unwatching the old. No frame for 6 s re-watches; every watch is re-made after a reconnect, since Core's watches belong to the socket. The last holder leaving unwatches.
+- TS decodes with `ImageDecoder` where the webview has it (Chromium: WebView2 and Android; about 4 ms for a 1920 px frame) and otherwise, or if it fails, with `createImageBitmap(new Blob([bytes], {type:'image/jpeg'}))` (about 8.5 ms). `drawFrame` sizes the canvas to the frame, draws it and closes it. Only the newest frame waits while one decodes.
+- The canvas lives outside React (`ui/canvasPortal.ts`, DESIGN.md shared element #5). A `CanvasSlot` borrows it with `appendChild`, so moving between slots never remounts it or loses its pixels; claims stack, and with no slot it is parked off-screen. `services/desktopFrames.ts` `useDesktopFrames(key, target, {width, mode})` ties a watch to a canvas and returns `waiting | live | error`.
 
 ### 4.6 AgentPhone client
 

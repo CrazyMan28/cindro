@@ -21,6 +21,7 @@
     "allow-link-outbox",
     "allow-link-outbox-retry",
     "allow-link-outbox-discard",
+    "allow-link-frames",
     "allow-device-pair",
     "allow-device-connect",
     "allow-device-call",

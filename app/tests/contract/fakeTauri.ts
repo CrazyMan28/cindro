@@ -45,6 +45,11 @@ export interface FakeTauriOpts {
 
 const WINDOW = "main";
 
+/** What `channel()` gives here: Rust would hold a Tauri Channel. */
+interface FakeChannel {
+  deliver(data: ArrayBuffer): void;
+}
+
 export function fakeTauri(core: FakeCore, opts: FakeTauriOpts = {}): FakeTauri {
   const fns = new Map<string, Set<(e: { payload: unknown }) => void>>();
   const emit = (event: string, payload: unknown) => {
@@ -56,6 +61,11 @@ export function fakeTauri(core: FakeCore, opts: FakeTauriOpts = {}): FakeTauri {
   let generation = 0;
   let held: Promise<void> | undefined;
   let offs: (() => void)[] = [];
+  /** F12: the window's frame channel, as `link_frames` gave it; dropped by link_close. */
+  let frameSink: ((data: ArrayBuffer) => void) | undefined;
+  core.onFrameBytes((bytes) => {
+    if (connected) frameSink?.(bytes.slice().buffer);
+  });
   /** Windows holding the link (one here); kept to mirror Rust's rules. */
   const holders = new Set<string>();
 
@@ -131,11 +141,17 @@ export function fakeTauri(core: FakeCore, opts: FakeTauriOpts = {}): FakeTauri {
         // As Rust: the window lets go of the link and of its share of the union.
         generation++;
         holders.delete(WINDOW);
+        frameSink = undefined;
         engine.drop(WINDOW);
         disconnect();
         // As Rust: the last holder's close writes a pending cursor save.
         engine.stop();
         emit(LINK_STATE, { state: "idle" });
+        return Promise.resolve(null);
+      }
+      if (cmd === "link_frames") {
+        const { channel } = args as { channel: FakeChannel };
+        frameSink = (data) => { channel.deliver(data); };
         return Promise.resolve(null);
       }
       if (cmd === "link_call") {
@@ -176,5 +192,6 @@ export function fakeTauri(core: FakeCore, opts: FakeTauriOpts = {}): FakeTauri {
       };
     },
     invoked: () => [...cmds],
+    channel: (onMessage) => ({ deliver: onMessage }) satisfies FakeChannel,
   };
 }

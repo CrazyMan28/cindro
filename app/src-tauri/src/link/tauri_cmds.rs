@@ -2,12 +2,14 @@
 //! app-wide [`Link`]. Rust owns the socket and the admin key; the webview gets results, events
 //! (`link://event`) and typed link states (`link://state`, `{state, retryInMs?, attempt?}`) only.
 //! F06: `link_send`, `link_watch` and the outbox commands; `link://outbox` carries its items.
+//! F12: `link_frames` gives Rust a window's Tauri `Channel`; binary frames go down it unchanged.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
-use tauri::{AppHandle, Emitter as _, Runtime, State, Window};
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Emitter as _, Manager as _, Runtime, State, Window};
 
 use super::manager::{Emitter, Link, LinkErr, SendOutcome, StatePayload};
 use super::outbox::{OutboxItem, OutboxMessage};
@@ -16,7 +18,7 @@ pub const EVENT: &str = "link://event";
 pub const STATE: &str = "link://state";
 pub const OUTBOX: &str = "link://outbox";
 /// The commands build.rs declares and capabilities/main.json grants.
-pub const COMMANDS: [&str; 8] = [
+pub const COMMANDS: [&str; 9] = [
     "link_connect",
     "link_call",
     "link_close",
@@ -25,7 +27,40 @@ pub const COMMANDS: [&str; 8] = [
     "link_outbox",
     "link_outbox_retry",
     "link_outbox_discard",
+    "link_frames",
 ];
+
+/// F12: each window's frame channel (`link_frames`), by window label.
+#[derive(Default)]
+pub struct FrameChannels(Mutex<HashMap<String, Channel<InvokeResponseBody>>>);
+
+impl FrameChannels {
+    fn set(&self, label: &str, channel: Channel<InvokeResponseBody>) {
+        if let Ok(mut m) = self.0.lock() {
+            m.insert(label.to_string(), channel);
+        }
+    }
+    fn drop_window(&self, label: &str) {
+        if let Ok(mut m) = self.0.lock() {
+            m.remove(label);
+        }
+    }
+    /// Sends to one window, or to every window with a channel. A channel whose window is gone
+    /// fails to send and is forgotten.
+    fn send(&self, to: Option<&str>, bytes: &[u8]) {
+        let Ok(mut m) = self.0.lock() else { return };
+        let labels: Vec<String> = match to {
+            Some(l) => vec![l.to_string()],
+            None => m.keys().cloned().collect(),
+        };
+        for label in labels {
+            let Some(ch) = m.get(&label) else { continue };
+            if ch.send(InvokeResponseBody::Raw(bytes.to_vec())).is_err() {
+                m.remove(&label);
+            }
+        }
+    }
+}
 
 /// Sends the link's states and events to the webviews.
 pub struct TauriEmitter<R: Runtime>(pub AppHandle<R>);
@@ -43,6 +78,11 @@ impl<R: Runtime> Emitter for TauriEmitter<R> {
     fn outbox(&self, items: &[OutboxItem]) {
         let _ = self.0.emit(OUTBOX, items);
     }
+    fn frame(&self, to: Option<&str>, bytes: &[u8]) {
+        if let Some(channels) = self.0.try_state::<Arc<FrameChannels>>() {
+            channels.send(to, bytes);
+        }
+    }
 }
 
 /// Opens the link for this window, or retries now (the backoff starts over). Returns the state
@@ -56,12 +96,24 @@ pub async fn link_connect<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn link_call(
+pub async fn link_call<R: Runtime>(
+    window: Window<R>,
     link: State<'_, Arc<Link>>,
     method: String,
     params: Value,
 ) -> Result<Value, LinkErr> {
-    link.call(&method, params).await
+    link.call_from(window.label(), &method, params).await
+}
+
+/// F12: this window's channel for binary frames (its desktop watches, and the mirror).
+#[tauri::command]
+pub async fn link_frames<R: Runtime>(
+    window: Window<R>,
+    channels: State<'_, Arc<FrameChannels>>,
+    channel: Channel<InvokeResponseBody>,
+) -> Result<(), LinkErr> {
+    channels.set(window.label(), channel);
+    Ok(())
 }
 
 /// session.send through the outbox (`secure` is never queued). `timeZone` is the window's IANA
@@ -118,7 +170,9 @@ pub async fn link_outbox_discard(
 pub async fn link_close<R: Runtime>(
     window: Window<R>,
     link: State<'_, Arc<Link>>,
+    channels: State<'_, Arc<FrameChannels>>,
 ) -> Result<(), LinkErr> {
+    channels.drop_window(window.label());
     link.close(window.label()).await;
     Ok(())
 }

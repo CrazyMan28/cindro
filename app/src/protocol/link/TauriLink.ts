@@ -12,6 +12,11 @@ import { offlineSecure, type SendOutcome } from "./localResume";
 export interface TauriIpc {
   invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown>;
   listen(event: string, fn: (e: { payload: unknown }) => void): Promise<() => void>;
+  /**
+   * F12: a Tauri `Channel` whose messages are the raw binary frames Rust passes on (passed to
+   * `link_frames`). Without it the link gets no frames.
+   */
+  channel?(onMessage: (data: ArrayBuffer) => void): unknown;
 }
 
 export const LINK_EVENT = "link://event";
@@ -230,6 +235,8 @@ export class TauriLink extends BaseLink {
     this.apply({ state: "connecting" });
     await this.flushWatch();
     if (gen !== this.generation) throw closed();
+    await this.openFrames();
+    if (gen !== this.generation) throw closed();
     const seen = this.stateEvents;
     let reply: unknown;
     try {
@@ -244,6 +251,15 @@ export class TauriLink extends BaseLink {
     if (gen !== this.generation) throw closed();
     // A link://state event since the invoke began is newer than this reply.
     if (this.stateEvents === seen) this.apply(asPayload(reply) ?? { state: "connected" });
+  }
+
+  /** Gives Rust this window's frame channel; a window's close drops it there, so every open sends it. */
+  private async openFrames(): Promise<void> {
+    if (!this.ipc.channel) return;
+    const channel = this.ipc.channel((data) => {
+      if (this.active) this.emitFrame(data);
+    });
+    await this.ipc.invoke("link_frames", { channel }).catch(() => undefined);
   }
 
   private apply(p: LinkStatePayload) {

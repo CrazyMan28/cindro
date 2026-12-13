@@ -15,7 +15,11 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use super::frames::{encode_request, parse, Frame};
+use super::frames::{encode_request, parse, split_binary, Frame};
+
+/// Good binary frames waiting for the link. Frames are big (≤ 2 MiB) and a newer one replaces an
+/// older one on screen, so while the queue is full new frames are dropped (and counted).
+const FRAME_QUEUE: usize = 4;
 
 /// A client WebSocket to Core.
 pub type Stream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -53,6 +57,10 @@ struct Inner {
     next: AtomicU64,
     closed: watch::Receiver<CloseReason>,
     close_frame: Mutex<Option<(u16, String)>>,
+    /// F12: the receiving end of the good binary frames, until someone takes it.
+    frames: Mutex<Option<mpsc::Receiver<Vec<u8>>>>,
+    /// Binary frames dropped: ones that did not split, and ones the reader was too slow for.
+    dropped: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -84,7 +92,13 @@ impl ControlConn {
             next: AtomicU64::new(1),
             closed: closed_rx,
             close_frame: Mutex::new(None),
+            frames: Mutex::new(None),
+            dropped: AtomicU64::new(0),
         });
+        let (frame_tx, frame_rx) = mpsc::channel::<Vec<u8>>(FRAME_QUEUE);
+        if let Ok(mut f) = inner.frames.lock() {
+            *f = Some(frame_rx);
+        }
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let reader = Arc::clone(&inner);
         tokio::spawn(async move {
@@ -101,6 +115,12 @@ impl ControlConn {
                         }
                         Frame::Bad => {}
                     },
+                    Ok(Message::Binary(b)) => {
+                        let ok = split_binary(&b).is_ok() && frame_tx.try_send(b.to_vec()).is_ok();
+                        if !ok {
+                            reader.dropped.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
                     Ok(Message::Close(frame)) => {
                         if let Some(f) = frame {
                             if f.code == CloseCode::Policy {
@@ -133,6 +153,17 @@ impl ControlConn {
             }
         });
         (ControlConn { inner }, ev_rx)
+    }
+
+    /// F12: the good binary frames, unchanged; only the first caller gets them. The receiver ends
+    /// when the connection does.
+    pub fn frames(&self) -> Option<mpsc::Receiver<Vec<u8>>> {
+        self.inner.frames.lock().ok().and_then(|mut f| f.take())
+    }
+
+    /// Binary frames dropped so far (ARCHITECTURE 4.5: invalid sizes are dropped and counted).
+    pub fn dropped_frames(&self) -> u64 {
+        self.inner.dropped.load(Ordering::Relaxed)
     }
 
     /// A fresh request id, starting at 1.

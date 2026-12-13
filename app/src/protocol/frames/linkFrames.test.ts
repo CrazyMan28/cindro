@@ -64,7 +64,7 @@ describe("WsLink frames", () => {
     d.sendBinary(good());
     d.sendBinary(bad());
     await until(() => got.frames.length === 1 && got.diags.some((x) => x.kind === "frame_dropped"));
-    expect(got.frames[0]!.image.length).toBe(8);
+    expect(got.frames[0]?.image.length).toBe(8);
   });
 });
 
