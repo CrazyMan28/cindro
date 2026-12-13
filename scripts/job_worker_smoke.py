@@ -23,7 +23,7 @@ import time
 
 from chat_widgets_smoke import mcp
 from smoke_lib import (FAKE_CODEX_APP_SERVER, FAKE_CODEX_LEGACY_ECHO, Daemon, control, find_jarvisd, finish,
-                       ok, wait_for)
+                       idle, ok, until, wait_for)
 
 # The standard fake Codex, but every app-server request is also logged per
 # process, so the smoke can see the instructions a worker's first turn got.
@@ -48,17 +48,6 @@ def question_events(rpc, kind, **match):
             and all(e["data"].get(k) == v for k, v in match.items())]
 
 
-async def until(call, predicate, timeout=30.0):
-    deadline = time.monotonic() + timeout
-    result = None
-    while time.monotonic() < deadline:
-        result = await call()
-        if predicate(result):
-            return result
-        await asyncio.sleep(0.2)
-    return result
-
-
 async def call_tool(auth, name, arguments):
     status, reply = await mcp(auth, "tools/call", {"name": name, "arguments": arguments})
     assert status == 200, reply
@@ -72,6 +61,14 @@ async def history(rpc, sid):
 
 def messages(events, role):
     return [e["ev"] for e in events if e["ev"].get("kind") == "message" and e["ev"].get("role") == role]
+
+
+def delivered(events, answer):
+    """The worker got the user's answer as a turn. Core wrote that turn (its
+    header is not the user's words), so it shows as Core's note without it."""
+    notes = [m for m in messages(events, "teammate") if m.get("source") == "core"]
+    return (any(answer in m.get("text", "") for m in notes)
+            and not any("[MESSAGE FROM THE USER" in m.get("text", "") for m in messages(events, "user") + notes))
 
 
 async def job(rpc, job_id):
@@ -219,7 +216,7 @@ async def run(daemon):
         row = await until(lambda: job(desktop, second), lambda j: j["state"] in ("done", "failed"), 40)
         ok(row["state"] == "done", "the worker continues with the answer and finishes", row["state"])
         wh = await history(desktop, worker)
-        ok(any("Blue" in m.get("text", "") for m in messages(wh, "user")), "the worker received the answer as a turn")
+        ok(delivered(wh, "Blue"), "the worker received the answer as a turn", messages(wh, "teammate"))
 
         # --- cancel stops the worker for good
         text, err = await call_tool(auth, "start_job", {"title": "Long task", "instructions": "Take your time."})
@@ -233,8 +230,7 @@ async def run(daemon):
         ok(err, "an ended job takes no messages", text)
 
         # --- question cards: the answer goes straight back to whoever asked
-        await until(lambda: desktop.call("session.get", {"session_id": sid}),
-                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        await idle(desktop, sid)
         text, err = await call_tool(auth, "ask_user", {"question": "Which folder?", "options": ["Docs", "Desk"]})
         ok(not err, "the talker has ask_user", text)
         ok(await wait_for(lambda: [q for q in question_events(desktop, "question.asked") if not q.get("job_id")
@@ -260,8 +256,7 @@ async def run(daemon):
         events = await until(lambda: history(desktop, sid),
                              lambda h: len(aside_messages(h)) > before_asides, 30)
         ok(len(aside_messages(events)) > before_asides, "the talker takes a turn on the answer")
-        await until(lambda: desktop.call("session.get", {"session_id": sid}),
-                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        await idle(desktop, sid)
 
         # typing in the chat instead of tapping the card also answers the talker's question
         text, err = await call_tool(auth, "ask_user", {"question": "Tea or coffee?"})
@@ -273,8 +268,7 @@ async def run(daemon):
         ok("__error__" not in sent, "the user types an answer in the chat", sent)
         ok(await wait_for(lambda: question_events(desktop, "question.resolved", question_id=qid), 5),
            "typing in the chat closes the talker's card")
-        await until(lambda: desktop.call("session.get", {"session_id": sid}),
-                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        await idle(desktop, sid)
 
         # a worker's card, answered with question.answer (no talker relay)
         text, err = await call_tool(auth, "start_job", {"title": "Card job", "instructions": "Ask which size."})
@@ -293,7 +287,7 @@ async def run(daemon):
         row = await until(lambda: job(desktop, qjob), lambda j: j["state"] in ("done", "failed"), 40)
         ok(row["state"] == "done", "the worker continues with the answer and finishes", row["state"])
         wh = await history(desktop, qworker)
-        ok(any("Large" in m.get("text", "") for m in messages(wh, "user")), "the worker received the answer as a turn")
+        ok(delivered(wh, "Large"), "the worker received the answer as a turn", messages(wh, "teammate"))
         users = messages(await history(desktop, sid), "user")
         ok(any(m.get("text") == "Large" and m.get("via") == "question_answer" for m in users),
            "the chat shows what the user answered", [m.get("text") for m in users][-3:])
@@ -301,8 +295,7 @@ async def run(daemon):
         ok(again.get("__error__", {}).get("code") == "stale", "an answered worker card cannot be answered twice", again)
 
         # --- the user is never blocked by a busy talker
-        await until(lambda: desktop.call("session.get", {"session_id": sid}),
-                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        await idle(desktop, sid)
         a = await desktop.call("session.send", {"session_id": sid, "text": "First question"})
         b = await desktop.call("session.send", {"session_id": sid, "text": "Second question"})
         ok("__error__" not in a and "__error__" not in b, "two quick messages are both accepted", (a, b))
@@ -353,8 +346,7 @@ async def run(daemon):
         ok(again.get("__error__", {}).get("code") == "not_found", "notes.remove of a missing note is not_found", again)
 
         # --- Stop in the chat cancels the chat's jobs, running or waiting
-        await until(lambda: desktop.call("session.get", {"session_id": sid}),
-                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        await idle(desktop, sid)
         text, err = await call_tool(auth, "start_job", {"title": "Wait then stop", "instructions": "Ask first."})
         waiting_job = json.loads(text)["job_id"]
         waiter = (await until(lambda: job(desktop, waiting_job), lambda j: j["worker_session_id"], 10))["worker_session_id"]
@@ -388,8 +380,7 @@ async def run(daemon):
         ok(len(aside_messages(events)) > before, "the talker takes its next turn after Stop", len(aside_messages(events)))
 
         # --- stopping a job's worker session cancels the job and tells the talker
-        await until(lambda: desktop.call("session.get", {"session_id": sid}),
-                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        await idle(desktop, sid)
         await asyncio.sleep(1)
         text, err = await call_tool(auth, "start_job", {"title": "Worker stop", "instructions": "Work slowly."})
         lone = json.loads(text)["job_id"]
@@ -406,16 +397,16 @@ async def run(daemon):
         ok((await job(desktop, lone))["state"] == "cancelled", "the job stays cancelled after the worker winds down")
 
         # --- Stop on a job card (jobs.cancel) while the talker is idle: it hears at its next turn
-        await until(lambda: desktop.call("session.get", {"session_id": sid}),
-                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        await idle(desktop, sid)
         await asyncio.sleep(1)
         text, err = await call_tool(auth, "start_job", {"title": "Card stop zq7", "instructions": "Work slowly."})
         card = json.loads(text)["job_id"]
         await until(lambda: job(desktop, card), lambda j: j["worker_session_id"], 10)
-        await until(lambda: desktop.call("session.get", {"session_id": sid}),
-                    lambda s: s.get("state") not in ("running", "starting"), 30)
+        # The talker is idle (start_job was a direct tool call, not a turn);
+        # cancel while the worker still runs.
         stopped = await desktop.call("jobs.cancel", {"id": card})
         ok(stopped.get("cancelled"), "jobs.cancel stops a job from its card", stopped)
+        ok((await job(desktop, card))["state"] == "cancelled", "the job was cancelled while running, not finished")
         await desktop.call("session.send", {"session_id": sid, "text": "Anything new?"})
         heard = lambda: any("Card stop zq7" in json.dumps(r) and "cancelled" in json.dumps(r) for r in codex_requests(daemon))
         await wait_for(heard, 30)

@@ -558,6 +558,10 @@ void ControlServer::filterOnboardingEvent(const QString &id, NormalizedBrainEven
     const auto refuse = [&](const QString &code) {
         m_audit.record(QStringLiteral("onboarding.card.present"), false, QStringLiteral("low"), code, id);
     };
+    // A card line in any other form (quoted, listed, fenced, after a header,
+    // with invisible characters) is removed and never presented.
+    for (int i = 0; i < stripped.unauthorizedCards; ++i)
+        refuse(QStringLiteral("unauthorized_form"));
     if (nativeCards) {
         for (qsizetype i = 0; i < stripped.cards.size() + stripped.invalidCards; ++i)
             refuse(QStringLiteral("native_tool_required"));
@@ -578,21 +582,17 @@ void ControlServer::filterOnboardingEvent(const QString &id, NormalizedBrainEven
 
 bool ControlServer::scrubModelMessage(const QString &sid, NormalizedBrainEvent &event)
 {
-    if (event.kind != NormalizedBrainEvent::Kind::Message)
-        return true;
-    // The user's own words are theirs; everything a model or a bot wrote is scrubbed.
-    const QString role = event.fields.value(QStringLiteral("role")).toString();
-    if (role == QStringLiteral("user") || event.fields.value(QStringLiteral("source")) == QStringLiteral("human_inbox"))
-        return true;
-    const auto stripped = InternalMarkers::strip(event.fields.value(QStringLiteral("text")).toString());
-    if (stripped.removed == 0)
-        return true;
-    event.fields.insert(QStringLiteral("text"), stripped.text);
-    // A card line outside an active setup is never presented: the native card
-    // tools (team__setup_card, team__propose_specialist) are the only way.
-    m_audit.record(QStringLiteral("chat.marker.stripped"), false, QStringLiteral("low"),
-                   QStringLiteral("removed %1 internal line(s)").arg(stripped.removed), sid);
-    return !stripped.text.trimmed().isEmpty();
+    // Message text, chips and brief cards, thinking text, and the message
+    // tools' shown arguments (jarvis/InternalMarkers.h). The user's own words
+    // are never changed.
+    int removed = 0;
+    const bool visible = InternalMarkers::scrubEvent(event, &removed);
+    if (removed > 0)
+        // A card line outside an active setup is never presented: the native card
+        // tools (team__setup_card, team__propose_specialist) are the only way.
+        m_audit.record(QStringLiteral("chat.marker.stripped"), false, QStringLiteral("low"),
+                       QStringLiteral("removed %1 internal line(s)").arg(removed), sid);
+    return visible;
 }
 
 QJsonObject ControlServer::presentOnboardingCard(const QString &sid, const QJsonObject &proposal, bool standingReview)

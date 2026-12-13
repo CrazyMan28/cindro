@@ -522,7 +522,7 @@ bool ControlServer::startCodingJob(const SessionRow &row, const QJsonObject &arg
         return true;
     };
     const QString agent = args.value(QStringLiteral("agent")).toString();
-    const QString title = args.value(QStringLiteral("title")).toString().simplified().left(80);
+    const QString title = InternalMarkers::strip(args.value(QStringLiteral("title")).toString()).text.simplified().left(80);
     const QString instructions = args.value(QStringLiteral("instructions")).toString().trimmed();
     const QString repo = args.value(QStringLiteral("repo")).toString().trimmed().left(400);
     const QString mode = args.value(QStringLiteral("mode")).toString();

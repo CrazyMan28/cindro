@@ -141,20 +141,11 @@ NormalizedBrainEvent transcriptEvent(NormalizedBrainEvent event)
         event.fields = {};
         return event;
     }
-    // A model message an older build stored with internal marker lines
+    // A model event an older build stored with internal marker lines
     // (CINDRO_CARD, echoed context headers) is shown without them.
-    if (event.kind == NormalizedBrainEvent::Kind::Message &&
-        event.fields.value(QStringLiteral("role")) != QStringLiteral("user") &&
-        event.fields.value(QStringLiteral("source")) != QStringLiteral("human_inbox")) {
-        const auto stripped = InternalMarkers::strip(event.fields.value(QStringLiteral("text")).toString());
-        if (stripped.removed > 0) {
-            if (stripped.text.trimmed().isEmpty()) {
-                event.kind = NormalizedBrainEvent::Kind::Unknown;
-                event.fields = {};
-            } else {
-                event.fields.insert(QStringLiteral("text"), stripped.text);
-            }
-        }
+    if (!InternalMarkers::scrubEvent(event)) {
+        event.kind = NormalizedBrainEvent::Kind::Unknown;
+        event.fields = {};
     }
     return event;
 }
@@ -3870,18 +3861,54 @@ void ControlServer::sweepStaleSkills()
     }
 }
 
+// Every tool name Cindro knows: the gateway's built-in desktop catalog and
+// both engines (a session's brain may get engine tools straight from the
+// engine). Only a word in this set counts as a tool mention.
+static const QSet<QString> &engineTools(bool windows)
+{
+    static const QSet<QString> base = [] {
+        QSet<QString> names;
+        for (const QString &n : QString::fromLatin1(kEngineToolNames).split(QLatin1Char(' '), Qt::SkipEmptyParts))
+            names.insert(n);
+        return names;
+    }();
+    static const QSet<QString> win = [] {
+        QSet<QString> names = base;
+        for (const QString &n : QString::fromLatin1(kWindowsEngineToolNames).split(QLatin1Char(' '), Qt::SkipEmptyParts))
+            names.insert(n);
+        return names;
+    }();
+    return windows ? win : base;
+}
+
+QString ControlServer::withoutUnavailableTools(const QString &text, const QSet<QString> &tools, bool engine)
+{
+    static const QSet<QString> known = [] {
+        QSet<QString> names = engineTools(true);
+        for (const auto &entry : QJsonDocument::fromJson(kDesktopToolCatalog).array())
+            names.insert(entry.toObject().value(QStringLiteral("name")).toString());
+        return names;
+    }();
+#ifdef Q_OS_WIN
+    const QSet<QString> &own = engineTools(true);
+#else
+    const QSet<QString> &own = engineTools(false);
+#endif
+    return ToolStatus::withoutUnavailableTools(text, tools, known, engine ? own : QSet<QString>());
+}
+
 QSet<QString> ControlServer::promptToolNames(const QString &sid)
 {
     // The same catalog tools/list serves (gatewayHandle), so the prompt and
     // the tools the model can call never disagree.
+    // Never a live upstream probe here: this runs on every turn and approval,
+    // on the main thread, while the caller holds a raw Brain*. Discovered
+    // tools come from the last tools/list (or the approved pins).
     QSet<QString> names;
     const auto row = m_store.get(sid);
-    if (!row)
+    if (!row || !gatewayRefusal(sid).isEmpty()) // the same refusal tools/list gives
         return names;
-    loadSessionProfile(*row);
-    if (m_sessionProfile.value(sid).chatOnly)
-        return names;
-    for (const auto &tool : gatewayCatalog(*row, isTalkerSession(sid)))
+    for (const auto &tool : gatewayCatalog(*row, isTalkerSession(sid), /*discover=*/false))
         names.insert(tool.toObject().value(QStringLiteral("name")).toString());
     return names;
 }
@@ -3926,10 +3953,21 @@ QString ControlServer::modePolicyClause(const QSet<QString> &tools) const
     if (mode == QStringLiteral("plan") && !planTools) {
         // A session without the planning tools (a talker, the phone agent)
         // still respects plan mode, in words it can act on.
+        // Never "change it in Settings": that sends the user away with no
+        // button. Name the in-chat way forward this session actually has.
+        QString next;
+        if (offersTool(tools, QStringLiteral("start_job")))
+            next = QStringLiteral(" When the user wants something done, start a job for it: the job researches and "
+                                  "proposes the plan, and nothing changes until the user approves that plan.");
+        else if (offersTool(tools, QStringLiteral("hand_off")))
+            next = QStringLiteral(" When the caller wants something done, hand it off to their chat; nothing "
+                                  "changes until they approve a plan.");
+        else
+            next = QStringLiteral(" Tell the user, step by step, what you would do; nothing changes until they approve.");
         return QStringLiteral(
             "\n[MODE: PLAN] The user selected PLAN mode. Research and propose a clear, "
             "step-by-step plan before anything changes; write/execute actions are blocked "
-            "until the user approves a plan. The user can change modes in Settings.");
+            "until the user approves a plan.") + next;
     }
     if (mode == QStringLiteral("build") && !offersTool(tools, QStringLiteral("todo_write"))) {
         return QStringLiteral(
@@ -5181,7 +5219,7 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     }
     const QString browserData = browserContext.isEmpty() ? QString() :
         QString::fromUtf8(QJsonDocument(browserContext).toJson(QJsonDocument::Compact));
-    if (!structured && gateForInjection(sessionId, brainName,
+    if (!structured && !m_injectionApprovedOnce.contains(sessionId) && gateForInjection(sessionId, brainName,
             browserData.isEmpty() ? text : text + QStringLiteral("\nUntrusted browser metadata: ") + browserData)) {
         // Blocked: hold the turn (text+images) until the approval flips it
         // through via approval.respond("inject-<id>").
@@ -5244,8 +5282,22 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
     const QString visibleText = text.isEmpty() && !images.isEmpty()
                                     ? QStringLiteral("Attached %1 image(s)").arg(images.size())
                                     : text;
-    const auto userEvent = makeUserEvent(visibleText);
-    if (!structured && !setupRetry && !workspaceConflictPrompt && !m_talkerSilentTurn.contains(sessionId)) {
+    auto userEvent = makeUserEvent(visibleText);
+    // A turn Core itself wrote (subagent wake, auto-continue, loop warning, a
+    // worker's task, a phone agent's context) is not the user's message. When
+    // it carries Core's context headers it is shown as a note from Cindro,
+    // without them, and nothing when only headers were left.
+    bool coreNoteEmpty = false;
+    if (turnSource != QStringLiteral("user") && InternalMarkers::contains(visibleText)) {
+        userEvent = NormalizedBrainEvent::message(QStringLiteral("teammate"), InternalMarkers::strip(visibleText).text.trimmed());
+        userEvent.fields.insert(QStringLiteral("sender_name"), QStringLiteral("Cindro"));
+        userEvent.fields.insert(QStringLiteral("source"), QStringLiteral("core"));
+        if (!messageId.isEmpty())
+            userEvent.fields.insert(QStringLiteral("message_id"), messageId);
+        coreNoteEmpty = userEvent.fields.value(QStringLiteral("text")).toString().isEmpty();
+    }
+    if (!structured && !setupRetry && !workspaceConflictPrompt && !coreNoteEmpty &&
+        !m_talkerSilentTurn.contains(sessionId)) {
         if (!canonical && messageId.isEmpty())
             m_store.appendEvent(sessionId, userEvent);
         else if (publishLifecycleEvent(sessionId, userEvent) < 0 && !messageId.isEmpty()) {
@@ -5604,6 +5656,9 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
 #undef JARVIS_LIVE_CPU_CMD_EXAMPLE
 #undef JARVIS_WINDOWS_TOOLS_CLAUSE
     }
+    if (!guide.isEmpty())
+        guide = withoutUnavailableTools(guide, promptTools,
+                                        /*engine=*/!m_config.isServer() && (m_agentDesktops.has(sessionId) || autoGlobalEngine));
 
     if (!guide.isEmpty() || !policyPreamble.isEmpty())
         brain->setSystemPromptAppend(guide + policyPreamble);
@@ -5659,9 +5714,15 @@ bool ControlServer::sendToSession(const QString &sessionId, const QString &text,
         instructions += QStringLiteral("\nAddress the user as %1.").arg(m_settings.userName());
     if (!m_sessionAgentPrompt.value(sessionId).trimmed().isEmpty())
         instructions += QStringLiteral("\nResponsibilities: ") + m_sessionAgentPrompt.value(sessionId).left(4000);
-    if (canonical && m_store.standingBot(sessionId) == QStringLiteral("exec") && !onboarding)
-        instructions += QStringLiteral("\nYou are in operational mode. Use the supplied native tools and policies for regular work. "
-            "Setup has ended, so its CINDRO_CARD line fallback is off: never write such lines, the user never sees them.");
+    if (canonical && m_store.standingBot(sessionId) == QStringLiteral("exec") && !onboarding) {
+        instructions += QStringLiteral("\nYou are in operational mode. Use the supplied native tools and policies for regular work.");
+        // Only a thread that ran setup here may still hold the setup skill's
+        // text-line fallback; the marker itself is never named (naming it
+        // would teach it to every executive turn).
+        if (m_onboarding.value(QStringLiteral("session_id")).toString() == sessionId)
+            instructions += QStringLiteral(" Setup has ended, so its text-line card fallback is off: propose changes "
+                                           "only through the supplied tools; the user never sees such lines.");
+    }
     if (onboarding) {
         const QString skill = onboardingPrompt(*setupRow);
         if (!skill.isEmpty())
@@ -6330,7 +6391,35 @@ bool ControlServer::respondApprovalFor(const QString &sessionId, const QString &
                        allow ? QStringLiteral("user approved a flagged turn")
                              : QStringLiteral("user denied a flagged turn"),
                        sessionId);
-        if (allow && !held.text.isEmpty()) {
+        if (allow && !held.text.isEmpty() && !m_brains.value(sessionId, nullptr)) {
+            // The brain was retired while the turn waited (an architecture,
+            // setup phase or model change). Never drop the approved turn: it
+            // goes through sendToSession, which rebuilds the brain and its
+            // instructions, past the gate this once (the user just allowed it).
+            m_injectionApprovedOnce.insert(sessionId);
+            if (held.talkerTurn) {
+                m_talkerTurnIntent.insert(sessionId, held.intentText);
+                m_talkerSilentTurn.insert(sessionId);
+            }
+            QString sendErr;
+            bool sent = false;
+            {
+                ActorScope sender(this, held.actor.isEmpty() ? QStringLiteral("daemon") : held.actor);
+                sent = sendToSession(sessionId, held.text, held.images, &sendErr, held.source, held.scheduleId, false,
+                                     held.messageId, held.clientTimeZone, held.replaceTaskScope, held.browserContext);
+            }
+            m_injectionApprovedOnce.remove(sessionId);
+            if (held.talkerTurn) {
+                m_talkerTurnIntent.remove(sessionId);
+                m_talkerSilentTurn.remove(sessionId);
+            }
+            if (!sent) {
+                qWarning("jarvisd: approved held turn for %s could not be sent: %s", qPrintable(sessionId), qPrintable(sendErr));
+                m_store.updateState(sessionId, QStringLiteral("idle"));
+                if (err)
+                    *err = sendErr;
+            }
+        } else if (allow && !held.text.isEmpty()) {
             Brain *brain = m_brains.value(sessionId, nullptr);
             if (brain) {
                 m_store.updateState(sessionId, QStringLiteral("running"));
@@ -16114,6 +16203,10 @@ void ControlServer::onBrainEvent(const QString &sessionId, const NormalizedBrain
         return;
     if (onboarding) {
         filterOnboardingEvent(sessionId, ev);
+        // Setup's thinking and message-tool arguments are scrubbed like any chat's
+        // (its messages were just filtered above, cards collected).
+        if (ev.kind != NormalizedBrainEvent::Kind::Message)
+            scrubModelMessage(sessionId, ev);
         if (ev.kind == NormalizedBrainEvent::Kind::Message &&
             ev.fields.value(QStringLiteral("text")).toString().isEmpty())
             return;
@@ -19910,13 +20003,8 @@ static QString withoutUnlistedSiblings(const QString &description, const QSet<QS
         }
         return false;
     };
-    static const QRegularExpression boundary(QStringLiteral("(?<=[.!?])\\s+|\\n+"));
-    const QStringList sentences = description.split(boundary, Qt::SkipEmptyParts);
-    QStringList kept;
-    for (const QString &sentence : sentences)
-        if (!namesAbsent(sentence))
-            kept.append(sentence);
-    return kept.size() == sentences.size() ? description : kept.join(QLatin1Char(' '));
+    // In place: the docstring keeps its line breaks, bullets and examples.
+    return ToolStatus::withoutSentences(description, namesAbsent);
 }
 
 static bool gatewayDesktopToolAllowed(const QString &name, bool server, bool phoneOnline)
@@ -20123,7 +20211,7 @@ Response ControlServer::shareDesktopScreenshot(const SessionRow &row, const QJso
     return Response::success(0, {{QStringLiteral("published"), true}, {QStringLiteral("file_id"), id}});
 }
 
-QJsonArray ControlServer::gatewayTools(const QString &sessionId)
+QJsonArray ControlServer::gatewayTools(const QString &sessionId, bool discover)
 {
     // Every enabled user server's tools, as "<server>__<tool>"; a tool whose
     // schema changed since it was approved is quarantined (hidden + incident);
@@ -20293,11 +20381,28 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
         out.append(tool);
     }
     const bool phoneOnline = m_phoneAuthenticated && !readPhoneEnv().agentToken.isEmpty();
+    // Prompt building (discover == false) never probes an upstream: names the
+    // session's provider last listed stand in for the discovered tools.
+    QSet<QString> present;
+    if (!discover)
+        for (const auto &tool : std::as_const(out))
+            present.insert(tool.toObject().value(QStringLiteral("name")).toString());
+    const auto fromLastListing = [&](const QString &prefix) {
+        for (const QString &name : m_lastListedTools.value(sessionId))
+            if (name.startsWith(prefix) && !present.contains(name)) {
+                out.append(gatewayTool(name, QString()));
+                present.insert(name);
+            }
+    };
     for (const QString &key : {QStringLiteral("computer_use"), QStringLiteral("real_screen")}) {
         if (!m_config.isServer())
             continue; // a nested display alone does not isolate Core's administrative files
         if (m_config.isServer() && (personalComputer || isManagedNativeWorker(*row)))
             continue; // stable built-in catalog; actual capabilities checked at execution
+        if (!discover) {
+            fromLastListing(key + QStringLiteral("__"));
+            continue;
+        }
         if (const auto desktop = gatewayDesktop(sessionId, key)) {
             const auto catalog = McpRegistry::test(*desktop, 8000);
             m_sessionDiagnostics[sessionId].insert(key + QStringLiteral("_upstream"),
@@ -20333,6 +20438,27 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
             continue;
         if (srv.transport == QStringLiteral("http") && !McpRegistry::endpointAllowed(srv.endpoint))
             continue;
+        if (!discover) {
+            // The last listing's names for this server, or before any listing
+            // the tools already pinned as approved. Never a fresh probe.
+            const QString key = McpRegistry::codexKey(srv);
+            const QString prefix = key + QStringLiteral("__");
+            if (m_lastListedTools.contains(sessionId)) {
+                fromLastListing(prefix);
+                continue;
+            }
+            const QString pinPrefix = srv.id + QLatin1Char('/');
+            for (auto it = m_toolPins.constBegin(); it != m_toolPins.constEnd(); ++it) {
+                const QString name = it.key().mid(pinPrefix.size());
+                if (!it.key().startsWith(pinPrefix) || name == QStringLiteral("*") ||
+                    it.value().toObject().value(QStringLiteral("state")).toString() != QStringLiteral("approved") ||
+                    present.contains(prefix + name))
+                    continue;
+                out.append(gatewayTool(prefix + name, QString()));
+                present.insert(prefix + name);
+            }
+            continue;
+        }
         // Always a fresh listing: this is where a changed schema or a new tool
         // is detected and quarantined (a cache would let a rug-pull through).
         const McpTestResult t = McpRegistry::test(resolveMcpUpstream(srv), 8000);
@@ -20402,11 +20528,11 @@ QJsonArray ControlServer::gatewayTools(const QString &sessionId)
     return out;
 }
 
-QJsonArray ControlServer::gatewayCatalog(const SessionRow &row, bool talker)
+QJsonArray ControlServer::gatewayCatalog(const SessionRow &row, bool talker, bool discover)
 {
     if (m_phoneAgents.contains(row.id))
         return phoneAgentGatewayTools(); // the phone agent: say, check_job, hand_off, end_call only
-    QJsonArray rawTools = talker ? talkerGatewayTools() : gatewayTools(row.id);
+    QJsonArray rawTools = talker ? talkerGatewayTools() : gatewayTools(row.id, discover);
     if (!talker && m_jobs.isOpen())
         if (const auto job = m_jobs.jobForWorker(row.id); job && job->active()) {
             for (const auto &t : jobWorkerGatewayTools())
@@ -20437,6 +20563,19 @@ QSet<QString> ControlServer::statusOwners(const QJsonArray &tools)
     return owners;
 }
 
+QString ControlServer::gatewayRefusal(const QString &sessionId)
+{
+    const auto row = m_store.get(sessionId);
+    if (row)
+        loadSessionProfile(*row);
+    const auto bot = row ? botRowOf(sessionId) : std::nullopt;
+    if (!row || (isExecutiveConversation(*row) && row->standingBotId != QStringLiteral("exec")) ||
+        m_emergency.isEngaged() || m_shuttingDown || m_userStopped.contains(sessionId) ||
+        (bot && bot->archived) || m_sessionProfile.value(sessionId).chatOnly)
+        return QStringLiteral("Cindro tools are unavailable in this conversation.");
+    return {};
+}
+
 QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonObject &rpc,
                                           const std::function<void(const QJsonObject &)> &reply,
                                           const ApprovalRow *continuation)
@@ -20452,14 +20591,10 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
                               {QStringLiteral("isError"), isError}});
     };
     ActorScope scope(this, QStringLiteral("engine"));
+    if (const QString refusal = gatewayRefusal(sessionId); !refusal.isEmpty())
+        return toolText(refusal, true);
     const auto row = m_store.get(sessionId);
-    if (row)
-        loadSessionProfile(*row);
-    const auto bot = row ? botRowOf(sessionId) : std::nullopt;
-    if (!row || (isExecutiveConversation(*row) && row->standingBotId != QStringLiteral("exec")) ||
-        m_emergency.isEngaged() || m_shuttingDown || m_userStopped.contains(sessionId) ||
-        (bot && bot->archived) || m_sessionProfile.value(sessionId).chatOnly)
-        return toolText(QStringLiteral("Cindro tools are unavailable in this conversation."), true);
+    const auto bot = botRowOf(sessionId);
     if (method == QStringLiteral("initialize")) {
         m_sessionDiagnostics[sessionId].insert(QStringLiteral("mcp"), QStringLiteral("initialized"));
         return ok(QJsonObject{{QStringLiteral("protocolVersion"), QStringLiteral("2025-03-26")},
@@ -20473,6 +20608,10 @@ QJsonObject ControlServer::gatewayHandle(const QString &sessionId, const QJsonOb
         const bool talker = isTalkerSession(sessionId);
         const QJsonArray rawTools = gatewayCatalog(*row, talker);
         m_statusOwnerTools.insert(sessionId, statusOwners(rawTools));
+        QSet<QString> listed;
+        for (const auto &tool : rawTools)
+            listed.insert(tool.toObject().value(QStringLiteral("name")).toString());
+        m_lastListedTools.insert(sessionId, listed);
         // Talker tools are conversation moves, not work: no status line.
         const QJsonArray tools = talker || m_phoneAgents.contains(sessionId) ? rawTools : ToolStatus::injectAll(rawTools);
         QJsonArray native;

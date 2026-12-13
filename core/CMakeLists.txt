@@ -375,6 +375,8 @@ add_test(NAME tool_status_test COMMAND tool_status_test)
 
 add_executable(internal_markers_test tests/internal_markers_test.cpp)
 target_link_libraries(internal_markers_test PRIVATE jarvis-core Qt6::Core)
+# The header-registry check scans daemon/src and core/src for "[HEADER]" literals.
+target_compile_definitions(internal_markers_test PRIVATE CINDRO_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_test(NAME internal_markers_test COMMAND internal_markers_test)
 
 add_executable(job_store_test tests/job_store_test.cpp)

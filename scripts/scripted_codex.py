@@ -14,6 +14,9 @@ CINDRO_GATEWAY_TOKEN env var). At each turn/start this fixture:
     "reply <n>"; the reply streams as 5-character deltas before the final item.
 
 Import FAKE_CODEX for smoke_lib.Daemon(fake_codex=...), then read_log(home).
+FAKE_CLAUDE is the same for a Claude-brain session (`claude -p`, one process
+per turn, the gateway in its --mcp-config): install it as $HOME/bin/claude.
+Its log entries carry the appended system prompt as instructions.
 """
 from __future__ import annotations
 
@@ -173,6 +176,68 @@ for line in sys.stdin:
 
 FAKE_CODEX = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + (
     'case " $* " in *" app-server "*) exec python3 -u -c ' + shlex.quote(APP_SERVER) + ' "$@";; esac\nexit 0\n')
+
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+import fcntl
+import json
+import os
+import sys
+import urllib.request
+from pathlib import Path
+
+args = sys.argv[1:]
+if "--version" in args:
+    print("2.1.112")
+    sys.exit(0)
+HOME = Path(os.environ["HOME"])
+
+def value(flag):
+    return args[args.index(flag) + 1] if flag in args else ""
+
+system = ""
+if value("--append-system-prompt-file"):
+    system = Path(value("--append-system-prompt-file")).read_text()
+elif value("--append-system-prompt"):
+    system = value("--append-system-prompt")
+url, headers = "", {}
+if value("--mcp-config"):
+    server = json.loads(Path(value("--mcp-config")).read_text()).get("mcpServers", {}).get("cindro_gateway", {})
+    url, headers = server.get("url", ""), server.get("headers", {})
+text = sys.stdin.read()
+
+def call(method, params):
+    request = urllib.request.Request(url, data=json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
+        headers={**headers, "Content-Type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=20) as reply:
+        return json.load(reply).get("result", {})
+
+tools = None
+if url:
+    try:
+        call("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                            "clientInfo": {"name": "scripted-claude", "version": "1"}})
+        tools = sorted(({"name": t["name"], "description": t.get("description", "")}
+                        for t in call("tools/list", {}).get("tools", [])), key=lambda t: t["name"])
+    except Exception as error:
+        tools = {"error": str(error)}
+with (HOME / ".codex_turns").open("a+") as counter:
+    fcntl.flock(counter, fcntl.LOCK_EX)
+    counter.seek(0)
+    number = int(counter.read().strip() or "0") + 1
+    counter.seek(0)
+    counter.truncate()
+    counter.write(str(number) + "\n")
+with open(HOME / ".codex_log", "a") as log:
+    fcntl.flock(log, fcntl.LOCK_EX)
+    log.write(json.dumps({"pid": os.getpid(), "turn": number, "gateway": url, "brain": "claude",
+                          "instructions": {"systemPrompt": system}, "input": text, "tools": tools}) + "\n")
+reply = f"reply {number}"
+print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "result": reply,
+                  "usage": {"input_tokens": 1, "output_tokens": 1}}), flush=True)
+'''
 
 
 def set_replies(home: str, rules: list[tuple[str, str]]) -> None:

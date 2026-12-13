@@ -1148,6 +1148,10 @@ private:
     QSet<QString> promptToolNames(const QString &sid);
     // True when `tool` is listed, bare or as "<server>__<tool>".
     static bool offersTool(const QSet<QString> &tools, const QString &tool);
+    // `text` without the sentences that name a tool this session lacks: not in
+    // `tools` (its gateway catalog) and, when `engine` (a laptop session's
+    // brain is given the engine directly), not an engine tool either.
+    static QString withoutUnavailableTools(const QString &text, const QSet<QString> &tools, bool engine);
 
     // Render the base system block (memory) injected into ApiBrain's system
     // prompt at session.create time.
@@ -1398,7 +1402,16 @@ private:
     // Per session: gateway tools whose own schema already defines `status`
     // (forwarded as-is instead of being stripped; see ToolStatus).
     QHash<QString, QSet<QString>> m_statusOwnerTools;
-    QJsonArray gatewayCatalog(const SessionRow &row, bool talker); // raw tools before ToolStatus
+    // Raw tools before ToolStatus. `discover` false (prompt building) never
+    // probes an upstream (no process spawn, no network, no nested event loop,
+    // no pin/quarantine bookkeeping): discovered tools come from the session's
+    // last tools/list, or the approved pins before its first listing.
+    QJsonArray gatewayCatalog(const SessionRow &row, bool talker, bool discover = true);
+    // Names in each session's last tools/list (gatewayHandle).
+    QHash<QString, QSet<QString>> m_lastListedTools;
+    // Why gatewayHandle refuses every Cindro tool in this session (empty when
+    // it does not). promptToolNames mirrors it.
+    QString gatewayRefusal(const QString &sessionId);
     static QSet<QString> statusOwners(const QJsonArray &tools);
     // Talker/worker architecture (docs/TALKER_WORKER.md).
     JobStore m_jobs;
@@ -1499,7 +1512,7 @@ private:
     QJsonObject m_localWorkspaceBindings;
     bool m_localWorkspaceBindingsLoaded = false;
     Response dispatchBrainTeam(const QString &sessionId, const QString &tool, const QJsonObject &args);
-    QJsonArray gatewayTools(const QString &sessionId);
+    QJsonArray gatewayTools(const QString &sessionId, bool discover = true);
     struct LiveDeviceProvider {
         QString generation;
         QJsonObject report;
@@ -1762,6 +1775,9 @@ private:
         QString intentText;
     };
     QHash<QString, HeldTurn> m_injectionHeld;
+    // Sessions whose held turn the user just allowed and whose brain had been
+    // retired meanwhile: respondApprovalFor resends it once past the gate.
+    QSet<QString> m_injectionApprovedOnce;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
     // so a fast follow-up is never rejected as "brain is busy".
     QHash<QString, HeldTurn> m_pendingTurns;

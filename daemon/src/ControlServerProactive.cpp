@@ -306,8 +306,9 @@ qint64 ControlServer::notifyUser(const QString &agent, const QString &kind, cons
     n.agent = agent;
     n.kind = kind;
     n.urgency = urgency;
-    n.title = title;
-    n.body = body;
+    // A push is read on the lock screen: no internal marker line in it.
+    n.title = InternalMarkers::strip(title).text.simplified();
+    n.body = InternalMarkers::strip(body).text.trimmed();
     n.payload = payload;
     n.dedupeKey = dedupe;
     const qint64 id = m_proactive.route(n, deliveryPolicy(), QDateTime::currentMSecsSinceEpoch());
