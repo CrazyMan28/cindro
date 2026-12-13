@@ -165,6 +165,21 @@ pub async fn link_outbox_discard(
     Ok(link.outbox_discard(&request_id))
 }
 
+/// F12: a window went away (closed, crashed, or navigated off) without its own link_close: its
+/// frame channel goes, and its share of the link (Link::close unwatches its desktop watches).
+pub async fn window_closed<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    if let Some(channels) = app.try_state::<Arc<FrameChannels>>() {
+        channels.drop_window(label);
+    }
+    let Some(link) = app.try_state::<Arc<Link>>() else {
+        return;
+    };
+    let link = Arc::clone(&link);
+    if link.holds(label) {
+        link.close(label).await;
+    }
+}
+
 /// This window lets go of the link; the last window closes it.
 #[tauri::command]
 pub async fn link_close<R: Runtime>(
