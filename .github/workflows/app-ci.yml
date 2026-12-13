@@ -297,6 +297,11 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          # The action's default ("tools platform-tools") asks for the legacy 'tools'
+          # package, which the SDK repository no longer serves: sdkmanager exits 1
+          # ("Failed to find package 'tools'"). Same fix as android-build.yml.
+          packages: 'platform-tools'
       - name: Android NDK and SDK platform
         working-directory: .
         run: |
