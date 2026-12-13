@@ -215,10 +215,7 @@ fn heartbeat_params_send_caps_as_an_object_and_omit_them_when_absent() {
     let caps = json!({"claude_version": "2.1.0", "claude_models": ["sonnet"],
                       "claude_auth": {"ok": true, "account_fingerprint": "ab12", "detail": ""}});
     let map = caps.as_object().unwrap().clone();
-    assert_eq!(
-        heartbeat::params(Some(map), None),
-        json!({ "caps": caps })
-    );
+    assert_eq!(heartbeat::params(Some(map), None), json!({ "caps": caps }));
     assert_eq!(heartbeat::params(None, None), json!({}));
     assert_eq!(
         heartbeat::params(None, Some(json!({"battery": 0.5}))),
