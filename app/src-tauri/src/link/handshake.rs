@@ -2,7 +2,7 @@
 //! C.launcher-preview-widget). Same vectors as src/protocol/contractC/handshake.ts.
 
 use base64::Engine;
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 
 use super::control::CloseReason;
@@ -173,7 +173,8 @@ fn verify(pk: &[u8], message: &[u8], sig: &[u8]) -> bool {
     let Ok(sig) = Signature::from_slice(sig) else {
         return false;
     };
-    key.verify(message, &sig).is_ok()
+    // Strict: refuses small-order keys and non-canonical signatures.
+    key.verify_strict(message, &sig).is_ok()
 }
 
 /// The server signs "cindro-server-auth-v1" + nonce + challenge with the pinned key.
@@ -200,6 +201,20 @@ pub fn verify_server(
     } else {
         Err(ServerProofError::BadServerSig)
     }
+}
+
+/// Whether the challenge frame's `server_sig` is a valid signature by the key it presents
+/// (`server_pk`), whatever was pinned. A phone that accepts a changed key with a warning
+/// still requires this, so a forged proof never passes.
+pub fn verify_presented(frame: &Value, client_nonce: &[u8; 32]) -> bool {
+    let field = |k: &str| frame.get(k).and_then(Value::as_str).and_then(unb64);
+    let (Some(challenge), Some(sig), Some(pk)) =
+        (field("challenge"), field("server_sig"), field("server_pk"))
+    else {
+        return false;
+    };
+    let message = [SERVER_AUTH, client_nonce, &challenge].concat();
+    verify(&pk, &message, &sig)
 }
 
 /// The server signs "cindro-launcher-preview-v1" + nonce + challenge + device_id.
