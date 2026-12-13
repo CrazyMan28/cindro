@@ -12,6 +12,70 @@ use crate::identity::{fingerprint_for, Identity};
 const SERVER_AUTH: &[u8] = b"cindro-server-auth-v1";
 const LAUNCHER_GRANT: &[u8] = b"cindro-launcher-preview-v1";
 
+/// A decoded `jarvis://pair?host=<host:port>&code=<code>&fp=<fp>` QR (PairingManager).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairPayload {
+    pub host: String,
+    pub code: String,
+    /// The server fp from the QR: the trust anchor at pairing. `None` when absent.
+    pub fp: Option<String>,
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' => {
+                let hex = s.get(i + 1..i + 3)?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Parses the QR text `devices.pair_start` returns as `payload` (like Android's PairPayload).
+pub fn parse_pair_payload(raw: &str) -> Option<PairPayload> {
+    let t = raw.trim();
+    const SCHEME: &str = "jarvis://pair";
+    if t.len() < SCHEME.len() || !t[..SCHEME.len()].eq_ignore_ascii_case(SCHEME) {
+        return None;
+    }
+    let query = t.split_once('?')?.1;
+    let query = query.split('#').next().unwrap_or("");
+    let (mut host, mut code, mut fp) = (None, None, None);
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let v = percent_decode(v)?;
+        let slot = match k {
+            "host" => &mut host,
+            "code" => &mut code,
+            "fp" => &mut fp,
+            _ => continue,
+        };
+        if slot.is_none() {
+            *slot = Some(v);
+        }
+    }
+    let nonblank = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    Some(PairPayload {
+        host: nonblank(host)?,
+        code: nonblank(code)?,
+        fp: nonblank(fp),
+    })
+}
+
 /// What a device says about itself; its role comes from the pair code, never from here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairInfo {

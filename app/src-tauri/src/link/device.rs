@@ -40,6 +40,9 @@ pub struct Paired {
     pub pin: Pin,
     pub device_id: String,
     pub capabilities: Value,
+    /// Set when a phone paired although the ack disagreed with the QR fp: the QR pin is
+    /// kept, so the reconnect check still catches an impostor (Android PairingViewModel).
+    pub fp_warning: Option<ServerProofError>,
 }
 
 /// An authenticated device link.
@@ -114,38 +117,53 @@ fn text(v: &Value, key: &str) -> Result<String, DeviceError> {
         .ok_or_else(|| DeviceError::Protocol(format!("the reply has no {key}")))
 }
 
-/// Pairs with a code from `devices.pair_start` and pins the server's key.
+/// Pairs with a code from `devices.pair_start`.
+///
+/// `expected_fp` is the fp from the QR (`parse_pair_payload`): the trust anchor. The ack is
+/// plaintext, so its own `fp` is never trusted over the QR. A client refuses an ack whose
+/// fp (or whose `server_pk`'s fp) differs from the anchor; a phone keeps the QR pin and is
+/// warned, like Android. With no QR fp (a code typed by hand) the ack is trusted on first use,
+/// but its fp must still be its key's.
 pub async fn pair(
     url: &str,
     id: &Identity,
     info: &PairInfo,
     pair_code: &str,
+    expected_fp: Option<&str>,
+    role: Role,
 ) -> Result<Paired, DeviceError> {
     let mut ws = open(url).await?;
     send(&mut ws, &pair_hello(id, info, pair_code)).await?;
-    let ack = next(&mut ws).await?;
+    let ack = next(&mut ws).await;
     let _ = ws.close(None).await;
+    let ack = ack?;
     if ack["paired"] != Value::Bool(true) {
         return Err(DeviceError::Protocol(
             "Core did not confirm the pairing".into(),
         ));
     }
-    let pin = Pin {
-        fp: text(&ack, "fp")?,
-        server_pk_b64: text(&ack, "server_pk")?,
+    let ack_fp = text(&ack, "fp")?;
+    let server_pk_b64 = text(&ack, "server_pk")?;
+    let pk = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &server_pk_b64)
+        .map_err(|_| DeviceError::Protocol("the pairing ack's server_pk is not base64".into()))?;
+    let device_id = text(&ack, "device_id")?;
+    let anchor = expected_fp.map_or_else(|| ack_fp.clone(), str::to_string);
+    let agrees = ack_fp == anchor && fingerprint_for(&pk) == anchor;
+    let fp_warning = match (agrees, fp_mismatch_action(role)) {
+        (true, _) => None,
+        (false, FpMismatchAction::Blocked) => {
+            return Err(DeviceError::ServerProof(ServerProofError::FpMismatch))
+        }
+        (false, FpMismatchAction::Warn) => Some(ServerProofError::FpMismatch),
     };
-    let pk = base64::Engine::decode(
-        &base64::engine::general_purpose::STANDARD,
-        &pin.server_pk_b64,
-    )
-    .map_err(|_| DeviceError::ServerProof(ServerProofError::BadServerSig))?;
-    if fingerprint_for(&pk) != pin.fp {
-        return Err(DeviceError::ServerProof(ServerProofError::FpMismatch));
-    }
     Ok(Paired {
-        pin,
-        device_id: text(&ack, "device_id")?,
+        pin: Pin {
+            fp: anchor,
+            server_pk_b64,
+        },
+        device_id,
         capabilities: ack["capabilities"].clone(),
+        fp_warning,
     })
 }
 

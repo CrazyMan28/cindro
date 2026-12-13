@@ -293,7 +293,9 @@ async fn pairing_pins_the_qr_fp_when_the_ack_agrees() {
     assert_eq!(paired.pin, pin(&v));
     assert!(paired.fp_warning.is_none());
     // A code typed by hand has no QR fp: trust on first use.
-    let tofu = pair_against(pair_ack(&v), None, Role::Client).await.unwrap();
+    let tofu = pair_against(pair_ack(&v), None, Role::Client)
+        .await
+        .unwrap();
     assert_eq!(tofu.pin, pin(&v));
     assert!(tofu.fp_warning.is_none());
 }
@@ -342,9 +344,8 @@ async fn an_undecodable_server_pk_is_a_protocol_error() {
 #[test]
 fn pair_payloads_match_the_vectors() {
     for c in v()["pair_payloads"].as_array().unwrap() {
-        let got = parse_pair_payload(c["raw"].as_str().unwrap()).map(|p| {
-            json!({"host": p.host, "code": p.code, "fp": p.fp})
-        });
+        let got = parse_pair_payload(c["raw"].as_str().unwrap())
+            .map(|p| json!({"host": p.host, "code": p.code, "fp": p.fp}));
         assert_eq!(got.unwrap_or(Value::Null), c["want"], "{}", c["raw"]);
     }
 }

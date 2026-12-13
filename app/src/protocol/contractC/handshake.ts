@@ -115,6 +115,59 @@ export async function verifyServer(frame: Readonly<Record<string, unknown>>, pin
 /** A desktop client refuses a server that changed key; a phone warns (FEATURES C.reconnect-auth). */
 export const fpMismatchAction = (role: Role): "blocked" | "warn" => (role === "client" ? "blocked" : "warn");
 
+/** A decoded `jarvis://pair?host=<host:port>&code=<code>&fp=<fp>` QR (core PairingManager). */
+export interface PairPayload {
+  host: string;
+  code: string;
+  /** The server fp: the trust anchor at pairing. `null` when the QR has none. */
+  fp: string | null;
+}
+
+/** Parses the QR text `devices.pair_start` returns as `payload` (like Android's PairPayload). */
+export function parsePairPayload(raw: string): PairPayload | null {
+  const t = raw.trim();
+  if (!t.toLowerCase().startsWith("jarvis://pair")) return null;
+  const q = t.indexOf("?");
+  if (q < 0) return null;
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(t.slice(q + 1).split("#")[0]);
+  } catch {
+    return null;
+  }
+  const field = (k: string) => {
+    const value = params.get(k)?.trim();
+    return value ? value : null;
+  };
+  const [host, code] = [field("host"), field("code")];
+  return host && code ? { host, code, fp: field("fp") } : null;
+}
+
+export type PairResult =
+  | { ok: true; pin: Pin; deviceId: string; fpWarning: boolean }
+  | { ok: false; reason: "fp_mismatch" | "protocol" };
+
+/**
+ * Checks a pairing ack against the QR fp (`expectedFp`), the trust anchor: the ack is
+ * plaintext, so its own fp is never trusted over the QR. A client refuses a mismatch; a phone
+ * keeps the QR pin and is warned (Android PairingViewModel). No QR fp (a code typed by hand)
+ * means trust on first use, but the ack's fp must still be its key's.
+ */
+export async function acceptPairAck(ack: Readonly<Record<string, unknown>>, opts: { expectedFp: string | null; role: Role }): Promise<PairResult> {
+  const { paired, fp, server_pk: serverPk, device_id: deviceId } = ack;
+  if (paired !== true || typeof fp !== "string" || typeof serverPk !== "string" || typeof deviceId !== "string") return { ok: false, reason: "protocol" };
+  let keyFp: string;
+  try {
+    keyFp = await deviceIdFor(unb64(serverPk));
+  } catch {
+    return { ok: false, reason: "protocol" };
+  }
+  const anchor = opts.expectedFp ?? fp;
+  const agrees = fp === anchor && keyFp === anchor;
+  if (!agrees && fpMismatchAction(opts.role) === "blocked") return { ok: false, reason: "fp_mismatch" };
+  return { ok: true, pin: { fp: anchor, serverPk }, deviceId, fpWarning: !agrees };
+}
+
 export interface CloseKind {
   /** Do not reconnect: the user must act (re-pair, turn the device back on). */
   terminal: boolean;
