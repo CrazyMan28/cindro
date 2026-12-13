@@ -46,8 +46,11 @@ bool notify(const QByteArray &state)
     if (fd < 0)
         return false;
     ssize_t n;
+    // Never wait: this runs on the daemon's event loop (watchdog pings). A
+    // receiver that has stopped reading would otherwise freeze the whole
+    // daemon once its queue fills; a dropped ping is the right outcome.
     do {
-        n = ::sendto(fd, state.constData(), size_t(state.size()), MSG_NOSIGNAL,
+        n = ::sendto(fd, state.constData(), size_t(state.size()), MSG_NOSIGNAL | MSG_DONTWAIT,
                      reinterpret_cast<const sockaddr *>(&addr), len);
     } while (n < 0 && errno == EINTR);
     ::close(fd);
