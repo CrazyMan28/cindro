@@ -157,3 +157,18 @@ describe("installers", () => {
     expect(key?.run).toContain("$HOME/.android/debug.keystore");
   });
 });
+
+describe("live single instance (PLAN F11)", () => {
+  const runs = () => steps("app-rust").map((s) => ({ run: s.run ?? "", if: s.if }));
+
+  it("launches the app twice on Linux (under a virtual display) and on Windows", () => {
+    const linux = runs().find((s) => s.run.includes("--test desktop_live") && s.if === "runner.os == 'Linux'");
+    const windows = runs().find((s) => s.run.includes("--test desktop_live") && s.if === "runner.os == 'Windows'");
+    expect(linux?.run).toContain("xvfb-run -a cargo test --locked --features desktop-live --test desktop_live");
+    expect(windows?.run).toContain("cargo test --locked --features desktop-live --test desktop_live");
+  });
+
+  it("lints the live test too", () => {
+    expect(runs().some((s) => s.run.includes("cargo clippy --all-targets --features desktop-live --locked -- -D warnings"))).toBe(true);
+  });
+});
