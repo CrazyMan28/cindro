@@ -36,15 +36,34 @@ describe("outbox: flushing (shared vectors)", () => {
 });
 
 describe("outbox: items", () => {
-  it("stamps request_id, client_message_id, time_zone and queued_at, and keeps a given client_message_id", () => {
+  it("stamps request_id, time_zone and queued_at, and client_message_id is the request_id (Core honours it only then)", () => {
     const box = fresh();
     const a = box.enqueue({ ...msg("hi"), images: [{ name: "x.png" }] });
     expect(a).toMatchObject({ session_id: "s1", text: "hi", time_zone: "Europe/Berlin", queued_at: 1_000, images: [{ name: "x.png" }] });
     expect(a.request_id).toMatch(/^rid-/);
-    expect(a.client_message_id).toBeTruthy();
-    expect(a.client_message_id).not.toBe(a.request_id);
-    const b = box.enqueue({ ...msg("again"), client_message_id: "bubble-7" });
-    expect(b.client_message_id).toBe("bubble-7");
+    expect(a.client_message_id).toBe(a.request_id);
+  });
+
+  it("a caller's lowercase UUID client_message_id becomes the request_id too; anything else is not sent as one", () => {
+    const box = fresh();
+    const bubble = "0190a5b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b";
+    const b = box.enqueue({ ...msg("mine"), client_message_id: bubble });
+    expect([b.request_id, b.client_message_id]).toEqual([bubble, bubble]);
+    const c = box.enqueue({ ...msg("not a uuid"), client_message_id: "bubble-7" });
+    expect(c.request_id).toMatch(/^rid-/);
+    expect(c.client_message_id).toBe(c.request_id);
+    const d = box.enqueue({ ...msg("upper"), client_message_id: bubble.toUpperCase() });
+    expect(d.client_message_id).toBe(d.request_id);
+    expect(d.request_id).toMatch(/^rid-/);
+  });
+
+  it("the same client_message_id twice is one item, not two", () => {
+    const box = fresh();
+    const bubble = "0190a5b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b";
+    const first = box.enqueue({ ...msg("once"), client_message_id: bubble });
+    const again = box.enqueue({ ...msg("once"), client_message_id: bubble });
+    expect(again).toEqual(first);
+    expect(box.items()).toHaveLength(1);
   });
 
   it("sends every attempt of an item with the same request_id", async () => {

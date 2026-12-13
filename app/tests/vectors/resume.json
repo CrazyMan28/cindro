@@ -64,6 +64,14 @@
       "gseq": 99
     },
     {
+      "name": "a reset event log (last_gseq below the stored gseq) moves the cursor back to it",
+      "start_gseq": 50,
+      "pages": [{ "events": [], "has_more": false, "last_gseq": 7 }],
+      "calls": [{ "gseq": 50, "limit": 500 }],
+      "emitted": [],
+      "gseq": 7
+    },
+    {
       "name": "stops after 20 pages even if Core still says has_more",
       "start_gseq": 0,
       "repeat_page": { "events": [{ "gseq": 1, "ts": 1, "topic": "device.state", "data": {} }], "has_more": true, "last_gseq": 1000 },

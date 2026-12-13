@@ -135,11 +135,21 @@ export function outboxConformance(name: string, make: (opts: { store: OutboxStor
     it("send while connected goes at once and resolves sent with its request_id", async () => {
       const { link, s } = await start();
       await link.connect();
-      const out = await link.send({ session_id: "s1", text: "now", client_message_id: "bubble-1" });
+      const out = await link.send({ session_id: "s1", text: "now" });
       expect(out.status).toBe("sent");
       const p = s.of("session.send")[0];
-      expect(p).toMatchObject({ session_id: "s1", text: "now", client_message_id: "bubble-1", request_id: out.request_id });
+      // Core's device channel honours client_message_id only when it equals request_id.
+      expect(p).toMatchObject({ session_id: "s1", text: "now", client_message_id: out.request_id, request_id: out.request_id });
       expect(link.outbox()).toEqual([]);
+    });
+
+    it("a caller's UUID client_message_id is sent as the request_id too", async () => {
+      const { link, s } = await start();
+      await link.connect();
+      const bubble = "0190a5b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b";
+      const out = await link.send({ session_id: "s1", text: "mine", client_message_id: bubble });
+      expect(out).toEqual({ status: "sent", request_id: bubble });
+      expect(s.of("session.send")[0]).toMatchObject({ client_message_id: bubble, request_id: bubble });
     });
 
     it("tells onOutbox listeners what is waiting", async () => {
@@ -215,6 +225,16 @@ export function outboxConformance(name: string, make: (opts: { store: OutboxStor
       await expect(link.send({ session_id: "s1", text: "secret" }, { secure: true })).rejects.toMatchObject({ code: "unavailable" });
       expect(link.outbox()).toEqual([]);
       expect(s.of("session.send")).toHaveLength(1);
+    });
+
+    it("a secure send carries the time zone, and its client_message_id is its request_id", async () => {
+      const { link, s } = await start();
+      await link.connect();
+      const out = await link.send({ session_id: "s1", text: "secret" }, { secure: true });
+      const p = s.of("session.send")[0];
+      expect(typeof p?.time_zone).toBe("string");
+      expect((p?.time_zone as string).length).toBeGreaterThan(0);
+      expect(p).toMatchObject({ request_id: out.request_id, client_message_id: out.request_id });
     });
 
     it("the outbox outlives the link: a new link on the same store sends what the old one held", async () => {

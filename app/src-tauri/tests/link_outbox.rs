@@ -290,20 +290,47 @@ async fn send_while_connected_goes_at_once() {
         Outbox::in_memory(),
     );
     link.connect("main").await.unwrap();
-    let out = link
+    let out = link.send(msg("now"), false).await.unwrap();
+    assert_eq!(out.status, SendStatus::Sent);
+    let p = &core.params("session.send")[0];
+    assert_eq!(p["request_id"], json!(out.request_id));
+    // Core's device channel honours client_message_id only when it equals request_id.
+    assert_eq!(p["client_message_id"], json!(out.request_id));
+    assert!(link.outbox_items().is_empty());
+    let bubble = "0190a5b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b";
+    let mine = link
         .send(
             OutboxMessage {
-                client_message_id: Some("bubble-1".into()),
-                ..msg("now")
+                client_message_id: Some(bubble.into()),
+                ..msg("mine")
             },
             false,
         )
         .await
         .unwrap();
-    assert_eq!(out.status, SendStatus::Sent);
+    assert_eq!(mine.request_id, bubble);
+    let p = &core.params("session.send")[1];
+    assert_eq!(
+        (&p["request_id"], &p["client_message_id"]),
+        (&json!(bubble), &json!(bubble))
+    );
+}
+
+#[tokio::test]
+async fn a_secure_send_carries_the_time_zone_and_its_request_id_as_client_message_id() {
+    let core = Core::start().await;
+    let link = Link::with_outbox(
+        Arc::new(Rec::default()),
+        opts(&core.url),
+        Outbox::in_memory(),
+    );
+    link.set_time_zone("Europe/Berlin");
+    link.connect("main").await.unwrap();
+    let out = link.send(msg("secret"), true).await.unwrap();
     let p = &core.params("session.send")[0];
+    assert_eq!(p["time_zone"], "Europe/Berlin");
     assert_eq!(p["request_id"], json!(out.request_id));
-    assert_eq!(p["client_message_id"], "bubble-1");
+    assert_eq!(p["client_message_id"], json!(out.request_id));
     assert!(link.outbox_items().is_empty());
 }
 
