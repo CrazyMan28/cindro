@@ -135,6 +135,8 @@ qt_add_qml_module(cindro-sidebar
         qml/Btn.qml
         qml/Chip.qml
         qml/ApprovalCard.qml
+        qml/ApprovalText.js
+        qml/CommandBox.qml
         qml/DecisionCard.qml
         qml/Rise.qml
         qml/BootSequence.qml

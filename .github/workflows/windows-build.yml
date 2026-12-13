@@ -249,6 +249,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest desktop/tests/test_chatgpt_signin.py -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest desktop/tests/test_approval_card.py -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest packaging/tests/test_windows_payload_verifier.py -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

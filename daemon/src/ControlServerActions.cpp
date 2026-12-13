@@ -169,6 +169,10 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
         a.details.insert(QStringLiteral("parent_bot_name"), parentName);
         a.details.insert(QStringLiteral("bot_name"), QStringLiteral("Worker %1 for %2").arg(workerName, parentName));
     }
+    // A device call names the bot whose grants authorise it (for a job, the bot
+    // that started the job): the card and the record say the same name.
+    if (canonical.target.startsWith(QStringLiteral("device:")) && changes.contains(QStringLiteral("bot_name")))
+        a.details.insert(QStringLiteral("bot_name"), changes.value(QStringLiteral("bot_name")));
 
     QString targetLabel;
     if (canonical.target.startsWith(QStringLiteral("bot:"))) {
@@ -184,6 +188,12 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
         targetLabel = schedule ? schedule->name : args.value(QStringLiteral("name")).toString();
     } else if (canonical.target == QStringLiteral("calendar:primary")) {
         targetLabel = QStringLiteral("Primary calendar");
+    } else if (canonical.target.startsWith(QStringLiteral("device:"))) {
+        // "device:<id>/<environment>" is an id; people know the device by name.
+        const QString name = changes.value(QStringLiteral("device_name")).toString();
+        const QString place = changes.value(QStringLiteral("place")).toString();
+        if (!name.isEmpty())
+            targetLabel = place.isEmpty() ? name : QStringLiteral("%1 (%2)").arg(name, place);
     } else if (canonical.target.startsWith(QStringLiteral("repo:"))) {
         targetLabel = canonical.target.mid(5);
         if (args.contains(QStringLiteral("number")))

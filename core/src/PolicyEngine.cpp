@@ -33,7 +33,7 @@ const AskRule kAskRules[] = {
     {"calendar\\.(event\\.)?(create|update|delete|move)", "R-ask-calendar", "Calendar changes ask you first"},
     {"workspace\\.request_root", "R-ask-root", "A new shared folder asks you first"},
     {"^permissions\\.request$", "R-ask-standing", "Creating a standing authorization needs your signed approval"},
-    {"^device\\.execute$", "R-ask-device", "Running a tool on a paired device needs signed approval"},
+    {"^device\\.execute$", "R-ask-device", "Using your shared device always asks you first"},
     {"desktop\\.real", "R-ask-realdesk", "Using your real screen asks you first"},
     // E20.02: the browser_* tools drive YOUR real Chrome through the extension
     // (the laptop's lent tool) — every one but the connection check asks you,
@@ -713,7 +713,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     // Explicit Ask/Never rules and resource authority still apply below.
     if (mutation && !isUser && ctx.taskContextIncomplete && ctx.mode != QStringLiteral("Run Everything"))
         return make(a, ctx, "ask", "mandatory_ask",
-                    QStringLiteral("The complete trusted user request is unavailable. Ask the user to confirm the current task before changing anything."),
+                    QStringLiteral("Cindro can’t see everything you asked for, so it checks with you before changing anything"),
                     QStringLiteral("TASK-CONTEXT-INCOMPLETE"));
     // The compatibility default is discretionary approval behavior, not an
     // explicit tool/resource restriction. Run Everything replaces that default
@@ -721,10 +721,10 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     // Explicit Ask rules and the local-consent boundaries below still apply.
     if (!legacyMatched && ctx.legacyDefault == QStringLiteral("ask") &&
         !(ctx.mode == QStringLiteral("Run Everything") && a.classifierMayAllow))
-        return make(a, ctx, "ask", "mandatory_ask", QStringLiteral("Your existing default tool policy requires approval without a matching tool rule"),
+        return make(a, ctx, "ask", "mandatory_ask", QStringLiteral("Your settings ask you before tools like this run"),
                     QStringLiteral("LEGACY-DEFAULT-ASK"));
     if (legacyRule && legacyRule->layer == QStringLiteral("ask"))
-        return make(a, ctx, "ask", "mandatory_ask", QStringLiteral("An existing tool rule requires your approval"), legacyRule->id);
+        return make(a, ctx, "ask", "mandatory_ask", QStringLiteral("One of your rules asks you before this runs"), legacyRule->id);
     if (ctx.mode != QStringLiteral("Run Everything") && !a.actor.isEmpty() && has("send|delete|post", t)) {
         const qint64 bucket = ctx.nowMs / (3600 * 1000);
         if (ctx.cumulative.value(a.actor + QLatin1Char(':') + QString::number(bucket)) >= ctx.cumulativeLimit)
@@ -733,7 +733,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     }
     if (ctx.mode != QStringLiteral("Run Everything") && !a.batchKey.isEmpty() && ctx.batchCounts.value(a.batchKey) >= ctx.batchLimit)
         return make(a, ctx, "ask", "mandatory_ask",
-                    QStringLiteral("This batch already did %1 actions; the rest need your OK").arg(ctx.batchLimit), QStringLiteral("BATCH"));
+                    QStringLiteral("This job already did %1 things in a row, so the rest need your OK").arg(ctx.batchLimit), QStringLiteral("BATCH"));
     for (const PolicyRule &r : ctx.rules)
         if (r.layer == QStringLiteral("ask") && ruleMatches(r, a, ctx.nowMs))
             return make(a, ctx, "ask", "mandatory_ask", r.note.isEmpty() ? QStringLiteral("You asked to approve this") : r.note, r.id);
@@ -750,11 +750,11 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     // E13.12: a newly hired bot is supervised — every change asks.
     if (!isRequest && mutation && !isUser && a.stage == QStringLiteral("supervised"))
         return make(a, ctx, "ask", "mandatory_ask",
-                    QStringLiteral("This bot has an explicit or legacy supervised restriction: changes need your approval"),
+                    QStringLiteral("This bot is set to ask you before it changes anything"),
                     QStringLiteral("STAGE-SUPERVISED"));
     if (ctx.unattended && !ctx.standingAuthorized && !scopedTeam && !scopedNative && !scopedGrant && mutation && !isUser)
         return make(a, ctx, "ask", "mandatory_ask",
-                    QStringLiteral("Unattended job without a standing authorization: changes need your OK"),
+                    QStringLiteral("This job runs while you’re away, so changes need your OK"),
                     QStringLiteral("UNATTENDED"));
     for (const AskRule &ar : kAskRules) {
         if (!has(ar.pattern, t))
@@ -807,13 +807,13 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     if (ctx.mode == QStringLiteral("Run Everything")) {
         if (ctx.semanticRulesApplicable)
             return make(a, ctx, "ask", "mandatory_ask",
-                        QStringLiteral("A contextual security rule requires an active reviewer. Switch to Auto-review or revise the rule."),
+                        QStringLiteral("One of your rules needs the safety check, which is off, so this needs your OK"),
                         QStringLiteral("RULE-REVIEWER-REQUIRED"));
         if (a.classifierMayAllow || scopedNative || scopedTeam)
             return make(a, ctx, "allow", "mode", QStringLiteral("Run Everything: within existing resource permissions"),
                         QStringLiteral("MODE-RUN-EVERYTHING"));
         if (!routine)
-            return make(a, ctx, "ask", "mandatory_ask", QStringLiteral("Existing access to this resource must be verified before execution"),
+            return make(a, ctx, "ask", "mandatory_ask", QStringLiteral("Cindro hasn’t confirmed it already has access to this, so it asks you first"),
                         QStringLiteral("RESOURCE-UNVERIFIED"));
     }
     if (!ctx.semanticRulesApplicable) {

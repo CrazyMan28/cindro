@@ -253,8 +253,38 @@ std::optional<DeviceRow> DeviceRegistry::get(const QString &id) const
     return std::nullopt;
 }
 
-DeviceRow DeviceRegistry::pair(const QByteArray &pubkey, const QString &name)
+bool DeviceRegistry::isHiddenCharacter(char32_t c)
 {
+    // The same set the approval cards mark as hidden (desktop/qml/ApprovalText.js,
+    // Android ApprovalWords.kt): controls, format characters (zero-width, bidi,
+    // tags), line/paragraph separators, and characters that draw as nothing
+    // (fillers, variation selectors), plus the whole invisible-operator block
+    // U+2060–206F, unassigned ones included.
+    const auto category = QChar::category(c);
+    if (category == QChar::Other_Control || category == QChar::Other_Format || category == QChar::Other_Surrogate ||
+        category == QChar::Separator_Line || category == QChar::Separator_Paragraph)
+        return true;
+    return c == 0x034F || c == 0x115F || c == 0x1160 || c == 0x17B4 || c == 0x17B5 || (c >= 0x180B && c <= 0x180F) ||
+        (c >= 0x2060 && c <= 0x206F) || c == 0x3164 || c == 0xFFA0 || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0xE0000 && c <= 0xE007F) ||
+        (c >= 0xE0100 && c <= 0xE01EF);
+}
+
+QString DeviceRegistry::plainName(const QString &name)
+{
+    // Whole code points, so a hidden character outside the BMP (a tag
+    // character is a surrogate pair) is removed rather than kept as two halves.
+    QString out;
+    out.reserve(name.size());
+    for (const char32_t c : name.toUcs4()) {
+        if (!isHiddenCharacter(c))
+            out.append(QString::fromUcs4(&c, 1));
+    }
+    return out.simplified();
+}
+
+DeviceRow DeviceRegistry::pair(const QByteArray &pubkey, const QString &nameIn)
+{
+    const QString name = plainName(nameIn);
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const QString id = fingerprintFor(pubkey);
 
@@ -297,8 +327,9 @@ bool DeviceRegistry::revoke(const QString &id)
     return false;
 }
 
-bool DeviceRegistry::pairProvider(const QByteArray &pubkey, const QString &name, const QString &kind, const QString &platform)
+bool DeviceRegistry::pairProvider(const QByteArray &pubkey, const QString &nameIn, const QString &kind, const QString &platform)
 {
+    const QString name = plainName(nameIn);
     const QString id = fingerprintFor(pubkey);
     if (pubkey.size() != crypto_sign_PUBLICKEYBYTES || get(id) || keyInUse(pubkey))
         return false;
