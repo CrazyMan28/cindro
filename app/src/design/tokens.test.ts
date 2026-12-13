@@ -6,6 +6,12 @@ type Scheme = "dark" | "light";
 const palette = (scheme: Scheme): Record<string, string> =>
   scheme === "dark" ? { ...tokens.color } : { ...tokens.color, ...tokens.light };
 
+/** `top` at `alpha` over the opaque `under`, as #rrggbb. */
+const over = (top: string, alpha: number, under: string): string => {
+  const ch = (h: string, i: number) => parseInt(h.slice(1 + i * 2, 3 + i * 2), 16);
+  return `#${[0, 1, 2].map((i) => Math.round(ch(top, i) * alpha + ch(under, i) * (1 - alpha)).toString(16).padStart(2, "0")).join("")}`;
+};
+
 describe("B+ Paper plus tokens (BRIEF §1, look.css values)", () => {
   it("dark is the default and light is complete", () => {
     expect(tokens.color.bg).toBe("#14110d");
@@ -103,6 +109,25 @@ describe("contrast (WCAG 2.x)", () => {
     });
     it(`${scheme}: ink-filled buttons are readable`, () => {
       expect(at("inkFg", "fg")).toBeGreaterThanOrEqual(7);
+    });
+    it(`${scheme}: the hold ring fill and track show on the ink pill`, () => {
+      // Fill: needsYouOnInk on the pill (fg). Track: the pill's text colour (inkFg) at opacity.track.
+      expect(at("needsYouOnInk", "fg")).toBeGreaterThanOrEqual(3);
+      const track = over(c.inkFg ?? "", tokens.opacity.track, c.fg ?? "");
+      expect(contrast(track, c.fg ?? "")).toBeGreaterThanOrEqual(1.4);
+      expect(contrast(c.needsYouOnInk ?? "", track)).toBeGreaterThanOrEqual(2);
+    });
+    it(`${scheme}: the toggle knob is lighter than its off and on tracks (never a hole)`, () => {
+      const white = (k: string) => contrast(c[k] ?? "", "#ffffff");
+      expect(white("knob")).toBeLessThan(white("line2"));
+      expect(white("knob")).toBeLessThan(white("green"));
+    });
+    it(`${scheme}: an off control's edge (controlLine) is ≥ 3:1 on bg, s1 and s2`, () => {
+      for (const s of ["bg", "s1", "s2"]) expect(at("controlLine", s), s).toBeGreaterThanOrEqual(3);
+    });
+    it(`${scheme}: soft fills show: s4 stands off bg and s4Hover off s4 (skeleton, secondary button)`, () => {
+      expect(at("s4", "bg")).toBeGreaterThanOrEqual(1.1);
+      expect(at("s4Hover", "s4")).toBeGreaterThanOrEqual(1.1);
     });
   }
 });
