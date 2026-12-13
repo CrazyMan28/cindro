@@ -33,12 +33,19 @@ describe("package.json: verify matches CI", () => {
       "bun run typecheck",
       "bun run test:unit",
       "bun run test:contract",
+      "bun run test:contract:rust",
       "bun run test:browser",
       "bun run lint:rust",
       "bun run test:rust",
       "bun run verify:android",
     ]);
     expect(pkg.scripts["verify:android"]).toBe("bun tools/verify-android.ts");
+  });
+
+  it("runs the Rust contract twin against live jarvisd as its own script, like CI's app-contract", () => {
+    expect(pkg.scripts["test:contract:rust"]).toBe(
+      "cargo test --manifest-path src-tauri/Cargo.toml --locked --features contract --test contract",
+    );
   });
 
   it("measures coverage in the unit layer with an exactly pinned provider", () => {
