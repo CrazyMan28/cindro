@@ -247,6 +247,15 @@ jobs:
       - name: Contract tests (Rust link against jarvisd)
         working-directory: app/src-tauri
         run: JARVISD="$GITHUB_WORKSPACE/build/daemon/jarvisd" cargo test --locked --features contract --test contract
+      # A failed live test keeps its daemon's log in app/test-results/jarvisd (stop({failed})).
+      - name: Upload jarvisd logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-contract-jarvisd-logs
+          path: app/test-results
+          if-no-files-found: ignore
+          retention-days: 7
 
   app-desktop-linux:
     name: app-desktop-linux (.deb + AppImage)

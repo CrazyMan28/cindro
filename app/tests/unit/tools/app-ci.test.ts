@@ -144,6 +144,12 @@ describe("live contract (ARCHITECTURE §10.2, §12)", () => {
     expect(build?.run).toContain("cmake -S . -B build -G Ninja");
   });
 
+  it("uploads the kept jarvisd logs when a live test fails", () => {
+    const upload = steps("app-contract").find((s) => s.uses?.startsWith("actions/upload-artifact@"));
+    expect(upload?.if).toBe("failure()");
+    expect(upload?.with?.path).toBe("app/test-results");
+  });
+
   it("runs the TS and Rust contract suites against that jarvisd", () => {
     const runs = steps("app-contract").map((s) => s.run ?? "");
     const ts = runs.find((r) => r.includes("bun run test:contract"));
