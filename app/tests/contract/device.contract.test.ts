@@ -84,6 +84,14 @@ async function socket() {
   };
 }
 
+/** After auth Core also pushes events (e.g. devices.changed): wait for the reply to `id`. */
+async function reply(s: Awaited<ReturnType<typeof socket>>, id: number): Promise<Frame> {
+  for (;;) {
+    const f = await s.next();
+    if (f.id === id) return f;
+  }
+}
+
 const random32 = () => crypto.getRandomValues(new Uint8Array(32));
 const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
 
@@ -123,12 +131,12 @@ describe.each(["client", "phone"] as const)("Contract C as a %s, against a live 
 
     // After auth the envelope is Contract A.
     s.send({ v: 1, id: 1, method: "device.heartbeat", params: {} });
-    const hb = await s.next();
+    const hb = await reply(s, 1);
     expect(hb).toMatchObject({ id: 1, ok: true });
     expect((hb.result as { next_heartbeat_ms: number }).next_heartbeat_ms).toBe(1000);
     if (role === "client") {
       s.send({ v: 1, id: 2, method: "auth.approve", params: { challenge_id: "none" } });
-      expect(await s.next()).toMatchObject({ id: 2, ok: false, error: { code: "forbidden" } });
+      expect(await reply(s, 2)).toMatchObject({ id: 2, ok: false, error: { code: "forbidden" } });
     }
 
     // Revoke: the socket closes with a terminal reason that wipes launcher previews.

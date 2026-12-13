@@ -1,0 +1,198 @@
+//! Contract C handshake (ARCHITECTURE §4.3; FEATURES C.qr-pairing, C.reconnect-auth,
+//! C.launcher-preview-widget). Same vectors as src/protocol/contractC/handshake.ts.
+
+use std::collections::HashSet;
+
+use base64::Engine;
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use serde_json::{json, Value};
+
+use crate::identity::{fingerprint_for, Identity};
+
+const SERVER_AUTH: &[u8] = b"cindro-server-auth-v1";
+const LAUNCHER_GRANT: &[u8] = b"cindro-launcher-preview-v1";
+
+/// What a device says about itself; its role comes from the pair code, never from here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairInfo {
+    pub name: String,
+    pub kind: String,
+    pub platform: String,
+    pub machine_id: String,
+}
+
+/// The server key pinned at pairing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub fp: String,
+    pub server_pk_b64: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Client,
+    Phone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerProofError {
+    NoServerProof,
+    FpMismatch,
+    BadServerSig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FpMismatchAction {
+    Blocked,
+    Warn,
+}
+
+/// A desktop client refuses a server whose key changed; a phone warns.
+pub fn fp_mismatch_action(role: Role) -> FpMismatchAction {
+    match role {
+        Role::Client => FpMismatchAction::Blocked,
+        Role::Phone => FpMismatchAction::Warn,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloseKind {
+    /// Do not reconnect: the user must act.
+    pub terminal: bool,
+    /// Launcher previews lose their grant.
+    pub wipe_previews: bool,
+}
+
+fn b64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+fn unb64(s: &str) -> Option<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD.decode(s).ok()
+}
+
+fn device_fields(id: &Identity, info: &PairInfo) -> Value {
+    json!({
+        "hello": true,
+        "device_pubkey": id.public_b64(),
+        "name": info.name,
+        "kind": info.kind,
+        "platform": info.platform,
+        "machine_id": info.machine_id,
+    })
+}
+
+/// First contact, with the code from the QR.
+pub fn pair_hello(id: &Identity, info: &PairInfo, pair_code: &str) -> Value {
+    let mut h = device_fields(id, info);
+    h["pair_code"] = json!(pair_code);
+    h
+}
+
+/// Every later connect: a fresh nonce the server must sign.
+pub fn reconnect_hello(id: &Identity, info: &PairInfo, client_nonce: &[u8; 32]) -> Value {
+    let mut h = device_fields(id, info);
+    h["client_nonce"] = json!(b64(client_nonce));
+    h
+}
+
+pub fn challenge_response(id: &Identity, challenge_b64: &str) -> Result<Value, String> {
+    let challenge = unb64(challenge_b64).ok_or("the challenge is not base64")?;
+    Ok(json!({ "sig": b64(&id.sign(&challenge)) }))
+}
+
+fn verify(pk: &[u8], message: &[u8], sig: &[u8]) -> bool {
+    let Ok(pk) = <[u8; 32]>::try_from(pk) else {
+        return false;
+    };
+    let Ok(key) = VerifyingKey::from_bytes(&pk) else {
+        return false;
+    };
+    let Ok(sig) = Signature::from_slice(sig) else {
+        return false;
+    };
+    key.verify(message, &sig).is_ok()
+}
+
+/// The server signs "cindro-server-auth-v1" + nonce + challenge with the pinned key.
+pub fn verify_server(
+    frame: &Value,
+    pin: &Pin,
+    client_nonce: &[u8; 32],
+) -> Result<(), ServerProofError> {
+    let field = |k: &str| frame.get(k).and_then(Value::as_str);
+    let (Some(challenge), Some(sig), Some(pk)) =
+        (field("challenge"), field("server_sig"), field("server_pk"))
+    else {
+        return Err(ServerProofError::NoServerProof);
+    };
+    let pk_bytes = unb64(pk).ok_or(ServerProofError::BadServerSig)?;
+    if pk != pin.server_pk_b64 || fingerprint_for(&pk_bytes) != pin.fp {
+        return Err(ServerProofError::FpMismatch);
+    }
+    let challenge = unb64(challenge).ok_or(ServerProofError::BadServerSig)?;
+    let sig = unb64(sig).ok_or(ServerProofError::BadServerSig)?;
+    let message = [SERVER_AUTH, client_nonce, &challenge].concat();
+    if verify(&pk_bytes, &message, &sig) {
+        Ok(())
+    } else {
+        Err(ServerProofError::BadServerSig)
+    }
+}
+
+/// The server signs "cindro-launcher-preview-v1" + nonce + challenge + device_id.
+pub fn verify_launcher_grant(
+    pin: &Pin,
+    client_nonce: &[u8; 32],
+    challenge_b64: &str,
+    device_id: &str,
+    sig_b64: &str,
+) -> bool {
+    let (Some(pk), Some(challenge), Some(sig)) = (
+        unb64(&pin.server_pk_b64),
+        unb64(challenge_b64),
+        unb64(sig_b64),
+    ) else {
+        return false;
+    };
+    if fingerprint_for(&pk) != pin.fp {
+        return false;
+    }
+    let message = [
+        LAUNCHER_GRANT,
+        client_nonce,
+        &challenge,
+        device_id.as_bytes(),
+    ]
+    .concat();
+    verify(&pk, &message, &sig)
+}
+
+/// Close reasons from DeviceServer that wipe launcher previews.
+const WIPING_CLOSES: [&str; 4] = [
+    "device revoked",
+    "device stopped by a kill switch",
+    "not paired",
+    "bad signature",
+];
+const OTHER_TERMINAL_CLOSES: [&str; 3] =
+    ["bad pair code", "bad pubkey", "provider protocol required"];
+const WIPING_ERRORS: [&str; 2] = ["not_paired", "bad_signature"];
+const OTHER_TERMINAL_ERRORS: [&str; 2] = ["bad_pair_code", "bad_pubkey"];
+
+fn classify(s: &str, wiping: &[&str], other_terminal: &[&str]) -> CloseKind {
+    let wipe: HashSet<&str> = wiping.iter().copied().collect();
+    let wipe_previews = wipe.contains(s);
+    CloseKind {
+        terminal: wipe_previews || other_terminal.contains(&s),
+        wipe_previews,
+    }
+}
+
+pub fn classify_close(reason: &str) -> CloseKind {
+    classify(reason, &WIPING_CLOSES, &OTHER_TERMINAL_CLOSES)
+}
+
+/// id-0 handshake errors (`{v:1,id:0,ok:false,error:{code}}`).
+pub fn classify_handshake_error(code: &str) -> CloseKind {
+    classify(code, &WIPING_ERRORS, &OTHER_TERMINAL_ERRORS)
+}

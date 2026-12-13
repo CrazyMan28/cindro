@@ -173,8 +173,8 @@ fn terminal_closes() {
         }
     );
     assert_eq!(classify_handshake_error("not_paired"), wipe);
-    assert_eq!(classify_handshake_error("bad_pubkey").terminal, true);
-    assert_eq!(classify_handshake_error("unauthorized").terminal, false);
+    assert!(classify_handshake_error("bad_pubkey").terminal);
+    assert!(!classify_handshake_error("unauthorized").terminal);
 }
 
 #[test]

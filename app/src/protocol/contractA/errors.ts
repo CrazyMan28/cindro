@@ -31,6 +31,7 @@ const ACTIONS: Partial<Record<keyof typeof words, FixAction>> = {
   proof_required: "confirm",
   bad_proof: "confirm",
   bad_pin: "confirm",
+  not_confirmed: "confirm",
   independent_authorization_required: "recovery_pin.set",
   emergency_stop: "emergency.resume",
   timeout: "retry",

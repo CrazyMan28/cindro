@@ -1,10 +1,12 @@
 //! Cindro app shell (Tauri 2) for Windows, Linux and Android.
 //!
 //! F01: the Tauri builder, the main window and a display-free `--selftest`.
-//! F04: the Contract A link to Cindro Core (`config`, `link`). Launch flags and desktop
-//! natives arrive in later units.
+//! F04: the Contract A link to Cindro Core (`config`, `link`).
+//! F05: the device identity (`identity`) and the Contract C device link (`link::device`).
+//! Launch flags and desktop natives arrive in later units.
 
 pub mod config;
+pub mod identity;
 pub mod link;
 
 use std::ffi::OsStr;

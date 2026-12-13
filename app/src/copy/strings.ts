@@ -39,6 +39,7 @@ export const errors = {
   locked_out: { title: "Too many tries · wait a moment" },
   independent_authorization_required: { title: "This needs a second way to confirm", fix: "Set a recovery PIN" },
   channel_not_allowed: { title: "This device can't do that" },
+  not_confirmed: { title: "You didn't confirm it", fix: "Try again" },
   emergency_stop: { title: "Everything is stopped", fix: "Resume" },
   timeout: { title: "Cindro Core didn't answer", fix: "Retry" },
   offline: { title: "Connect to Cindro Core first", fix: "Retry" },
