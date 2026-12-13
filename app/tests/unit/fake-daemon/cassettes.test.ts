@@ -201,6 +201,70 @@ describe("cassette daemon", () => {
     expect(check.raw().filter((f) => f.dir === "recv").map((f) => f.text)).toEqual(sent(cassette));
   });
 
+  /** A raw client: sends frames, collects what comes back. */
+  async function raw(url: string) {
+    const ws = new WebSocket(`${url}?token=x`);
+    const got: Record<string, unknown>[] = [];
+    ws.on("message", (b) => got.push(JSON.parse(rawText(b)) as Record<string, unknown>));
+    await new Promise((r) => ws.once("open", r));
+    const replyTo = async (id: number) => {
+      for (let i = 0; i < 100 && !got.some((f) => f.id === id); i++) await sleep(20);
+      return got.find((f) => f.id === id);
+    };
+    return { ws, got, replyTo, send: (method: string, params: Record<string, unknown>, id: number) => { ws.send(JSON.stringify({ v: 1, id, method, params })); } };
+  }
+
+  it("starts over for each connection, matches by method and params, and answers with the client's own ids", async () => {
+    const core = await fakeCore();
+    const rec = keep(await startRecorder({ upstream: core.url, token: REAL }));
+    await session(rec.url);
+    const replay = keep(await startCassetteDaemon(rec.cassette()));
+    for (const base of [100, 200]) {
+      const c = await raw(replay.url);
+      c.send("status.get", {}, base + 1);
+      c.send("echo.secret", {}, base + 2);
+      expect(await c.replyTo(base + 1)).toMatchObject({ ok: true, result: { version: "1.2.3", sessions: 2 } });
+      expect(await c.replyTo(base + 2)).toMatchObject({ ok: true, result: { nested: { api_key: "<redacted>" } } });
+      c.ws.close();
+    }
+    expect(replay.mismatches()).toEqual([]);
+  });
+
+  it("answers concurrent calls whatever order they come in (a queue per method and params)", async () => {
+    const core = await fakeCore();
+    const rec = keep(await startRecorder({ upstream: core.url, token: REAL }));
+    await session(rec.url);
+    const replay = keep(await startCassetteDaemon(rec.cassette()));
+    const c = await raw(replay.url);
+    c.send("echo.secret", { request_id: "fresh-one" }, 7);
+    c.send("status.get", {}, 3);
+    expect(await c.replyTo(3)).toMatchObject({ ok: true, result: { version: "1.2.3" } });
+    expect(await c.replyTo(7)).toMatchObject({ ok: true });
+    c.ws.close();
+    expect(replay.mismatches()).toEqual([]);
+  });
+
+  it("the recorder tags frames with their connection, and the k-th replayed connection gets the k-th recorded one", async () => {
+    const core = await fakeCore();
+    let n = 0;
+    core.core.handle("status.get", () => ({ n: ++n }));
+    const rec = keep(await startRecorder({ upstream: core.url, token: REAL }));
+    await session(rec.url);
+    await session(rec.url);
+    await sleep(50);
+    const cassette = rec.cassette();
+    expect(new Set(cassette.frames.map((f) => f.conn))).toEqual(new Set([0, 1]));
+    const replay = keep(await startCassetteDaemon(cassette));
+    for (const want of [1, 2]) {
+      const c = await raw(replay.url);
+      c.send("status.get", {}, 1);
+      expect(await c.replyTo(1)).toMatchObject({ result: { n: want } });
+      c.ws.close();
+      await sleep(20);
+    }
+    expect(replay.mismatches()).toEqual([]);
+  });
+
   it("reports a client that strays from the cassette instead of answering it", async () => {
     const cassette: Cassette = {
       version: 1,

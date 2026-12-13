@@ -34,6 +34,18 @@ describe("WsLink against a cassette", () => {
     expect(replay.mismatches()).toEqual([]);
   });
 
+  it("plays the cassette again when the same link connects again (its request ids keep counting)", async () => {
+    replay = await startCassetteDaemon(readCassette("api-chat-turn.json"));
+    link = new WsLink({ url: replay.url, token: "any" });
+    for (let round = 0; round < 2; round++) {
+      await expect(link.connect(), `connect #${String(round + 1)}`).resolves.toBeUndefined();
+      const standing = (await link.callRaw("bots.standing", { id: "exec" }, { timeoutMs: 2_000 })) as { session_id: string };
+      expect(standing.session_id).toMatch(/^sess_/);
+      link.close();
+    }
+    expect(replay.mismatches()).toEqual([]);
+  });
+
   it("refuses a call the cassette never saw instead of answering it", async () => {
     replay = await startCassetteDaemon(readCassette("api-chat-turn.json"));
     link = new WsLink({ url: replay.url, token: "any" });

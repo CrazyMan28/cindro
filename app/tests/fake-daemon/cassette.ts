@@ -9,6 +9,8 @@ export interface Frame {
   /** `send`: client → Core. `recv`: Core → client. */
   dir: "send" | "recv";
   text: string;
+  /** Which client connection of the recording (0, 1, …); absent means 0. */
+  conn?: number;
 }
 
 export interface Cassette {
