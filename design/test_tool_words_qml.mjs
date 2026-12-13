@@ -40,6 +40,20 @@ for (const c of fx.cases) {
 for (const c of fx.clean) eq(`clean ${JSON.stringify(c.in)}`, W.clean(c.in), c.out);
 for (const c of fx.reveal) eq(`reveal ${JSON.stringify(c.in)}`, W.reveal(c.in), c.out);
 
+eq("groups == fixture groups", JSON.stringify(typeof W.knownGroups === "function" ? [...W.knownGroups()].sort() : null),
+   JSON.stringify([...fx.groups].sort()));
+eq("servers == fixture servers", JSON.stringify(typeof W.knownServers === "function" ? [...W.knownServers()].sort() : null),
+   JSON.stringify([...fx.servers].sort()));
+
+// The sentence is a UI-thread binding: a huge argument must cost about one
+// JSON.parse, not a character-by-character walk of every megabyte.
+const huge = JSON.stringify({ title: "Fix it " + "x".repeat(4 * 1024 * 1024) });
+const started = process.hrtime.bigint();
+for (let i = 0; i < 3; i++) W.describe("start_job", huge, true, "");
+const ms = Number(process.hrtime.bigint() - started) / 1e6 / 3;
+checked++;
+if (ms > 150) failures.push(`describe() of a 4 MB argument took ${ms.toFixed(0)} ms (limit 150 ms)`);
+
 const known = [...W.knownTools()].sort();
 const listed = Object.keys(fx.bare).sort();
 eq("known tools == fixture bare table", JSON.stringify(known), JSON.stringify(listed));

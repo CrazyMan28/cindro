@@ -1,6 +1,6 @@
 .pragma library
 // One plain sentence per tool row in Detailed chat: a verb and an object taken
-// from the tool name and its key argument ("Ran a command on yourmom
+// from the tool name and its key argument ("Ran a command on office pc
 // (PowerShell): Get-ChildItem", "Opened Chrome", "Read README.md"). The raw
 // name and JSON stay behind the row's expander.
 //
@@ -9,10 +9,15 @@
 // design/tool-words.json (node design/test_tool_words_qml.mjs, ToolWordsTest.kt).
 // Change the words there and here and in Kotlin together.
 
-// Gateway groups and server prefixes: `<group>__<tool>` is not a device.
-// Mirrors ControlServer::isGatewayGroupPrefix plus the gateway's server names.
+// Flat `<group>__<tool>` prefixes that are not devices. Must include every
+// ControlServer::isGatewayGroupPrefix name (design/test_design.py checks).
 var GROUPS = ["native", "team", "computer_use", "computer-use", "real_screen", "remote", "setup",
-              "render_widget", "fleet", "notes", "ask_user", "cindro", "cindro_gateway", "gateway", "jarvis"]
+              "render_widget", "fleet", "notes", "ask_user"]
+
+// Cindro's own MCP servers. Only their `<device>__` / `<group>__` prefixes
+// and execute_tool wrappers are trusted; any other server stays named in the
+// sentence ("(via <server>)") so it can't pass for a Cindro device or action.
+var SERVERS = ["cindro_gateway", "cindro", "gateway", "jarvis", "computer-use", "computer_use"]
 
 var SHELLS = { "powershell": "PowerShell", "pwsh": "PowerShell", "cmd": "CMD", "gitbash": "Git Bash",
                "git_bash": "Git Bash", "git-bash": "Git Bash", "wsl": "WSL", "bash": "Bash", "zsh": "zsh", "sh": "sh" }
@@ -101,28 +106,54 @@ function knownTools() {
     return Object.keys(TABLE)
 }
 
-// Control, bidi and invisible characters: never shown as-is.
+function knownGroups() {
+    return GROUPS.slice()
+}
+
+function knownServers() {
+    return SERVERS.slice()
+}
+
+// Control, bidi and invisible (default-ignorable) code points: never shown as-is.
 function hidden(c) {
-    return (c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) || (c >= 0x7f && c <= 0x9f) || c === 0x061c
-        || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x2064)
-        || (c >= 0x2066 && c <= 0x2069) || c === 0xfeff || (c >= 0xfff9 && c <= 0xfffb)
+    return (c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) || (c >= 0x7f && c <= 0x9f) || c === 0xad
+        || c === 0x034f || c === 0x061c || c === 0x115f || c === 0x1160 || c === 0x17b4 || c === 0x17b5
+        || (c >= 0x180b && c <= 0x180f) || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e)
+        || (c >= 0x2060 && c <= 0x206f) || c === 0x3164 || (c >= 0xfe00 && c <= 0xfe0f) || c === 0xfeff
+        || c === 0xffa0 || (c >= 0xfff0 && c <= 0xfffb) || (c >= 0x1bca0 && c <= 0x1bca3)
+        || (c >= 0x1d173 && c <= 0x1d17a) || (c >= 0xe0000 && c <= 0xe0fff)
+}
+
+// The code point at s[i] (a lone surrogate is its own value).
+function codeAt(s, i) {
+    var c = s.charCodeAt(i)
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+        var d = s.charCodeAt(i + 1)
+        if (d >= 0xdc00 && d <= 0xdfff) return (c - 0xd800) * 0x400 + (d - 0xdc00) + 0x10000
+    }
+    return c
+}
+
+function isSpace(c) {
+    return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x2028 || c === 0x2029
 }
 
 // A shown argument: hidden characters dropped, line breaks and runs of spaces
-// collapsed to one space, trimmed, at most `max` (80) UTF-16 units.
+// collapsed to one space, trimmed, at most `max` (80) UTF-16 units. Stops
+// reading once the result is known to be cut, so a huge argument costs little.
 function clean(text, max) {
     var limit = max === undefined ? 80 : max
     var s = text === undefined || text === null ? "" : "" + text
     var out = ""
-    for (var i = 0; i < s.length; i++) {
-        var c = s.charCodeAt(i)
-        if (c === 0x09 || c === 0x0a || c === 0x0d || c === 0x2028 || c === 0x2029) {
-            if (out.length > 0 && out.charCodeAt(out.length - 1) !== 0x20) out += " "
-        } else if (c === 0x20) {
+    for (var i = 0; i < s.length && out.length < limit + 2; ) {
+        var c = codeAt(s, i)
+        var n = c > 0xffff ? 2 : 1
+        if (isSpace(c)) {
             if (out.length > 0 && out.charCodeAt(out.length - 1) !== 0x20) out += " "
         } else if (!hidden(c)) {
-            out += s.charAt(i)
+            out += s.substring(i, i + n)
         }
+        i += n
     }
     while (out.length > 0 && out.charCodeAt(out.length - 1) === 0x20) out = out.substring(0, out.length - 1)
     if (out.length > limit) {
@@ -135,19 +166,32 @@ function clean(text, max) {
     return out
 }
 
-// The raw view behind the expander: layout kept, every hidden character shown as \uXXXX.
+// True when clean(text) would show something.
+function visible(text) {
+    for (var i = 0; i < text.length; ) {
+        var c = codeAt(text, i)
+        if (!isSpace(c) && !hidden(c)) return true
+        i += c > 0xffff ? 2 : 1
+    }
+    return false
+}
+
+// The raw view behind the expander: layout kept, every hidden character shown
+// as \uXXXX (\u{XXXXX} above U+FFFF).
 function reveal(text) {
     var s = text === undefined || text === null ? "" : "" + text
     var out = ""
-    for (var i = 0; i < s.length; i++) {
-        var c = s.charCodeAt(i)
+    for (var i = 0; i < s.length; ) {
+        var c = codeAt(s, i)
+        var n = c > 0xffff ? 2 : 1
         if (hidden(c)) {
             var hex = c.toString(16).toUpperCase()
             while (hex.length < 4) hex = "0" + hex
-            out += "\\u" + hex
+            out += c > 0xffff ? "\\u{" + hex + "}" : "\\u" + hex
         } else {
-            out += s.charAt(i)
+            out += s.substring(i, i + n)
         }
+        i += n
     }
     return out
 }
@@ -162,19 +206,27 @@ function parseArgs(argsText) {
     }
 }
 
+// A number is shown only when it is a whole number JSON reads exactly, so
+// every platform prints the same digits ("1.0" and "1e3" read 1 and 1000).
+function wholeNumber(v) {
+    return typeof v === "number" && v === Math.floor(v) && Math.abs(v) <= 9007199254740991
+}
+
 function pick(args, keys, joiner) {
     for (var i = 0; i < keys.length; i++) {
         var v = args[keys[i]]
         if (v === undefined || v === null) continue
         if (Array.isArray(v)) {
             var parts = []
-            for (var j = 0; j < v.length; j++)
-                if (typeof v[j] === "string" || typeof v[j] === "number") parts.push("" + v[j])
+            for (var j = 0; j < v.length; j++) {
+                if (typeof v[j] === "string") parts.push(v[j])
+                else if (wholeNumber(v[j])) parts.push("" + v[j])
+            }
             v = parts.join(joiner)
         } else if (typeof v === "number") {
-            v = "" + v
+            v = wholeNumber(v) ? "" + v : ""
         }
-        if (typeof v === "string" && clean(v, 100000).length > 0) return v
+        if (typeof v === "string" && visible(v)) return v
     }
     return ""
 }
@@ -192,7 +244,7 @@ function hostOf(s) {
 }
 
 function objectText(entry, raw) {
-    var s = clean(raw, 100000)
+    var s = clean(raw, 4096)
     if (entry.kind === "file") s = baseName(s)
     else if (entry.kind === "url") s = hostOf(s)
     else if (entry.format === "app") {
@@ -217,8 +269,8 @@ function sentence(tool, args, where, done, label) {
     if (entry.kind === "cmd" || entry.kind === "say" || entry.kind === "do") {
         var text = (done ? w[1] : w[0]) + where
         if (entry.kind === "cmd") {
-            var shell = SHELLS[clean(typeof args.shell === "string" ? args.shell : "").toLowerCase()]
-            if (shell) text += " (" + shell + ")"
+            var key = clean(typeof args.shell === "string" ? args.shell : "").toLowerCase()
+            if (Object.prototype.hasOwnProperty.call(SHELLS, key)) text += " (" + SHELLS[key] + ")"
         }
         if (entry.kind !== "do") {
             var said = clean(pick(args, entry.keys, " "))
@@ -234,27 +286,46 @@ function sentence(tool, args, where, done, label) {
 
 // describe(name, argsJson, done, label): the row's sentence. `label` (the
 // daemon's own label) is used only for a tool these words don't know.
+//   mcp__<server>__<tool>   Claude Code
+//   <server>.<tool>         dotted MCP names
+//   <server>__<tool>        Codex, for Cindro's own servers (cindro_gateway__office_pc__shell_run)
+//   <device|group>__<tool>  the gateway's flat names, trusted only from Cindro's own servers
 function describe(name, argsText, done, label) {
     var tool = clean(name, 1000)
+    var server = ""
     if (tool.indexOf("mcp__") === 0) {
         var i = tool.indexOf("__", 5)
-        if (i > 0) tool = tool.substring(i + 2)
+        if (i > 0) {
+            server = tool.substring(5, i)
+            tool = tool.substring(i + 2)
+        }
+    } else if (tool.indexOf(".") >= 0 && tool.indexOf(" ") < 0) {
+        server = tool.substring(0, tool.lastIndexOf("."))
+        tool = tool.substring(tool.lastIndexOf(".") + 1)
+    } else {
+        var k = tool.indexOf("__")
+        if (k > 0 && SERVERS.indexOf(tool.substring(0, k)) >= 0) {
+            server = tool.substring(0, k)
+            tool = tool.substring(k + 2)
+        }
     }
-    if (tool.indexOf(".") >= 0 && tool.indexOf(" ") < 0) tool = tool.substring(tool.lastIndexOf(".") + 1)
+    var own = server.length === 0 || SERVERS.indexOf(server) >= 0
     var device = "", group = ""
-    var j = tool.indexOf("__")
-    if (j > 0) {
-        var prefix = tool.substring(0, j)
-        if (GROUPS.indexOf(prefix) >= 0) group = prefix
-        else device = prefix
-        tool = tool.substring(j + 2)
-    }
     var args = parseArgs(argsText)
-    if (tool === "execute_tool" && typeof args.tool === "string" && clean(args.tool).length > 0) {
-        tool = clean(args.tool)
-        var id = typeof args.device_id === "string" ? clean(args.device_id) : ""
-        if (id.length > 0 && !/^[0-9a-fA-F-]{16,}$/.test(id)) device = id
-        args = args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments) ? args.arguments : {}
+    if (own) {
+        var j = tool.indexOf("__")
+        if (j > 0) {
+            var prefix = tool.substring(0, j)
+            if (GROUPS.indexOf(prefix) >= 0) group = prefix
+            else device = prefix
+            tool = tool.substring(j + 2)
+        }
+        if (tool === "execute_tool" && typeof args.tool === "string" && clean(args.tool).length > 0) {
+            tool = clean(args.tool)
+            var id = typeof args.device_id === "string" ? clean(args.device_id) : ""
+            if (id.length > 0 && !/^[0-9a-fA-F-]{16,}$/.test(id)) device = id
+            args = args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments) ? args.arguments : {}
+        }
     }
     var where = ""
     if (device.length > 0) {
@@ -263,5 +334,10 @@ function describe(name, argsText, done, label) {
     } else if (group === "real_screen") {
         where = " on your screen"
     }
-    return sentence(tool, args, where, done === true, label)
+    var text = sentence(tool, args, where, done === true, label)
+    if (!own) {
+        var via = clean(server, 40)
+        if (via.length > 0) text += " (via " + via + ")"
+    }
+    return text
 }

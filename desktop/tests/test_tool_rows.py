@@ -46,7 +46,7 @@ def tool(name, args, output="", done=True, ok=True, label="", server=""):
 
 
 ROWS = [
-    tool("mcp__cindro_gateway__yourmom__shell_run", {"shell": "powershell", "command": "Get-ChildItem C:\\Users\\me\\src"},
+    tool("mcp__cindro_gateway__office_pc__shell_run", {"shell": "powershell", "command": "Get-ChildItem C:\\Users\\me\\src"},
          "    Directory: C:\\Users\\me\\src\n\nMode  Name\nd---- auth", label="Listing the project folder",
          server="cindro_gateway"),
     tool("computer_use__app_launch", {"app": "chrome"}, "Chrome is open on the agent desktop."),
@@ -56,7 +56,7 @@ ROWS = [
     tool("mcp__cindro_gateway__frobnicate_widget", {}, "nope", ok=False, label="Checking your schedule"),
 ]
 SENTENCES = [
-    "Ran a command on yourmom (PowerShell): Get-ChildItem C:\\Users\\me\\src",
+    "Ran a command on office pc (PowerShell): Get-ChildItem C:\\Users\\me\\src",
     "Opened Chrome",
     "Read README.md",
     "Added to the shared notes",
@@ -90,12 +90,18 @@ def _load(tmp_path, rows):
     harness.write_text("""import QtQuick
 import CindroSidebar
 import "CindroSidebar/ToolWords.js" as TW
+import "CindroSidebar/ToolRows.js" as ToolRows
 Rectangle {
   width: 680; height: 620; color: Tokens.bg
   property var rows: []
   property var fixture: null
   // PySide6 cannot convert QQuickText::TextFormat; read it here.
   function formatOf(item) { return item.textFormat === Text.PlainText ? "plain" : "other:" + item.textFormat }
+  function setSimple(on) { Theme.detailedChat = !on }
+  // An activity transcript (the Computer page's): raw brain events in.
+  ListModel { id: tx }
+  function feed(events) { for (var i = 0; i < events.length; i++) ToolRows.append(tx, events[i]) }
+  function activityKinds() { var out = []; for (var i = 0; i < tx.count; i++) out.push(tx.get(i).kind); return out }
   // The QML engine (not only node) must reproduce the shared fixture.
   readonly property var failures: {
     if (!fixture) return null
@@ -128,6 +134,13 @@ Rectangle {
         animateIn: false
         kind: modelData.kind; role: "tool"; text: modelData.text; callId: "c" + index
         toolName: modelData.toolName; approvalId: ""; risk: ""; ok: modelData.ok; streaming: false
+      }
+    }
+    Repeater {
+      model: tx
+      delegate: ChatDelegate {
+        objectName: "act" + index
+        width: col.width; simpleProjection: false; animateIn: false; rowGap: 0
       }
     }
   }
@@ -217,5 +230,51 @@ def test_expander_shows_the_raw_name_and_json_with_hidden_characters_revealed(ap
     _find(first, "toolCard").setProperty("expanded", True)
     QTest.qWait(300)
     assert _find(first, "toolRawName").property("text") == \
-        "mcp__cindro_gateway__yourmom__shell_run  · cindro_gateway"
+        "mcp__cindro_gateway__office_pc__shell_run  · cindro_gateway"
+    view.close()
+
+
+def test_activity_transcript_merges_a_finished_call_into_one_done_row(app, tmp_path):
+    """The Computer page's transcript (ToolRows.js) folds tool_result into its
+    tool_call row, so a finished call reads in the past tense and keyboard and
+    screen-reader users get the same card as the chat."""
+    view = _load(tmp_path, [])
+    activity = view.rootObject()
+    QMetaObject.invokeMethod(activity, "feed", Q_ARG("QVariant", [
+        {"kind": "tool_call", "call_id": "k1", "name": "cindro_gateway__office_pc__shell_run",
+         "args": {"shell": "powershell", "command": "dir"}, "label": "Listing files"},
+        {"kind": "tool_result", "call_id": "k1", "ok": True, "output": "a.txt"},
+        {"kind": "tool_call", "call_id": "k2", "name": "Read", "args": {"file_path": "/x/notes.md"}},
+    ]))
+    QTest.qWait(150)
+    kinds = QMetaObject.invokeMethod(activity, "activityKinds", Q_RETURN_ARG("QVariant"))
+    kinds = kinds.toVariant() if hasattr(kinds, "toVariant") else kinds
+    assert list(kinds) == ["tool", "tool"]
+    done = _find(activity, "act0")
+    assert _find(done, "toolSentence").property("text") == "Ran a command on office pc (PowerShell): dir"
+    assert "done" in _visible_texts(done) and "running…" not in _visible_texts(done)
+    running = _find(activity, "act1")
+    assert _find(running, "toolSentence").property("text") == "Reading notes.md"
+    card = _find(done, "toolCard")
+    assert card.property("activeFocusOnTab") is True
+    view.close()
+
+
+def test_simple_label_is_cleaned_plain_text(app, tmp_path):
+    """Simple mode's pill (activity views) shows the daemon's label cleaned and as
+    plain text, the same as Android's ToolWords.clean(item.label)."""
+    view = _load(tmp_path, [])
+    root = view.rootObject()
+    QMetaObject.invokeMethod(root, "setSimple", Q_ARG("QVariant", True))
+    QMetaObject.invokeMethod(root, "feed", Q_ARG("QVariant", [
+        {"kind": "tool_call", "call_id": "p1", "name": "Edit", "args": {"file_path": "x"},
+         "label": "Editing <b>x</b>\u202e.txt\nnext"}]))
+    QTest.qWait(200)
+    pill = _find(_find(root, "act0"), "toolPillLabel")
+    try:
+        assert pill is not None and pill.isVisible()
+        assert pill.property("text") == "Editing <b>x</b>.txt next"
+        assert _format(view, pill) == "plain"
+    finally:
+        QMetaObject.invokeMethod(root, "setSimple", Q_ARG("QVariant", False))
     view.close()

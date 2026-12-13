@@ -679,8 +679,11 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
                 // Simple: the server's label. Detailed (I4): one plain sentence from the tool
                 // name and its key argument (ToolWords, shared with the desktop through
                 // design/tool-words.json); the raw name and JSON sit behind the expander.
-                val lbl = if (detailed) ToolWords.describe(item.name, item.argsJson, !running, item.label)
-                else ToolWords.clean(item.label).ifEmpty { "Used a tool" }
+                // remember: describe() parses the arguments; don't redo it every recomposition.
+                val lbl = remember(detailed, item.name, item.argsJson, running, item.label) {
+                    if (detailed) ToolWords.describe(item.name, item.argsJson, !running, item.label)
+                    else ToolWords.clean(item.label).ifEmpty { "Used a tool" }
+                }
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = "  $lbl",
@@ -705,17 +708,17 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
             if (item.images.isNotEmpty()) ToolCallBody(item, showOutput = false)
             AnimatedVisibility(visible = canExpand && expanded) {
                 Column {
-            if (item.detail.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                item.detail.forEach { (k, v) ->
-                    Row {
-                        Text(k.uppercase(), style = MaterialTheme.typography.labelSmall,
-                            color = JarvisPalette.Accent, modifier = Modifier.width(72.dp))
-                        Text(v, style = MaterialTheme.typography.labelSmall,
-                            color = JarvisPalette.TextSecondary, maxLines = 2)
+                    if (item.detail.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        item.detail.forEach { (k, v) ->
+                            Row {
+                                Text(k.uppercase(), style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisPalette.Accent, modifier = Modifier.width(72.dp))
+                                Text(v, style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisPalette.TextSecondary, maxLines = 2)
+                            }
+                        }
                     }
-                }
-            }
                     Spacer(Modifier.height(8.dp))
                     Text("tool", style = MaterialTheme.typography.labelSmall, color = JarvisPalette.Accent)
                     Spacer(Modifier.height(2.dp))

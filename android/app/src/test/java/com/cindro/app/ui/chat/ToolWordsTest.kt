@@ -51,6 +51,12 @@ class ToolWordsTest {
     }
 
     @Test
+    fun groupsAndServersMatchTheFixture() {
+        assertEquals("groups", fx.getAsJsonArray("groups").map { it.asString }.sorted(), ToolWords.knownGroups.sorted())
+        assertEquals("servers", fx.getAsJsonArray("servers").map { it.asString }.sorted(), ToolWords.knownServers.sorted())
+    }
+
+    @Test
     fun knowsExactlyTheFixtureToolsWithTheSameWords() {
         val bare = fx.getAsJsonObject("bare")
         assertEquals("known tools == fixture bare table", bare.keySet().sorted(), ToolWords.knownTools.sorted())

@@ -1,13 +1,17 @@
 package com.cindro.app.ui.chat
 
+import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import java.io.StringReader
 
 /**
  * One plain sentence per tool row in Detailed chat: a verb and an object taken from the
- * tool name and its key argument ("Ran a command on yourmom (PowerShell): Get-ChildItem",
+ * tool name and its key argument ("Ran a command on office pc (PowerShell): Get-ChildItem",
  * "Opened Chrome", "Read README.md"). The raw name and JSON stay behind the expander.
  *
  * Pure and shared: a line-for-line port of the desktop's desktop/qml/ToolWords.js (Linux and
@@ -16,11 +20,17 @@ import com.google.gson.JsonParser
  */
 object ToolWords {
 
-    // Gateway groups and server prefixes: `<group>__<tool>` is not a device.
-    private val GROUPS = setOf(
+    // Flat `<group>__<tool>` prefixes that are not devices. Must include every
+    // ControlServer::isGatewayGroupPrefix name (design/test_design.py checks).
+    private val GROUPS = listOf(
         "native", "team", "computer_use", "computer-use", "real_screen", "remote", "setup",
-        "render_widget", "fleet", "notes", "ask_user", "cindro", "cindro_gateway", "gateway", "jarvis",
+        "render_widget", "fleet", "notes", "ask_user",
     )
+
+    // Cindro's own MCP servers. Only their `<device>__` / `<group>__` prefixes and
+    // execute_tool wrappers are trusted; any other server stays named in the sentence
+    // ("(via <server>)") so it can't pass for a Cindro device or action.
+    private val SERVERS = listOf("cindro_gateway", "cindro", "gateway", "jarvis", "computer-use", "computer_use")
 
     private val SHELLS = mapOf(
         "powershell" to "PowerShell", "pwsh" to "PowerShell", "cmd" to "CMD", "gitbash" to "Git Bash",
@@ -112,25 +122,37 @@ object ToolWords {
     }
 
     val knownTools: List<String> get() = TABLE.keys.toList()
+    val knownGroups: List<String> get() = GROUPS.toList()
+    val knownServers: List<String> get() = SERVERS.toList()
 
-    /** Control, bidi and invisible characters: never shown as-is. */
+    /** Control, bidi and invisible (default-ignorable) code points: never shown as-is. */
     private fun hidden(c: Int): Boolean =
-        (c < 0x20 && c != 0x09 && c != 0x0a && c != 0x0d) || (c in 0x7f..0x9f) || c == 0x061c ||
-            (c in 0x200b..0x200f) || (c in 0x202a..0x202e) || (c in 0x2060..0x2064) ||
-            (c in 0x2066..0x2069) || c == 0xfeff || (c in 0xfff9..0xfffb)
+        (c < 0x20 && c != 0x09 && c != 0x0a && c != 0x0d) || (c in 0x7f..0x9f) || c == 0xad ||
+            c == 0x034f || c == 0x061c || c == 0x115f || c == 0x1160 || c == 0x17b4 || c == 0x17b5 ||
+            (c in 0x180b..0x180f) || (c in 0x200b..0x200f) || (c in 0x202a..0x202e) ||
+            (c in 0x2060..0x206f) || c == 0x3164 || (c in 0xfe00..0xfe0f) || c == 0xfeff ||
+            c == 0xffa0 || (c in 0xfff0..0xfffb) || (c in 0x1bca0..0x1bca3) ||
+            (c in 0x1d173..0x1d17a) || (c in 0xe0000..0xe0fff)
+
+    private fun isSpace(c: Int): Boolean =
+        c == 0x20 || c == 0x09 || c == 0x0a || c == 0x0d || c == 0x2028 || c == 0x2029
 
     /** A shown argument: hidden characters dropped, line breaks and runs of spaces collapsed
-     *  to one space, trimmed, at most [max] (80) UTF-16 units. */
+     *  to one space, trimmed, at most [max] (80) UTF-16 units. Stops reading once the result
+     *  is known to be cut, so a huge argument costs little. */
     fun clean(text: String?, max: Int = 80): String {
         val s = text ?: ""
         val out = StringBuilder()
-        for (ch in s) {
-            val c = ch.code
-            if (c == 0x09 || c == 0x0a || c == 0x0d || c == 0x2028 || c == 0x2029 || c == 0x20) {
+        var i = 0
+        while (i < s.length && out.length < max + 2) {
+            val c = Character.codePointAt(s, i)
+            val n = Character.charCount(c)
+            if (isSpace(c)) {
                 if (out.isNotEmpty() && out[out.length - 1] != ' ') out.append(' ')
             } else if (!hidden(c)) {
-                out.append(ch)
+                out.append(s, i, i + n)
             }
+            i += n
         }
         var r = out.toString().trimEnd(' ')
         if (r.length > max) {
@@ -141,27 +163,60 @@ object ToolWords {
         return r
     }
 
-    /** The raw view behind the expander: layout kept, every hidden character shown as \uXXXX. */
+    /** True when clean(text) would show something. */
+    private fun visible(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val c = Character.codePointAt(text, i)
+            if (!isSpace(c) && !hidden(c)) return true
+            i += Character.charCount(c)
+        }
+        return false
+    }
+
+    /** The raw view behind the expander: layout kept, every hidden character shown as
+     *  \uXXXX (\u{XXXXX} above U+FFFF). */
     fun reveal(text: String?): String {
         val s = text ?: ""
         val out = StringBuilder()
-        for (ch in s) {
-            if (hidden(ch.code)) out.append("\\u").append(ch.code.toString(16).uppercase().padStart(4, '0'))
-            else out.append(ch)
+        var i = 0
+        while (i < s.length) {
+            val c = Character.codePointAt(s, i)
+            val n = Character.charCount(c)
+            if (hidden(c)) {
+                val hex = c.toString(16).uppercase().padStart(4, '0')
+                if (c > 0xffff) out.append("\\u{").append(hex).append('}') else out.append("\\u").append(hex)
+            } else {
+                out.append(s, i, i + n)
+            }
+            i += n
         }
         return out.toString()
     }
 
+    private val elementAdapter = Gson().getAdapter(JsonElement::class.java)
+
+    /** Strict JSON, exactly what JSON.parse accepts on the desktop. */
     private fun parseArgs(argsJson: String?): JsonObject =
         try {
-            val v = JsonParser.parseString(argsJson ?: "")
-            if (v.isJsonObject) v.asJsonObject else JsonObject()
+            val reader = JsonReader(StringReader(argsJson ?: ""))
+            reader.setStrictness(Strictness.STRICT)
+            val v = elementAdapter.read(reader)
+            if (reader.peek() == JsonToken.END_DOCUMENT && v != null && v.isJsonObject) v.asJsonObject else JsonObject()
         } catch (e: Exception) {
             JsonObject()
         }
 
-    private fun scalar(e: JsonElement?): String? =
-        if (e != null && e.isJsonPrimitive && (e.asJsonPrimitive.isString || e.asJsonPrimitive.isNumber)) e.asString else null
+    /** A string, or a whole number JSON reads exactly ("1.0" and "1e3" read 1 and 1000),
+     *  so every platform prints the same digits. Other numbers are not shown. */
+    private fun scalar(e: JsonElement?): String? {
+        if (e == null || !e.isJsonPrimitive) return null
+        val p = e.asJsonPrimitive
+        if (p.isString) return p.asString
+        if (!p.isNumber) return null
+        val d = p.asString.toDoubleOrNull() ?: return null
+        return if (!d.isInfinite() && !d.isNaN() && d == Math.floor(d) && Math.abs(d) <= 9007199254740991.0) d.toLong().toString() else null
+    }
 
     private fun pick(args: JsonObject, keys: List<String>, joiner: String): String {
         for (key in keys) {
@@ -171,7 +226,7 @@ object ToolWords {
                 v.isJsonArray -> (v as JsonArray).mapNotNull { scalar(it) }.joinToString(joiner)
                 else -> scalar(v) ?: continue
             }
-            if (clean(text, 100000).isNotEmpty()) return text
+            if (visible(text)) return text
         }
         return ""
     }
@@ -183,7 +238,7 @@ object ToolWords {
     private val DEVICE_ID = Regex("^[0-9a-fA-F-]{16,}$")
 
     private fun objectText(entry: Entry, raw: String): String {
-        var s = clean(raw, 100000)
+        var s = clean(raw, 4096)
         when {
             entry.kind == "file" -> s = baseName(s)
             entry.kind == "url" -> s = HOST.find(s)?.groupValues?.get(1) ?: s
@@ -227,33 +282,50 @@ object ToolWords {
     }
 
     /** The row's sentence. [label] (the daemon's own label) is used only for a tool these
-     *  words don't know. */
+     *  words don't know. Names: `mcp__<server>__<tool>` (Claude Code), `<server>.<tool>`,
+     *  `<server>__<tool>` (Codex, for Cindro's own servers), and the gateway's flat
+     *  `<device|group>__<tool>`, trusted only from Cindro's own servers. */
     fun describe(name: String?, argsJson: String?, done: Boolean, label: String? = null): String {
         var tool = clean(name, 1000)
+        var server = ""
         if (tool.startsWith("mcp__")) {
             val i = tool.indexOf("__", 5)
-            if (i > 0) tool = tool.substring(i + 2)
+            if (i > 0) {
+                server = tool.substring(5, i)
+                tool = tool.substring(i + 2)
+            }
+        } else if (tool.contains('.') && !tool.contains(' ')) {
+            server = tool.substring(0, tool.lastIndexOf('.'))
+            tool = tool.substring(tool.lastIndexOf('.') + 1)
+        } else {
+            val k = tool.indexOf("__")
+            if (k > 0 && tool.substring(0, k) in SERVERS) {
+                server = tool.substring(0, k)
+                tool = tool.substring(k + 2)
+            }
         }
-        if (tool.contains('.') && !tool.contains(' ')) tool = tool.substring(tool.lastIndexOf('.') + 1)
+        val own = server.isEmpty() || server in SERVERS
         var device = ""
         var group = ""
-        val j = tool.indexOf("__")
-        if (j > 0) {
-            val prefix = tool.substring(0, j)
-            if (prefix in GROUPS) group = prefix else device = prefix
-            tool = tool.substring(j + 2)
-        }
         var args = parseArgs(argsJson)
-        val inner = args.get("tool")
-        if (tool == "execute_tool" && inner != null && inner.isJsonPrimitive && inner.asJsonPrimitive.isString &&
-            clean(inner.asString).isNotEmpty()
-        ) {
-            tool = clean(inner.asString)
-            val idElement = args.get("device_id")
-            val id = if (idElement != null && idElement.isJsonPrimitive && idElement.asJsonPrimitive.isString) clean(idElement.asString) else ""
-            if (id.isNotEmpty() && !DEVICE_ID.matches(id)) device = id
-            val nested = args.get("arguments")
-            args = if (nested != null && nested.isJsonObject) nested.asJsonObject else JsonObject()
+        if (own) {
+            val j = tool.indexOf("__")
+            if (j > 0) {
+                val prefix = tool.substring(0, j)
+                if (prefix in GROUPS) group = prefix else device = prefix
+                tool = tool.substring(j + 2)
+            }
+            val inner = args.get("tool")
+            if (tool == "execute_tool" && inner != null && inner.isJsonPrimitive && inner.asJsonPrimitive.isString &&
+                clean(inner.asString).isNotEmpty()
+            ) {
+                tool = clean(inner.asString)
+                val idElement = args.get("device_id")
+                val id = if (idElement != null && idElement.isJsonPrimitive && idElement.asJsonPrimitive.isString) clean(idElement.asString) else ""
+                if (id.isNotEmpty() && !DEVICE_ID.matches(id)) device = id
+                val nested = args.get("arguments")
+                args = if (nested != null && nested.isJsonObject) nested.asJsonObject else JsonObject()
+            }
         }
         var where = ""
         if (device.isNotEmpty()) {
@@ -262,6 +334,11 @@ object ToolWords {
         } else if (group == "real_screen") {
             where = " on your screen"
         }
-        return sentence(tool, args, where, done, label)
+        var text = sentence(tool, args, where, done, label)
+        if (!own) {
+            val via = clean(server, 40)
+            if (via.isNotEmpty()) text += " (via $via)"
+        }
+        return text
     }
 }
