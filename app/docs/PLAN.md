@@ -2,6 +2,8 @@
 
 This plan builds the new React 19 + Tauri 2 app (Windows, Linux, Android) to full parity with FEATURES.md, then removes the QML desktop UI and the Compose Android UI. Each unit is written under **strict TDD**, **live-tested against a real `jarvisd`**, and **code-reviewed** before merge.
 
+> **Rule 0: a whole new app.** The React app is a completely new UI. Its style, layout, animation, GUI and interactions are designed new, from FEATURES.md and the approved first-run flow only. Nothing visual is taken from the QML or Compose apps: not their screens, not their layout, not their motion and not their look. In particular, **the app does not use `design/tokens.json`** (the QML/Compose palette, type and radii). It has its own design system in `app/design/` (tokens, type, motion) that generates `app/src/design/tokens.{css,ts}`. The look is chosen by the user from three complete options (unit F00) before any screen is built. A unit that looks like the QML app fails the Plan review.
+
 - Scope: FEATURES.md (178 items).
 - Design: DESIGN.md.
 - Architecture and test stack: ARCHITECTURE.md.
@@ -22,7 +24,7 @@ This plan builds the new React 19 + Tauri 2 app (Windows, Linux, Android) to ful
 
 | Milestone | Goal | Units | Can start when |
 |---|---|---|---|
-| **M0 Foundation** | Scaffold, tokens, faces, protocol (A, C, AgentPhone), outbox, harnesses, stores, shell, lint | F01–F13 (13) | Now (F01 first; then F02–F13 in parallel per the dependency table) |
+| **M0 Foundation** | The user's pick of the look, scaffold, tokens, faces, protocol (A, C, AgentPhone), outbox, harnesses, stores, shell, lint | F00–F13 (14) | Now (F01 first; F00 before any visual unit; then F02–F13 per the dependency table) |
 | **M1 Core screens** | Connect, Home, Bots, Chat, composer, cards, Now, panel, Inbox, Lens, onboarding, Settings shell | S01–S12 (12) | F04, F06, F08, F09 merged (S units list exact deps) |
 | **M2 Settings and libraries** | Every Settings section and the library screens | P01–P09 (9) | S12 merged |
 | **M3 Stage, live and comms** | Computer, Code, Browser, App, Canvas, Replay, voice, calls, overlays, manifest pages | L01–L08 (8) | S04 + F12 (L01), others per table |
@@ -31,14 +33,14 @@ This plan builds the new React 19 + Tauri 2 app (Windows, Linux, Android) to ful
 | **M6 Parity and hardening** | FEATURES.md audit, live acceptance suite, perf/a11y/visual baselines, beta | V01–V04 (4) | All of M1–M5 merged |
 | **M7 Removal** | Delete the QML desktop UI, the Windows Qt shell UI and the Compose UI; switch packaging and CI | R01–R04 (4) | V01 says 178/178 and the user signs off |
 
-**Total: 8 milestones, 67 units.**
+**Total: 8 milestones, 68 units.**
 
 Suggested waves for parallel agents. Each wave runs its units concurrently; a unit only waits on its listed deps.
 
 | Wave | Units |
 |---|---|
 | W1 | F01 |
-| W2 | F02, F03, F04, F05, F10, F11 |
+| W2 | F00 (the user picks), then F02, F03 (visual); F04, F05, F10, F11 (no look) |
 | W3 | F06, F07, F08, F09, F12, F13, N01, N02, A01 |
 | W4 | S01–S12, N03–N09, A02–A08 (deps permitting) |
 | W5 | P01–P09, L01–L08 |
@@ -81,7 +83,7 @@ Four independent reviewer passes run on the PR diff (subagents or humans). Each 
 | **Correctness** | Protocol use matches `docs/ARCHITECTURE.md` and the daemon source (method names, params, error codes, event shapes). State transitions are right. Ids are correlated, not ordered. The outbox is exactly-once. Edge cases: offline, reconnect mid-turn, stale approvals, deferred replies, host-only on remote roles. Tests really assert the behaviour (no snapshot-only tests) and were committed before the implementation. | Any wrong behaviour, missing edge case, or test that does not fail without the code |
 | **Red team** | Secret leakage (logs, store, outbox, cassettes, `--log-ui`, devtools). Admin token kept out of JS. Approval proofs only native. TierGate bypass. Optimistic security mutations. XSS through markdown, QR SVG or bot apps. Sandbox escapes from ST.App. Tauri capability over-grant. Deep-link spoofing. Path traversal in folder sync and file offers. Spawned-process argument injection. | Any exploitable path or a secret in any sink |
 | **Quality** | Readability, component purity, token use, glossary and plain words, one primary per card, a11y (axe, keyboard, screen-reader labels), motion per DESIGN.md §7, reduced motion, performance budgets, no dead code, no duplication with existing primitives | Sloppy or inaccessible UI, jargon, raw values, budget regressions |
-| **Plan** | The unit delivers exactly its FEATURES.md items and DESIGN.md surfaces. No scope creep. No QML or Compose screen code was read or used as a basis. Platforms: Windows, Linux and Android only (no web, TUI or Apple). The core and daemon are untouched except for listed Core gaps. Decisions match DESIGN.md §12. | Missing items, scope drift, or a forbidden source used |
+| **Plan** | The unit delivers exactly its FEATURES.md items and DESIGN.md surfaces. No scope creep. No QML or Compose screen code, layout, motion or look was read or used as a basis, and no value comes from `design/tokens.json` (Rule 0). The unit matches the look the user picked in F00. Platforms: Windows, Linux and Android only (no web, TUI or Apple). The core and daemon are untouched except for listed Core gaps. Decisions match DESIGN.md §12. | Missing items, scope drift, a forbidden source used, or it looks like the QML app |
 
 ---
 
@@ -98,10 +100,16 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Live test: `cargo tauri dev` launches a window on Linux. `cargo tauri build --debug` produces a binary that runs `--selftest` and exits 0.
 - DoD: `bun run verify` exists and runs every layer (empty projects allowed). The binary is named `cindro-sidebar`. Android `cargo tauri android init` builds a debug APK.
 
+**F00 Pick the look (three options)**
+- Features: Rule 0; the base for every visual unit.
+- Work: three complete, different options, each designed new from FEATURES.md and the approved first-run flow, never from the QML or Compose apps. Each option differs in style, layout, navigation, animation and interaction, not only colour. Each is shown as real screens: Home with bots, a chat with an approval card, at desktop (1440 px) and phone (390 px) size, as screenshots plus a short motion video.
+- The user picks one (or mixes). DESIGN.md §1–§7 are then rewritten to that option, and its tokens go in `app/design/tokens.json`.
+- DoD: the user's pick is recorded in DESIGN.md §0. F02 is rebuilt on the new tokens (the first F02 build used `design/tokens.json` and is replaced).
+
 **F02 Design tokens and primitives**
 - Features: P.design-tokens; base for P.no-dead-ends.
-- Files: `design/gen_tokens.py` (repo root; add `--target web`, `--check`, and the new tokens `display`, springs, `skeletonDelay` 150, `skeletonMin` 300, `doneHold` 6000, elevation), `src/design/{tokens.css,tokens.ts,theme.css.ts,motion.ts}`, `src/ui/{Button,CommitButton,HoldButton,Toggle3,EmptyState,ErrorState,Skeleton,NextLane,CopyButton,ReceiptPill,HostOnlyNote,IntentChip,AskCindro}`, fonts.
-- Tests first: `design/test_design.py` additions (web output matches JSON; `--check` fails on drift); a component test per primitive (roles, required `action` type test via `tsd`/`expectTypeOf`, the Toggle3 third state, the HoldButton 600 ms with fake timers, the Skeleton 150/300 timing); contrast unit test (`mut` and `faint` ratios per surface from tokens); visual stories.
+- Files: `app/design/tokens.json` (the app's own tokens from the F00 pick; never `design/tokens.json`), `app/design/gen_tokens.ts` (`--check`), springs, `skeletonDelay` 150, `skeletonMin` 300, `doneHold` 6000, elevation, `src/design/{tokens.css,tokens.ts,theme.css.ts,motion.ts}`, `src/ui/{Button,CommitButton,HoldButton,Toggle3,EmptyState,ErrorState,Skeleton,NextLane,CopyButton,ReceiptPill,HostOnlyNote,IntentChip,AskCindro}`, fonts.
+- Tests first: the generator's output matches `app/design/tokens.json`; `--check` fails on drift; a test that no generated value is read from `design/tokens.json`; a component test per primitive (roles, required `action` type test via `tsd`/`expectTypeOf`, the Toggle3 third state, the HoldButton 600 ms with fake timers, the Skeleton 150/300 timing); contrast unit test (`mut` and `faint` ratios per surface from tokens); visual stories.
 - Live test: none (pure UI). The visual baseline is approved.
 - DoD: no raw hex or durations outside generated files (stylelint passes). Light and dark both pass the contrast test.
 

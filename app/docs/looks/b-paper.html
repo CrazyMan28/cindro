@@ -1,0 +1,134 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Option B · Paper</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#d9d3c8;font-family:Inter,sans-serif;color:#221d17;padding:48px;display:flex;gap:48px;align-items:flex-start}
+.label{position:absolute;top:-30px;left:0;font:500 13px Inter;color:#6b6358}
+.frame{position:relative;overflow:hidden;border-radius:18px;box-shadow:0 40px 100px -40px rgba(60,40,20,.5)}
+.paper{background:#f4efe6;background-image:radial-gradient(rgba(120,90,50,.05) 1px,transparent 1px);background-size:6px 6px}
+.face .eyes{animation:blink 5s infinite}
+@keyframes blink{0%,94%,100%{transform:scaleY(1)}96%{transform:scaleY(.1)}}
+.bob{animation:bob 3.6s ease-in-out infinite;animation-delay:calc(var(--d,0)*-.8s)}
+@keyframes bob{50%{transform:translateY(-3px) rotate(-2deg)}}
+.in{animation:in .8s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--d,0)*110ms + 150ms)}
+@keyframes in{from{opacity:0;transform:translateY(14px)}}
+.serif{font-family:"Instrument Serif",serif;font-weight:400}
+.card{background:#fffdf8;border-radius:22px;box-shadow:0 1px 0 rgba(60,40,20,.06),0 14px 36px -18px rgba(60,40,20,.22)}
+.btn{border-radius:999px;padding:12px 20px;font:600 14px Inter;display:inline-flex;align-items:center;gap:8px}
+.ink{background:#221d17;color:#fbf7ef}
+.soft{background:#efe8dc;color:#4a4238}
+.terra{color:#c4562b}
+/* desktop */
+.desk{width:1440px;height:900px}
+.top{display:flex;align-items:center;padding:28px 56px 0;gap:16px}
+.word{font:italic 30px "Instrument Serif";letter-spacing:-.5px}
+.sp{flex:1}
+.date{font-size:14px;color:#7b7266}
+.stop{border:1.5px solid #c4562b;color:#c4562b;border-radius:999px;padding:8px 16px;font:600 13px Inter}
+.team{display:flex;gap:14px;padding:26px 56px 0}
+.mate{display:flex;align-items:center;gap:12px;padding:10px 18px 10px 10px;border-radius:999px;background:#fffdf8;box-shadow:0 1px 0 rgba(60,40,20,.06),0 8px 20px -14px rgba(60,40,20,.3)}
+.mate .disc{width:52px;height:52px;border-radius:50%;display:grid;place-items:center}
+.mate b{font-size:14px;font-weight:600;display:block}
+.mate small{font-size:12.5px;color:#7b7266}
+.mate.need{box-shadow:0 0 0 2px #e9a23b,0 8px 20px -10px rgba(233,162,59,.6)}
+.page{display:grid;grid-template-columns:1fr 380px;gap:44px;padding:40px 56px 0}
+h1{font-size:72px;line-height:.98;letter-spacing:-1.5px}
+h1 em{color:#c4562b}
+.lede{font-size:17px;color:#5d554a;margin:16px 0 28px;max-width:600px;line-height:1.5}
+.stack{position:relative;height:250px;max-width:680px}
+.ticket{position:absolute;inset:0;padding:26px 28px;display:flex;flex-direction:column}
+.ticket.behind{transform:translate(14px,14px) rotate(1.2deg);background:#f8f2e8;opacity:.9}
+.tk-h{display:flex;align-items:center;gap:12px;font-size:13px;color:#7b7266}
+.tk-h b{color:#221d17}
+.tag{margin-left:auto;background:#fbe9cf;color:#a5620f;border-radius:999px;padding:5px 12px;font:600 12px Inter}
+.tk-t{font-size:34px;line-height:1.1;margin:16px 0 8px}
+.quote{font-size:15px;color:#5d554a;line-height:1.5;border-left:3px solid #e6dccb;padding-left:14px}
+.tk-b{display:flex;gap:10px;margin-top:auto;align-items:center}
+.tk-b small{margin-left:auto;color:#9a9083;font-size:12.5px}
+.side h3{font:600 12px Inter;letter-spacing:1.4px;text-transform:uppercase;color:#9a9083;margin-bottom:14px}
+.work{padding:20px 22px;margin-bottom:18px}
+.work .r{display:flex;gap:12px;align-items:center}
+.work b{font-size:15px}
+.work p{font-size:13px;color:#7b7266;margin-top:2px}
+.prog{height:8px;border-radius:9px;background:#efe8dc;margin-top:16px;overflow:hidden}
+.prog i{display:block;height:100%;width:73%;background:#3b6fd9;border-radius:9px;animation:g 3s ease-in-out infinite alternate}
+@keyframes g{from{width:64%}}
+.steps{display:flex;justify-content:space-between;font-size:12px;color:#9a9083;margin-top:8px}
+.tl{list-style:none;padding:0}
+.tl li{display:flex;gap:14px;padding:12px 0;border-top:1px dashed #ddd2c1;font-size:14px}
+.tl time{font:italic 20px "Instrument Serif";width:56px;color:#7b7266}
+.ask{position:absolute;left:56px;right:480px;bottom:36px;padding:16px 16px 16px 24px;display:flex;align-items:center;gap:14px;border-radius:999px}
+.ask span{flex:1;font:italic 21px "Instrument Serif";color:#9a9083}
+/* phone */
+.phone{width:390px;height:844px;border-radius:46px}
+.ph{display:flex;align-items:center;gap:12px;padding:60px 22px 14px}
+.ph b{font:400 28px "Instrument Serif";display:block;line-height:1}
+.ph small{font-size:12.5px;color:#3b6fd9}
+.ph .disc{width:48px;height:48px;border-radius:50%;background:#dfe8fb;display:grid;place-items:center}
+.th{padding:6px 22px;display:flex;flex-direction:column;gap:18px}
+.you{align-self:flex-end;background:#221d17;color:#fbf7ef;border-radius:20px 20px 4px 20px;padding:12px 16px;font-size:15px;max-width:80%;line-height:1.45}
+.said{font-size:16.5px;line-height:1.55;color:#2d271f}
+.did{font-size:13px;color:#2f7a52;display:flex;gap:8px;align-items:center}
+.tix{padding:20px;position:relative}
+
+.tix .tk-t{font-size:27px;margin:8px 0 14px}
+.code{font:13px ui-monospace,monospace;color:#4a4238;background:#f4efe6;border-radius:10px;padding:9px 12px}
+.hold{margin-top:16px;position:relative;border-radius:999px;background:#221d17;color:#fbf7ef;font:600 14px Inter;padding:14px;text-align:center;overflow:hidden}
+.hold i{position:absolute;left:0;top:0;bottom:0;width:38%;background:#c4562b;animation:hold 2.4s ease-in-out infinite}
+.hold span{position:relative}
+@keyframes hold{from{width:0}70%{width:100%}to{width:100%}}
+.pask{position:absolute;left:16px;right:16px;bottom:30px;padding:12px 12px 12px 20px;display:flex;align-items:center;border-radius:999px}
+.pask span{flex:1;font:italic 19px "Instrument Serif";color:#9a9083}
+.micb{width:40px;height:40px;border-radius:50%;background:#221d17;display:grid;place-items:center}
+</style></head><body>
+
+<div class="frame paper desk"><div class="label">Option B · Paper — desktop</div>
+  <div class="top in"><span class="word">cindro</span><div class="sp"></div><span class="date">Friday evening · 3 things moving</span><span class="stop">Stop everything</span></div>
+  <div class="team">
+    <div class="mate in" style="--d:1"><div class="disc" style="background:#ecebe8"><span class="face bob" data-face="#f4f4f5,blob,happy" data-size="44" data-shadow="0"></span></div><div><b>Cindro</b><small>With you</small></div></div>
+    <div class="mate in" style="--d:2"><div class="disc" style="background:#dfe8fb"><span class="face bob" style="--d:1" data-face="#3b82f6,blob,look" data-size="44" data-shadow="0"></span></div><div><b>Coder</b><small>Testing · 38/52</small></div></div>
+    <div class="mate need in" style="--d:3"><div class="disc" style="background:#fdebd2"><span class="face bob" style="--d:2" data-face="#ff9f1c,drop,wide" data-size="44" data-shadow="0"></span></div><div><b>Inbox</b><small class="terra">Waiting on you</small></div></div>
+    <div class="mate in" style="--d:4"><div class="disc" style="background:#efe2fb"><span class="face bob" style="--d:3" data-face="#a855f7,flower,look" data-size="44" data-shadow="0"></span></div><div><b>Research</b><small>Reading 12 pages</small></div></div>
+    <div class="mate in" style="--d:5;opacity:.7"><div class="disc" style="background:#dcf1e3"><span class="face" data-face="#22c55e,cloud,sleep" data-size="44" data-shadow="0"></span></div><div><b>Phone</b><small>Quiet until 8</small></div></div>
+  </div>
+  <div class="page">
+    <div>
+      <h1 class="serif in" style="--d:3">Good evening.<br>One thing <em>needs you.</em></h1>
+      <p class="lede in" style="--d:4">Coder is almost done with the sign-in fix. Research will have a summary in about ten minutes.</p>
+      <div class="stack in" style="--d:5">
+        <div class="ticket card behind"></div>
+        <div class="ticket card">
+          <div class="tk-h"><span class="face" data-face="#ff9f1c,drop,normal" data-size="30" data-shadow="0"></span><span><b>Inbox</b> wants to reply</span><span class="tag">1 of 2</span></div>
+          <div class="tk-t serif">Send this to Dana Park?</div>
+          <div class="quote">“Thursday at 3 works — I'll send the agenda tonight.”</div>
+          <div class="tk-b"><span class="btn ink">Send it</span><span class="btn soft">Edit first</span><span class="btn soft">Not now</span><small>Swipe for the next one →</small></div>
+        </div>
+      </div>
+    </div>
+    <div class="side">
+      <h3 class="in" style="--d:5">Happening now</h3>
+      <div class="card work in" style="--d:6"><div class="r"><span class="face" data-face="#3b82f6,blob,look" data-size="40" data-shadow="0"></span><div><b>Fixing sign-in on Windows</b><p>Coder · 4 min · 2 files changed</p></div></div>
+        <div class="prog"><i></i></div><div class="steps"><span>Found it</span><span>Patched</span><span><b style="color:#3b6fd9">Testing</b></span><span>Upload</span></div></div>
+      <h3 class="in" style="--d:7;margin-top:26px">Coming up</h3>
+      <ul class="tl in" style="--d:8"><li><time>8:00</time><span>Morning brief, read aloud</span></li><li><time>9:30</time><span>Coder checks the overnight build</span></li><li><time>Fri</time><span>Research: weekly market notes</span></li></ul>
+    </div>
+  </div>
+  <div class="ask card in" style="--d:9"><span>Ask Cindro anything…</span><div class="micb"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fbf7ef" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div></div>
+</div>
+
+<div class="frame paper phone"><div class="label">Option B · Paper — phone</div>
+  <div class="ph in"><div class="disc"><span class="face bob" data-face="#3b82f6,blob,talk" data-size="40" data-shadow="0"></span></div><div><b>Coder</b><small>● working on sign-in</small></div></div>
+  <div class="th">
+    <div class="you in" style="--d:1">Can you fix the sign-in bug on Windows?</div>
+    <div class="said in" style="--d:2">Found it — the token refresh runs before the clock syncs. I patched it and the tests pass.</div>
+    <div class="did in" style="--d:3">✓ Ran 52 tests · all passed</div>
+    <div class="card tix in" style="--d:4"><div class="tk-h"><span><b>Coder</b> needs your OK</span></div><div class="tk-t serif">Upload the fix to GitHub?</div>
+      <div class="code">git push origin fix/sign-in</div><div style="font-size:13px;color:#7b7266;margin-top:10px">Uploads 2 commits to CrazyMan28/cindro.</div>
+      <div class="hold"><i></i><span>Hold to allow</span></div><div style="text-align:center;font-size:13px;color:#7b7266;margin-top:12px">Not now</div></div>
+  </div>
+  <div class="pask card"><span>Reply to Coder…</span><div class="micb"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fbf7ef" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div></div>
+</div>
+<script src="face.js"></script>
+</body></html>

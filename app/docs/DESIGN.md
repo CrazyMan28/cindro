@@ -2,7 +2,9 @@
 
 *React + Tauri 2 app in `app/` · Windows, Linux, Android · dark-first*
 
-This document sets the design system, information architecture, screens, motion, anticipation patterns and key flows for the new app. It is based on the winning "spatial workspace" direction, with the ideas the review panel chose grafted in from the two runner-up directions. It was written from features only: the daemon protocol, docs, non-UI native code and the product plan. No QML or Compose screen code was used. FEATURES.md is the scope and PLAN.md is the build order.
+This document sets the design system, information architecture, screens, motion, anticipation patterns and key flows for the new app. It is based on the winning "spatial workspace" direction, with the ideas the review panel chose grafted in from the two runner-up directions. It was written from features only: the daemon protocol, docs, non-UI native code and the product plan. No QML or Compose screen code was used.
+
+> **Rule 0: a whole new app.** Style, layout, animation, GUI and interactions are all new. Nothing visual comes from the QML or Compose apps, and the app does **not** use `design/tokens.json`. §1–§7 (surfaces, layout, visual system, components, screens and motion) are rewritten to the option the user picks in F00. Until then the values below are placeholders and must not be built. §8–§12 (anticipation, glossary, flows as behaviour, accessibility, decisions) stay. FEATURES.md is the scope and PLAN.md is the build order.
 
 ## Contents
 
@@ -166,7 +168,7 @@ No action is bound to paste-like chords (Ctrl V, Ctrl Shift V, Ctrl Insert, Shif
 
 ## 4. Visual system
 
-All values come from `design/tokens.json`. `design/gen_tokens.py` gains a `--target web` output that writes `app/src/design/tokens.css` and `tokens.ts`; CI runs `--check`. New tokens added by this design (`display`, springs, `skeletonDelay`, `skeletonMin`, `doneHold`, elevation) are added to `tokens.json` first, never hard-coded in the app.
+**Superseded by Rule 0.** The values in this section came from `design/tokens.json`, the QML palette, and are replaced by the F00 pick. All values come from the app's own `app/design/tokens.json`. Its generator writes `app/src/design/tokens.css` and `tokens.ts`, and CI runs `--check`. Nothing is hard-coded in the app.
 
 ### 4.1 Colour
 
