@@ -9,6 +9,10 @@ Owner's order, 2026-12-13:
 Each phase is its own PR to `main`, merged by me when CI is green (the owner allowed this). Each
 phase also sends videos as it lands.
 
+**Working rule (owner, 2026-12-13):** never stop at a PR to watch CI. Open the PR, let CI run
+in the background (events wake me), and keep building the next phase. A red check is fixed when
+it arrives.
+
 Read first: `BRIEF.md` (look and map), `MOTION.md` (animation, interaction, seamlessness),
 `SETUP-CHAT.md` (setup).
 
@@ -28,6 +32,8 @@ Read first: `BRIEF.md` (look and map), `MOTION.md` (animation, interaction, seam
 | U9 | **Task screen, voice and calls** | Task screen tabs (Computer, Code, Browser, App, Canvas, Replay) with card → screen motion; the voice overlay; the calls screen and live call card. |
 | U10 | **Native surfaces** | Windows/Linux: tray, notifications, global ask hotkey, window chrome. Android: notifications, share target, quick tile, biometric approve, haptics. Tauri builds for all three. |
 | U11 | **Polish and ship** | Full feel pass (MOTION §6 on every area), both themes, reduced motion, low-power mode, a11y (axe), performance budgets, all videos, live test on real jarvisd. The release build is merged. |
+
+| U12 | **Rip out the old UI** | Only after U11 is merged, the new app covers every feature (the coverage check from U1 passes against the real app), and the owner has run it on their Windows PC and Android phone. Then one PR deletes the QML desktop app (`desktop/`: `cindro-sidebar`, `Bridge`, `qml/`) and the Compose UI in `android/`, switches `packaging/` (install.sh, AppImage, bootstrap) and the CI and release workflows to the Tauri app, and updates AGENTS.md, CLAUDE.md and README. The daemon, `core/` and `computer-use/` stay. `windows/` is checked first: what it uses from the old UI moves to the new app, but nothing in `core/`, `daemon/` or `computer-use/` changes for it. |
 
 ## Then the setup chat
 
