@@ -19,7 +19,7 @@ function fakeLink(handlers: Record<string, Handler> = {}) {
     try {
       return Promise.resolve(h(params));
     } catch (e) {
-      return Promise.reject(e as Error);
+      return Promise.reject(e instanceof Error ? e : new Error(String(e)));
     }
   });
   const link = {
