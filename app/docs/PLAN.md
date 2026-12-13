@@ -122,7 +122,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 
 **F04 Contract A link core (TS + Rust ControlConn)**
 - Features: X1–X4, A.connection-status (protocol part), N.daemon-connect-local (protocol part).
-- Files: `src/protocol/link/{CoreLink.ts,WsLink.ts,FakeLink.ts,TauriLink.ts}`, `src/protocol/contractA/{errors.ts,events.ts,methods/core.ts}`, `src/protocol/{requestId.ts,timeouts.ts,redact.ts}`, `src-tauri/src/link/{mod.rs,control.rs,backoff.rs,frames.rs}`, `src-tauri/src/config.rs`, `tests/contract/link-conformance.ts`, `tests/vectors/*.json`.
+- Files: `src/protocol/link/{CoreLink.ts,WsLink.ts,FakeLink.ts,TauriLink.ts}`, `src/protocol/contractA/{registry.ts,frames.ts,errors.ts,methods/core.ts}`, `src/protocol/{requestId.ts,timeouts.ts,redact.ts,backoff.ts}`, `src-tauri/src/link/{mod.rs,control.rs,manager.rs,tauri_cmds.rs,backoff.rs,frames.rs}`, `src-tauri/src/config.rs`, `src-tauri/build.rs` and `capabilities/main.json` (the link commands), `tests/contract/{link-conformance.ts,fakeDaemon.ts,fakeTauri.ts,harness/jarvisd.ts}`, `src-tauri/tests/{link.rs,link_state.rs,capabilities.rs,contract.rs}`, `tests/vectors/*.json`, `tools/method-inventory.ts`. (`contractA/events.ts` moved to F06.)
 - Tests first: correlation by id with out-of-order and deferred replies; timeouts per family; `request_id` replay and `in_progress`; backoff 1→30 s with jitter and never reopening while connecting; the error table to copy and fix; redaction; Rust config resolution (`JARVIS_CONFIG_DIR`, `$HOME`, Windows `%USERPROFILE%`, `config.toml` port, admin token, fallback); the conformance suite shared by WsLink, FakeLink and TauriLink.
 - Live test: `tests/contract/connect.contract.test.ts` against built jarvisd: admin connect, `ping`, `status.get`, the engine token gets `forbidden`, a malformed frame gets `bad_request` with id 0, `request_id` replay.
 - DoD: the admin token never appears in JS (a test asserts that TauriLink's connect takes no token argument). Method inventory tooling is in place.
@@ -136,14 +136,14 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 
 **F06 Outbox, resume and subscriptions**
 - Features: C.offline-outbox, N.offline-outbox, X6, P.offline-state (data part).
-- Files: `src-tauri/src/link/{outbox.rs,subscriptions.rs}`, `src/store/connection.ts`, `src/protocol/resume.ts`.
+- Files: `src-tauri/src/link/{outbox.rs,subscriptions.rs}`, `src/store/connection.ts`, `src/protocol/resume.ts`, `src/protocol/contractA/events.ts` (from F04).
 - Tests first: an outbox persisted across restart; flush order after the replay marker; exactly-once with `request_id`; secure calls refused when offline; per-window subscription union → one `session.subscribe{mode:replace,since_seq}`; `last_seq` persistence; paging `events.since` with `has_more`.
 - Live test: send three messages while jarvisd is stopped, restart jarvisd, and assert each appears exactly once in `session.history`. Kill the socket mid-stream and assert the replay fills the gap (seq continuity).
 - DoD: "Caught up · N new" data is available (`replayedCount`) for the UI.
 
 **F07 Test harnesses: live jarvisd, mock brain, fake daemon, cassettes**
 - Features: enables every live test.
-- Files: `tests/contract/harness/{jarvisd.ts,mockBrain.ts,ports.ts}`, `tests/fake-daemon/{server.ts,recorder.ts,cassettes/}`, `scripts/app_live_smoke.py` (repo root).
+- Files: extends `tests/contract/harness/jarvisd.ts` from F04 and folds in the Rust harness in `src-tauri/tests/contract.rs`; adds `tests/contract/harness/{mockBrain.ts,ports.ts}`, `tests/fake-daemon/{server.ts,recorder.ts,cassettes/}`, `scripts/app_live_smoke.py` (repo root).
 - Tests first: the harness self-test (start, ping, teardown, logs on failure); the mock brain streams a scripted turn, verified via `session.send` → `final`; recorder redaction (no tokens or b64 in cassettes); the fake daemon replays a cassette byte-for-byte to `WsLink`.
 - Live test: a full scripted turn including a `start_job` tool call, an `ask_user` question and an approval-triggering command against real jarvisd.
 - DoD: the `config.toml` port keys and ApiBrain custom-base-URL support are verified in Core source. If ApiBrain cannot be pointed at the mock, a separate Core PR adds a test-only scripted brain (env-gated, with its own ctest). This is the only Core change in M0.

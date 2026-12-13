@@ -15,6 +15,8 @@ workflow or doc, check this list. Reuse; never regenerate.**
 | **Ripping out QML and Compose**: already planned as PLAN.md **M7 (R01–R04)**, gated on parity (V01). **The owner waived the sign-off (2026-12-13): delete it from main when M7 comes; the old code stays on old branches.** | `app/docs/PLAN.md` §4 M7, §5 | Earlier workflow |
 | **F01 scaffold**: React root, Tauri shell with `--selftest`, Android project, CI | `app/`, `.github/workflows/app-ci.yml` | Done, reviewed |
 | **F02 tokens and primitives**: tokens, theme, motion, contrast, and 13 primitives (Button, HoldButton, CommitButton, Skeleton, EmptyState, ErrorState, CopyButton, IntentChip, ReceiptPill, Toggle3, AskCindro, NextLane, HostOnlyNote) plus the gallery, with tests | `app/src/design`, `app/src/ui`, `app/src/gallery` | Done (placeholder values; re-skin to B+ only) |
+| **F03 face renderer**: face maths against the shared fixtures, the truthful-state ladder, personalities, the compositor-driven Face | `app/src/face`, branch `claude/app-f03-face` | Done, in review |
+| **F04 Contract A link**: CoreLink with WsLink, FakeLink and TauriLink on one conformance suite; the Rust ControlConn and app-wide Link (reconnect loop, window refcount, ping handshake); config resolution; error copy; the method inventory; the live jarvisd harness and contract tests | `app/src/protocol`, `app/src-tauri/src/{config.rs,link/}`, `app/tests/contract`, branch `claude/app-f04-link` | Done, in review |
 | **F00 looks**: five clickable prototypes; the owner picked B+ | `app/docs/looks/sim/`, artifacts | Done |
 | **Setup mockups** | `app/docs/reference/firstrun-mockup/` | Done |
 | **Owner decisions**: B+, the four rules, the new map, motion, setup | `app/docs/ui/BRIEF.md`, `MOTION.md`, `SETUP-CHAT.md` | Done |
@@ -39,5 +41,5 @@ workflow or doc, check this list. Reuse; never regenerate.**
 
 ## Next real work
 
-PLAN.md order, from where it stopped: re-skin F02 to B+, then F03 onward. Each unit is TDD, with
-its own PR, merged when green. CI runs in the background.
+PLAN.md order, from where it stopped: F02 is re-skinned to B+, F03 and F04 are in review; next
+F05 onward. Each unit is TDD, with its own PR, merged when green. CI runs in the background.
