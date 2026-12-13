@@ -69,9 +69,10 @@ app/
       agentPhone/    AgentPhoneClient.ts CorePhoneBridge.ts NativePhoneBridge.ts frames.ts
       frames/        binaryFrame.ts (u32 BE header ≤4096 + JPEG ≤2 MiB)
       redact.ts  requestId.ts  timeouts.ts  backoff.ts
-    store/           sessions.ts jobs.ts approvals.ts questions.ts bots.ts devices.ts prefs.ts
-                     onboarding.ts proactive.ts inbox.ts phone.ts desktops.ts security.ts connection.ts
-                     selectors/activity.ts (selectActivity) clock.ts
+    store/           ingest.ts (one reducer: sessions, sessionBots, jobs, approvals, questions, calls,
+                     security) connection.ts (F06) clock.ts reminders.ts view.ts
+                     selectors/activity.ts (selectActivity) selectors/security.ts
+                     (later units add their slices: see §5.1)
     query/           client.ts keys.ts invalidation.ts (event → query keys)
     routes/          __root.tsx home.tsx bots.tsx bots.$botId.tsx stage.$kind.tsx inbox.$segment.tsx
     shell/           Spine TabBar TitleBar NowPill NowSheet ActivityRail Lens Toaster StopButton ModeChip
@@ -290,16 +291,17 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
 
 ### 5.1 Stores (Zustand, event-sourced)
 
-- Each family is a slice with a **pure reducer** `(state, CoreEvent | RpcResult) → state`, tested event-in/state-out against recorded fixtures. Slices: `connection`, `sessions` (messages, turn state, last seq), `jobs`, `approvals`, `questions`, `actions`, `bots`, `devices`, `prefs`, `onboarding`, `proactive`, `inbox`, `phone`, `desktops`, `security`, `widgets`.
-- A single `ingest(event)` dispatcher fans events out to slices. Slices never call the network; effects live in `services/` hooks.
-- **`selectActivity(state, botId)`** is the one ladder (needs-OK > call > coding event > worker step > start_job label > thinking > done; "Still working" after 30 s). It is memoised per bot. The same selector also feeds the Windows tray tooltip and the Android ongoing notification through a debounced (1 s) native push.
+- One **pure reducer**, `ingest(state, input)` in `store/ingest.ts`, where `input` is `{type:"event", event, at}` or `{type:"rpc", method, params, result, at}` and `at` is this app's receipt time. It is tested event-in/state-out (the sessions slice against a recorded cassette, the others against Core-shaped vectors). F08 built the slices `sessions` (messages, turn state, last seq), `sessionBots`, `jobs`, `approvals`, `questions`, `calls` and `security`; F06 built `connection` (`store/connection.ts`). The rest come with their units: `actions` (S06), `bots` (S03), `devices` (P04), `prefs` (P01), `onboarding` (S11), `proactive` and `inbox` (S09), `phone` beyond calls (L06), `desktops` (L01), `widgets` (L03).
+- Liveness uses one clock: receipt times, never Core's `ts` (kept on messages for display). List results (`approval.pending`, `jobs.list`, `question.list`, `phone.calls.list`) replace what they cover, because Core drops some records without an event; services re-seed them on every connect.
+- The reducer never calls the network; effects live in `services/` hooks.
+- **`selectActivity(state, botId, now)`** is the one ladder (needs-OK > call > coding event > worker step > start_job label ("Starting") > thinking > Done or Stopped for `doneHold`; "Still working" after 30 s). It is memoised per bot per second. The same selector also feeds the Windows tray tooltip and the Android ongoing notification through a debounced (1 s) native push.
 - **Shared clock** (`store/clock.ts`): one rAF loop while visible and a 1 s interval when hidden. Timers subscribe to it; components never call `setInterval`.
 - **Simple/Detailed** is a pure view filter over the same data, so switching is lossless. The thread keeps the anchor message id across the switch.
 
 ### 5.2 TanStack Query
 
 - Used for request/response reads that are not event streams: settings panels, lists (`mcp.list`, `memory.search`, `skills.list`…), `models.overview`, `devices.overview`, `home.summary`.
-- `query/invalidation.ts` maps events to keys (for example `devices.changed` → `['devices']`, `policy.changed` → `['policy']`, `ui.manifest.changed` → `['manifest']`). Events win; there is no polling while connected. Refetch on reconnect (F08: the map lists only names Core sends — `broadcastAdminEvent` plus the `ui.manifest.changed` and `tui.layout.changed` frames ControlServer builds directly — and a test pins that.)
+- `query/invalidation.ts` maps events to keys (for example `devices.changed` → `['devices']`, `policy.changed` → `['policy']`, `ui.manifest.changed` → `['manifest']`). Events win; there is no polling while connected. Refetch on reconnect (seeded from `link.state`, so a link already connected at attach counts as the first connect). `job.changed` invalidates no query: it fires on every status line and the jobs slice carries the row. (F08: the map lists only names Core sends — `broadcastAdminEvent` plus the `ui.manifest.changed` and `tui.layout.changed` frames ControlServer builds directly — and a test pins that.)
 - **Cache persistence:** the Query cache is persisted (Tauri store) for the "From 3 min ago" offline views. The persister excludes the vault, secrets and Activity record.
 - **Mutations:** optimistic only for the low-risk set (DESIGN.md §8.2). Rollback triggers the shake-back.
 
