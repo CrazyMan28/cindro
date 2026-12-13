@@ -33,6 +33,15 @@ export class FakeCore {
   private readonly parked = new Map<string, ((r: Reply) => void)[]>();
   private readonly eventFns = new Set<(e: CoreEvent) => void>();
   private readonly dropFns = new Set<() => void>();
+  private refused = false;
+
+  /** While on, every link is refused as if its key were wrong (close 1008 "unauthorized"). */
+  refuseKeys(on = true) {
+    this.refused = on;
+  }
+  get refusing(): boolean {
+    return this.refused;
+  }
 
   /** Scripts a method. Return a result, `{error: {code, message}}`, or `core.defer()`. */
   handle(method: string, fn: Handler) {
