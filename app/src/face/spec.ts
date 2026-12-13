@@ -4,7 +4,7 @@
  * This is bot identity and behaviour, not look: the app's colours, type and motion tokens
  * stay in `app/design/` (Rule 0).
  */
-import raw from "../../../design/face-spec.json";
+import raw from "../../../design/face-spec.json" with { type: "json" };
 
 export type Pair = readonly [number, number];
 export type Curve = readonly [number, number, number, number];

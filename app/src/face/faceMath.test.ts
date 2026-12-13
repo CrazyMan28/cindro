@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fixtures from "../../../design/face-fixtures.json";
+import fixtures from "../../../design/face-fixtures.json" with { type: "json" };
 import {
   bodyShape,
   composeTransform,
