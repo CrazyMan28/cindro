@@ -189,6 +189,7 @@ qt_add_qml_module(cindro-sidebar
         qml/CodingBigView.qml
         qml/CodingAgentsList.qml
         qml/SuggestedReplies.qml
+        qml/CopyButton.qml
         qml/BotFace.qml
         qml/BotAppearance.qml
         qml/ColorSwatches.qml

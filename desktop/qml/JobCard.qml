@@ -47,9 +47,12 @@ Rectangle {
         card.fetchedSteps = card.job.step_count || 0
         bridge.jobsCall("jobs.get", { "id": card.job.id, "last": 40 })
     }
-    function shown(v) {
+    function full(v) {
         if (v === undefined || v === null) return ""
-        var s = typeof v === "string" ? v : JSON.stringify(v, null, 1)
+        return typeof v === "string" ? v : JSON.stringify(v, null, 1)
+    }
+    function shown(v) {
+        var s = full(v)
         return s.length > 1500 ? s.substring(0, 1500) + "\n…" : s
     }
     onExpandedChanged: if (expanded && !cli) fetch()
@@ -172,6 +175,14 @@ Rectangle {
             maximumLineCount: card.expanded ? 6 : 2
             elide: Text.ElideRight
         }
+        // The finished job's answer (or error), whole, even past the lines shown.
+        CopyButton {
+            Layout.leftMargin: 26
+            Layout.bottomMargin: 6
+            visible: card.expanded && !card.active && !card.needsYou && text.length > 0
+            text: card.job.error || card.job.result || ""
+            label: qsTr("Copy result")
+        }
 
         // ---- steps ----------------------------------------------------------
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Tokens.line; visible: card.expanded }
@@ -278,7 +289,12 @@ Rectangle {
                                 Layout.bottomMargin: 4
                                 spacing: 2
                                 visible: card.shown(modelData[1]).length > 0
-                                Text { text: modelData[0]; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11 }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text { text: modelData[0]; color: Tokens.faint; font.family: Theme.fontSans; font.pixelSize: 11 }
+                                    Item { Layout.fillWidth: true }
+                                    CopyButton { implicitHeight: 18; text: card.full(modelData[1]); label: modelData[0] === "args" ? qsTr("Copy input") : qsTr("Copy output") }
+                                }
                                 Text {
                                     Layout.fillWidth: true
                                     text: card.shown(modelData[1])

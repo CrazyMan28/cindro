@@ -151,6 +151,7 @@ Item {
                     color: Tokens.fg
                     font.family: Theme.fontSans; font.pixelSize: 13; wrapMode: Text.Wrap
                 }
+                CopyButton { Layout.leftMargin: -6; text: del.text; label: qsTr("Copy message") }
             }
         }
     }
@@ -457,13 +458,18 @@ Item {
                         font.pixelSize: 11
                         textFormat: Text.PlainText
                     }
-                    Text {
+                    RowLayout {
                         visible: toolCard.outputText.length > 0
+                        Layout.fillWidth: true
                         Layout.topMargin: toolCard.inputText.length > 0 ? 5 : 0
-                        text: del.ok ? "OUTPUT" : "FAULT"
-                        color: del.ok ? Theme.success : Theme.danger
-                        font.pixelSize: 9; font.family: Theme.fontDisplay
-                        font.letterSpacing: Theme.trackMid; font.weight: Font.DemiBold
+                        Text {
+                            text: del.ok ? "OUTPUT" : "FAULT"
+                            color: del.ok ? Theme.success : Theme.danger
+                            font.pixelSize: 9; font.family: Theme.fontDisplay
+                            font.letterSpacing: Theme.trackMid; font.weight: Font.DemiBold
+                        }
+                        Item { Layout.fillWidth: true }
+                        CopyButton { implicitHeight: 14; text: toolCard.outputText; label: qsTr("Copy output") }
                     }
                     Text {
                         visible: toolCard.outputText.length > 0
@@ -626,8 +632,24 @@ Item {
                   ? del.text.substring(0, del.maxMessageChars)
                     + "\n… (" + del.text.length + " chars — truncated for display)"
                   : del.text
+            // Copy shows on hover (and stays reachable with Tab).
+            HoverHandler { id: msgHover }
+            readonly property bool showActions: (msgHover.hovered || userCopy.activeFocus || botCopy.activeFocus
+                                                 || userCopy.copied || botCopy.copied) && !del.streaming
 
             // ---- you ----
+            CopyButton {
+                id: userCopy
+                visible: del.isUser
+                anchors.right: userBubble.left
+                anchors.rightMargin: 6
+                anchors.bottom: userBubble.bottom
+                enabled: !del.streaming
+                text: del.isUser ? del.text : ""
+                label: qsTr("Copy message")
+                opacity: msgRow.showActions ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+            }
             Rectangle {
                 id: userBubble
                 visible: del.isUser
@@ -671,15 +693,32 @@ Item {
                     Layout.fillWidth: true
                     Layout.maximumWidth: msgRow.width * 0.86
                     spacing: 3
-                    Text {
-                        // E46: a message Cindro sent on its own names its source (toolName).
-                        text: del.isAssistant ? (del.toolName.length ? del.botName + " · " + del.toolName : del.botName)
-                            : del.role === "teammate"
-                            ? (del.toolName.length ? qsTr("%1 · Teammate").arg(del.toolName) : qsTr("Teammate"))
-                            : (del.role.length ? del.role : "note")
-                        color: Tokens.mut
-                        font.family: Theme.fontSans
-                        font.pixelSize: 12
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text {
+                            // E46: a message Cindro sent on its own names its source (toolName).
+                            text: del.isAssistant ? (del.toolName.length ? del.botName + " · " + del.toolName : del.botName)
+                                : del.role === "teammate"
+                                ? (del.toolName.length ? qsTr("%1 · Teammate").arg(del.toolName) : qsTr("Teammate"))
+                                : (del.role.length ? del.role : "note")
+                            color: Tokens.mut
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                        }
+                        Item { Layout.fillWidth: true }
+                        // On the name line (not under the text) so a hidden button adds
+                        // no height to every message. Hidden and off while it streams.
+                        CopyButton {
+                            id: botCopy
+                            implicitHeight: 18
+                            visible: del.text.length > 0
+                            enabled: !del.streaming
+                            text: del.isUser ? "" : del.text
+                            label: qsTr("Copy message")
+                            opacity: msgRow.showActions ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+                        }
                     }
                     ChatMarkdown {
                         Layout.fillWidth: true
@@ -819,6 +858,7 @@ Item {
                         opacity: 0.9
                     }
                     Item { Layout.fillWidth: true }
+                    CopyButton { implicitHeight: 14; text: del.text; label: qsTr("Copy output") }
                     Text {
                         visible: resCard.clamped
                         text: resCard.expanded ? "▴ collapse" : "▾ expand"
@@ -1352,8 +1392,9 @@ Item {
                     spacing: 8
                     Icon { Layout.alignment: Qt.AlignTop; Layout.topMargin: 2; name: "x"; size: 13; color: Tokens.red }
                     Text {
+                        id: errText
                         Layout.fillWidth: true
-                        Layout.maximumWidth: errBox.parent.width - errBox.x - 50
+                        Layout.maximumWidth: errBox.parent.width - errBox.x - 50 - errCopy.width
                         text: {
                             if (Theme.detailedChat && del.text.length) return del.text
                             if (del.toolName === "connection-trust")
@@ -1370,6 +1411,8 @@ Item {
                         lineHeight: 1.35
                         textFormat: Text.PlainText
                     }
+                    // Copies exactly what the row says (handy for a bug report).
+                    CopyButton { id: errCopy; implicitHeight: 18; Layout.alignment: Qt.AlignTop; text: errText.text; label: qsTr("Copy error") }
                 }
             }
         }

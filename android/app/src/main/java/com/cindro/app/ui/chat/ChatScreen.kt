@@ -1,8 +1,6 @@
 package com.cindro.app.ui.chat
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -57,7 +55,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
@@ -731,7 +728,7 @@ private fun ChatSelectionBar(
         },
         actions = {
             HapticIconButton(onClick = onCopy) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy", tint = JarvisPalette.Accent)
+                com.cindro.app.ui.design.CindroIcon("copy", 22.dp, JarvisPalette.Accent, contentDescription = "Copy")
             }
             if (canDelete) HapticIconButton(onClick = onDelete) {
                 Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = JarvisPalette.Error)
@@ -819,9 +816,9 @@ private fun selectedText(state: ChatUiState): String =
         }
 
 private fun copyToClipboard(context: Context, text: String) {
-    if (text.isBlank()) return
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("Cindro chat", text))
+    // Same cleaning and size cap as the copy buttons; never crashes on a huge selection.
+    if (com.cindro.app.ui.util.copyPlainText(context, text) == com.cindro.app.ui.util.CopyOutcome.CopiedStart)
+        com.cindro.app.ui.design.Toasts.show("Copied the first 100,000 characters", icon = "check", kind = com.cindro.app.ui.design.CindroKind.Warn)
 }
 
 @Composable

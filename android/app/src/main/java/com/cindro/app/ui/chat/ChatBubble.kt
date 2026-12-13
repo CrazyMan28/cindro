@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cindro.app.JarvisApp
+import com.cindro.app.ui.design.CindroIcon
 import com.cindro.app.ui.design.CindroKind
 import com.cindro.app.ui.design.DesignTokens
 import com.cindro.app.ui.design.Toasts
@@ -107,7 +108,7 @@ fun ChatBubble(
         .alpha(if (selecting && !selected) 0.55f else 1f)
     Box(selectable) {
         when (item) {
-            is ChatItem.Message -> MessageBubble(item, selected, onStreamReveal, botThinking)
+            is ChatItem.Message -> MessageBubble(item, selected, onStreamReveal, botThinking, showCopy = !selecting)
             is ChatItem.Thinking -> {
                 if (LocalDetailedChat.current) ThinkingBubble(item)
                 else if (item.endedAtMs == null) Text(
@@ -325,6 +326,8 @@ private fun MessageBubble(
     selected: Boolean = false,
     onStreamReveal: () -> Unit = {},
     botThinking: Boolean = false,
+    /** Off while picking messages: a tap there toggles the selection instead. */
+    showCopy: Boolean = true,
 ) {
     val appearance = LocalAppearance.current
     val isUser = item.role == "user"
@@ -378,7 +381,7 @@ private fun MessageBubble(
     // reason; message + thinking text were the two that weren't. The full text stays
     // in item.text, so long-press → select → copy still yields the whole thing.
     val display = shown.take(MAX_MESSAGE_RENDER_CHARS)
-    val truncation = "This message has ${item.text.length} characters. Long-press to copy the full text."
+    val truncation = "This message has ${item.text.length} characters. Tap copy for the full text."
         .takeIf { shown.length > MAX_MESSAGE_RENDER_CHARS }
 
     val streamingNow = item.streaming && revealed < item.text.length
@@ -387,7 +390,11 @@ private fun MessageBubble(
         it.copy(fontSize = it.fontSize * scale, lineHeight = it.lineHeight * scale)
     }
     if (isUser) {
-        UserBubble(display, truncation, style, selected)
+        // A Column: the caller wraps every bubble in a Box, which would stack the two.
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+            UserBubble(display, truncation, style, selected)
+            if (showCopy && !item.streaming) CopyIconButton(item.text, label = "Copy message")
+        }
     } else {
         val bot = LocalChatBot.current
         val face = when {
@@ -408,9 +415,63 @@ private fun MessageBubble(
             if (isTeammate) Text(display, color = ink, style = style)
             else ChatMarkdown(display, style = style, color = ink)
             if (truncation != null) Text(truncation, color = cindroColors().mut, style = DesignTokens.typeSmall.toTextStyle())
+            // One tap copies the whole message (not just the capped display), like desktop.
+            // Gated on the real streaming flag: the reveal can catch up mid-stream.
+            if (showCopy && !item.streaming) CopyIconButton(item.text, label = "Copy message")
         }
     }
 }
+
+/**
+ * A small copy icon: one tap puts [text] on the clipboard and the icon turns into a
+ * check, like the desktop CopyButton (same icon and words). Android 13+ already shows
+ * its own "Copied" confirmation, so a toast only shows on older phones, or when the
+ * text was too long to copy whole.
+ */
+@Composable
+internal fun CopyIconButton(text: String, label: String = "Copy", modifier: Modifier = Modifier) {
+    if (text.isBlank()) return
+    val c = cindroColors()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val haptics = com.cindro.app.ui.util.LocalHaptics.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(COPIED_RESET_MS)
+            copied = false
+        }
+    }
+    Box(
+        modifier
+            .size(48.dp) // the design system's minimum touch target; the icon stays small
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                haptics?.tap()
+                when (com.cindro.app.ui.util.copyPlainText(context, text)) {
+                    com.cindro.app.ui.util.CopyOutcome.Copied -> {
+                        copied = true
+                        if (android.os.Build.VERSION.SDK_INT < 33) Toasts.show("Copied", icon = "check", kind = CindroKind.Ok)
+                    }
+                    com.cindro.app.ui.util.CopyOutcome.CopiedStart -> {
+                        copied = true
+                        Toasts.show("Copied the first 100,000 characters", icon = "check", kind = CindroKind.Warn)
+                    }
+                    com.cindro.app.ui.util.CopyOutcome.Nothing ->
+                        Toasts.show("Couldn't copy that", icon = "x", kind = CindroKind.Bad)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        CindroIcon(
+            if (copied) "check" else "copy", 16.dp,
+            if (copied) c.green else c.mut,
+            contentDescription = if (copied) "Copied" else label,
+        )
+    }
+}
+
+/** How long the copy icon shows its check before going back (desktop uses the same). */
+internal const val COPIED_RESET_MS = 1400L
 
 /** The user's bubble: s3 with a line2 hairline, corners 18/18/4/18, padding 14×9, at most 72% wide. */
 @Composable
@@ -721,6 +782,15 @@ private fun ToolCallBody(item: ChatItem.ToolCall, showOutput: Boolean) {
                 item.output?.takeIf { it.isNotBlank() }?.let { out ->
                     Spacer(Modifier.height(6.dp))
                     MonoBlock(out.take(2000))
+                    // Copies the full output, even past the 2000 shown, so say it was cut.
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (out.length > 2000) "Showing 2,000 of ${"%,d".format(out.length)} characters" else "",
+                            color = cindroColors().mut, style = DesignTokens.typeSmall.toTextStyle(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        CopyIconButton(out, label = "Copy output")
+                    }
                 }
             }
         }
@@ -867,7 +937,9 @@ private fun ErrorBubble(item: ChatItem.Error) {
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Error, contentDescription = null, tint = JarvisPalette.Error, modifier = Modifier.height(18.dp))
-            Text("  ${item.message}", color = JarvisPalette.Error, style = MaterialTheme.typography.bodyMedium)
+            Text("  ${item.message}", color = JarvisPalette.Error, style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f))
+            CopyIconButton(item.message, label = "Copy error")
         }
     }
 }
