@@ -22,7 +22,11 @@ describe("NextLane", () => {
     expect(items[0]).toHaveTextContent("Done: Install the app");
     expect(items[1]).toHaveAttribute("aria-current", "step");
     expect(items[1]).toHaveTextContent("●");
-    expect(items[2]).toHaveTextContent("◌");
+    // "◌" is not in the bundled Inter subset: the next step's ring is drawn in CSS, not a glyph.
+    expect(items[2]).not.toHaveTextContent("◌");
+    const ring = items[2]?.querySelector('[aria-hidden="true"]');
+    expect(ring).toHaveTextContent(/^$/);
+    expect(ring?.getAttribute("class")).not.toBe(items[0]?.querySelector('[aria-hidden="true"]')?.getAttribute("class"));
     expect(items[2]).toHaveTextContent("Next: Try a fingerprint");
     fireEvent.click(within(items[1] as HTMLElement).getByRole("button", { name: "Show a new code" }));
     expect(fix).toHaveBeenCalledTimes(1);

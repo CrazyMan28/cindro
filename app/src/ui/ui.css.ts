@@ -1,36 +1,91 @@
+/**
+ * The shared primitives in B+ "Paper plus" (BRIEF §1, MOTION.md §2): warm paper surfaces,
+ * pill buttons, serif titles, soft shadows. Terracotta means "needs you", blue "live",
+ * green "done". Every value comes from the generated tokens.
+ */
 import { keyframes, style, styleVariants } from "@vanilla-extract/css";
 import { vars } from "../design/theme.css";
 
 const focusRing = {
   outline: "none",
-  boxShadow: `0 0 0 2px ${vars.color.bg}, 0 0 0 4px ${vars.semantic.info}`,
+  boxShadow: `0 0 0 ${vars.size.focusGap} ${vars.color.bg}, 0 0 0 calc(${vars.size.focusGap} + ${vars.size.focus}) ${vars.color.focus}`,
 } as const;
 
-export const stack = style({ display: "inline-flex", flexDirection: "column", gap: vars.space.s1 });
-
-const buttonBase = style({
-  minHeight: 44,
-  padding: `0 ${vars.space.s4}`,
-  borderRadius: vars.radius.r2,
-  border: `1px solid ${vars.color.line}`,
-  fontFamily: vars.font.sans,
-  fontSize: vars.type.button.size,
-  fontWeight: vars.type.button.weight,
-  lineHeight: vars.type.button.line,
-  cursor: "pointer",
-  transition: `transform ${vars.duration.tap} ${vars.curve.ease}, background-color ${vars.duration.fast} ${vars.curve.soft}`,
+/** Press feedback in the same frame, released with the tap curve (MOTION §4). */
+const press = {
+  transition: [
+    `transform ${vars.duration.tap} ${vars.curve.out}`,
+    `background-color ${vars.duration.tap} ${vars.curve.out}`,
+    `color ${vars.duration.tap} ${vars.curve.out}`,
+    `box-shadow ${vars.duration.tap} ${vars.curve.out}`,
+  ].join(", "),
   selectors: {
     "&:focus-visible": focusRing,
-    "&:active:not(:disabled)": { transform: "scale(0.95)" },
-    "&:disabled": { opacity: 0.5, cursor: "not-allowed" },
+    "&:active:not(:disabled)": { transform: `scale(${vars.pressScale})` },
+    "&:disabled": { opacity: vars.opacity.disabled, cursor: "not-allowed" },
   },
-});
+} as const;
+
+/** A button with its footnote or effect line under it; the button keeps its own width. */
+export const stack = style({ display: "inline-flex", flexDirection: "column", alignItems: "flex-start", gap: vars.space.s1 });
+
+const buttonBase = style([
+  press,
+  {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: vars.space.s3,
+    minHeight: vars.size.control,
+    padding: `0 ${vars.space.s6}`,
+    borderRadius: vars.radius.pill,
+    border: `${vars.size.hairline} solid transparent`,
+    fontFamily: vars.type.button.family,
+    fontSize: vars.type.button.size,
+    fontWeight: vars.type.button.weight,
+    lineHeight: vars.type.button.line,
+    letterSpacing: vars.type.button.tracking,
+    cursor: "pointer",
+    userSelect: "none",
+    WebkitTapHighlightColor: "transparent",
+  },
+]);
 
 export const button = styleVariants({
-  primary: [buttonBase, { background: vars.color.s4, color: vars.color.fg, borderColor: vars.color.line2 }],
-  secondary: [buttonBase, { background: vars.color.s2, color: vars.color.fg }],
-  quiet: [buttonBase, { background: "transparent", color: vars.color.mut, borderColor: "transparent" }],
-  danger: [buttonBase, { background: vars.semantic.failedDim, color: vars.semantic.failed, borderColor: vars.semantic.failed }],
+  /** The one main action on a card: an ink pill. */
+  primary: [
+    buttonBase,
+    {
+      background: vars.color.fg,
+      color: vars.color.inkFg,
+      boxShadow: vars.elevation.e1.shadow,
+      selectors: { "&:hover:not(:disabled)": { boxShadow: vars.elevation.e2.shadow } },
+    },
+  ],
+  secondary: [
+    buttonBase,
+    {
+      background: vars.color.s4,
+      color: vars.color.softFg,
+      selectors: { "&:hover:not(:disabled)": { background: vars.color.s4Hover } },
+    },
+  ],
+  quiet: [
+    buttonBase,
+    {
+      background: "transparent",
+      color: vars.color.mut,
+      selectors: { "&:hover:not(:disabled)": { color: vars.color.fg, background: vars.color.s4 } },
+    },
+  ],
+  danger: [
+    buttonBase,
+    {
+      background: vars.color.redDim,
+      color: vars.color.redText,
+      selectors: { "&:hover:not(:disabled)": { borderColor: vars.color.red } },
+    },
+  ],
 });
 
 export const footnote = style({
@@ -39,130 +94,172 @@ export const footnote = style({
   color: vars.color.mut,
 });
 
-export const effect = style([footnote, { maxWidth: 320 }]);
+export const effect = style([footnote, { maxWidth: vars.size.measure }]);
 
 const fill = keyframes({ from: { strokeDashoffset: "100" }, to: { strokeDashoffset: "0" } });
 
+/** Hold to approve: an ink pill whose terracotta ring fills over 600 ms (MOTION §3.4). */
 export const hold = style([
   buttonBase,
   {
     position: "relative",
-    display: "inline-flex",
-    alignItems: "center",
-    gap: vars.space.s2,
-    background: vars.semantic.failedDim,
-    color: vars.semantic.failed,
-    borderColor: vars.semantic.failed,
+    background: vars.color.fg,
+    color: vars.color.inkFg,
+    boxShadow: vars.elevation.e1.shadow,
+    paddingLeft: vars.space.s5,
+    selectors: { '&[data-holding="true"]': { transform: `scale(${vars.pressScale})` } },
   },
 ]);
 
 export const holdRing = style({
-  width: 18,
-  height: 18,
+  width: vars.size.holdRing,
+  height: vars.size.holdRing,
+  flex: "none",
   transform: "rotate(-90deg)",
-  stroke: vars.semantic.failed,
   fill: "none",
-  strokeWidth: 3,
+  strokeWidth: vars.size.holdStroke,
+  strokeLinecap: "round",
+  // The ring's fill on the ink pill: terracotta tuned for contrast on fg (needsYouOnInk).
+  stroke: vars.color.needsYouOnInk,
   strokeDasharray: "100",
   strokeDashoffset: "100",
   selectors: {
     [`${hold}[data-holding="true"] &`]: {
       animation: `${fill} ${vars.duration.hold} linear forwards`,
+      // Outranks the global reduced-motion rule: the ring must fill exactly when the hold commits.
+      animationDuration: `${vars.duration.hold} !important`,
     },
   },
 });
 
-export const toggleRow = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s3 });
+/** The empty ring: the pill's own ink, faint. */
+export const holdTrack = style({ stroke: "currentColor", opacity: vars.opacity.track, strokeDashoffset: "0" });
+
+export const toggleRow = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s5 });
 
 export const toggle = style({
   position: "relative",
-  width: 44,
-  height: 26,
+  flex: "none",
+  width: vars.size.toggleW,
+  height: vars.size.toggleH,
   borderRadius: vars.radius.pill,
-  border: `1px solid ${vars.color.line2}`,
-  background: vars.color.s4,
+  border: "none",
+  background: vars.color.line2,
+  // The off state's 3:1 edge (WCAG 1.4.11); on and pending fill the track instead.
+  boxShadow: `inset 0 0 0 ${vars.size.hairline} ${vars.color.controlLine}`,
   cursor: "pointer",
-  transition: `background-color ${vars.duration.fast} ${vars.curve.soft}`,
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}, box-shadow ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
-    "&:focus-visible": focusRing,
-    '&[data-state="on"]': { background: vars.semantic.verified, borderColor: vars.semantic.verified },
+    '&[data-state="on"]': { background: vars.semantic.verified, boxShadow: "none" },
+    // Waiting on you: a soft terracotta track and a terracotta ring round the knob.
     '&[data-state="pending"]': {
-      background: `linear-gradient(90deg, ${vars.semantic.needsYou} 50%, ${vars.color.s4} 50%)`,
-      borderColor: vars.semantic.needsYou,
+      background: vars.semantic.needsYouDim,
+      boxShadow: `inset 0 0 0 ${vars.size.hairline} ${vars.semantic.needsYou}`,
       cursor: "progress",
     },
     "&::after": {
       content: "",
       position: "absolute",
-      top: 3,
-      left: 3,
-      width: 18,
-      height: 18,
+      top: vars.size.knobInset,
+      left: vars.size.knobInset,
+      width: vars.size.knob,
+      height: vars.size.knob,
       borderRadius: vars.radius.pill,
-      background: vars.color.fg,
-      transition: `transform ${vars.duration.fast} ${vars.curve.ease}`,
+      background: vars.color.knob,
+      boxShadow: vars.elevation.e1.shadow,
+      transition: `transform ${vars.duration.tap} ${vars.curve.out}`,
     },
-    '&[data-state="on"]::after': { transform: "translateX(18px)" },
-    '&[data-state="pending"]::after': { transform: "translateX(9px)" },
+    '&[data-state="on"]::after': { transform: `translateX(${vars.size.knobTravel})` },
+    '&[data-state="pending"]::after': {
+      transform: `translateX(${vars.size.knobPending})`,
+      boxShadow: `0 0 0 ${vars.size.focus} ${vars.semantic.needsYou}`,
+    },
+    // Last, so the ring wins over the state's own box-shadow.
+    "&:focus-visible": focusRing,
   },
 });
 
 export const toggleLabel = style({ fontSize: vars.type.body.size, color: vars.color.fg });
-export const pendingText = style({ fontSize: vars.type.small.size, color: vars.semantic.needsYou });
+export const pendingText = style({ fontSize: vars.type.small.size, color: vars.color.terraText });
 
+/** A paper card: the surface for empty and error states. */
 export const state = style({
   display: "flex",
   flexDirection: "column",
   alignItems: "flex-start",
-  gap: vars.space.s3,
-  padding: vars.space.s5,
-  borderRadius: vars.radius.r3,
+  gap: vars.space.s4,
+  padding: vars.space.s7,
+  borderRadius: vars.radius.card,
   background: vars.elevation.e2.bg,
-  border: `1px solid ${vars.elevation.e2.border}`,
+  border: `${vars.size.hairline} solid ${vars.elevation.e2.border}`,
   boxShadow: vars.elevation.e2.shadow,
 });
 
 export const stateTitle = style({
   margin: 0,
-  fontSize: vars.type.h2.size,
-  fontWeight: vars.type.h2.weight,
-  lineHeight: vars.type.h2.line,
+  fontFamily: vars.type.title.family,
+  fontSize: vars.type.title.size,
+  fontWeight: vars.type.title.weight,
+  lineHeight: vars.type.title.line,
+  letterSpacing: vars.type.title.tracking,
   color: vars.color.fg,
 });
 
-export const stateBody = style({ margin: 0, fontSize: vars.type.small.size, color: vars.color.mut });
+export const stateBody = style({ margin: 0, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
 
 const shimmer = keyframes({ from: { backgroundPosition: "200% 0" }, to: { backgroundPosition: "-200% 0" } });
 
-export const skeleton = style({
-  display: "flex",
-  flexDirection: "column",
-  gap: vars.space.s2,
-});
+export const skeleton = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, width: "100%", minWidth: 0 });
 
 export const skeletonBar = style({
-  height: 14,
-  borderRadius: vars.radius.r1,
-  background: `linear-gradient(90deg, ${vars.color.s2} 25%, ${vars.color.s3} 50%, ${vars.color.s2} 75%)`,
+  height: vars.size.skeletonBar,
+  borderRadius: vars.radius.pill,
+  background: `linear-gradient(90deg, ${vars.color.s4} 25%, ${vars.color.s4Hover} 50%, ${vars.color.s4} 75%)`,
   backgroundSize: "200% 100%",
   animation: `${shimmer} ${vars.duration.shimmer} linear infinite`,
   "@media": { "(prefers-reduced-motion: reduce)": { animation: "none" } },
   selectors: { ':root[data-motion="reduced"] &': { animation: "none" } },
 });
 
-export const lane = style({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: vars.space.s2 });
+/** The last bar is shorter, like the end of a paragraph. */
+export const skeletonBarLast = style([skeletonBar, { width: "60%" }]);
+
+export const lane = style({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: vars.space.s3 });
 export const laneItem = style({
   display: "flex",
   alignItems: "center",
-  gap: vars.space.s2,
+  gap: vars.space.s3,
   fontSize: vars.type.small.size,
   color: vars.color.mut,
   selectors: {
-    '&[aria-current="step"]': { color: vars.color.fg },
-    '&[data-state="done"]': { color: vars.semantic.verified },
+    '&[aria-current="step"]': { color: vars.color.fg, fontWeight: vars.weight.medium },
+    '&[data-state="done"]': { color: vars.color.greenText },
   },
 });
-export const glyph = style({ width: 16, textAlign: "center" });
+export const glyph = style({ width: vars.size.glyph, textAlign: "center" });
+/** The next step's empty ring, drawn in CSS ("◌" is not in the bundled Inter subset). */
+export const glyphRing = style([
+  glyph,
+  {
+    selectors: {
+      "&::before": {
+        content: "",
+        display: "inline-block",
+        width: vars.size.dot,
+        height: vars.size.dot,
+        border: `${vars.size.dotLine} solid currentColor`,
+        borderRadius: vars.radius.pill,
+      },
+    },
+  },
+]);
+
+/** Reduced motion's countdown next to the label ("Hold · 0.4 s", DESIGN §7.5). */
+export const holdCount = style({
+  fontSize: vars.type.timer.size,
+  fontWeight: vars.type.timer.weight,
+  fontVariantNumeric: vars.type.timer.numeric,
+});
 
 export const srOnly = style({
   position: "absolute",
@@ -173,50 +270,57 @@ export const srOnly = style({
   whiteSpace: "nowrap",
 });
 
-export const chip = style({
-  display: "inline-flex",
-  alignItems: "center",
-  gap: vars.space.s1,
-  minHeight: 32,
-  padding: `0 ${vars.space.s3}`,
-  borderRadius: vars.radius.pill,
-  border: `1px dashed ${vars.color.line2}`,
-  background: "transparent",
-  color: vars.color.mut,
-  fontSize: vars.type.chip.size,
-  fontWeight: vars.type.chip.weight,
-  cursor: "pointer",
-  selectors: { "&:focus-visible": focusRing, "&:hover": { color: vars.color.fg } },
-});
+/** "Say it instead": a soft pill that hands an intent to chat. */
+export const chip = style([
+  press,
+  {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: vars.space.s2,
+    minHeight: vars.size.chip,
+    padding: `0 ${vars.space.s5}`,
+    borderRadius: vars.radius.pill,
+    border: `${vars.size.hairline} dashed ${vars.color.line2}`,
+    background: "transparent",
+    color: vars.color.mut,
+    fontFamily: vars.type.chip.family,
+    fontSize: vars.type.chip.size,
+    fontWeight: vars.type.chip.weight,
+    cursor: "pointer",
+    selectors: { "&:hover": { color: vars.color.fg, borderStyle: "solid", background: vars.color.s4 } },
+  },
+]);
 
 export const pill = styleVariants({
-  done: { color: vars.semantic.verified, background: vars.semantic.verifiedDim },
-  stopped: { color: vars.color.mut, background: vars.color.s2 },
-  failed: { color: vars.semantic.failed, background: vars.semantic.failedDim },
-  waiting: { color: vars.semantic.needsYou, background: vars.semantic.needsYouDim },
+  done: { color: vars.color.greenText, background: vars.color.greenDim },
+  stopped: { color: vars.color.mut, background: vars.color.s4 },
+  failed: { color: vars.color.redText, background: vars.color.redDim },
+  waiting: { color: vars.color.terraText, background: vars.color.terraDim },
 });
 
 export const pillBase = style({
   display: "inline-flex",
   alignItems: "center",
   gap: vars.space.s1,
-  padding: `${vars.space.s1} ${vars.space.s3}`,
+  padding: `${vars.space.s1} ${vars.space.s4}`,
   borderRadius: vars.radius.pill,
   fontSize: vars.type.chip.size,
   fontWeight: vars.type.chip.weight,
 });
 
-export const note = style({ display: "flex", flexDirection: "column", gap: vars.space.s2, fontSize: vars.type.small.size, color: vars.color.mut });
+export const note = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, fontSize: vars.type.small.size, color: vars.color.mut });
 
 export const link = style({
   alignSelf: "flex-start",
   background: "none",
   border: "none",
   padding: 0,
-  minHeight: 44,
-  color: vars.semantic.info,
-  fontSize: vars.type.small.size,
+  minHeight: vars.size.control,
+  color: vars.color.blueText,
+  fontSize: vars.type.link.size,
+  fontWeight: vars.type.link.weight,
   cursor: "pointer",
   textDecoration: "underline",
+  textUnderlineOffset: vars.size.underline,
   selectors: { "&:focus-visible": focusRing },
 });

@@ -69,4 +69,58 @@ describe("HoldButton", () => {
     const { b } = setup();
     expect(b).toHaveAccessibleDescription("Hold to confirm");
   });
+
+  it("draws an empty track under the ring that fills", () => {
+    const { b } = setup();
+    const svg = b.querySelector("svg");
+    expect(svg).toHaveAttribute("aria-hidden", "true");
+    const [track, fill] = Array.from(svg?.querySelectorAll("circle") ?? []);
+    expect(track).toBeDefined();
+    expect(fill).toBeDefined();
+    // Both circles share one geometry, normalised so the fill's dash runs 0..100.
+    for (const c of [track, fill]) {
+      expect(c).toHaveAttribute("pathLength", "100");
+      expect(c).toHaveAttribute("r", "15.9");
+    }
+    expect(track?.getAttribute("class")).toBeTruthy();
+    expect(track?.getAttribute("class")).not.toBe(fill?.getAttribute("class"));
+  });
+
+  it("shows no countdown when motion is full", () => {
+    const { b } = setup();
+    fireEvent.pointerDown(b);
+    expect(b).not.toHaveTextContent(/Hold · /);
+  });
+
+  describe("under reduced motion (DESIGN §7.5: a numeric countdown)", () => {
+    afterEach(() => {
+      delete document.documentElement.dataset.motion;
+      vi.unstubAllGlobals();
+    });
+
+    it("counts the hold down in text while held (Cindro sheet setting)", () => {
+      document.documentElement.dataset.motion = "reduced";
+      const { onHold, b } = setup();
+      expect(b).not.toHaveTextContent(/Hold · /);
+      fireEvent.pointerDown(b);
+      expect(b).toHaveTextContent("Hold · 0.6 s");
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(b).toHaveTextContent("Hold · 0.4 s");
+      fireEvent.pointerUp(b);
+      expect(b).not.toHaveTextContent(/Hold · /);
+      expect(onHold).not.toHaveBeenCalled();
+    });
+
+    it("follows the OS setting too (prefers-reduced-motion)", () => {
+      vi.stubGlobal("matchMedia", (q: string) => ({
+        matches: q.includes("prefers-reduced-motion: reduce"),
+        media: q,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }));
+      const { b } = setup();
+      fireEvent.pointerDown(b);
+      expect(b).toHaveTextContent("Hold · 0.6 s");
+    });
+  });
 });

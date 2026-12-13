@@ -29,6 +29,14 @@ describe("vite preview", () => {
   });
 });
 
+describe("vitest module cache", () => {
+  it("is off: a vanilla-extract .css.ts evaluates tokens.ts at transform time, so a cached transform goes stale", () => {
+    // node_modules (and with it .vitest-cache) is shared between worktrees, and the cache keys
+    // on the .css.ts file alone: regenerated tokens kept serving the old vars.
+    expect(viteConfig.test?.fsModuleCache).toBe(false);
+  });
+});
+
 describe("vitest coverage", () => {
   const coverage = viteConfig.test?.coverage;
 

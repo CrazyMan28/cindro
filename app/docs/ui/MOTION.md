@@ -39,14 +39,16 @@ its own duration or curve.
 - **Built with:** `motion` (`layout`, `layoutId`, `AnimatePresence`). Every animation is
   interruptible: a new target retargets from the current position and velocity, never from the
   start. This matters for a fast user.
-- **Only `transform` and `opacity`** are animated. No height or width tweens on big content.
-  Collapses use a measured `scaleY` with a counter-scaled child, or a `layout` animation on
-  visible items only.
+- **Only `transform` and `opacity`** are animated on content. No height or width tweens on big
+  content. Collapses use a measured `scaleY` with a counter-scaled child, or a `layout`
+  animation on visible items only. Small controls (buttons, toggles, chips) may also cross-fade
+  `background-color`, `color` and `box-shadow` at `tap`: they are tiny and never reflow.
 - **Particles, glow and the wake sequence** are one `<canvas>` layer, run by a single
   `requestAnimationFrame` loop that stops when nothing is playing. No DOM particles.
 - **Reduced motion** (OS setting or Cindro sheet → You): every move becomes `fade`; particles,
   glow and page flips are off. The needs-you glow becomes a still terracotta ring, so the
-  meaning stays.
+  meaning stays. The hold-to-approve ring is progress, not decoration: it keeps filling over
+  the 600 ms hold, and a countdown ("Hold · 0.4 s") shows beside it.
 - **Low-power mode.** Entered on Linux WebKitGTK when the frame probe (§6) measures slow frames,
   or on Android in battery saver: no backdrop blur, no particles, shadows baked as flat
   borders. The look stays B+.

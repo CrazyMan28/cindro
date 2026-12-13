@@ -99,84 +99,15 @@ def test_desktop_face_motion_matches_fixtures():
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-# ── Web target (app/, the React app) ─────────────────────────────────────────────────────
-
-import shutil  # noqa: E402
-
-WEB_FILES = ("app/src/design/tokens.css", "app/src/design/tokens.ts")
-
-
-def _web_root(tmp_path):
-    """A scratch repo root holding only what --target web reads."""
-    (tmp_path / "design").mkdir()
-    for name in ("tokens.json", "face-spec.json", "gen_tokens.py"):
-        shutil.copy(DESIGN / name, tmp_path / "design" / name)
-    return tmp_path
-
-
-def _gen(root, *args):
-    return subprocess.run([sys.executable, str(root / "design" / "gen_tokens.py"), *args],
-                          capture_output=True, text=True)
-
-
-def _ts_tokens(text):
-    m = re.search(r"^export const tokens = (\{.*\}) as const;$", text, re.M | re.S)
-    assert m, "tokens.ts must hold `export const tokens = {...} as const;`"
-    return json.loads(m.group(1))
-
-
-def _kebab(k):
-    return re.sub(r"([A-Z])", lambda m: "-" + m.group(1).lower(), k)
-
-
-def test_web_target_writes_only_the_app_files(tmp_path):
-    root = _web_root(tmp_path)
-    r = _gen(root, "--target", "web")
-    assert r.returncode == 0, r.stdout + r.stderr
-    for f in WEB_FILES:
-        assert (root / f).exists(), f
-    assert not (root / "desktop").exists() and not (root / "android").exists()
-
-
-def test_web_tokens_match_json(tmp_path):
-    root = _web_root(tmp_path)
-    assert _gen(root, "--target", "web").returncode == 0
-    ts = _ts_tokens((root / "app/src/design/tokens.ts").read_text())
-    want = {k: v for k, v in TOK.items() if k != "comment"}
-    assert ts == want
-    css = (root / "app/src/design/tokens.css").read_text()
-    dark, _, rest = css.partition('[data-theme="light"]')
-    # tokens.json writes alpha first (#AARRGGBB, as Qt and Compose read it); CSS reads #RRGGBBAA.
-    css_hex = lambda v: "#" + v[3:] + v[1:3] if len(v) == 9 else v
-    assert css_hex("#1fff5a5f") == "#ff5a5f1f"
-    for k, v in TOK["color"].items():
-        assert f"--{_kebab(k)}: {css_hex(v)};" in dark, k
-    for k, v in TOK["light"].items():
-        assert f"--{_kebab(k)}: {css_hex(v)};" in rest, k
-    for i, v in enumerate(TOK["botPalette"]):
-        assert f"--bot-{i}: {v};" in dark
-    for k, v in TOK["motion"].items():
-        if isinstance(v, int) and not isinstance(v, bool) and v >= 20 and k not in ("segSize",):
-            pass  # scalars: checked through tokens.ts; durations get --dur-* below
-    assert "--dur-skeleton-delay: 150ms;" in dark
-    assert "--dur-done-hold: 6000ms;" in dark
-    assert "--ease: cubic-bezier(0.2, 0.8, 0.2, 1.0);" in dark
-    # "system" follows the OS: the light values again under prefers-color-scheme.
-    assert '@media (prefers-color-scheme: light)' in css and '[data-theme="system"]' in css
-
-
-def test_web_check_fails_on_drift(tmp_path):
-    root = _web_root(tmp_path)
-    assert _gen(root, "--target", "web").returncode == 0
-    assert _gen(root, "--target", "web", "--check").returncode == 0
-    css = root / "app/src/design/tokens.css"
-    css.write_text(css.read_text().replace("#000000", "#000001", 1))
-    r = _gen(root, "--target", "web", "--check")
-    assert r.returncode == 1 and "tokens.css" in r.stdout
-
-
 def test_design_md_new_tokens_exist():
-    """DESIGN.md §4/§7: new tokens are added to tokens.json first, never hard-coded in the app."""
+    """Pins the tokens once added here for the React app (type.display, the tap/card/hold,
+    skeleton*, doneHold and copied motion values, springs, elevation, glass).
+
+    They are dead now: the app owns its look in app/design/tokens.json and never reads this
+    file (Rule 0). Desktop QML and Android Compose don't use them either: the motion and
+    display values are emitted into Tokens.qml / DesignTokens.kt but nothing reads them, and
+    springs, elevation and glass are not emitted at all. They are kept, not deleted, until the
+    QML and Compose UI is removed (app/docs/PLAN.md M7)."""
     assert TOK["type"]["display"] == {"size": 40, "weight": 600, "tracking": -1.2, "line": 1.1}
     m = TOK["motion"]
     assert (m["skeletonDelay"], m["skeletonMin"], m["skeletonSlow"], m["doneHold"]) == (150, 300, 8000, 6000)

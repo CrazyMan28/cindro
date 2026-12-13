@@ -1,31 +1,53 @@
 import { describe, expect, it } from "vitest";
-import { durations, ease, enter, exit, ms, seconds, springs } from "./motion";
+import { durations, motion, ms, reduced, seconds, springs, stagger } from "./motion";
 import { tokens } from "./tokens";
 
-describe("motion", () => {
+describe("motion (MOTION.md §2: one set of values, everywhere)", () => {
   it("maps the token springs to Motion spring transitions", () => {
-    expect(springs.tap).toEqual({ type: "spring", stiffness: 600, damping: 40, mass: 1 });
-    expect(springs.land).toEqual({ type: "spring", stiffness: 380, damping: 34, mass: 1 });
-    expect(springs.morph).toEqual({ type: "spring", stiffness: 260, damping: 30, mass: 1 });
-    expect(springs.glide).toEqual({ type: "spring", stiffness: 220, damping: 28, mass: 1 });
+    expect(springs.card).toEqual({ type: "spring", stiffness: 420, damping: 34, mass: 1 });
+    expect(springs.big).toEqual({ type: "spring", stiffness: 260, damping: 30, mass: 1 });
+    expect(springs.land).toEqual({ type: "spring", stiffness: 300, damping: 22, mass: 1 });
+  });
+
+  it("names every move by MOTION.md: tap, card, big, land, fade", () => {
+    expect(motion.tap).toEqual({ duration: 0.12, ease: tokens.motion.out });
+    expect(motion.fade).toEqual({ duration: 0.12, ease: tokens.motion.ease });
+    expect(motion.card).toEqual(springs.card);
+    expect(motion.big).toEqual(springs.big);
+    expect(motion.land).toEqual(springs.land);
+  });
+
+  it("staggers 40 ms per item, at most 8 items, then all at once", () => {
+    expect(stagger(0)).toBe(0);
+    expect(stagger(1)).toBeCloseTo(0.04);
+    expect(stagger(7)).toBeCloseTo(0.28);
+    // Items 9 onwards arrive with the 8th: 8 distinct delays, never 9.
+    expect(stagger(8)).toBeCloseTo(0.28);
+    expect(stagger(30)).toBeCloseTo(0.28);
+    expect(new Set(Array.from({ length: 40 }, (_, i) => stagger(i))).size).toBe(tokens.motion.staggerMax);
+  });
+
+  it("turns every move into a fade under reduced motion", () => {
+    for (const k of ["tap", "card", "big", "land", "fade"] as const) expect(reduced(motion[k], true)).toEqual(motion.fade);
+    expect(reduced(motion.card, false)).toEqual(motion.card);
+    // The caller must say whether reduced motion is on; there is no silent default.
+    // @ts-expect-error prefersReduced is required
+    expect(() => reduced(motion.card)).not.toThrow();
   });
 
   it("reads every duration from the tokens", () => {
     expect(durations.skeletonDelay).toBe(tokens.motion.skeletonDelay);
     expect(durations.hold).toBe(600);
     expect(ms("card")).toBe(220);
-    expect(seconds("fast")).toBeCloseTo(0.15);
+    expect(seconds("big")).toBeCloseTo(0.42);
   });
 
-  it("exposes the three curves", () => {
-    expect(ease.ease).toEqual([0.2, 0.8, 0.2, 1]);
-    expect(ease.spring).toEqual([0.34, 1.56, 0.64, 1]);
-    expect(ease.soft).toEqual([0.4, 0, 0.2, 1]);
-  });
-
-  it("builds enter and exit transitions per DESIGN.md §7.3", () => {
-    expect(enter("card")).toEqual({ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] });
-    // Exit: fade only, 150 ms, soft.
-    expect(exit()).toEqual({ duration: 0.15, ease: [0.4, 0, 0.2, 1] });
+  it("has exactly the durations named in tokens.json, nothing more (counts and scales are not durations)", () => {
+    expect(Object.keys(durations).sort()).toEqual([...tokens.durations].sort());
+    expect(durations.stagger).toBe(40);
+    expect(ms("stagger")).toBe(40);
+    for (const k of ["staggerMax", "pressScale", "approveSquish", "hoverLift", "nudge"]) expect(durations).not.toHaveProperty(k);
+    // @ts-expect-error staggerMax is a count, not a duration
+    expect(ms("staggerMax")).toBeUndefined();
   });
 });
