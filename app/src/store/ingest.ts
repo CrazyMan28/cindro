@@ -40,7 +40,10 @@ export interface SessionView {
   tool?: ToolNow;
   turnStartedAt?: number;
   lastEventAt?: number;
+  /** When this app saw the last turn finish well (live only; not after an error or a stop). */
   finishedAt?: number;
+  /** When this app saw the last turn stopped (final{cancelled:true}; live only). */
+  stoppedAt?: number;
   error?: string;
 }
 
@@ -158,11 +161,12 @@ function toMessage(ev: Obj, seq: number | undefined, ts: number | undefined): Me
 }
 
 /**
- * One brain event applied to `next`, a fresh copy of the session. With `ownMessages` the
- * messages array is already a private copy and is appended in place (a long replay stays
- * linear); otherwise it is copied. Returns false when the event changes nothing.
+ * One brain event applied to `next`, a fresh copy of the session. With `replay` (a history
+ * page) the messages array is already a private copy and is appended in place, so a long
+ * replay stays linear, and a turn's end is not stamped: it ended in the past, so it shows no
+ * Done or Stopped now. Returns false when the event changes nothing.
  */
-function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined, at: number, ownMessages: boolean): boolean {
+function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined, at: number, replay: boolean): boolean {
   if (seq !== undefined) next.lastSeq = seq;
   next.lastEventAt = at;
   switch (str(ev.kind)) {
@@ -173,6 +177,7 @@ function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: num
       delete next.tool;
       delete next.error;
       delete next.finishedAt;
+      delete next.stoppedAt;
       next.turnStartedAt = at;
       return true;
     case "thinking":
@@ -186,7 +191,7 @@ function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: num
     case "message": {
       const m = toMessage(ev, seq, ts);
       if (m) {
-        if (ownMessages) next.messages.push(m);
+        if (replay) next.messages.push(m);
         else next.messages = [...next.messages, m];
         if (m.role !== "user") next.streaming = "";
       }
@@ -206,10 +211,15 @@ function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: num
       return true;
     case "final":
       endTurn(next);
-      next.finishedAt = at;
+      if (!replay) {
+        // Stop publishes final{cancelled:true}; a turn that had an error did not finish well.
+        if (ev.cancelled === true) next.stoppedAt = at;
+        else if (next.error === undefined) next.finishedAt = at;
+      }
       return true;
     case "error":
       endTurn(next);
+      delete next.finishedAt;
       next.error = str(ev.message) ?? "";
       return true;
     default:

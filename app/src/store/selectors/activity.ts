@@ -2,18 +2,21 @@
  * The bot's one activity line (ARCHITECTURE 5.1, FEATURES P.activity-status-line). One ladder,
  * highest rung wins:
  *   needs-OK > call > coding event > worker step > start_job label > thinking > done > idle.
+ * "Done" (or "Stopped", for a turn the user stopped; never "Done", DESIGN 8.2) holds for the
+ * doneHold token (DESIGN 8.4), then the line goes idle.
  * When a working rung has been silent for 30 s it reads "Still working · m:ss", timed from
  * when that work started. Every time here is this app's clock (receipt times), never Core's.
  * Core's tool_call has no plain phrase, so a tool call in a turn reads "Thinking"; a start_job
  * call is the Starting rung.
  */
 import { activity as copy } from "../../copy/strings";
+import { ms } from "../../design/motion";
 import { approvalLive, type AppState, type SessionView } from "../ingest";
 
 export const STILL_WORKING_MS = 30_000;
 
 export type ActivityKind =
-  | "needs_ok" | "call" | "coding" | "step" | "starting" | "thinking" | "still_working" | "done" | "idle";
+  | "needs_ok" | "call" | "coding" | "step" | "starting" | "thinking" | "still_working" | "done" | "stopped" | "idle";
 
 export interface Activity {
   kind: ActivityKind;
@@ -25,6 +28,8 @@ export interface Activity {
 }
 
 const IDLE: Activity = Object.freeze({ kind: "idle", text: "" });
+const DONE: Activity = Object.freeze({ kind: "done", text: copy.done });
+const STOPPED: Activity = Object.freeze({ kind: "stopped", text: copy.stopped });
 
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -84,7 +89,12 @@ export function selectActivity(st: AppState, botId: string, now: number): Activi
     const heard = turn.lastEventAt ?? now;
     return working("thinking", copy.thinking, heard, turn.turnStartedAt ?? heard, now);
   }
-  if (sessions.some((s) => s.finishedAt !== undefined)) return { kind: "done", text: copy.done };
+  let ended: { at: number; out: Activity } | undefined;
+  for (const s of sessions) {
+    if (s.finishedAt !== undefined && (ended === undefined || s.finishedAt > ended.at)) ended = { at: s.finishedAt, out: DONE };
+    if (s.stoppedAt !== undefined && (ended === undefined || s.stoppedAt > ended.at)) ended = { at: s.stoppedAt, out: STOPPED };
+  }
+  if (ended && now - ended.at < ms("doneHold")) return ended.out;
   return IDLE;
 }
 

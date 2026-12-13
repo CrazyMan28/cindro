@@ -34,6 +34,7 @@ export const activity = {
   onCall: "On a call",
   ringing: "Phone ringing",
   done: "Done",
+  stopped: "Stopped",
 } as const;
 
 /**
