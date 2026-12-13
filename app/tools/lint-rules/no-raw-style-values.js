@@ -24,6 +24,8 @@ const rule = {
   create(context) {
     const file = context.filename.replace(/\\/g, "/");
     if (/\/design\/tokens\.(ts|css)$/.test(file) || /(^|\/)src\/design\/tokens\./.test(file)) return {};
+    // The one formatter that turns token or face-spec curve numbers into CSS text.
+    if (/(^|\/)src\/design\/cssCurve(\.test)?\.ts$/.test(file)) return {};
     /** @param {import("estree").Node} node @param {string} text */
     const check = (node, text) => {
       if (HEX.test(text)) context.report({ node, messageId: "hex" });

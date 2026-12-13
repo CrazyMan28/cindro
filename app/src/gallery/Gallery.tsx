@@ -16,12 +16,29 @@ import { NextLane } from "../ui/NextLane";
 import { ReceiptPill } from "../ui/ReceiptPill";
 import { Skeleton } from "../ui/Skeleton";
 import { Toggle3 } from "../ui/Toggle3";
+import { tokens } from "../design/tokens";
+import { Face } from "../face/Face";
+import { faceSpec, type StateName } from "../face/spec";
 import * as g from "./gallery.css";
 
 const noop = () => undefined;
 
+const TEAM: { name: string; body: string; personality: string; state: StateName }[] = [
+  { name: "Ada", body: "blob", personality: "calm", state: "idle" },
+  { name: "Bo", body: "star", personality: "zippy", state: "working" },
+  { name: "Cy", body: "flower", personality: "curious", state: "thinking" },
+  { name: "Dee", body: "drop", personality: "dramatic", state: "talking" },
+  { name: "Eli", body: "circle", personality: "shy", state: "listening" },
+  { name: "Fay", body: "cloud", personality: "bouncy", state: "happy" },
+  { name: "Gus", body: "clover", personality: "steady", state: "using_tool" },
+  { name: "Hal", body: "blob", personality: "zippy", state: "approval" },
+  { name: "Ivy", body: "star", personality: "calm", state: "blocked" },
+  { name: "Jo", body: "drop", personality: "curious", state: "sleeping" },
+];
+const color = (i: number) => tokens.botPalette[i % tokens.botPalette.length] ?? tokens.botPalette[0];
+
 function Story({ name, children }: { name: string; children: ReactNode }) {
-  const id = `story-${name}`;
+  const id = `story-${name.replace(/\s+/g, "-")}`;
   return (
     <section aria-labelledby={id} className={g.story}>
       <h2 id={id} className={g.storyTitle}>
@@ -91,6 +108,16 @@ export function Gallery() {
       </Story>
       <Story name="AskCindro">
         <AskCindro panel="Permissions" onAsk={noop} />
+      </Story>
+      <Story name="Face team">
+        {TEAM.map((b, i) => (
+          <Face key={b.name} name={b.name} body={b.body} personality={b.personality} state={b.state} color={color(i)} size={72} />
+        ))}
+      </Story>
+      <Story name="Face states">
+        {faceSpec.states.map((st, i) => (
+          <Face key={st} name="Cindro" body="blob" personality="curious" state={st} color={color(i)} size={64} />
+        ))}
       </Story>
     </main>
   );

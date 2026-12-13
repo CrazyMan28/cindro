@@ -10,6 +10,7 @@ import {
   sample,
   type Transform,
 } from "./faceMath";
+import { cssCurve } from "../design/cssCurve";
 import { faceSpec } from "./spec";
 
 const close = (got: Transform, want: Transform, where: string) => {
@@ -28,14 +29,14 @@ describe("face motion matches design/face-fixtures.json (every sample within 1e-
   for (const [name, want] of Object.entries(fixtures.loops)) {
     it(`loop ${name}`, () => {
       const loop = faceSpec.stateLoops[name as keyof typeof faceSpec.stateLoops];
-      fixtures.samples.forEach((p, i) => close(sample(loop.curve, loop.frames, p), want[i] as Transform, `${name}@${String(p)}`));
+      fixtures.samples.forEach((p, i) => { close(sample(loop.curve, loop.frames, p), want[i] as Transform, `${name}@${String(p)}`); });
     });
   }
 
   for (const [name, want] of Object.entries(fixtures.tricks)) {
     it(`trick ${name}`, () => {
       const trick = faceSpec.tricks[name as keyof typeof faceSpec.tricks];
-      fixtures.samples.forEach((p, i) => close(sample(trick.curve, framesFor(name), p), want[i] as Transform, `${name}@${String(p)}`));
+      fixtures.samples.forEach((p, i) => { close(sample(trick.curve, framesFor(name), p), want[i] as Transform, `${name}@${String(p)}`); });
     });
   }
 
@@ -43,7 +44,7 @@ describe("face motion matches design/face-fixtures.json (every sample within 1e-
     it(`curve ${name}`, () => {
       const [x1, y1, x2, y2] = c.curve as [number, number, number, number];
       const f = cubicBezier(x1, y1, x2, y2);
-      c.u.forEach((u, i) => expect(Math.abs(f(u) - (c.y[i] ?? NaN))).toBeLessThanOrEqual(1e-3));
+      c.u.forEach((u, i) => { expect(Math.abs(f(u) - (c.y[i] ?? NaN))).toBeLessThanOrEqual(1e-3); });
     });
   }
 
@@ -75,7 +76,7 @@ describe("keyframesFor (compiled once for the compositor, no per-frame JS)", () 
     expect(k[0]).toEqual({
       offset: 0,
       transform: composeTransform({ tx: 0, ty: 0, sx: 1, sy: 1, rot: 0 }, [50, 88]),
-      easing: "cubic-bezier(0.3, 1.35, 0.5, 1)",
+      easing: cssCurve(faceSpec.tricks.hop.curve),
     });
     expect(k[2]?.offset).toBe(0.44);
     expect(k[2]?.transform).toContain("translate(0px, -17px)");

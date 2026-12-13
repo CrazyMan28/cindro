@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { tokens } from "../design/tokens";
 import { Face } from "./Face";
 import { keyframesFor } from "./faceMath";
 import { faceSpec } from "./spec";
@@ -8,6 +9,8 @@ import { faceSpec } from "./spec";
 type Call = { el: Element; keyframes: unknown; opts: KeyframeAnimationOptions; cancel: ReturnType<typeof vi.fn>; finish: () => void };
 let calls: Call[];
 let reduce: boolean;
+
+const C = tokens.botPalette[0];
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -19,7 +22,9 @@ beforeEach(() => {
     value: function (this: Element, keyframes: unknown, opts: KeyframeAnimationOptions) {
       let resolve: () => void = () => undefined;
       const finished = new Promise<void>((r) => (resolve = r));
-      const call: Call = { el: this, keyframes, opts, cancel: vi.fn(), finish: () => resolve() };
+      const call: Call = { el: this, keyframes, opts, cancel: vi.fn(), finish: () => {
+        resolve();
+      } };
       calls.push(call);
       return { cancel: call.cancel, finished };
     },
@@ -40,7 +45,7 @@ afterEach(() => {
 });
 
 const face = (props: Partial<Parameters<typeof Face>[0]> = {}) =>
-  render(<Face name="Ada" body="blob" color="#ec8d5f" personality="calm" state="working" {...props} />);
+  render(<Face name="Ada" body="blob" color={C} personality="calm" state="working" {...props} />);
 
 const loopCalls = () => calls.filter((c) => c.opts.iterations === Infinity);
 const trickCalls = () => calls.filter((c) => c.opts.iterations !== Infinity && (c.el as HTMLElement).dataset.layer === "react");
@@ -55,13 +60,13 @@ describe("Face", () => {
     const { container } = face();
     const body = container.querySelector('[data-part="body"] path');
     expect(body).toHaveAttribute("d", faceSpec.bodies.blob.path);
-    expect(body).toHaveAttribute("fill", "#ec8d5f");
+    expect(body).toHaveAttribute("fill", C);
   });
 
   it("draws circle bodies (cloud) and accepts aliases", () => {
     const { container, rerender } = face({ body: "cloud" });
     expect(container.querySelectorAll('[data-part="body"] circle')).toHaveLength(faceSpec.bodies.cloud.circles.length);
-    rerender(<Face name="Ada" body="squircle" color="#ec8d5f" personality="calm" state="idle" />);
+    rerender(<Face name="Ada" body="squircle" color={C} personality="calm" state="idle" />);
     expect(container.querySelector('[data-part="body"] path')).toHaveAttribute("d", faceSpec.bodies.blob.path);
   });
 
@@ -69,7 +74,7 @@ describe("Face", () => {
     const { container, rerender } = face({ state: "happy" });
     const svg = container.querySelector("svg");
     expect(svg).toHaveAttribute("data-expr", "happy");
-    rerender(<Face name="Ada" body="blob" color="#ec8d5f" personality="calm" state="sleeping" />);
+    rerender(<Face name="Ada" body="blob" color={C} personality="calm" state="sleeping" />);
     expect(svg).toHaveAttribute("data-expr", "sleep");
   });
 
@@ -108,7 +113,7 @@ describe("Face", () => {
   it("restarts the loop when the state changes and cancels the old one", () => {
     const { rerender } = face({ state: "working" });
     const first = loopCalls()[0];
-    rerender(<Face name="Ada" body="blob" color="#ec8d5f" personality="calm" state="thinking" />);
+    rerender(<Face name="Ada" body="blob" color={C} personality="calm" state="thinking" />);
     expect(first?.cancel).toHaveBeenCalled();
     expect(loopCalls().at(-1)?.keyframes).toEqual(keyframesFor("thinking", "loop"));
   });
@@ -117,7 +122,7 @@ describe("Face", () => {
     let commits = 0;
     const { container } = render(
       <Profiler id="f" onRender={() => commits++}>
-        <Face name="Ada" body="blob" color="#ec8d5f" personality="calm" state="idle" />
+        <Face name="Ada" body="blob" color={C} personality="calm" state="idle" />
       </Profiler>,
     );
     const after = commits;
@@ -127,7 +132,9 @@ describe("Face", () => {
     expect(trickCalls()).toHaveLength(1);
     expect(trickCalls()[0]?.keyframes).toEqual(keyframesFor("breathe"));
     act(() => { vi.advanceTimersByTime(60_000); });
-    await act(async () => { trickCalls().forEach((c) => c.finish()); await Promise.resolve(); });
+    await act(async () => { trickCalls().forEach((c) => {
+      c.finish();
+    }); await Promise.resolve(); });
     expect(svg.dataset.expr).toBe("normal");
     expect(commits).toBe(after);
   });
