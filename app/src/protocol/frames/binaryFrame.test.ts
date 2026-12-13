@@ -96,9 +96,9 @@ describe("decode and draw (ARCHITECTURE 4.5)", () => {
   it("falls back to createImageBitmap when ImageDecoder cannot even be made for the frame", async () => {
     const bitmap = { width: 1, height: 1, close: vi.fn() } as unknown as ImageBitmap;
     const create = vi.fn(() => Promise.resolve(bitmap));
-    class Unsupported {
-      constructor() { throw new DOMException("image/jpeg is not supported", "NotSupportedError"); }
-    }
+    const Unsupported = function Unsupported() {
+      throw new DOMException("image/jpeg is not supported", "NotSupportedError");
+    };
     await expect(decodeFrame(frame(), create, Unsupported as unknown as typeof ImageDecoder)).resolves.toBe(bitmap);
     expect(create).toHaveBeenCalledOnce();
   });
