@@ -12,6 +12,8 @@ const ALLOWED_DIRS = /^src\/(services|native|protocol|query)\//;
 const LINK_SOURCE = /(^|\/)protocol\/link(\/|$)|^@tauri-apps\/(api\/core|api\/event|plugin-http|plugin-websocket)(\/|$)/;
 /** Receivers that are a link: `link`, `core`, `wsLink`, `coreLink`, `tauriLink`… */
 const LINKISH = /^(core|corelink|[a-z]*link)$/i;
+/** What a link does on the wire (F08's rule): calling, sending and connecting it. */
+const LINK_METHODS = new Set(["call", "callRaw", "send", "connect"]);
 const NETWORK_CTORS = new Set(["WebSocket", "EventSource", "XMLHttpRequest"]);
 const GLOBALS = new Set(["window", "globalThis", "self"]);
 
@@ -66,7 +68,7 @@ const rule = {
         const c = unwrap(node.callee);
         if (c.type === "Identifier" && c.name === "fetch") context.report({ node, messageId: "network" });
         else if (c.type === "MemberExpression" && lastName(c) === "fetch" && GLOBALS.has(lastName(c.object))) context.report({ node, messageId: "network" });
-        else if (c.type === "MemberExpression" && (lastName(c) === "call" || lastName(c) === "callRaw") && isLink(c.object))
+        else if (c.type === "MemberExpression" && LINK_METHODS.has(lastName(c)) && isLink(c.object))
           context.report({ node, messageId: "network" });
       },
       /** @param {any} node */

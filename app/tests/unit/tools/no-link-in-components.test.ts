@@ -31,5 +31,8 @@ tester.run("cindro/no-link-in-components", rule, {
     { code: "const w = new WebSocket('ws://x');", filename: "/repo/app/src/screens/Home.tsx", errors: [{ messageId: "network" }] },
     { code: "link.callRaw('ping', {});", filename: "/repo/app/src/ui/Thing.tsx", errors: [{ messageId: "network" }] },
     { code: "props.link.call('ping', {});", filename: "C:\\repo\\app\\src\\ui\\Thing.tsx", errors: [{ messageId: "network" }] },
+    // Sending on or connecting a link is the network too (kept through the F09 merge).
+    { code: "link.send({ op: 'x' });", filename: "/repo/app/src/ui/Thing.tsx", errors: [{ messageId: "network" }] },
+    { code: "void props.coreLink.connect();", filename: "/repo/app/src/shell/Thing.tsx", errors: [{ messageId: "network" }] },
   ],
 });
