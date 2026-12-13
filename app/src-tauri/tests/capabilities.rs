@@ -108,6 +108,8 @@ fn handler_build_manifest_and_capability_list_the_same_commands() {
         "link_outbox",
         "link_outbox_retry",
         "link_outbox_discard",
+        // F12: binary frames over a Tauri Channel.
+        "link_frames",
     ] {
         assert!(handled.iter().any(|h| h == c), "{c} is registered");
     }
