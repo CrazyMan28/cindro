@@ -34,6 +34,21 @@ describe("B+ Paper plus tokens (BRIEF §1, look.css values)", () => {
     expect(tokens.type.mono.family).toBe("mono");
   });
 
+  it("takes its type, radii and base size from the B+ look (look.css), not from the old QML scale", () => {
+    const t = tokens.type;
+    expect(tokens.font.sizeBase).toBe(15);
+    expect([t.body.size, t.body.weight, t.body.line]).toEqual([15, 400, 1.5]);
+    expect(t.small.size).toBe(13);
+    expect(t.tiny.size).toBe(12);
+    // The kicker: 600 11.5 px, 1.4 px tracking, caps.
+    expect([t.label.size, t.label.weight, t.label.tracking, t.label.line]).toEqual([11.5, 600, 1.4, 1.3]);
+    expect([t.button.size, t.button.weight]).toEqual([14, 600]);
+    expect([t.display.family, t.display.size, t.display.tracking]).toEqual(["serif", 54, -1.2]);
+    expect(tokens.radius.card).toBe(22);
+    expect(tokens.radius.pill).toBe(999);
+    expect(tokens.font.mono[0]).toBe("JetBrains Mono");
+  });
+
   it("carries the MOTION.md §2 values", () => {
     const m = tokens.motion;
     expect([m.tap, m.fade, m.card, m.big, m.stagger, m.staggerMax, m.breathe]).toEqual([120, 120, 220, 420, 40, 8, 2400]);

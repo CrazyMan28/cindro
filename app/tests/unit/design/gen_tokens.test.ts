@@ -100,6 +100,21 @@ describe("Rule 0: the app never reads the repo-root design/ folder", () => {
     expect(bad).toEqual([]);
   });
 
+  it("no generated value is read from design/tokens.json (the app's groups are B+'s own, not copies)", () => {
+    type Style = { size: number; weight: number; tracking: number; line: number };
+    interface Groups { type: Record<string, Style>; space: unknown; radius: unknown; motion: unknown }
+    const app = JSON.parse(readFileSync(join(APP, "design/tokens.json"), "utf8")) as Groups;
+    // Read only to compare: the app itself never reads this file.
+    const root = JSON.parse(readFileSync(join(APP, "../design/tokens.json"), "utf8")) as Groups;
+    for (const g of ["type", "space", "radius", "motion"] as const) expect(app[g], g).not.toEqual(root[g]);
+    const same = (a: Style, b: Style) =>
+      a.size === b.size && a.weight === b.weight && a.line === b.line && a.tracking === b.tracking;
+    const copies = Object.entries(app.type).flatMap(([a, as]) =>
+      Object.entries(root.type).filter(([, rs]) => same(as, rs)).map(([r]) => `${a} = root ${r}`),
+    );
+    expect(copies).toEqual([]);
+  });
+
   it("the repo-root generator no longer writes the app's files", () => {
     const py = readFileSync(join(APP, "../design/gen_tokens.py"), "utf8");
     expect(py).not.toContain("app/src/design");
