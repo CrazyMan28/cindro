@@ -118,6 +118,9 @@ export interface AppState {
   security: Record<string, SecurityChange>;
 }
 
+/** How many ended records each slice keeps (placeholder for the red commit). */
+export const KEEP = { endedCalls: 20, endedJobs: 50, settledSecurity: 20 } as const;
+
 export type Input =
   | { type: "event"; event: CoreEvent; at: number }
   | { type: "rpc"; method: string; params: unknown; result: unknown; at: number };

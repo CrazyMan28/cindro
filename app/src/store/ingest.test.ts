@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import ev from "../../tests/vectors/events.json";
 import { readCassette } from "../../tests/fake-daemon/cassette";
 import type { CoreEvent } from "../protocol/link/CoreLink";
-import { createAppStore, emptyState, ingest, type AppState, type Input } from "./ingest";
+import { createAppStore, emptyState, ingest, KEEP, type AppState, type Input } from "./ingest";
 import { selectSecurity } from "./selectors/security";
 
 const e = (x: { event: string; data: unknown }, at = 10_000): Input => ({ type: "event", event: x, at });
@@ -343,6 +343,40 @@ describe("security slice (X5)", () => {
     expect(selectSecurity(s, "ap_sec", 50_000 + 300_000)?.state).toBe("awaiting");
     expect(selectSecurity(s, "ap_sec", 50_000 + 300_001)).toMatchObject({ state: "failed", error: "expired" });
     expect(selectSecurity(s, "missing", 0)).toBeUndefined();
+  });
+});
+
+describe("ended records are capped", () => {
+  const ids = (n: number, from = 0) => Array.from({ length: n }, (_, i) => i + from);
+
+  it("an ended call keeps no transcript, and only the latest ended calls stay", () => {
+    const one = run([e(ev.call_active), e(ev.call_ended)]);
+    expect(one.calls.c_1?.transcript).toBeUndefined();
+    const many = run(ids(KEEP.endedCalls + 5).map((i) => e({ event: "phone.call.changed", data: { ...ev.call_ended.data, call_id: `c${String(i)}` } }, 1_000 + i)));
+    const kept = Object.keys(many.calls);
+    expect(kept).toHaveLength(KEEP.endedCalls);
+    expect(kept).not.toContain("c0");
+    expect(kept).toContain(`c${String(KEEP.endedCalls + 4)}`);
+  });
+
+  it("only the latest ended jobs stay; active jobs are never dropped", () => {
+    const done = ids(KEEP.endedJobs + 5).map((i) => e({ event: "job.changed", data: { ...ev.job_done.data, id: `j${String(i)}` } }, 1_000 + i));
+    const s = run([e(ev.job_running, 500), ...done]);
+    expect(Object.values(s.jobs).filter((j) => !j.active)).toHaveLength(KEEP.endedJobs);
+    expect(s.jobs.j0).toBeUndefined();
+    expect(s.jobs.job_1?.state).toBe("running");
+  });
+
+  it("only the latest settled security changes stay; waiting ones are never dropped", () => {
+    let s = ingest(emptyState(), rpc("settings.set", {}, { ...ev.authority_result, approval_id: "waiting" }, 1));
+    for (const i of ids(KEEP.settledSecurity + 5)) {
+      const id = `sec${String(i)}`;
+      s = ingest(s, rpc("settings.set", {}, { ...ev.authority_result, approval_id: id }, 10 + i));
+      s = ingest(s, e({ event: "security.configuration_applied", data: { approval_id: id, method: "settings.set", ok: true, error: "" } }, 100 + i));
+    }
+    expect(Object.values(s.security).filter((c) => c.state !== "awaiting")).toHaveLength(KEEP.settledSecurity);
+    expect(s.security.sec0).toBeUndefined();
+    expect(s.security.waiting?.state).toBe("awaiting");
   });
 });
 
