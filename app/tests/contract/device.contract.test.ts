@@ -108,7 +108,7 @@ describe.each(["client", "phone"] as const)("Contract C as a %s, against a live 
     const qr = parsePairPayload(started.payload);
     expect(qr?.code).toBe(code);
     expect(qr?.fp).toMatch(/^[0-9a-f]{16}$/);
-    const info = { name: `contract ${role}`, kind: role === "phone" ? "phone" : "desktop", platform: "linux", machineId: `m-${role}` };
+    const info = { name: `contract ${role}`, kind: role === "phone" ? "phone" : "laptop", platform: "linux", machineId: `m-${role}` };
 
     // Pair.
     const p = await socket();

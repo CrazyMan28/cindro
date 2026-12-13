@@ -38,7 +38,7 @@ fn pin(v: &Value) -> Pin {
 fn info() -> PairInfo {
     PairInfo {
         name: "Laptop".into(),
-        kind: "desktop".into(),
+        kind: "laptop".into(),
         platform: "linux".into(),
         machine_id: "m1".into(),
     }
@@ -81,7 +81,7 @@ fn hello_frames() {
     let id = Identity::from_seed(seed(&v));
     assert_eq!(
         pair_hello(&id, &info(), "123456"),
-        json!({"hello":true,"device_pubkey":v["device"]["pubkey_b64"],"name":"Laptop","pair_code":"123456","kind":"desktop","platform":"linux","machine_id":"m1"})
+        json!({"hello":true,"device_pubkey":v["device"]["pubkey_b64"],"name":"Laptop","pair_code":"123456","kind":"laptop","platform":"linux","machine_id":"m1"})
     );
     let h = reconnect_hello(&id, &info(), &nonce(&v));
     assert_eq!(h["client_nonce"], v["client_nonce_b64"]);
@@ -721,4 +721,218 @@ fn server_proof_and_grants_use_strict_verification() {
         "65b60673d6ed884b",
         &sig_b64
     ));
+}
+
+// ---- identity: keychain, migration from the Qt app's key, machine id, kind ----
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "cindro-id-{tag}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn the_keychain_wins_over_the_qt_key_file() {
+    let dir = temp_dir("wins");
+    std::fs::write(
+        dir.join("client_identity.key"),
+        "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n",
+    )
+    .unwrap();
+    let store = MemoryStore::default();
+    store.save(&[9u8; 32]).unwrap();
+    let id = identity::load_or_migrate(&store, Some(&dir)).unwrap();
+    assert_eq!(id.public_b64(), Identity::from_seed([9u8; 32]).public_b64());
+    assert!(dir.join("client_identity.key").exists());
+}
+
+#[test]
+fn the_qt_key_file_is_copied_into_the_keychain_and_left_in_place() {
+    let dir = temp_dir("migrate");
+    let file = dir.join("client_identity.key");
+    let b64 = base64::engine::general_purpose::STANDARD.encode([1u8; 32]);
+    std::fs::write(&file, format!("{b64}\n")).unwrap();
+    let store = MemoryStore::default();
+    let id = identity::load_or_migrate(&store, Some(&dir)).unwrap();
+    assert_eq!(id.public_b64(), Identity::from_seed([1u8; 32]).public_b64());
+    let kept: zeroize::Zeroizing<[u8; 32]> = store.load().unwrap().expect("saved");
+    assert_eq!(*kept, [1u8; 32]);
+    // Copied, never moved: the Qt app keeps working alongside.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{b64}\n"));
+}
+
+#[test]
+fn a_damaged_qt_key_file_is_an_error_never_a_reason_to_re_key() {
+    for bad in ["not base64 at all!", "AQEBAQ==", ""] {
+        let dir = temp_dir("damaged");
+        std::fs::write(dir.join("client_identity.key"), bad).unwrap();
+        let store = MemoryStore::default();
+        let err = identity::load_or_migrate(&store, Some(&dir)).unwrap_err();
+        assert!(err.contains("damaged"), "{bad}: {err}");
+        assert!(store.load().unwrap().is_none(), "{bad}: no new key");
+    }
+}
+
+#[test]
+fn a_new_key_is_made_only_when_neither_the_keychain_nor_the_file_has_one() {
+    let dir = temp_dir("fresh");
+    let store = MemoryStore::default();
+    let a = identity::load_or_migrate(&store, Some(&dir)).unwrap();
+    let b = identity::load_or_migrate(&store, Some(&dir)).unwrap();
+    assert_eq!(a.public_b64(), b.public_b64());
+    assert!(
+        !dir.join("client_identity.key").exists(),
+        "the seed is never written to a file"
+    );
+    let none = MemoryStore::default();
+    assert!(identity::load_or_migrate(&none, None).is_ok());
+}
+
+/// A keychain that accepts a write but does not keep it.
+struct Forgetful;
+impl SeedStore for Forgetful {
+    fn load(&self) -> Result<Option<identity::Seed>, String> {
+        Ok(None)
+    }
+    fn save(&self, _seed: &[u8; 32]) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_keychain_that_does_not_keep_the_seed_is_an_error() {
+    let dir = temp_dir("forgetful");
+    let b64 = base64::engine::general_purpose::STANDARD.encode([2u8; 32]);
+    std::fs::write(dir.join("client_identity.key"), b64).unwrap();
+    assert!(identity::load_or_migrate(&Forgetful, Some(&dir)).is_err());
+    assert!(identity::load_or_migrate(&Forgetful, None).is_err());
+}
+
+#[test]
+fn machine_id_reads_like_qt() {
+    let dir = temp_dir("mid");
+    let (missing, empty, id) = (dir.join("missing"), dir.join("empty"), dir.join("id"));
+    std::fs::write(&empty, "").unwrap();
+    std::fs::write(&id, "0123456789abcdef0123456789abcdef\n").unwrap();
+    assert_eq!(
+        identity::machine_id_from(&[missing.as_path(), empty.as_path(), id.as_path()]),
+        Some("0123456789abcdef0123456789abcdef".to_string())
+    );
+    assert_eq!(identity::machine_id_from(&[missing.as_path()]), None);
+    let reg = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography\r\n    MachineGuid    REG_SZ    1e0f3a2b-4c5d-6e7f-8091-a2b3c4d5e6f7\r\n\r\n";
+    assert_eq!(
+        identity::parse_machine_guid(reg),
+        Some("1e0f3a2b-4c5d-6e7f-8091-a2b3c4d5e6f7".to_string())
+    );
+    assert_eq!(identity::parse_machine_guid("ERROR: not found"), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn machine_id_on_linux_is_the_dbus_machine_id_like_qsysinfo() {
+    let qt = [
+        "/var/lib/dbus/machine-id",
+        "/usr/local/var/lib/dbus/machine-id",
+        "/etc/machine-id",
+    ]
+    .iter()
+    .find_map(|p| std::fs::read(p).ok().filter(|b| !b.is_empty()))
+    .map(|b| {
+        String::from_utf8_lossy(&b[..b.len().min(32)])
+            .trim()
+            .to_string()
+    });
+    assert_eq!(identity::machine_id(), qt);
+}
+
+#[test]
+fn hello_kind_is_laptop_or_pc() {
+    // A system battery means a laptop; none means a pc. Unknown: what the Qt app said.
+    assert_eq!(identity::kind_for(Some(true), false), "laptop");
+    assert_eq!(identity::kind_for(Some(false), false), "pc");
+    assert_eq!(identity::kind_for(Some(true), true), "laptop");
+    assert_eq!(identity::kind_for(None, true), "pc");
+    assert_eq!(identity::kind_for(None, false), "laptop");
+    assert!(["laptop", "pc"].contains(&identity::desktop_kind()));
+
+    let dir = temp_dir("power");
+    assert_eq!(identity::has_battery_in(&dir.join("nope")), None);
+    for (name, kind, scope) in [
+        ("AC", "Mains", None),
+        ("hidpp_battery_0", "Battery", Some("Device")),
+    ] {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        std::fs::write(dir.join(name).join("type"), format!("{kind}\n")).unwrap();
+        if let Some(s) = scope {
+            std::fs::write(dir.join(name).join("scope"), format!("{s}\n")).unwrap();
+        }
+    }
+    // A mouse's battery is not a laptop's.
+    assert_eq!(identity::has_battery_in(&dir), Some(false));
+    std::fs::create_dir_all(dir.join("BAT0")).unwrap();
+    std::fs::write(dir.join("BAT0").join("type"), "Battery\n").unwrap();
+    assert_eq!(identity::has_battery_in(&dir), Some(true));
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod keychain {
+    use cindro_sidebar_lib::identity::{KeychainStore, SeedStore};
+
+    fn mock_entry() -> keyring::Entry {
+        keyring::Entry::new_with_credential(
+            keyring::mock::default_credential_builder()
+                .build(None, KeychainStore::SERVICE, KeychainStore::ACCOUNT)
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn no_entry_is_none() {
+        let store = KeychainStore::from_entry(mock_entry());
+        assert!(store.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_seed_round_trips() {
+        let store = KeychainStore::from_entry(mock_entry());
+        store.save(&[5u8; 32]).unwrap();
+        let back: zeroize::Zeroizing<[u8; 32]> = store.load().unwrap().unwrap();
+        assert_eq!(*back, [5u8; 32]);
+    }
+
+    #[test]
+    fn a_secret_of_the_wrong_length_is_damaged() {
+        let entry = mock_entry();
+        entry.set_secret(&[1, 2, 3]).unwrap();
+        let err = KeychainStore::from_entry(entry).load().unwrap_err();
+        assert!(err.contains("damaged"), "{err}");
+    }
+
+    #[test]
+    fn no_secret_service_gets_words_a_person_can_act_on() {
+        let entry = mock_entry();
+        let mock: &keyring::mock::MockCredential = entry.get_credential().downcast_ref().unwrap();
+        mock.set_error(keyring::Error::PlatformFailure(
+            "org.freedesktop.DBus.Error.ServiceUnknown".into(),
+        ));
+        let err = KeychainStore::from_entry(entry).load().unwrap_err();
+        assert!(err.contains("GNOME Keyring or KWallet"), "{err}");
+    }
+
+    /// keyring silently falls back to its mock store when a platform feature is missing.
+    #[test]
+    fn the_default_keychain_is_the_platform_store_not_the_mock() {
+        use keyring::credential::CredentialPersistence;
+        let builder = keyring::default::default_credential_builder();
+        assert!(
+            matches!(builder.persistence(), CredentialPersistence::UntilDelete),
+            "the default keychain must persist until deleted (the mock only keeps an entry)"
+        );
+    }
 }

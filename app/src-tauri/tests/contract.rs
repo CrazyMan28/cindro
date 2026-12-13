@@ -138,7 +138,7 @@ async fn rust_device_link_pairs_authenticates_heartbeats_and_ends_on_revoke() {
             kind: if role == Role::Phone {
                 "phone"
             } else {
-                "desktop"
+                cindro_sidebar_lib::identity::desktop_kind()
             }
             .into(),
             platform: "linux".into(),

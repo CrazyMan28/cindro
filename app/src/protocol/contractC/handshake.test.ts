@@ -37,12 +37,12 @@ describe("device identity (FEATURES C.qr-pairing)", () => {
 describe("hello frames", () => {
   it("pairing hello carries the code and the raw 32-byte public key", async () => {
     const s = await signerFromSeed(hex(v.device.seed_hex));
-    expect(pairHello(s, { name: "Laptop", pairCode: "123456", kind: "desktop", platform: "linux", machineId: "m1" })).toEqual({
+    expect(pairHello(s, { name: "Laptop", pairCode: "123456", kind: "laptop", platform: "linux", machineId: "m1" })).toEqual({
       hello: true,
       device_pubkey: v.device.pubkey_b64,
       name: "Laptop",
       pair_code: "123456",
-      kind: "desktop",
+      kind: "laptop",
       platform: "linux",
       machine_id: "m1",
     });
@@ -50,7 +50,7 @@ describe("hello frames", () => {
 
   it("reconnect hello carries a 32-byte client nonce and no code", async () => {
     const s = await signerFromSeed(hex(v.device.seed_hex));
-    const h = reconnectHello(s, { name: "Laptop", clientNonce: unb64(v.client_nonce_b64), kind: "desktop", platform: "linux", machineId: "m1" });
+    const h = reconnectHello(s, { name: "Laptop", clientNonce: unb64(v.client_nonce_b64), kind: "laptop", platform: "linux", machineId: "m1" });
     expect(h).toMatchObject({ hello: true, device_pubkey: v.device.pubkey_b64, client_nonce: v.client_nonce_b64 });
     expect(h).not.toHaveProperty("pair_code");
   });
