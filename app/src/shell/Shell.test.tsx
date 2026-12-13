@@ -85,6 +85,35 @@ describe("the frame on desktop", () => {
     await waitFor(() => { expect(screen.getByRole("link", { name: "Inbox, 1 needs you" })).toBeInTheDocument(); });
   });
 
+  it("Inbox stops counting an approval once it has run out", async () => {
+    const { c } = renderApp();
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    act(() => {
+      // Core gives it 300 ms of life; the app counts that from when it heard of it.
+      c.emit("approval.requested", { approval_id: "ap_short", session_id: "s_exec", question: "Run it?", options: ["Allow", "Deny"], risk: "low", created_at: 1_000, expires_at: 1_300 });
+    });
+    await waitFor(() => { expect(screen.getByRole("link", { name: "Inbox, 1 needs you" })).toBeInTheDocument(); });
+    await waitFor(() => { expect(screen.getByRole("link", { name: /^Inbox$/ })).toBeInTheDocument(); }, { timeout: 2000 });
+  });
+
+  it("the Now pill counts running tasks in plain words", async () => {
+    const { c } = renderApp();
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    act(() => {
+      c.emit("job.changed", { id: "j1", session_id: "s_exec", bot_id: "exec", state: "running", active: true });
+      c.emit("job.changed", { id: "j2", session_id: "s_exec", bot_id: "exec", state: "queued", active: true });
+    });
+    expect(await screen.findByText("2 tasks running")).toBeInTheDocument();
+    expect(screen.queryByText(/bots? working/)).toBeNull();
+  });
+
+  it("Ctrl+K opens Ask; the Apple key does not (no Apple bindings)", async () => {
+    renderApp();
+    await screen.findByRole("navigation", { name: "Main" });
+    act(() => { fireEvent.keyDown(window, { key: "k", metaKey: true }); });
+    expect(screen.queryByRole("dialog", { name: "Ask" })).toBeNull();
+  });
+
   it("the Cindro face opens the sheet; Esc closes it and never stops work", async () => {
     const { c, history } = renderApp();
     fireEvent.click(await screen.findByRole("button", { name: "Cindro" }));

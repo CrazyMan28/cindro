@@ -68,6 +68,26 @@ describe("ConnectionPill", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Not connected");
   });
 
+  it("announces state changes only, never each second of the countdown", () => {
+    const spoken = () => {
+      const region = screen.getByRole("status");
+      const parts: string[] = [];
+      const walk = (n: Node) => {
+        if (n instanceof HTMLElement && n.getAttribute("aria-hidden") === "true") return;
+        if (n.nodeType === Node.TEXT_NODE) parts.push(n.textContent ?? "");
+        n.childNodes.forEach(walk);
+      };
+      walk(region);
+      return parts.join("").trim();
+    };
+    const view = pill({ state: "offline", nextRetryAt: 14_000, now: 10_000 });
+    const first = spoken();
+    expect(first).not.toMatch(/\d+ s/);
+    view.rerender(<ConnectionPill {...base} state="offline" nextRetryAt={14_000} now={11_000} />);
+    expect(spoken()).toBe(first);
+    expect(screen.getByRole("status")).toHaveTextContent("Reconnecting in 3 s");
+  });
+
   it("is a polite live region, never an alert", () => {
     pill({ state: "offline" });
     expect(screen.getByRole("status")).toHaveAttribute("aria-live", "polite");

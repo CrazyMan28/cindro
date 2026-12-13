@@ -1,6 +1,6 @@
 /** F09: route params and overlay search params (PLAN F09). Bad values fall back; nothing throws. */
 import { describe, expect, it } from "vitest";
-import { inboxSegment, parseSearch, taskKind, INBOX_SEGMENTS, TASK_KINDS } from "./search";
+import { inboxSegment, isId, parseSearch, taskKind, INBOX_SEGMENTS, TASK_KINDS } from "./search";
 
 describe("search params", () => {
   it("keeps the known overlays", () => {
@@ -15,8 +15,22 @@ describe("search params", () => {
     expect(parseSearch({ unlock: "ch_abc", voice: "1", preview: "p-9" })).toEqual({ unlock: "ch_abc", voice: true, preview: "p-9" });
     expect(parseSearch({ voice: "0" })).toEqual({});
   });
+  it("keeps an untrusted deep link's confirm flag, and only as true", () => {
+    expect(parseSearch({ unlock: "ch_abc", confirm: "1" })).toEqual({ unlock: "ch_abc", confirm: true });
+    expect(parseSearch({ confirm: "yes" })).toEqual({});
+  });
   it("caps the ask text", () => {
     expect(parseSearch({ ask: "x".repeat(5000) }).ask).toHaveLength(500);
+  });
+});
+
+describe("ids (route params, deep links, overlays)", () => {
+  it("take letters, digits and _ . : - up to 128, starting with a letter or digit", () => {
+    for (const ok of ["exec", "s_1", "p.9", "a:b-c", "9", "x".repeat(128)]) expect(isId(ok), ok).toBe(true);
+  });
+  it("refuse . and .., a leading dot or dash, and anything longer", () => {
+    for (const bad of [".", "..", ".hidden", "-x", "_x", ":x", "", "x".repeat(129), "a/b", "a b"]) expect(isId(bad), bad).toBe(false);
+    expect(parseSearch({ panel: "..", card: "." })).toEqual({});
   });
 });
 
