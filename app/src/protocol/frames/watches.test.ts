@@ -119,6 +119,38 @@ describe("desktop watches", () => {
     expect(t.unwatched()).toEqual(["late"]);
   });
 
+  it("release while a wider re-watch is pending lets go of the old watch and the new one", async () => {
+    const t = setup();
+    await t.link.connect();
+    const offA = t.watches.watch({ sessionId: "s1" }, { width: 320, mode: "live" }, holder());
+    await flush();
+    t.core.handle("desktop.watch", () => t.core.defer());
+    const offB = t.watches.watch({ sessionId: "s1" }, { width: 960, mode: "live" }, holder());
+    await flush();
+    offA();
+    offB();
+    await flush();
+    t.core.settle("desktop.watch", { watch_id: "w2", desk_id: "d", up: true, mode: "live", width: 960, fps: 4, frame_format: "jpeg", transport: "binary" });
+    await flush();
+    expect(t.unwatched().sort()).toEqual(["w1", "w2"]);
+    expect(t.watches.watchIds()).toEqual([]);
+  });
+
+  it("release while a stale re-watch is pending lets go of the old watch and the new one", async () => {
+    const t = setup();
+    await t.link.connect();
+    const off = t.watches.watch({ sessionId: "s1" }, { width: 320, mode: "thumb" }, holder());
+    await flush();
+    t.core.handle("desktop.watch", () => t.core.defer());
+    await vi.advanceTimersByTimeAsync(STALE_MS + 100);
+    expect(t.watched()).toHaveLength(2);
+    off();
+    await flush();
+    t.core.settle("desktop.watch", { watch_id: "w2", desk_id: "d", up: true, mode: "thumb", width: 320, fps: 1, frame_format: "jpeg", transport: "binary" });
+    await flush();
+    expect(t.unwatched().sort()).toEqual(["w1", "w2"]);
+  });
+
   it("no frame for 6 s re-watches; frames keep a watch alive", async () => {
     const t = setup();
     await t.link.connect();
