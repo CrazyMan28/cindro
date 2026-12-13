@@ -5101,7 +5101,7 @@ void Bridge::scanQuestions()
         for (const QJsonValue &v : o.value(QStringLiteral("options")).toArray())
             options << v.toString();
         m_seenQuestions.insert(id);
-        emit agentQuestion(qid, question, options, kind);
+        emit agentQuestion(qid, question, options, kind, QString());
     }
     // Forget ids whose files are gone (answered/cleaned) so a recycled id re-fires.
     for (auto it = m_seenQuestions.begin(); it != m_seenQuestions.end();) {
@@ -5121,7 +5121,9 @@ QVariantList Bridge::pendingApprovals() const
         out.append(QVariantMap{{QStringLiteral("id"), it.key()}, {QStringLiteral("session_id"), it->sessionId},
                                {QStringLiteral("kind"), it->kind}, {QStringLiteral("question"), it->question},
                                {QStringLiteral("card"), it->card}, {QStringLiteral("at"), it->at},
-                               {QStringLiteral("waiting"), it->waitingFinger}});
+                               {QStringLiteral("waiting"), it->waitingFinger},
+                               {QStringLiteral("chat_session_id"), it->chatSessionId},
+                               {QStringLiteral("job_title"), it->jobTitle}});
     }
     std::sort(out.begin(), out.end(), [](const QVariant &a, const QVariant &b) {
         return a.toMap().value(QStringLiteral("at")).toLongLong() > b.toMap().value(QStringLiteral("at")).toLongLong();
@@ -5250,15 +5252,33 @@ void Bridge::surfaceDaemonAsk(const QJsonObject &data, bool announce)
         ask.allowLabel = QStringLiteral("Allow once");
         ask.denyLabel = QStringLiteral("Deny");
     }
+    ask.chatSessionId = data.value(QStringLiteral("chat_session_id")).toString();
+    ask.jobTitle = data.value(QStringLiteral("job_title")).toString();
+    ask.transcript = data.value(QStringLiteral("chat_transcript")).toBool();
+    ask.options = options;
     m_daemonAsks.insert(id, ask);
     emit approvalsChanged();
-    if (!announce || data.value(QStringLiteral("chat_transcript")).toBool())
+    if (!announce || ask.transcript)
         return; // transcript-backed asks arrive through session.event / history
+    // A job worker's or helper's ask shows in its bot's chat only; opening that
+    // chat surfaces it (surfaceQuestions).
+    if (!ask.chatSessionId.isEmpty() && !askBelongsToChat(ask.sessionId, ask.chatSessionId, m_sessionId))
+        return;
+    emitDaemonAsk(id, ask);
+}
+
+bool Bridge::askBelongsToChat(const QString &sessionId, const QString &chatSessionId, const QString &openChat)
+{
+    return !openChat.isEmpty() && (openChat == sessionId || openChat == chatSessionId);
+}
+
+void Bridge::emitDaemonAsk(const QString &id, const DaemonAsk &ask)
+{
     // "plan" keeps the plan card (Markdown + Request Changes note); every other
     // registry ask is an "approval" card (tap Allow/Deny; no free-text approve).
-    emit agentQuestion(id, data.value(QStringLiteral("question")).toString(), options,
-                       kind == QStringLiteral("plan") ? QStringLiteral("plan")
-                                                      : QStringLiteral("approval"));
+    emit agentQuestion(id, ask.question, ask.options,
+                       ask.kind == QStringLiteral("plan") ? QStringLiteral("plan") : QStringLiteral("approval"),
+                       ask.jobTitle);
 }
 
 void Bridge::noteOpenQuestion(const QJsonObject &q)
@@ -5287,8 +5307,19 @@ void Bridge::surfaceQuestions()
         for (const QJsonValue &v : q.value(QStringLiteral("options")).toArray())
             options << v.toString();
         emit agentQuestion(q.value(QStringLiteral("question_id")).toString(),
-                           q.value(QStringLiteral("question")).toString(), options, QString());
+                           q.value(QStringLiteral("question")).toString(), options, QString(),
+                           q.value(QStringLiteral("title")).toString());
     }
+    // A job worker's or helper's approval that has no transcript card in this
+    // chat (an older daemon, or a provider ask): show it in its bot's chat.
+    QList<QPair<QString, DaemonAsk>> asks;
+    for (auto it = m_daemonAsks.cbegin(); it != m_daemonAsks.cend(); ++it)
+        if (!it->transcript && !it->waitingFinger && !it->chatSessionId.isEmpty() &&
+            it->chatSessionId != it->sessionId && it->chatSessionId == m_sessionId)
+            asks.append({it.key(), it.value()});
+    std::sort(asks.begin(), asks.end(), [](const auto &a, const auto &b) { return a.second.at < b.second.at; });
+    for (const auto &[id, ask] : std::as_const(asks))
+        emitDaemonAsk(id, ask);
 }
 
 void Bridge::answerQuestion(const QString &id, const QString &answer)

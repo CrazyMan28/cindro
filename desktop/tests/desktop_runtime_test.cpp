@@ -23,6 +23,7 @@
 #include <QUrlQuery>
 #include <QWebSocket>
 #include <QWebSocketServer>
+#include <algorithm>
 #include <cstdio>
 #include <memory>
 
@@ -348,6 +349,70 @@ int main(int argc, char **argv)
     REQUIRE(until([&] { return bridge.isConnected() && bridge.sessionId() == "recovered-session" && sessionSends == 2; }, 12000));
     REQUIRE(proofReplies == 4); // reconnect did not create a duplicate session
     REQUIRE(lastSessionSend.value("text") == "Recover this exact message after reconnect.");
+
+    // A job worker's or subagent's approval belongs to the bot's chat
+    // (chat_session_id): it shows there, never in another open chat, and the
+    // job title rides along ("For <job>") like on worker question cards.
+    REQUIRE(Bridge::askBelongsToChat("worker-a", "chat-a", "chat-a"));
+    REQUIRE(Bridge::askBelongsToChat("chat-a", "", "chat-a"));
+    REQUIRE(!Bridge::askBelongsToChat("worker-b", "chat-b", "chat-a"));
+    REQUIRE(!Bridge::askBelongsToChat("", "", ""));
+    struct Surfaced { QString id, kind, title, chat; QStringList options; };
+    QList<Surfaced> surfaced;
+    QObject::connect(&bridge, &Bridge::agentQuestion, &bridge,
+        [&](const QString &id, const QString &, const QStringList &options, const QString &kind, const QString &title) {
+            surfaced.append({id, kind, title, bridge.sessionId(), options});
+        });
+    const auto shown = [&](const QString &id, const QString &chat = {}) {
+        return std::any_of(surfaced.cbegin(), surfaced.cend(), [&](const Surfaced &s) {
+            return s.id == id && (chat.isEmpty() || s.chat == chat);
+        });
+    };
+    const auto workerAsk = [&](const QString &id, const QString &worker, const QString &chat, bool transcript) {
+        QJsonObject data{{"approval_id", id}, {"session_id", worker}, {"kind", "mcp"}, {"question", "Post it?"},
+            {"options", QJsonArray{"Allow", "Deny"}}, {"chat_session_id", chat}, {"job_id", "job_1"},
+            {"job_title", "Post the update"}, {"created_at", 1},
+            {"card", QJsonObject{{"title", "Post the update"}, {"choices", QJsonArray{"once", "deny"}}}}};
+        if (transcript)
+            data.insert("chat_transcript", true);
+        event("approval.requested", data);
+    };
+    bridge.openSession("chat-a");
+    workerAsk("ask-chat-a", "worker-a", "chat-a", false);
+    workerAsk("ask-chat-b", "worker-b", "chat-b", false);
+    workerAsk("ask-in-transcript", "worker-a", "chat-a", true);
+    // A card-less worker ask with its own options keeps them when it is shown later.
+    event("approval.requested", {{"approval_id", "ask-plain-b"}, {"session_id", "worker-b"}, {"kind", "mcp"},
+        {"question", "Use the shared drive?"}, {"options", QJsonArray{"Allow", "Deny", "Ask me later"}},
+        {"chat_session_id", "chat-b"}, {"job_title", "Tidy files"}, {"created_at", 3}});
+    REQUIRE(until([&] { return bridge.pendingApprovals().size() >= 4; }));
+    const auto pendingAsk = [&](const QString &id) {
+        for (const auto &v : bridge.pendingApprovals())
+            if (v.toMap().value("id") == id)
+                return v.toMap();
+        return QVariantMap{};
+    };
+    REQUIRE(pendingAsk("ask-chat-a").value("chat_session_id") == "chat-a");
+    REQUIRE(pendingAsk("ask-chat-a").value("job_title") == "Post the update");
+    REQUIRE(until([&] { return shown("ask-chat-a", "chat-a"); }));
+    REQUIRE(std::any_of(surfaced.cbegin(), surfaced.cend(), [](const Surfaced &s) {
+        return s.id == "ask-chat-a" && s.kind == "approval" && s.title == "Post the update"; }));
+    REQUIRE(!shown("ask-chat-b"));        // another bot's chat: not in this one
+    REQUIRE(!shown("ask-in-transcript")); // the chat's transcript carries that card
+    event("question.asked", {{"question_id", "q-worker"}, {"session_id", "chat-a"}, {"job_id", "job_1"},
+        {"title", "Pick a colour"}, {"question", "Red or blue?"}, {"options", QJsonArray{"Red", "Blue"}},
+        {"created_at", 2}});
+    REQUIRE(until([&] { return shown("q-worker", "chat-a"); }));
+    REQUIRE(std::any_of(surfaced.cbegin(), surfaced.cend(), [](const Surfaced &s) {
+        return s.id == "q-worker" && s.title == "Pick a colour"; }));
+    bridge.openSession("chat-b");
+    bridge.surfaceQuestions(); // the panel calls this after every history load
+    REQUIRE(until([&] { return shown("ask-chat-b", "chat-b"); }));
+    REQUIRE(until([&] { return shown("ask-plain-b", "chat-b"); }));
+    REQUIRE(std::any_of(surfaced.cbegin(), surfaced.cend(), [](const Surfaced &s) {
+        return s.id == "ask-plain-b" && s.title == "Tidy files" &&
+               s.options == QStringList{"Allow", "Deny", "Ask me later"}; }));
+    REQUIRE(!shown("ask-chat-a", "chat-b"));
     std::printf("desktop_runtime_test: PASS (%d watches, %d releases, %d captures, %d live watches)\n", watches, removes, captures, liveWatches);
     return 0;
 }

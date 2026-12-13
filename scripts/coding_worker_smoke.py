@@ -416,6 +416,44 @@ async def run(daemon):
         resumed = json.loads(text)["job_id"]
         await until(lambda: job(admin, resumed), lambda j: j["state"] == "done", 30, "the resumed job")
 
+        # ---- a late Stop on a finished job leaves a newer job on its session alone
+        text, err, _ = await call_tool(auth, "start_job", {
+            "title": "Follow up again", "agent": "claude_code", "repo": "shop", "resume_session": cs,
+            "instructions": "Keep going on the README. SLOW"})
+        ok(not err and json.loads(text)["session_id"] == cs, "a newer job resumes the same session again", text)
+        again = json.loads(text)["job_id"]
+        await until(lambda: job(admin, again), lambda j: j["state"] == "running" and j.get("step_count", 0) > 0, 20,
+                    "the newer job to start working")
+        late = await admin.call("jobs.cancel", {"id": resumed})
+        ok(late.get("cancelled") is False and late.get("state") == "done",
+           "Stop on the older, finished job says it was not cancelled", late)
+        await asyncio.sleep(2)
+        row = await job(admin, again)
+        ok(row["state"] == "running", "a late Stop on an older job does not stop the newer job on the same session",
+           {k: row.get(k) for k in ("state", "error", "status")})
+        ok(any(s["id"] == cs and s["state"] not in ("stopped", "done", "failed") for s in environment.sessions.list()),
+           "the laptop keeps the shared session running", environment.sessions.list())
+        text, err, _ = await call_tool(auth, "cancel_job", {"job_id": again})
+        ok(not err, "the newer job can still be stopped itself", text)
+
+        # ---- a job that fails on its own is not logged as a Stop -------------
+        text, err, _ = await call_tool(auth, "start_job", {
+            "title": "Stopped on the laptop", "agent": "claude_code", "repo": "shop", "mode": "edit",
+            "instructions": "Work slowly. SLOW"})
+        dropped = json.loads(text)["job_id"]
+        running = await until(lambda: job(admin, dropped), lambda j: j["state"] == "running" and j.get("external_session"),
+                              20, "the job to run on the laptop")
+        await environment.sessions.stop(running["external_session"])  # stopped on the laptop, not through Cindro
+        failed = await until(lambda: job(admin, dropped), lambda j: j["state"] in ("failed", "done", "cancelled"), 20,
+                             "the job to fail")
+        ok(failed["state"] == "failed", "a session stopped on the laptop fails its job", failed["state"])
+        entries = (await admin.call("audit.list", {"limit": 500})).get("entries", [])
+        ok(not [e for e in entries if e.get("tool") == "jobs.cancel" and dropped in e.get("summary", "")],
+           "a job that failed on its own writes no jobs.cancel (Stop) audit entry",
+           [e["summary"] for e in entries if dropped in e.get("summary", "")])
+        ok([e for e in entries if e.get("tool") == "jobs.fail" and dropped in e.get("summary", "")],
+           "the audit log records the failure as a failure", [e["summary"] for e in entries if dropped in e.get("summary", "")])
+
         # ---- Codex and Cursor through the same actions ----------------------
         for agent in ("codex", "cursor"):
             text, err, took = await call_tool(auth, "start_job", {

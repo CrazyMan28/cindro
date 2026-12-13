@@ -204,6 +204,10 @@ qt_add_qml_module(cindro-sidebar
         # Face motion math (face-spec.json motionModel); checked against
         # design/face-fixtures.json by design/test_face_motion_qml.mjs.
         qml/FaceMotion.js
+        # Plain-sentence tool rows (I4); checked against design/tool-words.json by
+        # design/test_tool_words_qml.mjs, Android's ToolWordsTest.kt reads the same file.
+        qml/ToolWords.js
+        qml/ToolRows.js
     # Geist + Geist Mono (SIL OFL 1.1, see fonts/OFL.txt): static weights instanced
     # from design/fonts by fonts/make_static_fonts.py. Served at
     # :/qt/qml/CindroSidebar/fonts/* and registered by Theme.qml's FontLoaders.

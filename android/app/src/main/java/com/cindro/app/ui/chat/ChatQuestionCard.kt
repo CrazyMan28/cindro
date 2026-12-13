@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cindro.app.ui.design.CindroButton
 import com.cindro.app.ui.design.CindroButtonVariant
@@ -63,8 +64,9 @@ internal fun ChatQuestionCard(
             .semantics { contentDescription = "Question from Cindro" },
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (question.title.isNotBlank()) {
-            Text(question.title, color = c.mut, style = DesignTokens.typeSmall.toTextStyle(), maxLines = 1)
+        forJobLabel(question.title)?.let {
+            Text(it, color = c.mut, style = DesignTokens.typeSmall.toTextStyle(), maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
         }
         Text(question.question, color = c.fg, style = DesignTokens.typeBody.toTextStyle())
         question.options.forEach { option ->

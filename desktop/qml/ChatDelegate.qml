@@ -3,6 +3,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Effects
 import CindroSidebar
+import "ToolWords.js" as ToolWords
 
 // One row in the chat transcript. Renders by `kind`:
 //   message (user right / accent-tinted, assistant left / surface),
@@ -47,7 +48,7 @@ Item {
     // Only the conversation applies it; activity views (Computer, Replay) opt out.
     property bool simpleProjection: true
     readonly property bool hiddenInSimple: simpleProjection && !Theme.detailedChat
-        && (["tool", "tool_call", "tool_result", "thinking", "diff"].indexOf(kind) >= 0
+        && (["tool", "thinking", "diff"].indexOf(kind) >= 0
             || (kind === "message" && risk === "aside"))
 
     signal allow(string approvalId)
@@ -108,8 +109,10 @@ Item {
             // E18.09: Simple = the activity pill with the server's label;
             // Detailed = the .tool card (label + real tool, args, result, record).
             case "tool":         return Theme.detailedChat ? unifiedToolComp : actPillComp
-            case "tool_call":    return toolCallComp
-            case "tool_result":  return toolResultComp
+            // Every transcript folds tool_call + tool_result into one "tool"
+            // row (JarvisPanel, ReplayPage, ToolRows.js on the Computer page).
+            case "tool_call":    return null
+            case "tool_result":  return null
             case "diff":         return diffComp
             case "approval":     return approvalComp
             case "chat_card":    return transcriptCardComp
@@ -192,7 +195,8 @@ Item {
 
     // ===== Simple: the prototype .act pill ===================================
     // run: spinner + shimmer; done: check; fail: red x. Label from the daemon's
-    // ToolLabeler (td.l), never invented here; falls back to the tool name.
+    // ToolLabeler (td.l), never invented here, shown cleaned and as plain text
+    // (ToolWords.clean, as on Android): the label can echo a file name.
     Component {
         id: actPillComp
         Item {
@@ -248,8 +252,10 @@ Item {
                         color: pill.parent.failed ? Tokens.red : Tokens.mut
                     }
                     Text {
+                        objectName: "toolPillLabel"
                         Layout.maximumWidth: pill.parent.width - 70
-                        text: (pill.parent.td.l || "").length ? pill.parent.td.l : qsTr("Using a tool")
+                        text: ToolWords.clean(pill.parent.td.l || "") || qsTr("Using a tool")
+                        textFormat: Text.PlainText
                         color: pill.parent.failed ? Tokens.red : Tokens.mut
                         elide: Text.ElideRight
                         font.family: Theme.fontSans
@@ -261,13 +267,18 @@ Item {
     }
 
     // ===== Unified tool card (call + result merged) =========================
-    // Collapsed by default: a small working bot face while running, a check / error
-    // glyph when done, the tool name + status. Click to expand the INPUT (params)
-    // and OUTPUT. `del.text` is a JSON envelope {i:input, o:output, d:done, s:server}.
+    // Collapsed: a small working bot face while running, a check / error glyph
+    // when done, then one plain sentence (ToolWords.describe: verb + object, the
+    // device, and "(via <server>)" for a server that isn't Cindro's own) and the
+    // status, with a one-line cleaned preview of the output. Click (or Enter /
+    // Space) to expand the per-tool record, the raw tool name · server, the INPUT
+    // and the OUTPUT, hidden characters made visible. `del.text` is a JSON
+    // envelope {i:input, o:output, d:done, s:server, l:label, x:detail record}.
     Component {
         id: unifiedToolComp
         Rectangle {
             id: toolCard
+            objectName: "toolCard"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.leftMargin: 42
@@ -287,10 +298,14 @@ Item {
                 ? outputText.substring(0, 4000) + "\n… (" + outputText.length + " chars, truncated)"
                 : outputText
             readonly property string server: td.s || ""
+            // I4: the row reads as one plain sentence ("Ran a command on office pc
+            // (PowerShell): Get-ChildItem"); the raw name and JSON sit behind the
+            // expander, with hidden characters made visible (ToolWords.reveal).
+            readonly property string sentence: ToolWords.describe(del.toolName, inputText, toolDone, td.l || "")
             property bool expanded: false
             activeFocusOnTab: del.presentationActive
             Accessible.role: Accessible.Button
-            Accessible.name: toolCard.td.l || del.toolName
+            Accessible.name: toolCard.sentence
             Accessible.description: expanded ? qsTr("Hide tool details") : qsTr("Show tool details")
             Accessible.onPressAction: expanded = !expanded
             Keys.onReturnPressed: expanded = !expanded
@@ -325,7 +340,7 @@ Item {
                 anchors.topMargin: 8
                 spacing: 6
 
-                // ---- header: status + name + server + state + chevron ----
+                // ---- header: status + sentence + state + chevron ----
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 9
@@ -342,31 +357,18 @@ Item {
                         color: del.ok ? Theme.success : Theme.danger
                         font.pixelSize: 14; font.weight: Font.Bold
                     }
-                    // Simple: the server's human label ("Checking your schedule").
-                    // Detailed: the label plus the real tool name.
                     Text {
-                        visible: (toolCard.td.l || "").length > 0
-                        text: toolCard.td.l || ""
+                        objectName: "toolSentence"
+                        Layout.fillWidth: true
+                        text: toolCard.sentence
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        elide: Text.ElideRight
+                        maximumLineCount: 2
                         color: Theme.text
                         font.pixelSize: 12
                         font.weight: Font.Medium
                     }
-                    Text {
-                        visible: Theme.detailedChat || (toolCard.td.l || "").length === 0
-                        text: del.toolName
-                        color: Theme.accentBright
-                        font.family: Theme.fontMono
-                        font.pixelSize: (toolCard.td.l || "").length > 0 ? 10 : 12
-                        font.weight: Font.Medium
-                    }
-                    Text {
-                        visible: toolCard.server.length > 0
-                        text: "· " + toolCard.server
-                        color: Theme.textFaint
-                        font.family: Theme.fontMono
-                        font.pixelSize: 10
-                    }
-                    Item { Layout.fillWidth: true }
                     Text {
                         text: !toolCard.toolDone ? "running…"
                               : (del.ok ? "done" : "failed")
@@ -386,7 +388,7 @@ Item {
                 // ---- Detailed: the per-tool record (E13.10) ----
                 GridLayout {
                     readonly property var rec: toolCard.td.x || null
-                    visible: Theme.detailedChat && rec !== null
+                    visible: toolCard.expanded && Theme.detailedChat && rec !== null
                     Layout.fillWidth: true
                     columns: 2
                     columnSpacing: 10
@@ -411,6 +413,7 @@ Item {
                             required property var modelData
                             required property int index
                             text: modelData
+                            textFormat: Text.PlainText
                             color: index % 2 === 0 ? Theme.accent : Theme.textFaint
                             font.family: index % 2 === 0 ? Theme.fontDisplay : Theme.fontMono
                             font.pixelSize: index % 2 === 0 ? 8 : 10
@@ -421,13 +424,12 @@ Item {
                     }
                 }
 
-                // ---- collapsed: a single-line preview ----
+                // ---- collapsed: a single-line, cleaned preview of the result ----
                 Text {
-                    visible: !toolCard.expanded
-                           && (toolCard.outputText.length > 0 || toolCard.inputText.length > 0)
+                    objectName: "toolPreview"
+                    visible: !toolCard.expanded && text.length > 0
                     Layout.fillWidth: true
-                    text: toolCard.outputText.length > 0 ? toolCard.outputText
-                                                         : toolCard.inputText
+                    text: ToolWords.clean(toolCard.outputText.substring(0, 2000), 300)
                     color: Theme.textFaint
                     elide: Text.ElideRight
                     maximumLineCount: 1
@@ -436,22 +438,42 @@ Item {
                     textFormat: Text.PlainText
                 }
 
-                // ---- expanded: INPUT params + OUTPUT ----
+                // ---- expanded: the raw tool name, INPUT params + OUTPUT ----
                 ColumnLayout {
+                    objectName: "toolRaw"
                     visible: toolCard.expanded
                     Layout.fillWidth: true
                     spacing: 3
                     Text {
+                        text: "TOOL"
+                        color: Theme.accent
+                        font.pixelSize: 9; font.family: Theme.fontDisplay
+                        font.letterSpacing: Theme.trackMid; font.weight: Font.DemiBold
+                    }
+                    Text {
+                        objectName: "toolRawName"
+                        Layout.fillWidth: true
+                        text: ToolWords.reveal(del.toolName) + (toolCard.server.length > 0
+                              ? "  · " + ToolWords.reveal(toolCard.server) : "")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        color: Theme.accentBright
+                        font.family: Theme.fontMono
+                        font.pixelSize: 11
+                    }
+                    Text {
                         visible: toolCard.inputText.length > 0
+                        Layout.topMargin: 5
                         text: "INPUT"
                         color: Theme.accent
                         font.pixelSize: 9; font.family: Theme.fontDisplay
                         font.letterSpacing: Theme.trackMid; font.weight: Font.DemiBold
                     }
                     Text {
+                        objectName: "toolRawInput"
                         visible: toolCard.inputText.length > 0
                         Layout.fillWidth: true
-                        text: toolCard.inputText
+                        text: ToolWords.reveal(toolCard.inputText.substring(0, 4000))
                         color: Theme.textMuted
                         wrapMode: Text.Wrap
                         font.family: Theme.fontMono
@@ -461,7 +483,7 @@ Item {
                     RowLayout {
                         visible: toolCard.outputText.length > 0
                         Layout.fillWidth: true
-                        Layout.topMargin: toolCard.inputText.length > 0 ? 5 : 0
+                        Layout.topMargin: 5
                         Text {
                             text: del.ok ? "OUTPUT" : "FAULT"
                             color: del.ok ? Theme.success : Theme.danger
@@ -474,7 +496,7 @@ Item {
                     Text {
                         visible: toolCard.outputText.length > 0
                         Layout.fillWidth: true
-                        text: toolCard.outputClamped
+                        text: ToolWords.reveal(toolCard.outputClamped)
                         color: Theme.textMuted
                         wrapMode: Text.Wrap
                         maximumLineCount: 24
@@ -737,157 +759,6 @@ Item {
         }
     }
 
-    // ===== Tool call — HUD "module" =========================================
-    Component {
-        id: toolCallComp
-        Rectangle {
-            anchors.left: parent.left
-            radius: Theme.radiusXs
-            width: Math.min(parent.width, chipRow.implicitWidth + 30)
-            implicitHeight: chipRow.implicitHeight + 16
-            color: Theme.surfaceDeep
-            border.color: Theme.accentDim
-            border.width: 1
-
-            // left module tab
-            Rectangle {
-                anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                anchors.margins: 1
-                width: 3; radius: 1
-                color: Theme.accent
-            }
-
-            RowLayout {
-                id: chipRow
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: 14
-                anchors.rightMargin: 14
-                spacing: 9
-
-                // small working bot face — the "Cindro is calling a tool" mark
-                BotFace {
-                    Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredWidth: 14
-                    Layout.preferredHeight: 14
-                    size: 14
-                    state: "working"
-                }
-                Text {
-                    text: "▸ MODULE"
-                    color: Theme.accent
-                    opacity: 0.7
-                    font.family: Theme.fontDisplay
-                    font.pixelSize: 8
-                    font.letterSpacing: Theme.trackMid
-                }
-                Text {
-                    text: del.toolName
-                    color: Theme.accentBright
-                    font.weight: Font.Medium
-                    font.pixelSize: 12
-                    font.family: Theme.fontMono
-                }
-                Text {
-                    Layout.maximumWidth: del.width * 0.5
-                    text: del.text
-                    color: Theme.textFaint
-                    elide: Text.ElideRight
-                    font.pixelSize: 11
-                    font.family: Theme.fontMono
-                }
-            }
-        }
-    }
-
-    // ===== Tool result ========================================================
-    Component {
-        id: toolResultComp
-        Rectangle {
-            id: resCard
-            anchors.left: parent.left
-            anchors.right: parent.right
-            radius: Theme.radiusXs
-            // Collapsed by default to keep the transcript tidy; click to expand the
-            // full output. A FAULT (failed) result auto-expands so errors are visible.
-            property bool expanded: !del.ok
-            readonly property bool clamped: del.text.length > 140 || del.text.indexOf('\n') >= 0
-            implicitHeight: resCol.implicitHeight + 18
-            color: Qt.rgba(0, 0, 0, 0.18)
-            border.color: Theme.hairlineSoft
-            border.width: 1
-            clip: true
-
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: resCard.clamped ? Qt.PointingHandCursor : Qt.ArrowCursor
-                onClicked: if (resCard.clamped) resCard.expanded = !resCard.expanded
-            }
-
-            // status edge
-            Rectangle {
-                width: 3
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-                anchors.topMargin: 1
-                anchors.bottomMargin: 1
-                radius: 2
-                color: del.ok ? Theme.ok : Theme.danger
-                opacity: 0.8
-            }
-            ColumnLayout {
-                id: resCol
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.leftMargin: 16
-                anchors.rightMargin: 12
-                anchors.topMargin: 9
-                spacing: 3
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    Text {
-                        text: del.ok ? "OUTPUT" : "FAULT"
-                        color: del.ok ? Theme.success : Theme.danger
-                        font.pixelSize: 9
-                        font.letterSpacing: Theme.trackMid
-                        font.family: Theme.fontDisplay
-                        font.weight: Font.DemiBold
-                        opacity: 0.9
-                    }
-                    Item { Layout.fillWidth: true }
-                    CopyButton { implicitHeight: 14; text: del.text; label: qsTr("Copy output") }
-                    Text {
-                        visible: resCard.clamped
-                        text: resCard.expanded ? "▴ collapse" : "▾ expand"
-                        color: Theme.textFaint
-                        font.pixelSize: 9
-                        font.family: Theme.fontDisplay
-                        font.letterSpacing: Theme.trackMid
-                    }
-                }
-                Text {
-                    Layout.fillWidth: true
-                    // Cap the string fed to the layout engine (it measures the whole
-                    // thing even when elided) so a giant result can't stall the chat.
-                    text: del.text.length > 6000
-                          ? del.text.substring(0, 6000) + "\n… (" + del.text.length + " chars, truncated)"
-                          : del.text
-                    color: Theme.textMuted
-                    wrapMode: Text.Wrap
-                    maximumLineCount: resCard.expanded ? 60 : 2
-                    elide: Text.ElideRight
-                    font.pixelSize: 12
-                    font.family: Theme.fontMono
-                    lineHeight: 1.35
-                    textFormat: Text.PlainText
-                }
-            }
-        }
-    }
-
     // ===== Diff (reviewable per-file panel w/ Stage/Commit/Revert/PR) ========
     Component {
         id: diffComp
@@ -916,7 +787,8 @@ Item {
                         at: transcriptCard.event.ts || (pending && pending.at) || 0,
                         waiting: !!pending && pending.waiting,
                         actionState: transcriptCard.event.action_state || "",
-                        actionError: transcriptCard.event.action_error || "" })
+                        actionError: transcriptCard.event.action_error || "",
+                        jobTitle: transcriptCard.event.job_title || (pending && pending.job_title) || "" })
                 bot: ({ name: del.botName, body: del.botBody, colour: del.botColour })
             }
             Btn {
@@ -997,7 +869,8 @@ Item {
             ask: ({ "id": del.approvalId, "question": del.text, "risk": del.risk, "at": 0,
                     "card": pending && pending.card ? pending.card
                           : { "risk": del.risk, "choices": ["once", "standing", "deny"] },
-                    "waiting": !!(pending && pending.waiting) })
+                    "waiting": !!(pending && pending.waiting),
+                    "jobTitle": (pending && pending.job_title) || "" })
             bot: ({ name: del.botName, body: del.botBody, colour: del.botColour })
             onSessionAnswered: function(decision) {
                 if (decision === "deny") del.deny(del.approvalId)
@@ -1030,6 +903,8 @@ Item {
             // rather than a generic question, and (b) give "Request Changes" richer
             // behavior below (see requestingChanges).
             property bool isPlanDecision: qRoot.parsed.kind === "plan"
+            // A job worker's or helper's ask in the bot's chat: the job it is for.
+            readonly property string forJob: typeof qRoot.parsed["for"] === "string" ? qRoot.parsed["for"] : ""
             // E44.03: a SECURITY approval from the daemon registry (trust-policy
             // ask, phone permission, command scanner, install). Tap Allow/Deny
             // only — no free-text box, because typed text can never approve.
@@ -1056,7 +931,7 @@ Item {
                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
                 visible: qRoot.sharedCard
                 compact: false
-                ask: ({ "id": del.approvalId, "card": qRoot.card, "at": Date.now(),
+                ask: ({ "id": del.approvalId, "card": qRoot.card, "at": Date.now(), "jobTitle": qRoot.forJob,
                          "waiting": bridge.pendingApprovals.some(function (a) { return a.id === del.approvalId && a.waiting }) })
             }
 
@@ -1113,6 +988,19 @@ Item {
                     font.letterSpacing: Theme.trackMid
                     font.pixelSize: 11
                     font.family: Theme.fontDisplay
+                }
+                Text {
+                    objectName: "questionFor"
+                    Layout.fillWidth: true
+                    visible: qRoot.forJob.length > 0
+                    text: qRoot.forJob.length ? qsTr("For %1").arg(qRoot.forJob) : ""
+                    textFormat: Text.PlainText
+                    color: Theme.textMuted
+                    font.pixelSize: 12
+                    font.family: Theme.fontSans
+                    elide: Text.ElideRight
+                    maximumLineCount: 2
+                    wrapMode: Text.Wrap
                 }
                 // ---- E08.09 structured approval card ----------------------------
                 ColumnLayout {
