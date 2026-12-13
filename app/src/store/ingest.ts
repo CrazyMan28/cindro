@@ -1,0 +1,431 @@
+/**
+ * The app's live state (ARCHITECTURE 5.1): one pure reducer, `ingest(state, input)`, fed by
+ * Core events and by RPC results. Slices are plain records; nothing here knows about React.
+ *
+ * Shapes are Core's own (daemon/src: announceJob, pendingAskJson, PhoneCall::toJson,
+ * security approval). Unknown fields are kept; a malformed payload is ignored, never thrown on.
+ */
+import { createStore, type StoreApi } from "zustand/vanilla";
+import type { CoreEvent } from "../protocol/link/CoreLink";
+
+type Obj = Record<string, unknown>;
+
+export interface Message {
+  seq?: number;
+  role: string;
+  text: string;
+  ts?: number;
+  aside?: true;
+  message_id?: string;
+}
+
+export interface ToolNow {
+  name: string;
+  label?: string;
+  status?: string;
+}
+
+export interface SessionView {
+  messages: Message[];
+  /** The highest seq seen; -1 before any (Core's seqs start at 0). */
+  lastSeq: number;
+  working: boolean;
+  thinking: boolean;
+  streaming: string;
+  tool?: ToolNow;
+  turnStartedAt?: number;
+  lastEventAt?: number;
+  finishedAt?: number;
+  error?: string;
+}
+
+export type JobState = "queued" | "running" | "needs_input" | "done" | "failed" | "cancelled";
+
+export interface Job extends Obj {
+  id: string;
+  session_id: string;
+  title: string;
+  state: JobState;
+  status: string;
+  active: boolean;
+  started?: number;
+  agent?: string;
+  question?: string;
+  /** When this app last heard about the job (its own clock). */
+  seenAt: number;
+}
+
+export interface Approval extends Obj {
+  approval_id: string;
+  session_id: string;
+  question: string;
+  risk?: string;
+  seenAt: number;
+}
+
+export interface Question extends Obj {
+  question_id: string;
+  session_id: string;
+  question: string;
+  options: string[];
+  job_id?: string;
+  seenAt: number;
+}
+
+export interface Call extends Obj {
+  call_id: string;
+  bot_id: string;
+  state: "ringing" | "active" | "ended";
+  session_id?: string;
+}
+
+/** An authority change waiting for, or past, its approval (FEATURES X5). */
+export interface SecurityChange {
+  approval_id: string;
+  method: string;
+  state: "awaiting" | "applied" | "failed";
+  card?: unknown;
+  error?: string;
+}
+
+export interface AppState {
+  sessions: Record<string, SessionView>;
+  /** session id → bot id (standing sessions). */
+  sessionBots: Record<string, string>;
+  jobs: Record<string, Job>;
+  approvals: Record<string, Approval>;
+  questions: Record<string, Question>;
+  calls: Record<string, Call>;
+  security: Record<string, SecurityChange>;
+}
+
+export type Input =
+  | { type: "event"; event: CoreEvent; at: number }
+  | { type: "rpc"; method: string; params: unknown; result: unknown; at: number };
+
+export const emptyState = (): AppState => ({
+  sessions: {},
+  sessionBots: {},
+  jobs: {},
+  approvals: {},
+  questions: {},
+  calls: {},
+  security: {},
+});
+
+const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+const put = <T>(rec: Record<string, T>, id: string, v: T): Record<string, T> => ({ ...rec, [id]: v });
+const drop = <T>(rec: Record<string, T>, id: string): Record<string, T> => {
+  if (!(id in rec)) return rec;
+  return Object.fromEntries(Object.entries(rec).filter(([k]) => k !== id));
+};
+const slice = <K extends keyof AppState>(s: AppState, key: K, next: AppState[K]): AppState =>
+  next === s[key] ? s : { ...s, [key]: next };
+
+// ── sessions ─────────────────────────────────────────────────────────────────
+
+/** Core numbers a session's events from 0, so "nothing seen" is -1. */
+const emptySession = (): SessionView => ({ messages: [], lastSeq: -1, working: false, thinking: false, streaming: "" });
+
+function toMessage(ev: Obj, seq: number | undefined, ts: number | undefined): Message | undefined {
+  const role = str(ev.role);
+  const text = str(ev.text);
+  if (role === undefined || text === undefined) return undefined;
+  const m: Message = { role, text };
+  if (seq !== undefined) m.seq = seq;
+  if (ts !== undefined) m.ts = ts;
+  if (ev.aside === true) m.aside = true;
+  const id = str(ev.message_id);
+  if (id) m.message_id = id;
+  return m;
+}
+
+/** One brain event into one session. Returns the same object when nothing changed. */
+function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined): SessionView {
+  if (seq !== undefined && seq <= s.lastSeq) return s;
+  const kind = str(ev.kind);
+  const next: SessionView = { ...s };
+  if (seq !== undefined) next.lastSeq = seq;
+  if (ts !== undefined) next.lastEventAt = ts;
+  switch (kind) {
+    case "turn_started":
+      next.working = true;
+      next.thinking = false;
+      next.streaming = "";
+      delete next.tool;
+      delete next.error;
+      delete next.finishedAt;
+      if (ts !== undefined) next.turnStartedAt = ts;
+      break;
+    case "thinking":
+      next.working = true;
+      next.thinking = true;
+      break;
+    case "message_delta":
+      next.working = true;
+      next.streaming = s.streaming + (str(ev.text) ?? "");
+      break;
+    case "message": {
+      const m = toMessage(ev, seq, ts);
+      if (m) {
+        next.messages = [...s.messages, m];
+        if (m.role !== "user") next.streaming = "";
+      }
+      break;
+    }
+    case "tool_call": {
+      next.working = true;
+      next.thinking = false;
+      const tool: ToolNow = { name: str(ev.name) ?? "" };
+      const label = str(ev.label);
+      const status = str(ev.status);
+      if (label) tool.label = label;
+      if (status) tool.status = status;
+      next.tool = tool;
+      break;
+    }
+    case "tool_result":
+      delete next.tool;
+      break;
+    case "final":
+      next.working = false;
+      next.thinking = false;
+      next.streaming = "";
+      delete next.tool;
+      if (ts !== undefined) next.finishedAt = ts;
+      break;
+    case "error":
+      next.working = false;
+      next.thinking = false;
+      next.streaming = "";
+      delete next.tool;
+      next.error = str(ev.message) ?? "";
+      break;
+    default:
+      if (seq === undefined) return s;
+  }
+  return next;
+}
+
+function sessionEvent(st: AppState, d: Obj, at: number): AppState {
+  const sid = str(d.session_id);
+  if (!sid || !isObj(d.ev)) return st;
+  const cur = st.sessions[sid] ?? emptySession();
+  const ts = num(d.ts) ?? (num(d.seq) === undefined ? undefined : at);
+  const next = sessionStep(cur, d.ev, num(d.seq), ts ?? at);
+  return next === cur ? st : slice(st, "sessions", put(st.sessions, sid, next));
+}
+
+/** Merge a history page under whatever live events already arrived (dedupe by seq). */
+function sessionHistory(st: AppState, params: unknown, result: unknown): AppState {
+  if (!isObj(result)) return st;
+  const sess = isObj(result.session) ? result.session : {};
+  const sid = str(sess.id) ?? (isObj(params) ? str(params.session_id) : undefined);
+  if (!sid) return st;
+  let out = st;
+  const bot = str(sess.standing_bot_id);
+  if (bot && st.sessionBots[sid] !== bot) out = slice(out, "sessionBots", put(out.sessionBots, sid, bot));
+  const rows = Array.isArray(result.events) ? result.events.filter(isObj) : [];
+  let hist = emptySession();
+  for (const r of rows) if (isObj(r.ev)) hist = sessionStep(hist, r.ev, num(r.seq), num(r.ts));
+  const live = out.sessions[sid];
+  if (!live) return slice(out, "sessions", put(out.sessions, sid, hist));
+  const bySeq = new Map<number, Message>();
+  const unseq: Message[] = [];
+  for (const m of [...hist.messages, ...live.messages]) {
+    if (m.seq === undefined) unseq.push(m);
+    else if (!bySeq.has(m.seq)) bySeq.set(m.seq, m);
+  }
+  const messages = [...[...bySeq.values()].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0)), ...unseq];
+  const base = live.lastSeq >= hist.lastSeq ? live : hist;
+  const merged: SessionView = { ...base, messages, lastSeq: Math.max(live.lastSeq, hist.lastSeq) };
+  return slice(out, "sessions", put(out.sessions, sid, merged));
+}
+
+function botsList(st: AppState, result: unknown): AppState {
+  const bots = isObj(result) && Array.isArray(result.bots) ? result.bots.filter(isObj) : [];
+  let map = st.sessionBots;
+  for (const b of bots) {
+    const id = str(b.id);
+    const sid = str(b.standing_session_id);
+    if (id && sid && map[sid] !== id) map = put(map, sid, id);
+  }
+  return slice(st, "sessionBots", map);
+}
+
+// ── jobs, approvals, questions, calls ────────────────────────────────────────
+
+const JOB_STATES: ReadonlySet<string> = new Set(["queued", "running", "needs_input", "done", "failed", "cancelled"]);
+
+function toJob(d: unknown, at: number): Job | undefined {
+  if (!isObj(d)) return undefined;
+  const id = str(d.id);
+  const state = str(d.state);
+  if (!id || !state || !JOB_STATES.has(state)) return undefined;
+  return {
+    ...d,
+    id,
+    session_id: str(d.session_id) ?? "",
+    title: str(d.title) ?? "",
+    state: state as JobState,
+    status: str(d.status) ?? "",
+    active: typeof d.active === "boolean" ? d.active : state === "queued" || state === "running" || state === "needs_input",
+    seenAt: at,
+  };
+}
+
+function toApproval(d: unknown, at: number): Approval | undefined {
+  if (!isObj(d)) return undefined;
+  const id = str(d.approval_id);
+  if (!id) return undefined;
+  return { ...d, approval_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", seenAt: at };
+}
+
+function toQuestion(d: unknown, at: number): Question | undefined {
+  if (!isObj(d)) return undefined;
+  const id = str(d.question_id);
+  if (!id) return undefined;
+  return { ...d, question_id: id, session_id: str(d.session_id) ?? "", question: str(d.question) ?? "", options: strs(d.options), seenAt: at };
+}
+
+function toCall(d: unknown): Call | undefined {
+  if (!isObj(d)) return undefined;
+  const id = str(d.call_id);
+  const state = str(d.state);
+  if (!id || (state !== "ringing" && state !== "active" && state !== "ended")) return undefined;
+  return { ...d, call_id: id, bot_id: str(d.bot_id) ?? "", state };
+}
+
+// ── security (X5) ────────────────────────────────────────────────────────────
+
+/** Core's answer to an authority mutation that must wait for an approval. */
+function authorityWait(method: string, result: unknown): SecurityChange | undefined {
+  if (!isObj(result) || result.needs_approval !== true) return undefined;
+  const id = str(result.approval_id);
+  if (!id) return undefined;
+  const w: SecurityChange = { approval_id: id, method, state: "awaiting" };
+  if (result.card !== undefined) w.card = result.card;
+  return w;
+}
+
+function securityApplied(st: AppState, d: Obj): AppState {
+  const id = str(d.approval_id);
+  if (!id) return st;
+  const prev = st.security[id];
+  const ok = d.ok === true;
+  const next: SecurityChange = { ...(prev ?? { approval_id: id, method: str(d.method) ?? "" }), state: ok ? "applied" : "failed" };
+  const error = str(d.error);
+  if (!ok && error) next.error = error;
+  return slice(st, "security", put(st.security, id, next));
+}
+
+// ── the reducer ──────────────────────────────────────────────────────────────
+
+function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
+  const d = isObj(e.data) ? e.data : undefined;
+  if (!d) return st;
+  switch (e.event) {
+    case "session.event":
+      return sessionEvent(st, d, at);
+    case "job.changed": {
+      const job = toJob(d, at);
+      return job ? slice(st, "jobs", put(st.jobs, job.id, job)) : st;
+    }
+    case "approval.requested": {
+      const a = toApproval(d, at);
+      return a ? slice(st, "approvals", put(st.approvals, a.approval_id, a)) : st;
+    }
+    case "approval.resolved": {
+      const id = str(d.approval_id);
+      return id ? slice(st, "approvals", drop(st.approvals, id)) : st;
+    }
+    case "question.asked": {
+      const q = toQuestion(d, at);
+      return q ? slice(st, "questions", put(st.questions, q.question_id, q)) : st;
+    }
+    case "question.resolved": {
+      const id = str(d.question_id);
+      return id ? slice(st, "questions", drop(st.questions, id)) : st;
+    }
+    case "phone.call.changed": {
+      const c = toCall(d);
+      return c ? slice(st, "calls", put(st.calls, c.call_id, c)) : st;
+    }
+    case "security.configuration_applied":
+      return securityApplied(st, d);
+    default:
+      return st;
+  }
+}
+
+function onResult(st: AppState, method: string, params: unknown, result: unknown, at: number): AppState {
+  switch (method) {
+    case "session.history":
+      return sessionHistory(st, params, result);
+    case "bots.list":
+      return botsList(st, result);
+    case "jobs.list": {
+      const jobs = isObj(result) && Array.isArray(result.jobs) ? result.jobs : [];
+      let rec = st.jobs;
+      for (const j of jobs) {
+        const job = toJob(j, at);
+        if (job) rec = put(rec, job.id, job);
+      }
+      return slice(st, "jobs", rec);
+    }
+    case "approval.list": {
+      const list = isObj(result) && Array.isArray(result.approvals) ? result.approvals : [];
+      let rec = st.approvals;
+      for (const x of list) {
+        const a = toApproval(x, at);
+        if (a) rec = put(rec, a.approval_id, a);
+      }
+      return slice(st, "approvals", rec);
+    }
+    default: {
+      const wait = authorityWait(method, result);
+      return wait ? slice(st, "security", put(st.security, wait.approval_id, wait)) : st;
+    }
+  }
+}
+
+/** Pure: never mutates `st`; returns `st` itself when the input changes nothing. */
+export function ingest(st: AppState, input: Input): AppState {
+  return input.type === "event"
+    ? onEvent(st, input.event, input.at)
+    : onResult(st, input.method, input.params, input.result, input.at);
+}
+
+// ── the store ────────────────────────────────────────────────────────────────
+
+export interface AppStore {
+  data: AppState;
+  ingest(input: Input): void;
+  /** Feed an RPC result (a service calls this after `link.call`). */
+  applyResult(method: string, params: unknown, result: unknown): void;
+  /** Start taking a link's events; returns the stop function. */
+  attach(link: { onEvent(fn: (e: CoreEvent) => void): () => void }): () => void;
+}
+
+export function createAppStore(opts: { now?: () => number } = {}): StoreApi<AppStore> {
+  const now = opts.now ?? Date.now;
+  return createStore<AppStore>()((set, get) => ({
+    data: emptyState(),
+    ingest: (input) => {
+      const prev = get().data;
+      const data = ingest(prev, input);
+      if (data !== prev) set({ data });
+    },
+    applyResult: (method, params, result) => {
+      get().ingest({ type: "rpc", method, params, result, at: now() });
+    },
+    attach: (link) =>
+      link.onEvent((event) => {
+        get().ingest({ type: "event", event, at: now() });
+      }),
+  }));
+}

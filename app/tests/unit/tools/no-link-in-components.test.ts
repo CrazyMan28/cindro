@@ -1,5 +1,6 @@
 /** F08 DoD: no component calls the network directly (cindro/no-link-in-components). */
 import { RuleTester } from "eslint";
+import tseslint from "typescript-eslint";
 import { describe, it } from "vitest";
 import rule from "../../../tools/lint-rules/no-link-in-components.js";
 
@@ -7,7 +8,7 @@ RuleTester.describe = describe;
 RuleTester.it = it;
 RuleTester.itOnly = it.only;
 
-const tester = new RuleTester({ languageOptions: { ecmaVersion: 2022, sourceType: "module", parserOptions: { ecmaFeatures: { jsx: true } } } });
+const tester = new RuleTester({ languageOptions: { parser: tseslint.parser, ecmaVersion: 2022, sourceType: "module", parserOptions: { ecmaFeatures: { jsx: true } } } });
 
 tester.run("cindro/no-link-in-components", rule, {
   valid: [

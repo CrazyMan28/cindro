@@ -24,6 +24,15 @@ export const ui = {
   askCindroPrefill: (panel: string) => `Help me with ${panel}: `,
 } as const;
 
+/** The bot's one-line activity (FEATURES P.activity-status-line). */
+export const activity = {
+  thinking: "Thinking",
+  stillWorking: (elapsed: string) => `Still working · ${elapsed}`,
+  onCall: "On a call",
+  ringing: "Phone ringing",
+  done: "Done",
+} as const;
+
 /**
  * Contract A error codes in plain words (FEATURES X3, DESIGN §5): what happened, why, and the
  * one fix the user can take. `ErrorState` shows `what` / `why` / `fix`.

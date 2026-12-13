@@ -8,7 +8,7 @@ import { readCassette } from "../../tests/fake-daemon/cassette";
 import type { CoreEvent } from "../protocol/link/CoreLink";
 import { createAppStore, emptyState, ingest, type AppState, type Input } from "./ingest";
 
-const e = (x: { event: string; data: unknown }, at = 10_000): Input => ({ type: "event", event: x as CoreEvent, at });
+const e = (x: { event: string; data: unknown }, at = 10_000): Input => ({ type: "event", event: x, at });
 const run = (inputs: Input[], s: AppState = emptyState()) => inputs.reduce(ingest, s);
 const sessionEvent = (sid: string, seq: number | undefined, evBody: Record<string, unknown>, ts?: number): Input =>
   e({ event: "session.event", data: { session_id: sid, ...(seq === undefined ? {} : { seq }), ...(ts === undefined ? {} : { ts }), ev: evBody } });
@@ -79,12 +79,38 @@ describe("sessions slice", () => {
     expect(s.sessionBots).toEqual({ s_exec: "exec", s_mia: "mia" });
   });
 
-  it("plays the recorded live turn: the user line and the answer, each once", () => {
-    const frames = readCassette("api-chat-turn.json").frames.filter((f) => f.dir === "recv").map((f) => JSON.parse(f.text) as { event?: string; data?: unknown });
-    const s = run(frames.filter((f) => f.event).map((f) => e(f as { event: string; data: unknown })));
-    const sessions = Object.values(s.sessions);
-    expect(sessions.length).toBeGreaterThan(0);
-    for (const sess of sessions) expect(new Set(sess.messages.map((m) => m.seq)).size).toBe(sess.messages.length);
+  it("counts seq 0: Core numbers a session's events from 0", () => {
+    const s = run([sessionEvent("s", 0, { kind: "message", role: "user", text: "first" }, 1)]);
+    expect(s.sessions.s?.messages.map((m) => m.text)).toEqual(["first"]);
+    expect(s.sessions.s?.lastSeq).toBe(0);
+    expect(run([sessionEvent("s", 0, { kind: "message", role: "user", text: "first" }, 1)], s)).toBe(s);
+  });
+
+  it("plays the recorded live turn: every RPC result and event, the user line and the answer once each", () => {
+    const frames = readCassette("api-chat-turn.json").frames;
+    const sent = new Map<number, { method: string; params: unknown }>();
+    for (const f of frames) {
+      const m = JSON.parse(f.text) as { id?: number; method?: string; params?: unknown };
+      if (f.dir === "send" && typeof m.id === "number" && m.method) sent.set(m.id, { method: m.method, params: m.params });
+    }
+    const inputs: Input[] = [];
+    for (const f of frames.filter((x) => x.dir === "recv")) {
+      const m = JSON.parse(f.text) as { id?: number; ok?: boolean; result?: unknown; event?: string; data?: unknown };
+      if (m.event) inputs.push(e({ event: m.event, data: m.data }));
+      else if (typeof m.id === "number" && m.ok) {
+        const req = sent.get(m.id);
+        if (req) inputs.push({ type: "rpc", method: req.method, params: req.params, result: m.result, at: 1 });
+      }
+    }
+    const once = run(inputs);
+    const twice = run(inputs, once);
+    const sessions = Object.values(twice.sessions);
+    expect(sessions).toHaveLength(1);
+    const msgs = sessions[0]?.messages ?? [];
+    expect(msgs.filter((m) => m.role === "user").map((m) => m.text)).toEqual(["CASSETTE_HELLO, say hi"]);
+    expect(msgs.filter((m) => m.role === "assistant")).toHaveLength(1);
+    expect(new Set(msgs.map((m) => m.seq)).size).toBe(msgs.length);
+    expect(sessions[0]?.working).toBe(false);
   });
 });
 
@@ -153,7 +179,7 @@ describe("the app store", () => {
     const link = { onEvent: (fn: (e: CoreEvent) => void) => { fns.add(fn); return () => { fns.delete(fn); }; } };
     const store = createAppStore({ now: () => 42 });
     const off = store.getState().attach(link);
-    for (const fn of fns) fn(ev.job_running as CoreEvent);
+    for (const fn of fns) fn(ev.job_running);
     expect(store.getState().data.jobs.job_1?.state).toBe("running");
     store.getState().applyResult("bots.list", {}, { bots: [{ id: "exec", standing_session_id: "s_exec" }] });
     expect(store.getState().data.sessionBots).toEqual({ s_exec: "exec" });

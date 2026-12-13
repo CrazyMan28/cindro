@@ -5,11 +5,10 @@
  */
 import { describe, expect, it } from "vitest";
 import ev from "../../../tests/vectors/events.json";
-import type { CoreEvent } from "../../protocol/link/CoreLink";
 import { emptyState, ingest, type AppState, type Input } from "../ingest";
 import { makeActivitySelector, selectActivity, STILL_WORKING_MS } from "./activity";
 
-const e = (x: { event: string; data: unknown }, at = 10_000): Input => ({ type: "event", event: x as CoreEvent, at });
+const e = (x: { event: string; data: unknown }, at = 10_000): Input => ({ type: "event", event: x, at });
 const se = (seq: number | undefined, body: Record<string, unknown>, ts: number): Input =>
   e({ event: "session.event", data: { session_id: "s_exec", ...(seq === undefined ? {} : { seq }), ts, ev: body } }, ts);
 const bots: Input = { type: "rpc", method: "bots.list", params: {}, result: { bots: [{ id: "exec", standing_session_id: "s_exec" }, { id: "mia", standing_session_id: "s_mia" }] }, at: 0 };

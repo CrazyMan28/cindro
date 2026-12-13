@@ -41,6 +41,7 @@ export default tseslint.config(
     },
     rules: {
       "cindro/no-raw-style-values": "error",
+      "cindro/no-link-in-components": "error",
       ...reactHooks.configs.recommended.rules,
       "react-refresh/only-export-components": ["error", { allowConstantExport: true }],
     },

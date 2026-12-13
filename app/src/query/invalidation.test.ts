@@ -19,6 +19,8 @@ describe("event → query keys", () => {
     ["ui.prefs.changed", [qk.prefs()]],
     ["workspace.roots.changed", [qk.workspace()]],
     ["job.changed", [qk.jobs()]],
+    ["ui.manifest.changed", [qk.manifest()]],
+    ["tui.layout.changed", [qk.tuiLayout()]],
   ] as const)("%s", (event, keys) => {
     expect(invalidationFor(event)).toEqual(keys);
   });
@@ -28,8 +30,8 @@ describe("event → query keys", () => {
     expect(invalidationFor("space.weather")).toEqual([]);
   });
 
-  it("only names events Core sends (daemon/src broadcastAdminEvent)", () => {
-    const core = new Set(["action.updated", "approval.requested", "approval.resolved", "auth.chatgpt.login", "auth.claude.login", "auth.health", "bots.changed", "coding.changed", "coding.install", "context.compacted", "context.meter", "desktop.changed", "devices.changed", "inbox.delivered", "inbox.delivery.held", "inbox.message", "job.changed", "memory.changed", "mode.changed", "models.changed", "notes.changed", "notify.event", "onboarding.changed", "phone.call.changed", "phone.calls.settings.changed", "policy.changed", "proactive.changed", "profile.changed", "profile.test.result", "question.asked", "question.resolved", "security.configuration_applied", "ui.prefs.changed", "usage.chatgpt.limits", "workspace.changed", "workspace.conflict.detected", "workspace.folders.changed", "workspace.roots.changed"]);
+  it("only names events Core sends (daemon/src broadcastAdminEvent and direct frames)", () => {
+    const core = new Set(["action.updated", "approval.requested", "approval.resolved", "auth.chatgpt.login", "auth.claude.login", "auth.health", "bots.changed", "coding.changed", "coding.install", "context.compacted", "context.meter", "desktop.changed", "devices.changed", "inbox.delivered", "inbox.delivery.held", "inbox.message", "job.changed", "memory.changed", "mode.changed", "models.changed", "notes.changed", "notify.event", "onboarding.changed", "phone.call.changed", "phone.calls.settings.changed", "policy.changed", "proactive.changed", "profile.changed", "profile.test.result", "question.asked", "question.resolved", "security.configuration_applied", "ui.prefs.changed", "usage.chatgpt.limits", "workspace.changed", "workspace.conflict.detected", "workspace.folders.changed", "workspace.roots.changed", "ui.manifest.changed", "tui.layout.changed"]);
     for (const name of Object.keys(INVALIDATION)) expect(core.has(name), name).toBe(true);
   });
 });
@@ -52,7 +54,7 @@ describe("attachInvalidation", () => {
   it("invalidates on events and refetches everything after a reconnect, not on the first connect", async () => {
     const client = new QueryClient();
     const calls: unknown[] = [];
-    client.invalidateQueries = ((filters?: { queryKey?: unknown }) => { calls.push(filters?.queryKey ?? "all"); return Promise.resolve(); }) as QueryClient["invalidateQueries"];
+    client.invalidateQueries = ((filters?: { queryKey?: unknown }) => { calls.push(filters?.queryKey ?? "all"); return Promise.resolve(); });
     const f = fakeLink();
     const off = attachInvalidation(f.link, client);
     f.emit({ event: "devices.changed", data: {} });
