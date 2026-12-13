@@ -1623,9 +1623,10 @@ QVariantMap Bridge::pasteImage() const
 
 bool Bridge::supportsVision(const QString &brain, const QString &model) const
 {
-    // Client-side mirror of what each brain does with attachments: codex passes
-    // --image (all its models are multimodal), claude reads the file with its
-    // Read tool (all current claude models see images). The api brain builds a
+    // Client-side mirror of what each brain does with attachments: codex gets
+    // them as localImage turn input (all its models are multimodal), claude gets
+    // them inside the message as base64 image blocks (all current claude models
+    // see images; it has no Read tool in Cindro). The api brain builds a
     // vision content array for whatever model is configured, and the daemon's
     // ApiBrain never gates on model name — so most configured chat models
     // (including e.g. Ollama's llava, gpt-5.x, gemini, grok, pixtral, etc.) DO
