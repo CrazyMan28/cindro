@@ -1,7 +1,18 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyTheme } from "./applyTheme";
 import { vars } from "./theme.css";
+import { tokens } from "./tokens";
+
+const css = readFileSync(join(__dirname, "tokens.css"), "utf8");
+const defined = new Set([...css.matchAll(/^\s*--([a-z0-9-]+):/gm)].map((m) => m[1]));
+
+function leaves(o: unknown, path = "vars"): [string, unknown][] {
+  if (typeof o !== "object" || o === null) return [[path, o]];
+  return Object.entries(o).flatMap(([k, v]) => leaves(v, `${path}.${k}`));
+}
 
 describe("theme contract", () => {
   it("points every var at the generated custom property", () => {
@@ -20,6 +31,19 @@ describe("theme contract", () => {
     expect(vars.font.serif).toBe("var(--font-serif)");
     expect(vars.type.display.family).toBe("var(--type-display-family)");
     expect(vars.type.body.size).toBe("var(--type-body-size)");
+  });
+
+  it("has a duration var for every named duration, stagger included", () => {
+    expect(Object.keys(vars.duration).sort()).toEqual([...tokens.durations].sort());
+    expect(vars.duration.stagger).toBe("var(--dur-stagger)");
+  });
+
+  it("maps every vars leaf to a custom property that tokens.css defines", () => {
+    const bad = leaves(vars).filter(([, v]) => {
+      const name = typeof v === "string" ? /^var\(--([a-z0-9-]+)\)$/.exec(v)?.[1] : undefined;
+      return name === undefined || !defined.has(name);
+    });
+    expect(bad).toEqual([]);
   });
 });
 

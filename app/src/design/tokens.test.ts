@@ -42,6 +42,21 @@ describe("B+ Paper plus tokens (BRIEF §1, look.css values)", () => {
     expect(tokens.springs.big).toEqual({ stiffness: 260, damping: 30, mass: 1 });
     expect(tokens.springs.land).toEqual({ stiffness: 300, damping: 22, mass: 1 });
   });
+
+  it("names every MOTION.md timing: glow settle, peek, approve squish and the Undo hold", () => {
+    const m = tokens.motion;
+    expect([m.glowSettle, m.peek, m.approveSquish, m.undoHold]).toEqual([400, 400, 0.96, 6000]);
+    // MOTION's tap is a 120 ms tween, not a spring.
+    expect(Object.keys(tokens.springs).sort()).toEqual(["big", "card", "land"]);
+  });
+
+  it("lists its durations by name, and each one is a motion number", () => {
+    const m: Record<string, unknown> = tokens.motion;
+    for (const k of tokens.durations) expect(typeof m[k], k).toBe("number");
+    expect(tokens.durations).toContain("stagger");
+    expect(tokens.durations).toContain("undoHold");
+    for (const k of ["staggerMax", "pressScale", "approveSquish", "hoverLift", "nudge"]) expect(tokens.durations).not.toContain(k);
+  });
 });
 
 describe("contrast (WCAG 2.x)", () => {

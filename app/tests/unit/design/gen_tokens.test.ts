@@ -39,6 +39,29 @@ describe("app/design/gen_tokens.ts (the app's own token generator)", () => {
     expect(css).toContain("--type-display-family: var(--font-serif);");
   });
 
+  it("emits a --dur-* property for each named duration and for nothing else", () => {
+    const root = scratch();
+    expect(run(root).status).toBe(0);
+    const css = readFileSync(join(root, "src/design/tokens.css"), "utf8");
+    const json = JSON.parse(readFileSync(join(root, "design/tokens.json"), "utf8")) as { durations: string[] };
+    const kebab = (k: string) => k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+    const emitted = [...css.matchAll(/--dur-([a-z-]+):/g)].map((m) => m[1]);
+    expect(emitted.sort()).toEqual(json.durations.map(kebab).sort());
+    expect(css).toContain("--dur-stagger: 40ms;");
+    expect(css).not.toContain("--dur-stagger-max");
+  });
+
+  it("refuses a duration name that is not a motion number", () => {
+    const root = scratch();
+    const file = join(root, "design/tokens.json");
+    const json = JSON.parse(readFileSync(file, "utf8")) as { durations: string[] };
+    json.durations.push("ease");
+    writeFileSync(file, JSON.stringify(json));
+    const r = run(root);
+    expect(r.status).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain("ease");
+  });
+
   it("--check passes on the committed files", () => {
     const r = spawnSync("bun", [GEN, "--check"], { cwd: APP, encoding: "utf8" });
     expect(r.status, r.stdout + r.stderr).toBe(0);

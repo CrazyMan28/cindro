@@ -26,8 +26,11 @@ describe("motion (MOTION.md §2: one set of values, everywhere)", () => {
   });
 
   it("turns every move into a fade under reduced motion", () => {
-    for (const k of ["tap", "card", "big", "land", "fade"] as const) expect(reduced(motion[k])).toEqual(motion.fade);
+    for (const k of ["tap", "card", "big", "land", "fade"] as const) expect(reduced(motion[k], true)).toEqual(motion.fade);
     expect(reduced(motion.card, false)).toEqual(motion.card);
+    // The caller must say whether reduced motion is on; there is no silent default.
+    // @ts-expect-error prefersReduced is required
+    expect(() => reduced(motion.card)).not.toThrow();
   });
 
   it("reads every duration from the tokens", () => {
@@ -35,5 +38,14 @@ describe("motion (MOTION.md §2: one set of values, everywhere)", () => {
     expect(durations.hold).toBe(600);
     expect(ms("card")).toBe(220);
     expect(seconds("big")).toBeCloseTo(0.42);
+  });
+
+  it("has exactly the durations named in tokens.json, nothing more (counts and scales are not durations)", () => {
+    expect(Object.keys(durations).sort()).toEqual([...tokens.durations].sort());
+    expect(durations.stagger).toBe(40);
+    expect(ms("stagger")).toBe(40);
+    for (const k of ["staggerMax", "pressScale", "approveSquish", "hoverLift", "nudge"]) expect(durations).not.toHaveProperty(k);
+    // @ts-expect-error staggerMax is a count, not a duration
+    expect(ms("staggerMax")).toBeUndefined();
   });
 });
