@@ -713,7 +713,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     // Explicit Ask/Never rules and resource authority still apply below.
     if (mutation && !isUser && ctx.taskContextIncomplete && ctx.mode != QStringLiteral("Run Everything"))
         return make(a, ctx, "ask", "mandatory_ask",
-                    QStringLiteral("The complete trusted user request is unavailable. Ask the user to confirm the current task before changing anything."),
+                    QStringLiteral("Cindro can’t see everything you asked for, so it checks with you before changing anything"),
                     QStringLiteral("TASK-CONTEXT-INCOMPLETE"));
     // The compatibility default is discretionary approval behavior, not an
     // explicit tool/resource restriction. Run Everything replaces that default
@@ -733,7 +733,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     }
     if (ctx.mode != QStringLiteral("Run Everything") && !a.batchKey.isEmpty() && ctx.batchCounts.value(a.batchKey) >= ctx.batchLimit)
         return make(a, ctx, "ask", "mandatory_ask",
-                    QStringLiteral("This batch already did %1 actions; the rest need your OK").arg(ctx.batchLimit), QStringLiteral("BATCH"));
+                    QStringLiteral("This job already did %1 things in a row, so the rest need your OK").arg(ctx.batchLimit), QStringLiteral("BATCH"));
     for (const PolicyRule &r : ctx.rules)
         if (r.layer == QStringLiteral("ask") && ruleMatches(r, a, ctx.nowMs))
             return make(a, ctx, "ask", "mandatory_ask", r.note.isEmpty() ? QStringLiteral("You asked to approve this") : r.note, r.id);
@@ -754,7 +754,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
                     QStringLiteral("STAGE-SUPERVISED"));
     if (ctx.unattended && !ctx.standingAuthorized && !scopedTeam && !scopedNative && !scopedGrant && mutation && !isUser)
         return make(a, ctx, "ask", "mandatory_ask",
-                    QStringLiteral("Unattended job without a standing authorization: changes need your OK"),
+                    QStringLiteral("This job runs while you’re away, so changes need your OK"),
                     QStringLiteral("UNATTENDED"));
     for (const AskRule &ar : kAskRules) {
         if (!has(ar.pattern, t))
@@ -807,13 +807,13 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     if (ctx.mode == QStringLiteral("Run Everything")) {
         if (ctx.semanticRulesApplicable)
             return make(a, ctx, "ask", "mandatory_ask",
-                        QStringLiteral("A contextual security rule requires an active reviewer. Switch to Auto-review or revise the rule."),
+                        QStringLiteral("One of your rules needs the safety check, which is off, so this needs your OK"),
                         QStringLiteral("RULE-REVIEWER-REQUIRED"));
         if (a.classifierMayAllow || scopedNative || scopedTeam)
             return make(a, ctx, "allow", "mode", QStringLiteral("Run Everything: within existing resource permissions"),
                         QStringLiteral("MODE-RUN-EVERYTHING"));
         if (!routine)
-            return make(a, ctx, "ask", "mandatory_ask", QStringLiteral("Existing access to this resource must be verified before execution"),
+            return make(a, ctx, "ask", "mandatory_ask", QStringLiteral("Cindro hasn’t confirmed it already has access to this, so it asks you first"),
                         QStringLiteral("RESOURCE-UNVERIFIED"));
     }
     if (!ctx.semanticRulesApplicable) {

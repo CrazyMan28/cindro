@@ -36,12 +36,17 @@ class ApprovalWordsTest {
             assertEquals(name, case.str("title"), ApprovalWords.title(changes, case.str("status")))
             assertEquals(name, case.str("command"), ApprovalWords.command(changes))
             assertEquals(name, case.str("stdin"), ApprovalWords.stdin(changes))
-            assertEquals(name, case.str("stats"), ApprovalWords.stats(case.str("command")))
+            assertEquals(name, case.str("stats"), ApprovalWords.commandStats(changes))
             assertEquals(name, case.strings("lines"), ApprovalWords.lines(changes))
+            assertEquals(name, case.strings("lines_all"), ApprovalWords.lines(changes, all = true))
             assertEquals(name, case.strings("details"), ApprovalWords.details(changes))
             assertEquals(name, case.str("warning"), ApprovalWords.warning(changes))
             assertEquals(name, case.str("risk_shown"), ApprovalWords.risk(changes, case.str("risk")))
             assertEquals(name, case.get("fits_inline").asBoolean, ApprovalWords.fitsInline(changes))
+            assertEquals(name, case.get("cut").asBoolean, ApprovalWords.isCut(case.str("command"), expanded = false))
+            assertEquals(name, case.get("ready").asBoolean, ApprovalWords.readyToApprove(changes, codeOpen = false, detailsOpen = false))
+            assertEquals(name, case.get("ready_open").asBoolean, ApprovalWords.readyToApprove(changes, codeOpen = true, detailsOpen = true))
+            assertEquals(name, case.str("block_reason"), ApprovalWords.blockReason(changes, codeOpen = false, detailsOpen = false))
         }
     }
 
@@ -49,6 +54,8 @@ class ApprovalWordsTest {
     fun hiddenCharactersBecomeVisibleMarks() {
         assertEquals("a⟨U+009C⟩b⟨U+202E⟩c⟨U+0007⟩\n\td", ApprovalWords.sanitize("a\u009cb\u202ec\u0007\n\td"))
         assertEquals("plain", ApprovalWords.sanitize("plain"))
+        // Characters outside the BMP (tag characters) are marked by their whole code point.
+        assertEquals("x⟨U+E0041⟩⟨U+2060⟩y", ApprovalWords.sanitize("x\uDB40\uDC41\u2060y"))
     }
 
     @Test
@@ -58,15 +65,15 @@ class ApprovalWordsTest {
             """{"action_id":"act_1","status":"awaiting_approval","bot_name":"Cindro","label":"old label",
                "target":"device:3709/windows_terminal","changes":$changes}""",
         ))!!
-        assertEquals("Cindro wants to run this on yourmom (PowerShell)", record.plainTitle)
+        assertEquals("Cindro wants to run this on Work PC (PowerShell)", record.plainTitle)
         val done = ActionRecord.parse(json("""{"action_id":"act_1","status":"completed","changes":$changes}"""))!!
-        assertEquals("Ran a command on yourmom (PowerShell)", done.plainTitle)
+        assertEquals("Ran a command on Work PC (PowerShell)", done.plainTitle)
         val card = ApprovalCardEvent.from(json(
             """{"event":"approval.requested","data":{"approval_id":"ask_1","question":"q","card":{"title":"old title",
                "what":"device.execute","target":"device:3709/windows_terminal","choices":["once","task","deny"],
                "detail":$changes}}}""",
         ))!!
-        assertEquals("Cindro wants to run this on yourmom (PowerShell)", card.plainTitle)
+        assertEquals("Cindro wants to run this on Work PC (PowerShell)", card.plainTitle)
         assertEquals("Allow for this job", ApprovalCardEvent.label("task"))
         assertTrue(ApprovalWords.isRawTarget("device:3709/windows_terminal"))
         assertFalse(ApprovalWords.isRawTarget("Work archive"))
@@ -76,30 +83,28 @@ class ApprovalWordsTest {
     @Test
     fun longCodeIsNeverCutSilently() {
         val long = (1..40).joinToString("\n") { "Write-Output step$it" }
-        assertEquals(30, ApprovalWords.hiddenLines(long, expanded = false))
-        assertEquals(0, ApprovalWords.hiddenLines(long, expanded = true))
-        assertEquals(0, ApprovalWords.hiddenLines("dir", expanded = false))
-        assertEquals("continues, 30 more lines", ApprovalWords.moreLines(30))
-        assertEquals("continues, 1 more line", ApprovalWords.moreLines(1))
+        assertTrue(ApprovalWords.isCut(long, expanded = false))
+        assertFalse(ApprovalWords.isCut(long, expanded = true))
+        assertEquals(10, ApprovalWords.collapsed(long).split("\n").size)
+        assertEquals("continues, 30 more lines", ApprovalWords.more(long))
+        val line = "x".repeat(1500)
+        assertTrue(ApprovalWords.isCut(line, expanded = false))
+        assertEquals("continues, 500 more characters", ApprovalWords.more(line))
+        assertFalse(ApprovalWords.isCut("dir", expanded = false))
         // Other long text shows that it was cut, and by how much.
         assertEquals("abc… 3 more characters", ApprovalWords.clip("abcdef", 3))
         assertEquals("abc", ApprovalWords.clip("abc", 3))
     }
 
     @Test
-    fun deviceCommandsAreApprovedOnlyOnceShownInFull() {
-        val changes = cases().first().getAsJsonObject("changes").deepCopy()
-        assertTrue(ApprovalWords.readyToApprove(changes, opened = false))
-        val long = (1..40).joinToString("\n") { "Write-Output step$it" }
-        changes.addProperty("command", long)
-        assertFalse(ApprovalWords.readyToApprove(changes, opened = false))
-        assertTrue(ApprovalWords.readyToApprove(changes, opened = true))
-        // A shell call whose command cannot be shown is never approved blind.
-        changes.remove("command")
-        changes.getAsJsonObject("arguments").remove("command")
-        assertFalse(ApprovalWords.readyToApprove(changes, opened = true))
-        // Approvals that are not device calls are unaffected.
-        assertTrue(ApprovalWords.readyToApprove(null, opened = false))
+    fun aJobWorkerCardNamesTheBotThatStartedTheJob() {
+        val changes = cases().first().getAsJsonObject("changes")
+        val record = ActionRecord.parse(json(
+            """{"action_id":"act_1","status":"awaiting_approval","bot_name":"job: Hold for names","changes":$changes}""",
+        ))!!
+        assertEquals("Cindro", record.shownBotName)
+        val plain = ActionRecord.parse(json("""{"action_id":"act_2","status":"completed","bot_name":"Ledger"}"""))!!
+        assertEquals("Ledger", plain.shownBotName)
     }
 
     @Test

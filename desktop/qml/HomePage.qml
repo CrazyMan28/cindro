@@ -116,12 +116,12 @@ Item {
     readonly property var demoApprovals: [
         // A command on a shared Windows PC, with the plain words the daemon sends.
         { id: "demo-0", demoBot: { name: "Cindro", body: "blob", colour: "#f4f4f5" }, at: Date.now() - 2 * 60000, waiting: false, card: {
-          title: "Cindro wants to run this on yourmom (PowerShell)", risk: "medium", what: "device.execute",
-          why: "You set this bot to ask you before each use of this device.", target: "device:3709f1c2/windows_terminal",
+          title: "Cindro wants to run this on Work PC (PowerShell)", risk: "medium", what: "device.execute",
+          why: "This bot is set to ask you before each use of this device.", target: "device:3709f1c2/windows_terminal",
           choices: ["once", "deny"], detail: { device: "3709f1c2", environment: "windows_terminal", tool: "shell_run",
-            bot_name: "Cindro", device_name: "yourmom", place: "PowerShell",
-            plain_title: "Cindro wants to run this on yourmom (PowerShell)",
-            plain_action: "Run a command on yourmom (PowerShell)", plain_done: "Ran a command on yourmom (PowerShell)",
+            bot_name: "Cindro", device_name: "Work PC", place: "PowerShell",
+            plain_title: "Cindro wants to run this on Work PC (PowerShell)",
+            plain_action: "Run a command on Work PC (PowerShell)", plain_done: "Ran a command on Work PC (PowerShell)",
             command: "Get-ChildItem $env:TEMP -Filter *.log |\n  Where-Object LastWriteTime -lt (Get-Date).AddDays(-7) |\n  Remove-Item",
             arguments: { shell: "powershell", cwd: "C:\\Users\\me", elevated: false, timeout_s: 60,
               command: "Get-ChildItem $env:TEMP -Filter *.log |\n  Where-Object LastWriteTime -lt (Get-Date).AddDays(-7) |\n  Remove-Item" } } } },

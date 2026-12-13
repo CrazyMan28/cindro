@@ -40,15 +40,22 @@ Item {
     readonly property string plainTitle: ApprovalText.title(changes, wordsStatus)
     readonly property string command: ApprovalText.command(changes)
     readonly property string stdin: ApprovalText.stdin(changes)
-    readonly property var argumentLines: ApprovalText.lines(changes)
+    readonly property var argumentLines: ApprovalText.lines(changes, false)
     readonly property var detailLines: ApprovalText.details(changes)
     readonly property string hiddenWarning: ApprovalText.warning(changes)
     readonly property string risk: ApprovalText.risk(changes, record.risk || c.risk || ask.risk || (managed ? "" : "medium"))
-    readonly property string botName: ApprovalText.oneLine(record.bot_name || changes.bot_name || bot.name || "") || qsTr("A bot")
+    // A device call names the bot whose permission it uses (for a job, the bot
+    // that started it), not the job's worker.
+    readonly property string botName: ApprovalText.botName(changes, record.bot_name || bot.name || "") || qsTr("A bot")
     readonly property string plainTarget: (isDevice || ApprovalText.isRawTarget(target)) ? "" : ApprovalText.oneLine(target)
     readonly property string proposal: ApprovalText.sanitize((record.changes || {}).text || (c.detail || {}).text || "")
-    // Nothing is approved unseen: a long command or input must be opened in full first.
-    readonly property bool codeCut: commandBox.cut || stdinBox.cut
+    // Nothing is approved unseen: Allow waits until a long command or input was
+    // opened in full and settings past the face were seen in Details, and stays
+    // off when part of the command can't be shown. blockReason says why.
+    property bool detailsSeen: false
+    readonly property string blockReason: ApprovalText.blockReason(changes, !commandBox.cut && !stdinBox.cut, detailsSeen)
+    readonly property bool ready: blockReason === ""
+    onChangesChanged: detailsSeen = false
     property double now: Date.now()
     readonly property string outcome: (typeof record.error === "string" ? record.error
         : (record.error || {}).message) || record.result_summary || (!managed ? ask.actionError || "" : "")
@@ -75,7 +82,10 @@ Item {
     }
     property string responseMessage: ""
     property bool recoveryPin: false
-    onOpenChanged: if (open && !managed && c.action_id) bridge.inspectAction(c.action_id)
+    onOpenChanged: {
+        if (open) detailsSeen = true
+        if (open && !managed && c.action_id) bridge.inspectAction(c.action_id)
+    }
 
     implicitHeight: col.implicitHeight + 28
     implicitWidth: 420
@@ -282,6 +292,7 @@ Item {
             Layout.fillWidth: true
             caption: qsTr("Command")
             code: card.command
+            stats: ApprovalText.commandStats(card.changes)
         }
         CommandBox {
             id: stdinBox
@@ -289,6 +300,7 @@ Item {
             Layout.fillWidth: true
             caption: qsTr("Input")
             code: card.stdin
+            stats: ApprovalText.stdinStats(card.changes)
         }
         ColumnLayout {
             Layout.fillWidth: true
@@ -308,7 +320,7 @@ Item {
         Text {
             Layout.fillWidth: true
             visible: !!card.taskSummary
-            text: qsTr("For your task: %1").arg(card.taskSummary)
+            text: qsTr("For your job: %1").arg(card.taskSummary)
             textFormat: Text.PlainText
             color: Tokens.mut; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
         }
@@ -410,7 +422,7 @@ Item {
                 visible: card.canRespond
                 small: true; variant: "amber"; icon: "fingerprint"
                 text: card.waiting ? qsTr("Resend to phone") : qsTr("Allow once")
-                enabledBtn: !card.codeCut
+                enabledBtn: card.ready
                 onClicked: card.decide("once")
             }
             Btn {
@@ -418,14 +430,14 @@ Item {
                 visible: card.canRespond && !card.waiting && card.risk !== "high" && card.choices.includes("task")
                 // A task grant covers this job only (and ends within a day).
                 small: true; text: qsTr("Allow for this job")
-                enabledBtn: !card.codeCut
+                enabledBtn: card.ready
                 onClicked: card.decide("task")
             }
             Btn {
                 objectName: "approvalReusable"
                 visible: card.canRespond && !card.waiting && card.risk !== "high" && card.choices.includes("standing")
                 small: true; text: qsTr("Reusable permission…")
-                enabledBtn: !card.codeCut
+                enabledBtn: card.ready
                 onClicked: reusablePermission.open()
             }
             Btn {
@@ -452,6 +464,14 @@ Item {
                 small: true; variant: "ghost"; text: card.open ? qsTr("Hide details") : qsTr("Details")
                 onClicked: card.open = !card.open
             }
+        }
+        Text {
+            objectName: "approvalBlockReason"
+            Layout.fillWidth: true
+            visible: card.canRespond && !card.ready
+            text: card.blockReason
+            textFormat: Text.PlainText
+            color: Tokens.amber; font.family: Theme.fontSans; font.pixelSize: 12; wrapMode: Text.Wrap
         }
         Text {
             Layout.fillWidth: true
@@ -498,7 +518,7 @@ Item {
                 Btn {
                     objectName: "approveReusablePermission"
                     text: qsTr("Approve reusable permission"); variant: "pri"
-                    enabledBtn: card.canRespond && !card.waiting && card.choices.includes("standing")
+                    enabledBtn: card.canRespond && card.ready && !card.waiting && card.choices.includes("standing")
                     onClicked: { reusablePermission.close(); card.decide("standing") }
                 }
             }

@@ -182,6 +182,24 @@ int main()
         check(!tpm.consume(fresh.code), "a fresh valid code is refused while in cooldown");
     }
 
+    // Device names drop the same invisible characters the approval cards mark
+    // (desktop ApprovalText.js / Android ApprovalWords.kt), so a name can't hide
+    // text or look like another device. U+2065 is unassigned but sits in the
+    // invisible-operator block the cards treat as hidden.
+    {
+        const char32_t hiddenSamples[] = {0x0000, 0x0007, 0x009C, 0x00AD, 0x034F, 0x0600, 0x061C, 0x115F, 0x180B,
+                                          0x200B, 0x202E, 0x2028, 0x2060, 0x2065, 0x206F, 0x3164, 0xFE0F, 0xFEFF,
+                                          0xFFA0, 0xFFF9, 0xE0001, 0xE0041, 0xE0100};
+        for (const char32_t c : hiddenSamples) {
+            const QString name = QStringLiteral("Desk") + QString::fromUcs4(&c, 1) + QStringLiteral("Top");
+            check(jarvis::DeviceRegistry::plainName(name) == QStringLiteral("DeskTop"),
+                  qPrintable(QStringLiteral("device name drops hidden U+%1").arg(quint32(c), 4, 16, QLatin1Char('0'))));
+        }
+        const char32_t shownSamples[] = {U'A', 0x00E9, 0x4E2D, 0x1F600};
+        for (const char32_t c : shownSamples)
+            check(!jarvis::DeviceRegistry::isHiddenCharacter(c), "ordinary letters and emoji stay in device names");
+    }
+
     if (g_failures == 0) {
         std::fprintf(stderr, "\nPASS device_registry_test\n");
         return 0;

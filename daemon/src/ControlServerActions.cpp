@@ -169,6 +169,10 @@ Response ControlServer::requestNativeAction(const SessionRow &row, const QString
         a.details.insert(QStringLiteral("parent_bot_name"), parentName);
         a.details.insert(QStringLiteral("bot_name"), QStringLiteral("Worker %1 for %2").arg(workerName, parentName));
     }
+    // A device call names the bot whose grants authorise it (for a job, the bot
+    // that started the job): the card and the record say the same name.
+    if (canonical.target.startsWith(QStringLiteral("device:")) && changes.contains(QStringLiteral("bot_name")))
+        a.details.insert(QStringLiteral("bot_name"), changes.value(QStringLiteral("bot_name")));
 
     QString targetLabel;
     if (canonical.target.startsWith(QStringLiteral("bot:"))) {

@@ -181,6 +181,27 @@ so upgrading Core cannot replay their effects. The scoped `permissions_list`
 tool reports the calling bot's active standing grants. Paired apps can inspect
 active task scopes using `intent.active`.
 
+**Device-call approval cards.** For a call on a paired device, the action's
+`changes` (in `action.updated`/`action.list`, and the card's `detail` in
+`approval.requested`) carries plain words for every client to show:
+`plain_title` ("Cindro wants to run this on Work PC (PowerShell)"),
+`plain_action` and `plain_done` (the same action as a request and after it ran),
+`bot_name` (the bot whose grants authorise the call; for a job worker this is
+the bot that started the job), `device_name` (with hidden characters removed;
+a name shared with another device gets a short id), `place` ("PowerShell", or
+"PowerShell, as administrator" for an elevated run) and `command` (the exact
+command, or the text typed into a running one). A card for typing into or
+stopping a running command names that command in its title, never its job id. The ids stay next to them for Details: `device`,
+`environment`, `tool`, `arguments`. `label` is the same as `plain_title`.
+Core refuses a device call that would need redacting (a secret-named setting
+or a credential in its command, input or arguments) with `credential_refused`.
+That way Allow can never approve a value the card hides. Clients mark invisible
+characters as ⟨U+XXXX⟩ and keep Allow off until all of the command can be seen:
+a long command is opened in full, settings beyond the first 8 are seen in
+Details, and nothing is hidden. They also say why Allow is off. The desktop
+(`desktop/qml/ApprovalText.js`) and Android (`ApprovalWords.kt`) are tested
+against the shared fixture `design/approval-words.json`.
+
 ### Auto mode
 
 Core applies hard restrictions, explicit user review requirements and current

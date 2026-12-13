@@ -34,6 +34,12 @@ data class ActionRecord(
     /** The title a person reads: plain words for device calls, the daemon's label otherwise. */
     val plainTitle: String get() = ApprovalWords.title(changeDetail, status).ifEmpty { label }
 
+    /**
+     * The bot a person reads: for a device call, the bot whose permission it uses
+     * (for a job, the bot that started it, not the job's worker); "A bot" if unknown.
+     */
+    val shownBotName: String get() = ApprovalWords.botName(changeDetail, botName)
+
     val stateLabel: String get() = when (status) {
         "requested" -> "Requested"
         "evaluating_policy" -> "Checking permissions"

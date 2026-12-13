@@ -105,13 +105,16 @@ internal fun ActionHistoryCard(
 /**
  * Plain-text context shared by history, approval review and the conversation.
  * [codeOpen] says whether a long command was opened in full ([onOpenCode]);
- * the caller keeps Allow off until then (ApprovalWords.readyToApprove).
+ * the caller keeps Allow off until then (ApprovalWords.readyToApprove). With
+ * [allLines] (Details open, or a full review screen) every argument is listed,
+ * not only the first 8.
  */
 @Composable
 internal fun ActionContext(
     action: ActionRecord,
     expanded: Boolean = false,
     codeOpen: Boolean = false,
+    allLines: Boolean = expanded,
     onOpenCode: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -122,7 +125,8 @@ internal fun ActionContext(
     val changes = action.changeDetail
     val device = ApprovalWords.isDeviceAction(changes)
     // The bot is named once: not again here when the title already starts with it.
-    val bot = ApprovalWords.botName(action.botName).takeUnless { device && action.plainTitle.startsWith("$it ") }.orEmpty()
+    // A job's worker is named by the bot that started the job (shownBotName).
+    val bot = action.shownBotName.takeUnless { device && action.plainTitle.startsWith("$it ") }.orEmpty()
     val risk = ApprovalWords.risk(changes, action.risk)
     val identity = listOf(bot, action.createdAt?.let(::dateTime).orEmpty(), risk.takeIf { it.isNotBlank() }
         ?.let { "$it risk" }.orEmpty()).filter(String::isNotBlank).joinToString(" · ")
@@ -144,9 +148,9 @@ internal fun ActionContext(
     val warning = ApprovalWords.warning(changes)
     if (warning.isNotEmpty())
         Text(warning, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = JarvisPalette.Error)
-    CommandBlock(ApprovalWords.command(changes), "Command", codeOpen, onOpenCode)
-    CommandBlock(ApprovalWords.stdin(changes), "Input", codeOpen, onOpenCode)
-    ApprovalWords.lines(changes).forEach {
+    CommandBlock(ApprovalWords.command(changes), "Command", ApprovalWords.commandStats(changes), codeOpen, onOpenCode)
+    CommandBlock(ApprovalWords.stdin(changes), "Input", ApprovalWords.stdinStats(changes), codeOpen, onOpenCode)
+    ApprovalWords.lines(changes, all = allLines).forEach {
         Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
     }
     if (expanded && !(waiting && (!device || action.decisionSource == "fail_closed")) && action.decisionLabel.isNotBlank())

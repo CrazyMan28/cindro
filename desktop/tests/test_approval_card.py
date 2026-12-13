@@ -100,8 +100,8 @@ def remote_record(change, choices=("once", "deny"), status="awaiting_approval", 
               "task_id": "task_5521", "tool": "remote__" + change.get("tool", "shell_run"), "operation": "device.execute",
               "continuation": "wait", "status": status, "created_at": NOW, "expires_at": NOW + 600000,
               "approval_required": True, "can_cancel": True, "label": change.get("plain_title", "Use shell run"),
-              "reason": reason or "You set this bot to ask you before each use of this device.", "risk": "medium",
-              "target": target, "target_label": "yourmom (PowerShell)", "bot_name": "Cindro",
+              "reason": reason or "This bot is set to ask you before each use of this device.", "risk": "medium",
+              "target": target, "target_label": "Work PC (PowerShell)", "bot_name": change.get("bot_name", "Cindro"),
               "decision_source": "mandatory_ask", "changes": change}
     card = {"title": record["label"], "risk": "medium", "choices": list(choices), "continuation": "wait",
             "target": target, "what": "device.execute", "rule_ids": ["GRANT-ASK"], "hash": "9a8b7c6d5e",
@@ -218,12 +218,17 @@ def test_words_match_the_shared_fixture(words, name):
     assert words("title", changes, case["status"]) == case["title"]
     assert words("command", changes) == case["command"]
     assert words("stdin", changes) == case["stdin"]
-    assert words("stats", case["command"]) == case["stats"]
+    assert words("commandStats", changes) == case["stats"]
     assert words("lines", changes) == case["lines"]
+    assert words("lines", changes, True) == case["lines_all"]
     assert words("details", changes) == case["details"]
     assert words("warning", changes) == case["warning"]
     assert words("risk", changes, case["risk"]) == case["risk_shown"]
     assert words("fitsInline", changes) == case["fits_inline"]
+    assert words("isCut", case["command"], False) == case["cut"]
+    assert words("readyToApprove", changes, False, False) == case["ready"]
+    assert words("readyToApprove", changes, True, True) == case["ready_open"]
+    assert words("blockReason", changes, False, False) == case["block_reason"]
 
 
 # ---------------------------------------------------------------- the card
@@ -239,7 +244,7 @@ def test_remote_command_reads_in_plain_words(app, tmp_path, detailed):
     assert _named(card, "approvalStdin").property("code") == case["stdin"]  # in full, never cut
     for line in case["lines"]:
         assert line in shown, (line, shown)
-    assert "You set this bot to ask you before each use of this device." in shown
+    assert "This bot is set to ask you before each use of this device." in shown
     assert "Allow once allows only this one command." in shown
     assert "Expires in 10 min" in shown
     assert shown.count("Cindro") == 1, shown  # named once, in the title
@@ -282,6 +287,61 @@ def test_long_command_is_never_cut_silently(app, tmp_path):
     _close(view)
 
 
+def test_long_single_line_is_never_cut_silently(app, tmp_path):
+    case = CASES["a long command must be opened before it is allowed"]
+    record, ask = remote_record(case["changes"])
+    view, card = _load(tmp_path, ask, [record])
+    shown = _shown_text(card)
+    assert case["stats"] in shown and "continues," in shown
+    assert case["block_reason"] in shown  # says why Allow is off
+    once = _named(card, "approvalOnce")
+    assert not once.property("enabledBtn")
+    _capture(view, "approval_long_line.png")
+    _click(view, _named(card, "approvalCommandMore"))
+    shown = _shown_text(card)
+    assert case["command"] in shown and case["block_reason"] not in shown
+    assert once.property("enabledBtn")
+    _close(view)
+
+
+@pytest.mark.parametrize("name", ["a part an older daemon hid can't be allowed",
+                                  "a shell call whose command can't be shown can't be allowed"])
+def test_a_command_the_card_cannot_show_cannot_be_allowed(app, tmp_path, name):
+    case = CASES[name]
+    record, ask = remote_record(case["changes"])
+    view, card = _load(tmp_path, ask, [record])
+    shown = _shown_text(card)
+    assert case["block_reason"] in shown
+    once = _named(card, "approvalOnce")
+    assert not once.property("enabledBtn")
+    _click(view, once)
+    _click(view, _named(card, "approvalDetails"))
+    assert not once.property("enabledBtn")
+    assert view.bridge.decisions == []
+    _close(view)
+
+
+def test_typing_into_a_running_command_shows_no_job_id(app, tmp_path):
+    case = CASES["typing into a running command names it, not its job id"]
+    record, ask = remote_record(case["changes"])
+    view, card = _load(tmp_path, ask, [record])
+    shown = _shown_text(card)
+    assert case["title"] in shown and "job_" not in shown
+    _click(view, _named(card, "approvalDetails"))
+    assert "job_id = job_0123456789abcdef" in _shown_text(card)
+    _close(view)
+
+
+def test_a_job_worker_card_names_the_bot_that_started_the_job_once(app, tmp_path):
+    case = CASES["shell command waiting for approval"]
+    record, ask = remote_record(case["changes"])
+    record["bot_name"] = "job: Hold for names"  # what an older daemon stored for a job's worker
+    view, card = _load(tmp_path, ask, [record])
+    shown = _shown_text(card)
+    assert "job:" not in shown and shown.count("Cindro") == 1, shown
+    _close(view)
+
+
 def test_hidden_characters_are_shown_and_flagged(app, tmp_path):
     case = CASES["hidden characters become visible"]
     record, ask = remote_record(case["changes"])
@@ -289,8 +349,17 @@ def test_hidden_characters_are_shown_and_flagged(app, tmp_path):
     shown = _shown_text(card)
     assert case["title"] in shown and case["command"] in shown
     assert "This command has hidden characters" in shown
-    for hidden in ("\u009c", "\u202e", "\u200b"):
+    for hidden in ("\u009c", "\u202e", "\u200b", "\u2060", "\U000e0041", "\u00ad"):
         assert hidden not in shown
+    _close(view)
+
+
+def test_a_windows_line_ending_is_not_a_warning(app, tmp_path):
+    case = CASES["a Windows line ending is just a new line"]
+    record, ask = remote_record(case["changes"])
+    view, card = _load(tmp_path, ask, [record])
+    shown = _shown_text(card)
+    assert case["stats"] in shown and "hidden" not in shown and "U+000D" not in shown
     _close(view)
 
 
@@ -304,18 +373,23 @@ def test_elevated_command_is_high_risk(app, tmp_path):
 
 
 def test_other_device_tools_list_their_arguments(app, tmp_path):
-    case = CASES["another device tool lists its arguments, never JSON"]
+    case = CASES["another device tool lists every argument, never JSON"]
     record, ask = remote_record(case["changes"], choices=("once", "task", "deny"))
     view, card = _load(tmp_path, ask, [record])
     shown = _shown_text(card)
     assert case["title"] in shown
     for line in case["lines"]:
         assert line in shown, (line, shown)
-    assert "allows only this one command" not in shown
+    assert "allows only this one command" not in shown and "[object Object]" not in shown
     for internal in FORBIDDEN:
         assert internal not in shown, (internal, shown)
+    # Some settings are only in Details: Allow waits until Details was opened, and says so.
+    assert case["block_reason"] in shown
     task = _named(card, "approvalTask")
     assert task.isVisible() and task.property("text") == "Allow for this job"
+    assert not task.property("enabledBtn")
+    _click(view, _named(card, "approvalDetails"))
+    assert task.property("enabledBtn") and case["block_reason"] not in _shown_text(card)
     _click(view, task)
     assert view.bridge.decisions == [("ask_77ab01cd", "task", "")]
     _close(view)
@@ -349,7 +423,7 @@ def test_past_actions_read_in_the_past_tense(app, tmp_path):
     record, ask = remote_record(case["changes"], status="completed")
     view, card = _load(tmp_path, ask, [record])
     shown = _shown_text(card)
-    assert "Ran a command on yourmom (PowerShell)" in shown and "wants to" not in shown
+    assert "Ran a command on Work PC (PowerShell)" in shown and "wants to" not in shown
     _close(view)
 
 
@@ -363,10 +437,10 @@ def test_reviewer_verdict_stays_on_the_card(app, tmp_path):
 
 def test_a_bot_named_admin_keeps_its_name(app, tmp_path):
     change = copy.deepcopy(CASES["shell command waiting for approval"]["changes"])
-    change["plain_title"] = "admin wants to run this on yourmom (PowerShell)"
+    change["plain_title"] = "admin wants to run this on Work PC (PowerShell)"
     record, ask = remote_record(change)
     view, card = _load(tmp_path, ask, [record])
-    assert "admin wants to run this on yourmom (PowerShell)" in _shown_text(card)
+    assert "admin wants to run this on Work PC (PowerShell)" in _shown_text(card)
     _close(view)
 
 

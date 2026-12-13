@@ -856,9 +856,11 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                 val words = com.cindro.app.protocol.ApprovalWords
                 val device = words.isDeviceAction(card.detail)
                 Text(card.plainTitle, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                // A device card always says how risky it is, like the desktop and the history.
                 val risk = words.risk(card.detail, card.risk)
-                if (device && risk == "high")
-                    Text("high risk", color = JarvisPalette.Error, style = MaterialTheme.typography.labelLarge)
+                if (device && risk.isNotBlank())
+                    Text("$risk risk", color = if (risk == "high") JarvisPalette.Error else JarvisPalette.TextSecondary,
+                        style = MaterialTheme.typography.labelLarge)
                 if (card.why.isNotBlank()) {
                     Text(card.why, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
                 }
@@ -868,9 +870,11 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                 if (warning.isNotEmpty())
                     Text(warning, color = JarvisPalette.Error, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(6.dp))
-                com.cindro.app.ui.design.CommandBlock(words.command(card.detail), "Command", codeOpen, { codeOpen = true })
-                com.cindro.app.ui.design.CommandBlock(words.stdin(card.detail), "Input", codeOpen, { codeOpen = true })
-                words.lines(card.detail).forEach {
+                com.cindro.app.ui.design.CommandBlock(words.command(card.detail), "Command", words.commandStats(card.detail),
+                    codeOpen, { codeOpen = true })
+                com.cindro.app.ui.design.CommandBlock(words.stdin(card.detail), "Input", words.stdinStats(card.detail),
+                    codeOpen, { codeOpen = true })
+                words.lines(card.detail, all = showDetails).forEach {
                     Text(it, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
                 }
                 if (showDetails) {
@@ -921,7 +925,11 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                 }
                 Text(status, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelLarge)
             } else if (pending && card != null) {
-                val ready = com.cindro.app.protocol.ApprovalWords.readyToApprove(action?.changeDetail ?: card.detail, codeOpen)
+                // Allow waits until all of it was seen (long code opened, every setting
+                // in Details), and stays off when part of it can't be shown; says why.
+                val blockReason = com.cindro.app.protocol.ApprovalWords.blockReason(
+                    action?.changeDetail ?: card.detail, codeOpen, detailsOpen = showDetails)
+                val ready = blockReason.isEmpty()
                 androidx.compose.foundation.layout.FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -942,6 +950,7 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                         }
                     }
                 }
+                if (!ready) Text(blockReason, color = JarvisPalette.Warning, style = MaterialTheme.typography.labelSmall)
                 if ("once" in card.choices && com.cindro.app.protocol.ApprovalWords.command(action?.changeDetail ?: card.detail).isNotEmpty())
                     Text("Allow once allows only this one command.", color = JarvisPalette.TextSecondary,
                         style = MaterialTheme.typography.labelSmall)

@@ -286,7 +286,7 @@ object JarvisNotifier {
                 putExtra(com.cindro.app.approvals.ApprovalActivity.EXTRA_APPROVAL_ID, c.approvalId)
                 putExtra(com.cindro.app.approvals.ApprovalActivity.EXTRA_SESSION_ID, c.sessionId.orEmpty())
             }, flags)
-        // A device call: the plain title ("Cindro wants to run this on yourmom
+        // A device call: the plain title ("Cindro wants to run this on Work PC
         // (PowerShell)") and, expanded, the exact command it would run.
         val device = com.cindro.app.protocol.ApprovalWords.isDeviceAction(c.detail)
         val command = com.cindro.app.protocol.ApprovalWords.command(c.detail)

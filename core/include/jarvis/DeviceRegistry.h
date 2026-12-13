@@ -104,6 +104,8 @@ public:
     // bidi override) or line-separator characters, which could hide or reorder
     // what an approval card shows. Applied when a device is paired.
     static QString plainName(const QString &name);
+    // Whether a code point is invisible or reorders text (see plainName).
+    static bool isHiddenCharacter(char32_t c);
 
     QString lastError() const { return m_lastError; }
 

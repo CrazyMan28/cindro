@@ -139,11 +139,13 @@ class ApprovalActivity : FragmentActivity() {
             val scopeChoice = selectedScope.takeIf { it in choices } ?: choices.firstOrNull()
             val canRespond = connected && pending != null &&
                 (action == null || action.status == "awaiting_approval")
-            // A device call is approved only once its command can be read in full
-            // here (from the action record, or from the approval itself).
+            // A device call is approved only once all of it can be read here (from the
+            // action record, or from the approval itself). This screen lists every
+            // setting, so only a long command has to be opened first.
             val changes = action?.changeDetail ?: pending?.detail
             val device = ApprovalWords.isDeviceAction(changes)
-            val ready = ApprovalWords.readyToApprove(changes, codeOpen)
+            val blockReason = ApprovalWords.blockReason(changes, codeOpen, detailsOpen = true)
+            val ready = blockReason.isEmpty()
                 val hideResolvedDetails = !canRespond &&
                     getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
             Surface(Modifier.fillMaxSize()) {
@@ -168,7 +170,7 @@ class ApprovalActivity : FragmentActivity() {
                     Spacer(Modifier.height(8.dp))
                     Text(action?.plainTitle ?: pending?.plainTitle ?: title, style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(8.dp))
-                    if (!hideResolvedDetails && action != null) ActionContext(action, detailsOpen, codeOpen) { codeOpen = true }
+                    if (!hideResolvedDetails && action != null) ActionContext(action, detailsOpen, codeOpen, allLines = true) { codeOpen = true }
                     else if (!hideResolvedDetails && device) {
                         // No action record yet: the approval's own detail has the same words.
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -177,15 +179,17 @@ class ApprovalActivity : FragmentActivity() {
                             }
                             val warning = ApprovalWords.warning(changes)
                             if (warning.isNotEmpty()) Text(warning, style = MaterialTheme.typography.bodyMedium, color = JarvisPalette.Error)
-                            CommandBlock(ApprovalWords.command(changes), "Command", codeOpen, { codeOpen = true })
-                            CommandBlock(ApprovalWords.stdin(changes), "Input", codeOpen, { codeOpen = true })
-                            ApprovalWords.lines(changes).forEach {
+                            CommandBlock(ApprovalWords.command(changes), "Command", ApprovalWords.commandStats(changes),
+                                codeOpen, { codeOpen = true })
+                            CommandBlock(ApprovalWords.stdin(changes), "Input", ApprovalWords.stdinStats(changes),
+                                codeOpen, { codeOpen = true })
+                            ApprovalWords.lines(changes, all = true).forEach {
                                 Text(it, style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
                             }
                         }
                     } else if (!hideResolvedDetails && command.isNotBlank()) {
                         // Opened from a notification before the approval loaded: the command it carried.
-                        CommandBlock(command, "Command", codeOpen, { codeOpen = true })
+                        CommandBlock(command, "Command", ApprovalWords.stats(command), codeOpen, { codeOpen = true })
                     } else if (!hideResolvedDetails && body.isNotBlank()) Text(body, style = MaterialTheme.typography.bodyMedium)
                     if (!hideResolvedDetails && actionDetails.isNotBlank()) {
                         TextButton(onClick = { detailsOpen = !detailsOpen }) {
@@ -248,10 +252,9 @@ class ApprovalActivity : FragmentActivity() {
                                     } finally { busy = false }
                                 }
                             }) { Text("Approve with fingerprint") }
+                            // Says why Approve is off, in the same words as every other card.
                             if (!ready) Text(
-                                if (device && ApprovalWords.expectsCommand(changes) && ApprovalWords.command(changes).isEmpty())
-                                    "The command could not be shown, so it can't be approved here."
-                                else "Open the whole command above to approve it.",
+                                blockReason,
                                 style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary,
                             )
                         } else {

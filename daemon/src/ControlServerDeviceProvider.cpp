@@ -131,21 +131,24 @@ struct RemoteActionWords {
 };
 
 RemoteActionWords remoteActionWords(const QString &tool, const QString &botName, const QString &deviceName,
-                                    const QString &place)
+                                    const QString &place, const QString &jobCommand = {})
 {
+    // A running command is named by its first line when Core knows it.
+    const QString running = jobCommand.isEmpty() ? QStringLiteral("the running command")
+                                                 : QStringLiteral("“%1”").arg(jobCommand);
     QString want, action, done;
     if (tool == QStringLiteral("shell_run") || tool == QStringLiteral("shell_start")) {
         want = QStringLiteral("run this");
         action = QStringLiteral("Run a command");
         done = QStringLiteral("Ran a command");
     } else if (tool == QStringLiteral("shell_input")) {
-        want = QStringLiteral("type into a running command");
-        action = QStringLiteral("Type into a running command");
-        done = QStringLiteral("Typed into a running command");
+        want = QStringLiteral("type into ") + running;
+        action = QStringLiteral("Type into ") + running;
+        done = QStringLiteral("Typed into ") + running;
     } else if (tool == QStringLiteral("shell_cancel")) {
-        want = QStringLiteral("stop a running command");
-        action = QStringLiteral("Stop a running command");
-        done = QStringLiteral("Stopped a running command");
+        want = QStringLiteral("stop ") + running;
+        action = QStringLiteral("Stop ") + running;
+        done = QStringLiteral("Stopped ") + running;
     } else {
         const QString words = QString(tool).replace(QLatin1Char('_'), QLatin1Char(' '));
         want = QStringLiteral("use “%1”").arg(words);
@@ -1360,7 +1363,12 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
     if ((!execution && currentTask.isEmpty()) || (execution && !currentTask.isEmpty() && execution->taskId != currentTask))
         return remoteError("authorization_changed", "This device operation requires the original task to remain active.");
     const auto supplied = QString::fromUtf8(QJsonDocument(args.value(QStringLiteral("arguments")).toObject()).toJson(QJsonDocument::Compact));
-    if (Redactor::redact(supplied) != supplied || MemoryStore::looksLikeCredential(supplied))
+    // The approval card shows the arguments as redacted for display; if that
+    // would hide anything (a secret-looking value, or a secret-named key such as
+    // env API_TOKEN), refuse instead, so Allow never binds text the user can't read.
+    const QJsonObject suppliedArguments = args.value(QStringLiteral("arguments")).toObject();
+    if (Redactor::redact(supplied) != supplied || MemoryStore::looksLikeCredential(supplied) ||
+        redactNativeToolResult(suppliedArguments) != suppliedArguments)
         return remoteError("credential_refused", "Remote device arguments cannot contain credentials.");
     auto action = nativeToolAction(row, operationName, args);
     action.target = QStringLiteral("device:") + id + QLatin1Char('/') + environmentId;
@@ -1395,8 +1403,13 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         decision.decision = QStringLiteral("ask");
         decision.layer = QStringLiteral("mandatory_ask");
         decision.ruleIds = {QStringLiteral("GRANT-ASK")};
-        decision.reason = QStringLiteral("You set this bot to ask you before each use of this device.");
+        decision.reason = QStringLiteral("This bot is set to ask you before each use of this device.");
     }
+    // Without a working safety check every device call asks. The card says so in
+    // plain words; the technical cause (no judge set up, laptop offline, …)
+    // stays on the Security page, where the user can fix it.
+    else if (decision.decision == QStringLiteral("ask") && decision.layer == QStringLiteral("fail_closed"))
+        decision.reason = QStringLiteral("Cindro’s safety check isn’t available right now, so it asks you first.");
     if (reviewPending && !execution) {
         auto operation = action;
         operation.tool = desktopPolicyName(tool);
@@ -1418,23 +1431,42 @@ Response ControlServer::callRemoteDevice(const SessionRow &row, const QString &t
         // Names are stripped of hidden characters (older pairings and bot names
         // never were), and a device that shares its name with another paired
         // device gets a short id so the user knows which one is meant.
-        QString deviceName = Redactor::redact(DeviceRegistry::plainName(device->name)).left(80);
+        // The comparison uses the names as shown, so two that look the same get told apart.
+        const auto shownName = [](const QString &name) { return Redactor::redact(DeviceRegistry::plainName(name)).left(80); };
+        QString deviceName = shownName(device->name);
         const auto devices = m_deviceReg.list();
         if (std::any_of(devices.cbegin(), devices.cend(), [&](const DeviceRow &other) {
                 return other.id != id && other.role == QStringLiteral("provider") &&
-                    DeviceRegistry::plainName(other.name).compare(DeviceRegistry::plainName(device->name), Qt::CaseInsensitive) == 0;
+                    shownName(other.name).compare(deviceName, Qt::CaseInsensitive) == 0;
             }))
             deviceName += QStringLiteral(" · ") + id.left(6);
-        const QString place = environmentPlace(environmentId, args.value(QStringLiteral("arguments")).toObject());
-        auto bot = m_team.bot(nativeCompanionId(row));
-        // A job's worker is an internal helper ("job: <title>"); the user knows
-        // the bot that started the job, so the card names that one.
-        if (bot && bot->kind == QStringLiteral("worker") && !bot->parentId.isEmpty())
-            if (const auto parent = m_team.bot(bot->parentId))
-                bot = parent;
+        QString place = environmentPlace(environmentId, args.value(QStringLiteral("arguments")).toObject());
+        // Typing into or stopping a running command: name that command (and its
+        // shell) from the call that started it, never its job id.
+        QString jobCommand;
+        if (tool == QStringLiteral("shell_input") || tool == QStringLiteral("shell_cancel")) {
+            const QString jobId = args.value(QStringLiteral("arguments")).toObject().value(QStringLiteral("job_id")).toString();
+            for (const auto &started : m_actions.list(row.id, 100)) {
+                // A device result arrives as {"data": <the tool's own result>}.
+                if (jobId.isEmpty() || started.status != QStringLiteral("completed") ||
+                    started.result.value(QStringLiteral("data")).toObject().value(QStringLiteral("job_id")).toString() != jobId)
+                    continue;
+                const QJsonObject startedChanges = started.details.value(QStringLiteral("changes")).toObject();
+                if (startedChanges.value(QStringLiteral("device")).toString() != id)
+                    continue;
+                jobCommand = startedChanges.value(QStringLiteral("command")).toString().section(QLatin1Char('\n'), 0, 0).simplified();
+                if (jobCommand.size() > 60)
+                    jobCommand = jobCommand.left(59) + QStringLiteral("…");
+                if (!startedChanges.value(QStringLiteral("place")).toString().isEmpty())
+                    place = startedChanges.value(QStringLiteral("place")).toString();
+                break;
+            }
+        }
+        // The bot whose grants authorise this call (a job's worker acts for the
+        // bot that started the job), named as the user knows it.
         const QString plainBot = bot ? DeviceRegistry::plainName(bot->name) : QString();
         const QString botName = plainBot.isEmpty() ? QStringLiteral("A bot") : Redactor::redact(plainBot).left(80);
-        const auto words = remoteActionWords(tool, botName, deviceName, place);
+        const auto words = remoteActionWords(tool, botName, deviceName, place, jobCommand);
         const QJsonObject shownArguments = redactNativeToolResult(args.value(QStringLiteral("arguments")).toObject());
         const QString commandKey = remoteCommandArgument(tool);
         return requestNativeAction(row, remotePrefix + tool, words.title,
