@@ -2,7 +2,7 @@
  * F07: the live harness checks itself — start, ping, teardown, its logs on failure — and a
  * scripted mock brain drives a real api session turn through jarvisd.
  */
-import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -10,7 +10,7 @@ import "../../src/protocol/contractA/methods/core";
 import { WsLink } from "../../src/protocol/link/WsLink";
 import { startJarvisd, withJarvisd } from "./harness/jarvisd";
 import { startMockBrain } from "./harness/mockBrain";
-import { apiChat, history, untilEvents } from "./harness/session";
+import { apiChat, untilEvents } from "./harness/session";
 
 const alive = (pid: number) => {
   try {
@@ -34,14 +34,19 @@ describe("live harness", () => {
     expect(existsSync(d.home)).toBe(false);
   }, 90_000);
 
-  it("fails fast with the daemon's own output and exit code when it dies at start", async () => {
+  // A POSIX sh script stands in for a broken jarvisd; Windows has no sh to run it.
+  it.skipIf(process.platform === "win32")("fails fast with the daemon's own output and exit code when it dies at start", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cindro-badd-"));
-    const bin = join(dir, "jarvisd");
-    writeFileSync(bin, "#!/bin/sh\necho 'boom: config is broken' >&2\nexit 3\n");
-    chmodSync(bin, 0o755);
-    const t0 = Date.now();
-    await expect(startJarvisd({ bin })).rejects.toThrow(/exit(ed)? (code )?3[\s\S]*boom: config is broken/);
-    expect(Date.now() - t0).toBeLessThan(10_000);
+    try {
+      const bin = join(dir, "jarvisd");
+      writeFileSync(bin, "#!/bin/sh\necho 'boom: config is broken' >&2\nexit 3\n");
+      chmodSync(bin, 0o755);
+      const t0 = Date.now();
+      await expect(startJarvisd({ bin })).rejects.toThrow(/exit(ed)? (code )?3[\s\S]*boom: config is broken/);
+      expect(Date.now() - t0).toBeLessThan(10_000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 30_000);
 
   it("points api sessions at the mock brain: a scripted turn streams to final", async () => {
@@ -54,8 +59,7 @@ describe("live harness", () => {
           const sid = await apiChat(link);
           await link.callRaw("session.send", { session_id: sid, text: "MOCK_HELLO there" });
           const events = await untilEvents(link, sid, (evs) => evs.some((e) => e.kind === "final"), 30_000);
-          expect(events.some((e) => e.kind === "message" && e.role === "assistant" && String(e.text).includes("scripted model")) ||
-            (await history(link, sid)).some((e) => typeof e.text === "string" && e.text.includes("scripted model"))).toBe(true);
+          expect(events).toContainEqual(expect.objectContaining({ kind: "message", role: "assistant", text: "Hi, I am the scripted model." }));
           await brain.drained(5_000);
         } finally {
           link.close();
