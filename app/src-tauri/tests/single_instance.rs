@@ -22,11 +22,20 @@ fn command_lines() {
     assert_eq!(Command::parse_line(b"present\n"), Some(Command::Present));
     assert_eq!(Command::parse_line(b"voice"), Some(Command::Voice));
     assert_eq!(Command::parse_line(b"toggle\r\n"), Some(Command::Toggle));
-    assert_eq!(Command::parse_line(b"hotkey Ctrl+Alt+Space\n"), Some(Command::Hotkey("Ctrl+Alt+Space".into())));
+    assert_eq!(
+        Command::parse_line(b"hotkey Ctrl+Alt+Space\n"),
+        Some(Command::Hotkey("Ctrl+Alt+Space".into()))
+    );
     assert_eq!(Command::parse_line(b"hotkey \n"), None);
     assert_eq!(Command::parse_line(b"launch\n"), None);
-    assert_eq!(Command::parse_line(&vec![b'a'; MAX_COMMAND_BYTES + 1]), None);
-    assert_eq!(Command::Hotkey("Win+Space".into()).to_line(), "hotkey Win+Space\n");
+    assert_eq!(
+        Command::parse_line(&[b'a'; MAX_COMMAND_BYTES + 1]),
+        None
+    );
+    assert_eq!(
+        Command::Hotkey("Win+Space".into()).to_line(),
+        "hotkey Win+Space\n"
+    );
     assert_eq!(Command::Toggle.to_line(), "toggle\n");
     assert_eq!(Reply::Ok.to_line(), "ok\n");
     assert_eq!(Reply::Invalid.to_line(), "invalid\n");
@@ -34,10 +43,25 @@ fn command_lines() {
 
 #[test]
 fn hotkeys() {
-    for ok in ["Win+Space", "Ctrl+Alt+Space", "Ctrl+Shift+K", "Alt+F4", "Super+Return", "Ctrl+1"] {
+    for ok in [
+        "Win+Space",
+        "Ctrl+Alt+Space",
+        "Ctrl+Shift+K",
+        "Alt+F4",
+        "Super+Return",
+        "Ctrl+1",
+    ] {
         assert!(valid_hotkey(ok), "{ok}");
     }
-    for bad in ["", "Space", "Ctrl+", "Ctrl+Alt", "Ctrl+Banana", "Ctrl+Ctrl+K", "K+Ctrl"] {
+    for bad in [
+        "",
+        "Space",
+        "Ctrl+",
+        "Ctrl+Alt",
+        "Ctrl+Banana",
+        "Ctrl+Ctrl+K",
+        "K+Ctrl",
+    ] {
         assert!(!valid_hotkey(bad), "{bad}");
     }
 }
@@ -66,14 +90,27 @@ async fn the_second_launch_forwards_to_the_first_and_gets_an_answer() {
             _ => Reply::Ok,
         }
     }));
-    assert!(matches!(acquire(&ep).await.unwrap(), Acquired::AlreadyRunning));
+    assert!(matches!(
+        acquire(&ep).await.unwrap(),
+        Acquired::AlreadyRunning
+    ));
     assert_eq!(forward(&ep, &Command::Toggle).await.unwrap(), Reply::Ok);
     assert_eq!(forward(&ep, &Command::Voice).await.unwrap(), Reply::Ok);
-    assert_eq!(forward(&ep, &Command::Hotkey("Ctrl+Banana".into())).await.unwrap(), Reply::Invalid);
+    assert_eq!(
+        forward(&ep, &Command::Hotkey("Ctrl+Banana".into()))
+            .await
+            .unwrap(),
+        Reply::Invalid
+    );
     assert_eq!(present_if_running(&ep).await, 0);
     assert_eq!(
         *seen.lock().unwrap(),
-        vec![Command::Toggle, Command::Voice, Command::Hotkey("Ctrl+Banana".into()), Command::Present]
+        vec![
+            Command::Toggle,
+            Command::Voice,
+            Command::Hotkey("Ctrl+Banana".into()),
+            Command::Present
+        ]
     );
 }
 
@@ -86,7 +123,9 @@ async fn present_if_running_exits_1_when_nothing_runs() {
 #[tokio::test]
 async fn a_dropped_primary_frees_the_endpoint() {
     let ep = unique("drop");
-    let Acquired::Primary(l) = acquire(&ep).await.unwrap() else { panic!() };
+    let Acquired::Primary(l) = acquire(&ep).await.unwrap() else {
+        panic!()
+    };
     drop(l);
     assert!(matches!(acquire(&ep).await.unwrap(), Acquired::Primary(_)));
 }
@@ -110,13 +149,18 @@ async fn a_stale_linux_socket_is_removed() {
 #[cfg(unix)]
 #[test]
 fn the_linux_socket_lives_where_qt_put_it() {
-    assert_eq!(Endpoint::for_current_user().path(), std::env::temp_dir().join("cindro-sidebar"));
+    assert_eq!(
+        Endpoint::for_current_user().path(),
+        std::env::temp_dir().join("cindro-sidebar")
+    );
 }
 
 #[tokio::test]
 async fn a_client_that_never_writes_is_dropped_and_others_still_get_through() {
     let ep = unique("idle");
-    let Acquired::Primary(l) = acquire(&ep).await.unwrap() else { panic!() };
+    let Acquired::Primary(l) = acquire(&ep).await.unwrap() else {
+        panic!()
+    };
     let _s = l.serve(Arc::new(|_| Reply::Ok));
     let _silent = ep.connect_raw().await.unwrap();
     let r = tokio::time::timeout(Duration::from_secs(5), forward(&ep, &Command::Present)).await;

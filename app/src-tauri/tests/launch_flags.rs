@@ -35,7 +35,16 @@ fn switches() {
 
 #[test]
 fn values_with_a_space_or_an_equals_sign() {
-    let f = p(&["--page", "bots", "--settings=devices", "--lens", "what's on", "--shot", "/tmp/a.png"]).unwrap();
+    let f = p(&[
+        "--page",
+        "bots",
+        "--settings=devices",
+        "--lens",
+        "what's on",
+        "--shot",
+        "/tmp/a.png",
+    ])
+    .unwrap();
     assert_eq!(f.page.as_deref(), Some("bots"));
     assert_eq!(f.settings.as_deref(), Some("devices"));
     assert_eq!(f.lens.as_deref(), Some("what's on"));
@@ -46,21 +55,41 @@ fn values_with_a_space_or_an_equals_sign() {
 
 #[test]
 fn pair_once_and_sync_once_split_on_the_first_equals_sign() {
-    let f = p(&["--pair-once", "core.tail.net=123456", "--sync-once=Atlas=/home/a/x=y"]).unwrap();
+    let f = p(&[
+        "--pair-once",
+        "core.tail.net=123456",
+        "--sync-once=Atlas=/home/a/x=y",
+    ])
+    .unwrap();
     assert_eq!(f.pair_once, Some(("core.tail.net".into(), "123456".into())));
     assert_eq!(f.sync_once, Some(("Atlas".into(), "/home/a/x=y".into())));
     assert_eq!(
         p(&["--pair-once", "nocode"]),
-        Err(FlagError::BadValue { flag: "--pair-once".into(), value: "nocode".into() })
+        Err(FlagError::BadValue {
+            flag: "--pair-once".into(),
+            value: "nocode".into()
+        })
     );
 }
 
 #[test]
 fn errors() {
     assert_eq!(p(&["--nope"]), Err(FlagError::Unknown("--nope".into())));
-    assert_eq!(p(&["--page"]), Err(FlagError::MissingValue("--page".into())));
-    assert_eq!(p(&["--page", "--toggle"]), Err(FlagError::MissingValue("--page".into())));
-    assert_eq!(p(&["--toggle=1"]), Err(FlagError::BadValue { flag: "--toggle".into(), value: "1".into() }));
+    assert_eq!(
+        p(&["--page"]),
+        Err(FlagError::MissingValue("--page".into()))
+    );
+    assert_eq!(
+        p(&["--page", "--toggle"]),
+        Err(FlagError::MissingValue("--page".into()))
+    );
+    assert_eq!(
+        p(&["--toggle=1"]),
+        Err(FlagError::BadValue {
+            flag: "--toggle".into(),
+            value: "1".into()
+        })
+    );
     // --demo is for screenshot fixture builds only, never in product builds.
     assert_eq!(p(&["--demo"]), Err(FlagError::Unknown("--demo".into())));
     // Positional arguments are not flags (a desktop launcher may pass a file or URL).
@@ -76,12 +105,20 @@ fn which_command_a_second_launch_forwards() {
         Command::Hotkey("Win+Space".into())
     );
     // The Qt order: voice beats toggle beats hotkey.
-    assert_eq!(p(&["--toggle", "--voice"]).unwrap().forward_command(), Command::Voice);
+    assert_eq!(
+        p(&["--toggle", "--voice"]).unwrap().forward_command(),
+        Command::Voice
+    );
 }
 
 #[test]
 fn diagnostics_never_take_the_single_instance_lock() {
-    for d in [&["--selftest"][..], &["--shot", "a.png"], &["--sync-once", "a=b"], &["--pair-once", "a=b"]] {
+    for d in [
+        &["--selftest"][..],
+        &["--shot", "a.png"],
+        &["--sync-once", "a=b"],
+        &["--pair-once", "a=b"],
+    ] {
         assert!(p(d).unwrap().is_diagnostic(), "{d:?}");
     }
 }

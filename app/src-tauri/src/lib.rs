@@ -3,9 +3,10 @@
 //! F01: the Tauri builder, the main window and a display-free `--selftest`.
 //! F04: the Contract A link to Cindro Core (`config`, `link`).
 //! F05: the device identity (`identity`) and the Contract C device link (`link::device`).
-//! Launch flags and desktop natives arrive in later units.
+//! F11: launch flags and the single-instance lock (`desktop`). More desktop natives arrive in N-units.
 
 pub mod config;
+pub mod desktop;
 pub mod identity;
 pub mod link;
 
@@ -121,15 +122,98 @@ pub fn run_selftest() -> i32 {
 /// Starts the app. On Android this is the mobile entry point.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    builder(desktop::launch_flags::UiFlags::default())
+        .run(context())
+        .expect("error while running the Cindro app");
+}
+
+fn builder(flags: desktop::launch_flags::UiFlags) -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .manage(Arc::new(link::tauri_cmds::Link::default()))
+        .manage(flags)
         .invoke_handler(tauri::generate_handler![
             link::tauri_cmds::link_connect,
             link::tauri_cmds::link_call,
-            link::tauri_cmds::link_close
+            link::tauri_cmds::link_close,
+            desktop::launch_flags
         ])
+}
+
+/// Exit code for a command line the app can't use (EX_USAGE).
+pub const EXIT_USAGE: i32 = 64;
+
+/// The desktop entry point: parses the flags, keeps one instance per user and runs the app.
+/// Returns the process exit code for runs that end without opening a window.
+#[cfg(desktop)]
+pub fn launch<I, S>(args: I) -> i32
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    use desktop::single_instance::{self as si, Acquired, Reply};
+
+    let flags = match desktop::launch_flags::parse(args) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("cindro-sidebar: {e}");
+            return EXIT_USAGE;
+        }
+    };
+    if flags.selftest {
+        return run_selftest();
+    }
+    if flags.is_diagnostic() {
+        eprintln!("cindro-sidebar: --shot, --sync-once and --pair-once are not in this build yet");
+        return EXIT_USAGE;
+    }
+    let endpoint = si::Endpoint::for_current_user();
+    if flags.present_if_running {
+        return tauri::async_runtime::block_on(si::present_if_running(&endpoint));
+    }
+    let listener = match tauri::async_runtime::block_on(si::acquire(&endpoint)) {
+        Ok(Acquired::Primary(listener)) => Some(listener),
+        Ok(Acquired::AlreadyRunning) => {
+            let cmd = flags.forward_command();
+            return match tauri::async_runtime::block_on(si::forward(&endpoint, &cmd)) {
+                Ok(Reply::Ok) => 0,
+                Ok(Reply::Invalid) => {
+                    eprintln!(
+                        "cindro-sidebar: the running app refused {}",
+                        cmd.to_line().trim()
+                    );
+                    2
+                }
+                Err(e) => {
+                    eprintln!("cindro-sidebar: the running app did not answer: {e}");
+                    2
+                }
+            };
+        }
+        // Without the lock the app still runs; a second launch then opens a second window.
+        Err(e) => {
+            eprintln!("cindro-sidebar: single-instance lock unavailable: {e}");
+            None
+        }
+    };
+    let first = flags.forward_command();
+    builder(flags.ui())
+        .setup(move |app| {
+            if let Some(listener) = listener {
+                let handle = app.handle().clone();
+                let handler: si::Handler =
+                    Arc::new(move |cmd| desktop::on_instance_command(&handle, cmd));
+                let serving =
+                    tauri::async_runtime::block_on(async move { listener.serve(handler) });
+                tauri::Manager::manage(app, serving);
+            }
+            if first != si::Command::Present {
+                desktop::on_instance_command(app.handle(), first);
+            }
+            Ok(())
+        })
         .run(context())
         .expect("error while running the Cindro app");
+    0
 }
 
 #[cfg(test)]

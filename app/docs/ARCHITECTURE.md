@@ -340,7 +340,7 @@ All commands are typed in `src/native/index.ts`, with a browser/test fake per co
 | `config` | Resolve the config dir and port; watch the token; read and write `remote_server.json` (0600); park/unpark | W L |
 | `identity` | Ed25519 seed in the OS keychain (`keyring`: Secret Service on Linux, Credential Manager on Windows); migrate `client_identity.key`; `sign(challenge)`; `machine_id` | W L |
 | `link/*` | §3–4 | W L A |
-| `single_instance` | Linux: local socket `cindro-sidebar` (`toggle`/`voice`). Windows: mutex `Local\cindro-sidebar-<session>-<sha256(profile)>` + named pipe `present|voice|toggle|hotkey <combo>` → `ok|invalid`; `--present-if-running` exits 1 when not running. The binary keeps the name **`cindro-sidebar`** and the existing flags, so the Sway keybind, KDE applet and `jarvis-launch.vbs` keep working. | W L |
+| `single_instance` | Linux: local socket `cindro-sidebar` (`toggle`/`voice`). Windows: mutex `Local\cindro-sidebar-<session>-<sha256(profile)>` + named pipe `present|voice|toggle|hotkey <combo>` → `ok|invalid`; `--present-if-running` exits 1 when not running. Forwarding exits 0 on `ok` and 2 on `invalid` or no answer; a Qt instance that closes without answering counts as `ok`. The primary shows/focuses (or, for `toggle`, hides) the main window and emits `instance://command` (`{command, combo?}`) to the UI; an invalid `hotkey` combo is answered `invalid`. Diagnostic runs (`--selftest --shot --sync-once --pair-once`) never take the lock. The binary keeps the name **`cindro-sidebar`** and the existing flags, so the Sway keybind, KDE applet and `jarvis-launch.vbs` keep working. | W L |
 | `hotkey` | Windows `RegisterHotKey(MOD_NOREPEAT)`: Win+Space, falling back to Ctrl+Alt+J; parse and validate combos; a bare key is refused | W |
 | `tray` | Tauri tray: left click toggles, right or double click presents, tooltip = `selectActivity` top line, balloons for reminders | W |
 | `notify` | Linux `notify-send -a Cindro`; Windows toast via the notification plugin with AUMID `Cindro.Desktop` (set at start; the installer stamps the shortcuts); focus-aware | W L |
@@ -361,7 +361,7 @@ All commands are typed in `src/native/index.ts`, with a browser/test fake per co
 | `clipboard` | Read image → downscale to 1600 px, JPEG q82; write text | W L |
 | `browser_launch` | Find a Chromium-family browser on PATH or via App Paths; open `chrome://extensions`; open the extension folder | W L |
 | `autostart` | Windows Run key via the launcher; Linux XDG autostart `.desktop` | W L |
-| `launch_flags` | `--toggle --voice --hotkey --present-if-running --page --settings --lens --selftest --shot --pair-once --sync-once --log-ui --reduced-motion --driving-demo` (`--demo` only in fixture builds) | W L |
+| `launch_flags` | `--toggle --voice --hotkey --present-if-running --page --settings --lens --selftest --shot --pair-once --sync-once --log-ui --reduced-motion --driving-demo` (`--demo` only in fixture builds). Flags take `--flag value` or `--flag=value`; anything after `--` is positional; a bad command line exits 64. The UI reads `{page, settings, lens, voice, reducedMotion, logUi}` with the `launch_flags` command (`src/native/index.ts`). `--shot` (N09), `--sync-once` (N06) and `--pair-once` parse in F11 and run in their units. | W L |
 
 ---
 

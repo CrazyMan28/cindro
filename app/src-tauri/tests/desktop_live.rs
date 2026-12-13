@@ -33,7 +33,10 @@ fn exit_code(mut c: Command) -> i32 {
         if let Some(s) = child.try_wait().unwrap() {
             return s.code().unwrap_or(-1);
         }
-        assert!(start.elapsed() < Duration::from_secs(15), "a forwarding launch must exit quickly");
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "a forwarding launch must exit quickly"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -42,19 +45,34 @@ fn exit_code(mut c: Command) -> i32 {
 fn a_second_launch_forwards_and_exits() {
     let tmp = std::env::temp_dir().join(format!("cindro-live-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
-    assert_eq!(exit_code(app(&tmp, &["--present-if-running"])), 1, "nothing runs yet");
+    assert_eq!(
+        exit_code(app(&tmp, &["--present-if-running"])),
+        1,
+        "nothing runs yet"
+    );
 
     let first = Kill(app(&tmp, &[]).spawn().unwrap());
     let start = Instant::now();
     while exit_code(app(&tmp, &["--present-if-running"])) != 0 {
-        assert!(start.elapsed() < Duration::from_secs(60), "the first instance never listened");
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the first instance never listened"
+        );
         std::thread::sleep(Duration::from_millis(200));
     }
     assert_eq!(exit_code(app(&tmp, &["--toggle"])), 0);
     assert_eq!(exit_code(app(&tmp, &["--voice"])), 0);
     assert_eq!(exit_code(app(&tmp, &[])), 0);
-    assert_eq!(exit_code(app(&tmp, &["--hotkey", "Ctrl+Banana"])), 2, "an invalid hotkey is refused");
+    assert_eq!(
+        exit_code(app(&tmp, &["--hotkey", "Ctrl+Banana"])),
+        2,
+        "an invalid hotkey is refused"
+    );
     drop(first);
-    assert_eq!(exit_code(app(&tmp, &["--present-if-running"])), 1, "gone again");
+    assert_eq!(
+        exit_code(app(&tmp, &["--present-if-running"])),
+        1,
+        "gone again"
+    );
     let _ = std::fs::remove_dir_all(&tmp);
 }
