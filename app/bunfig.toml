@@ -1,0 +1,8 @@
+# Bun is the package manager and script runner for the app (repo convention, as web/ uses it).
+# Vitest and Playwright run on Node 22 through their own bins; `bun test` is not used here.
+
+[install]
+# Pin exact versions when adding dependencies.
+exact = true
+# Keep the lockfile as reviewable text (bun.lock). CI installs with --frozen-lockfile.
+saveTextLockfile = true

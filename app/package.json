@@ -1,0 +1,52 @@
+{
+  "name": "cindro-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cindro app: React 19 + Tauri 2 client for Windows, Linux and Android",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    "tauri": "tauri",
+    "lint": "bun run lint:es && bun run lint:style",
+    "lint:es": "eslint . --max-warnings 0",
+    "lint:style": "stylelint \"src/**/*.css\" --allow-empty-input",
+    "typecheck": "tsc --noEmit",
+    "test:unit": "vitest run --project unit --project component",
+    "test:contract": "vitest run --project contract --passWithNoTests",
+    "test:e2e": "playwright test --project e2e",
+    "test:e2e:live": "playwright test --project live --pass-with-no-tests",
+    "test:visual": "playwright test --project visual --pass-with-no-tests",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "verify": "bun run lint && bun run typecheck && bun run test:unit && bun run test:contract && bun run test:e2e && bun run test:e2e:live && bun run test:visual && bun run test:rust"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.63.0",
+    "@tauri-apps/cli": "2.13.1",
+    "@testing-library/dom": "10.4.1",
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/react": "16.3.3",
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "eslint-plugin-react-refresh": "0.5.8",
+    "globals": "17.15.0",
+    "happy-dom": "21.0.4",
+    "stylelint": "18.2.0",
+    "stylelint-config-standard": "41.1.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}

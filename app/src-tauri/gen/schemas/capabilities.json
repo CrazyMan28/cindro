@@ -1,0 +1,1 @@
+{"main":{"identifier":"main","description":"Main window. Least privilege: F01 grants nothing; later units add only the exact permissions they use.","local":true,"windows":["main"],"permissions":[],"platforms":["linux","windows","android"]}}

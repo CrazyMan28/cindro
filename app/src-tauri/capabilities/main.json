@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Main window. Least privilege: F01 grants nothing; later units add only the exact permissions they use.",
+  "windows": ["main"],
+  "platforms": ["linux", "windows", "android"],
+  "permissions": []
+}
