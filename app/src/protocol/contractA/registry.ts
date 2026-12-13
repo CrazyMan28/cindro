@@ -21,10 +21,14 @@ export interface MethodDef<P extends z.ZodType = z.ZodType, R extends z.ZodType 
   meta: MethodMeta;
 }
 
-/** Filled by declaration merging: `interface Methods { "ping": MethodDef<…> }`. */
-// eslint-disable-next-line @typescript-eslint/no-empty-object-type
-export interface Methods {}
-export type MethodName = Extract<keyof Methods, string>;
+/**
+ * Filled by declaration merging: `interface Methods { "ping": MethodDef<…> }`. The marker key
+ * keeps the base interface non-empty (no lint waiver) and is never a method name.
+ */
+export interface Methods {
+  readonly __methods?: never;
+}
+export type MethodName = Exclude<Extract<keyof Methods, string>, "__methods">;
 export type ParamsOf<M extends MethodName> = Methods[M] extends MethodDef<infer P> ? z.input<P> : never;
 export type ResultOf<M extends MethodName> = Methods[M] extends MethodDef<z.ZodType, infer R> ? z.output<R> : never;
 
