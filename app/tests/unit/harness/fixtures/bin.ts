@@ -5,11 +5,15 @@ import { join, resolve } from "node:path";
 
 export const FAKE_JARVISD = resolve(import.meta.dirname, "fake-jarvisd.ts");
 
-/** A temp dir with an executable `jarvisd` in it that runs the fake daemon on this Node. */
-export function fakeJarvisdDir(): { dir: string; bin: string } {
+/**
+ * A temp dir with an executable `jarvisd` in it that runs the fake daemon on this Node. `env`
+ * is baked into the script, for callers that cannot pass startJarvisd({env}) (a CLI).
+ */
+export function fakeJarvisdDir(env: Record<string, string> = {}): { dir: string; bin: string } {
   const dir = mkdtempSync(join(tmpdir(), "cindro-fakejd-"));
   const bin = join(dir, "jarvisd");
-  writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_JARVISD}"\n`);
+  const exports = Object.entries(env).map(([k, v]) => `export ${k}='${v.replace(/'/g, `'\\''`)}'\n`).join("");
+  writeFileSync(bin, `#!/bin/sh\n${exports}exec "${process.execPath}" "${FAKE_JARVISD}"\n`);
   chmodSync(bin, 0o755);
   return { dir, bin };
 }
