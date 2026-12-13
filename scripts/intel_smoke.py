@@ -21,6 +21,7 @@ Against a REAL jarvisd (fake codex that logs its argv):
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 
@@ -31,13 +32,20 @@ from native_capabilities_smoke import call_raw  # noqa: E402
 FAKE_APP_SERVER = r"""
 import json, os, sys
 home = os.environ["HOME"]
-open(os.path.join(home, ".appserver_starts"), "a").write("1\n")
+# Every Codex session runs on its own official `codex app-server` (E14.14); its
+# CODEX_HOME names the session. Record each start and every request so checks can
+# look at one session's turns: the model and effort travel in turn/start.
+codex_home = os.environ.get("CODEX_HOME", "")
+open(os.path.join(home, ".appserver_starts"), "a").write(codex_home + "\n")
+reqlog = open(os.path.join(home, ".appserver_requests.jsonl"), "a")
 thread = "thr-1"; n = 0
 def out(o):
     sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 for line in sys.stdin:
     m = json.loads(line)
     meth, mid = m.get("method"), m.get("id")
+    reqlog.write(json.dumps({"codex_home": codex_home, "method": meth, "params": m.get("params") or {}}) + "\n")
+    reqlog.flush()
     if meth == "initialize":
         out({"jsonrpc": "2.0", "id": mid, "result": {"userAgent": "fake"}})
     elif meth == "account/read":
@@ -75,6 +83,21 @@ for a in "$@"; do
 done
 exit 0
 """
+
+
+def app_server_starts(d, sid: str) -> int:
+    """How many app-server processes this session started."""
+    p = os.path.join(d.home, ".appserver_starts")
+    return sum(1 for line in open(p).read().splitlines() if sid in line) if os.path.exists(p) else 0
+
+
+def turn_starts(d, sid: str) -> list[dict]:
+    """The params of every turn/start this session sent to its app-server, in order."""
+    p = os.path.join(d.home, ".appserver_requests.jsonl")
+    if not os.path.exists(p):
+        return []
+    rows = [json.loads(line) for line in open(p).read().splitlines() if line.strip()]
+    return [r["params"] for r in rows if r["method"] == "turn/start" and sid in r["codex_home"]]
 
 
 def err(r):
@@ -115,9 +138,9 @@ async def smoke(d):
     ok(r.get("ok"), "a per-bot profile", r)
     sid = (await adm.call("bots.standing", {"id": fid}))["session_id"]
     await adm.call("session.send", {"session_id": sid, "text": "hello"})
-    await asyncio.sleep(2.0)
-    argv = open(os.path.join(d.home, ".codex_args")).read() if os.path.exists(os.path.join(d.home, ".codex_args")) else ""
-    ok('model_reasoning_effort="low"' in argv, "the profile's effort reaches the CLI", argv[-300:])
+    forge_turns = await wait_for(lambda: turn_starts(d, sid), 10) or []
+    ok(bool(forge_turns) and forge_turns[-1].get("effort") == "low",
+       "the profile's effort reaches the provider (app-server turn/start)", forge_turns)
     r = await adm.call("profile.set", {"profile": {"role_key": f"agent:{fid}", "provider": "api:mistral", "chat_only": False}})
     ok(r.get("ok"), "switch the bot to another provider", r)
     g = await adm.call("bots.get", {"id": fid})
@@ -133,10 +156,12 @@ async def smoke(d):
         await asyncio.sleep(1.5)
     h = await adm.call("session.history", {"session_id": gs, "since_seq": -1})
     replies = [e["ev"].get("text") for e in h.get("events", []) if e["ev"].get("kind") == "message" and e["ev"].get("role") == "assistant"]
-    starts = len(open(os.path.join(d.home, ".appserver_starts")).read().split()) if os.path.exists(os.path.join(d.home, ".appserver_starts")) else 0
+    starts = app_server_starts(d, gs)
     ok(len(replies) == 2 and all("app-server reply" in r for r in replies) and "effort=medium" in replies[0],
        "a ChatGPT-subscription bot answers through app-server (its effort per turn)", replies)
-    ok(starts == 1, "one long-lived app-server for both messages (no codex exec per message)", starts)
+    ok(starts == 1 and len(turn_starts(d, gs)) == 2,
+       "one long-lived app-server for both messages (no codex exec per message)",
+       {"starts": starts, "turns": turn_starts(d, gs)})
 
     # The Models screen distinguishes a live ChatGPT subscription from API auth.
     account = await adm.call("auth.chatgpt.status", {})
@@ -156,14 +181,14 @@ async def smoke(d):
     h = await adm.call("session.history", {"session_id": gs, "since_seq": -1})
     replies = [e["ev"].get("text") for e in h.get("events", []) if e["ev"].get("kind") == "message"
                and e["ev"].get("role") == "assistant"]
-    ok(len(replies) == 3 and replies[2].startswith("reply "),
-       "a saved model changes the next turn in the same standing conversation", replies)
+    last = (turn_starts(d, gs) or [{}])[-1]
+    ok(len(replies) == 3 and last.get("model") == "gpt-5.5" and last.get("effort") == "low",
+       "a saved model changes the next turn in the same standing conversation", {"replies": replies, "turn": last})
     await adm.call("session.switch_brain", {"session_id": gs, "brain": "codex", "model": "gpt-5-codex"})
     await adm.call("session.send", {"session_id": gs, "text": "use my conversation override"})
     await asyncio.sleep(1.0)
-    with open(os.path.join(d.home, ".codex_args")) as fh:
-        args = fh.read().splitlines()[-1]
-    ok("-m gpt-5-codex" in args, "an explicit conversation override still works for a standing chat", args)
+    last = (turn_starts(d, gs) or [{}])[-1]
+    ok(last.get("model") == "gpt-5-codex", "an explicit conversation override still works for a standing chat", last)
     saved = await adm.call("profile.get", {"role_key": f"agent:{gpt}"})
     ok(saved.get("fallback") == ["fallback.default"], "fallback choice persists", saved.get("fallback"))
     phone, _, _, _ = await pair_device(d, adm, "Models test phone")

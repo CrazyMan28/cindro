@@ -151,7 +151,8 @@ async def until(call, predicate, timeout=25):
         if predicate(result):
             return result
         await asyncio.sleep(0.15)
-    raise AssertionError(f"Timed out waiting for setup state ({list(result.keys())})")
+    shape = list(result.keys()) if isinstance(result, dict) else type(result).__name__
+    raise AssertionError(f"Timed out waiting for setup state ({shape})")
 
 
 async def availability(admin):

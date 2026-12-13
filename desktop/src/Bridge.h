@@ -254,6 +254,9 @@ public:
     // Re-show the open daemon questions of the current session (ask_user from the
     // talker or a job worker). Idempotent: the chat skips a card it already has.
     Q_INVOKABLE void surfaceQuestions();
+    // An ask belongs to the open chat when it was raised there or, for a job
+    // worker's or helper's ask, when that chat is its chat_session_id.
+    static bool askBelongsToChat(const QString &sessionId, const QString &chatSessionId, const QString &openChat);
     // Answer a model ask_user question (writes the answer file the engine polls).
     Q_INVOKABLE void answerQuestion(const QString &id, const QString &answer);
 
@@ -575,8 +578,10 @@ public:
     Q_INVOKABLE void jobsCall(const QString &method, const QVariantMap &params = {});
     // CLI coding workers (docs/CODING_WORKERS.md › Contract for the apps):
     // jobsCall also routes jobs.respond {id, allow, message?}, jobs.message
-    // {id, text} and coding.agents. coding.changed {device_id} arrives as
-    // codingChanged(deviceId), coding.install as codingInstall(data).
+    // {id, text}, coding.agents and coding.install / coding.login {device_id,
+    // agent} (Install / Sign in on a laptop through Core). coding.changed
+    // {device_id} arrives as codingChanged(deviceId), coding.install as
+    // codingInstall(data).
     // Install / sign-in run LOCALLY (this desktop runs on the laptop) through
     // `cindro-coding-provider <install|login> <agent>`, found on PATH or in
     // ~/.local/bin. codingProviderPath() is "" when it is missing.
@@ -593,10 +598,13 @@ public:
         return m_codingProcs.contains(action + QLatin1Char(':') + agent); }
     // Linux laptop sharing for coding (Settings → Devices → Coding on this
     // laptop): runs `cindro-coding-provider` with one of `status --json`,
-    // `folders add|remove <path>`, `sharing on|off`; anything else is refused.
+    // `folders add|remove <path>`, `sharing on|off`, or `pair --url
+    // ws://host:port/device/ws --code CODE --fingerprint HEX` (Connect, with
+    // the code Core just made); anything else is refused.
     // The end -> codingProviderResult(args[0], ok, stdout+stderr). false if it
     // could not start (no provider, refused, or that command already running).
     Q_INVOKABLE bool codingProviderCommand(const QStringList &args);
+    static bool codingProviderArgsAllowed(const QStringList &args);
     // The Windows edition shares coding folders through WindowsSharing instead.
     Q_INVOKABLE bool codingLocalSharing() const {
 #ifdef Q_OS_WIN
@@ -1329,8 +1337,10 @@ signals:
     // files; a single explicit tag from the source of truth is more robust.
     // A daemon question was answered somewhere else, or its asker ended: drop its card.
     void questionResolved(const QString &id);
+    // `title` names the job a worker's (or helper's) card is for, shown as
+    // "For <job>" in the bot's chat; empty for the talker's own asks.
     void agentQuestion(const QString &id, const QString &question,
-                       const QStringList &options, const QString &kind);
+                       const QStringList &options, const QString &kind, const QString &title);
 
     // The model rendered a custom widget (render_widget MCP tool, file bus
     // ~/.local/share/jarvis/widgets.jsonl). `widget` = {ts, title, id, spec} with
@@ -1647,6 +1657,11 @@ private:
         QString question;
         qint64 at = 0;
         bool waitingFinger = false; // E10.06: allowed here, waiting for the phone
+        // A job worker's or helper's ask: the bot chat it shows in, and its job.
+        QString chatSessionId;
+        QString jobTitle;
+        bool transcript = false; // the chat transcript carries its card
+        QStringList options;     // the buttons as first shown, for showing it again
     };
     QHash<QString, DaemonAsk> m_daemonAsks;
     // ask_user questions from the daemon (talker or job worker): id -> {session_id,
@@ -1656,6 +1671,7 @@ private:
     void noteOpenQuestion(const QJsonObject &q);
     QVariantMap m_approvalOutcomes;
     void surfaceDaemonAsk(const QJsonObject &data, bool announce = true);
+    void emitDaemonAsk(const QString &id, const DaemonAsk &ask);
     QHash<QString, QVariantMap> m_actions;
     QHash<QString, QVariantMap> m_inspectedActions;
     QSet<QString> m_actionInspections;

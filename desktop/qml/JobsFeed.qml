@@ -27,14 +27,28 @@ Item {
     }
 
     // ---- helpers ---------------------------------------------------------------
-    function kindOf(state) {
-        return state === "running" || state === "queued" ? "info"
+    // kindOf / labelOf take a job (preferred) or a bare state string. A job
+    // whose worker waits on an approval card (waiting_for_approval) says so.
+    function waitingOf(job) {
+        return !!job && typeof job === "object" && job.active !== false && !!job.waiting_for_approval
+    }
+    function waitingText(job) {
+        var label = waitingOf(job) ? ("" + (job.waiting_for_approval.label || "")) : ""
+        return label.length ? qsTr("Waiting for your OK: %1").arg(label) : qsTr("Waiting for your OK")
+    }
+    function kindOf(job) {
+        var state = typeof job === "object" && job ? job.state : job
+        return waitingOf(job) ? "warn"
+             : state === "running" || state === "queued" ? "info"
              : state === "needs_input" ? "warn"
              : state === "done" ? "ok"
              : state === "failed" ? "bad" : "faint"
     }
-    function labelOf(state) {
-        return state === "running" ? "In progress" : state === "queued" ? "Queued"
+    function labelOf(job) {
+        var state = typeof job === "object" && job ? job.state : job
+        // The same words as the chat's job cards and Android.
+        return waitingOf(job) ? qsTr("Waiting for your OK")
+             : state === "running" ? "Working" : state === "queued" ? "Waiting to start"
              : state === "needs_input" ? "Needs you" : state === "done" ? "Done"
              : state === "failed" ? "Failed" : state === "cancelled" ? "Cancelled" : (state || "")
     }
@@ -89,6 +103,9 @@ Item {
                   status: "Waiting: send to all six customers?", question: "Send to all six customers?", started: t - 412000, created: t - 420000 },
                 { id: "demo-j3", session_id: "demo-forge", title: "Check voidcraft's disk", state: "queued", active: true,
                   status: "Queued", created: t - 20000 },
+                { id: "demo-j7", session_id: "demo-exec", title: "List the files on the PC", state: "running", active: true,
+                  status: "Running a command on the PC", started: t - 64000, created: t - 66000, device_hint: "Windows PC",
+                  waiting_for_approval: { action_id: "demo-act", approval_id: "demo-appr", label: "Run Get-ChildItem in PowerShell on Windows PC" } },
                 // CLI coding jobs on the laptop (docs/CODING_WORKERS.md)
                 { id: "demo-cc1", session_id: "demo-exec", title: "Fix the flaky checkout test", state: "running", active: true,
                   status: "Bash: npm test", started: t - 300000, created: t - 305000,

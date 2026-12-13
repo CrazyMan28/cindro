@@ -1,8 +1,6 @@
 package com.cindro.app.ui.chat
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -57,7 +55,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
@@ -292,8 +289,10 @@ fun ChatScreen(
     // The status line: the chat's active jobs, else the running turn since it started.
     var busySince by remember(state.sessionId) { mutableStateOf(0L) }
     LaunchedEffect(state.busy) { busySince = if (state.busy) System.currentTimeMillis() else 0L }
-    val statusRow = statusLine(state.jobs, state.busy && !readOnly, state.turnStatus, busySince)
-    val jobsRunning = state.jobs.any { it.active }
+    val helpers = if (readOnly) emptyList() else state.helpers
+    val statusRow = statusLine(state.jobs, state.busy && !readOnly, state.turnStatus, busySince, helpers)
+    // Anything Stop can end: the chat's jobs and its running helpers (the turn is state.busy).
+    val jobsRunning = state.jobs.any { it.active } || helpers.isNotEmpty()
     val botLook = remember(bot) {
         if (bot == null) ChatBotLook() else ChatBotLook(
             name = bot.name.ifBlank { "Cindro" }, body = bot.body, colour = bot.colour,
@@ -606,6 +605,13 @@ fun ChatScreen(
                     )
                     if (replaceTaskScope) Text("Restate the full task in your next message. This replaces the current task scope without granting new resource access.", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = JarvisPalette.TextSecondary)
                 }
+                if (state.detailed && !readOnly) DetailedJobCards(
+                    jobs = state.jobs,
+                    botName = botLook.name,
+                    stopping = state.stoppingJobs,
+                    onStop = { job -> viewModel.stopJob(job.id) },
+                    onOpen = onOpenCodingJob?.let { open -> { job: ChatJob -> open(job.id) } },
+                )
                 ChatStatusLine(
                     line = statusRow,
                     bot = botLook,
@@ -731,7 +737,7 @@ private fun ChatSelectionBar(
         },
         actions = {
             HapticIconButton(onClick = onCopy) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy", tint = JarvisPalette.Accent)
+                com.cindro.app.ui.design.CindroIcon("copy", 22.dp, JarvisPalette.Accent, contentDescription = "Copy")
             }
             if (canDelete) HapticIconButton(onClick = onDelete) {
                 Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = JarvisPalette.Error)
@@ -819,9 +825,9 @@ private fun selectedText(state: ChatUiState): String =
         }
 
 private fun copyToClipboard(context: Context, text: String) {
-    if (text.isBlank()) return
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("Cindro chat", text))
+    // Same cleaning and size cap as the copy buttons; never crashes on a huge selection.
+    if (com.cindro.app.ui.util.copyPlainText(context, text) == com.cindro.app.ui.util.CopyOutcome.CopiedStart)
+        com.cindro.app.ui.design.Toasts.show("Copied the first 100,000 characters", icon = "check", kind = com.cindro.app.ui.design.CindroKind.Warn)
 }
 
 @Composable

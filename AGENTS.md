@@ -129,6 +129,11 @@ the build order (milestones → epics → issues) is [`docs/redesign/IMPLEMENTAT
 
 ## Hard rules / gotchas (learned the hard way)
 
+- **Lists from Bridge are not JS Arrays in QML.** A list inside an event or RPC result (QVariantMap → QML)
+  is a Qt sequence wrapper: `instanceof Array` is true and Array methods work, but **`Array.isArray()` is
+  false**. Gating on it silently dropped every reply chip for months. Use `desktop/qml/Lists.js`
+  (`toArray`, `join`, `suggestedReplies`); never gate Bridge data on `Array.isArray`.
+
 - Run **all** Python/builds with `env -u PYTHONPATH` — a user `PYTHONPATH` leaks system PIL and breaks
   the venv.
 - **Never** broad-kill `foot` / `sway` / `kwin` / a running `cindro-sidebar`/`jarvisd`. Stop by
@@ -2476,6 +2481,21 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
   - Closing is centralised: `announceJob` closes a job's card whenever the job is not `needs_input`; `queueTalkerUserMessage` closes the talker's own card; `talkerStopped` closes it on Stop. Add new job-ending paths through `announceJob` and they close the card for free.
   - Desktop re-shows open cards with `bridge.surfaceQuestions()` after every history load (history never contains them); the chat dedupes by id. Android keeps them in `ChatUiState.questions` and replays `question.list` on every connect.
   - The file-bus `ask_user` of the computer-use engine (`ask_bus.ask`) is unchanged and still drives the desktop card for classic bots. The gateway tool and the engine tool share a name, not a path.
+- **Approvals from workers and helpers land in the bot's chat** (`docs/TALKER_WORKER.md` › Approvals from workers).
+  - Before this, an approval asked by a worker went only to the worker's session, which Simple mode hides. The job looked like it was running, its turn ended, and it finished "done" without the call ever running. Approving from the chat failed with `no_session`.
+  - `registerAsk` stamps `chat_session_id` / `job_id` / `job_title` into the approval **payload** (`approvalChatLink`), so `approval.list`, a restart and `approval.resolved` all keep them. Write the card into both transcripts with the same `card_id`, and dedupe by `card_id`. Don't open a second approval.
+  - `respondApprovalFor` must use `approvalSessionMatches` (the asker's session **or** its chat). Add any new session check the same way.
+  - **Job state lives in `m_jobApprovals`**, from the ask until the outcome reaches the worker.
+    - `syncJobApprovalWait` sets `needs_input` while an approval is undecided and clears it only when the job's question is still the one the approval set. It never clobbers an `ask_user` question.
+    - Every path that resolves or drops a pending approval must call `jobApprovalReleased`. With `outcomeFollows`, Core runs the call and reports back. `announceApprovalResolved`, `cancelRegistryApproval`, session teardown, device revoke and `reapPendingApprovals` already do. A missed path leaves the job amber.
+  - **Don't let a job end before its worker hears the outcome.** `finishJobWorkerTurn` holds the job while `jobAwaitsApproval`, because an Allow can land while the worker's turn is still running and the approved call can outlast it.
+    - The outcome goes to the worker as a **structured** Core event (`sendStructuredTurn`, `continuation: wait` on the worker's own task). It is not a plain `event` turn, which would be stored as a user message and gated as a whole.
+    - `scheduleJobApprovalFlush` retries the delivery until the worker is ready. Never deliver it synchronously from a resolution path.
+  - `message_job` and `question.answer` must not clear a wait that an approval set. Text in the chat never decides an approval.
+  - **A job that ends withdraws its approvals.** `announceJob` on an inactive job calls `withdrawJobApprovals`. At boot, `withdrawEndedJobApprovals` runs after the loop that fails every active job, so a restored ask never comes back live for a dead job.
+  - Helpers whose parent was guessed (`m_inferredParentSessions`) and `proxmox-op` asks are not linked. When a helper's call is decided, a talker chat hears about it through a `helper_approval` event. Helpers have no `ask_user`.
+  - Desktop: `Bridge::askBelongsToChat` filters non-transcript asks to their chat, and `surfaceQuestions()` re-shows them when the chat opens. `agentQuestion` has a 5th `title` arg ("For <job>"). Android: `ApprovalCardEvent.belongsTo(openChat)`.
+  - Test: `scripts/job_worker_smoke.py` › `worker_approvals_in_chat` (fake loopback MCP server in Ask mode).
 
 **Desktop**
 - **Fractional `font.pixelSize` literal = app-wide segfault.**
@@ -2496,7 +2516,8 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
 - **Simple/Detailed projection.**
   - `ChatDelegate.hiddenInSimple` hides tool rows, thinking, diff and aside messages.
   - `ComputerPage` and `ReplayPage` set `simpleProjection: false`.
-- **Desktop smoke-test flags:** `--detailed`, `--bot-panel`, `--bot-tab <tab>`.
+  - Every list of workers (helpers, subagents, worker jobs) is Detailed-only and titled "Workers"; Simple shows running helpers only on the status line, and Stop still reaches them.
+- **Desktop smoke-test flags:** `--detailed`, `--bot-panel`, `--bot-tab <tab>`, `--demo-helper` (the demo chat has a running helper instead of a job).
 
 **Android**
 - 4-tab nav: Home / Bots / Inbox / More. Search and Settings live in the More hub, so emulator UI smokes tap **More → Settings**.
@@ -2598,7 +2619,168 @@ worker session in between. The server never runs these CLIs.
 - **CLI jobs:** 4 h budget, no 200-step cap; laptop offline keeps the job running ("Laptop offline: …"); a
   sessions snapshot after a provider restart fails jobs whose session stopped, with a `resume_session` hint.
 - **`coding_stop` is allowed even after the user pressed Stop in the chat** (that Stop is what asks for it).
+- **Settings' Install / Sign in never dead-ends** (`CodingAgentsList.qml`): every online laptop's rows call
+  `coding.install` / `coding.login` (`codingSetupRequest`: runs as the executive, else the oldest bot the laptop is
+  shared with; never a bot mid-turn) unless this is a Linux laptop with the local `cindro-coding-provider` helper.
+  The click runs under its own one-off signed intent (`beginCodingSetupScope` / `endCodingSetupScope`): fixed
+  words + agent label + device_id, NEVER the laptop-supplied device name (it would land in a signed intent the
+  reviewer trusts), and the bot's earlier task/objective/origin is restored afterwards. The action pump only runs
+  an approved action while `effectiveIntent(sid).intentId == a.taskId`, so the scope must last until the call ends.
+  `codingCall` reports `approval_id` through its `awaiting` hook as soon as the card exists (with a security
+  reviewer that is after the RPC returned). No terminal instructions on the page (no `install.sh`). On Windows,
+  this PC is the ENGINE's provider id (`windowsProviderSetup` status `device_id`), not `thisDeviceId()`, and an
+  unshared PC gets "Let bots code on this PC" inline (`WindowsCodingSetup.qml`). The engine's not-enrolled reply
+  must carry `coding_available` (else "Set up" hides on a never-shared PC). The sharing payload is built in ONE place,
+  `SharingSettings.js`, for WindowsSharing / ComputerSetupCard / WindowsCodingSetup; bots come from Core grants,
+  never pre-ticked. A bot that can't code gets a `coding_setup` chat card instead of "go to Settings".
+  `platformOs` exists so `desktop/tests/test_coding_agents_list.py` can test the Windows layout on Linux.
 - **Dev image:** the Ubuntu `cindro-dev` image needs `libqt6sql6-sqlite`, or every DB-backed test and jarvisd
   fail with "can not load requested driver 'QSQLITE'".
 - **Verify:** `coding-workers/tests`, `job_store_test`, `scripts/coding_worker_smoke.py --jarvisd
   build/daemon/jarvisd` (real jarvisd + provider + fake CLIs; asserts every talker tool returns in < 5 s).
+
+## New subsystems (2026-12-13) — talker jobs act for the turn that started them
+
+User report: a bot's job on a shared Windows PowerShell asked at every `shell_run` (`TASK-CONTEXT-INCOMPLETE`),
+and approving only led to the next ask. See `docs/TALKER_WORKER.md` ("A job's authority…") for the full rules.
+
+**Gotchas**
+- **A talker chat's own intent is truncated for good** after 8 earlier user turns or 16384 characters of them
+  (characters, not UTF-8 bytes). That is unchanged and correct for the chat itself; jobs get their own record in
+  `delegateIntent` only when `talkerTurnTrusted` holds. Do not "fix" it by clearing the chat's flag.
+- **`IntentEnvelope` has two optional signed fields**, `earlier_turns_omitted` and `request_cut`. They are in the
+  canonical JSON only when set, so intents signed before them still verify. `narrow()` refuses a child that
+  changes them; `delegateIntent` is the one deliberate exception (it may clear `trustedRequestTruncated`).
+- **Every talker text message goes through `queueTalkerUserMessage` → `drainTalker`**, idle or busy. A direct
+  `sendToSession` to a talker never set `m_talkerTurnUser`, which also broke the chief tools' "only the user can
+  ask" check. Image messages and `replace_task_scope` still go direct (and set the flag themselves).
+- **`drainTalker` signs a turn as the user's only if every line's actor is the desktop (`admin`) or a paired
+  phone/client** (`userClientActor`); one line from anyone else (phone call bridge, peer) clears
+  `m_talkerTurnUser` for the whole turn. `m_talkerTurnEvents` marks untrusted data in the turn: `[CHAT EVENTS]`,
+  a picture, browser page context, and (set mid-turn) `check_job` output, `notes_read`, `list_worker_sessions`.
+  A turn with it cannot start a trusted job or create a rule/standing order (chief `userTurn`). This is defense in
+  depth: job status lines in [TALKER MODE] also carry worker text, so the reviewer is the guard.
+- **`m_talkerChains`** is each talker chat's latest signed *user* record (context only, never authority). A user
+  turn after a check-in / queued run / hand-off, or after the 24h expiry, inherits from it, so the truncated flag
+  and `earlier_turns_omitted` survive. Persisted in `intents.json` under `__talker_chains__` (keys starting `__`
+  are never session intents). Removed with the session.
+- **Retry-keep in `noteIntent` needs `m_talkerTurnRetry`** (set by `drainTalker` only when every user line was
+  already attempted). Same words typed again = new intent.
+- **Only jobs started in a trusted turn are carried** (`m_talkerCarriableWorkers`, set in `delegateIntent`).
+- **`carryTalkerJobs` keeps the worker's intent id** when it re-signs a running job onto a new talker turn, so
+  the job's in-flight Actions (bound by `taskId == intentId`) stay valid.
+- **Injection-gate holds restore the pre-turn intent and chain** and keep the turn's own signed envelope in
+  `HeldTurn::envelope`. Approval puts *that* envelope back (never re-signs as the user: an approved check-in
+  stays `schedule`). Deny/expiry must call `releaseHeldTalkerTurn`, which always schedules `drainTalker` (a held
+  picture turn has no inflight events but messages may have queued behind it). Only `brain == "api"` sessions are
+  gated; `talker_injection_gate_smoke.py` fakes Ollama on 127.0.0.1:11434 (the ApiBrain ollama URL is fixed).
+- **The phone `hand_off` with no transcribed user words** sends the phone agent's summary as data only
+  (`phone_handoff` event / `event` turn), never as the user's words.
+- **Job workers get device tools on any Core that hosts providers** (`deviceBotFor`), not only Linux server Cores,
+  through `workerParentBot` (same checks as `nativeWorkerParent`, including worker == chat desktop domain).
+  Such device-only workers list and may call only Actions + Clock native tools (listing and `callNativeTool`
+  agree). `sharedDevicesFor` uses `remoteDeviceGrant` + `deviceToolOffered`, the same filter as
+  `flatDeviceTools`; device names go through `promptSafeName` before any prompt.
+- **Verify:** `scripts/talker_job_intent_smoke.py`, `talker_injection_gate_smoke.py`, `phone_call_bridge_smoke.py`
+  (needs `phone/server` built), `job_worker_smoke.py`, `security_autonomy_smoke.py`, `local_provider_host_smoke.py`,
+  `device_provider_smoke.py`, `coding_worker_smoke.py`, `judge_test`, `policy_engine_test`, `policy_negative_test`,
+  `desktop/tests/test_job_waiting.py`, Android `ChatStatusTest`. `security_autonomy_smoke` needs `bubblewrap`.
+
+## New subsystems (2026-12-13) — no raw markers in chat; prompts name only real tools
+
+**What:** `core/src/InternalMarkers.cpp` strips `CINDRO_CARD` lines, `BEGIN/END SKILL` delimiters and
+Cindro's own context headers (`[TALKER MODE]`, `[CHAT EVENTS]`, `[JOB job_…]`, ...) from model-authored
+text. The daemon applies it to every non-user message it persists or broadcasts (`scrubModelMessage` in
+`onBrainEvent` and `publishLifecycleEvent`), to history/replay/search (`transcriptEvent`), to
+`sessionTranscript`, `send_message`, the phone agent's `say`, worker results and coding results. Every
+prompt part in `sendToSession` (policy, mode and plan clauses, the canonical sentences, the clock block,
+the memory header hint) names a tool only when `promptToolNames(sid)` (the session's real tools/list)
+has it.
+
+**Gotchas**
+- **`MessageDelta` never leaves the daemon** (`onBrainEvent` drops it); clients type out the final
+  Message. Don't start forwarding deltas: a half-streamed `CINDRO_CARD` line could not be scrubbed.
+- **The filter matches what the UI renders, not the raw bytes:** it folds each line (NFKC, drops
+  zero-width/bidi/format/C1 characters, Markdown emphasis, backticks, HTML tags, heading/quote/bullet
+  decoration) before matching, splits on `\n`, `\r`, U+2028 and U+2029, cuts chained headers, and is
+  idempotent (`strip(strip(x).text).removed == 0`). Only the lines it removes change: no reflow.
+- **Only the exact form mints a card:** a whole line, outside a fence, `CINDRO_CARD {...}` (one backtick
+  pair at most). Quoted, bulleted, numbered, fenced or `CINDRO_CARD:` lines are stripped and counted in
+  `unauthorizedCards`, never parsed.
+- **Adding a context header?** Register it in `registry()` in `InternalMarkers.cpp` (open = `[JOB …`,
+  closed = `[TALKER MODE]`). `internal_markers_test` scans `daemon/src` and `core/src` for `"[UPPER…`
+  string literals and fails on any it does not strip.
+- **`InternalMarkers::scrubEvent`** covers a Message's text, chips and briefing, Thinking text, and the
+  user-visible arguments of `send_message`/`say`/`message_job`/`ask_user`/`start_job` calls. A
+  `send_message` that scrubs to nothing is refused, not reported as sent. Daemon-written turns (not the
+  user's) that carry headers are shown as a Core note, never as the user's message.
+- **Adding a tool name to any prompt?** Gate it on `offersTool(promptTools, ...)` (or run the text through
+  `withoutUnavailableTools`, as the co-work guide does) or `scripts/prompt_catalog_smoke.py` fails. It
+  drives the executive, talker, job worker, specialist, PLAN mode, a Claude-brain chat, computer use,
+  setup and the phone agent through real jarvisd with a scripted Codex/Claude that reads each turn's
+  tools/list, in laptop and `--role server` (CI runs both, with the phone server built).
+- **`promptToolNames` never probes upstream MCP servers:** it runs on every turn on the main thread while
+  a raw `Brain*` is held. User servers' tools come from the session's last tools/list or approved pins
+  (`gatewayTools(sid, /*discover=*/false)`); it returns nothing when `gatewayRefusal` would refuse.
+- **Setup is a classic conversation:** `isTalkerSession` is false while onboarding is active (the skill
+  needs `team__setup_card` and plain text). The phase change drops the brain, so the talker starts clean.
+- **`bots.architecture.set` retires an idle brain** so the first-turn policy text matches the new catalog.
+  Setting the same architecture is a no-op. A brain with anything in flight (busy, a pending approval, an
+  injection-held turn, queued/talker/structured turns, continuation work) is rebound on its next idle send
+  instead, so a held turn the user approves later is still delivered. Codex developer instructions only
+  ever append.
+- **Desktop catalog descriptions:** sentences naming a sibling tool that policy hides (PLAN mode hides all
+  write tools) are dropped in place (`ToolStatus::withoutSentences`: keeps line breaks, "e.g." is not a
+  sentence end). Regex escapes in `QStringLiteral` need `\\b`/`\\1`.
+- **Server-role workers run with HOME in `worker-sandboxes/<sid>/state`**; `scripted_codex.read_log`
+  reads those logs too.
+
+## New subsystems (2026-12-13) — ChatGPT device-code sign-in: one live code (F1)
+
+- **Every `account/login/start` kills the code before it.** codex-cli (0.177, `app-server/.../account_processor.rs`)
+  asks auth.openai.com for a NEW device code on each start and drops the active login: the old code's poller stops
+  and `account/login/completed {loginId: <old>, success: false, error: "Login was not completed"}` follows. A double
+  click, the Models page plus the onboarding chat, or desktop plus phone therefore showed codes that could never sign
+  anyone in ("code not valid").
+- **The daemon now keeps one sign-in** (`m_chatgptLogin`, `m_chatgptLoginStarting` in `ControlServerIntel.cpp`):
+  while a device code is live (Codex polls 15 min; handed out until 3 min before, `CINDRO_CHATGPT_CODE_REUSE_MS`
+  overrides the 12 min for tests) every `auth.chatgpt.login` gets that same reply (plus `expiresAt`, ms); callers
+  during the start's network round trip join it. `{fresh: true}` ("Get a new code") skips reuse; each new code is
+  broadcast as `auth.chatgpt.login` to every client (desktop and phones), and the old loginId's "not completed"
+  event is broadcast but not notified (`m_chatgptReplaced`). Completion, `auth.chatgpt.cancel`, logout and the
+  account app-server exiting (`CodexAppServerBrain::appServerStopped`) end it; on exit the daemon broadcasts
+  `auth.chatgpt.login {loginId, success: false, error}` so clients drop the dead code.
+- **A hung start cannot block sign-in:** after 30 s (`CINDRO_CHATGPT_START_TIMEOUT_MS`) every waiter gets
+  "ChatGPT did not answer. Check the internet connection and try again." and the account app-server is killed
+  (`CodexAppServerBrain::stopAppServer`); the next login starts a new one. Failure text is plain
+  (`plainChatgptLoginError`: "That code expired. Press Get a new code.", "Sign-in stopped. Press Get a new code.");
+  Codex's raw message rides along in `detail` and the audit log.
+- **Desktop shows only a live code:** `ModelSettings.js` `chatgptLogin(current, result, error)` (returns the SAME
+  object when the event is about another loginId), `chatgptLoginExpired`, `chatgptSignInUrl` (https only), used by
+  IntelligencePage and OnboardingChat. Both show "Get a new code" (fresh) beside the code and after a failure.
+- **Android mirrors it:** `ui/brains/ChatgptLogin.kt` (`next`/`status`/`expired`/`signInUrl`, JUnit
+  `ChatgptLoginTest`) drives both `BrainsScreen` and `ExecutiveOnboardingScreen`; both collect
+  `repo.modelEvents` for `auth.chatgpt.login`, drop the code on disconnect, and offer "Get a new code".
+- **Verify:** `scripts/chatgpt_device_code_smoke.py` (real jarvisd, fake app-server that behaves like codex-cli;
+  covers the phone via DeviceServer, the reuse window and a start that never answers), ctest `chatgpt_login_qml`,
+  `desktop/tests/test_chatgpt_signin.py` (PySide, loads the real OnboardingChat.qml). To run the REAL codex app-server offline, point `HTTPS_PROXY` at a local CONNECT proxy
+  that serves auth.openai.com (`/api/accounts/deviceauth/usercode`, `/deviceauth/token`, `/oauth/token`) and
+  chatgpt.com (`/backend-api/wham/accounts/check`) with a test CA in `CODEX_CA_CERTIFICATE`.
+
+## New subsystems (2026-12-13) — I4: worker "exited with code 139", readable tool rows
+
+**Scoped Core workers crashed with "claude exited with code 139"**
+- **Root cause.** On cindro-core a scoped worker runs `claude-guard` inside `WorkspaceProcess::wrap()`'s bubblewrap. The guard runs the pinned 2.1.112 on the official Node.js in `/opt/cindro/node`, but `wrap()` mounted only `/opt/cindro/bin` and the pinned CLI. Inside the sandbox the guard fell back to `/usr/bin/node-24` (Fedora's nodejs24), which segfaults in `Intl.Segmenter` on the Core's non-AVX Xeon. A `-p` turn reaches `Intl.Segmenter` before any network call, so every worker turn died; bubblewrap reports the child's SIGSEGV as exit 128 + 11 = 139. Talkers were fine: they run the guard outside `wrap()`.
+- **The mount list is `WorkspaceProcess::cliRuntimePaths()`** (pure, tested in `workspace_process_test`). The guard gets `/opt/cindro/{bin,claude-code-2.1.112,node}` + `/etc/claude-code`. A native build (the installer's `~/.local/share/claude/versions/<v>`, npm's `bin/claude.exe`) needs only its own file. A script CLI (npm's `cli.js`) gets its npm package root and its shebang interpreter file, at the PATH location and the symlink target. Everything is read-only. If the guard learns a new runtime path, add it here too.
+- **The package-root walk is narrow on purpose.** A directory counts only if it is an installed npm package (directly under `node_modules/`, or `node_modules/@scope/`) or its `package.json` is named `@anthropic-ai/claude-code`. A wrapper beside someone's own `package.json` (e.g. `~/tools/bin/claude` + `~/tools/.env`) mounts only itself. It never mounts `$HOME`, an ancestor of it or `/`, compared both as set and resolved: on Silverblue-style systems `/home` -> `/var/home`, and the CLI path is resolved. `wrap()` also drops any CLI mount that would cover the worker's workspace, private state, Git metadata, Cindro's data dir or `$HOME`, and mounts the CLI file alone instead.
+- **Signal exits read as sentences.** `ClaudeBrain::exitMessage()` maps a CrashExit or a wrapper's 128 + N exit to "Claude crashed (signal N). …" with a next step. SIGTERM/SIGINT/SIGHUP/SIGKILL read as "Claude was stopped (signal N) …", because Stop sends them. Other codes read "Claude stopped with an error (code N). Try again." Only Unix gets signals, 1..64: on Windows Qt reports `kill()` as CrashExit 0xF291, which reads as a plain "Claude crashed." The text is plain (no backticks: chat rows are plain text); the `claude --version` / `claude-guard --self-test` check comes last.
+- **Host tools.** Every jarvisd Claude brain is `conversationOnly` (`--tools=`). Live, the 2.1.112 and current native init frames list only `mcp__cindro_gateway__*`. `claude_buildargs_test` case 9 locks it.
+- **Reproducing a worker turn** needs a non-root user: as root, `--cap-drop ALL` stops the guard's nested bubblewrap ("Creating new namespace failed").
+
+**Detailed tool rows read as sentences (desktop + Android)**
+- **One helper, two ports, one fixture.** `desktop/qml/ToolWords.js` (Linux + Windows) and Android `ui/chat/ToolWords.kt` turn a tool name plus its key argument into a sentence: "Ran a command on office pc (PowerShell): Get-ChildItem", "Opened Chrome", "Read README.md". Both must reproduce `design/tool-words.json`, checked by `node design/test_tool_words_qml.mjs` (run by `pytest design`), `desktop/tests/test_tool_rows.py` (inside the real QML engine) and `ToolWordsTest.kt`. Add a tool or change wording in all three together. The fixture's `bare` table is every known tool name, and both tests fail on any drift. Regenerate it with `node design/test_tool_words_qml.mjs --bare` and review the diff.
+- **Name parsing.** Names come as `mcp__<server>__<tool>` (Claude Code), `<server>.<tool>`, `<server>__<tool>` (Codex's app-server, e.g. `cindro_gateway__office_pc__shell_run`) or the gateway's flat `<device|group>__<tool>`. Only Cindro's own servers (the fixture's `servers`: `cindro_gateway`, `cindro`, `gateway`, `jarvis`, `computer-use`) get the device/group split and the `remote__execute_tool` unwrap. Any other server keeps "(via <server>)" in the sentence, so a user-added or compromised MCP server can't pass for "Ran a command on office pc" or a built-in Read. In `<prefix>__<tool>`, a prefix that is not one of the fixture's `groups` is the device ("on office pc"). `design/test_design.py` checks that `groups` covers `ControlServer::isGatewayGroupPrefix`, so add a new reserved prefix there too. The daemon's `label` is used only for tools the helper doesn't know.
+- **Same output on every platform.** Arguments are strict JSON (Kotlin reads with Gson `Strictness.STRICT`, like `JSON.parse`). Only whole numbers JSON reads exactly (up to 2^53 - 1) are shown, so "1.0" reads "1" everywhere. Anything else numeric is left out. `clean()` stops once the result is known to be cut, so a megabyte argument costs about one JSON parse (the node test times a 4 MB one). Android `remember`s the sentence.
+- **Activity transcripts fold calls too.** The Computer page feeds brain events through `desktop/qml/ToolRows.js`, which folds `tool_result` into its `tool_call` row (the chat and Replay already did). A finished call reads in the past tense, and the card has the chat's keyboard and screen-reader handling. ChatDelegate no longer has separate `tool_call` / `tool_result` components.
+- **Safety.** Shown arguments go through `clean()`, by code point. It drops control, bidi and default-ignorable characters: zero-width, soft hyphen, Hangul fillers, variation selectors and the U+E0000 tag block ("ASCII smuggling"). Text is capped at 80 UTF-16 units. The raw name/JSON behind the expander goes through `reveal()`, which shows those characters as `\uXXXX` (`\u{XXXXX}` above U+FFFF). Every QML Text on these rows is `Text.PlainText`, including Simple's pill, whose label is `clean()`ed as on Android, and the record grid. Typed text (`type_text`) is never shown, because it can be a password.
+- **`desktop/tests/test_tool_rows.py` keeps its Bridge alive on the view.** A `setContextProperty` object with no Python reference is collected, and `bridge` becomes null in QML. Set `CINDRO_TOOL_ROWS_SHOT=<png>` to save a screenshot of the rows.

@@ -81,6 +81,10 @@ int main(int argc, char **argv)
     QCommandLineOption demoOpt(QStringLiteral("demo"),
                                QStringLiteral("Seed sample transcript content (design preview)."));
     parser.addOption(demoOpt);
+    // Design QA: the demo chat has a running helper (a child session) instead of a job.
+    QCommandLineOption demoHelperOpt(QStringLiteral("demo-helper"),
+                                     QStringLiteral("Seed a running helper in the demo chat (design preview)."));
+    parser.addOption(demoHelperOpt);
     // Take-over overlay preview: boot straight into the driving overlay with a
     // FAKE agent pointer looping, for screenshot / visual verification.
     QCommandLineOption drivingDemoOpt(QStringLiteral("driving-demo"),

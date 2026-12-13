@@ -50,12 +50,16 @@ public:
         bool requireResume = false;
         bool useLocalEnvironment = false;
         int turnTimeoutMs = 0;
+        // After Stop, how long a provider may take to honour turn/interrupt
+        // before its process is killed (a hung provider never answers it).
+        int interruptGraceMs = 3000;
     };
     explicit CodexAppServerBrain(Options opts, QObject *parent = nullptr);
     ~CodexAppServerBrain() override;
 
     void send(const QString &text, const QStringList &images = {}) override;
     void cancel() override;
+    void forceStop() override;
     void setSystemPromptAppend(const QString &text) override;
     void setBotInstructions(const QString &text) override;
     void invalidateGatewayTools() override;
@@ -69,12 +73,18 @@ public:
     // account-only instance never starts a thread.
     void setAccountOnly(bool on) { m_accountOnly = on; }
     void accountRequest(const QString &method, const QJsonObject &params = {});
+    // Kill the app-server now (pending account requests fail, appServerStopped
+    // fires); the next request starts a new one.
+    void stopAppServer();
     QJsonObject threadParams() const;
 
 signals:
     void providerThreadOpened(bool resumed);
     void accountResult(const QString &method, const QJsonObject &result, const QString &error);
     void accountNotice(const QString &method, const QJsonObject &params);
+    // The app-server process ended. A sign-in it was polling for died with it:
+    // the device code it handed out will never complete.
+    void appServerStopped(const QString &error);
 
 private:
     void ensureStarted();
@@ -86,6 +96,7 @@ private:
     void startTurn();
     void prepareTurn();
     void finishTurn();
+    void endTurnNow();
 
     Options m_opts;
     QProcess *m_proc = nullptr;
@@ -95,6 +106,7 @@ private:
     bool m_initialized = false;
     bool m_busy = false;
     QTimer m_turnTimeout;
+    QTimer m_interruptGrace; // Stop asked; the provider has this long to honour it
     QString m_threadId;
     QString m_turnId;
     QString m_devInstructions;

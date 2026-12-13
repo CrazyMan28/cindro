@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cindro.app.JarvisApp
+import com.cindro.app.ui.design.CindroIcon
 import com.cindro.app.ui.design.CindroKind
 import com.cindro.app.ui.design.DesignTokens
 import com.cindro.app.ui.design.Toasts
@@ -107,7 +108,7 @@ fun ChatBubble(
         .alpha(if (selecting && !selected) 0.55f else 1f)
     Box(selectable) {
         when (item) {
-            is ChatItem.Message -> MessageBubble(item, selected, onStreamReveal, botThinking)
+            is ChatItem.Message -> MessageBubble(item, selected, onStreamReveal, botThinking, showCopy = !selecting)
             is ChatItem.Thinking -> {
                 if (LocalDetailedChat.current) ThinkingBubble(item)
                 else if (item.endedAtMs == null) Text(
@@ -325,6 +326,8 @@ private fun MessageBubble(
     selected: Boolean = false,
     onStreamReveal: () -> Unit = {},
     botThinking: Boolean = false,
+    /** Off while picking messages: a tap there toggles the selection instead. */
+    showCopy: Boolean = true,
 ) {
     val appearance = LocalAppearance.current
     val isUser = item.role == "user"
@@ -378,7 +381,7 @@ private fun MessageBubble(
     // reason; message + thinking text were the two that weren't. The full text stays
     // in item.text, so long-press → select → copy still yields the whole thing.
     val display = shown.take(MAX_MESSAGE_RENDER_CHARS)
-    val truncation = "This message has ${item.text.length} characters. Long-press to copy the full text."
+    val truncation = "This message has ${item.text.length} characters. Tap copy for the full text."
         .takeIf { shown.length > MAX_MESSAGE_RENDER_CHARS }
 
     val streamingNow = item.streaming && revealed < item.text.length
@@ -387,7 +390,11 @@ private fun MessageBubble(
         it.copy(fontSize = it.fontSize * scale, lineHeight = it.lineHeight * scale)
     }
     if (isUser) {
-        UserBubble(display, truncation, style, selected)
+        // A Column: the caller wraps every bubble in a Box, which would stack the two.
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+            UserBubble(display, truncation, style, selected)
+            if (showCopy && !item.streaming) CopyIconButton(item.text, label = "Copy message")
+        }
     } else {
         val bot = LocalChatBot.current
         val face = when {
@@ -408,9 +415,63 @@ private fun MessageBubble(
             if (isTeammate) Text(display, color = ink, style = style)
             else ChatMarkdown(display, style = style, color = ink)
             if (truncation != null) Text(truncation, color = cindroColors().mut, style = DesignTokens.typeSmall.toTextStyle())
+            // One tap copies the whole message (not just the capped display), like desktop.
+            // Gated on the real streaming flag: the reveal can catch up mid-stream.
+            if (showCopy && !item.streaming) CopyIconButton(item.text, label = "Copy message")
         }
     }
 }
+
+/**
+ * A small copy icon: one tap puts [text] on the clipboard and the icon turns into a
+ * check, like the desktop CopyButton (same icon and words). Android 13+ already shows
+ * its own "Copied" confirmation, so a toast only shows on older phones, or when the
+ * text was too long to copy whole.
+ */
+@Composable
+internal fun CopyIconButton(text: String, label: String = "Copy", modifier: Modifier = Modifier) {
+    if (text.isBlank()) return
+    val c = cindroColors()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val haptics = com.cindro.app.ui.util.LocalHaptics.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(COPIED_RESET_MS)
+            copied = false
+        }
+    }
+    Box(
+        modifier
+            .size(48.dp) // the design system's minimum touch target; the icon stays small
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                haptics?.tap()
+                when (com.cindro.app.ui.util.copyPlainText(context, text)) {
+                    com.cindro.app.ui.util.CopyOutcome.Copied -> {
+                        copied = true
+                        if (android.os.Build.VERSION.SDK_INT < 33) Toasts.show("Copied", icon = "check", kind = CindroKind.Ok)
+                    }
+                    com.cindro.app.ui.util.CopyOutcome.CopiedStart -> {
+                        copied = true
+                        Toasts.show("Copied the first 100,000 characters", icon = "check", kind = CindroKind.Warn)
+                    }
+                    com.cindro.app.ui.util.CopyOutcome.Nothing ->
+                        Toasts.show("Couldn't copy that", icon = "x", kind = CindroKind.Bad)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        CindroIcon(
+            if (copied) "check" else "copy", 16.dp,
+            if (copied) c.green else c.mut,
+            contentDescription = if (copied) "Copied" else label,
+        )
+    }
+}
+
+/** How long the copy icon shows its check before going back (desktop uses the same). */
+internal const val COPIED_RESET_MS = 1400L
 
 /** The user's bubble: s3 with a line2 hairline, corners 18/18/4/18, padding 14×9, at most 72% wide. */
 @Composable
@@ -591,7 +652,8 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
     val running = item.output == null && item.ok == null && item.images.isEmpty()
     var expanded by remember { mutableStateOf(false) }
     val detailed = LocalDetailedChat.current
-    val canExpand = detailed && (!item.argsJson.isNullOrBlank() || !item.output.isNullOrBlank() || item.detail.isNotEmpty())
+    // Detailed always has something behind the expander: at least the raw tool name.
+    val canExpand = detailed
     GlowCard(modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(
@@ -614,23 +676,22 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
                         tint = JarvisPalette.Success, modifier = Modifier.size(18.dp),
                     )
                 }
-                // Simple: the server's label; Detailed: label + the real tool name.
-                val lbl = item.label?.takeIf { it.isNotBlank() } ?: "Used a tool"
+                // Simple: the server's label. Detailed (I4): one plain sentence from the tool
+                // name and its key argument (ToolWords, shared with the desktop through
+                // design/tool-words.json); the raw name and JSON sit behind the expander.
+                // remember: describe() parses the arguments; don't redo it every recomposition.
+                val lbl = remember(detailed, item.name, item.argsJson, running, item.label) {
+                    if (detailed) ToolWords.describe(item.name, item.argsJson, !running, item.label)
+                    else ToolWords.clean(item.label).ifEmpty { "Used a tool" }
+                }
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = "  $lbl",
                         style = MaterialTheme.typography.titleMedium,
                         color = JarvisPalette.TextPrimary,
-                        maxLines = 1,
+                        maxLines = if (detailed) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    if (detailed) {
-                        Text(
-                            text = "  ${item.name}" + (item.server?.takeIf { it.isNotBlank() }?.let { "  · $it" } ?: ""),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = JarvisPalette.TextSecondary,
-                            maxLines = 1,
-                        )
-                    }
                 }
                 Text(
                     text = if (running) "In progress" else if (item.ok == false) "Failed" else "Done",
@@ -647,23 +708,28 @@ private fun ToolCallBubble(item: ChatItem.ToolCall) {
             if (item.images.isNotEmpty()) ToolCallBody(item, showOutput = false)
             AnimatedVisibility(visible = canExpand && expanded) {
                 Column {
-            if (item.detail.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                item.detail.forEach { (k, v) ->
-                    Row {
-                        Text(k.uppercase(), style = MaterialTheme.typography.labelSmall,
-                            color = JarvisPalette.Accent, modifier = Modifier.width(72.dp))
-                        Text(v, style = MaterialTheme.typography.labelSmall,
-                            color = JarvisPalette.TextSecondary, maxLines = 2)
+                    if (item.detail.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        item.detail.forEach { (k, v) ->
+                            Row {
+                                Text(k.uppercase(), style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisPalette.Accent, modifier = Modifier.width(72.dp))
+                                Text(v, style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisPalette.TextSecondary, maxLines = 2)
+                            }
+                        }
                     }
-                }
-            }
+                    Spacer(Modifier.height(8.dp))
+                    Text("tool", style = MaterialTheme.typography.labelSmall, color = JarvisPalette.Accent)
+                    Spacer(Modifier.height(2.dp))
+                    // Raw, but never invisible: control and bidi characters show as \uXXXX.
+                    MonoBlock(ToolWords.reveal(item.name + (item.server?.takeIf { it.isNotBlank() }?.let { "  · $it" } ?: "")))
                     item.argsJson?.takeIf { it.isNotBlank() && it != "{}" }?.let { args ->
                         Spacer(Modifier.height(8.dp))
                         Text("parameters", style = MaterialTheme.typography.labelSmall,
                             color = JarvisPalette.Accent)
                         Spacer(Modifier.height(2.dp))
-                        MonoBlock(args)
+                        MonoBlock(ToolWords.reveal(args.take(4000)))
                     }
                     if (item.output?.isNotBlank() == true && item.images.isEmpty()) {
                         Spacer(Modifier.height(8.dp))
@@ -720,7 +786,16 @@ private fun ToolCallBody(item: ChatItem.ToolCall, showOutput: Boolean) {
             } else if (showOutput) {
                 item.output?.takeIf { it.isNotBlank() }?.let { out ->
                     Spacer(Modifier.height(6.dp))
-                    MonoBlock(out.take(2000))
+                    MonoBlock(ToolWords.reveal(out.take(2000)))
+                    // Copies the full output, even past the 2000 shown, so say it was cut.
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (out.length > 2000) "Showing 2,000 of ${"%,d".format(out.length)} characters" else "",
+                            color = cindroColors().mut, style = DesignTokens.typeSmall.toTextStyle(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        CopyIconButton(out, label = "Copy output")
+                    }
                 }
             }
         }
@@ -744,7 +819,11 @@ private fun DiffBubble(item: ChatItem.Diff) {
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval, String) -> Unit) {
-    val detailed = LocalDetailedChat.current
+    // Ids, tool names and policy rules only appear when the user asks for
+    // Details — not automatically in Detailed chat — so the card reads plainly.
+    var showDetails by remember(item.approvalId) { mutableStateOf(false) }
+    // A long command must be opened in full before Allow is offered.
+    var codeOpen by remember(item.approvalId) { mutableStateOf(false) }
     val action = item.action
     val legacyActionState = item.actionState.takeIf { action == null }
     val pending = item.resolved == null && legacyActionState == null &&
@@ -764,29 +843,61 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                     color = riskColor,
                 )
             }
+            item.card?.jobTitle?.let(::forJobLabel)?.let {
+                Text(it, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
             Spacer(Modifier.height(6.dp))
             val card = item.card
             if (action != null) {
-                Text(action.label, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
-                com.cindro.app.ui.shell.ActionContext(action, detailed)
+                Text(action.plainTitle, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                com.cindro.app.ui.shell.ActionContext(action, showDetails, codeOpen) { codeOpen = true }
+                if (showDetails) {
+                    Text(
+                        (listOf(action.tool, action.operation, action.target, action.id, action.taskId, action.approvalId) +
+                            com.cindro.app.protocol.ApprovalWords.details(action.changeDetail))
+                            .filter(String::isNotBlank).joinToString("\n"),
+                        color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             } else if (card != null && card.what.isNotBlank()) {
                 // E08.09: the same structured card as the desktop.
-                Text(card.title, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                val words = com.cindro.app.protocol.ApprovalWords
+                val device = words.isDeviceAction(card.detail)
+                Text(card.plainTitle, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.titleSmall)
+                // A device card always says how risky it is, like the desktop and the history.
+                val risk = words.risk(card.detail, card.risk)
+                if (device && risk.isNotBlank())
+                    Text("$risk risk", color = if (risk == "high") JarvisPalette.Error else JarvisPalette.TextSecondary,
+                        style = MaterialTheme.typography.labelLarge)
                 if (card.why.isNotBlank()) {
                     Text(card.why, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
                 }
-                if (item.summary.isNotBlank() && item.summary != card.title && item.summary != card.why)
+                if (!device && item.summary.isNotBlank() && item.summary != card.title && item.summary != card.why)
                     Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
-                if (detailed) {
+                val warning = words.warning(card.detail)
+                if (warning.isNotEmpty())
+                    Text(warning, color = JarvisPalette.Error, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(6.dp))
+                com.cindro.app.ui.design.CommandBlock(words.command(card.detail), "Command", words.commandStats(card.detail),
+                    codeOpen, { codeOpen = true })
+                com.cindro.app.ui.design.CommandBlock(words.stdin(card.detail), "Input", words.stdinStats(card.detail),
+                    codeOpen, { codeOpen = true })
+                words.lines(card.detail, all = showDetails).forEach {
+                    Text(it, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+                if (showDetails) {
                     Text(
-                        "What: ${card.what}" + if (card.target.isNotBlank()) "  →  ${card.target}" else "",
+                        (listOf("What: ${card.what}" + if (card.target.isNotBlank()) "  →  ${card.target}" else "") +
+                            words.details(card.detail)).joinToString("\n"),
                         color = JarvisPalette.TextSecondary,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 card.detailText?.takeIf { it.isNotBlank() }?.let {
                     Spacer(Modifier.height(6.dp))
-                    if (card.detailKind == "diff") DiffBlock(it) else MonoBlock(it.take(4000))
+                    // Shown in full up to a long limit, and always saying when it was cut.
+                    if (card.detailKind == "diff") DiffBlock(it) else MonoBlock(words.clip(words.sanitize(it), 4000))
                 }
                 if (card.destinations.isNotEmpty()) {
                     Text("Goes to: ${card.destinations.joinToString(", ")}", color = JarvisPalette.TextSecondary,
@@ -796,14 +907,20 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                     Text("Safer: ${card.safer.joinToString(" · ")}", color = JarvisPalette.TextSecondary,
                         style = MaterialTheme.typography.labelSmall)
                 }
-                if (detailed && card.actionHash.isNotBlank()) {
+                if (showDetails && card.actionHash.isNotBlank()) {
                     Text("action ${card.actionHash.take(12)} · policy rev ${card.policyRev}",
                         color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelSmall)
                 }
             } else {
                 Text(item.summary, color = JarvisPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
             }
-            Spacer(Modifier.height(12.dp))
+            if (action != null || (card != null && card.what.isNotBlank())) {
+                TextButton(onClick = { showDetails = !showDetails }) {
+                    Text(if (showDetails) "Hide details" else "Details")
+                }
+            } else {
+                Spacer(Modifier.height(12.dp))
+            }
             if (legacyActionState != null) {
                 val status = when (legacyActionState) {
                     "approved" -> "Approved"
@@ -817,6 +934,11 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                 }
                 Text(status, color = JarvisPalette.TextSecondary, style = MaterialTheme.typography.labelLarge)
             } else if (pending && card != null) {
+                // Allow waits until all of it was seen (long code opened, every setting
+                // in Details), and stays off when part of it can't be shown; says why.
+                val blockReason = com.cindro.app.protocol.ApprovalWords.blockReason(
+                    action?.changeDetail ?: card.detail, codeOpen, detailsOpen = showDetails)
+                val ready = blockReason.isEmpty()
                 androidx.compose.foundation.layout.FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -827,15 +949,20 @@ private fun ApprovalCard(item: ChatItem.Approval, onApprove: (ChatItem.Approval,
                         } else if (choice == "once") {
                             HapticButton(
                                 onClick = { onApprove(item, "once") },
+                                enabled = ready,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = JarvisPalette.Accent, contentColor = JarvisPalette.OnAccent,
                                 ),
                             ) { Text(label) }
                         } else {
-                            HapticOutlinedButton(onClick = { onApprove(item, choice) }) { Text(label) }
+                            HapticOutlinedButton(onClick = { onApprove(item, choice) }, enabled = ready) { Text(label) }
                         }
                     }
                 }
+                if (!ready) Text(blockReason, color = JarvisPalette.Warning, style = MaterialTheme.typography.labelSmall)
+                if ("once" in card.choices && com.cindro.app.protocol.ApprovalWords.command(action?.changeDetail ?: card.detail).isNotEmpty())
+                    Text("Allow once allows only this one command.", color = JarvisPalette.TextSecondary,
+                        style = MaterialTheme.typography.labelSmall)
             } else if (!pending && action == null) {
                 Text(
                     com.cindro.app.protocol.ApprovalCardEvent.outcomeLabel(item.resolved) ?: "Approval outcome unavailable",
@@ -867,7 +994,9 @@ private fun ErrorBubble(item: ChatItem.Error) {
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Error, contentDescription = null, tint = JarvisPalette.Error, modifier = Modifier.height(18.dp))
-            Text("  ${item.message}", color = JarvisPalette.Error, style = MaterialTheme.typography.bodyMedium)
+            Text("  ${item.message}", color = JarvisPalette.Error, style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f))
+            CopyIconButton(item.message, label = "Copy error")
         }
     }
 }

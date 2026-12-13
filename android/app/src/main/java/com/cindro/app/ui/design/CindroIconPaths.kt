@@ -27,6 +27,7 @@ internal object CindroIconPaths {
         "plus" to "M12 5v14M5 12h14",
         "x" to "M6 6l12 12M18 6 6 18",
         "check" to "M5 12.5l4.5 4.5L19 7.5",
+        "copy" to "M9 9h11v11H9zM5 15H4V4h11v1",
         "right" to "M9 5l7 7-7 7",
         "left" to "M15 5l-7 7 7 7",
         "down" to "M5 9l7 7 7-7",

@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import CindroSidebar
+import "Lists.js" as Lists
 
 // AGENTS page: the custom-agent (subagent) library. Lists agents (agents.list)
 // with their "when to use", views an agent's full definition (agents.get),
@@ -39,7 +40,7 @@ Item {
                     "model": a.model !== undefined ? a.model : "",
                     "profile": a.profile !== undefined ? a.profile : "",
                     "color": (a.color !== undefined && ("" + a.color).length > 0) ? a.color : Theme.violet,
-                    "toolsCsv": Array.isArray(tools) ? tools.join(", ") : ("" + tools)
+                    "toolsCsv": Lists.join(tools, ", ")
                 })
             }
         }

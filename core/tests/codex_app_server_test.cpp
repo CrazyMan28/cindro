@@ -11,6 +11,8 @@
 #include <QTextStream>
 #include <QTimer>
 #include <cstdio>
+#include <csignal>
+#include <QElapsedTimer>
 
 using namespace jarvis;
 using K = NormalizedBrainEvent::Kind;
@@ -26,12 +28,20 @@ int captureProtocol()
 {
     QFile log(qEnvironmentVariable("CINDRO_APP_SERVER_TEST_CAPTURE"));
     if (!log.open(QIODevice::WriteOnly | QIODevice::Append)) return 2;
+    const bool hang = qEnvironmentVariableIsSet("CINDRO_APP_SERVER_TEST_HANG");
+    if (hang) {
+        QFile pid(qEnvironmentVariable("CINDRO_APP_SERVER_TEST_HANG"));
+        if (!pid.open(QIODevice::WriteOnly)) return 2;
+        pid.write(QByteArray::number(QCoreApplication::applicationPid()));
+    }
+    bool hung = false;
     QTextStream input(stdin, QIODevice::ReadOnly);
     while (!input.atEnd()) {
         const auto line = input.readLine().toUtf8();
         const auto request = QJsonDocument::fromJson(line).object();
         if (request.isEmpty() || !request.contains("id")) continue;
         log.write(line + '\n'); log.flush();
+        if (hung) continue; // a hung provider: never answers again, not even turn/interrupt
         const auto method = request.value("method").toString();
         QJsonObject result;
         if (method.startsWith("thread/"))
@@ -49,6 +59,7 @@ int captureProtocol()
             }
         }
         send({{"id", request.value("id")}, {"result", result}});
+        if (method == "turn/start" && hang) { hung = true; continue; }
         if (method == "turn/start")
             send({{"method", "turn/completed"}, {"params", QJsonObject{{"turn", QJsonObject{{"id", "fixture-turn"}, {"status", "completed"}}}}}});
     }
@@ -125,6 +136,49 @@ void checkCatalogRefresh(bool unsupported)
     check(refresh > methods.indexOf("turn/start") && methods.value(refresh + 1) == "turn/start", "refresh completes before next turn starts");
 }
 
+// A provider that accepts a turn and then hangs (never completes it and never
+// answers turn/interrupt) must not outlive Stop or an emergency stop.
+bool alive(qint64 pid) { return pid > 0 && ::kill(pid_t(pid), 0) == 0; }
+
+void checkHungProvider(bool force)
+{
+    QTemporaryDir temp;
+    CodexAppServerBrain::Options options;
+    options.program = QCoreApplication::applicationFilePath();
+    options.forceChatGptLogin = false;
+    options.interruptGraceMs = force ? 60000 : 300; // forceStop must not wait for the grace period
+    options.extraEnv.insert("CINDRO_APP_SERVER_TEST_CAPTURE", temp.filePath("requests.jsonl"));
+    options.extraEnv.insert("CINDRO_APP_SERVER_TEST_HANG", temp.filePath("pid"));
+    CodexAppServerBrain brain(options);
+    QEventLoop loop;
+    bool finished = false;
+    QObject::connect(&brain, &Brain::turnFinished, &loop, [&] { finished = true; loop.quit(); });
+    brain.send("work forever");
+    QElapsedTimer waited;
+    waited.start();
+    while (waited.elapsed() < 5000) { // until the provider has accepted the turn
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        QFile log(temp.filePath("requests.jsonl"));
+        if (log.open(QIODevice::ReadOnly) && log.readAll().contains("turn/start")) break;
+    }
+    QFile pidFile(temp.filePath("pid"));
+    const qint64 pid = pidFile.open(QIODevice::ReadOnly) ? pidFile.readAll().toLongLong() : 0;
+    QTimer::singleShot(200, &loop, &QEventLoop::quit); // let the turn/start reply arrive
+    loop.exec();
+    check(brain.isBusy() && alive(pid), force ? "forceStop: the hung turn is running" : "cancel: the hung turn is running");
+    QElapsedTimer stopped;
+    stopped.start();
+    if (force) brain.forceStop(); else brain.cancel();
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    if (brain.isBusy()) loop.exec();
+    QElapsedTimer reaped;
+    reaped.start();
+    while (alive(pid) && reaped.elapsed() < 2000) QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    check(!brain.isBusy() && finished, force ? "forceStop ends a hung turn" : "cancel ends a turn the provider never stops");
+    check(stopped.elapsed() < (force ? 1000 : 3000), force ? "forceStop does not wait for the provider" : "cancel waits only the grace period");
+    check(!alive(pid), force ? "forceStop kills the hung provider process" : "cancel kills a provider that ignores turn/interrupt");
+}
+
 }
 
 int main(int argc, char **argv)
@@ -135,6 +189,8 @@ int main(int argc, char **argv)
     checkEnvironmentAndImages(true);
     checkCatalogRefresh(false);
     checkCatalogRefresh(true);
+    checkHungProvider(false);
+    checkHungProvider(true);
     auto e = p(R"({"method":"turn/started","params":{"threadId":"t","turn":{"id":"u","items":[],"status":"inProgress"}}})");
     check(e.size() == 1 && e[0].kind == K::TurnStarted, "turn/started");
     e = p(R"({"method":"item/completed","params":{"threadId":"t","turnId":"u","completedAtMs":1,"item":{"type":"agentMessage","id":"m1","text":"hi there"}}})");

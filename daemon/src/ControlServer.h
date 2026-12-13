@@ -13,6 +13,7 @@
 #include "jarvis/AgentDesktop.h"
 #include "jarvis/DesktopLease.h"
 #include "jarvis/AuditLog.h"
+#include "jarvis/InternalMarkers.h"
 #include "jarvis/AuthChallengeStore.h"
 #include "jarvis/Config.h"
 #include "jarvis/DeviceRegistry.h"
@@ -1130,14 +1131,27 @@ private:
     // before acting at/above the user's configured permission_level. Returns a
     // clause to append after the co-work guide (empty when level == "low" and
     // no HIGH-risk confirm is wanted — but we always confirm the worst).
-    QString permissionPolicyClause() const;
+    // `tools` is the session's real tools/list (promptToolNames): a clause
+    // names a tool only when the session has it.
+    QString permissionPolicyClause(const QSet<QString> &tools) const;
     // Soft behavioral clause for the current agent_mode (plan/build/coworker),
     // appended to the co-work preamble right after permissionPolicyClause().
     // Empty for the balanced "coworker" default (the guide already covers it).
-    QString modePolicyClause() const;
-    // Always-present clause advertising the self-initiated Plan Mode entry path
+    QString modePolicyClause(const QSet<QString> &tools) const;
+    // Clause advertising the self-initiated Plan Mode entry path
     // (enter_plan_mode/exit_plan_mode), independent of the current agent_mode.
+    // Sent only to sessions whose catalog has the plan tools.
     QString planToolsClause() const;
+    // Prompts must never name a tool the session lacks
+    // (scripts/prompt_catalog_smoke.py). The names in this session's
+    // tools/list; empty when the session has no Cindro tools at all.
+    QSet<QString> promptToolNames(const QString &sid);
+    // True when `tool` is listed, bare or as "<server>__<tool>".
+    static bool offersTool(const QSet<QString> &tools, const QString &tool);
+    // `text` without the sentences that name a tool this session lacks: not in
+    // `tools` (its gateway catalog) and, when `engine` (a laptop session's
+    // brain is given the engine directly), not an engine tool either.
+    static QString withoutUnavailableTools(const QString &text, const QSet<QString> &tools, bool engine);
 
     // Render the base system block (memory) injected into ApiBrain's system
     // prompt at session.create time.
@@ -1363,6 +1377,11 @@ private:
     void saveIntents();
     void loadIntents();
     QHash<QString, IntentEnvelope> m_intents;           // session -> envelope
+    // A talker chat's latest signed USER record (never authority: only its
+    // history, omission count and truncated flag are read). A turn that is not
+    // the user's (a check-in, a phone bridge line) or an expired intent must
+    // not wipe what the chat's record says is missing (noteIntent).
+    QHash<QString, IntentEnvelope> m_talkerChains;
     QHash<QString, QString> m_sessionSchedule;          // session -> schedule id (unattended)
     struct JudgeWait {
         std::function<void(const JudgeVerdict &)> done;
@@ -1388,7 +1407,16 @@ private:
     // Per session: gateway tools whose own schema already defines `status`
     // (forwarded as-is instead of being stripped; see ToolStatus).
     QHash<QString, QSet<QString>> m_statusOwnerTools;
-    QJsonArray gatewayCatalog(const SessionRow &row, bool talker); // raw tools before ToolStatus
+    // Raw tools before ToolStatus. `discover` false (prompt building) never
+    // probes an upstream (no process spawn, no network, no nested event loop,
+    // no pin/quarantine bookkeeping): discovered tools come from the session's
+    // last tools/list, or the approved pins before its first listing.
+    QJsonArray gatewayCatalog(const SessionRow &row, bool talker, bool discover = true);
+    // Names in each session's last tools/list (gatewayHandle).
+    QHash<QString, QSet<QString>> m_lastListedTools;
+    // Why gatewayHandle refuses every Cindro tool in this session (empty when
+    // it does not). promptToolNames mirrors it.
+    QString gatewayRefusal(const QString &sessionId);
     static QSet<QString> statusOwners(const QJsonArray &tools);
     // Talker/worker architecture (docs/TALKER_WORKER.md).
     JobStore m_jobs;
@@ -1402,6 +1430,13 @@ private:
     // the only text allowed to become user intent (empty = keep the intent).
     QHash<QString, QString> m_talkerTurnIntent;
     QString m_pendingJobDispatch;                   // job id start_job is dispatching a worker for
+    // Talker sid -> the images that came with the user's latest message (only
+    // files under attachments/<sid>/); each user turn replaces them.
+    QHash<QString, QStringList> m_talkerImages;
+    // Talkers whose running turn carries the user's own words: only such a turn
+    // may hand m_talkerImages to a job. Cleared at the turn's end.
+    QSet<QString> m_talkerUserWords;
+    QStringList m_pendingJobImages;                 // images start_job passes to the worker it dispatches
     // CLI coding workers (ControlServerCoding.cpp)
     struct CodingDevice {
         QJsonArray agents;            // the laptop's latest agents snapshot
@@ -1417,8 +1452,26 @@ private:
     };
     QHash<QString, CodingPermission> m_codingPermissions;   // job id -> the open CLI permission prompt
     QHash<QString, QStringList> m_codingTails;             // job id -> the last terminal lines
-    QHash<QString, std::function<void(const Response &)>> m_codingCalls; // action id -> waiter
+    // A laptop call Core waits on: its outcome, and (once) the approval it
+    // waits for, so Settings can show that card on the row.
+    struct CodingWaiter {
+        std::function<void(const Response &)> done;
+        std::function<void(const QString &approvalId)> awaiting;
+        bool announced = false;
+    };
+    QHash<QString, CodingWaiter> m_codingCalls;            // action id -> waiter
+    // coding.install / coding.login run under a one-off task of their own (see
+    // beginCodingSetupScope); what the bot's conversation had before comes back
+    // when the call is over.
+    struct CodingSetupScope {
+        QString intentId;
+        std::optional<IntentEnvelope> intent, actionIntent;
+        std::optional<QString> task, objective, origin;
+    };
+    QHash<QString, CodingSetupScope> m_codingSetupScopes;  // bot session -> the scope in force
+    QHash<QString, qint64> m_codingCardsShown;             // session|need|device|agent -> last shown
     QHash<QString, qint64> m_talkerUserAt;                 // talker session -> last user message
+    QHash<QString, QString> m_talkerUserText;              // talker session -> that message's text
     bool m_codingInternalCall = false;
     Response handleSessionDiagnostics(const Request &req);
     bool localProviderHost() const;
@@ -1473,6 +1526,11 @@ private:
     bool isManagedNativeWorker(const SessionRow &row) const;
     QString nativeCompanionId(const SessionRow &row);
     std::optional<BotRow> nativeWorkerParent(const SessionRow &row);
+    // The chat's bot a worker session acts for: the worker belongs to that
+    // bot, the chat is the bot's standing chat, nothing is killed, and both
+    // run in the same desktop domain. Shared by nativeWorkerParent and the
+    // device fallback in deviceBotFor, so the two never disagree.
+    std::optional<BotRow> workerParentBot(const SessionRow &row, const QString &chatSessionId);
     Decision nativeWorkerParentPolicy(const SessionRow &row, const BotRow &parent, CanonicalAction action);
     std::optional<WorkspaceRoot> nativeWorkerWorkspace(const SessionRow &row, WorkspaceAccess access);
     bool localWorkspaceSession(const SessionRow &row);
@@ -1488,7 +1546,7 @@ private:
     QJsonObject m_localWorkspaceBindings;
     bool m_localWorkspaceBindingsLoaded = false;
     Response dispatchBrainTeam(const QString &sessionId, const QString &tool, const QJsonObject &args);
-    QJsonArray gatewayTools(const QString &sessionId);
+    QJsonArray gatewayTools(const QString &sessionId, bool discover = true);
     struct LiveDeviceProvider {
         QString generation;
         QJsonObject report;
@@ -1515,6 +1573,15 @@ private:
     struct FlatDeviceRoute { QString deviceId; QString environment; QString tool; };
     std::optional<BotRow> deviceBotFor(const SessionRow &row);
     QJsonArray flatDeviceTools(const SessionRow &row);
+    // What a talker's jobs can use on devices shared with its bot (not coding
+    // agents): [{name, environments: [{id, label}]}], from the live inventory.
+    QJsonArray sharedDevicesFor(const SessionRow &talker);
+    // A shared device tool a session may be offered: available, lent, not a
+    // remote-control tool, and not denied by policy for this session.
+    bool deviceToolOffered(const SessionRow &row, const QString &deviceId, const QString &environmentId,
+                           const QJsonObject &tool, const DeviceLend &lend);
+    QString sharedDevicesLine(const SessionRow &talker);
+    QJsonObject jobApprovalWait(const JobRow &job);
     Response callFlatDeviceTool(const SessionRow &row, const QString &name, const QJsonObject &args,
                                 const std::function<void(const Response &)> &complete);
     QHash<QString, QHash<QString, FlatDeviceRoute>> m_flatDeviceRoutes;
@@ -1631,7 +1698,12 @@ private:
     Response deferSecurityReview(const QString &key, const QString &sessionId,
                                  const std::function<void(const Response &)> &complete,
                                  const std::function<Response()> &retry);
-    void delegateIntent(const QString &parentSession, const QString &childSession);
+    void delegateIntent(const QString &parentSession, const QString &childSession, const QString &jobId = QString());
+    // A new user turn in a talker chat: re-sign its running jobs onto it (see ControlServer.cpp).
+    void carryTalkerJobs(const QString &talkerSid, const IntentEnvelope &previous);
+    bool talkerTurnTrusted(const QString &talkerSid, const IntentEnvelope &turn) const;
+    bool userClientActor(const QString &actor);
+    void releaseHeldTalkerTurn(const QString &sid);
     QString judgeUnavailableReason() const;
     QString judgeUnavailable(QString *laptopDevice = nullptr) const;
     QJsonObject judgeStatus() const;
@@ -1749,8 +1821,25 @@ private:
         QJsonObject browserContext; // untrusted page metadata, separate from user intent
         bool talkerTurn = false;    // a talker turn: only `intentText` is user intent
         QString intentText;
+        bool talkerUserTurn = false; // the user's words in a talker chat: approval carries its jobs
+        // The envelope noteIntent signed for this turn's own source (and the
+        // talker chain record) while it was held: approval puts back exactly
+        // these, never the user's previous intent. Empty optional = unchanged.
+        std::optional<IntentEnvelope> envelope;
+        std::optional<IntentEnvelope> chain;
     };
     QHash<QString, HeldTurn> m_injectionHeld;
+    // Sessions whose held turn the user just allowed and whose brain had been
+    // retired meanwhile: respondApprovalFor resends it once past the gate.
+    QSet<QString> m_injectionApprovedOnce;
+    // The envelope and talker chain signed when that turn was held: the resend
+    // puts back exactly these (as the live-brain path does), never signing the
+    // turn again at approval. Present only for the duration of the resend.
+    struct HeldIntents {
+        std::optional<IntentEnvelope> envelope;
+        std::optional<IntentEnvelope> chain;
+    };
+    QHash<QString, HeldIntents> m_injectionResendIntents;
     // Turns the user sent while the brain was still busy; flushed on turnFinished
     // so a fast follow-up is never rejected as "brain is busy".
     QHash<QString, HeldTurn> m_pendingTurns;
@@ -2111,7 +2200,7 @@ private:
     void saveProactiveCfg();
     QString preferredTimeZone(const QString &sessionId = {}) const;
     QJsonObject currentTimeContext(const QString &sessionId) const;
-    QString withCurrentTime(const QString &sessionId, const QString &text) const;
+    QString withCurrentTime(const QString &sessionId, const QString &text, const QSet<QString> &tools) const;
     DeliveryPolicy deliveryPolicy();
     void syncBriefingSchedules();
     qint64 modeHoldFor(const Notification &n, qint64 nowMs);
@@ -2160,6 +2249,14 @@ private:
     QHash<QString, QList<qint64>> m_talkerTurnItems;
     QHash<QString, QString> m_talkerTurnVia;  // alert | checkin
     QSet<QString> m_talkerTurnUser;           // the turn carries the user's own words
+    // The turn also carries untrusted data: [CHAT EVENTS], a picture, browser
+    // page context, or worker output a talker tool read during the turn.
+    QSet<QString> m_talkerTurnEvents;
+    QSet<QString> m_talkerTurnRetry;          // drainTalker re-sends a turn that did not complete
+    // Workers of jobs started in a trusted user turn: only these are carried
+    // onto later user turns (carryTalkerJobs). In memory: after a restart a
+    // running job is cut off at the next user turn, as before (fails closed).
+    QSet<QString> m_talkerCarriableWorkers;
     void initChief();
     void saveChiefState();
     Response dispatchChief(const Request &req);
@@ -2184,8 +2281,10 @@ private:
                        std::function<void(bool ok, const QString &text)> done);
     void runBriefingWithLead(const QString &kind);
     void chiefJobEnded(const JobRow &job, const QString &state, const QString &detail);
+    void noteTalkerTurn(const QString &sid, const QString &turnSource, const QStringList &images);
     QString startJob(const QString &chatSid, const QString &title, const QString &instructions,
-                     const QString &hint, const QString &origin, const QString &originRef, QString *err);
+                     const QString &hint, const QString &origin, const QString &originRef, QString *err,
+                     const QStringList &images = {});
     CanonicalAction orderAction(const StandingOrder &o) const;
     void ordersTick();
     void runOrder(const StandingOrder &o, bool manual);
@@ -2244,10 +2343,31 @@ public:
     bool codingEventFrame(const QString &deviceId, const QJsonObject &event);
     void codingDeviceOffline(const QString &deviceId);
     // Run one coding_* tool on a laptop as the talker's bot. Core-only: a
-    // model never names these tools. done always runs exactly once.
-    void codingCall(const SessionRow &row, const QString &deviceId, const QString &tool,
-                    const QJsonObject &arguments, std::function<void(const Response &)> done);
-    void codingActionSettled(const ActionRow &a);
+    // model never names these tools. done always runs exactly once; awaiting
+    // runs (at most once) when the call waits for the user's approval, also
+    // when a security review creates that approval after this returns.
+    struct CodingCallStart {
+        std::optional<Response> settled; // it already finished (done ran): a refusal or the answer
+        QString actionId;                // otherwise the Action Core waits on, if it exists yet
+        QString approvalId;              // ... and the approval that Action waits for
+    };
+    CodingCallStart codingCall(const SessionRow &row, const QString &deviceId, const QString &tool,
+                               const QJsonObject &arguments, std::function<void(const Response &)> done,
+                               std::function<void(const QString &)> awaiting = {});
+    void codingActionUpdated(const ActionRow &a);
+    // coding.install / coding.login {device_id, agent}: the user's own Install /
+    // Sign in button for a laptop's CLI. Runs the laptop's coding_install /
+    // coding_login through codingCall; progress is broadcast as coding.install.
+    Response codingSetupRequest(const Request &req);
+    std::optional<SessionRow> codingSetupRow(const QString &deviceId, QString *busyBot);
+    QString beginCodingSetupScope(const SessionRow &row, const QString &text);
+    void endCodingSetupScope(const QString &sessionId, const QString &intentId);
+    void broadcastCodingInstall(const QString &deviceId, const QString &agent, const QString &action,
+                                const QString &state, const QString &message, const QString &approvalId = QString());
+    // The in-chat card with the setup buttons a bot gets when it can't code
+    // yet: need share | install | login. Returns the line for the tool result.
+    QString presentCodingSetupCard(const SessionRow &row, const QString &need, const QString &deviceId,
+                                   const QString &agent);
     // Online laptops that share a coding environment with this conversation's bot.
     QStringList codingDevicesFor(const SessionRow &row);
     QJsonArray codingInventory(const SessionRow *row);
@@ -2266,7 +2386,13 @@ public:
     void announceJob(const QString &jobId);
     QString talkerWorkerPreamble(const QString &sid);
     void checkJobBudgets();
-    bool cancelJob(const QString &jobId, const QString &reason, QString *error);
+    // false (and *error) only for an unknown job. *cancelled: whether the job
+    // was still running and its row really moved to "cancelled" (a job that
+    // already ended keeps its state; only what it still owns is tidied up).
+    bool cancelJob(const QString &jobId, const QString &reason, QString *error, bool *cancelled = nullptr);
+    // Stops a job's laptop CLI session and its worker session, but only what
+    // the job still owns (a newer job may have resumed the same session).
+    void releaseJobWork(const JobRow &job);
     void deliverJobInbox(const QString &jobId);
     void failJob(const QString &jobId, const QString &error);
     // A job's worker session was stopped (cancelSession): end its job.
@@ -2275,6 +2401,40 @@ public:
     void talkerStopped(const QString &sid);
     // The talker's tool cap: end only the talker's current turn.
     void interruptTalkerTurn(const QString &sid);
+    // Approvals of job workers and subagents land in the bot's chat
+    // (docs/TALKER_WORKER.md › Approvals from workers). The link
+    // {chat_session_id, job_id?, job_title} rides in the approval payload.
+    QJsonObject approvalChatLink(const QString &sessionId);
+    static QJsonObject approvalLinkFields(const QJsonObject &payload);
+    static void mergeApprovalLink(QJsonObject &into, const QJsonObject &link, bool keepExisting = false);
+    static bool approvalSessionMatches(const QString &approvalSession, const QJsonObject &payload,
+                                       const QString &caller);
+    void jobApprovalRaised(const QString &approvalId, const QJsonObject &payload, const QString &question);
+    // Call wherever a pending approval is resolved or dropped (see AGENTS.md).
+    void jobApprovalReleased(const QString &approvalId, bool outcomeFollows = false);
+    void deliverJobApprovalOutcome(const ApprovalRow &row, const QString &state);
+    void helperApprovalOutcome(const ApprovalRow &row, const QString &state);
+    void syncJobApprovalWait(const QString &jobId);
+    bool jobAwaitsApproval(const QString &jobId, bool undecidedOnly) const;
+    void scheduleJobApprovalFlush(const QString &jobId, int attempt);
+    bool flushJobApprovalOutcome(const QString &jobId);
+    void withdrawJobApprovals(const QString &jobId);
+    void withdrawEndedJobApprovals();
+    void cancelRegistryApproval(const QString &approvalId, const QString &by);
+    // A job's approval, from the ask until its outcome reached the worker.
+    struct JobApproval {
+        QString jobId;
+        QString summary;     // "Needs you · <summary>"
+        bool decided = false; // the user answered (or it expired / was cancelled)
+        QJsonObject outcome;  // settled, waiting for the worker to take a turn
+    };
+    QHash<QString, JobApproval> m_jobApprovals;   // approval id -> its job wait
+    QHash<QString, QString> m_jobApprovalAsked;   // job id -> the needs_input question an approval set
+    QHash<QString, QJsonObject> m_approvalLinks;  // pending approval id -> its chat link
+    QSet<QString> m_inferredParentSessions;       // helpers whose parent Core guessed (agents.dispatch)
+    QSet<QString> m_helperOutcomesTold;           // helper approvals whose outcome the talker heard
+    // The source-marked prompt of a Core event delivery (shared with sendStructuredTurn).
+    static QString coreEventPrompt(const QJsonArray &events);
     int retryTalkerEvents(const QString &sid, const QList<qint64> &ids);
     // E21.02: the first-run conversation's resumable state (ControlServerOnboarding.cpp)
     static bool isOnboardingMethod(const QString &m);
@@ -2338,6 +2498,10 @@ public:
                                                   QString *error) const;
     QString onboardingPrompt(const SessionRow &row);
     void filterOnboardingEvent(const QString &id, NormalizedBrainEvent &event);
+    // Drops internal marker lines (CINDRO_CARD proposals, echoed context
+    // headers; jarvis/InternalMarkers.h) from a model-authored message before
+    // it is stored or shown. Returns false when nothing visible is left.
+    bool scrubModelMessage(const QString &sid, NormalizedBrainEvent &event);
     void commitOnboardingCards(const QString &id);
     Response applyOnboardingCard(const Request &req, const QJsonObject &card);
     static bool isExecutiveConversation(const SessionRow &row);
@@ -2366,7 +2530,7 @@ private:
     MemoryAccess memoryAccessForSession(const QString &sid);
     MemoryAccess memoryAccessForRequest(const Request &req);
     QString memoryEpoch(const QString &sid);
-    QString compileTurnContext(const QString &sid, const QString &text);
+    QString compileTurnContext(const QString &sid, const QString &text, const QSet<QString> &tools);
     void noteMemoryEvent(const QString &sid, const NormalizedBrainEvent &ev);
     void noteTurnEpisode(const QString &sid);
     void noteTaskEpisode(const QString &sid, const QString &itemId, const QString &title,
@@ -2388,6 +2552,20 @@ private:
     CodexAppServerBrain *chatgptAccount();
     CodexAppServerBrain *m_chatgptAccount = nullptr;
     QHash<QString, QList<ReplyCtx>> m_chatgptPending;
+    // F1: ONE ChatGPT sign-in at a time. Every account/login/start makes Codex
+    // ask for a new device code and drop the login it was polling for, so the
+    // code another click, page or phone already shows would never complete.
+    // While a code is live every client gets that same code.
+    QJsonObject m_chatgptLogin;     // live device-code login (+ expiresAt), or {}
+    qint64 m_chatgptLoginReuseUntil = 0; // hand the live code out until then
+    QString m_chatgptLoginStarting; // login type of the account/login/start in flight
+    QTimer *m_chatgptStartTimer = nullptr; // a hung start fails its callers
+    QSet<QString> m_chatgptReplaced; // loginIds Codex dropped for a newer code
+    bool chatgptLoginLive() const;
+    void startChatgptLogin(const QString &type);
+    void finishChatgptLoginStart(const QJsonObject &result, const QString &error);
+    void endChatgptLogin(const QString &loginId, const QString &error);
+    static QString plainChatgptLoginError(const QString &raw);
     // In-app Claude Code sign-in on a Core server: claude-guard --login-session
     // runs `claude setup-token` on a PTY; the URL and the resulting token are
     // read from its output (the token is stored by the guard, never kept).

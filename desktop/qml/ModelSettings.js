@@ -141,3 +141,31 @@ function windowName(minutes) {
     if (minutes === 10080) return "Weekly window"
     return minutes > 0 ? number(minutes) + "-minute window" : "Usage window"
 }
+
+// F1: the ChatGPT device code to show after an auth.chatgpt.login reply or
+// event. A reply with a userCode is the code Codex is polling for. Anything
+// else ends the sign-in it names (signed in, cancelled, timed out, Codex
+// exited) or never started one: that code can no longer sign anyone in, so it
+// is not shown. An event about an older sign-in leaves the live code alone.
+function chatgptLogin(current, result, error) {
+    current = current || {}
+    result = result || {}
+    if (!error && result.userCode)
+        return result
+    if (!result.loginId || result.loginId === current.loginId)
+        return {}
+    return current
+}
+
+// A code whose poll window has passed (the daemon's expiresAt, ms) is dead even
+// when its end event was missed.
+function chatgptLoginExpired(login, nowMs) {
+    const at = (login || {}).expiresAt || 0
+    return at > 0 && nowMs >= at
+}
+
+// Only an https verification page may be opened.
+function chatgptSignInUrl(login) {
+    const url = (login || {}).verificationUrl || ""
+    return /^https:\/\//.test(url) ? url : ""
+}

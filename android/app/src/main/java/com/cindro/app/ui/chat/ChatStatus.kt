@@ -23,8 +23,16 @@ data class ChatJob(
     val active: Boolean = true,
     /** Set on CLI coding jobs (docs/CODING_WORKERS.md): claude_code | codex | cursor. */
     val agent: String = "",
+    /** The job's worker waits on an approval card (`waiting_for_approval`). */
+    val waitingForApproval: Boolean = false,
+    /** What it wants to do, in plain words (`waiting_for_approval.label`); may be blank. */
+    val waitingFor: String = "",
+    /** The worker's own child session (in-daemon workers), once started. */
+    val workerSessionId: String = "",
 ) {
     val needsInput: Boolean get() = state == "needs_input"
+    /** Waiting on the user: a question or an approval. */
+    val needsYou: Boolean get() = needsInput || (active && waitingForApproval)
     /** A Claude Code / Codex / Cursor session on a laptop: tapping it opens its big view. */
     val isCoding: Boolean get() = agent.isNotBlank()
 
@@ -37,6 +45,7 @@ data class ChatJob(
             val id = o.text("id") ?: return null
             if (id.isBlank()) return null
             val state = o.text("state") ?: "queued"
+            val wait = o.get("waiting_for_approval")?.takeIf { it.isJsonObject }?.asJsonObject
             return ChatJob(
                 id = id,
                 sessionId = o.text("session_id").orEmpty(),
@@ -50,6 +59,9 @@ data class ChatJob(
                 active = o.get("active")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asBoolean }.getOrNull() }
                     ?: (state in ACTIVE_STATES),
                 agent = o.text("agent").orEmpty(),
+                waitingForApproval = wait != null,
+                waitingFor = wait?.text("label").orEmpty(),
+                workerSessionId = o.text("worker_session_id").orEmpty(),
             )
         }
 
@@ -94,37 +106,111 @@ data class StatusLineState(
 
 /** The job the line is about: the first one waiting on the user, else the latest status. */
 private fun focusJob(running: List<ChatJob>): ChatJob? =
-    running.firstOrNull { it.needsInput } ?: running.maxByOrNull { it.statusAt }
+    running.firstOrNull { it.needsYou } ?: running.maxByOrNull { it.statusAt }
 
 /**
- * The status text: with jobs, the focused job's status (or "Needs you · <question>"),
- * prefixed "N tasks · " when 2+ run; without jobs, the running turn's latest tool
- * status, else "Thinking".
+ * A job's state in plain words, the same on the status line, the Detailed job card and
+ * desktop (StatusLine.qml, JobCard.qml): "Needs you · <question>", "Waiting for your OK ·
+ * <what>" while its worker waits on an approval card, its status, "Waiting to start" or
+ * "Working". [fallback] stands in for a blank question, approval label or status (the
+ * status line passes the title; a card already shows it above).
  */
-fun statusLineText(jobs: List<ChatJob>, turnLabel: String): String {
+fun jobPhrase(job: ChatJob, fallback: String = ""): String {
+    if (job.needsInput) return job.question.ifBlank { fallback }.let { if (it.isBlank()) "Needs you" else "Needs you · $it" }
+    if (job.active && job.waitingForApproval)
+        return job.waitingFor.ifBlank { fallback }.let { if (it.isBlank()) "Waiting for your OK" else "Waiting for your OK · $it" }
+    val status = job.status.ifBlank { fallback }
+    return when {
+        status.isNotBlank() -> status
+        job.state == "queued" -> "Waiting to start"
+        else -> "Working"
+    }
+}
+
+/**
+ * A helper: a child session of this chat (a classic bot's subagent) from `session.list`.
+ * Simple mode lists helpers nowhere, so the status line counts the running ones.
+ */
+data class ChatHelper(
+    val id: String,
+    val parentId: String,
+    val state: String,
+    val title: String = "",
+    val updated: Long = 0,
+)
+
+private val HELPER_RUNNING = setOf("running", "starting", "waiting_action")
+
+/** [chatId]'s running helpers, minus talker job workers (their job already counts). */
+fun runningHelpers(sessions: List<ChatHelper>, chatId: String, jobs: List<ChatJob>): List<ChatHelper> {
+    if (chatId.isBlank()) return emptyList()
+    val jobWorkers = jobs.mapNotNull { it.workerSessionId.ifBlank { null } }.toSet()
+    return sessions.filter { it.parentId == chatId && it.state in HELPER_RUNNING && it.id !in jobWorkers }
+}
+
+/**
+ * The status text: with jobs, the focused job's [jobPhrase] (falling back to its title),
+ * prefixed "N tasks · " when 2+ run; else "N helper(s) working · <latest>" while helpers
+ * run; else the running turn's latest tool status, else "Thinking".
+ */
+fun statusLineText(jobs: List<ChatJob>, turnLabel: String, helpers: List<ChatHelper> = emptyList()): String {
     val running = jobs.filter { it.active }
     val focus = focusJob(running)
     if (focus != null) {
-        val what = if (focus.needsInput) "Needs you · ${focus.question.ifBlank { focus.title }}"
-        else focus.status.ifBlank { focus.title.ifBlank { "Working" } }
+        val what = jobPhrase(focus, fallback = focus.title)
         return if (running.size > 1) "${running.size} tasks · $what" else what
+    }
+    if (helpers.isNotEmpty()) {
+        val count = if (helpers.size == 1) "1 helper working" else "${helpers.size} helpers working"
+        val what = turnLabel.trim().ifEmpty { helpers.maxByOrNull { it.updated }?.title.orEmpty().trim() }
+        return if (what.isEmpty()) count else "$count · $what"
     }
     return turnLabel.trim().ifEmpty { "Thinking" }
 }
 
-/** The whole line: shown while any job runs or a turn is busy; [since] is the turn's start. */
-fun statusLine(jobs: List<ChatJob>, busy: Boolean, turnLabel: String, since: Long): StatusLineState {
+/** The whole line: shown while any job or helper runs or a turn is busy; [since] is the turn's start. */
+fun statusLine(
+    jobs: List<ChatJob>,
+    busy: Boolean,
+    turnLabel: String,
+    since: Long,
+    helpers: List<ChatHelper> = emptyList(),
+): StatusLineState {
     val running = jobs.filter { it.active }
     val focus = focusJob(running)
     return StatusLineState(
-        shown = running.isNotEmpty() || busy,
-        text = statusLineText(running, turnLabel),
-        needsYou = running.any { it.needsInput },
-        startedMs = if (focus != null) focus.started.takeIf { it > 0 } ?: focus.created else since,
+        shown = running.isNotEmpty() || busy || helpers.isNotEmpty(),
+        // An idle bot's last tool status is stale: helpers then show their own title.
+        text = statusLineText(running, if (busy || helpers.isEmpty()) turnLabel else "", helpers),
+        needsYou = running.any { it.needsYou },
+        startedMs = if (focus != null) focus.started.takeIf { it > 0 } ?: focus.created else if (busy) since else 0L,
         focusJobId = focus?.id,
         focusIsCoding = focus?.isCoding == true,
     )
 }
+
+/** A Detailed-mode job card's "Worker for <bot>" label ("One chat per bot": a worker is
+ *  part of its bot's chat). Its own label, never elided; "" without a bot. */
+fun workerFor(botName: String): String = botName.trim().let { if (it.isEmpty()) "" else "Worker for $it" }
+
+/** At most this many job cards, so the messages and composer keep their room. */
+const val MAX_JOB_CARDS = 3
+
+/** The Detailed job cards: [cards] to show and how many [more] run beyond them. */
+data class JobCardList(val cards: List<ChatJob>, val more: Int) {
+    val moreText: String get() = if (more > 0) "+$more more" else ""
+}
+
+/** The jobs Detailed mode lists as cards: active ones, those waiting on the user first, capped at [max]. */
+fun jobsForCards(jobs: List<ChatJob>, max: Int = MAX_JOB_CARDS): JobCardList {
+    val active = jobs.filter { it.active }.sortedByDescending { it.needsYou }
+    return JobCardList(active.take(max), maxOf(0, active.size - max))
+}
+
+/** What a failed Stop says, in plain words; null when there is nothing to report
+ *  (`not_found`: the job or turn had already ended, which is what Stop wanted). */
+fun stopFailedText(code: String?): String? =
+    if (code == "not_found") null else "Couldn\u2019t stop it. Check the connection and try again."
 
 /** m:ss, or h:mm:ss past an hour. Negative durations read 0:00. */
 fun clock(ms: Long): String {
@@ -174,6 +260,9 @@ fun proactiveSourceLabel(fields: JsonObject): String {
         first.s("sender").replace(Regex("<.*>"), "").replace("\"", "").trim() else ""
     return if (who.isEmpty()) source else "$source · $who"
 }
+
+/** "For <job>" on a job worker's or helper's question or approval card; null without a job. */
+fun forJobLabel(title: String): String? = title.trim().takeIf { it.isNotEmpty() }?.let { "For $it" }
 
 /**
  * An ask_user question card (talker or job worker) as `question.asked` / `question.list`

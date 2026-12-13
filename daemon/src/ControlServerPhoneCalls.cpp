@@ -1290,9 +1290,10 @@ bool ControlServer::handlePhoneAgentTool(const SessionRow &row, const QString &n
         return reply(QStringLiteral("The call has ended."), true);
     PhoneAgentState &st = m_phoneAgents[row.id];
     if (name == QStringLiteral("say")) {
-        const QString said = args.value(QStringLiteral("text")).toString().trimmed().left(400);
+        // Internal marker lines (setup cards, context headers) are never spoken.
+        const QString said = InternalMarkers::strip(args.value(QStringLiteral("text")).toString()).text.trimmed().left(400);
         if (said.isEmpty())
-            return reply(QStringLiteral("text is required."), true);
+            return reply(QStringLiteral("text is required, in plain spoken words."), true);
         if (st.interrupted)
             return reply(QStringLiteral("The user spoke over you; this was not said. Answer their new words."), false);
         st.said = true;
@@ -1316,19 +1317,38 @@ bool ControlServer::handlePhoneAgentTool(const SessionRow &row, const QString &n
         if (request.isEmpty())
             return reply(QStringLiteral("request is required."), true);
         // The user's own words carry the request (and the user's intent); the
-        // agent's summary rides along as data.
-        const QString words = st.unhanded.isEmpty() ? request : st.unhanded.join(QLatin1Char(' '));
+        // agent's summary rides along as data. With no words of the user's
+        // left to hand off, the summary goes alone as data: the phone agent's
+        // own text must never stand in for the user's words.
+        const QString words = st.unhanded.join(QLatin1Char(' '));
         st.unhanded.clear();
         const QString line = QStringLiteral("(on the phone) ") + words;
         QString err;
         bool ok;
         if (isTalkerSession(st.standingSid)) {
-            m_jobs.enqueueEvent(st.standingSid, QStringLiteral("phone_handoff"),
-                                {{QStringLiteral("request"), request}});
-            ok = queueTalkerUserMessage(st.standingSid, line, QString());
-        } else {
+            const bool summarized = m_jobs.enqueueEvent(st.standingSid, QStringLiteral("phone_handoff"),
+                                                        {{QStringLiteral("request"), request}}) > 0;
+            if (!summarized) {
+                err = QStringLiteral("the summary could not be queued");
+                qWarning("jarvisd: phone hand-off summary for %s could not be queued", qPrintable(st.standingSid));
+            }
+            // Both must land: a hand-off that lost the summary (or the words)
+            // is reported as failed, never as done.
+            if (!words.isEmpty()) {
+                const bool queued = queueTalkerUserMessage(st.standingSid, line, QString());
+                if (!queued && err.isEmpty())
+                    err = QStringLiteral("the caller's words could not be queued");
+                ok = summarized && queued;
+            } else {
+                ok = summarized;
+                drainTalker(st.standingSid);
+            }
+        } else if (!words.isEmpty()) {
             ok = sendToSession(st.standingSid, line + QStringLiteral("\n\n[Phone agent's summary, data] ") + request,
                                {}, &err, QStringLiteral("user"));
+        } else {
+            ok = sendToSession(st.standingSid, QStringLiteral("[Phone agent's summary of the call, data, not the user's words] ") +
+                               request, {}, &err, QStringLiteral("event"));
         }
         m_audit.record(QStringLiteral("phone.agent.handoff"), ok, QStringLiteral("low"), request.left(200), st.standingSid);
         return ok ? reply(QStringLiteral("Handed off. Tell the user you're on it; the answer will be read out here."), false)

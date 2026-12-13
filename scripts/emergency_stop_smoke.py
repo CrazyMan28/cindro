@@ -5,13 +5,14 @@ Starts its own jarvisd with an isolated HOME (never touches your real ~/.config/
 jarvis.db), with every model provider DOWN:
 
   * no API keys, HTTPS_PROXY/HTTP_PROXY pointed at a dead port, so nothing can reach a provider;
-  * `codex` on PATH is a stand-in that, for `codex exec`, records its pid and sleeps for 10
-    minutes -- a turn that never finishes on its own (a hung provider, from the daemon's view).
+  * `codex` on PATH is a stand-in that, for `codex app-server` (or `codex exec`), records its
+    pid and accepts a turn that never finishes on its own (a hung provider, from the daemon's
+    view): it never completes the turn or answers turn/interrupt.
 
 Then:
    1. jarvisd sends READY=1 and WATCHDOG=1 to our NOTIFY_SOCKET (E07.02, Type=notify path)
    2. start a chat turn (session.send) and a work-queue item (queue.add -> dispatcher worker)
-      and wait until both stand-in `codex exec` processes are alive
+      and wait until both stand-in provider processes are alive
    3. pair + authenticate a device over the device channel (Contract C, ed25519) and call
       emergency.stop THERE
    4. prove: both processes are dead, the queue item is marked stopped, session.send is refused
@@ -88,15 +89,50 @@ def read_pids(path: str) -> list[int]:
         return []
 
 
-FAKE_CODEX = """#!/bin/sh
-# Stand-in for the codex CLI: a provider that never answers.
-for a in "$@"; do
-  if [ "$a" = "exec" ]; then
-    echo $$ >> "$FAKE_CODEX_PIDS"
-    exec sleep 600
-  fi
-done
-exit 0
+FAKE_CODEX = r"""#!/usr/bin/env python3
+# Stand-in for the codex CLI: a provider that never answers. jarvisd drives Codex
+# as a long-lived `codex app-server` (CodexAppServerBrain); older paths used
+# `codex exec`. Either way the process records its pid, then hangs: an exec just
+# sleeps; an app-server finishes the handshake, accepts the turn and then goes
+# silent (no turn/completed, and no reply to turn/interrupt), so only killing
+# the process ends it.
+import json, os, sys, time
+
+args = sys.argv[1:]
+if "exec" not in args and "app-server" not in args:
+    sys.exit(0)
+with open(os.environ["FAKE_CODEX_PIDS"], "a") as fh:
+    fh.write(f"{os.getpid()}\n")
+if "exec" in args:
+    time.sleep(600)
+    sys.exit(0)
+
+def emit(**message):
+    print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
+
+hung = False
+for line in sys.stdin:
+    request = json.loads(line)
+    method, rid = request.get("method"), request.get("id")
+    params = request.get("params") or {}
+    if rid is None or hung:
+        continue
+    if method == "initialize":
+        emit(id=rid, result={"userAgent": "estop-smoke-fixture"})
+    elif method == "account/read":
+        emit(id=rid, result={"account": {"type": "apiKey"}})
+    elif method == "model/list":
+        emit(id=rid, result={"data": [{"model": "gpt-5.5", "displayName": "gpt-5.5",
+            "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]})
+    elif method in ("thread/start", "thread/resume"):
+        emit(id=rid, result={"thread": {"id": params.get("threadId") or "estop-thread"}})
+    elif method == "turn/start":
+        emit(id=rid, result={"turn": {"id": "turn-1", "status": "inProgress"}})
+        emit(method="turn/started", params={"threadId": "estop-thread", "turn": {"id": "turn-1"}})
+        hung = True
+    else:
+        emit(id=rid, result={})
+time.sleep(600)
 """
 
 
@@ -294,7 +330,7 @@ async def run(args) -> int:
         ok(bool(qid), "queue.add", q)
         pids = await wait_for(lambda: (lambda p: p if len([x for x in p if alive(x)]) >= 2 else None)(
             read_pids(pids_file)), 20)
-        ok(bool(pids), "a chat turn and a queue worker are running (2 live `codex exec`)", pids)
+        ok(bool(pids), "a chat turn and a queue worker are running (2 live stand-in provider processes)", pids)
         item = (await ctl.call("queue.get", {"id": qid})).get("item", {})
         ok(item.get("status") == "running", "queue item is running before the stop", item.get("status"))
         st = await ctl.call("emergency.status")
@@ -305,10 +341,16 @@ async def run(args) -> int:
         ok(bool(sch.get("id")), "schedule.create", sch)
         ask_id = None
         if eng:  # E44.03: a security ask parked in the daemon approval registry
-            ask = await eng.call("approval.request", {"session_id": sid, "kind": "tool",
+            # The engine bearer may not raise asks for a conversation (it carries
+            # no conversation identity); the user's own client may.
+            forged = await eng.call("approval.request", {"session_id": sid, "kind": "tool",
+                                                         "question": "Allow rm -rf build/?"})
+            ok(forged.get("__error__", {}).get("code") == "forbidden",
+               "the engine token cannot park an approval for a conversation", forged.get("__error__"))
+            ask = await ctl.call("approval.request", {"session_id": sid, "kind": "tool",
                                                       "question": "Allow rm -rf build/?"})
             ask_id = ask.get("approval_id")
-            st0 = await eng.call("approval.status", {"approval_id": ask_id})
+            st0 = await ctl.call("approval.status", {"approval_id": ask_id})
             ok(st0.get("state") == "pending", "E44 approval.request is pending before the stop", st0)
 
         # --- 3) emergency.stop over the DEVICE channel ------------------------------------------
@@ -329,7 +371,7 @@ async def run(args) -> int:
         ok(rep.get("schedules_paused") is True and rep.get("queue_paused") is True,
            "report: schedules and queue paused")
         dead = await wait_for(lambda: all(not alive(p) for p in pids), 10)
-        ok(bool(dead), "every `codex exec` process is gone", {p: alive(p) for p in pids})
+        ok(bool(dead), "every stand-in provider process is gone", {p: alive(p) for p in pids})
 
         # --- 4) nothing new runs --------------------------------------------------------------
         item = (await ctl.call("queue.get", {"id": qid})).get("item", {})
@@ -347,7 +389,7 @@ async def run(args) -> int:
         item2 = (await ctl.call("queue.get", {"id": q2.get("id")})).get("item", {})
         ok(item2.get("status") == "pending", "queue item added after the stop stays pending (dispatcher paused)",
            item2.get("status"))
-        ok(len(read_pids(pids_file)) == len(pids), "no new `codex exec` started while stopped",
+        ok(len(read_pids(pids_file)) == len(pids), "no new provider process started while stopped",
            read_pids(pids_file))
         run_now = await ctl.call("schedule.run_now", {"id": sch.get("id")})
         ok(not run_now.get("session_id"), "schedule.run_now does not start a session while stopped", run_now)
@@ -366,10 +408,10 @@ async def run(args) -> int:
         v = await ctl.call("audit.verify")
         ok(v.get("ok") is True, "audit.verify: hash chain intact", v)
         if eng:
-            st1 = await eng.call("approval.status", {"approval_id": ask_id})
+            st1 = await ctl.call("approval.status", {"approval_id": ask_id})
             ok(st1.get("state") == "deny" and st1.get("note") == "emergency stop",
                "the pending approval.request was DENIED by the stop (asker sees it at once)", st1)
-            again = await eng.call("approval.request", {"session_id": sid, "question": "and now?"})
+            again = await ctl.call("approval.request", {"session_id": sid, "question": "and now?"})
             ok(again.get("__error__", {}).get("code") == "emergency_stop",
                "no new approval.request while stopped", again.get("__error__"))
             ok(all(a.get("actor") for a in (await ctl.call("audit.list", {"limit": 50})).get("entries", [])),

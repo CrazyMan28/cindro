@@ -356,6 +356,37 @@ async def wait_for(pred, timeout: float, step: float = 0.1):
     return None
 
 
+async def until(call, predicate, timeout: float = 30.0, step: float = 0.2):
+    """Poll an async call until predicate(result) holds; return the last result."""
+    deadline = time.monotonic() + timeout
+    result = None
+    while time.monotonic() < deadline:
+        result = await call()
+        if predicate(result):
+            return result
+        await asyncio.sleep(step)
+    return result
+
+
+# face_state values (session.list) while a session's turn, tool or worker runs.
+BUSY_FACES = frozenset({"thinking", "talking", "working", "using_tool"})
+
+
+async def idle(rpc: "Rpc", sid: str, timeout: float = 40.0) -> str | None:
+    """Wait until a session's turn is over: its session.list row's face_state
+    is no longer busy. Fails the smoke when session.list errors, the session is
+    not listed, or it never goes idle (there is no session.get RPC)."""
+    async def face():
+        listed = await rpc.call("session.list")
+        if "__error__" in listed:
+            return ("error", listed["__error__"])
+        return next((r.get("face_state") for r in listed.get("sessions", []) if r.get("id") == sid), None)
+
+    final = await until(face, lambda f: isinstance(f, str) and f not in BUSY_FACES, timeout)
+    ok(isinstance(final, str) and final not in BUSY_FACES, f"session {sid[:14]} goes idle", final)
+    return final if isinstance(final, str) else None
+
+
 async def control(d: Daemon, token: str | None = None) -> Rpc:
     ws = await websockets.connect(d.control_url(token or d.admin_token()), max_size=None)
     return Rpc(ws)

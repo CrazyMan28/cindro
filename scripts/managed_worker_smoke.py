@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from native_capabilities_smoke import action_outcome, call, catalog
-from onboarding_smoke import FIXTURE, history, start, until
+from onboarding_smoke import FIXTURE, history, start, turn, until
 from smoke_lib import Daemon, approval_phone, control, finish, find_jarvisd, ok, pair_device
 
 
@@ -40,9 +40,13 @@ def worker_turn(prompt):
         roots = native("workspace_list")["roots"]
         assert len(roots) == 1, roots
         worker_tools = {tool["name"] for tool in mcp("tools/list", {})["tools"]}
+        # Planning tools only shape this conversation's own checklist and plan
+        # restriction; a worker's present_plan goes to its parent for review.
+        planning = {"native__enter_plan_mode", "native__exit_plan_mode", "native__present_plan",
+                    "native__plan_status", "native__todo_write", "native__todo_read", "native__todo_clear"}
         assert worker_tools <= {"native__current_time", "native__time_now", "native__action_get", "native__action_list",
                                 "native__action_cancel", "native__workspace_list", "native__workspace_files",
-                                "native__workspace_read", "native__workspace_write"}, worker_tools
+                                "native__workspace_read", "native__workspace_write"} | planning, worker_tools
         assert "native__workspace_write" in worker_tools, worker_tools
         assert native("current_time")["unix_ms"] > 0
         assert not Path("seed.txt").exists(), "The assigned workspace was mounted into the provider"
@@ -78,6 +82,9 @@ async def run(daemon):
     assert "__error__" not in await admin.call("policy.mode.set", {"mode": "Auto"})
     assert "__error__" not in await admin.call("proactive.set", {"quiet_start": "", "quiet_end": ""})
     phone = await approval_phone(daemon, admin, "worker-smoke")
+    # Workers act only on a task the user actually asked for: without a signed
+    # user request on the parent, a worker's approved write fails closed.
+    await turn(admin, parent, "Have a helper write some notes into my workspace.")
     auth = await admin.call("mcp.gateway.token", {"session_id": parent})
     manifest = await admin.call("workspace.manifest", {"bot": "exec"})
     workspace = Path(manifest["root"])

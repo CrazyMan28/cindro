@@ -122,6 +122,25 @@ int main(int argc, char **argv)
     check(sdnotify::notify("READY=1") && recvOne(afd, 1000) == "READY=1", "abstract-namespace socket works");
     ::close(afd);
 
+    {
+        // A receiver that stops reading (a busy or wedged systemd, or a test
+        // harness) must never block the daemon's event loop: once its queue is
+        // full, a ping is dropped instead of waiting.
+        const QByteArray fullPath = (tmp.path() + QStringLiteral("/full.sock")).toLocal8Bit();
+        const int ffd = bindDgram(fullPath);
+        check(ffd >= 0, "bound a notify socket that is never read");
+        qputenv("NOTIFY_SOCKET", fullPath);
+        QElapsedTimer t;
+        t.start();
+        int sent = 0;
+        for (int i = 0; i < 5000 && t.elapsed() < 3000; ++i)
+            sent += sdnotify::notify("WATCHDOG=1") ? 1 : 0;
+        std::fprintf(stderr, "unread socket: %d of 5000 sent in %lld ms\n", sent, qint64(t.elapsed()));
+        check(t.elapsed() < 2000, "notify never blocks on a receiver that stops reading");
+        check(sent > 0 && sent < 5000, "pings past a full queue are dropped, not queued");
+        ::close(ffd);
+    }
+
     qputenv("NOTIFY_SOCKET", "relative/path");
     check(!sdnotify::notify("READY=1"), "relative NOTIFY_SOCKET rejected");
 

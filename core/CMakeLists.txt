@@ -47,6 +47,7 @@ add_library(jarvis-core STATIC
     src/TeamStore.cpp
     src/ToolLabeler.cpp
     src/ToolStatus.cpp
+    src/InternalMarkers.cpp
     src/Intelligence.cpp
     src/CodexAppServerBrain.cpp
     src/Proactive.cpp
@@ -371,6 +372,12 @@ add_test(NAME task_store_test COMMAND task_store_test)
 add_executable(tool_status_test tests/tool_status_test.cpp)
 target_link_libraries(tool_status_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME tool_status_test COMMAND tool_status_test)
+
+add_executable(internal_markers_test tests/internal_markers_test.cpp)
+target_link_libraries(internal_markers_test PRIVATE jarvis-core Qt6::Core)
+# The header-registry check scans daemon/src and core/src for "[HEADER]" literals.
+target_compile_definitions(internal_markers_test PRIVATE CINDRO_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+add_test(NAME internal_markers_test COMMAND internal_markers_test)
 
 add_executable(job_store_test tests/job_store_test.cpp)
 target_link_libraries(job_store_test PRIVATE jarvis-core Qt6::Core Qt6::Sql)
@@ -709,6 +716,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(workspace_process_test PRIVATE jarvis-core)
     add_test(NAME workspace_process_test COMMAND workspace_process_test)
     set_tests_properties(workspace_process_test PROPERTIES SKIP_RETURN_CODE 77)
+    # I4: a CLI killed by a signal (bwrap reports 128 + N) reads as a plain sentence.
+    add_executable(claude_crash_message_test tests/claude_crash_message_test.cpp)
+    target_link_libraries(claude_crash_message_test PRIVATE jarvis-core Qt6::Core)
+    add_test(NAME claude_crash_message_test COMMAND claude_crash_message_test)
 endif()
 
 

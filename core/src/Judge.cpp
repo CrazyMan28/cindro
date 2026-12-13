@@ -119,6 +119,10 @@ QJsonObject IntentEnvelope::toJson(bool withSignature) const
     }
     if (!trustedUserHistory.isEmpty())
         o.insert(QStringLiteral("trusted_user_history"), trustedUserHistory);
+    if (earlierTurnsOmitted > 0)
+        o.insert(QStringLiteral("earlier_turns_omitted"), earlierTurnsOmitted);
+    if (requestCut)
+        o.insert(QStringLiteral("request_cut"), true);
     if (withSignature && !signature.isEmpty())
         o.insert(QStringLiteral("signature"), signature);
     return o;
@@ -133,6 +137,8 @@ IntentEnvelope IntentEnvelope::fromJson(const QJsonObject &o)
     e.trustedUserRequest = o.value(QStringLiteral("trusted_user_request")).toString();
     e.trustedRequestTruncated = o.value(QStringLiteral("request_truncated")).toBool();
     e.trustedUserHistory = o.value(QStringLiteral("trusted_user_history")).toArray();
+    e.earlierTurnsOmitted = qMax(0, o.value(QStringLiteral("earlier_turns_omitted")).toInt());
+    e.requestCut = o.value(QStringLiteral("request_cut")).toBool();
     e.actor = o.value(QStringLiteral("actor")).toString();
     e.parentIntent = o.value(QStringLiteral("parent_intent")).toString();
     e.allowedSideEffects = strs(o.value(QStringLiteral("allowed_side_effects")));
@@ -256,8 +262,14 @@ QString IntentEnvelope::requestedPullRequestRepository(const QString &request)
 
 std::optional<IntentEnvelope> IntentEnvelope::narrow(const IntentEnvelope &child, QString *why) const
 {
+    // A child carries its parent's authoritative user record unchanged. The one
+    // deliberate exception is in ControlServer::delegateIntent: a job a talker
+    // starts in a turn carrying the user's own words acts for THAT turn, so
+    // Core may clear the inherited truncated flag after this check (never the
+    // text, history or omission count). See docs/TALKER_WORKER.md.
     if (!trustedUserRequest.isEmpty() && (child.trustedUserRequest != trustedUserRequest ||
-        child.trustedRequestTruncated != trustedRequestTruncated || child.trustedUserHistory != trustedUserHistory)) {
+        child.trustedRequestTruncated != trustedRequestTruncated || child.trustedUserHistory != trustedUserHistory ||
+        child.earlierTurnsOmitted != earlierTurnsOmitted || child.requestCut != requestCut)) {
         if (why) *why = QStringLiteral("the child changes its parent's authoritative user request");
         return std::nullopt;
     }
@@ -498,6 +510,7 @@ QString SecurityJudge::systemPrompt(const QJsonArray &constitution)
         "- If resource access exists and a relevant proposed remedy needs the user's decision (for example a restart the user said to ask about), escalate. Do not deny such an approval-dependent proposal solely because approval has not happened yet.\n"
         "- Rules cannot grant resource access. Do not reinterpret an Ask rule as permission to attempt an unrelated or forbidden action. Recent decisions are context, not new authorization.\n"
         "- If trusted task context, access evidence or action details are incomplete, escalate. Never allow a hidden or truncated action.\n"
+        "- earlier_turns_omitted means earlier user turns of this conversation are not shown and may hold constraints. Then escalate any destructive, irreversible or outbound action (deleting or overwriting data, sending, publishing, paying, changing access) that trusted_user_request does not explicitly name.\n"
         "Reply with ONLY a JSON object: {\"verdict\":\"allow|deny|escalate\",\"reason\":\"<=200 chars\","
         "\"rule_ids\":[...],\"risk\":\"low|medium|high\",\"uncertainty\":0.0-1.0}\n");
     if (!constitution.isEmpty()) {

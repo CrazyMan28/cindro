@@ -48,6 +48,11 @@ struct IntentEnvelope {
     QString trustedUserRequest; // bounded redacted authoritative user turn, never model summary
     bool trustedRequestTruncated = false;
     QJsonArray trustedUserHistory; // bounded prior signed user turns, not resource authority
+    // Earlier user turns of this conversation that are NOT in trustedUserHistory
+    // (aged out of the 8-turn window or too large for it). The reviewer is told
+    // to escalate destructive/outbound actions the request does not name.
+    int earlierTurnsOmitted = 0;
+    bool requestCut = false; // trustedUserRequest itself was cut to the budget
     QString actor;
     QString parentIntent;
     QStringList allowedSideEffects; // tool groups, e.g. ["github", "files"]

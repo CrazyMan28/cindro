@@ -953,9 +953,8 @@ def register(mcp: FastMCP) -> None:
         sub-agent tree). Returns {session_id} — pass it to agent_stop to cancel.
 
         If the task is something YOU can do directly with a single tool call —
-        run a command on a paired machine (outpost_exec), take a screenshot
-        (outpost_screenshot), save or look up a fact (remember/recall), check a
-        schedule, etc. — just call that tool yourself. Do NOT spin up a subagent
+        run a command on a paired machine, take a screenshot, save or look up a
+        fact, check a schedule, etc. — just call that tool yourself. Do NOT spin up a subagent
         for work you could do in one or two tool calls; that only adds latency
         and an extra point of failure. Reserve agent_start for work that's
         genuinely separable: a distinct kind of sub-task you'll repeat (see

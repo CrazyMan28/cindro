@@ -51,8 +51,12 @@ public:
         // `--permission-mode plan`, which was tried and rejected: it blanket-denies
         // EVERY MCP tool call with no allowlist override, which would also break
         // present_plan/agent_start/todo_write.
-        bool conversationOnly = false;
         QStringList disallowedTools; // empty => nothing removed
+        // No native tools at all (`--tools=`): the model works only through the
+        // MCP servers in mcpConfigJson. jarvisd sets this for EVERY Claude session
+        // (talkers, job workers and classic chats). Attached images then travel
+        // inside the turn as base64 blocks (turnInput), never through Read.
+        bool conversationOnly = false;
         // E08.04: a Claude Code settings file (`--settings <path>`) carrying the
         // blocking PreToolUse hook that sends native Bash/Write/Edit/Task/WebFetch
         // through the daemon's policy engine. The daemon sets it whenever the
@@ -107,6 +111,34 @@ public:
     // NOT const: it also (re)writes this turn's system-prompt temp file, so argv
     // carries only a path — see writeSystemPromptFile().
     QStringList buildArgs(const QString &prompt, const QStringList &images = {});
+
+    // argv for the Models page's "test this provider" one-shot: print mode, no MCP
+    // servers, no tools, optional --model, then the prompt as the last argument.
+    // Every flag before the prompt is ONE token (`--flag` or `--flag=value`).
+    // --tools and --mcp-config are variadic, so in the two-token form they would
+    // read the prompt as another value; one-token flags can't, in any order.
+    static QStringList profileTestArgs(const QString &model, const QString &prompt);
+
+    // What send() writes to the CLI's stdin for this turn. Normally the prompt
+    // text. A conversation-only brain has no Read tool, so its attached images
+    // travel inside the turn instead: one stream-json user message with a text
+    // block and a base64 image block per PNG/JPEG/GIF/WebP file saved under
+    // attachments/<this session>/ (at most 8, ~18 MB encoded in total), paired
+    // with `--input-format stream-json` in buildArgs. Public for the ctest.
+    QByteArray turnInput(const QString &prompt, const QStringList &images) const;
+
+    // The error shown when the CLI process ends without a result. A process
+    // killed by signal N arrives either as a CrashExit (exitCode == N) or, when
+    // a wrapper reports it (bubblewrap, the server guard, a shell), as a normal
+    // exit with code 128 + N. `posix` is false on Windows, where neither form
+    // carries a signal (Qt's kill() there is CrashExit 0xF291).
+    static QString exitMessage(int exitCode, QProcess::ExitStatus status,
+#ifdef Q_OS_UNIX
+                               bool posix = true
+#else
+                               bool posix = false
+#endif
+    );
 
 private slots:
     void onReadyReadStdout();
