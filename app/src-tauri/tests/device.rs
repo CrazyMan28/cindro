@@ -380,3 +380,78 @@ fn pair_payloads_match_the_vectors() {
         assert_eq!(got.unwrap_or(Value::Null), c["want"], "{}", c["raw"]);
     }
 }
+
+/// The server half of a reconnect, signing with the vectors' server seed.
+mod core_side {
+    use base64::Engine;
+    use ed25519_dalek::{Signer, SigningKey};
+    use serde_json::{json, Value};
+
+    use super::fake;
+
+    pub fn key(v: &Value) -> SigningKey {
+        let s = v["server"]["seed_hex"].as_str().unwrap();
+        let bytes: Vec<u8> = (0..32)
+            .map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap())
+            .collect();
+        SigningKey::from_bytes(&bytes.try_into().unwrap())
+    }
+    pub fn b64(b: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(b)
+    }
+    pub fn unb64(s: &str) -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD.decode(s).unwrap()
+    }
+
+    /// Hello → challenge with server proof → sig → `ack` (after `edit`), then idles.
+    pub async fn reconnect(mut ws: fake::Ws, v: Value, edit: impl FnOnce(&mut Value)) {
+        let k = key(&v);
+        let hello = fake::recv(&mut ws).await;
+        let nonce = unb64(hello["client_nonce"].as_str().unwrap());
+        let challenge = unb64(v["challenge_b64"].as_str().unwrap());
+        let proof = k.sign(&[b"cindro-server-auth-v1".as_slice(), &nonce, &challenge].concat());
+        fake::send(
+            &mut ws,
+            json!({"challenge": b64(&challenge), "server_sig": b64(&proof.to_bytes()),
+                   "server_pk": v["server"]["server_pk_b64"]}),
+        )
+        .await;
+        let _sig = fake::recv(&mut ws).await;
+        let device_id = v["device"]["device_id"].as_str().unwrap();
+        let grant = k.sign(
+            &[
+                b"cindro-launcher-preview-v1".as_slice(),
+                &nonce,
+                &challenge,
+                device_id.as_bytes(),
+            ]
+            .concat(),
+        );
+        let mut ack = json!({"ok": true, "authed": true, "device_id": device_id,
+            "fp": v["server"]["fp"], "capabilities": {"session.list": "read"},
+            "heartbeat_ms": 1000, "launcher_preview_sig": b64(&grant.to_bytes())});
+        edit(&mut ack);
+        fake::send(&mut ws, ack).await;
+        while fake::recv(&mut ws).await != Value::Null {}
+    }
+}
+
+async fn connect_against(edit: fn(&mut Value)) -> device::Authed {
+    let v = v();
+    let url = fake::serve(move |ws| core_side::reconnect(ws, v, edit)).await;
+    let id = Identity::from_seed(seed(&self::v()));
+    device::connect(&url, &id, &info(), &pin(&self::v()), Role::Client)
+        .await
+        .expect("authenticates")
+}
+
+#[tokio::test]
+async fn a_launcher_grant_needs_our_device_id_and_the_pinned_fp_in_the_ack() {
+    let ok = connect_against(|_| {}).await;
+    assert!(ok.launcher_preview_sig.is_some());
+    // Android applyPreviewGrant: the ack must name this device and the pinned fp.
+    let other_fp = connect_against(|a| a["fp"] = json!("ffffffffffffffff")).await;
+    assert!(other_fp.launcher_preview_sig.is_none());
+    let other_device = connect_against(|a| a["device_id"] = json!("0000000000000000")).await;
+    assert!(other_device.launcher_preview_sig.is_none());
+}
