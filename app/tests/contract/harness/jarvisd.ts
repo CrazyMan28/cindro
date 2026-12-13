@@ -2,8 +2,8 @@
  * The live jarvisd harness (ARCHITECTURE 10.2): a real `build/daemon/jarvisd` in a throwaway
  * HOME with free ports. Tests read its tokens here, in Node; the app never does (TauriLink).
  */
-import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, openSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -121,8 +121,86 @@ const listening = (port: number) =>
     s.once("error", () => { s.destroy(); ok(false); });
   });
 
-const STARTUP_POLLS = 900;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Something to end synchronously if the runner exits with daemons still up. */
+interface LiveDaemon {
+  killNow(): void;
+}
+const live = new Set<LiveDaemon>();
+let hooked = false;
+
+/**
+ * A runner that exits, or gets SIGINT/SIGTERM, without calling stop() still takes its daemons
+ * with it (they run detached, in their own process group, so nothing else would). A SIGKILLed
+ * runner cannot clean up; its daemons are left to the OS.
+ */
+function hookRunnerExit() {
+  if (hooked) return;
+  hooked = true;
+  const killAll = () => {
+    for (const d of [...live]) d.killNow();
+  };
+  process.on("exit", killAll);
+  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+    const onSignal = () => {
+      killAll();
+      process.off(sig, onSignal);
+      process.kill(process.pid, sig); // then whatever the runner would have done
+    };
+    process.on(sig, onSignal);
+  }
+}
+
+/** The spawned daemon: its process group, exit state and log. */
+function spawnDaemon(bin: string, env: NodeJS.ProcessEnv, logPath: string) {
+  const out = openSync(logPath, "w");
+  let proc: ChildProcess;
+  try {
+    // detached: its own process group, so stop() can end Core and every child it started.
+    proc = spawn(bin, [], { env, stdio: ["ignore", out, out], detached: true, windowsHide: true });
+  } finally {
+    closeSync(out); // the child has its own copy
+  }
+  let spawnError: Error | undefined;
+  proc.on("error", (e) => { spawnError = e; });
+  const exitedP = new Promise<void>((r) => proc.once("exit", () => { r(); }));
+  const pid = proc.pid ?? -1;
+  const exited = () => proc.exitCode !== null || proc.signalCode !== null || spawnError !== undefined;
+  /** The daemon and its children: the process group on POSIX, the process tree on Windows. */
+  const signal = (sig: NodeJS.Signals) => {
+    if (pid <= 0) return;
+    try {
+      if (process.platform === "win32") {
+        if (sig === "SIGKILL") spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+        else proc.kill(sig);
+      } else {
+        process.kill(-pid, sig);
+      }
+    } catch {
+      // the group is already gone
+    }
+  };
+  const waitExit = (ms: number) => Promise.race([exitedP.then(() => true), sleep(ms).then(() => exited())]);
+  return {
+    pid,
+    exited,
+    why: () => (spawnError ? `jarvisd could not start: ${spawnError.message}` : `jarvisd exited at start (exit code ${String(proc.exitCode ?? proc.signalCode)})`),
+    signal,
+    waitExit,
+    /** SIGTERM, a grace period, SIGKILL; resolves once the daemon has exited and its group is gone. */
+    async end() {
+      if (!exited()) {
+        signal("SIGTERM");
+        if (!(await waitExit(HARNESS.stop_grace_ms))) {
+          signal("SIGKILL");
+          await waitExit(HARNESS.stop_grace_ms);
+        }
+      }
+      signal("SIGKILL"); // a child that ignored SIGTERM
+    },
+  };
+}
 
 export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
   const bin = opts.bin ?? jarvisdPath();
@@ -135,45 +213,47 @@ export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
   writeFileSync(join(cfg, "config.toml"), `let_jarvis_use_computer = false\n[ports]\ncontrol = ${String(controlPort)}\ndevice = ${String(devicePort)}\n`);
   const env = daemonEnv(home, { ...(opts.mockBrain ? { JARVIS_API_BASE_URL: opts.mockBrain.baseUrl } : {}), ...opts.env });
   const logPath = join(home, "jarvisd.log");
-  const out = openSync(logPath, "w");
-  const proc: ChildProcess = spawn(bin, [], { env, stdio: ["ignore", out, out], detached: true });
-  let spawnError: Error | undefined;
-  proc.on("error", (e) => { spawnError = e; });
+  const removeHome = () => { rmSync(home, { recursive: true, force: true, maxRetries: 5 }); };
+  hookRunnerExit();
+  const d = spawnDaemon(bin, env, logPath);
+  const entry: LiveDaemon = {
+    killNow: () => {
+      d.signal("SIGKILL");
+      removeHome();
+    },
+  };
+  live.add(entry);
 
   const adminPath = join(cfg, "admin", "admin_token");
   const enginePath = join(cfg, "control_token");
-  const exited = () => proc.exitCode !== null || proc.signalCode !== null || spawnError !== undefined;
-  const fail = (why: string): never => {
-    if (!exited()) proc.kill("SIGKILL");
+  const polls = HARNESS.startup_limit_ms / HARNESS.poll_ms;
+  const limit = `${String(HARNESS.startup_limit_ms / 1000)} s`;
+  const fail = async (why: string): Promise<never> => {
+    await d.end();
     const log = readFileSync(logPath, "utf8").slice(-4000);
-    rmSync(home, { recursive: true, force: true });
+    live.delete(entry);
+    removeHome();
     throw new Error(`${why}:\n${log}`);
   };
   // A loaded CI box can take well over 10 s to bring jarvisd up; one that died says so at once.
-  for (let i = 0; i < STARTUP_POLLS && !(existsSync(adminPath) && existsSync(enginePath)); i++) {
-    if (exited()) {
-      await sleep(50); // let its last output reach the log
-      fail(spawnError ? `jarvisd could not start: ${spawnError.message}` : `jarvisd exited at start (exit code ${String(proc.exitCode ?? proc.signalCode)})`);
+  for (let i = 0; i < polls && !(existsSync(adminPath) && existsSync(enginePath)); i++) {
+    if (d.exited()) {
+      await sleep(HARNESS.poll_ms); // let its last output reach the log
+      await fail(d.why());
     }
-    await sleep(50);
+    await sleep(HARNESS.poll_ms);
   }
-  if (!existsSync(adminPath) || !existsSync(enginePath)) {
-    fail(`jarvisd did not write its control keys within ${String((STARTUP_POLLS * 50) / 1000)} s`);
-  }
+  if (!existsSync(adminPath) || !existsSync(enginePath)) await fail(`jarvisd did not write its control keys within ${limit}`);
   // The keys are written before the control socket listens.
-  for (let i = 0; i < STARTUP_POLLS && !(await listening(controlPort)); i++) {
-    if (exited()) fail(`jarvisd exited at start (exit code ${String(proc.exitCode ?? proc.signalCode)})`);
-    await sleep(50);
+  for (let i = 0; i < polls && !(await listening(controlPort)); i++) {
+    if (d.exited()) await fail(d.why());
+    await sleep(HARNESS.poll_ms);
   }
-  if (!(await listening(controlPort))) fail(`jarvisd did not listen on ${String(controlPort)} within ${String((STARTUP_POLLS * 50) / 1000)} s`);
+  if (!(await listening(controlPort))) await fail(`jarvisd did not listen on ${String(controlPort)} within ${limit}`);
   const stop = async () => {
-    const running = () => proc.exitCode === null && proc.signalCode === null;
-    if (running()) {
-      proc.kill("SIGTERM");
-      for (let i = 0; i < 100 && running(); i++) await sleep(50);
-      if (running()) proc.kill("SIGKILL");
-    }
-    rmSync(home, { recursive: true, force: true });
+    await d.end();
+    live.delete(entry);
+    removeHome();
   };
   return {
     url: `ws://127.0.0.1:${String(controlPort)}/control/ws`,
@@ -182,7 +262,7 @@ export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
     adminToken: readFileSync(adminPath, "utf8").trim(),
     engineToken: readFileSync(enginePath, "utf8").trim(),
     home,
-    pid: proc.pid ?? -1,
+    pid: d.pid,
     log: () => readFileSync(logPath, "utf8"),
     stop,
   };
