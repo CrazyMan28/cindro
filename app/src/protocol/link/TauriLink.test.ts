@@ -62,7 +62,7 @@ describe("TauriLink races (ARCHITECTURE 9)", () => {
 
   it("a state event that arrives while link_connect is in flight is not overwritten", async () => {
     const base = fakeTauri(new FakeCore());
-    let release = () => undefined as void;
+    let release: () => void = () => undefined;
     const gate = new Promise<void>((r) => { release = r; });
     const ipc: TauriIpc = {
       listen: (e, fn) => base.listen(e, fn),

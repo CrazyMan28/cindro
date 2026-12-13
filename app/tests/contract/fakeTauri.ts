@@ -104,7 +104,7 @@ export function fakeTauri(core: FakeCore): FakeTauri {
     listenerCount: (event) => fns.get(event)?.size ?? 0,
     emitState: (p) => { emit(LINK_STATE, p); },
     holdConnect: () => {
-      let release = () => undefined as void;
+      let release: () => void = () => undefined;
       held = new Promise<void>((r) => { release = r; });
       return () => {
         held = undefined;

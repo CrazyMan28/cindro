@@ -95,7 +95,7 @@ export async function startFakeDaemon(opts: { token: string }): Promise<FakeDaem
       for (const ws of clients) ws.send(text);
     },
     holdOpens: () => {
-      let release = () => undefined as void;
+      let release: () => void = () => undefined;
       held = new Promise<void>((r) => { release = r; });
       return () => {
         held = undefined;

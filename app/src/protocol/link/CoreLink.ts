@@ -12,6 +12,7 @@ import { newRequestId } from "../requestId";
 import { timeoutFor } from "../timeouts";
 
 export type LinkState = "idle" | "connecting" | "connected" | "offline" | "no_token" | "blocked";
+export const LINK_STATES: readonly LinkState[] = ["idle", "connecting", "connected", "offline", "no_token", "blocked"];
 
 export interface CoreEvent {
   event: string;
@@ -20,7 +21,10 @@ export interface CoreEvent {
 
 export type Diagnostic =
   | { kind: "late"; method: string }
+  /** A frame that is not Contract A: redacted JSON, or only its length when it is not JSON. */
   | { kind: "bad_frame"; text: string }
+  /** An events() reader fell behind and the oldest queued event was dropped. */
+  | { kind: "dropped"; event: string }
   | { kind: "bad_request"; message: string }
   | { kind: "shape"; method: string; message: string };
 
@@ -35,7 +39,14 @@ export type Params = Record<string, unknown>;
 
 export interface CoreLink {
   readonly state: LinkState;
+  /** When the next automatic reconnect runs (epoch ms), or undefined when none is scheduled. */
+  readonly nextRetryAt: number | undefined;
+  /** Reconnects scheduled since the link was last connected (0 while connected or idle). */
+  readonly attempt: number;
+  /** Resolves once connected; rejects with a CoreError (`offline`, `no_token`, `no_admin_key`…). */
   connect(): Promise<void>;
+  /** The user pressed Retry: reconnect now and start the backoff over. */
+  retryNow(): Promise<void>;
   close(): void;
   call<M extends MethodName>(method: M, params: ParamsOf<M>, opts?: CallOpts): Promise<ResultOf<M>>;
   callRaw(method: string, params?: Params, opts?: CallOpts): Promise<unknown>;
@@ -50,6 +61,8 @@ export interface CoreLink {
 /** 250 ms doubling to 2 s: five attempts in all (FEATURES X4). */
 export const IN_PROGRESS_DELAYS = [250, 500, 1000, 2000] as const;
 const EVENT_QUEUE_MAX = 1000;
+/** Core ignores a longer request_id (ControlServer), so a retry could run twice: refuse it here. */
+export const REQUEST_ID_MAX = 128;
 /** Results are checked loudly in dev and test builds; production logs a diagnostic instead. */
 const STRICT = import.meta.env.DEV || import.meta.env.MODE === "test";
 
@@ -68,8 +81,8 @@ function listeners<T>() {
   };
 }
 
-/** Normalises whatever a transport rejected with into the app's errors. */
-export function asCoreError(e: unknown): Error {
+/** Normalises whatever a transport rejected with into the app's errors: always a CoreError. */
+export function asCoreError(e: unknown): CoreError {
   if (e instanceof CoreError) return e;
   // Tauri rejects with the command's serialized error: `{code, message, state?}`.
   if (e && typeof e === "object" && typeof (e as { code?: unknown }).code === "string") {
@@ -77,7 +90,7 @@ export function asCoreError(e: unknown): Error {
     if (code === "offline") return new OfflineError();
     return toCoreError({ code, message: typeof message === "string" ? message : "" });
   }
-  if (e instanceof Error) return e;
+  if (e instanceof Error) return new CoreError("unknown", e.message);
   return new CoreError("unknown", typeof e === "string" ? e : "");
 }
 
@@ -87,15 +100,33 @@ export abstract class BaseLink implements CoreLink {
   private readonly eventFns = listeners<CoreEvent>();
   private readonly diagFns = listeners<Diagnostic>();
   private retryDelays: readonly number[] = IN_PROGRESS_DELAYS;
+  private retryAt: number | undefined;
+  private attempts = 0;
 
   get state(): LinkState {
     return this.current;
   }
+  get nextRetryAt(): number | undefined {
+    return this.retryAt;
+  }
+  get attempt(): number {
+    return this.attempts;
+  }
 
   abstract connect(): Promise<void>;
+  abstract retryNow(): Promise<void>;
   abstract close(): void;
-  /** Sends one request; resolves with the result or rejects with an error (`{code, message}` is fine). */
-  protected abstract transmit(method: string, params: Params): Promise<unknown>;
+  /**
+   * Sends one request; resolves with the result or rejects with an error (`{code, message}` is
+   * fine). `signal` aborts when the caller stops waiting (a timeout), so the transport can forget it.
+   */
+  protected abstract transmit(method: string, params: Params, signal: AbortSignal): Promise<unknown>;
+
+  /** Records the scheduled reconnect; call before the state change that announces it. */
+  protected setRetry(attempt: number, at: number | undefined) {
+    this.attempts = attempt;
+    this.retryAt = at;
+  }
 
   protected setState(s: LinkState) {
     if (s === this.current) return;
@@ -129,21 +160,25 @@ export abstract class BaseLink implements CoreLink {
       [Symbol.asyncIterator](): AsyncIterator<CoreEvent> {
         const queue: CoreEvent[] = [];
         const waiting: ((r: IteratorResult<CoreEvent>) => void)[] = [];
+        let done = false;
         const off = add((e) => {
           const w = waiting.shift();
           if (w) { w({ done: false, value: e }); return; }
           queue.push(e);
           if (queue.length > EVENT_QUEUE_MAX) {
             const dropped = queue.shift();
-            diagnose({ kind: "bad_frame", text: `event queue full, dropped ${dropped?.event ?? ""}` });
+            diagnose({ kind: "dropped", event: dropped?.event ?? "" });
           }
         });
         return {
           next() {
+            if (done) return Promise.resolve({ done: true, value: undefined });
             const e = queue.shift();
             return e ? Promise.resolve({ done: false, value: e }) : new Promise((r) => waiting.push(r));
           },
           return() {
+            done = true;
+            queue.length = 0;
             off();
             for (const w of waiting.splice(0)) w({ done: true, value: undefined });
             return Promise.resolve({ done: true, value: undefined });
@@ -168,6 +203,9 @@ export abstract class BaseLink implements CoreLink {
 
   async callRaw(method: string, params: Params = {}, opts: CallOpts = {}): Promise<unknown> {
     const meta = methodMeta(method);
+    if (opts.requestId !== undefined && opts.requestId.length > REQUEST_ID_MAX) {
+      throw new CoreError("bad_request", `request_id is longer than ${String(REQUEST_ID_MAX)} characters`);
+    }
     const requestId = opts.requestId ?? (meta?.mutating ? newRequestId() : undefined);
     const sent = requestId === undefined ? params : { ...params, request_id: requestId };
     const timeout = opts.timeoutMs !== undefined ? opts.timeoutMs : meta?.timeoutMs !== undefined ? meta.timeoutMs : timeoutFor(method);
@@ -187,14 +225,16 @@ export abstract class BaseLink implements CoreLink {
     if (this.current !== "connected") return Promise.reject(new OfflineError());
     return new Promise((resolve, reject) => {
       let timedOut = false;
+      const abort = new AbortController();
       const timer =
         timeout === null
           ? undefined
           : setTimeout(() => {
               timedOut = true;
+              abort.abort();
               reject(new TimeoutError(method, timeout));
             }, timeout);
-      this.transmit(method, params).then(
+      this.transmit(method, params, abort.signal).then(
         (r) => {
           if (timedOut) { this.diagnose({ kind: "late", method }); return; }
           clearTimeout(timer);
