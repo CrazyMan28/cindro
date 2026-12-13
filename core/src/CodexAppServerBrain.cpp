@@ -121,6 +121,13 @@ CodexAppServerBrain::CodexAppServerBrain(Options opts, QObject *parent) : Brain(
             m_proc->kill();
         finishTurn();
     });
+    // A provider that never answers turn/interrupt (hung, wedged on a tool)
+    // would otherwise keep the turn, and its process, alive after Stop.
+    m_interruptGrace.setSingleShot(true);
+    connect(&m_interruptGrace, &QTimer::timeout, this, [this] {
+        if (m_busy)
+            endTurnNow();
+    });
 }
 
 CodexAppServerBrain::~CodexAppServerBrain()
@@ -340,6 +347,8 @@ void CodexAppServerBrain::cancel()
         return;
     if (!m_turnId.isEmpty()) {
         request(QStringLiteral("turn/interrupt"), {{QStringLiteral("threadId"), m_threadId}, {QStringLiteral("turnId"), m_turnId}});
+        if (!m_interruptGrace.isActive())
+            m_interruptGrace.start(qMax(0, m_opts.interruptGraceMs));
     } else {
         m_queuedText.clear();
         m_queuedImages.clear();
@@ -347,6 +356,28 @@ void CodexAppServerBrain::cancel()
             m_proc->kill();
         finishTurn();
     }
+}
+
+void CodexAppServerBrain::forceStop()
+{
+    if (m_busy)
+        endTurnNow();
+    else if (m_proc)
+        m_proc->kill();
+}
+
+void CodexAppServerBrain::endTurnNow()
+{
+    // Kill rather than ask: the turn ends as cancelled at once, and the next
+    // send starts a fresh process that resumes the same provider thread.
+    m_queuedText.clear();
+    m_queuedImages.clear();
+    if (m_proc)
+        m_proc->kill();
+    NormalizedBrainEvent cancelled = NormalizedBrainEvent::final_();
+    cancelled.fields.insert(QStringLiteral("cancelled"), true);
+    emit event(sessionId(), cancelled);
+    finishTurn();
 }
 
 void CodexAppServerBrain::setSystemPromptAppend(const QString &text)
@@ -495,6 +526,7 @@ void CodexAppServerBrain::finishTurn()
         return;
     m_busy = false;
     m_turnTimeout.stop();
+    m_interruptGrace.stop();
     m_turnId.clear();
     emit turnFinished(sessionId());
 }

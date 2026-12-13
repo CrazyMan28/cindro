@@ -16414,6 +16414,12 @@ QJsonObject ControlServer::emergencyStopAll(const QString &reason, const QString
         if (cancelSession(sid, &err))
             stoppedSessions.append(sid);
     }
+    // Stop asks a long-lived provider (codex app-server) to interrupt its turn;
+    // one that is hung never answers. An emergency stop does not wait: whatever
+    // is still running is killed now.
+    for (const QString &sid : std::as_const(busy))
+        if (Brain *b = m_brains.value(sid, nullptr); b && b->isBusy())
+            b->forceStop();
     // Workers whose sessions were cancelled: record why, so the queue shows it.
     for (auto it = queueBySession.constBegin(); it != queueBySession.constEnd(); ++it) {
         m_kanban.updateStatus(it.value(), QStringLiteral("error"), it.key(),
