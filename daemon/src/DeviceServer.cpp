@@ -1,6 +1,7 @@
 #include "DeviceServer.h"
 
 #include "ControlServer.h"
+#include "AttachmentImages.h"
 
 #include "jarvis/DataPaths.h"
 #include "jarvis/DeviceRegistry.h"
@@ -1872,38 +1873,18 @@ Response DeviceServer::devSessionCreate(Conn &c, const Request &req)
 
 QStringList DeviceServer::storeImages(const QString &sessionId, const QJsonArray &images)
 {
+    // Same folder (and downscaling) as the control socket's session.send, so a
+    // phone image reaches the brains, start_job attachments and a scoped
+    // worker's sandbox exactly like a desktop one.
     QStringList paths;
-    if (images.isEmpty())
-        return paths;
-
-    const QString dir = jarvis::dataDir() +
-                        QStringLiteral("/inbox/") + sessionId;
-    QDir().mkpath(dir);
-
     int idx = 0;
     for (const QJsonValue &v : images) {
         const QJsonObject img = v.toObject();
-        const QString mime = img.value(QStringLiteral("mime")).toString(QStringLiteral("image/png"));
-        const QByteArray bytes = QByteArray::fromBase64(
-            img.value(QStringLiteral("b64")).toString().toLatin1());
-        if (bytes.isEmpty())
-            continue;
-        QString ext = QStringLiteral("png");
-        if (mime.contains(QStringLiteral("jpeg")) || mime.contains(QStringLiteral("jpg")))
-            ext = QStringLiteral("jpg");
-        else if (mime.contains(QStringLiteral("webp")))
-            ext = QStringLiteral("webp");
-        const QString path = QStringLiteral("%1/%2_%3.%4")
-                                 .arg(dir)
-                                 .arg(QDateTime::currentMSecsSinceEpoch())
-                                 .arg(idx++)
-                                 .arg(ext);
-        QFile f(path);
-        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            f.write(bytes);
-            f.close();
+        const QString path = saveAttachmentImage(sessionId,
+            QByteArray::fromBase64(img.value(QStringLiteral("b64")).toString().toLatin1()),
+            img.value(QStringLiteral("mime")).toString(QStringLiteral("image/png")), idx++);
+        if (!path.isEmpty())
             paths << path;
-        }
     }
     return paths;
 }

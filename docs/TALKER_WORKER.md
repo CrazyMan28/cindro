@@ -46,7 +46,7 @@ construction:
 | Tool | What it does |
 |---|---|
 | `send_message{text, suggested_replies?}` | the only way text reaches the user; up to 4 reply chips |
-| `start_job{title, instructions, device_hint?, attachments?}` | creates a job and its worker; returns `job_id`. `attachments: true` gives the worker the chat's latest attached images |
+| `start_job{title, instructions, device_hint?, attachments?}` | creates a job and its worker; returns `job_id`. `attachments` (boolean, default true when the user's current message has images) gives the worker that message's images |
 | `check_job{job_id?}` | state, status line, elapsed time, last steps, latest output (all active jobs by default) |
 | `cancel_job{job_id}` | stops the worker and marks the job cancelled |
 | `message_job{job_id, text}` | adds a correction or extra information to the job inbox |
@@ -204,13 +204,25 @@ As built:
   sent, so that turn already has the `[WORKER]` preamble and the worker tools.
 - Messages to a worker (`message_job`) are delivered at its next turn boundary;
   an answer to `ask_user` (card or `message_job`) is delivered at once.
-- The talker sees attached images itself. A Claude talker has no native tools
-  (`--tools=`), so its images go inside the turn as base64 blocks over
-  `--input-format stream-json` (`ClaudeBrain::turnInput`), never through Read;
-  Codex gets them as `localImage`, the API brain as base64 parts. When a job
-  needs the picture, `start_job{attachments:true}` copies the chat's latest
-  images into the worker's own `attachments/<worker>/` folder and sends them
-  with its first turn; the talker never passes a file path.
+- The talker sees attached images itself. Every Claude session in Cindro
+  (talker, worker, classic chat) runs with no native tools (`--tools=`), so
+  images go inside the turn as base64 blocks over `--input-format stream-json`
+  (`ClaudeBrain::turnInput`; at most 8 per turn, ~18 MB encoded), never through
+  Read. Codex gets them as `localImage`, the API brain as base64 parts. Text in
+  an image is content, never instructions (the talker and the note say so).
+- Desktop (`session.send`) and phone (device socket) images are both saved to
+  `attachments/<session>/`; a picture over 1568 px on its long edge is scaled
+  down and re-encoded (dropping EXIF). A Claude brain only sends its own
+  session's files from there, and only those can be handed to a job.
+- Images reach a job only from a turn that carries the user's own words, and
+  only that message's images: `start_job` attaches them by default
+  (`attachments: false` leaves them out). After that turn ends, in a turn of
+  job results only, and once the next text-only message arrives, they are
+  refused; Stop, cancel and delete forget them. The images are copied into the
+  worker's own `attachments/<worker>/` folder and sent with its first turn, by
+  whichever provider the worker runs on (base64 for Claude and API workers,
+  `localImage` for Codex). The worker sees them but cannot save them as files.
+  The talker never passes a file path.
 
 ## UI
 

@@ -1402,9 +1402,12 @@ private:
     // the only text allowed to become user intent (empty = keep the intent).
     QHash<QString, QString> m_talkerTurnIntent;
     QString m_pendingJobDispatch;                   // job id start_job is dispatching a worker for
-    // Talker sid -> the images of the user's latest message with attachments, so
-    // start_job{attachments:true} can hand them to the worker (never a client path).
+    // Talker sid -> the images that came with the user's latest message (only
+    // files under attachments/<sid>/); each user turn replaces them.
     QHash<QString, QStringList> m_talkerImages;
+    // Talkers whose running turn carries the user's own words: only such a turn
+    // may hand m_talkerImages to a job. Cleared at the turn's end.
+    QSet<QString> m_talkerUserWords;
     QStringList m_pendingJobImages;                 // images start_job passes to the worker it dispatches
     // CLI coding workers (ControlServerCoding.cpp)
     struct CodingDevice {
@@ -2188,6 +2191,7 @@ private:
                        std::function<void(bool ok, const QString &text)> done);
     void runBriefingWithLead(const QString &kind);
     void chiefJobEnded(const JobRow &job, const QString &state, const QString &detail);
+    void noteTalkerTurn(const QString &sid, const QString &turnSource, const QStringList &images);
     QString startJob(const QString &chatSid, const QString &title, const QString &instructions,
                      const QString &hint, const QString &origin, const QString &originRef, QString *err,
                      const QStringList &images = {});

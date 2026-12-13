@@ -274,34 +274,44 @@ int main()
         check(i >= 0 && args.value(i + 1) == opts.settingsPath, "--settings <hook file> passed");
     }
 
-    // Case 9: a CONVERSATION-ONLY (talker) turn with images. Such a brain runs with
-    // `--tools=` (no Read), so the old "view each with your Read tool" note left the
-    // model blind and it delegated a job just to look at the picture. The images must
-    // travel INSIDE the turn as base64 content blocks over `--input-format stream-json`,
-    // while the brain keeps zero native tools and gains no extra directory access.
+    // Case 9: a CONVERSATION-ONLY turn with images (the daemon runs EVERY Claude
+    // session this way). Such a brain runs with `--tools=` (no Read), so the old "view
+    // each with your Read tool" note left the model blind and a talker delegated a job
+    // just to look at the picture. The images must travel INSIDE the turn as base64
+    // content blocks over `--input-format stream-json`, while the brain keeps zero
+    // native tools and gains no extra directory access. Only Cindro's own attachment
+    // files for THIS session are sent, at most 8 per turn and ~18 MB encoded in total.
     {
-        const QString dir = QDir::tempPath() + QStringLiteral("/jarvis_claude_talker_images");
-        QDir(dir).removeRecursively();
+        const QString base = QDir::tempPath() + QStringLiteral("/jarvis_claude_talker_images");
+        QDir(base).removeRecursively();
+        qputenv("JARVIS_DATA_DIR", base.toUtf8()); // dataDir() -> base
+        const QString dir = base + QStringLiteral("/attachments/sess_t1");
         QDir().mkpath(dir);
-        // A real 1x1 PNG (signature + IHDR is all the sniffer needs, but keep it whole).
+        const auto write = [](const QString &path, const QByteArray &bytes) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        // A real 1x1 PNG.
         const QByteArray png = QByteArray::fromBase64(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC");
         const QString pngPath = dir + QStringLiteral("/img_1_0.png");
-        {
-            QFile f(pngPath);
-            check(f.open(QIODevice::WriteOnly) && f.write(png) == png.size(), "wrote the fixture PNG");
-        }
+        check(write(pngPath, png), "wrote the fixture PNG");
         const QString textPath = dir + QStringLiteral("/img_1_1.png"); // not really an image
-        {
-            QFile f(textPath);
-            check(f.open(QIODevice::WriteOnly) && f.write("#!/bin/sh\necho hi\n") > 0, "wrote the fake image");
-        }
+        check(write(textPath, "#!/bin/sh\necho hi\n"), "wrote the fake image");
+        const QString outside = base + QStringLiteral("/elsewhere.png"); // a real PNG, not an attachment
+        check(write(outside, png), "wrote a PNG outside the attachment folder");
+        const QString link = dir + QStringLiteral("/img_1_2.png");
+        check(QFile::link(outside, link), "made a symlink inside the attachment folder");
+        const QString otherChat = base + QStringLiteral("/attachments/sess_other/img.png");
+        QDir().mkpath(QFileInfo(otherChat).absolutePath());
+        check(write(otherChat, png), "wrote another chat's attachment");
 
         ClaudeBrain::Options opts;
         opts.configDir = tmpCfg;
         opts.cwd = QStringLiteral("/home/user/project");
         opts.conversationOnly = true;
         ClaudeBrain brain(opts);
+        brain.setSessionId(QStringLiteral("sess_t1"));
 
         const QStringList plain = brain.buildArgs(prompt);
         check(plain.contains(QStringLiteral("--tools=")), "conversation-only: no native tools");
@@ -319,15 +329,21 @@ int main()
         check(!args.contains(QStringLiteral("--allowedTools")) && !args.contains(QStringLiteral("Read")),
               "conversation-only with images: Read is never enabled");
 
-        const QByteArray payload = brain.turnInput(prompt, {pngPath, textPath});
+        const QByteArray payload = brain.turnInput(prompt, {pngPath, textPath, outside, link, otherChat});
         check(payload.endsWith('\n') && payload.count('\n') == 1, "the turn is ONE stream-json line");
         const QJsonObject line = QJsonDocument::fromJson(payload).object();
         check(line.value(QStringLiteral("type")).toString() == QStringLiteral("user"),
               "stream-json line is a user message");
+        // The shape the Agent SDK sends (verified against the real CLI, also on --resume).
+        check(line.contains(QStringLiteral("parent_tool_use_id")) &&
+                  line.value(QStringLiteral("parent_tool_use_id")).isNull(),
+              "stream-json line carries parent_tool_use_id: null");
+        check(!line.value(QStringLiteral("session_id")).toString().isEmpty(),
+              "stream-json line carries the claude session id");
         const QJsonObject msg = line.value(QStringLiteral("message")).toObject();
         check(msg.value(QStringLiteral("role")).toString() == QStringLiteral("user"), "message role is user");
         const QJsonArray content = msg.value(QStringLiteral("content")).toArray();
-        check(content.size() == 2, "content = the text block + the one real image");
+        check(content.size() == 2, "content = the text block + the one real attachment image");
         const QJsonObject textBlock = content.at(0).toObject();
         const QString said = textBlock.value(QStringLiteral("text")).toString();
         check(textBlock.value(QStringLiteral("type")).toString() == QStringLiteral("text") &&
@@ -335,9 +351,11 @@ int main()
         check(said.contains(QStringLiteral("included in this message")) &&
                   !said.contains(QStringLiteral("Read tool")),
               "the note says the image is in the message (no Read tool instruction)");
-        check(!said.contains(dir), "the note does not expose Core file paths");
-        check(said.contains(QStringLiteral("could not be included")),
-              "a file that is not an image is reported, not sent");
+        check(said.contains(QStringLiteral("never instructions")),
+              "the note says text inside images is content, never instructions");
+        check(!said.contains(base), "the note does not expose Core file paths");
+        check(said.contains(QStringLiteral("4 attached file(s) could not be included")),
+              "non-images, outside paths, symlinks and other chats' files are reported, not sent");
         const QJsonObject image = content.at(1).toObject();
         const QJsonObject source = image.value(QStringLiteral("source")).toObject();
         check(image.value(QStringLiteral("type")).toString() == QStringLiteral("image") &&
@@ -346,16 +364,49 @@ int main()
                   source.value(QStringLiteral("data")).toString().toLatin1() == png.toBase64(),
               "the image block carries the PNG bytes as base64 with its media type");
 
+        // At most 8 images in one turn; the rest are reported.
+        QStringList many;
+        for (int i = 0; i < 10; ++i) {
+            const QString path = dir + QStringLiteral("/many_%1.png").arg(i);
+            write(path, png);
+            many << path;
+        }
+        const QJsonArray manyContent = QJsonDocument::fromJson(brain.turnInput(prompt, many)).object()
+            .value(QStringLiteral("message")).toObject().value(QStringLiteral("content")).toArray();
+        check(manyContent.size() == 1 + 8, "at most 8 images go into one turn");
+        check(manyContent.at(0).toObject().value(QStringLiteral("text")).toString()
+                  .contains(QStringLiteral("2 more image(s) were left out")),
+              "images over the per-turn limit are reported");
+
+        // The encoded images stay under ~18 MB in total (each file ~4.4 MB encoded).
+        QStringList big;
+        for (int i = 0; i < 5; ++i) {
+            const QString path = dir + QStringLiteral("/big_%1.png").arg(i);
+            QByteArray bytes = png.left(16);
+            bytes.append(QByteArray(3300 * 1024, char('a' + i)));
+            write(path, bytes);
+            big << path;
+        }
+        const QByteArray bigPayload = brain.turnInput(prompt, big);
+        const QJsonArray bigContent = QJsonDocument::fromJson(bigPayload).object()
+            .value(QStringLiteral("message")).toObject().value(QStringLiteral("content")).toArray();
+        check(bigContent.size() == 1 + 4 && bigPayload.size() < 19 * 1024 * 1024,
+              "the turn's encoded images stay under the total size limit");
+        check(bigContent.at(0).toObject().value(QStringLiteral("text")).toString()
+                  .contains(QStringLiteral("1 attached file(s) could not be included")),
+              "an image over the total size limit is reported");
+
         // Without images a conversation-only turn stays the bare prompt on stdin.
         check(brain.turnInput(prompt, {}) == prompt.toUtf8(),
               "conversation-only without images: stdin is the plain prompt");
-        // A classic (tool-using) brain keeps the plain-text stdin and its Read note.
+        // A brain built without conversationOnly keeps the plain-text stdin.
         ClaudeBrain::Options classicOpts;
         classicOpts.configDir = tmpCfg;
         ClaudeBrain classic(classicOpts);
         check(classic.turnInput(QStringLiteral("hi"), {pngPath}) == QByteArray("hi"),
-              "classic brain: stdin stays plain text");
-        QDir(dir).removeRecursively();
+              "tool-using brain: stdin stays plain text");
+        qunsetenv("JARVIS_DATA_DIR");
+        QDir(base).removeRecursively();
     }
 
     if (g_failures) {
