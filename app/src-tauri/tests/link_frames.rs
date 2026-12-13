@@ -23,13 +23,23 @@ fn frame(header: Value, n: usize) -> Vec<u8> {
     out
 }
 
-/// `desktop.watch` answers w1, w2, …; `desktop.unwatch` answers removed; `test.push {watch_id?,
-/// session_id?}` sends that frame back on the same socket.
+/// `desktop.watch` answers w1, w2, … (after 300 ms when `slow`); `desktop.unwatch` answers
+/// removed; `test.push {watch_id?, session_id?}` sends that frame back on the same socket.
 async fn core() -> String {
+    core_with_log().await.0
+}
+
+/// Every request Core got, as `method watch_id?` lines.
+type Log = Arc<Mutex<Vec<String>>>;
+
+async fn core_with_log() -> (String, Log) {
+    let log: Log = Arc::default();
+    let seen = log.clone();
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move {
         while let Ok((s, _)) = l.accept().await {
+            let seen = seen.clone();
             tokio::spawn(async move {
                 let ws = tokio_tungstenite::accept_async(s).await.unwrap();
                 let (mut tx, mut rx) = ws.split();
@@ -38,9 +48,18 @@ async fn core() -> String {
                     let Ok(text) = m.to_text() else { continue };
                     let req: Value = serde_json::from_str(text).unwrap_or(Value::Null);
                     let p = &req["params"];
-                    let result = match req["method"].as_str().unwrap_or("") {
+                    let method = req["method"].as_str().unwrap_or("");
+                    seen.lock().unwrap().push(
+                        format!("{method} {}", p["watch_id"].as_str().unwrap_or(""))
+                            .trim_end()
+                            .to_string(),
+                    );
+                    let result = match method {
                         "desktop.watch" => {
                             n += 1;
+                            if p["slow"] == json!(true) {
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                            }
                             json!({"watch_id": format!("w{n}"), "desk_id": "d", "up": true})
                         }
                         "desktop.unwatch" => json!({"removed": true}),
@@ -67,7 +86,7 @@ async fn core() -> String {
             });
         }
     });
-    format!("ws://{addr}/control/ws?token=t")
+    (format!("ws://{addr}/control/ws?token=t"), log)
 }
 
 #[derive(Default)]
@@ -184,4 +203,118 @@ async fn desktop_frames_go_to_the_window_that_watched_and_mirror_frames_to_all()
         )
     );
     link.close("main").await;
+}
+
+fn unwatched(log: &Log) -> Vec<String> {
+    log.lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.starts_with("desktop.unwatch"))
+        .cloned()
+        .collect()
+}
+
+/// A window that closes while others keep the socket has its watches let go at Core: the socket
+/// stays open, so Core would keep capturing for them.
+#[tokio::test]
+async fn a_closing_window_unwatches_its_watches_while_others_keep_the_socket() {
+    let (url, log) = core_with_log().await;
+    let rec = Arc::new(Rec::default());
+    let link = Link::new(rec.clone(), opts(&url));
+    link.connect("main").await.unwrap();
+    link.connect("popout").await.unwrap();
+    link.call_from("main", "desktop.watch", json!({"session_id":"s1"}))
+        .await
+        .unwrap();
+    link.call_from("popout", "desktop.watch", json!({"session_id":"s1"}))
+        .await
+        .unwrap();
+    link.call_from("popout", "desktop.watch", json!({"bot_id":"b"}))
+        .await
+        .unwrap();
+    link.close("popout").await;
+    until("popout's two watches unwatched", || {
+        unwatched(&log).len() == 2
+    })
+    .await;
+    let mut got = unwatched(&log);
+    got.sort();
+    assert_eq!(got, vec!["desktop.unwatch w2", "desktop.unwatch w3"]);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(unwatched(&log).len(), 2, "main's watch is kept");
+    // The last window's close closes the socket; Core forgets its watches with it.
+    link.close("main").await;
+}
+
+/// A watch Core answers after its window closed is let go, not handed to nobody.
+#[tokio::test]
+async fn a_watch_answered_after_its_window_closed_is_unwatched() {
+    let (url, log) = core_with_log().await;
+    let rec = Arc::new(Rec::default());
+    let link = Link::new(rec.clone(), opts(&url));
+    link.connect("main").await.unwrap();
+    link.connect("popout").await.unwrap();
+    let l2 = link.clone();
+    let late = tokio::spawn(async move {
+        l2.call_from(
+            "popout",
+            "desktop.watch",
+            json!({"session_id":"s1","slow":true}),
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    link.close("popout").await;
+    let w = late.await.unwrap().unwrap();
+    assert_eq!(w["watch_id"], "w1");
+    until("the late watch unwatched", || {
+        unwatched(&log) == vec!["desktop.unwatch w1".to_string()]
+    })
+    .await;
+    link.call("test.push", json!({"watch_id":"w1"}))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(rec.targets().is_empty(), "nobody owns w1");
+    link.close("main").await;
+}
+
+/// A window can only unwatch its own watches; the owner is forgotten even when the unwatch fails.
+#[tokio::test]
+async fn a_window_cannot_unwatch_another_windows_watch() {
+    let (url, log) = core_with_log().await;
+    let rec = Arc::new(Rec::default());
+    let link = Link::new(rec.clone(), opts(&url));
+    link.connect("main").await.unwrap();
+    link.connect("popout").await.unwrap();
+    link.call_from("main", "desktop.watch", json!({"session_id":"s1"}))
+        .await
+        .unwrap();
+    let r = link
+        .call_from("popout", "desktop.unwatch", json!({"watch_id":"w1"}))
+        .await
+        .unwrap();
+    assert_eq!(r, json!({"removed": false}));
+    assert!(unwatched(&log).is_empty(), "Core never heard it");
+    link.call("test.push", json!({"watch_id":"w1"}))
+        .await
+        .unwrap();
+    until("main still gets w1", || {
+        rec.targets() == vec![Some("main".into())]
+    })
+    .await;
+    link.close("main").await;
+    link.close("popout").await;
+}
+
+/// Whether a window still holds the link (the app closes a destroyed window's share with it).
+#[tokio::test]
+async fn holds_says_which_windows_hold_the_link() {
+    let url = core().await;
+    let link = Link::new(Arc::new(Rec::default()), opts(&url));
+    link.connect("main").await.unwrap();
+    assert!(link.holds("main"));
+    assert!(!link.holds("popout"));
+    link.close("main").await;
+    assert!(!link.holds("main"));
 }
