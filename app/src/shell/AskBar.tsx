@@ -9,6 +9,7 @@ import { type RefObject, useEffect, useId, useRef } from "react";
 import { shell } from "../copy/strings";
 import { growFrom as GROW, motion } from "../design/motion";
 import { useDialog } from "./dialog";
+import { LayerPortal } from "./LayerPortal";
 import { NowPill } from "./NowPill";
 import * as s from "./shell.css";
 import { useUrlLayer } from "./urlLayer";
@@ -99,7 +100,9 @@ export function AskBar({ floating, short = false }: { floating: boolean; short?:
       ) : (
         button
       )}
-      <AnimatePresence>{ask.value !== undefined && <AskDialog key="ask" text={ask.value} bottom={floating} from={opener} onClose={ask.close} />}</AnimatePresence>
+      <LayerPortal>
+        <AnimatePresence>{ask.value !== undefined && <AskDialog key="ask" text={ask.value} bottom={floating} from={opener} onClose={ask.close} />}</AnimatePresence>
+      </LayerPortal>
     </>
   );
 }

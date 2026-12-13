@@ -18,3 +18,29 @@ for (const theme of ["dark", "light"] as const) {
     });
   }
 }
+
+// The layers over the frame: the Ask card with its terra ring (desktop) and the Cindro sheet
+// above the floating ask and the bottom bar (phone), dark and light.
+for (const theme of ["dark", "light"] as const) {
+  test(`shell ${theme} expanded, Ask open`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`/home?theme=${theme}`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.keyboard.press("Control+k");
+    await expect(page.getByRole("dialog", { name: "Ask" }).getByRole("textbox")).toBeFocused();
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page).toHaveScreenshot(`shell-${theme}-expanded-ask.png`);
+  });
+
+  test(`shell ${theme} compact, Cindro sheet open`, async ({ page }) => {
+    await page.setViewportSize({ width: 412, height: 915 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`/home?theme=${theme}`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.getByRole("button", { name: "Cindro", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Cindro" })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page).toHaveScreenshot(`shell-${theme}-compact-sheet.png`);
+  });
+}

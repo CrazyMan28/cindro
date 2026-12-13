@@ -11,6 +11,7 @@ import { tokens } from "../design/tokens";
 import { Face } from "../face/Face";
 import { SHEETS, type Sheet } from "../routes/search";
 import { useDialog } from "./dialog";
+import { LayerPortal } from "./LayerPortal";
 import * as s from "./shell.css";
 import { useUrlLayer } from "./urlLayer";
 
@@ -75,9 +76,11 @@ export function CindroFace({ compact }: { compact: boolean }) {
       <button ref={opener} type="button" className={s.faceButton} aria-label={shell.cindro} aria-haspopup="dialog" onClick={() => { sheet.open("you"); }}>
         <Face name={shell.cindro} color={CINDRO_COLOR} state="idle" size={32} />
       </button>
-      <AnimatePresence>
-        {sheet.value && <CindroSheet key="sheet" active={sheet.value} compact={compact} from={opener} onClose={sheet.close} onPick={sheet.replace} />}
-      </AnimatePresence>
+      <LayerPortal>
+        <AnimatePresence>
+          {sheet.value && <CindroSheet key="sheet" active={sheet.value} compact={compact} from={opener} onClose={sheet.close} onPick={sheet.replace} />}
+        </AnimatePresence>
+      </LayerPortal>
     </>
   );
 }

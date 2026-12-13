@@ -23,3 +23,15 @@ export function useLayer(onClose: Close, open = true): void {
   const live = open && present;
   useEffect(() => (live && stack ? stack.push(close) : undefined), [stack, live]);
 }
+
+/**
+ * Where open layers render (PLAN F09): a host at the end of the frame, outside the bars' own
+ * stacking contexts, so a sheet or dialog sits above the top bar, the compact strip, the
+ * floating ask and the bottom bar. `undefined` outside the frame (layers render in place);
+ * `null` until the host has mounted.
+ */
+export const LayerHostContext = createContext<HTMLElement | null | undefined>(undefined);
+
+export function useLayerHost(): HTMLElement | null | undefined {
+  return useContext(LayerHostContext);
+}

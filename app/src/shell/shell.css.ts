@@ -339,7 +339,9 @@ export const askDialog = style({
   padding: `${vars.space.s6} ${vars.space.s7} ${vars.space.s7}`,
   zIndex: Z.overlay,
   selectors: {
-    "&:focus-within": { boxShadow: `0 0 0 ${vars.size.focus} ${vars.color.focus}, ${vars.elevation.e4.shadow}` },
+    // B+: the open Ask card wears a terra ring (the prototype's ring on a live card), not the
+    // blue keyboard-focus ring, which stays on controls reached with Tab.
+    "&:focus-within": { boxShadow: `0 0 0 ${vars.size.focus} ${vars.color.terra}, ${vars.elevation.e4.shadow}` },
   },
 });
 
