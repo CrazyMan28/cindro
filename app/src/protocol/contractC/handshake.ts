@@ -53,11 +53,17 @@ export async function deviceIdFor(publicKey: Uint8Array): Promise<string> {
     .slice(0, 16);
 }
 
-/** A signer for a raw 32-byte seed (tests and the dev link; the apps sign in Rust). */
+/**
+ * A signer for a raw 32-byte seed (tests and the dev link; the apps sign in Rust). The key is
+ * imported once as extractable only to read its public half, then again as non-extractable
+ * for signing, so the signer holds nothing the seed can be exported back from.
+ */
 export async function signerFromSeed(seed: Uint8Array): Promise<Signer> {
-  const key = await crypto.subtle.importKey("pkcs8", concat(PKCS8_ED25519, seed), ED25519, true, ["sign"]);
-  const { x } = await crypto.subtle.exportKey("jwk", key);
+  const pkcs8 = concat(PKCS8_ED25519, seed);
+  const { x } = await crypto.subtle.exportKey("jwk", await crypto.subtle.importKey("pkcs8", pkcs8, ED25519, true, ["sign"]));
   if (!x) throw new Error("Ed25519 key without a public part");
+  const key = await crypto.subtle.importKey("pkcs8", pkcs8, ED25519, false, ["sign"]);
+  pkcs8.fill(0);
   return {
     publicKey: unb64url(x),
     sign: async (m) => new Uint8Array(await crypto.subtle.sign(ED25519, key, own(m))),
@@ -109,6 +115,21 @@ export async function verifyServer(frame: Readonly<Record<string, unknown>>, pin
     return (await verifyEd25519(unb64(pk), message, unb64(sig))) ? { ok: true } : { ok: false, reason: "bad_server_sig" };
   } catch {
     return { ok: false, reason: "bad_server_sig" };
+  }
+}
+
+/**
+ * Checks the server proof against the key the server presents, whatever was pinned. A phone
+ * that accepts a changed key with a warning still needs this: the server must hold the key it
+ * shows, or the connection is refused (`bad_server_sig`).
+ */
+export async function verifyPresented(frame: Readonly<Record<string, unknown>>, clientNonce: Uint8Array): Promise<boolean> {
+  const { challenge, server_sig: sig, server_pk: pk } = frame;
+  if (typeof challenge !== "string" || typeof sig !== "string" || typeof pk !== "string") return false;
+  try {
+    return await verifyEd25519(unb64(pk), concat(utf8(SERVER_AUTH), clientNonce, unb64(challenge)), unb64(sig));
+  } catch {
+    return false;
   }
 }
 

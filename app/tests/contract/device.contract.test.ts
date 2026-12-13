@@ -229,7 +229,7 @@ describe("WsLink device mode against a live jarvisd", () => {
     try {
       await link.connect();
       expect(link.role).toBe("phone");
-      const biometric = [...(link.capabilities ?? new Map()).entries()].find(([, t]) => t === "biometric")?.[0];
+      const biometric = [...(link.capabilities ?? new Map<string, string>()).entries()].find(([, t]) => t === "biometric")?.[0];
       expect(biometric).toBeDefined();
       const err = (await link.callRaw(biometric ?? "", {}, { reason: "Confirm it" }).catch((e: unknown) => e)) as CoreError;
       expect(err.code).toBe("not_confirmed");
