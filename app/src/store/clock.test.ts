@@ -2,8 +2,8 @@
  * F08: the shared clock (ARCHITECTURE 5.1): one rAF loop while visible, a 1 s interval while
  * hidden, nothing at all with no subscribers. Components never call setInterval themselves.
  */
-import { describe, expect, it } from "vitest";
-import { createClock, HIDDEN_TICK_MS } from "./clock";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { browserClock, createClock, HIDDEN_TICK_MS } from "./clock";
 
 function fakes() {
   let now = 0;
@@ -73,6 +73,36 @@ describe("shared clock", () => {
     expect(clock.now()).toBe(0);
   });
 
+  it("keeps one frame loop when the last subscriber leaves and a new one joins inside a tick", () => {
+    const f = fakes();
+    const clock = createClock(f.env);
+    const seen: number[] = [];
+    let swapped = false;
+    const off = clock.subscribe(() => {
+      if (swapped) return;
+      swapped = true;
+      off();
+      clock.subscribe((t) => seen.push(t));
+    });
+    f.frame();
+    expect(f.frames()).toBe(1);
+    f.frame();
+    f.frame();
+    expect(f.frames()).toBe(1);
+    expect(seen).toEqual([32, 48]);
+  });
+
+  it("does not call a subscriber removed earlier in the same tick", () => {
+    const f = fakes();
+    const clock = createClock(f.env);
+    const seen: string[] = [];
+    let offB: () => void = () => undefined;
+    clock.subscribe(() => { seen.push("a"); offB(); });
+    offB = clock.subscribe(() => seen.push("b"));
+    f.frame();
+    expect(seen).toEqual(["a"]);
+  });
+
   it("a subscriber that throws does not stop the others", () => {
     const f = fakes();
     const clock = createClock(f.env);
@@ -81,5 +111,16 @@ describe("shared clock", () => {
     clock.subscribe((t) => seen.push(t));
     f.frame();
     expect(seen).toEqual([16]);
+  });
+});
+
+describe("browserClock", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  // The store stamps receipt times with Date.now() (createAppStore), so the clock that the
+  // selectors compare them with must be the same source.
+  it("reads Date.now(), the same source as the store's receipt times", () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_234_567);
+    expect(browserClock().now()).toBe(1_234_567);
   });
 });

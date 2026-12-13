@@ -132,3 +132,95 @@ describe("TauriLink races (ARCHITECTURE 9)", () => {
     expect(link.state).toBe("no_token");
   });
 });
+
+describe("TauriLink: watching and the outbox (F06)", () => {
+  const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+  /** Records every invoke with its args; `hold(cmd)` keeps that command's replies from JS until release(). */
+  const recorder = () => {
+    const base = fakeTauri(new FakeCore());
+    const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
+    const held = new Map<string, (() => void)[]>();
+    let holding = new Set<string>();
+    const ipc: TauriIpc = {
+      listen: (e, fn) => base.listen(e, fn),
+      invoke: (cmd, args) => {
+        calls.push({ cmd, args });
+        const reply = base.invoke(cmd, args);
+        if (!holding.has(cmd)) return reply;
+        // Rust answered at once; the reply reaches JS only on release().
+        return new Promise((resolve, reject) => {
+          const list = held.get(cmd) ?? [];
+          list.push(() => { reply.then(resolve, reject); });
+          held.set(cmd, list);
+        });
+      },
+    };
+    return {
+      base,
+      ipc,
+      calls,
+      watches: () => calls.filter((c) => c.cmd === "link_watch").map((c) => c.args?.ids),
+      hold: (cmd: string) => { holding = new Set([...holding, cmd]); },
+      release: (cmd: string) => {
+        holding = new Set([...holding].filter((c) => c !== cmd));
+        for (const go of held.get(cmd)?.splice(0) ?? []) go();
+      },
+    };
+  };
+
+  it("never sends link_watch after close, even when a watcher lets go then", async () => {
+    const r = recorder();
+    const link = new TauriLink(r.ipc);
+    const off = link.watchSessions(["s1"]);
+    await link.connect();
+    expect(r.watches()).toEqual([["s1"]]);
+    link.close();
+    off();
+    await tick(20);
+    expect(r.watches()).toEqual([["s1"]]);
+  });
+
+  it("sends the window's union again on the next connect after close (Rust dropped its share)", async () => {
+    const r = recorder();
+    const link = new TauriLink(r.ipc);
+    link.watchSessions(["s1"]);
+    await link.connect();
+    link.close();
+    await link.connect();
+    const cmds = r.calls.map((c) => c.cmd).filter((c) => c !== "link_outbox");
+    expect(cmds).toEqual(["link_watch", "link_connect", "link_close", "link_watch", "link_connect"]);
+    expect(r.watches()).toEqual([["s1"], ["s1"]]);
+    link.close();
+  });
+
+  it("sends one link_watch at a time, so Rust never applies an older union last", async () => {
+    const r = recorder();
+    const link = new TauriLink(r.ipc);
+    await link.connect();
+    r.hold("link_watch");
+    link.watchSessions(["a"]);
+    await tick(10);
+    expect(r.watches()).toEqual([["a"]]);
+    link.watchSessions(["b"]);
+    await tick(10);
+    expect(r.watches()).toEqual([["a"]]);
+    r.release("link_watch");
+    await tick(10);
+    expect(r.watches()).toEqual([["a"], ["a", "b"]]);
+    link.close();
+  });
+
+  it("a late link_outbox snapshot never overwrites newer link://outbox items", async () => {
+    const r = recorder();
+    r.hold("link_outbox");
+    const link = new TauriLink(r.ipc);
+    await tick();
+    // Rust's outbox changes after the snapshot was asked for: the event is newer.
+    await link.send({ session_id: "s1", text: "newer" });
+    await tick();
+    expect(link.outbox().map((i) => i.text)).toEqual(["newer"]);
+    r.release("link_outbox");
+    await tick(10);
+    expect(link.outbox().map((i) => i.text)).toEqual(["newer"]);
+  });
+});

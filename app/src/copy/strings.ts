@@ -27,10 +27,14 @@ export const ui = {
 /** The bot's one-line activity (FEATURES P.activity-status-line). */
 export const activity = {
   thinking: "Thinking",
+  starting: "Starting",
+  /** A working line with the time since the work started: "Reading CI logs · 0:12". */
+  timed: (what: string, elapsed: string) => `${what} · ${elapsed}`,
   stillWorking: (elapsed: string) => `Still working · ${elapsed}`,
   onCall: "On a call",
   ringing: "Phone ringing",
   done: "Done",
+  stopped: "Stopped",
 } as const;
 
 /** The frame (PLAN F09, BRIEF §3): the bars, the ask bar, STOP, the Cindro face and the pill. */

@@ -182,6 +182,7 @@ async fn a_wrong_key_is_unauthorized_promptly() {
             url: Arc::new(move || Ok(url.clone())),
             delay: Arc::new(|_| Duration::from_secs(60)),
             handshake: CALL,
+            call_timeout: CALL,
         },
     );
     let started = Instant::now();

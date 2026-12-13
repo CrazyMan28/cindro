@@ -92,8 +92,8 @@ describe("replay count (shared vectors)", () => {
     expect(out).toEqual(v.replayed);
   });
 
-  it("a session.replayed with no begin counts 0", () => {
+  it("a session.replayed with no begin passes on without a count", () => {
     const e = new ReplayCounter().note({ event: "session.replayed", data: { session_id: "x", last_seq: 3 } });
-    expect(e.data).toEqual({ session_id: "x", last_seq: 3, count: 0 });
+    expect(e.data).toEqual({ session_id: "x", last_seq: 3 });
   });
 });

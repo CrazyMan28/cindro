@@ -6,7 +6,7 @@
  * carries how many new events came back.
  */
 import { CoreError, type LinkRole } from "../contractA/errors";
-import { Outbox, type OutboxItem, type OutboxMessage, type OutboxStore, type SendReply } from "../outbox";
+import { messageId, Outbox, type OutboxItem, type OutboxMessage, type OutboxStore, type SendReply } from "../outbox";
 import { newRequestId } from "../requestId";
 import { eventsSince, ReplayCounter, subscribeParams, SubscriptionUnion, type SeqMap } from "../resume";
 import type { CallOpts, CoreEvent, Params } from "./CoreLink";
@@ -33,6 +33,9 @@ const codeOf = (e: unknown): { code: string; message: string } => {
   return { code: "unknown", message: e instanceof Error ? e.message : "" };
 };
 
+/** Waits before sending again after a retryable stop while connected (in_progress, timeout…). */
+export const REFLUSH_DELAYS_MS: readonly number[] = [1000, 2000, 5000, 10_000, 30_000];
+
 export const offlineSecure = (role: LinkRole) =>
   new CoreError("offline_secure", "a secure call is never queued: connect to Cindro Core first", { role });
 
@@ -47,6 +50,8 @@ export class LocalResume {
   private unionVersion = 0;
   private subscribedVersion = -1;
   private subTimer: ReturnType<typeof setTimeout> | undefined;
+  private reflushTimer: ReturnType<typeof setTimeout> | undefined;
+  private reflushAttempt = 0;
 
   constructor(
     store: OutboxStore,
@@ -82,6 +87,7 @@ export class LocalResume {
   connected() {
     const epoch = ++this.epoch;
     this.resumed = false;
+    this.reflushAttempt = 0;
     const run = this.resume(epoch).finally(() => {
       if (this.resuming === run) this.resuming = undefined;
     });
@@ -92,12 +98,15 @@ export class LocalResume {
   disconnected() {
     this.epoch++;
     this.resumed = false;
+    clearTimeout(this.reflushTimer);
+    this.reflushTimer = undefined;
+    this.box.flushSaves();
   }
 
   private async resume(epoch: number) {
     const live = () => epoch === this.epoch && this.host.connected();
     if (this.host.role() === "admin") {
-      await this.subscribe();
+      await this.subscribe(true);
       if (!live()) return;
       const caught = await eventsSince((p) => this.host.call("events.since", p), this.box.cursor.gseq);
       if (!live()) return;
@@ -120,21 +129,38 @@ export class LocalResume {
     if (this.subTimer !== undefined) return;
     this.subTimer = setTimeout(() => {
       this.subTimer = undefined;
-      if (this.resumed && this.host.connected() && this.host.role() === "admin") void this.subscribe();
+      const stale = this.subscribedVersion !== this.unionVersion;
+      if (stale && this.resumed && this.host.connected() && this.host.role() === "admin") void this.subscribe(false);
     }, 0);
   }
 
-  private async subscribe() {
+  /** `resume`: the subscribe of a connect's resume, the only one counted for "Caught up". */
+  private async subscribe(resume: boolean) {
     const union = this.subs.union();
     const params = subscribeParams(union, this.box.cursor);
     this.subscribedVersion = this.unionVersion;
-    this.counter.begin(union);
+    if (resume) this.counter.begin(params.since_seq);
     // An older Core without session.subscribe still gets the rest of the resume.
     await this.host.call("session.subscribe", params as unknown as Params).catch(() => undefined);
   }
 
-  private flush() {
-    return this.box.flush((item) => this.sendItem(item));
+  /** Flushes; a retryable stop while connected is tried again later, with backoff. */
+  private async flush() {
+    const r = await this.box.flush((item) => this.sendItem(item));
+    if (r.stopped === undefined) this.reflushAttempt = 0;
+    else this.scheduleReflush();
+    return r;
+  }
+
+  private scheduleReflush() {
+    if (this.reflushTimer !== undefined || !this.resumed || !this.host.connected()) return;
+    const delay = REFLUSH_DELAYS_MS[Math.min(this.reflushAttempt, REFLUSH_DELAYS_MS.length - 1)] ?? 0;
+    this.reflushAttempt++;
+    const epoch = this.epoch;
+    this.reflushTimer = setTimeout(() => {
+      this.reflushTimer = undefined;
+      if (epoch === this.epoch && this.resumed && this.host.connected()) void this.flush();
+    }, delay);
   }
 
   private sendItem(item: OutboxItem): Promise<SendReply> {
@@ -159,10 +185,14 @@ export class LocalResume {
   async send(msg: OutboxMessage, secure: boolean): Promise<SendOutcome> {
     if (secure) {
       if (!this.host.connected()) throw offlineSecure(this.host.role());
-      const request_id = newRequestId();
-      const params: Params = { session_id: msg.session_id, text: msg.text };
+      const request_id = messageId(msg.client_message_id, () => newRequestId());
+      const params: Params = {
+        session_id: msg.session_id,
+        text: msg.text,
+        time_zone: this.box.timeZone(),
+        client_message_id: request_id,
+      };
       if (msg.images !== undefined) params.images = msg.images;
-      if (msg.client_message_id !== undefined) params.client_message_id = msg.client_message_id;
       await this.host.call("session.send", params, { requestId: request_id, secure: true });
       return { status: "sent", request_id };
     }
@@ -190,6 +220,7 @@ export class LocalResume {
     this.box.discard(requestId);
   }
 
+  /** The link was closed: no more timers, and a pending cursor save is written now. */
   stop() {
     clearTimeout(this.subTimer);
     this.subTimer = undefined;

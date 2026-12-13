@@ -18,7 +18,6 @@ describe("event → query keys", () => {
     ["bots.changed", [qk.bots()]],
     ["ui.prefs.changed", [qk.prefs()]],
     ["workspace.roots.changed", [qk.workspace()]],
-    ["job.changed", [qk.jobs()]],
     ["ui.manifest.changed", [qk.manifest()]],
     ["tui.layout.changed", [qk.tuiLayout()]],
   ] as const)("%s", (event, keys) => {
@@ -27,6 +26,8 @@ describe("event → query keys", () => {
 
   it("an event with no queries invalidates nothing", () => {
     expect(invalidationFor("session.event")).toEqual([]);
+    // job.changed fires on every status line; the store's jobs slice carries the row itself.
+    expect(invalidationFor("job.changed")).toEqual([]);
     expect(invalidationFor("space.weather")).toEqual([]);
   });
 
@@ -37,19 +38,40 @@ describe("event → query keys", () => {
 });
 
 describe("attachInvalidation", () => {
-  function fakeLink() {
+  function fakeLink(initial: LinkState = "idle") {
     const ev = new Set<(e: CoreEvent) => void>();
     const st = new Set<(s: LinkState) => void>();
+    let current = initial;
     return {
       link: {
+        get state() { return current; },
         onEvent: (fn: (e: CoreEvent) => void) => { ev.add(fn); return () => { ev.delete(fn); }; },
         onState: (fn: (s: LinkState) => void) => { st.add(fn); return () => { st.delete(fn); }; },
       },
       emit: (e: CoreEvent) => { for (const f of ev) f(e); },
-      state: (s: LinkState) => { for (const f of st) f(s); },
+      state: (s: LinkState) => { current = s; for (const f of st) f(s); },
       listeners: () => ev.size + st.size,
     };
   }
+
+  function spyClient() {
+    const client = new QueryClient();
+    const calls: unknown[] = [];
+    client.invalidateQueries = ((filters?: { queryKey?: unknown }) => { calls.push(filters?.queryKey ?? "all"); return Promise.resolve(); });
+    return { client, calls };
+  }
+
+  // onState does not replay the current state, so a link already connected at attach time
+  // must count as the first connect, or the first real reconnect is missed.
+  it("a link already connected when attached: its first reconnect refetches everything", () => {
+    const { client, calls } = spyClient();
+    const f = fakeLink("connected");
+    attachInvalidation(f.link, client);
+    f.state("offline");
+    f.state("connecting");
+    f.state("connected");
+    expect(calls).toEqual(["all"]);
+  });
 
   it("invalidates on events and refetches everything after a reconnect, not on the first connect", async () => {
     const client = new QueryClient();

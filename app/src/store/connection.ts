@@ -17,7 +17,10 @@ export interface ConnectionState {
   failed: number;
   /** New events the resume since the last connect brought back. */
   replayedCount: number;
-  /** Set when a session.replayed arrived since the last connect, for the toast. */
+  /**
+   * Set when the resume right after a connect brought back new events, for the toast. A
+   * resubscribe while connected (a chat switch) carries no count and never sets it.
+   */
   caughtUp?: { count: number; at: number } | undefined;
   dispose(): void;
 }
@@ -49,7 +52,7 @@ export function createConnectionStore(link: CoreLink): StoreApi<ConnectionState>
     link.onEvent((e) => {
       if (e.event !== "session.replayed") return;
       const n = (e.data as { count?: unknown } | null)?.count;
-      if (typeof n !== "number") return;
+      if (typeof n !== "number" || n <= 0) return;
       const replayedCount = store.getState().replayedCount + n;
       store.setState({ replayedCount, caughtUp: { count: replayedCount, at: Date.now() } });
     }),

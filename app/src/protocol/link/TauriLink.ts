@@ -65,17 +65,24 @@ export class TauriLink extends BaseLink {
   private windowWatchers = 0;
   private seenToSend: SeqMap = {};
   private watchTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Rust does not have this window's union yet (a change, or a close that dropped its share). */
+  private watchDirty = false;
+  /** link_watch calls go one at a time, so Rust never applies an older union last. */
+  private watchChain: Promise<void> = Promise.resolve();
   private items: OutboxItem[] = [];
+  /** Counts outbox changes, so the first link_outbox snapshot never overwrites a newer one. */
+  private outboxVersion = 0;
   private readonly outboxFns = new Set<(items: readonly OutboxItem[]) => void>();
 
   constructor(private readonly ipc: TauriIpc) {
     // The outbox and resume steps run in Rust (ARCHITECTURE 4.4).
     super(null);
     void this.listen().catch(() => undefined);
+    const asked = this.outboxVersion;
     void this.ipc.invoke("link_outbox", {}).then(
       (v) => {
         const items = asItems(v);
-        if (items) this.setItems(items);
+        if (items && this.outboxVersion === asked) this.setItems(items);
       },
       () => undefined,
     );
@@ -91,20 +98,32 @@ export class TauriLink extends BaseLink {
     };
   }
 
-  /** Watch changes in one tick coalesce into one link_watch of this window's union. */
+  /**
+   * Watch changes in one tick coalesce into one link_watch of this window's union. While the
+   * link is closed nothing is sent (a link_watch would hold the link in Rust); connect sends it.
+   */
   private scheduleWatch() {
-    if (this.watchTimer !== undefined) return;
-    this.watchTimer = setTimeout(() => { void this.flushWatch(); }, 0);
+    this.watchDirty = true;
+    if (!this.active || this.watchTimer !== undefined) return;
+    this.watchTimer = setTimeout(() => {
+      this.watchTimer = undefined;
+      void this.flushWatch();
+    }, 0);
   }
 
-  /** Sends a pending watch change now; connect does this first so its subscribe is complete. */
-  private async flushWatch() {
-    if (this.watchTimer === undefined) return;
+  /** Sends a pending watch change, after any link_watch still in flight; connect does this first. */
+  private flushWatch(): Promise<void> {
     clearTimeout(this.watchTimer);
     this.watchTimer = undefined;
-    const seen = this.seenToSend;
-    this.seenToSend = {};
-    await this.ipc.invoke("link_watch", { ids: this.watched.union(), seen }).catch(() => undefined);
+    const run = this.watchChain.then(async () => {
+      if (!this.watchDirty || !this.active) return;
+      this.watchDirty = false;
+      const seen = this.seenToSend;
+      this.seenToSend = {};
+      await this.ipc.invoke("link_watch", { ids: this.watched.union(), seen }).catch(() => undefined);
+    });
+    this.watchChain = run;
+    return run;
   }
 
   override async send(msg: OutboxMessage, opts: { secure?: boolean } = {}): Promise<SendOutcome> {
@@ -133,6 +152,7 @@ export class TauriLink extends BaseLink {
   }
 
   override discardSend(requestId: string): void {
+    this.outboxVersion++;
     this.setItems(this.items.filter((i) => i.request_id !== requestId));
     void this.ipc.invoke("link_outbox_discard", { requestId }).catch(() => undefined);
   }
@@ -165,6 +185,10 @@ export class TauriLink extends BaseLink {
     this.generation++;
     this.active = false;
     this.opening = undefined;
+    clearTimeout(this.watchTimer);
+    this.watchTimer = undefined;
+    // Rust drops this window's share on link_close: the next connect sends the union again.
+    if (this.watched.union().length > 0) this.watchDirty = true;
     void this.ipc.invoke("link_close", {}).catch(() => undefined);
     this.apply({ state: "idle" });
   }
@@ -189,7 +213,9 @@ export class TauriLink extends BaseLink {
       // The outbox outlives a closed link, so its items are always taken.
       this.ipc.listen(LINK_OUTBOX, (e) => {
         const items = asItems(e.payload);
-        if (items) this.setItems(items);
+        if (!items) return;
+        this.outboxVersion++;
+        this.setItems(items);
       }),
     ]).then(() => undefined);
     return this.listening;

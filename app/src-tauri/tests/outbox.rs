@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use cindro_sidebar_lib::link::outbox::{classify, Outbox, OutboxMessage, SendClass};
+use cindro_sidebar_lib::link::outbox::{classify, with_retries, Outbox, OutboxMessage, SendClass};
 use cindro_sidebar_lib::link::resume::{
     events_since, subscribe_params, Cursor, ReplayCounter, Verdict,
 };
@@ -107,27 +107,54 @@ fn flush_vectors() {
 }
 
 #[test]
-fn enqueue_stamps_ids_time_zone_and_keeps_a_given_client_message_id() {
+fn enqueue_stamps_ids_and_time_zone_and_client_message_id_is_the_request_id() {
     let mut o = Outbox::in_memory();
     let a = o.enqueue(msg("hi"), 7, "Europe/Berlin");
     assert_eq!((a.time_zone.as_str(), a.queued_at), ("Europe/Berlin", 7));
-    assert!(!a.request_id.is_empty() && !a.client_message_id.is_empty());
-    assert_ne!(a.request_id, a.client_message_id);
+    assert!(!a.request_id.is_empty());
+    // Core's device channel honours client_message_id only when it equals request_id.
+    assert_eq!(a.client_message_id, a.request_id);
+    let bubble = "0190a5b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b";
     let b = o.enqueue(
         OutboxMessage {
-            client_message_id: Some("bubble-7".into()),
+            client_message_id: Some(bubble.into()),
             ..msg("x")
         },
         8,
         "UTC",
     );
-    assert_eq!(b.client_message_id, "bubble-7");
-    assert_ne!(a.request_id, b.request_id);
+    assert_eq!(
+        (b.request_id.as_str(), b.client_message_id.as_str()),
+        (bubble, bubble)
+    );
+    for not_uuid in ["bubble-7", &bubble.to_uppercase()] {
+        let c = o.enqueue(
+            OutboxMessage {
+                client_message_id: Some(not_uuid.to_string()),
+                ..msg("y")
+            },
+            9,
+            "UTC",
+        );
+        assert_ne!(c.request_id, not_uuid);
+        assert_eq!(c.client_message_id, c.request_id);
+    }
+    // The same client_message_id twice is one item.
+    let again = o.enqueue(
+        OutboxMessage {
+            client_message_id: Some(bubble.into()),
+            ..msg("x")
+        },
+        10,
+        "UTC",
+    );
+    assert_eq!(again, b);
+    assert_eq!(o.items().len(), 4);
     // The wire params of session.send.
     let p = o.items()[1].params();
     assert_eq!(p["session_id"], "s1");
-    assert_eq!(p["request_id"], json!(b.request_id));
-    assert_eq!(p["client_message_id"], "bubble-7");
+    assert_eq!(p["request_id"], bubble);
+    assert_eq!(p["client_message_id"], bubble);
     assert_eq!(p["time_zone"], "UTC");
     assert!(p.get("images").is_none());
 }
@@ -321,4 +348,59 @@ fn replay_count_vectors() {
         }
         assert_eq!(json!(out), v["replayed"], "{}", v["name"]);
     }
+}
+
+#[test]
+fn an_unreadable_file_is_moved_aside_never_overwritten() {
+    for junk in ["{not json", r#"{"version":2,"items":[]}"#] {
+        let path = temp_file("aside");
+        std::fs::write(&path, junk).unwrap();
+        let mut o = Outbox::open(&path);
+        assert!(o.items().is_empty());
+        o.enqueue(msg("new"), 1, "UTC");
+        let dir = path.parent().unwrap();
+        let aside: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p != &path)
+            .collect();
+        assert_eq!(aside.len(), 1, "{junk}: {aside:?}");
+        assert!(aside[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("outbox.json.unreadable-"));
+        assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), junk);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // A readable file is never moved.
+    let path = temp_file("kept");
+    std::fs::write(&path, r#"{"version":1,"items":"x"}"#).unwrap();
+    Outbox::open(&path);
+    assert_eq!(
+        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+        1
+    );
+}
+
+#[test]
+fn a_refused_rename_is_tried_again() {
+    let pause = std::time::Duration::from_millis(1);
+    let mut calls = 0;
+    let ok = with_retries(5, pause, || {
+        calls += 1;
+        if calls < 3 {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        } else {
+            Ok(calls)
+        }
+    });
+    assert_eq!((ok.unwrap(), calls), (3, 3));
+    let mut calls = 0;
+    let err = with_retries(4, pause, || -> std::io::Result<()> {
+        calls += 1;
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    });
+    assert!(err.is_err());
+    assert_eq!(calls, 4);
 }

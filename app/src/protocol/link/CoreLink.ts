@@ -199,6 +199,7 @@ export abstract class BaseLink implements CoreLink {
     const was = this.current;
     this.current = s;
     if (was === "connected") this.local?.disconnected();
+    if (s === "idle") this.local?.stop();
     this.states.emit(s);
     if (s === "connected" && this.current === "connected") this.local?.connected();
   }

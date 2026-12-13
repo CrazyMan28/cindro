@@ -76,6 +76,42 @@ describe("connection store", () => {
     link.close();
   });
 
+  it("caughtUp is only for the resume right after a connect, and never for 0 new", async () => {
+    const { core, link, store } = setup();
+    link.watchSessions(["a"], { a: 3 });
+    const replays: Record<string, { seq: number; last: number }> = {};
+    core.handle("session.subscribe", (p) => {
+      const since = (p.since_seq ?? {}) as Record<string, number>;
+      for (const sid of Object.keys(since)) {
+        const r = replays[sid];
+        if (r) core.emit("session.event", { session_id: sid, seq: r.seq, ev: { kind: "message" } });
+        core.emit("session.replayed", { session_id: sid, last_seq: r?.last ?? since[sid] });
+      }
+      return { subscribed: p.session_ids };
+    });
+    // Nothing new on connect: no toast.
+    await link.connect();
+    await until(() => store.getState().state === "connected");
+    await tick(30);
+    expect(store.getState().caughtUp).toBeUndefined();
+    expect(store.getState().replayedCount).toBe(0);
+    // A chat switch while connected resubscribes and replays, but that is not "caught up".
+    replays.b = { seq: 6, last: 6 };
+    link.watchSessions(["b"], { b: 5 });
+    await until(() => store.getState().caughtUp !== undefined, 200).catch(() => undefined);
+    expect(store.getState().caughtUp).toBeUndefined();
+    expect(store.getState().replayedCount).toBe(0);
+    // A reconnect that brings back new events is.
+    replays.a = { seq: 4, last: 4 };
+    core.drop();
+    await until(() => store.getState().state === "offline");
+    await link.retryNow();
+    await until(() => store.getState().caughtUp !== undefined);
+    expect(store.getState().caughtUp?.count).toBe(1);
+    expect(store.getState().replayedCount).toBe(1);
+    link.close();
+  });
+
   it("stops listening once disposed", async () => {
     const { link, store } = setup();
     store.getState().dispose();
