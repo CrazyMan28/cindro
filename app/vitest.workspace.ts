@@ -37,5 +37,3 @@ export const projects: TestProjectConfiguration[] = [
     },
   },
 ];
-
-export default projects;

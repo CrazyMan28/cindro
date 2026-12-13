@@ -1,5 +1,6 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
+import { browserCsp, tauriSecurity } from "./tools/csp.ts";
 import { projects } from "./vitest.workspace.ts";
 
 // Set by the Tauri CLI when it runs `beforeDevCommand` for a mobile target.
@@ -19,6 +20,11 @@ export default defineConfig({
     ...(tauriDevHost ? { ws: { protocol: "ws", host: tauriDevHost, port: 1421 } } : {}),
     watch: { ignored: ["**/src-tauri/**"] },
   },
+  // The browser test layers (Playwright against `vite preview`) run under the same CSP as the
+  // Tauri webview, minus the IPC sources, so a violation fails the smoke's console check.
+  preview: {
+    headers: { "Content-Security-Policy": browserCsp(tauriSecurity().csp) },
+  },
   envPrefix: ["VITE_", "TAURI_ENV_"],
   build: {
     // WebView2 on Windows is Chromium; WebKitGTK and Android System WebView cover the rest.
@@ -27,5 +33,16 @@ export default defineConfig({
   },
   test: {
     projects,
+    // PLAN §2 DoD floor. `test:unit` (and the CI app-unit job) runs with --coverage.
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/main.tsx", "src/**/*.test.{ts,tsx}"],
+      reporter: ["text-summary", "html"],
+      thresholds: {
+        lines: 80,
+        "src/{protocol,store,cards}/**": { lines: 90 },
+      },
+    },
   },
 });

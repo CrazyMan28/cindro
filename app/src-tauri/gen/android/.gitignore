@@ -11,6 +11,7 @@
 build
 /captures
 .externalNativeBuild
+.kotlin
 .cxx
 local.properties
 key.properties

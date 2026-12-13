@@ -1,0 +1,9 @@
+{
+  "//": "Code that runs on Node or Bun: configs, tools and tests (including the tests next to src/ code).",
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
+    "types": ["node", "vite/client"]
+  },
+  "include": ["*.ts", "tools", "tests", "src/**/*.test.ts", "src/**/*.test.tsx"]
+}

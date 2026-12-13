@@ -104,18 +104,17 @@ describe("src-tauri", () => {
     type Preview = {
       productName?: string;
       mainBinaryName?: string;
-      bundle?: {
-        linux?: { deb?: { desktopTemplate?: string } };
-        windows?: { nsis?: { startMenuFolder?: string } };
-      };
+      bundle?: { windows?: { nsis?: { startMenuFolder?: string } } };
     };
     const preview = readJson("src-tauri/tauri.preview.conf.json") as Preview;
+    // Distinct name, Start-menu folder, deb package (cindro-preview) and exe: the NSIS
+    // "app is running" check and the .desktop `Exec=` (a PATH lookup) both go by the binary
+    // name, so `cindro-sidebar` would match the Qt app in ~/.local/bin or on Windows.
+    // (An absolute `Exec=/usr/bin/...` template is not an option: the AppImage reuses the
+    // deb's .desktop file and its AppRun then fails to find /usr/bin/<exe>.)
     expect(preview.productName).toBe("Cindro Preview");
     expect(preview.mainBinaryName).toBe("cindro-preview");
     expect(preview.bundle?.windows?.nsis?.startMenuFolder).toBe("Cindro Preview");
-    const template = preview.bundle?.linux?.deb?.desktopTemplate;
-    expect(template).toBeDefined();
-    expect(read(`src-tauri/${template ?? ""}`)).toMatch(/^Exec=\/usr\/bin\/\{\{exec\}\}$/m);
   });
 });
 
@@ -128,11 +127,19 @@ describe("Android project", () => {
     expect(debugBlock).toMatch(/versionNameSuffix = "-debug"/);
     expect(debugBlock).toMatch(/resValue\("string", "app_name", "Cindro \(debug\)"\)/);
     expect(gradle).toMatch(/applicationId = "com\.cindro\.app"/);
+    // The Tauri CLI rewrites the debug suffix in build.gradle.kts from this setting.
+    const conf = readJson("src-tauri/tauri.conf.json") as {
+      bundle: { android: { debugApplicationIdSuffix?: string } };
+    };
+    expect(conf.bundle.android.debugApplicationIdSuffix).toBe(".next.debug");
   });
 
-  it("has no unused FileProvider exposing shared storage", () => {
-    expect(read("src-tauri/gen/android/app/src/main/AndroidManifest.xml")).not.toMatch(/FileProvider/);
-    expect(existsSync(appDir + "src-tauri/gen/android/app/src/main/res/xml/file_paths.xml")).toBe(false);
+  it("scopes the FileProvider to the camera-capture dir Tauri's webview writes, not shared storage", () => {
+    // Tauri's generated RustWebChromeClient serves <input type=file capture> through
+    // `${packageName}.fileprovider`, writing to getExternalFilesDir(DIRECTORY_PICTURES).
+    const paths = read("src-tauri/gen/android/app/src/main/res/xml/file_paths.xml");
+    const entries = [...paths.matchAll(/<([a-z-]+-path)\b[^>]*\/>/g)].map((m) => m[0]);
+    expect(entries).toEqual(['<external-files-path name="captures" path="Pictures/" />']);
   });
 
   it("ignores the Kotlin daemon's .kotlin dir", () => {

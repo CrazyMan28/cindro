@@ -366,7 +366,7 @@ All commands are typed in `src/native/index.ts`, with a browser/test fake per co
 
 ## 8. Native layer: Android (Kotlin Tauri plugins)
 
-Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` class). Non-UI logic is ported from the existing native packages (security, approvals, fcm, voice, widget, crypto, net, data, files, `com.agentphone` service). **No Compose UI code is used or ported.** minSdk 26, targetSdk the current Play requirement.
+Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` class). Non-UI logic is ported from the existing native packages (security, approvals, fcm, voice, widget, crypto, net, data, files, `com.agentphone` service). **No Compose UI code is used or ported.** minSdk 30 (the same as the Compose app: Keystore keys bound to user authentication, used for approval proofs, need API 30), targetSdk the current Play requirement. Debug builds use the application id `com.cindro.app.next.debug` (`bundle.android.debugApplicationIdSuffix`) and the label "Cindro (debug)", so a debuggable build never holds the release identity `com.cindro.app` and installs next to the release and the Compose `.debug` build.
 
 | Plugin | Responsibilities | Instrumented tests (`androidTest`) |
 |---|---|---|
@@ -393,7 +393,7 @@ Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` 
   - The value is zeroed after send.
 
   The model never sees it, because the call goes straight to Core (`vault.add`, `connector.*.set`, …) and the chat receives only Core's "saved" event. A unit test with a spy logger and a Playwright test that scans every captured frame, log line and storage key enforce this.
-- **CSP:** `default-src 'self'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost; frame-src cindro-app:`. There is no remote script. In browser dev, `connect-src` adds `ws://127.0.0.1:*`.
+- **CSP:** `default-src 'self'; img-src 'self' data: blob:; style-src 'self'; connect-src ipc: http://ipc.localhost; frame-src cindro-app: http://cindro-app.localhost`. There is no remote script. The bot-app scheme has a different origin per platform: `cindro-app://<botId>/` on Linux (WebKitGTK), `http://cindro-app.localhost/` on Windows (WebView2) and Android. Both are listed; never widen `frame-src` to `http:` or `*`. The dev policy (`devCsp`) adds `connect-src ws:` for the Vite HMR socket (`ws://127.0.0.1:1420` on desktop, `ws://<TAURI_DEV_HOST>:1421` on a phone). The browser test layers serve the production policy minus the IPC sources from `vite preview` (`tools/csp.ts`), so the Playwright smoke reports CSP violations the webview would.
 - **Bot apps (ST.App)** load from a custom protocol `cindro-app://<botId>/` into an iframe with `sandbox="allow-scripts allow-forms"` (no `allow-same-origin`), so they get no IPC access. They communicate only through a narrow `postMessage` schema.
 - **Markdown** is sanitized (`rehype-sanitize` with a strict schema). The daemon's QR SVG is sanitized with DOMPurify's SVG profile before rendering.
 - **Approvals** are never optimistic. Proofs are signed only in native code. The JS layer never sees key material.
@@ -421,7 +421,7 @@ Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` 
 | Desktop shell | `tauri-driver` (WebDriver) on Linux (Xvfb + a headless wlroots compositor for layer-shell) and Windows | Launch, token read, connect to live jarvisd, `--selftest` exit 0, `--shot`, single instance (`--toggle`, pipe `present`), Dock surface created, overlay click-through flag set | PR (Linux), nightly (Windows) |
 | Android | Gradle `connectedAndroidTest` on an emulator (API 34, Google APIs) + Robolectric for pure-JVM pieces | Plugin tests (§8 table); a live handshake against jarvisd reachable at `10.0.2.2`; biometric via `adb emu finger touch` | Nightly + on plugin changes |
 | Live smoke scripts | The repo's existing `scripts/*.py` style | `app_live_smoke.py`: starts jarvisd, runs the built app with `--selftest --log-ui`, asserts `uistate:` lines for connect / chat / approval | Pre-merge on the self-hosted runner |
-| Lint | ESLint + `eslint-plugin-cindro`, stylelint, `tsc --noEmit`, `gen_tokens.py --check`, `tools/method-inventory.ts` | Glossary copy, EmptyState/ErrorState require an action, no `faint` on s3/s4, no secret logging, one primary per card, no raw ids in Simple, no raw hex or durations | Every push |
+| Lint | ESLint + `eslint-plugin-cindro`, stylelint, `tsc -b`, `gen_tokens.py --check`, `tools/method-inventory.ts` | Glossary copy, EmptyState/ErrorState require an action, no `faint` on s3/s4, no secret logging, one primary per card, no raw ids in Simple, no raw hex or durations | Every push |
 | a11y | `@axe-core/playwright` per screen + keyboard-only specs | Zero serious violations; focus order snapshots | Every PR |
 
 ### 10.2 The live jarvisd harness (`tests/contract/harness/jarvisd.ts`)
@@ -452,8 +452,10 @@ Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` 
 | Platform | Package | Notes |
 |---|---|---|
 | Linux | `.deb` + AppImage (Tauri bundler); `packaging/install.sh` builds the app with `cargo tauri build --no-bundle` and installs the binary as `~/.local/bin/cindro-sidebar` plus the `.desktop` file (StartupWMClass matches the Tauri window class) | systemd user units for Core are unchanged. Sway drop-in and KDE applet are unchanged (same command and flags). |
-| Windows | The Tauri app exe ships **inside the existing Inno Setup installer** (`windows/installer/jarvis.iss`) in place of the Qt UI. WebView2 Evergreen bootstrapper is included. | AUMID `Cindro.Desktop` on shortcuts; Run key via `jarvis-launch.vbs`; `--present-if-running` contract kept; client-mode INI kept |
+| Windows | The Tauri app exe ships **inside the existing Inno Setup installer** (`windows/installer/jarvis.iss`) in place of the Qt UI. WebView2 Evergreen bootstrapper is included. | AUMID `Cindro.Desktop` on shortcuts; Run key via `jarvis-launch.vbs`; `--present-if-running` contract kept; client-mode INI kept. Gap for N09: the Tauri NSIS bundle stamps its shortcut with the AUMID `com.cindro.app` (the identifier), not `Cindro.Desktop`; the Inno shortcuts (or `nsis.installerHooks`) must set it. |
 | Android | AAB + APK via `cargo tauri android build` | `versionCode`/`versionName` bump on every shippable change (repo rule, enforced by `scripts/check_android_version_bump.sh`). FCM is enabled only when `google-services.json` is present. |
+
+**Preview installers (until the R milestone).** The CI installers (`app-desktop-linux`, `app-desktop-windows`) build with `src-tauri/tauri.preview.conf.json`: product "Cindro Preview", binary `cindro-preview`, deb package `cindro-preview`, Start-menu folder "Cindro Preview". They install next to the Qt Cindro (Inno `Cindro` shortcuts, `~/.local/bin/cindro-sidebar`) without shadowing it: NSIS's running-app check and the `.desktop` `Exec=` both go by the binary name. The base config keeps the product identity (`Cindro`, `cindro-sidebar`) for R01–R04.
 
 **Updates.**
 
@@ -471,7 +473,7 @@ These follow the repo's flow: work on `dev` → `qa` → PR to `main`. Full gate
 
 | Job | Runner | Steps |
 |---|---|---|
-| `app-lint` | ubuntu | `bun install --frozen-lockfile`, eslint, stylelint, `tsc --noEmit`, `python3 design/gen_tokens.py --check`, `bun tools/method-inventory.ts` |
+| `app-lint` | ubuntu | `bun install --frozen-lockfile`, eslint, stylelint, `tsc -b` (app and node projects), `python3 design/gen_tokens.py --check`, `bun tools/method-inventory.ts` |
 | `app-unit` | ubuntu | `vitest run --project unit --project component --coverage` |
 | `app-rust` | ubuntu + windows | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` |
 | `app-contract` | the Linux CI image (Qt + C++ toolchain) | Build `jarvisd` (`cmake -S . -B build -G Ninja && ninja -C build jarvisd`), then `vitest run --project contract` and `cargo test --test contract` |

@@ -3,7 +3,8 @@ name = "cindro-sidebar"
 version = "0.1.0"
 description = "Cindro app shell (Tauri 2) for Windows, Linux and Android"
 edition = "2021"
-rust-version = "1.80"
+# The floor of the locked Tauri crates (tauri 2.13, wry 0.58, tauri-runtime-wry 2.14).
+rust-version = "1.92"
 publish = false
 
 # The binary keeps the name `cindro-sidebar` so the Sway keybind, the KDE applet and
@@ -11,7 +12,8 @@ publish = false
 # linker does not confuse `cindro-sidebar.lib` (bin) with the lib's import library.
 [lib]
 name = "cindro_sidebar_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# cdylib: the Android .so. rlib: main.rs and the tests. (staticlib is iOS-only; not built.)
+crate-type = ["cdylib", "rlib"]
 
 [[bin]]
 name = "cindro-sidebar"

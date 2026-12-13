@@ -23,9 +23,7 @@ export default tseslint.config(
   {
     languageOptions: {
       parserOptions: {
-        projectService: {
-          allowDefaultProject: ["eslint.config.js", "stylelint.config.js"],
-        },
+        projectService: true,
         tsconfigRootDir: import.meta.dirname,
       },
     },
@@ -45,12 +43,13 @@ export default tseslint.config(
     },
   },
   {
-    files: ["*.{js,ts}", "tests/**/*.ts"],
+    files: ["*.{js,ts}", "tools/**/*.ts", "tests/**/*.ts"],
     languageOptions: {
       globals: globals.node,
     },
   },
   {
+    // Plain JS configs are in no tsconfig, so they get the rules that need no type info.
     files: ["eslint.config.js", "stylelint.config.js"],
     ...tseslint.configs.disableTypeChecked,
   },

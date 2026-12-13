@@ -24,9 +24,16 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        resValue("string", "app_name", "Cindro")
     }
     buildTypes {
         getByName("debug") {
+            // The debuggable build never takes the release identity (com.cindro.app), and
+            // installs next to both the release and the Compose app's `.debug` build.
+            // The Tauri CLI keeps this in step with bundle.android.debugApplicationIdSuffix.
+            applicationIdSuffix = ".next.debug"
+            versionNameSuffix = "-debug"
+            resValue("string", "app_name", "Cindro (debug)")
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true
@@ -56,6 +63,7 @@ android {
     }
     buildFeatures {
         buildConfig = true
+        resValues = true
     }
 }
 

@@ -1,7 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
+import { e2ePort } from "./tools/e2e-port.ts";
 
-const PORT = 4173;
-const BASE_URL = `http://127.0.0.1:${String(PORT)}`;
+// Not the `bun run preview` port, and distinct per worktree (tools/e2e-port.ts).
+const PORT = String(e2ePort(process.env, process.cwd()));
+const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 /**
  * Playwright layers:
@@ -10,7 +12,7 @@ const BASE_URL = `http://127.0.0.1:${String(PORT)}`;
  * - visual: screenshot specs (`*.visual.spec.ts`, from F02).
  *
  * The webServer builds the app and serves it with `vite preview`, so the smoke covers the
- * production bundle, not the dev server.
+ * production bundle (under the production CSP, see vite.config.ts), not the dev server.
  */
 export default defineConfig({
   testDir: "tests/e2e",
@@ -45,9 +47,13 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "node_modules/.bin/vite build && node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    // Always build and serve the code under test. A busy port fails loudly (--strictPort)
+    // instead of silently testing a stale preview or another worktree's app. --bypass-lock:
+    // Vite refuses a second preview of one project, but a `bun run preview` left running on
+    // 4173 must not block verify; this server is separate and serves the fresh build.
+    command: `bun run build && node_modules/.bin/vite preview --host 127.0.0.1 --port ${PORT} --strictPort --bypass-lock`,
     url: BASE_URL,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
     timeout: 120_000,
   },
 });

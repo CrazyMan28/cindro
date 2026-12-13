@@ -38,7 +38,6 @@ pub struct SelftestReport {
     pub product_name: String,
     pub identifier: String,
     pub version: String,
-    pub has_main_window: bool,
     pub frontend: FrontendSource,
 }
 
@@ -74,8 +73,7 @@ pub fn selftest() -> Result<SelftestReport, String> {
         .version
         .clone()
         .ok_or("tauri.conf.json has no version")?;
-    let has_main_window = config.app.windows.iter().any(|w| w.label == "main");
-    if !has_main_window {
+    if !config.app.windows.iter().any(|w| w.label == "main") {
         return Err("tauri.conf.json defines no \"main\" window".into());
     }
 
@@ -95,7 +93,6 @@ pub fn selftest() -> Result<SelftestReport, String> {
         product_name,
         identifier: config.identifier.clone(),
         version,
-        has_main_window,
         frontend,
     })
 }
@@ -149,6 +146,5 @@ mod tests {
         let report = selftest().expect("selftest passes on the bundled config");
         assert_eq!(report.product_name, "Cindro");
         assert_eq!(report.identifier, "com.cindro.app");
-        assert!(report.has_main_window);
     }
 }
