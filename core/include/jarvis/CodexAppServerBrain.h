@@ -50,12 +50,16 @@ public:
         bool requireResume = false;
         bool useLocalEnvironment = false;
         int turnTimeoutMs = 0;
+        // After Stop, how long a provider may take to honour turn/interrupt
+        // before its process is killed (a hung provider never answers it).
+        int interruptGraceMs = 3000;
     };
     explicit CodexAppServerBrain(Options opts, QObject *parent = nullptr);
     ~CodexAppServerBrain() override;
 
     void send(const QString &text, const QStringList &images = {}) override;
     void cancel() override;
+    void forceStop() override;
     void setSystemPromptAppend(const QString &text) override;
     void setBotInstructions(const QString &text) override;
     void invalidateGatewayTools() override;
@@ -92,6 +96,7 @@ private:
     void startTurn();
     void prepareTurn();
     void finishTurn();
+    void endTurnNow();
 
     Options m_opts;
     QProcess *m_proc = nullptr;
@@ -101,6 +106,7 @@ private:
     bool m_initialized = false;
     bool m_busy = false;
     QTimer m_turnTimeout;
+    QTimer m_interruptGrace; // Stop asked; the provider has this long to honour it
     QString m_threadId;
     QString m_turnId;
     QString m_devInstructions;
