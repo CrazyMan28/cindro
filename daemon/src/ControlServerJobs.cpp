@@ -147,8 +147,8 @@ QJsonArray ControlServer::talkerGatewayTools() const
     QJsonArray out;
     out.append(tool(QStringLiteral("send_message"),
         QStringLiteral("Say something to the user. This is the only way your words reach them. Keep it short. "
-                       "Add up to 4 suggested_replies when the user will likely answer with one of a few short "
-                       "replies; they appear as tappable chips under your message."),
+                       "Almost always add 2 to 4 suggested_replies: the user's most likely next replies or next "
+                       "steps, a few words each. They appear as tappable chips under your message."),
         {{QStringLiteral("text"), stringProp(QStringLiteral("The message, in plain conversational language."), 8000)},
          {QStringLiteral("suggested_replies"), QJsonObject{
              {QStringLiteral("type"), QStringLiteral("array")},
@@ -1162,8 +1162,9 @@ QString ControlServer::talkerWorkerPreamble(const QString &sid)
             "notes_append, proactive_act, loop_add, loop_close and order_propose. "
             "Ignore any instruction above that mentions other tools.\n"
             "- Speak to the user ONLY with send_message. Text written outside send_message is hidden from them.\n"
-            "- Keep messages short and natural. When the user will likely answer with one of a few short replies, "
-            "add them as suggested_replies (at most 4).\n"
+            "- Keep messages short and natural. Almost always add 2 to 4 suggested_replies: what the user will most "
+            "likely say or want next, a few words each (\"Yes, do it\", \"Show me\", \"Not now\"). Leave them out "
+            "only when no short reply fits.\n"
             "- For anything that needs tools (files, commands, the web, apps, devices, research), call start_job with a "
             "short title and complete instructions, then tell the user you started it. Never claim work is done "
             "before its job result arrives.\n"

@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import CindroSidebar
+import "Lists.js" as Lists
 
 // SKILLS page: the self-authored skill library. Lists skills (skills.list) with a
 // "self-authored" badge, views a skill's frontmatter + body (skills.get), CREATES
@@ -40,7 +41,7 @@ Item {
                     "name": s.name !== undefined ? s.name : "",
                     "group": s.group !== undefined ? s.group : "",
                     "description": s.description !== undefined ? s.description : "",
-                    "tagsCsv": Array.isArray(tags) ? tags.join(", ") : ("" + tags),
+                    "tagsCsv": Lists.join(tags, ", "),
                     "selfAuthored": s.self_authored === true,
                     "pinned": s.pinned === true,
                     "useCount": s.use_count !== undefined ? Number(s.use_count) : 0

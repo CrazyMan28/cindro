@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic
+import "Lists.js" as Lists
 
 // M4 / E18.15: one generic page for anything the server declares in its
 // surface manifest (ui.manifest.get) — a feature that lands in the manifest
@@ -63,7 +64,7 @@ Item {
             var s = Math.max(0, (Date.now() - t) / 1000)
             return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + "m ago" : s < 86400 ? Math.floor(s / 3600) + "h ago" : Math.floor(s / 86400) + "d ago"
         }
-        if (Array.isArray(v)) return v.join(", ")
+        if (Array.isArray(v) || (v && typeof v === "object" && typeof v.length === "number")) return Lists.join(v, ", ")
         if (typeof v === "object") return JSON.stringify(v)
         return "" + v
     }

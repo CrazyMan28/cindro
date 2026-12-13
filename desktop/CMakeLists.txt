@@ -98,6 +98,7 @@ qt_add_qml_module(cindro-sidebar
         qml/WidgetChart.qml
         qml/WidgetControls.qml
         qml/WidgetState.js
+        qml/Lists.js
         qml/StandaloneWidget.qml
         qml/FloatingWidgetLayer.qml
         qml/SchedulesPage.qml
@@ -260,6 +261,11 @@ if(QMLTESTRUNNER)
     add_test(NAME session_reconcile
              COMMAND ${QMLTESTRUNNER} -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_session_reconcile.qml)
     set_tests_properties(session_reconcile PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 30)
+    add_test(NAME lists_qml
+             COMMAND ${QMLTESTRUNNER} -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_lists.qml)
+    set_tests_properties(lists_qml PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 30)
     add_test(NAME widget_state_qml
