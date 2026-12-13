@@ -26,6 +26,18 @@ describe("Simple and Detailed", () => {
     expect(visibleItems(items, "simple").map((i) => i.id)).toEqual(["1", "3", "4", "5", "6"]);
   });
 
+  // DESIGN 6.5: Detailed adds policy decisions; "decision" is the user's own decision card.
+  // FEATURES "blockers" are open questions and jobs waiting for input.
+  it("policy decisions show only in Detailed; blockers (needs_input) always show", () => {
+    const more: ThreadItem[] = [
+      { id: "p", kind: "policy", aside: false },
+      { id: "n", kind: "needs_input", aside: true },
+      { id: "d", kind: "decision", aside: false },
+    ];
+    expect(visibleItems(more, "simple").map((i) => i.id)).toEqual(["n", "d"]);
+    expect(visibleItems(more, "detailed").map((i) => i.id)).toEqual(["p", "n", "d"]);
+  });
+
   it("the global level applies unless a screen overrides it; Simple is the default", () => {
     expect(detailLevel({}, "chat")).toBe("simple");
     expect(detailLevel({ level: "detailed" }, "chat")).toBe("detailed");
