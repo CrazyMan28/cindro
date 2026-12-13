@@ -1,0 +1,161 @@
+/* Look C · Studio: Inbox, Calls, Red alert, Texts, Voice. */
+.simx-device[data-look="c"] .cs-iseg { display: flex; gap: 4px; background: #17181e; border-radius: 16px; padding: 4px; align-self: flex-start; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.simx-device[data-look="c"] .cs-phone .cs-iseg { align-self: stretch; }
+.simx-device[data-look="c"] .cs-isegi { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 9px 16px; border-radius: 12px; color: var(--dim); text-decoration: none; font: 600 14px var(--body); white-space: nowrap; min-height: 42px; }
+.simx-device[data-look="c"] .cs-phone .cs-isegi { padding: 9px 6px; gap: 5px; font-size: 13.5px; min-height: 44px; }
+.simx-device[data-look="c"] .cs-phone .cs-iseg { gap: 2px; }
+.simx-device[data-look="c"] .cs-isegi:hover { color: #fff; }
+.simx-device[data-look="c"] .cs-isegi.on { background: #262833; color: #fff; }
+.simx-device[data-look="c"] .cs-isegi em { font-style: normal; background: var(--amber); color: var(--amber-ink); border-radius: 999px; padding: 0 7px; font: 700 11.5px/18px var(--body); }
+.simx-device[data-look="c"] .cs-bfilter { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+.simx-device[data-look="c"] .cs-bfi { display: inline-flex; align-items: center; gap: 8px; border: 0; border-radius: 999px; padding: 4px 14px 4px 4px; background: #17181e; color: var(--mut); font: 600 13px var(--body); cursor: pointer; white-space: nowrap; min-height: 44px; }
+.simx-device[data-look="c"] .cs-bfi[aria-pressed="true"] { background: #fff; color: #111318; }
+.simx-device[data-look="c"] .cs-bfi-all { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: #262833; color: #fff; }
+.simx-device[data-look="c"] .cs-ngrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; align-items: start; }
+.simx-device[data-look="c"] .cs-phone .cs-ngrid, .simx-device[data-look="c"] .cs-docked .cs-ngrid { grid-template-columns: 1fr; gap: 10px; }
+.simx-device[data-look="c"] .cs-phone .cs-ngrid .cs-span2, .simx-device[data-look="c"] .cs-docked .cs-ngrid .cs-span2 { grid-column: auto; }
+.simx-device[data-look="c"] .cs-ntile { display: flex; flex-direction: column; gap: 10px; }
+.simx-device[data-look="c"] .cs-nt-amber { background: linear-gradient(160deg, #2a1f0e, #1b150c); box-shadow: inset 0 0 0 2px rgba(255,178,62,.45); }
+.simx-device[data-look="c"] .cs-nt-blue { background: linear-gradient(160deg, #142036, #121722); box-shadow: inset 0 0 0 2px rgba(143,192,255,.35); }
+.simx-device[data-look="c"] .cs-nt-violet { background: linear-gradient(160deg, #22183a, #17141f); box-shadow: inset 0 0 0 2px rgba(196,161,255,.3); }
+.simx-device[data-look="c"] .cs-nt-red { background: linear-gradient(160deg, #33141b, #1d1215); box-shadow: inset 0 0 0 2px rgba(255,90,106,.4); }
+.simx-device[data-look="c"] .cs-nt-ok { background: #141a17; }
+.simx-device[data-look="c"] .cs-nt-ok .cs-nt-h > svg { color: var(--ok); flex: none; }
+.simx-device[data-look="c"] .cs-nt-job { padding: 6px; background: transparent; box-shadow: none; }
+.simx-device[data-look="c"] .cs-nt-job .cs-ccard { max-width: none; }
+.simx-device[data-look="c"] .cs-nt-h { display: flex; align-items: center; gap: 12px; }
+.simx-device[data-look="c"] .cs-nt-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.simx-device[data-look="c"] .cs-nt-t h3 { font: 700 18px/1.25 var(--disp) !important; letter-spacing: -.2px; overflow-wrap: anywhere; }
+.simx-device[data-look="c"] .cs-ntile .cs-apc-why { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.simx-device[data-look="c"] .cs-receipts { display: flex; flex-direction: column; gap: 8px; }
+.simx-device[data-look="c"] .cs-receipts .cs-ccard { max-width: none; }
+.simx-device[data-look="c"] .cs-allclear { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 20px; }
+.simx-device[data-look="c"] .cs-allclear h2 { font: 700 30px var(--disp) !important; }
+.simx-device[data-look="c"] .cs-allclear p { color: var(--mut); }
+.simx-device[data-look="c"] .cs-ubrief .cs-kicker { color: var(--ink2); }
+.simx-device[data-look="c"] .cs-ubrief h3 { font: 700 24px var(--disp) !important; }
+.simx-device[data-look="c"] .cs-brieflist { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font: 600 15px var(--body); }
+.simx-device[data-look="c"] .cs-brieflist li { display: flex; gap: 10px; align-items: center; }
+.simx-device[data-look="c"] .cs-mlist-t { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.simx-device[data-look="c"] .cs-mlist { display: flex; flex-direction: column; }
+.simx-device[data-look="c"] .cs-mrow { border-radius: 18px; transition: background .2s; }
+.simx-device[data-look="c"] .cs-mrow:hover, .simx-device[data-look="c"] .cs-mrow.on { background: #1e2028; }
+.simx-device[data-look="c"] .cs-mrow-hit { width: 100%; display: flex; align-items: center; gap: 12px; border: 0; background: none; color: inherit; text-align: left; padding: 10px; cursor: pointer; font: inherit; border-radius: 18px; min-height: 60px; }
+.simx-device[data-look="c"] .cs-static { cursor: default; }
+.simx-device[data-look="c"] .cs-mrow-m { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--mut); }
+.simx-device[data-look="c"] .cs-mrow-m > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.simx-device[data-look="c"] .cs-mrow-m b { color: var(--fg); font-size: 14.5px; }
+.simx-device[data-look="c"] .cs-unread .cs-mrow-m b { font-weight: 800; }
+.simx-device[data-look="c"] .cs-mrow-r { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-size: 12px; color: var(--dim); }
+.simx-device[data-look="c"] .cs-udot { width: 10px; height: 10px; border-radius: 50%; background: #6aa8ff; display: block; }
+.simx-device[data-look="c"] .cs-mrow-q { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 10px 10px 62px; }
+.simx-device[data-look="c"] .cs-phone .cs-mrow-q { padding-left: 10px; }
+.simx-device[data-look="c"] .cs-extract { display: inline-flex; gap: 4px; align-items: center; color: #d9c4ff !important; }
+.simx-device[data-look="c"] .cs-ic-missed { color: #ffa2ac !important; } .cs-ic-in { color: #8ff0bb !important; }
+.simx-device[data-look="c"] .cs-callx { padding: 0 12px 12px 62px; display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; }
+.simx-device[data-look="c"] .cs-phone .cs-callx { padding-left: 12px; }
+.simx-device[data-look="c"] .cs-callx p { margin: 0; }
+.simx-device[data-look="c"] .cs-drop { margin-top: 10px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 22px; border-radius: 20px; border: 2px dashed #3a3d4a; background: transparent; color: var(--mut); cursor: pointer; font: 500 13px var(--body); }
+.simx-device[data-look="c"] .cs-drop b { color: var(--fg); font-size: 15px; }
+.simx-device[data-look="c"] .cs-drop:hover { border-color: #6d8fe8; }
+.simx-device[data-look="c"] .cs-msplit { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 14px; align-items: start; }
+.simx-device[data-look="c"] .cs-thread-t { display: flex; flex-direction: column; gap: 10px; }
+.simx-device[data-look="c"] .cs-thhead { display: flex; align-items: center; gap: 10px; }
+.simx-device[data-look="c"] .cs-tthread { display: flex; flex-direction: column; gap: 10px; max-height: 380px; overflow: auto; padding: 6px 2px; }
+/* calls */
+.simx-device[data-look="c"] .cs-dial { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin-top: 10px; }
+.simx-device[data-look="c"] .cs-dialb { display: flex; flex-direction: column; align-items: center; gap: 3px; border: 0; border-radius: 20px; padding: 12px 6px; background: #0f1015; color: var(--fg); cursor: pointer; font: 600 13px var(--body); transition: transform .25s var(--spring), background .2s; }
+.simx-device[data-look="c"] .cs-dialb:hover { transform: translateY(-3px); background: #1e2028; }
+.simx-device[data-look="c"] .cs-dialb span { font: 500 11.5px var(--mono); color: var(--mut); }
+.simx-device[data-look="c"] .cs-noline { display: flex; gap: 16px; align-items: center; }
+.simx-device[data-look="c"] .cs-noline h2 { font: 700 22px var(--disp) !important; }
+.simx-device[data-look="c"] .cs-chk3 { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.simx-device[data-look="c"] .cs-chk3 li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 16px; background: var(--glass); }
+.simx-device[data-look="c"] .cs-chk3 li > span { width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; background: var(--solid); color: var(--solid-ink); font: 700 14px var(--disp); flex: none; }
+.simx-device[data-look="c"] .cs-chk3 li > div { flex: 1; display: flex; flex-direction: column; font-size: 12.5px; color: var(--ink2); }
+.simx-device[data-look="c"] .cs-chk3 b { color: var(--ink); font-size: 14px; }
+.simx-device[data-look="c"] .cs-callpage { padding: 0 22px 24px; display: flex; flex-direction: column; gap: 6px; min-height: 100%; }
+.simx-device[data-look="c"] .cs-phone .cs-callpage, .simx-device[data-look="c"] .cs-docked .cs-callpage { padding: 0 12px 16px; }
+.simx-device[data-look="c"] .cs-callgrid { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+.simx-device[data-look="c"] .cs-phone .cs-callgrid, .simx-device[data-look="c"] .cs-docked .cs-callgrid { grid-template-columns: 1fr; }
+.simx-device[data-look="c"] .cs-callmain { display: flex; flex-direction: column; gap: 16px; }
+.simx-device[data-look="c"] .cs-callstage { position: relative; overflow: hidden; border-radius: 32px; padding: 34px 20px 26px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; background: linear-gradient(160deg, var(--t1), var(--t2)); color: var(--ink); }
+.simx-device[data-look="c"] .cs-callglow { position: absolute; inset: -40%; background: radial-gradient(circle, rgba(255,255,255,.35), transparent 50%); opacity: 0; }
+.simx-device[data-look="c"] .cs-callglow.on { animation: cs-breathe 2.4s ease-in-out infinite; }
+@keyframes cs-breathe { 50% { opacity: .8; transform: scale(1.05); } }
+.simx-device[data-look="c"] .cs-callface { position: relative; }
+.simx-device[data-look="c"] .cs-ring2 { animation: cs-shake .9s ease-in-out infinite; }
+@keyframes cs-shake { 10%, 30% { transform: rotate(-6deg); } 20%, 40% { transform: rotate(6deg); } 50% { transform: none; } }
+.simx-device[data-look="c"] .cs-callwho { position: relative; margin: 0; font: 600 15px var(--body); color: var(--ink2); }
+.simx-device[data-look="c"] .cs-callstate { position: relative; margin: 0; font: 700 34px var(--disp); letter-spacing: -1px; font-variant-numeric: tabular-nums; }
+.simx-device[data-look="c"] .cs-phone .cs-callstate { font-size: 26px; }
+.simx-device[data-look="c"] .cs-callctl { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; }
+.simx-device[data-look="c"] .cs-cbtn { width: 82px; display: flex; flex-direction: column; align-items: center; gap: 6px; border: 0; border-radius: 24px; padding: 14px 4px; background: #1e2028; color: var(--fg); cursor: pointer; font: 600 12.5px var(--body); transition: transform .2s var(--spring); }
+.simx-device[data-look="c"] .cs-phone .cs-cbtn { width: 62px; padding: 12px 2px; font-size: 11.5px; border-radius: 20px; }
+.simx-device[data-look="c"] .cs-cbtn:active { transform: scale(.93); }
+.simx-device[data-look="c"] .cs-cbtn.on { background: #fff; color: #111318; }
+.simx-device[data-look="c"] .cs-cbtn[aria-disabled="true"] { opacity: .5; }
+.simx-device[data-look="c"] .cs-cend { background: var(--stop); color: #fff; box-shadow: 0 10px 26px -8px rgba(255,71,87,.8); }
+.simx-device[data-look="c"] .cs-keypad { display: grid; grid-template-columns: repeat(3, 72px); gap: 8px; justify-content: center; animation: cs-rise .3s both; }
+.simx-device[data-look="c"] .cs-keypad button { height: 56px; border: 0; border-radius: 18px; background: #17181e; color: #fff; font: 700 22px var(--disp); cursor: pointer; }
+.simx-device[data-look="c"] .cs-ctrans { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow: auto; margin-top: 10px; }
+.simx-device[data-look="c"] .cs-ctrans p { margin: 0; font-size: 14px; display: flex; flex-direction: column; gap: 1px; animation: cs-rise .35s both; }
+.simx-device[data-look="c"] .cs-ctrans b { font-size: 12px; color: var(--mut); }
+.simx-device[data-look="c"] .cs-ct-bot b { color: #f7a8d0; }
+.simx-device[data-look="c"] .cs-ct-note { font-style: italic; color: #ffd9a0; }
+.simx-device[data-look="c"] .cs-csum { margin-top: 12px; padding: 12px; border-radius: 16px; background: rgba(111,227,165,.1); }
+.simx-device[data-look="c"] .cs-csum b { color: #8ff0bb; }
+.simx-device[data-look="c"] .cs-csum p { margin: 4px 0 0; }
+/* red alert */
+.simx-device[data-look="c"] .cs-redwrap { display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 20px 0; }
+.simx-device[data-look="c"] .cs-redbtn { width: 240px; height: 240px; border-radius: 50%; border: 0; cursor: pointer; padding: 0; background: radial-gradient(circle at 35% 30%, #dc2a45, var(--stop) 55%, #7d0c1f); box-shadow: 0 0 0 12px rgba(214,31,58,.15), 0 0 0 26px rgba(214,31,58,.07), 0 30px 60px -20px rgba(214,31,58,.8); color: #fff; animation: cs-redpulse 2.6s ease-in-out infinite; transition: transform .2s var(--spring); }
+.simx-device[data-look="c"] .cs-phone .cs-redbtn { width: 200px; height: 200px; }
+.simx-device[data-look="c"] .cs-redbtn:active { transform: scale(.95); }
+@keyframes cs-redpulse { 50% { box-shadow: 0 0 0 20px rgba(214,31,58,.18), 0 0 0 40px rgba(214,31,58,.06), 0 30px 60px -20px rgba(214,31,58,.8); } }
+.simx-device[data-look="c"] .cs-redbtn-in { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 13.5px; }
+.simx-device[data-look="c"] .cs-redbtn-in b { font: 700 28px var(--disp); }
+.simx-device[data-look="c"] .cs-redfaces { display: flex; gap: 8px; }
+.simx-device[data-look="c"] .cs-redfaces span { animation: cs-pop .6s var(--spring) both; animation-delay: calc(var(--d) * 80ms); }
+.simx-device[data-look="c"] .cs-redhead { background: linear-gradient(90deg, rgba(214,31,58,.3), transparent); border-radius: 24px; padding: 12px 14px; }
+.simx-device[data-look="c"] .cs-roster { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none; }
+.simx-device[data-look="c"] .cs-rost { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px; border-radius: 20px; background: #17181e; min-width: 86px; animation: cs-pop .6s var(--spring) both; animation-delay: calc(var(--d) * 120ms); font-size: 13px; }
+.simx-device[data-look="c"] .cs-rost em { font-style: normal; font-size: 11.5px; color: #8ff0bb; }
+.simx-device[data-look="c"] .cs-wtile { display: flex; flex-direction: column; gap: 10px; }
+.simx-device[data-look="c"] .cs-wchat { display: flex; flex-direction: column; gap: 10px; max-height: 360px; overflow: auto; }
+/* texts */
+.simx-device[data-look="c"] .cs-smsth { height: 100%; display: flex; flex-direction: column; }
+.simx-device[data-look="c"] .cs-smsth > .cs-phead { padding: 6px 12px 0; }
+.simx-device[data-look="c"] .cs-smsth .cs-phead h1 { font-size: 22px; }
+.simx-device[data-look="c"] .cs-botsent .cs-bub { background: linear-gradient(135deg, #b8387a, #7c3aed); }
+.simx-device[data-look="c"] .cs-retry { display: inline-flex; align-items: center; gap: 6px; border: 0; background: rgba(255,90,106,.15); color: #ffb3bb; border-radius: 12px; padding: 8px 10px; font: 600 12.5px var(--body); cursor: pointer; min-height: 40px; }
+.simx-device[data-look="c"] .cs-avatar { width: 40px; height: 40px; flex: none; border-radius: 14px; display: grid; place-items: center; background: #262833; color: #fff; font: 700 17px var(--disp); }
+/* voice */
+.simx-device[data-look="c"] .cs-voice { position: relative; min-height: 100%; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 8px 20px 24px; overflow: hidden; }
+.simx-device[data-look="c"] .cs-voice-bg { position: absolute; inset: 0; background: radial-gradient(60% 45% at 50% 38%, var(--t1), transparent 70%); opacity: .3; pointer-events: none; }
+.simx-device[data-look="c"] .cs-voice-h { position: relative; align-self: stretch; display: flex; align-items: center; gap: 10px; font: 700 15px var(--disp); }
+.simx-device[data-look="c"] .cs-orb { position: relative; width: 290px; height: 290px; display: grid; place-items: center; margin-top: 6px; }
+.simx-device[data-look="c"] .cs-phone .cs-orb { width: 230px; height: 230px; }
+.simx-device[data-look="c"] .cs-orb i { position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(circle, var(--t1), transparent 68%); opacity: .5; }
+.simx-device[data-look="c"] .cs-orb-r1 { transform: scale(calc(.75 + var(--lvl) * .4)); transition: transform .25s; }
+.simx-device[data-look="c"] .cs-orb-r2 { inset: 30px !important; opacity: .35 !important; animation: cs-breathe 3s ease-in-out infinite; }
+.simx-device[data-look="c"] .cs-orb-listening .cs-orb-r1 { opacity: .8; }
+.simx-device[data-look="c"] .cs-orb-thinking .cs-orb-r2 { animation: cs-spin 3s linear infinite; background: conic-gradient(var(--t1), transparent, var(--t1)) !important; }
+.simx-device[data-look="c"] .cs-orb-f { position: relative; }
+.simx-device[data-look="c"] .cs-vstate { position: relative; margin: 0; font: 700 28px var(--disp); letter-spacing: -.6px; text-align: center; }
+.simx-device[data-look="c"] .cs-caps { position: relative; width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: 8px; min-height: 60px; }
+.simx-device[data-look="c"] .cs-caps p { margin: 0; padding: 10px 14px; border-radius: 18px; background: rgba(23,24,30,.85); font-size: 14.5px; display: flex; flex-direction: column; gap: 2px; animation: cs-rise .35s both; }
+.simx-device[data-look="c"] .cs-caps b { font-size: 11.5px; color: var(--mut); text-transform: uppercase; letter-spacing: 1px; }
+.simx-device[data-look="c"] .cs-cap-me { align-self: flex-end; background: rgba(61,111,224,.3) !important; }
+.simx-device[data-look="c"] .cs-cap-live { box-shadow: inset 0 0 0 1.5px var(--t1); }
+.simx-device[data-look="c"] .cs-vctl { position: relative; display: flex; align-items: center; gap: 22px; }
+.simx-device[data-look="c"] .cs-vside { width: 56px; height: 56px; border-radius: 20px; }
+.simx-device[data-look="c"] .cs-vbig { width: 108px; height: 108px; border: 0; border-radius: 38px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; background: linear-gradient(150deg, var(--t1), var(--t2)); color: var(--ink); font: 700 14px var(--body); cursor: pointer; box-shadow: 0 18px 40px -14px var(--t1); transition: transform .2s var(--spring); }
+.simx-device[data-look="c"] .cs-vbig:active { transform: scale(.93); }
+.simx-device[data-look="c"] .cs-vbig-on { animation: cs-breathe2 1.2s ease-in-out infinite; }
+@keyframes cs-breathe2 { 50% { box-shadow: 0 0 0 14px rgba(255,255,255,.08), 0 18px 40px -14px var(--t1); } }
+.simx-device[data-look="c"] .cs-vbig[aria-disabled="true"] { opacity: .55; }
+.simx-device[data-look="c"] .cs-vopts { position: relative; display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center; }
+.simx-device[data-look="c"] .cs-vbot { border: 0; border-radius: 14px; padding: 4px; background: transparent; cursor: pointer; min-width: 44px; min-height: 44px; display: grid; place-items: center; }
+.simx-device[data-look="c"] .cs-vbot[aria-pressed="true"] { background: #262833; box-shadow: inset 0 0 0 2px #8fb8ff; }
+.simx-device[data-look="c"] .cs-vnote { position: relative; margin: 0; display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--mut); text-align: center; }
+.simx-device[data-look="c"] .cs-ntile .cs-apc-why { display: block; }

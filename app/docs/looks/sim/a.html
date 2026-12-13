@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Cindro look A: Orbit</title>
+  <meta name="claude:search" content="A clickable simulation of the whole Cindro app in look A, Orbit. Switch between the Windows desktop and the Android phone, open any screen, and press Show me on any feature. Everything is sample data: nothing is sent anywhere.">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="shared/shell.css">
+  <link rel="stylesheet" href="looks/a/look.css">
+</head>
+<body>
+  <div id="sim-root"></div>
+  <script src="shared/inventory.js"></script>
+  <script src="shared/data.js"></script>
+  <script src="shared/engine.js"></script>
+  <script src="shared/engine-chat.js"></script>
+  <script src="shared/engine-world.js"></script>
+  <script src="shared/engine-setup.js"></script>
+  <script src="shared/face.js"></script>
+  <script src="shared/icons.js"></script>
+  <script src="shared/demos.js"></script>
+  <script src="shared/shell.js"></script>
+  <script src="looks/_debug/look.js"></script>
+  <script src="looks/a/look.js"></script>
+  <script src="looks/a/look-chat.js"></script>
+  <script src="looks/a/look-stage.js"></script>
+  <script src="looks/a/look-bots.js"></script>
+  <script src="looks/a/look-inbox.js"></script>
+  <script src="looks/a/look-settings.js"></script>
+  <script src="looks/a/look-settings2.js"></script>
+  <script src="looks/a/look-setup.js"></script>
+  <script src="looks/a/look-overlays.js"></script>
+  <script>
+    Sim.boot(Object.assign({ look: 'a' }, { title: document.title }));
+  </script>
+</body>
+</html>

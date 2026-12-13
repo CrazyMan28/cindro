@@ -1,0 +1,5784 @@
+{
+ "version": 1,
+ "generated": "2026-12-13",
+ "source": "app/docs/FEATURES.md (178 items + X1-X10), DESIGN.md §0 §2 §8-§11, reference/firstrun-mockup, design/face-spec.json, docs/*.md",
+ "nav": {
+  "windows": [
+   "home",
+   "bots",
+   "inbox-needs-you",
+   "lens",
+   "set-you"
+  ],
+  "android": [
+   "home",
+   "bots",
+   "inbox-needs-you",
+   "an-more"
+  ],
+  "inboxSegments": [
+   "inbox-needs-you",
+   "inbox-updates",
+   "inbox-messages"
+  ],
+  "stageTabs": [
+   "stage-computer",
+   "stage-app",
+   "stage-code",
+   "stage-browser",
+   "stage-canvas",
+   "stage-replay"
+  ],
+  "settingsSections": {
+   "You": [
+    "set-you",
+    "set-modes",
+    "set-voice"
+   ],
+   "Bots": [
+    "set-bots",
+    "set-bot-brains",
+    "set-memory",
+    "set-skills",
+    "set-routines",
+    "set-chief"
+   ],
+   "Connections": [
+    "set-accounts",
+    "set-tools",
+    "set-devices",
+    "set-this-device",
+    "set-folders",
+    "set-phone-calls",
+    "set-remote-machines"
+   ],
+   "Permissions": [
+    "set-permissions",
+    "set-safety",
+    "set-security"
+   ],
+   "Vault": [
+    "set-vault"
+   ],
+   "Usage & updates": [
+    "set-usage",
+    "set-updates"
+   ]
+  }
+ },
+ "screens": [
+  {
+   "id": "wake",
+   "name": "Wake",
+   "group": "System",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "A 2 to 4 second boot where the executive face wakes up while Cindro really connects to cindro-core.",
+   "shows": [
+    "Big Cindro face fading in, blinking, looking at you, soft glow and a single particle burst",
+    "Boot step line that ticks real steps: \"Finding Cindro Core on this PC\", \"Signing in\", \"Loading your bots\"",
+    "Skip button",
+    "Under reduced motion: a plain 300 ms fade, no particles"
+   ],
+   "actions": [
+    "skip the wake",
+    "turn the wake off (link to Settings > You > Look)",
+    "retry when a step fails"
+   ],
+   "states": [
+    "playing",
+    "skipped",
+    "no-token",
+    "server-unreachable",
+    "reduced-motion"
+   ],
+   "features": [
+    "P.boot-sequence",
+    "N.daemon-connect-local",
+    "P.bot-faces"
+   ]
+  },
+  {
+   "id": "connect",
+   "name": "Connect this PC",
+   "group": "System",
+   "platforms": [
+    "windows"
+   ],
+   "purpose": "First-run choice on Windows: run Cindro Core on this PC, or connect to a Cindro Core that runs on another machine.",
+   "shows": [
+    "Two big choices: \"Run Cindro on this PC\" and \"Connect to my Cindro Core\"",
+    "\"Find my server\" list of Tailscale machines with reachable ones first (homebox · 23 ms, thinkpad · offline)",
+    "Explainer when Tailscale is missing or signed out, with \"Open Tailscale\"",
+    "Six-digit code boxes for the pairing code made on the host, plus the address field (\"Type it instead\")",
+    "Step 3: \"What bots may use on this computer\" toggles (files, desktop, Claude Code, real screen: ask / never)",
+    "After pairing: title shows \"Streaming from cindro-core · 23 ms\"",
+    "Fingerprint changed state: red block \"This server is not the one you paired with\" + \"Pair again\""
+   ],
+   "actions": [
+    "choose standalone or client mode",
+    "find my server",
+    "type the address instead",
+    "enter the 6-digit code",
+    "choose what bots may use here",
+    "forget this server and go back to local",
+    "pair again after an identity change"
+   ],
+   "states": [
+    "choose-mode",
+    "searching",
+    "tailscale-missing",
+    "enter-code",
+    "wrong-code",
+    "paired",
+    "identity-changed",
+    "switching-mode (restarting)"
+   ],
+   "features": [
+    "N.install-mode-switch",
+    "N.tailnet-discovery",
+    "N.remote-core-pairing",
+    "C.remote-desktop-client-role",
+    "P.devices-lending",
+    "N.lend-settings",
+    "N.remote-presence-heartbeat"
+   ]
+  },
+  {
+   "id": "core-unreachable",
+   "name": "Cindro Core is not reachable",
+   "group": "System",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "The honest page every view falls back to when cindro-core cannot be reached: no fake data, always an action.",
+   "shows": [
+    "Executive face in the offline state (grey, dimmed)",
+    "Heading \"cindro-core isn't reachable\"",
+    "One reason line in plain words (\"Your PC can't reach homebox on Tailscale\")",
+    "Reconnect countdown \"Trying again in 8 s · Retry now\"",
+    "Buttons: Retry now, Find my server, Check Tailscale",
+    "Cached views marked \"From 3 min ago\" when you peek at them"
+   ],
+   "actions": [
+    "retry now",
+    "find my server",
+    "open Tailscale",
+    "view cached pages (marked with their age)"
+   ],
+   "states": [
+    "reconnecting",
+    "unreachable-after-3-tries",
+    "no-token",
+    "core-shutting-down"
+   ],
+   "features": [
+    "X9",
+    "P.no-dead-ends",
+    "P.offline-state"
+   ]
+  },
+  {
+   "id": "setup-chat",
+   "name": "Setup chat",
+   "group": "Setup",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "The whole first run happens as one chat with Cindro: every setup step is a card, the nav stays hidden until \"You're set\".",
+   "shows": [
+    "Stage mode: no nav, the executive face at the top with its live activity line (\"Looking around this PC\")",
+    "Progress dots: Brain · Accounts · Devices · Phone · Bots (tap to jump; filled, half, empty)",
+    "\"Finish setup · 3\" tray for everything put off with Later",
+    "Cards: name field; \"Checking what's already here\" (Codex, Claude Code, Tailscale, GitHub ticking in) + one \"Use them\" card",
+    "Sign in to a brain: four tiles Claude Code / ChatGPT-Codex / Local model / API key",
+    "ChatGPT device code card: code KD4R-9QX2 in big mono, Copy and open, a 15:00 countdown ring around the face, \"Show me an error\" demo with the exact error and one fix",
+    "\"What do you want me for?\" chips: Coding, Email & calendar, Phone calls, My PC, Research, Everything",
+    "Vault cards: lock icon, one masked field, \"Goes straight to Cindro's vault. I never see it.\" -> pill \"Saved to the vault · OpenAI …a3f\"; a safe note \"What I was told: OpenAI key saved (…a3f). Nothing else.\"",
+    "Paste guard: a key typed in the composer becomes a vault card (\"Caught a key before it was sent\")",
+    "Proof line at the end of every card (a real test: \"I asked Codex: Say hi in five words…\")",
+    "GitHub, Google (scope ticks: read on, write \"asks first\"), laptop (Use WORK-PC / Send link to my laptop), phone line key + test call",
+    "\"What I can do on this PC\" permissions preview: 5 toggles each with a 3-second \"Show me\" demo",
+    "Voice + chattiness picker (Nova · bright, Ember · warm, Sage · calm; Short / Balanced / Chatty)",
+    "Your phone: QR + \"I scanned it\" -> mini phone in the same chat -> fingerprint approval test",
+    "\"Moving from another PC?\" card: restore everything from your Core in one step",
+    "Bots born at the end (Forge, Atlas, Echo faces form with a burst) + first real task chips",
+    "\"You're set, Sam\" summary (done / partly / later rows, each later row has Do it now) + Show me around / Start a task",
+    "Composer is live the whole time: you can ask questions (\"What's the difference between Codex and Claude?\") or say \"skip all that\""
+   ],
+   "actions": [
+    "type your name",
+    "use found sign-ins",
+    "pick a brain",
+    "copy and open the device code",
+    "paste a key into a vault card",
+    "pick what you want Cindro for",
+    "press Later on any card",
+    "open Finish setup",
+    "tap a progress dot to jump",
+    "preview a voice",
+    "scan the phone QR",
+    "approve the test with a fingerprint",
+    "restore from another PC",
+    "make the proposed bots",
+    "give the first task",
+    "ask a question mid-setup",
+    "skip the rest",
+    "show me around"
+   ],
+   "states": [
+    "found-tools",
+    "fresh-pc",
+    "waiting-for-you",
+    "signing-in",
+    "sign-in-error",
+    "card-later",
+    "skipped-all",
+    "done"
+   ],
+   "features": [
+    "A.onboarding",
+    "P.first-chat-setup",
+    "P.secure-key-cards",
+    "P.pick-brain-signin",
+    "P.connector-cards",
+    "P.setup-card-kinds",
+    "P.bot-faces",
+    "A.models-signin",
+    "A.vault-browser-profiles",
+    "P.phone-calls",
+    "A.voice"
+   ]
+  },
+  {
+   "id": "phone-pair-scanner",
+   "name": "Pair your phone",
+   "group": "Setup",
+   "platforms": [
+    "android"
+   ],
+   "purpose": "The Android first-run pairing step: scan the QR shown on the PC, or type the code.",
+   "shows": [
+    "Camera viewfinder with corner-bracket frame",
+    "Hint \"Point at the code on your PC\"",
+    "Type it instead: address + 6-digit code",
+    "Success: \"Paired with cindro-core\" with the server fingerprint words",
+    "Errors in plain words: \"That code expired · Ask your PC for a new one\""
+   ],
+   "actions": [
+    "scan the QR",
+    "type the address and code",
+    "allow camera",
+    "try again"
+   ],
+   "states": [
+    "camera-permission",
+    "scanning",
+    "typing",
+    "pairing",
+    "paired",
+    "expired-code",
+    "wrong-network"
+   ],
+   "features": [
+    "C.qr-pairing",
+    "A.devices-pairing-lending"
+   ]
+  },
+  {
+   "id": "phone-setup",
+   "name": "Set up this phone",
+   "group": "Setup",
+   "platforms": [
+    "android"
+   ],
+   "purpose": "A resumable stepper after pairing so the phone can alert you, stay connected and approve with your fingerprint.",
+   "shows": [
+    "Five steps with Later on each: Notifications (+ full-screen alerts), Keep awake (battery), Fingerprint approvals, Recovery PIN, What bots may use here",
+    "Fingerprint step: one fingerprint prompt then one device-PIN prompt, then \"Approvals are set up\"",
+    "Recovery PIN: 6 digits twice, \"3 tries, then a 30-minute lock\"",
+    "What bots may use here: 7 rows (torch, battery, volume, timers, apps, location, files...) each off / ask / on, starting at ask",
+    "Footnote \"Your PC's pair card ticks each step live\""
+   ],
+   "actions": [
+    "allow notifications",
+    "allow full-screen alerts",
+    "exempt from battery limits",
+    "enrol fingerprint",
+    "set a recovery PIN",
+    "choose what bots may use",
+    "do it later",
+    "finish"
+   ],
+   "states": [
+    "step-1..5",
+    "permission-denied",
+    "fingerprint-not-enrolled",
+    "done"
+   ],
+   "features": [
+    "P.phone-pair-setup",
+    "C.approval-key-enrolment",
+    "P.phone-tools"
+   ]
+  },
+  {
+   "id": "home",
+   "name": "Home",
+   "group": "Home",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "A calm room where your bots live as faces, with what needs you first.",
+   "shows": [
+    "Nav: Home, Bots, Inbox, Search, Settings (Android bottom bar: Home · Bots · Inbox · More) and pinned bot faces",
+    "Title bar: connection pill, device dots (PC, laptop, phone), mode chip \"Focus until 3:10 pm → Free\", STOP button",
+    "Executive face, \"Good morning, Sam\", date/time, \"3 things need you\"",
+    "Needs you: Atlas wants to send an email, Scout has a question, Pilot asks to use your screen",
+    "Handled: Pilot tidied Downloads, Atlas filed 4 receipts",
+    "Apps gallery (bots' apps: Forge \"PR board\", Scout \"Monitor tracker\", Atlas \"Week view\"; \"hasn't built its app yet\" tile)",
+    "Briefing card (Morning brief, 3 bullets, Play)",
+    "Bots row with activity lines",
+    "Devices card (WORK-PC, thinkpad, Pixel 8, build-box)",
+    "Saved Live cards in your home order (drag to reorder)",
+    "Detailed only: activity by bot chart and CPU / RAM / network / GPU stats",
+    "Offline: red banner, every block marked \"From 3 min ago\", outbox count"
+   ],
+   "actions": [
+    "open a needs-you item",
+    "open a bot",
+    "pin or unpin a bot",
+    "play the brief",
+    "reorder saved cards",
+    "open an app",
+    "switch Simple / Detailed",
+    "press STOP",
+    "open the mode chip"
+   ],
+   "states": [
+    "simple",
+    "detailed",
+    "empty (no bots yet)",
+    "offline-cached",
+    "stopped"
+   ],
+   "features": [
+    "P.home-dashboard",
+    "P.bots-nav-pinning",
+    "N.system-stats",
+    "N.widgets-canvas",
+    "P.offline-state",
+    "P.bot-apps",
+    "A.settings-prefs",
+    "N.remote-presence-heartbeat",
+    "A.proactive"
+   ]
+  },
+  {
+   "id": "now",
+   "name": "Now",
+   "group": "Home",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "What is happening right now across all bots, what comes next, and the Queue (a rail on desktop, a sheet on Android).",
+   "shows": [
+    "Now: live items with face, activity line and timer (\"Forge · Running tests · 1:12\", \"Echo · On a call · 1:42\")",
+    "Coming up: next 3 with live countdowns (\"Morning brief · in 7 h 12 m\", \"Focus ends · in 28 m\")",
+    "Queue board (tasks waiting, held, routed to a bot or device) with priority, depends-on, hold / resume / retry / reassign / cancel",
+    "Handled: finished receipts that moved here",
+    "Ghost item \"Starting · 0:01\" for a task that is about to start"
+   ],
+   "actions": [
+    "open a live item",
+    "stop a task",
+    "reorder priority",
+    "hold or resume a queued task",
+    "retry a failed task",
+    "reassign to another bot",
+    "add a task to the Queue",
+    "open Handled"
+   ],
+   "states": [
+    "busy",
+    "quiet (nothing running)",
+    "offline"
+   ],
+   "features": [
+    "A.jobs-workers",
+    "P.activity-status-line",
+    "C.tasks-queue-schedules",
+    "A.schedules-checkins"
+   ]
+  },
+  {
+   "id": "an-more",
+   "name": "More",
+   "group": "Home",
+   "platforms": [
+    "android"
+   ],
+   "purpose": "The Android fourth tab: everything that is not Home, Bots or Inbox.",
+   "shows": [
+    "Big red STOP tile (hold 600 ms)",
+    "Search",
+    "Voice",
+    "Settings sections list",
+    "This phone: connection, battery, what bots may use",
+    "About this device"
+   ],
+   "actions": [
+    "hold STOP",
+    "open Search",
+    "open Voice",
+    "open a Settings section",
+    "open About this device"
+   ],
+   "states": [
+    "normal",
+    "stopped (Resume with fingerprint)"
+   ],
+   "features": [
+    "C.emergency-stop",
+    "P.bots-nav-pinning",
+    "X8"
+   ]
+  },
+  {
+   "id": "bots",
+   "name": "Bots",
+   "group": "Bots",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Every bot once, as a face with its live status line; tap opens its one chat.",
+   "shows": [
+    "Rows: face (live state), name, role, activity line (\"Atlas · Needs your OK: send an email\"), Pin",
+    "Cindro (executive) first; Forge, Atlas, Echo, Pilot, Scout; Archived: Ledger",
+    "Face states shown honestly: working, thinking, talking, approval, blocked, sleeping, offline, happy",
+    "\"Hire a bot\" button and Cindro's hire suggestions (\"A bot for your bills?\") with Hide",
+    "\"Still working · 0:45\" after 30 s of silence"
+   ],
+   "actions": [
+    "open a bot's chat",
+    "open the bot panel",
+    "pin a bot",
+    "hire a bot",
+    "hide a suggestion",
+    "archive or restore a bot",
+    "tap a face for a trick"
+   ],
+   "states": [
+    "normal",
+    "one bot (new user)",
+    "offline"
+   ],
+   "features": [
+    "A.bots-team",
+    "P.one-chat-per-bot",
+    "P.activity-status-line",
+    "P.bot-faces",
+    "P.bots-nav-pinning"
+   ]
+  },
+  {
+   "id": "bot-panel",
+   "name": "Bot panel",
+   "group": "Bots",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Everything about one bot: what it is doing, its tasks, and its library.",
+   "shows": [
+    "Head: face, name, role, state, Pin, Open chat, Studio",
+    "Activity tab: action history timeline with states (asked, checking permissions, waiting for OK, queued, running, done, denied, expired, cancelled, failed, unsure) and Cancel",
+    "Tasks tab: running and recent tasks, helpers tree (\"✦ 2 helpers\")",
+    "Library tab: Memory, Notes, Files (folders, upload, download, rename), Skills, Its app",
+    "Computer thumbnail (about 1 fps) that grows into Stage › Computer",
+    "Diff card in Files: changed files with Stage / Undo / Commit / Open pull request"
+   ],
+   "actions": [
+    "open the chat",
+    "pin",
+    "cancel an action",
+    "open a task",
+    "add a note",
+    "edit a memory",
+    "upload or download a file",
+    "open the computer",
+    "open its app",
+    "hide a suggestion"
+   ],
+   "states": [
+    "activity",
+    "tasks",
+    "library",
+    "no-app-yet",
+    "offline"
+   ],
+   "features": [
+    "P.bot-panel",
+    "A.notes",
+    "A.memory",
+    "A.files-workspaces",
+    "C.action-history",
+    "C.mobile-workspace",
+    "N.bot-desktop-streams",
+    "M.subagent-tree"
+   ]
+  },
+  {
+   "id": "bot-studio",
+   "name": "Bot studio",
+   "group": "Bots",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Make a bot look and sound like you want, with a live preview of every face state.",
+   "shows": [
+    "Name field",
+    "Body picker: blob, star, flower, drop, circle, cloud, clover",
+    "Colour swatches (bot palette)",
+    "Personality: Calm & direct, Dry & funny, Curious, Big & dramatic, Shy & careful, Warm & encouraging, Steady",
+    "Live preview cycling idle → thinking → working → happy, with state labels",
+    "Voice row with Preview",
+    "Laptop folder row (~/Cindro/Forge)"
+   ],
+   "actions": [
+    "rename",
+    "pick a body",
+    "pick a colour",
+    "pick a personality",
+    "preview states",
+    "preview the voice",
+    "choose a folder",
+    "save"
+   ],
+   "states": [
+    "editing",
+    "saving",
+    "saved"
+   ],
+   "features": [
+    "P.bot-studio",
+    "P.bot-faces",
+    "A.bots-team"
+   ]
+  },
+  {
+   "id": "chat",
+   "name": "Chat",
+   "group": "Chat",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "The one standing chat with a bot (here: Cindro), with every kind of inline card.",
+   "shows": [
+    "Header: face (shared element from Home), name, activity line, model chip \"GPT-5 · fell back from Claude: weekly limit\", Simple/Detailed, Stop",
+    "\"Load earlier\" at the top; \"Caught up · 3 new\" marker after a reconnect",
+    "Your bubbles with Sending ◌ → ✓, or \"Waiting to send\" while offline",
+    "Thinking block \"Thinking… 4s\" frozen to \"Thought for 6s\"",
+    "Replies with Copy on every message (long output capped with a notice, Copy takes all) and Read aloud",
+    "Up to 4 reply chips under the latest message (tapped chip becomes your bubble)",
+    "Question card: \"Which day works for the offsite?\" 4 options + free text; late answer says \"Already answered\"",
+    "Approval card from Atlas inline (see Inbox) with If you approve…",
+    "Ghost task card \"Starting · 0:01\" that becomes a real task card",
+    "Live card (weather / package tracking) with pop-out",
+    "Setup card brought back by typing \"set up my phone\"; worker card \"From Forge's task: Fix the build\"",
+    "Attachments: images, files, \"Can't see images · Switch\" notice",
+    "Composer: mode pill (Chat · Plan · Build · Co-worker), attach, paste image chip, mic (dictation), Send which becomes Queue while working, / commands",
+    "Detailed only: asides, tool calls and results, \"Memories used\" chip, context meter"
+   ],
+   "actions": [
+    "send text",
+    "attach or paste an image",
+    "dictate with the mic",
+    "tap a reply chip",
+    "copy a message",
+    "read a reply aloud",
+    "answer a question",
+    "approve or deny",
+    "stop the turn",
+    "load earlier",
+    "switch brain",
+    "switch Simple / Detailed",
+    "open the slash menu",
+    "pop out a live card",
+    "start as a custom agent",
+    "choose a folder for this chat"
+   ],
+   "states": [
+    "idle",
+    "streaming",
+    "thinking",
+    "working (Queue)",
+    "offline-outbox",
+    "stopping",
+    "stopped",
+    "empty (new bot)",
+    "error"
+   ],
+   "features": [
+    "A.chat-sessions",
+    "C.chat-sessions",
+    "N.chat-sessions",
+    "P.reply-chips",
+    "P.copy-button",
+    "P.thinking-indicator",
+    "P.question-cards",
+    "P.chat-history-windowed",
+    "P.simple-detailed",
+    "P.setup-card-kinds",
+    "N.voice-dictation",
+    "N.speak-replies",
+    "N.clipboard-image-paste",
+    "C.offline-outbox",
+    "X4",
+    "X6",
+    "A.widgets-canvas"
+   ]
+  },
+  {
+   "id": "chat-plan",
+   "name": "Chat in plan mode",
+   "group": "Chat",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "A chat where the bot may only plan: it presents a plan you approve before it builds.",
+   "shows": [
+    "Mode pill \"Plan only\" with a lock: \"Forge can read but not change anything\"",
+    "Live to-do card: 6 steps ticking (✓ done, ● current, ◌ next)",
+    "Plan card: summary, steps, files it will touch, \"Approve & build\" and \"Request changes\" (note box)"
+   ],
+   "actions": [
+    "enter plan mode",
+    "approve and build",
+    "request changes with a note",
+    "leave plan mode"
+   ],
+   "states": [
+    "planning",
+    "plan-ready",
+    "building",
+    "changes-requested"
+   ],
+   "features": [
+    "A.plan-mode",
+    "M.live-todo-plan-card"
+   ]
+  },
+  {
+   "id": "chat-coding",
+   "name": "Coding task in chat",
+   "group": "Chat",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Forge's chat with a live coding task on the laptop, prompts, diffs and the no-dead-ends checklist.",
+   "shows": [
+    "Coding task card: terminal icon, \"Claude Code · cindro · thinkpad · no window\", live chip, last 3 output lines, \"1/2 running\"",
+    "\"Claude Code wants to: edit 3 files\" with Allow / Deny on the card and as chips",
+    "Mode chips plan / ask / edit / full (full needs your OK)",
+    "Step list with hairline progress and elapsed timer; Stop on the card vs Stop in the status line",
+    "Send becomes Queue: \"Will send after this step\"; message a running task to steer it",
+    "\"Laptop offline: waiting for it to come back\" state",
+    "Checklist card when something is missing: laptop connected · Claude Code installed · sharing on · not paused · Forge has access, each with a fix in place",
+    "Diff card: 3 files, +42 −7, Stage / Undo / Commit / Open pull request",
+    "Helpers badge \"✦ 2\" opening child chats with a breadcrumb"
+   ],
+   "actions": [
+    "open the live terminal",
+    "allow or deny a prompt",
+    "change the coding mode",
+    "stop the task",
+    "stop the whole chat",
+    "steer the running task",
+    "fix a missing step in place",
+    "commit or open a pull request",
+    "open a helper"
+   ],
+   "states": [
+    "running",
+    "needs-ok",
+    "laptop-offline",
+    "missing-setup",
+    "stopping",
+    "stopped",
+    "done"
+   ],
+   "features": [
+    "P.coding-workers",
+    "P.job-cards-stop",
+    "P.talk-while-working",
+    "P.no-dead-ends",
+    "C.jobs-questions-coding",
+    "M.subagent-tree",
+    "A.coding-agents",
+    "A.files-workspaces"
+   ]
+  },
+  {
+   "id": "chat-coworker",
+   "name": "Co-worker chat",
+   "group": "Chat",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Pilot works on its own desktop while you chat; a live peek shows its screen inside the chat.",
+   "shows": [
+    "Execution label always visible: \"On Pilot's own desktop\" (or \"On your real screen · needs your OK\")",
+    "In-chat live peek of the bot desktop (small, 4 fps) with Open big",
+    "Start a co-worker: brain and model picker",
+    "Stop co-worker"
+   ],
+   "actions": [
+    "start a co-worker",
+    "open the big view",
+    "ask to use your real screen",
+    "stop"
+   ],
+   "states": [
+    "starting",
+    "live",
+    "no-frames (re-watching)",
+    "stopped"
+   ],
+   "features": [
+    "N.coworker-session",
+    "N.agent-desktop-mirror",
+    "P.watch-takeover"
+   ]
+  },
+  {
+   "id": "stage-computer",
+   "name": "Stage · Computer",
+   "group": "Stage",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Full-screen live view of a bot's computer, with take-over controls.",
+   "shows": [
+    "Live desktop frames (Pilot's Linux desktop: Files, Firefox) with frame rate in Detailed",
+    "Glowing bot cursor with click ripples",
+    "Top bar: bot face, \"Pilot is using its own desktop\", Take the controls, Apps, Budget (screen time left today)",
+    "Other bots' computers as thumbnails",
+    "On Android: pinch to zoom, tap to click, fingerprint before watching"
+   ],
+   "actions": [
+    "watch",
+    "take the controls",
+    "give control back",
+    "open an app on it",
+    "change the screen-time budget",
+    "switch bot",
+    "close with Esc / back"
+   ],
+   "states": [
+    "live",
+    "you-are-driving",
+    "paused",
+    "no-frames",
+    "needs-fingerprint (Android)"
+   ],
+   "features": [
+    "A.agent-desktops-takeover",
+    "X7",
+    "C.live-mirror-remote-drive",
+    "N.agent-pointer-stream",
+    "N.personal-desktop-control",
+    "P.big-views"
+   ]
+  },
+  {
+   "id": "stage-code",
+   "name": "Stage · Code",
+   "group": "Stage",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "The live terminal of a coding task, grown from its card.",
+   "shows": [
+    "Stage tabs: Computer · App · Code · Browser · Canvas · Replay",
+    "Live terminal output (mono) with the task steps on the side",
+    "Prompt bar \"Claude Code wants to: run npm test\" Allow / Deny",
+    "Message box to steer",
+    "Copy output",
+    "Diff tab"
+   ],
+   "actions": [
+    "allow or deny",
+    "send a message to the task",
+    "copy output",
+    "stop",
+    "switch stage tab",
+    "close"
+   ],
+   "states": [
+    "live",
+    "waiting-for-ok",
+    "finished",
+    "laptop-offline"
+   ],
+   "features": [
+    "P.big-views",
+    "N.clipboard-copy",
+    "P.coding-workers"
+   ]
+  },
+  {
+   "id": "stage-browser",
+   "name": "Stage · Browser",
+   "group": "Stage",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Watch and drive the bot's browser.",
+   "shows": [
+    "Address bar, back / forward / reload, tabs",
+    "Live page screenshot (Scout reading a monitor review)",
+    "Snapshot of page text (Detailed)"
+   ],
+   "actions": [
+    "navigate",
+    "go back or forward",
+    "reload",
+    "open a new tab",
+    "click on the page",
+    "take a screenshot"
+   ],
+   "states": [
+    "live",
+    "loading",
+    "not-running"
+   ],
+   "features": [
+    "N.in-app-browser"
+   ]
+  },
+  {
+   "id": "stage-app",
+   "name": "Stage · App",
+   "group": "Stage",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "A bot's own small app running in a sandbox.",
+   "shows": [
+    "Scout's \"Monitor tracker\" app (price table, chart)",
+    "Sandbox note \"Runs on its own, no access to Cindro\"",
+    "\"Atlas hasn't built its app yet · Ask Atlas to build one\""
+   ],
+   "actions": [
+    "use the app",
+    "reload",
+    "ask the bot to change it",
+    "close"
+   ],
+   "states": [
+    "running",
+    "no-app-yet",
+    "error"
+   ],
+   "features": [
+    "P.bot-apps"
+   ]
+  },
+  {
+   "id": "stage-canvas",
+   "name": "Stage · Canvas",
+   "group": "Stage",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "All Live cards for a chat laid out big.",
+   "shows": [
+    "Live cards: package tracking, weather, PR status, build status, a bot's to-do",
+    "Save to Home, pop out, remove"
+   ],
+   "actions": [
+    "save a card to Home",
+    "pop out a card",
+    "remove a card",
+    "clear all"
+   ],
+   "states": [
+    "cards",
+    "empty"
+   ],
+   "features": [
+    "A.widgets-canvas",
+    "N.widgets-canvas",
+    "N.widget-popout"
+   ]
+  },
+  {
+   "id": "stage-replay",
+   "name": "Stage · Replay",
+   "group": "Stage",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Replay a finished chat or task step by step.",
+   "shows": [
+    "Scrubber with event ticks",
+    "First / step back / play / step / last",
+    "Speed 0.5× 1× 2× 4×",
+    "Cards replayed exactly as they looked"
+   ],
+   "actions": [
+    "play",
+    "pause",
+    "step",
+    "scrub",
+    "change speed",
+    "jump to the end"
+   ],
+   "states": [
+    "paused",
+    "playing",
+    "at-end"
+   ],
+   "features": [
+    "M.session-replay"
+   ]
+  },
+  {
+   "id": "inbox-needs-you",
+   "name": "Inbox · Needs you",
+   "group": "Inbox",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Everything waiting for your decision: OKs, questions, server questions and file conflicts.",
+   "shows": [
+    "Filter by bot (faces)",
+    "Approval cards: Atlas \"send an email to Dana\", Forge \"push 3 commits to cindro\", Echo \"call Dr. Lee's office\", Pilot \"use your real screen\"",
+    "Each card: risk chip, why, which rule, If you approve…, Once · For this task · Always for this, Approve, Deny… (Tell Atlas what to change)",
+    "Questions: Scout \"27 or 32 inch?\"; homelab \"vm-104 disk is 92% full: grow or clean up?\"",
+    "File conflict: \"budget.xlsx changed on both thinkpad and WORK-PC\" Keep both / Keep laptop / Keep PC",
+    "Withdrawn card greyed \"Forge withdrew this\"",
+    "Resolved receipts \"Approved once · by your phone · 10:42\""
+   ],
+   "actions": [
+    "approve once / for this task / always",
+    "deny with a note",
+    "answer a question",
+    "resolve a conflict",
+    "filter by bot",
+    "open the chat"
+   ],
+   "states": [
+    "items",
+    "all-clear (empty)",
+    "waiting-for-phone",
+    "answered-elsewhere"
+   ],
+   "features": [
+    "A.approvals-actions",
+    "N.approvals-and-questions",
+    "P.approval-fingerprint",
+    "P.question-cards",
+    "N.bot-folder-sync",
+    "P.proxmox-fleet"
+   ]
+  },
+  {
+   "id": "inbox-updates",
+   "name": "Inbox · Updates",
+   "group": "Inbox",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Briefs, alerts, things bots noticed, and reviews of what bots want to remember or learn.",
+   "shows": [
+    "Filters: Briefs · Alerts · Reviews",
+    "Morning brief expanded (calendar, 3 emails that matter, weather, packages) with Play",
+    "Proactive items with source line \"Atlas · Email · Dana Ruiz\" and chips Later / Done / Not important / Always tell me / Mute sender",
+    "Alerts: \"CI failed on cindro main\" (urgent)",
+    "Reviews: \"Scout wants to remember: You prefer 27-inch screens\" Approve / Reject; \"Forge proposes a new skill: pr-triage\"",
+    "Handled receipts"
+   ],
+   "actions": [
+    "open the brief",
+    "play the brief",
+    "mark Later / Done / Not important",
+    "always tell me",
+    "mute a sender",
+    "approve or reject a review",
+    "run the brief now"
+   ],
+   "states": [
+    "items",
+    "empty",
+    "quiet-hours"
+   ],
+   "features": [
+    "A.proactive",
+    "P.proactive-chief",
+    "A.skills-commands-review",
+    "A.memory"
+   ]
+  },
+  {
+   "id": "inbox-messages",
+   "name": "Inbox · Messages & calls",
+   "group": "Inbox",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Messages from your bots and the outside world, calls, and things you captured.",
+   "shows": [
+    "Filters: Messages · Calls · Captures",
+    "Bot-to-you phone messages with priority badges and reply buttons (\"Echo: Dentist moved you to Thu 4 pm · OK / Call them\")",
+    "Texts through the phone (Mom: \"call me when free\")",
+    "Bots talking to each other (Detailed: inbox threads)",
+    "Calls: recent calls with transcripts and summaries, missed calls (\"Unknown (555) 013-8842 · Echo screened it\")",
+    "Captures: things you shared from the phone or dropped on the window, with routed bot, status \"Sent to Scout\", what was pulled out, Re-route",
+    "Thread view: messages, reply box, slash phone commands",
+    "Drop zone on desktop: \"Drop to send to a bot\""
+   ],
+   "actions": [
+    "open a thread",
+    "reply",
+    "tap a quick reply",
+    "call back",
+    "read a call transcript",
+    "re-route a capture",
+    "delete",
+    "drop a file"
+   ],
+   "states": [
+    "items",
+    "empty",
+    "offline (deletes queued)"
+   ],
+   "features": [
+    "M.phone-inbox-messages",
+    "A.phone-calls",
+    "P.inbox-capture",
+    "A.bots-team",
+    "P.phone-calls"
+   ]
+  },
+  {
+   "id": "lens",
+   "name": "Search",
+   "group": "Search",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Find anything (Ctrl K): chats, memories, skills, tasks, notes, settings, commands.",
+   "shows": [
+    "Search box",
+    "Grouped results: Chats, Memories, Skills, Tasks, Notes, Settings rows, Commands",
+    "Honest footer \"Searched: chats, memories, skills, tasks, notes. Not yet: files, email\"",
+    "Quick switcher between bots and chats"
+   ],
+   "actions": [
+    "type to search",
+    "open a result",
+    "jump to a bot",
+    "run a command"
+   ],
+   "states": [
+    "empty-query (recent)",
+    "results",
+    "no-results (with Ask Cindro)"
+   ],
+   "features": [
+    "P.global-search",
+    "M.slash-palette-quick-switcher"
+   ]
+  },
+  {
+   "id": "call",
+   "name": "Call",
+   "group": "Phone",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "A call with a bot or that a bot is making for you, live.",
+   "shows": [
+    "Big face of the bot on the call (talking / listening)",
+    "\"On a call · 1:42\" with who: \"Echo → Dr. Lee's office\"",
+    "Live transcript",
+    "Mute, speaker, keypad, Take over, End",
+    "\"Call a bot\" dialer (ext 100 = Cindro) and \"Call me\"",
+    "Bot-initiated call request: \"Echo wants to call Dr. Lee's office\" (quiet hours, 3 per hour) Approve",
+    "Call card after hang-up: summary, transcript, follow-ups"
+   ],
+   "actions": [
+    "call a bot",
+    "ask a bot to call me",
+    "approve a bot's call",
+    "mute",
+    "take over",
+    "end",
+    "read the summary"
+   ],
+   "states": [
+    "dialing",
+    "ringing",
+    "live",
+    "you-took-over",
+    "ended",
+    "failed",
+    "no-line-set-up (checklist)"
+   ],
+   "features": [
+    "P.phone-calls",
+    "M.agent-phone-inapp-calls",
+    "A.phone-calls"
+   ]
+  },
+  {
+   "id": "war-room",
+   "name": "Red alert and conference",
+   "group": "Phone",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Get every bot on one call or group chat when something is urgent.",
+   "shows": [
+    "Red alert button behind a confirm sheet (\"This will: ring your phone and pull every bot into one call\")",
+    "Group chat with all bots",
+    "Conference roster with faces joining",
+    "Dial shortcuts 911 · 900 · 902 explained in plain words"
+   ],
+   "actions": [
+    "start a red alert",
+    "cancel",
+    "open group chat",
+    "start a conference",
+    "leave"
+   ],
+   "states": [
+    "idle",
+    "confirm",
+    "live",
+    "ended"
+   ],
+   "features": [
+    "M.war-room-conference"
+   ]
+  },
+  {
+   "id": "an-sms",
+   "name": "Texts",
+   "group": "Phone",
+   "platforms": [
+    "android"
+   ],
+   "purpose": "Android: the phone's texts that bots read and send through the SIM.",
+   "shows": [
+    "Text threads (Mom, Pharmacy, 2FA codes hidden)",
+    "Bot-sent texts marked \"Sent by Echo\"",
+    "Failed send with reason \"No signal · Try again\"",
+    "Toggle \"Let Echo send texts from this phone\""
+   ],
+   "actions": [
+    "open a thread",
+    "reply",
+    "let a bot send texts",
+    "retry a failed text"
+   ],
+   "states": [
+    "threads",
+    "permission-needed",
+    "empty"
+   ],
+   "features": [
+    "M.sms-agent-device-sms",
+    "C.phone-calls"
+   ]
+  },
+  {
+   "id": "voice",
+   "name": "Voice",
+   "group": "Voice",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Hands-free talking with Cindro: a big orb that listens, thinks and speaks.",
+   "shows": [
+    "Big face/orb with level meter",
+    "States: Listening, Thinking, Speaking",
+    "Captions of what you said and the reply",
+    "Push to talk (Android) / hands-free (desktop, ends after half a second of silence)",
+    "Output device picker",
+    "Barge in: talk over the reply to stop it",
+    "\"Voice never approves anything\" note on any approval",
+    "\"Hey Cindro\" listening notification with Stop (Android)"
+   ],
+   "actions": [
+    "hold to talk",
+    "start hands-free",
+    "interrupt the reply",
+    "pick output device",
+    "switch bot",
+    "close"
+   ],
+   "states": [
+    "listening",
+    "thinking",
+    "speaking",
+    "no-mic",
+    "muted"
+   ],
+   "features": [
+    "A.voice",
+    "C.voice-ptt",
+    "C.wake-word",
+    "N.voice-mode-handsfree",
+    "P.voice",
+    "N.speak-replies"
+   ]
+  },
+  {
+   "id": "win-desktop",
+   "name": "Windows desktop",
+   "group": "Windows",
+   "platforms": [
+    "windows"
+   ],
+   "purpose": "The simulated Windows desktop around the app, so tray, toasts, overlays and launching can be felt.",
+   "shows": [
+    "Wallpaper, taskbar with the Cindro icon and Start shortcut",
+    "Notification area with the Cindro tray icon (tooltip is the top activity line)",
+    "The Cindro window (or hidden)",
+    "Notepad window that Pilot may type into when using your real screen"
+   ],
+   "actions": [
+    "open Cindro from Start (comes forward if already open)",
+    "click the tray icon",
+    "press Win+Space",
+    "hide the window"
+   ],
+   "states": [
+    "window-shown",
+    "window-hidden",
+    "docked",
+    "driving"
+   ],
+   "features": [
+    "N.single-instance-windows",
+    "N.single-instance-linux",
+    "N.tray-icon",
+    "N.autostart-and-launcher"
+   ]
+  },
+  {
+   "id": "dock",
+   "name": "Dock mode",
+   "group": "Windows",
+   "platforms": [
+    "windows"
+   ],
+   "purpose": "The compact Cindro docked to the right edge, the same layout as the phone.",
+   "shows": [
+    "Narrow window on the right edge",
+    "Compact nav (Home · Bots · Inbox · More)",
+    "Chat in compact layout",
+    "Window menu: Float · Dock right · Hide",
+    "Placement remembered (size, monitor, maximized)"
+   ],
+   "actions": [
+    "dock to the right edge",
+    "float",
+    "hide",
+    "resize"
+   ],
+   "states": [
+    "docked",
+    "floating"
+   ],
+   "features": [
+    "N.window-modes-windows",
+    "N.window-modes-linux"
+   ]
+  },
+  {
+   "id": "an-home-screen",
+   "name": "Phone home screen",
+   "group": "Android",
+   "platforms": [
+    "android"
+   ],
+   "purpose": "Android launcher with Cindro widgets.",
+   "shows": [
+    "Bot face widget (shows offline when Core is unreachable)",
+    "Live card widgets in four sizes (package tracking, PR status)",
+    "Saved card previews",
+    "Cindro app icon",
+    "\"Add widget\" pin flow"
+   ],
+   "actions": [
+    "tap a widget to open the chat",
+    "add a live card to the home screen",
+    "remove a widget",
+    "say \"Hey Cindro\""
+   ],
+   "states": [
+    "online",
+    "offline",
+    "locked (no refresh)",
+    "revoked (previews wiped)"
+   ],
+   "features": [
+    "C.live-widgets-home",
+    "C.launcher-preview-widget",
+    "C.bot-face-widget",
+    "C.deep-links"
+   ]
+  },
+  {
+   "id": "set-you",
+   "name": "Settings · You",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Your look and preferences: theme, Simple or Detailed, motion, startup, notifications.",
+   "shows": [
+    "Six-section index: You · Bots · Connections · Permissions · Vault · Usage & updates",
+    "Look: Dark / Light / Follow system, text size, accent from bot colours",
+    "Level: Simple (default) / Detailed, with per-screen overrides",
+    "Motion: follow the system / reduce motion",
+    "Wake at start on/off",
+    "Start with Windows",
+    "Notifications on/off (synced)",
+    "Your name and time zone",
+    "Ask Cindro instead (pre-fills the chat)"
+   ],
+   "actions": [
+    "change theme",
+    "switch Simple / Detailed",
+    "reduce motion",
+    "turn the wake off",
+    "start with Windows",
+    "turn notifications off",
+    "ask Cindro instead"
+   ],
+   "states": [
+    "normal",
+    "saving",
+    "error-rollback"
+   ],
+   "features": [
+    "A.settings-prefs",
+    "X10",
+    "N.reduced-motion",
+    "N.autostart-and-launcher",
+    "P.settings-grok",
+    "P.design-tokens",
+    "P.simple-detailed",
+    "N.desktop-notifications"
+   ]
+  },
+  {
+   "id": "set-modes",
+   "name": "Settings · Modes",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Modes like Focus, Work, Driving and Sleep that change how bots behave.",
+   "shows": [
+    "Mode list with when they start (rules): Work (weekdays 9-5), Focus (calendar \"Focus\"), Driving (phone signal), Sleep (11 pm-7 am)",
+    "What each mode does: who may interrupt, quiet hours, which bots pause",
+    "Override now: \"Switch to Focus for 1 h\"",
+    "Phone signals: driving, Do Not Disturb"
+   ],
+   "actions": [
+    "add a mode",
+    "edit rules",
+    "switch mode now",
+    "clear the override",
+    "use phone signals"
+   ],
+   "states": [
+    "normal",
+    "override-active"
+   ],
+   "features": [
+    "A.modes",
+    "P.modes"
+   ]
+  },
+  {
+   "id": "set-voice",
+   "name": "Settings · Voice",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Voices for Cindro and each bot, your cloned voices, and call voices.",
+   "shows": [
+    "Default voice",
+    "Voice library: Nova, Ember, Sage + clones (\"Sam's voice\")",
+    "Record a clone (about 20 s, reading prompt, level meter) or pick a file",
+    "Per-bot voice",
+    "Call voices per phone line (voice, speed)",
+    "\"Hey Cindro\" wake word (Android)",
+    "Speak replies on/off"
+   ],
+   "actions": [
+    "preview a voice",
+    "record a clone",
+    "rename or delete a clone",
+    "set default",
+    "choose a bot's voice",
+    "set call voice and speed",
+    "turn on Hey Cindro"
+   ],
+   "states": [
+    "list",
+    "recording",
+    "processing",
+    "no-mic"
+   ],
+   "features": [
+    "C.voice-library",
+    "N.voice-clone-library",
+    "M.call-voice-profiles",
+    "A.voice",
+    "C.wake-word"
+   ]
+  },
+  {
+   "id": "set-bots",
+   "name": "Settings · Bots",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Manage the team: each bot's stage, style, archive, and (Detailed) how bots work together.",
+   "shows": [
+    "Bot list with stage (Watch only / Supervised / Trusted) and effective permission mode",
+    "How bots work: talker + workers (default) or classic",
+    "Teammate links (Atlas can hand off to Echo)",
+    "Detailed: bot-to-bot threads, resource holds (\"Forge holds thinkpad desktop · Release\"), older custom agents"
+   ],
+   "actions": [
+    "open a bot",
+    "raise or lower a stage (raising needs your fingerprint)",
+    "archive or restore",
+    "link teammates",
+    "release a hold"
+   ],
+   "states": [
+    "normal",
+    "waiting-for-fingerprint"
+   ],
+   "features": [
+    "N.rpc-team-jobs-ops",
+    "A.bots-team",
+    "P.security-permissions"
+   ]
+  },
+  {
+   "id": "set-bot-brains",
+   "name": "Settings · Brains",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Which brain each bot uses for chatting, working and phone calls.",
+   "shows": [
+    "Per bot: Chat / Work / Phone tabs, each with provider, model, effort, fallback and \"Use default\"",
+    "Test button with result (\"Answered in 1.2 s\")",
+    "Capability hints (\"Can see images\", \"Long context\")",
+    "Default brain"
+   ],
+   "actions": [
+    "pick a provider and model",
+    "set effort",
+    "set a fallback",
+    "use default",
+    "test"
+   ],
+   "states": [
+    "normal",
+    "testing",
+    "test-failed (plain words + fix)"
+   ],
+   "features": [
+    "P.per-bot-models",
+    "A.models-signin",
+    "C.models-auth-usage"
+   ]
+  },
+  {
+   "id": "set-memory",
+   "name": "Settings · Memory",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "What your bots remember about you and your work.",
+   "shows": [
+    "Search",
+    "Shared and private memories with bot, source and date (\"From chat with Atlas, 3 Dec\")",
+    "Pin, edit, delete, history of changes",
+    "Life profile (school, work, family, routines)",
+    "Context usage and compaction history",
+    "Dreaming (overnight tidy-up) settings",
+    "Sharing controls",
+    "Export"
+   ],
+   "actions": [
+    "search",
+    "add a memory",
+    "edit",
+    "pin",
+    "delete",
+    "share with another bot",
+    "export",
+    "change dreaming settings"
+   ],
+   "states": [
+    "list",
+    "empty",
+    "exporting"
+   ],
+   "features": [
+    "P.memory-ui",
+    "C.memory-skills-agents-notes",
+    "A.memory"
+   ]
+  },
+  {
+   "id": "set-skills",
+   "name": "Settings · Skills",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Skills your bots know and custom / commands.",
+   "shows": [
+    "Search and filter by bot",
+    "Skill rows: weekly-review, pr-triage, receipt-filing, trip-planner (origin, version, synced)",
+    "Markdown preview and edit, history and roll back, activate per bot",
+    "Custom commands (/standup, /tidy)",
+    "Archived skills"
+   ],
+   "actions": [
+    "search",
+    "assign to a bot",
+    "edit",
+    "roll back",
+    "activate",
+    "create a command",
+    "unarchive",
+    "improve this skill from chat"
+   ],
+   "states": [
+    "list",
+    "editing",
+    "empty"
+   ],
+   "features": [
+    "P.skill-studio",
+    "A.skills-commands-review",
+    "M.slash-palette-quick-switcher"
+   ]
+  },
+  {
+   "id": "set-routines",
+   "name": "Settings · Routines",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Things bots do on a schedule, check-ins, and workflows.",
+   "shows": [
+    "Routines: Morning brief (weekdays 7:30), Forge \"Check open PRs\" (every 2 h), Atlas \"Inbox sweep\" (9, 1, 5), Scout \"Watch monitor prices · only report if it changed\"",
+    "Check-ins: \"Water the plants\" Sun 10:00",
+    "Each row: target bot, report to, next run countdown, on/off, Run now",
+    "Workflow with a webhook trigger: URL and token shown once with Copy",
+    "Time zone"
+   ],
+   "actions": [
+    "add a routine",
+    "turn on or off",
+    "run now",
+    "edit",
+    "remove",
+    "copy the webhook (once)"
+   ],
+   "states": [
+    "list",
+    "empty",
+    "needs-fingerprint (phone)"
+   ],
+   "features": [
+    "A.schedules-checkins",
+    "C.tasks-queue-schedules",
+    "M.workflows"
+   ]
+  },
+  {
+   "id": "set-chief",
+   "name": "Settings · Chief of staff",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "How Cindro watches email and life for you and when it tells you.",
+   "shows": [
+    "On/off and budget",
+    "Alert levels, VIPs (Dana Ruiz, Mom), break quiet hours for VIPs, caps per day",
+    "Morning brief after quiet hours",
+    "Open loops (\"Reply to landlord about lease\")",
+    "Standing orders: exact text approved with your fingerprint; editing needs approval again",
+    "Check-in now",
+    "Pause"
+   ],
+   "actions": [
+    "turn on or off",
+    "add a VIP",
+    "set alert levels",
+    "add a standing order",
+    "approve a standing order",
+    "pause",
+    "check in now",
+    "close a loop"
+   ],
+   "states": [
+    "normal",
+    "paused",
+    "waiting-for-fingerprint"
+   ],
+   "features": [
+    "P.proactive-chief",
+    "A.proactive",
+    "C.team-proactive-modes-connectors"
+   ]
+  },
+  {
+   "id": "set-accounts",
+   "name": "Settings · Accounts",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Google, GitHub and Canvas accounts and which bot may use them.",
+   "shows": [
+    "Account cards: Google (Gmail, Calendar, Drive) connected; GitHub connected (app or token); Canvas not connected",
+    "Scope ticks: read on, write off (\"asks first\")",
+    "Per-bot access",
+    "Mail watch on/off, save drafts on/off",
+    "GitHub app: pick a .pem file",
+    "Reconnect / Remove"
+   ],
+   "actions": [
+    "connect an account",
+    "change what a bot may use",
+    "turn mail watch on",
+    "pick a GitHub app key file",
+    "paste a Canvas token",
+    "remove"
+   ],
+   "states": [
+    "connected",
+    "not-connected",
+    "expired (Reconnect)",
+    "waiting-for-browser"
+   ],
+   "features": [
+    "A.connectors",
+    "N.github-app-connect",
+    "P.connector-cards"
+   ]
+  },
+  {
+   "id": "set-tools",
+   "name": "Settings · Tools & add-ons",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Tool connections and Add-ons that give bots more abilities.",
+   "shows": [
+    "Tool connections: Computer use (built in), Remote machines, Files, Home Assistant; each with test and on/off",
+    "Brains' own tool lists (Claude Code's, Codex's) with toggles",
+    "Add-on catalog: Spotify, Notion, Weather; install, enable, remove",
+    "\"New tool wants approval\": approve pinned tool definitions",
+    "Gateway status and tokens (Detailed)",
+    "Older accounts under More"
+   ],
+   "actions": [
+    "add a Tool connection",
+    "test",
+    "turn on or off",
+    "install an Add-on",
+    "approve a tool change",
+    "remove"
+   ],
+   "states": [
+    "list",
+    "testing",
+    "test-failed",
+    "waiting-for-fingerprint"
+   ],
+   "features": [
+    "A.mcp-plugins",
+    "N.rpc-settings-and-catalog"
+   ]
+  },
+  {
+   "id": "set-devices",
+   "name": "Settings · Devices",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Your computers and phones, and coding agents on each laptop.",
+   "shows": [
+    "Devices: WORK-PC (this PC, Core here), thinkpad (laptop · online · 23 ms), Pixel 8 (phone · 81% · last seen now), build-box (remote machine)",
+    "Add a phone / Add a computer / Add a browser",
+    "Laptop detail: Coding agents rows Claude Code \"Installed & signed in ✓\", Codex \"Installed · Sign in\", Cursor \"Not installed · Install\" with a 4-line install output well",
+    "Sharing on/off, shared folders",
+    "Offline after 3 missed check-ins",
+    "Remove device (This will: …)",
+    "On the phone: Unpair this phone"
+   ],
+   "actions": [
+    "add a device",
+    "open a laptop",
+    "install a coding agent",
+    "sign in a coding agent",
+    "turn sharing on",
+    "remove a device"
+   ],
+   "states": [
+    "list",
+    "laptop-detail",
+    "installing",
+    "device-offline"
+   ],
+   "features": [
+    "A.devices-pairing-lending",
+    "A.coding-agents",
+    "C.heartbeat-liveness",
+    "N.coding-provider-local",
+    "N.devices-and-pairing",
+    "C.config-tools-devices"
+   ]
+  },
+  {
+   "id": "set-this-device",
+   "name": "Settings · This device",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "What bots may use on this computer or phone.",
+   "shows": [
+    "Windows: What bots may use here (files, desktop, Claude Code, real screen: ask / never)",
+    "Sharing setup with live status (Setting up · Waiting for you · Ready · verified)",
+    "Chrome: \"Connected 12 s ago\" / \"Open Chrome\"",
+    "Android: phone tools (torch, battery, volume, timers, apps, location, share, dial, notifications, files, screen capture) off / ask / on with OS permission state"
+   ],
+   "actions": [
+    "change what bots may use",
+    "run Sharing setup again",
+    "open Chrome",
+    "set a phone tool to off / ask / on",
+    "grant an OS permission"
+   ],
+   "states": [
+    "normal",
+    "setup-pending",
+    "waiting-for-fingerprint"
+   ],
+   "features": [
+    "N.lend-settings",
+    "N.windows-sharing-provider-setup",
+    "N.windows-chrome-connect",
+    "C.device-provider",
+    "P.phone-tools"
+   ]
+  },
+  {
+   "id": "set-folders",
+   "name": "Settings · Folders",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Each bot's folder kept in sync between machines.",
+   "shows": [
+    "Per bot: ~/Cindro/Forge on thinkpad ↔ Core, last sync \"2 min ago\", 128 files",
+    "Conflicts list with keep both / pick one",
+    "Skipped: hidden files, links, files over 16 MB",
+    "Android: browse authorised files"
+   ],
+   "actions": [
+    "choose a folder",
+    "sync now",
+    "resolve a conflict",
+    "stop syncing"
+   ],
+   "states": [
+    "synced",
+    "syncing",
+    "conflict",
+    "offline"
+   ],
+   "features": [
+    "N.bot-folder-sync",
+    "P.files-sync"
+   ]
+  },
+  {
+   "id": "set-phone-calls",
+   "name": "Settings · Phone calls",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Your bots' phone number and what they may do over the phone.",
+   "shows": [
+    "Setup checklist: phone line key (vault card), Mistral key paste box, Set up calling, verified caller ids",
+    "Bots answer calls (which bot answers), per-bot line and extension",
+    "Screening on/off",
+    "Phone permissions: who bots may call, quiet hours, max 3 per hour (changes need your fingerprint)",
+    "SMS agent on/off",
+    "Bluetooth relay puck status",
+    "Android phone permissions (calls, texts, battery)"
+   ],
+   "actions": [
+    "set up calling",
+    "paste a key",
+    "choose who answers",
+    "turn screening on",
+    "edit phone permissions",
+    "test a rule",
+    "turn on the relay puck"
+   ],
+   "states": [
+    "not-set-up",
+    "set-up",
+    "verifying",
+    "error"
+   ],
+   "features": [
+    "A.phone-calls",
+    "C.phone-calls",
+    "M.relay-puck-mode",
+    "M.sms-agent-device-sms",
+    "M.call-screening-live"
+   ]
+  },
+  {
+   "id": "set-remote-machines",
+   "name": "Settings · Remote machines",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Remote machines and the Proxmox server your bots can work on.",
+   "shows": [
+    "Remote machines: build-box (Ubuntu, paired), Add a machine (code), screenshot, run a command, install tools",
+    "Proxmox: pve-1 with VMs (vm-101 home-assistant, vm-104 media, vm-110 ci-runner), report, restart, scout progress, VM profiles, pinged rules",
+    "Long actions: \"Still working · 1:20 (can take up to 5 min)\"",
+    "On the phone: hidden, with \"Remote machines are managed from your PC\""
+   ],
+   "actions": [
+    "pair a machine",
+    "take a screenshot",
+    "install tools",
+    "remove a machine",
+    "restart a VM",
+    "answer a VM question",
+    "run a scout"
+   ],
+   "states": [
+    "list",
+    "long-action-running",
+    "hidden-on-phone"
+   ],
+   "features": [
+    "A.remote-machines",
+    "P.proxmox-fleet",
+    "X2"
+   ]
+  },
+  {
+   "id": "set-permissions",
+   "name": "Settings · Permissions",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "How much bots may do on their own, with problems and fixes first.",
+   "shows": [
+    "Overview: \"2 things to fix\" each with a fix button (\"No recovery PIN · Set one\")",
+    "Mode: Auto-review / Run everything / Ask / Read-only (global and per bot), three-state toggle \"Waiting for your fingerprint…\"",
+    "Rules in plain words (allow / ask / deny)",
+    "Standing OKs per bot (\"Atlas may file receipts in Drive\")",
+    "Permission profiles",
+    "Try a rule (dry run + explain)",
+    "Recent decisions",
+    "Bot stages"
+   ],
+   "actions": [
+    "change the mode",
+    "add a rule",
+    "revoke a Standing OK",
+    "try a rule",
+    "set a recovery PIN",
+    "raise a stage"
+   ],
+   "states": [
+    "normal",
+    "waiting-for-fingerprint",
+    "needs-recovery-pin",
+    "applied"
+   ],
+   "features": [
+    "A.policy-autonomy",
+    "P.security-permissions",
+    "X5",
+    "C.security-policy"
+   ]
+  },
+  {
+   "id": "set-safety",
+   "name": "Settings · Safety reviewer",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "The second brain that checks risky actions, and the House rules it follows.",
+   "shows": [
+    "Reviewer: model, status \"Checked 214 actions this week\", recent verdicts",
+    "Runs on: \"thinkpad's Claude Code (no tools, no keys)\"",
+    "Test and evaluate, promote / demote",
+    "House rules editor with preview, propose, roll back",
+    "Active intents (Detailed)"
+   ],
+   "actions": [
+    "pick the reviewer",
+    "test it",
+    "run an evaluation",
+    "edit House rules",
+    "roll back House rules"
+   ],
+   "states": [
+    "normal",
+    "testing",
+    "proposed-change"
+   ],
+   "features": [
+    "A.security-reviewer",
+    "N.local-judge-runner"
+   ]
+  },
+  {
+   "id": "set-security",
+   "name": "Settings · Safety & record",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Off switches, Restore points, allowed sites, incidents and the Activity record.",
+   "shows": [
+    "Off switches per bot or device (Pilot: off)",
+    "Restore points: take / restore (This will: …)",
+    "Allowed and blocked sites",
+    "Incidents",
+    "Activity record: searchable list, Verify (\"All 12,480 entries check out\"), Export",
+    "STOP status"
+   ],
+   "actions": [
+    "turn an Off switch on",
+    "turn it off (fingerprint)",
+    "take a restore point",
+    "restore",
+    "block a site",
+    "verify the record",
+    "export"
+   ],
+   "states": [
+    "normal",
+    "stopped",
+    "verifying",
+    "exported"
+   ],
+   "features": [
+    "A.security-center",
+    "C.emergency-stop",
+    "P.emergency-stop"
+   ]
+  },
+  {
+   "id": "set-vault",
+   "name": "Settings · Vault",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Keys, passwords, sign-ins and bot browser profiles, kept in Cindro's vault.",
+   "shows": [
+    "Secrets: OpenAI key …a3f, Phone line key …9c2, Mistral key …71d, GitHub token …k2p (never shown)",
+    "Sign-ins: ChatGPT (Plus) signed in, Claude (Max) signed in, health",
+    "Recovery PIN set",
+    "Vaultwarden sync",
+    "Bot browser profiles (Scout's Chrome profile, shared with Pilot)",
+    "\"Moving to another PC\" recovery export / restore"
+   ],
+   "actions": [
+    "add a secret",
+    "replace a secret",
+    "remove",
+    "sign in again",
+    "sign out",
+    "set recovery PIN",
+    "export recovery kit",
+    "restore"
+   ],
+   "states": [
+    "list",
+    "adding",
+    "signing-in"
+   ],
+   "features": [
+    "A.vault-browser-profiles",
+    "A.models-signin",
+    "P.secure-key-cards",
+    "C.approval-key-enrolment"
+   ]
+  },
+  {
+   "id": "set-usage",
+   "name": "Settings · Usage",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "How much the brains are used, limits and resets, budgets, and backups.",
+   "shows": [
+    "ChatGPT Plus: 62% of 5-hour limit, resets in 2 h 14 m (reported)",
+    "Claude Max: 38% of weekly (estimated)",
+    "Usage by bot and by task",
+    "Budgets and fallbacks",
+    "Capacity (how many tasks at once)",
+    "Last backup \"today 3:00 am\", restore test passed"
+   ],
+   "actions": [
+    "set a budget",
+    "set a fallback",
+    "change capacity",
+    "run a backup check"
+   ],
+   "states": [
+    "normal",
+    "near-limit",
+    "limited"
+   ],
+   "features": [
+    "P.usage-backups",
+    "C.models-auth-usage"
+   ]
+  },
+  {
+   "id": "set-updates",
+   "name": "Settings · Updates & about",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "App and Core updates, version, status and diagnostics.",
+   "shows": [
+    "Cindro app 1.4.2 · Core 0.32.0 \"Up to date\" / \"Update ready · Restart\"",
+    "Status strip: brain, Tool connections, version",
+    "About this device",
+    "Diagnostics: self-test, screenshot, UI log (Detailed)"
+   ],
+   "actions": [
+    "check for updates",
+    "update now",
+    "restart after update",
+    "run a self-test",
+    "copy diagnostics"
+   ],
+   "states": [
+    "up-to-date",
+    "update-ready",
+    "updating",
+    "restart-needed"
+   ],
+   "features": [
+    "A.updates",
+    "N.auto-update",
+    "N.launch-flags-and-diagnostics",
+    "A.connection-status"
+   ]
+  },
+  {
+   "id": "custom-page",
+   "name": "Custom page",
+   "group": "Settings",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "A page Cindro Core adds at runtime (for example \"Homelab\"), with its own commands and status segments.",
+   "shows": [
+    "Page title and blocks defined by Core",
+    "Commands it offers",
+    "Status segment in the title bar"
+   ],
+   "actions": [
+    "run a declared command",
+    "refresh"
+   ],
+   "states": [
+    "loaded",
+    "changed (refreshed)",
+    "empty"
+   ],
+   "features": [
+    "M.manifest-custom-pages"
+   ]
+  }
+ ],
+ "overlays": [
+  {
+   "id": "connection-banner",
+   "name": "Connection pill and banners",
+   "group": "System",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "The title-bar connection pill and the banners for reconnecting, catching up, waiting to send and identity changes.",
+   "shows": [
+    "Pill: \"Online · cindro-core 0.32\" (click for brain, Tool connections, version)",
+    "\"Reconnecting in 4 s · Retry now\"",
+    "After 3 failures: \"cindro-core isn't reachable · Find my server\"",
+    "\"Caught up · 3 new\" after replay",
+    "\"2 waiting to send\"",
+    "Identity changed: soft warning on Android (\"Your server's key changed · Check\"), block on desktop (\"Pair again\")"
+   ],
+   "actions": [
+    "retry now",
+    "find my server",
+    "open status details",
+    "pair again"
+   ],
+   "states": [
+    "online",
+    "connecting",
+    "reconnecting",
+    "unreachable",
+    "caught-up",
+    "outbox",
+    "identity-changed"
+   ],
+   "features": [
+    "A.connection-status",
+    "C.reconnect-auth",
+    "N.offline-outbox",
+    "X6",
+    "N.daemon-connect-local"
+   ]
+  },
+  {
+   "id": "error-card",
+   "name": "Plain-words error",
+   "group": "System",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Any error turned into what happened, why, and one fix.",
+   "shows": [
+    "Gallery of errors: not allowed, bad request, not found, Core is shutting down, no chat, out of date, already in progress, fingerprint needed, fingerprint did not match, wrong PIN, locked for 30 min, needs a recovery PIN, not allowed on this phone, STOP is on",
+    "Each: one sentence + one fix button (Sign in again, Set a recovery PIN, Resume on your phone, Refresh)"
+   ],
+   "actions": [
+    "press the fix",
+    "dismiss",
+    "show technical details (Detailed)"
+   ],
+   "states": [
+    "each-error-kind"
+   ],
+   "features": [
+    "X3",
+    "X1",
+    "X4"
+   ]
+  },
+  {
+   "id": "approval-sheet",
+   "name": "Approval sheet",
+   "group": "Inbox",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "The focused approval: desktop waits for your phone; phone asks for your fingerprint.",
+   "shows": [
+    "Face, \"Atlas wants to send an email to Dana Ruiz\"",
+    "If you approve…, risk, rule, technical details",
+    "Scope: Once · For this task · Always for this",
+    "Desktop: Approve morphs into \"Waiting for your phone\" pill; \"Use recovery PIN\" (3 tries, then 30-minute lock)",
+    "Android: Approve → fingerprint prompt → double tick",
+    "Resolved: \"Approved once · by your phone · 10:42\" / \"Answered on your phone\""
+   ],
+   "actions": [
+    "approve",
+    "deny with a note",
+    "pick a scope",
+    "use recovery PIN",
+    "cancel"
+   ],
+   "states": [
+    "open",
+    "waiting-for-phone",
+    "pin-entry",
+    "locked-out",
+    "resolved",
+    "apply-error"
+   ],
+   "features": [
+    "P.approval-fingerprint",
+    "C.signed-approvals",
+    "A.approvals-actions"
+   ]
+  },
+  {
+   "id": "stop-everything",
+   "name": "STOP everything",
+   "group": "System",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Hold to stop every bot at once; resume needs your phone.",
+   "shows": [
+    "Hold ring fills over 600 ms",
+    "\"This will: stop 3 tasks, pause 5 routines, deny 4 pending OKs\"",
+    "Red banner \"Everything is stopped · Resume on your phone\"",
+    "Every face goes to Paused",
+    "Phone: Resume with fingerprint"
+   ],
+   "actions": [
+    "hold to stop",
+    "let go to cancel",
+    "resume (phone, fingerprint)"
+   ],
+   "states": [
+    "idle",
+    "holding",
+    "stopped",
+    "resuming"
+   ],
+   "features": [
+    "P.emergency-stop",
+    "C.emergency-stop",
+    "A.security-center"
+   ]
+  },
+  {
+   "id": "lock-gate",
+   "name": "Locked",
+   "group": "System",
+   "platforms": [
+    "windows"
+   ],
+   "purpose": "Cindro on this PC is locked until you unlock it with your phone or a PIN.",
+   "shows": [
+    "Face asleep, \"Cindro is locked\"",
+    "\"Unlock with your phone\" (waiting with countdown ring)",
+    "PIN entry fallback",
+    "Password typed into a secure field never shown in chat"
+   ],
+   "actions": [
+    "unlock with phone",
+    "enter PIN",
+    "get a new request"
+   ],
+   "states": [
+    "locked",
+    "waiting-for-phone",
+    "denied",
+    "wrong-pin",
+    "unlocked"
+   ],
+   "features": [
+    "A.desktop-lock",
+    "N.lock-gate-security"
+   ]
+  },
+  {
+   "id": "driving-overlay",
+   "name": "Cindro is using your computer",
+   "group": "Windows",
+   "platforms": [
+    "windows"
+   ],
+   "purpose": "Shown over the real Windows screen when a bot uses it.",
+   "shows": [
+    "Top-center pill \"Pilot is using your computer · Esc to stop\"",
+    "Glowing bot cursor that moves and clicks",
+    "Click-through (you can still see everything)"
+   ],
+   "actions": [
+    "press Esc to stop",
+    "open the chat"
+   ],
+   "states": [
+    "driving",
+    "stopped"
+   ],
+   "features": [
+    "N.takeover-driving-overlay",
+    "N.driving-demo",
+    "N.agent-pointer-stream",
+    "P.watch-takeover"
+   ]
+  },
+  {
+   "id": "consent-prompt",
+   "name": "Allow use of your screen",
+   "group": "Windows",
+   "platforms": [
+    "windows"
+   ],
+   "purpose": "Asked on this PC before a bot uses your real desktop or Chrome.",
+   "shows": [
+    "\"Pilot wants to use your real screen to type in Notepad\"",
+    "Allow once / Always for Notepad / Deny",
+    "Toast copy of the same ask"
+   ],
+   "actions": [
+    "allow",
+    "remember",
+    "deny"
+   ],
+   "states": [
+    "asking",
+    "allowed",
+    "denied",
+    "expired"
+   ],
+   "features": [
+    "N.windows-local-consent"
+   ]
+  },
+  {
+   "id": "win-tray-menu",
+   "name": "Tray menu",
+   "group": "Windows",
+   "platforms": [
+    "windows"
+   ],
+   "purpose": "The Cindro tray icon and its menu.",
+   "shows": [
+    "Tooltip: top activity line (\"Forge · Running tests · 1:12\")",
+    "Menu: Open Cindro, New chat, Voice, Dock / Float, STOP everything, Quit",
+    "Reminder balloon"
+   ],
+   "actions": [
+    "left-click to show or hide",
+    "right-click for the menu",
+    "open voice",
+    "stop everything"
+   ],
+   "states": [
+    "normal",
+    "needs-you (amber dot)"
+   ],
+   "features": [
+    "N.tray-icon"
+   ]
+  },
+  {
+   "id": "win-toast",
+   "name": "Windows notifications",
+   "group": "Windows",
+   "platforms": [
+    "windows"
+   ],
+   "purpose": "Toasts for approvals, finished turns and reminders.",
+   "shows": [
+    "\"Atlas needs your OK: send an email\" with Open",
+    "\"Forge finished: build fixed\" (only when Cindro is not focused)",
+    "Reminder \"Water the plants\" (shown once)",
+    "\"Pilot wants to use your screen\" consent toast",
+    "No \"Task done\" after a stopped turn"
+   ],
+   "actions": [
+    "open",
+    "dismiss"
+   ],
+   "states": [
+    "approval",
+    "done",
+    "reminder",
+    "consent"
+   ],
+   "features": [
+    "N.desktop-notifications",
+    "N.scheduled-reminders",
+    "P.notifications",
+    "N.windows-local-consent"
+   ]
+  },
+  {
+   "id": "summon-bar",
+   "name": "Summon bar",
+   "group": "Windows",
+   "platforms": [
+    "windows"
+   ],
+   "purpose": "Win+Space (or Ctrl+Alt+J) opens a floating bar to ask Cindro anything from anywhere.",
+   "shows": [
+    "Floating input with the executive face",
+    "Recent chats and bots",
+    "Mic for voice",
+    "Hotkey hint and Change shortcut"
+   ],
+   "actions": [
+    "type and send",
+    "hold to talk",
+    "pick a bot",
+    "press Esc to close",
+    "change the shortcut"
+   ],
+   "states": [
+    "open",
+    "listening",
+    "sent"
+   ],
+   "features": [
+    "N.global-hotkey",
+    "P.voice"
+   ]
+  },
+  {
+   "id": "popout-card",
+   "name": "Popped-out Live card",
+   "group": "Windows",
+   "platforms": [
+    "windows"
+   ],
+   "purpose": "A Live card in its own small always-on-top window.",
+   "shows": [
+    "Frameless small window with the card (package tracking, build status)",
+    "Pin on top, close, open chat"
+   ],
+   "actions": [
+    "move",
+    "close",
+    "open the chat"
+   ],
+   "states": [
+    "live",
+    "stale"
+   ],
+   "features": [
+    "N.widget-popout"
+   ]
+  },
+  {
+   "id": "pair-sheet",
+   "name": "Add a device",
+   "group": "Devices",
+   "platforms": [
+    "windows"
+   ],
+   "purpose": "Pair a phone, a computer or a browser from this PC.",
+   "shows": [
+    "Tabs: Phone · Computer · Browser",
+    "QR (240 px) + 6-digit code + 5:00 ring, Get a new code at 0",
+    "Mirror checklist ticking as the phone runs its setup",
+    "Browser: \"Add the Chrome extension\": Open extensions page, Open the extension folder, one-paste code"
+   ],
+   "actions": [
+    "show QR",
+    "copy code",
+    "get a new code",
+    "open Chrome extensions",
+    "open the extension folder"
+   ],
+   "states": [
+    "waiting",
+    "expiring",
+    "expired",
+    "paired",
+    "phone-setup-progress"
+   ],
+   "features": [
+    "N.devices-and-pairing",
+    "N.chrome-extension-guide",
+    "A.devices-pairing-lending"
+   ]
+  },
+  {
+   "id": "browser-signin",
+   "name": "Sign in in your browser",
+   "group": "Setup",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "The simulated browser step for Google, GitHub, Claude and ChatGPT sign-in, with Cindro waiting.",
+   "shows": [
+    "Simulated browser window: Google consent with scopes",
+    "Cindro card \"Waiting for Google… (closes in 5 min)\"",
+    "Return: \"Connected · 3 events today\""
+   ],
+   "actions": [
+    "approve in the browser",
+    "cancel",
+    "try again"
+   ],
+   "states": [
+    "waiting",
+    "connected",
+    "cancelled",
+    "timed-out"
+   ],
+   "features": [
+    "N.google-oauth-loopback",
+    "A.connectors"
+   ]
+  },
+  {
+   "id": "slash-menu",
+   "name": "Slash menu",
+   "group": "Chat",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Type / in any composer for commands, skills, bots and brains.",
+   "shows": [
+    "Commands: /plan, /build, /coworker, /brain, /stop",
+    "Skills: /weekly-review, /pr-triage",
+    "Send to a bot: /forge …",
+    "Custom commands: /standup"
+   ],
+   "actions": [
+    "filter",
+    "pick",
+    "press Esc"
+   ],
+   "states": [
+    "open",
+    "filtered",
+    "no-match"
+   ],
+   "features": [
+    "M.slash-palette-quick-switcher",
+    "A.skills-commands-review"
+   ]
+  },
+  {
+   "id": "hire-sheet",
+   "name": "Hire a bot",
+   "group": "Bots",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Cindro proposes a bot; you tweak and hire it.",
+   "shows": [
+    "Proposal: face, name \"Ledger\", role \"bills and receipts\", body, colour, brain, what it may use",
+    "Hire (fingerprint on the phone)",
+    "Born animation"
+   ],
+   "actions": [
+    "edit the proposal",
+    "hire",
+    "not now"
+   ],
+   "states": [
+    "proposal",
+    "waiting-for-fingerprint",
+    "born"
+   ],
+   "features": [
+    "C.team-proactive-modes-connectors",
+    "A.bots-team"
+   ]
+  },
+  {
+   "id": "mode-chip",
+   "name": "Mode chip",
+   "group": "Home",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "The title-bar chip showing the current mode, why, and what comes next.",
+   "shows": [
+    "\"Focus until 3:10 pm → Free\"",
+    "Reason \"From your calendar: Deep work\"",
+    "Switch mode now / End now",
+    "On leaving: \"3 things waited for you\""
+   ],
+   "actions": [
+    "switch mode",
+    "end now",
+    "open modes settings"
+   ],
+   "states": [
+    "active",
+    "override",
+    "leaving-backlog"
+   ],
+   "features": [
+    "P.modes",
+    "A.modes"
+   ]
+  },
+  {
+   "id": "confirm-sheet",
+   "name": "Confirm with This will",
+   "group": "System",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Every committing action explains exactly what will happen first.",
+   "shows": [
+    "Examples: Delete chat, Remove device, Unpair this phone, Restore a Restore point, Turn on an Off switch",
+    "\"This will: …\" line",
+    "Confirm / Cancel"
+   ],
+   "actions": [
+    "confirm",
+    "cancel"
+   ],
+   "states": [
+    "open",
+    "working",
+    "done",
+    "failed"
+   ],
+   "features": [
+    "C.config-tools-devices",
+    "A.security-center"
+   ]
+  },
+  {
+   "id": "coach-tour",
+   "name": "Show me around",
+   "group": "Setup",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "A skippable 4-stop tour after setup: Home, Now, Bot panel, STOP.",
+   "shows": [
+    "Spotlight with one sentence per stop",
+    "Next / Skip",
+    "Step dots"
+   ],
+   "actions": [
+    "next",
+    "skip"
+   ],
+   "states": [
+    "stop-1..4",
+    "done"
+   ],
+   "features": [
+    "P.first-chat-setup"
+   ]
+  },
+  {
+   "id": "about-device",
+   "name": "About this device",
+   "group": "System",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "Explains why some things are hidden on a phone or remote PC.",
+   "shows": [
+    "\"Some settings only work on the PC that runs Cindro Core: hooks, updates, unlock approvals, Remote machines, webhooks.\"",
+    "Paired as: phone · Pixel 8",
+    "Server fingerprint words"
+   ],
+   "actions": [
+    "close",
+    "open on PC (explains)"
+   ],
+   "states": [
+    "phone",
+    "remote-pc"
+   ],
+   "features": [
+    "X8"
+   ]
+  },
+  {
+   "id": "file-offer",
+   "name": "File sent to you",
+   "group": "System",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "A bot sends a file to your phone or PC.",
+   "shows": [
+    "\"Forge sent you: build-report.pdf (240 KB)\"",
+    "Open / Share / Save",
+    "Notification version on Android"
+   ],
+   "actions": [
+    "open",
+    "share",
+    "save",
+    "dismiss"
+   ],
+   "states": [
+    "offered",
+    "saved",
+    "too-big"
+   ],
+   "features": [
+    "C.file-offers"
+   ]
+  },
+  {
+   "id": "call-screening",
+   "name": "Screening a call",
+   "group": "Phone",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "purpose": "A bot answers an unknown caller for you and shows it live.",
+   "shows": [
+    "\"Echo is screening (555) 013-8842\"",
+    "Live transcript (\"Hi, this is about your car warranty…\")",
+    "Take over / End / Block"
+   ],
+   "actions": [
+    "take over",
+    "end",
+    "block the number"
+   ],
+   "states": [
+    "screening",
+    "you-took-over",
+    "ended"
+   ],
+   "features": [
+    "M.call-screening-live"
+   ]
+  },
+  {
+   "id": "an-shade",
+   "name": "Notification shade",
+   "group": "Android",
+   "platforms": [
+    "android"
+   ],
+   "purpose": "Android notifications from Cindro, in their channels.",
+   "shows": [
+    "Ongoing \"Cindro connected · Forge running tests\" with Stop all",
+    "Heads-up approval with Deny (and Approve opening the sheet)",
+    "Brief, updates (Later / Not important), urgent alert, file offer, \"Unlock Cindro on WORK-PC\", \"Listening for Hey Cindro\" with Stop",
+    "Each with the bot face as the large icon; tapping opens the right chat"
+   ],
+   "actions": [
+    "stop all",
+    "deny from the shade",
+    "approve (opens sheet)",
+    "mark Later / Not important",
+    "tap to open"
+   ],
+   "states": [
+    "connected",
+    "disconnected",
+    "many"
+   ],
+   "features": [
+    "C.bg-connection-service",
+    "C.routed-notifications",
+    "C.fcm-push",
+    "C.deep-links",
+    "P.notifications"
+   ]
+  },
+  {
+   "id": "an-lock-approval",
+   "name": "Lock-screen approval",
+   "group": "Android",
+   "platforms": [
+    "android"
+   ],
+   "purpose": "Approve or deny from the lock screen.",
+   "shows": [
+    "Lock screen with a redacted heads-up \"Atlas needs your OK\"",
+    "Approval sheet over the lock screen",
+    "Fingerprint unlocks and approves"
+   ],
+   "actions": [
+    "approve with fingerprint",
+    "deny"
+   ],
+   "states": [
+    "locked",
+    "sheet",
+    "approved",
+    "denied"
+   ],
+   "features": [
+    "C.lockscreen-approval",
+    "C.signed-approvals"
+   ]
+  },
+  {
+   "id": "an-fingerprint",
+   "name": "Fingerprint prompt",
+   "group": "Android",
+   "platforms": [
+    "android"
+   ],
+   "purpose": "The system fingerprint prompt before anything sensitive (never before STOP).",
+   "shows": [
+    "\"Confirm it's you · Approve sending email to Dana\"",
+    "Use device PIN",
+    "Cancel",
+    "Error \"Not recognised · Try again\""
+   ],
+   "actions": [
+    "touch the sensor",
+    "use device PIN",
+    "cancel"
+   ],
+   "states": [
+    "prompt",
+    "recognised",
+    "failed",
+    "key-changed (re-enrol)"
+   ],
+   "features": [
+    "C.capability-tiers",
+    "C.signed-approvals"
+   ]
+  },
+  {
+   "id": "an-unlock-desktop",
+   "name": "Unlock your PC",
+   "group": "Android",
+   "platforms": [
+    "android"
+   ],
+   "purpose": "The phone approves unlocking Cindro on the PC.",
+   "shows": [
+    "Notification \"Unlock Cindro on WORK-PC?\" → sheet with where and countdown",
+    "Approve (fingerprint) / Deny"
+   ],
+   "actions": [
+    "approve",
+    "deny"
+   ],
+   "states": [
+    "asking",
+    "approved",
+    "expired"
+   ],
+   "features": [
+    "C.desktop-unlock-2fa"
+   ]
+  },
+  {
+   "id": "an-qs-tile",
+   "name": "Quick settings tile",
+   "group": "Android",
+   "platforms": [
+    "android"
+   ],
+   "purpose": "Pull down quick settings and tap Cindro to talk.",
+   "shows": [
+    "Quick settings panel with a Cindro tile",
+    "Tap → push to talk",
+    "Long-press → Cindro app",
+    "Assistant: long-press power opens Cindro"
+   ],
+   "actions": [
+    "tap the tile",
+    "long-press the tile"
+   ],
+   "states": [
+    "idle",
+    "listening"
+   ],
+   "features": [
+    "P.voice",
+    "C.voice-ptt"
+   ]
+  },
+  {
+   "id": "an-share-target",
+   "name": "Share to Cindro",
+   "group": "Android",
+   "platforms": [
+    "android"
+   ],
+   "purpose": "Share anything from another app to a bot.",
+   "shows": [
+    "Android share sheet with Cindro bots as targets",
+    "Small sheet: pick bot, add a note, Send",
+    "Queued when offline"
+   ],
+   "actions": [
+    "pick a bot",
+    "add a note",
+    "send"
+   ],
+   "states": [
+    "sheet",
+    "sent",
+    "queued-offline"
+   ],
+   "features": [
+    "P.inbox-capture"
+   ]
+  },
+  {
+   "id": "an-incoming-call",
+   "name": "Incoming call",
+   "group": "Android",
+   "platforms": [
+    "android"
+   ],
+   "purpose": "A bot calls you (or a call comes in) full screen, even on the lock screen.",
+   "shows": [
+    "Full-screen incoming call \"Echo is calling · Dentist moved your cleaning\"",
+    "Accept / Decline / Reply with text",
+    "Missed call fallback message"
+   ],
+   "actions": [
+    "accept",
+    "decline",
+    "reply with text"
+   ],
+   "states": [
+    "ringing",
+    "missed",
+    "answered"
+   ],
+   "features": [
+    "M.agent-phone-inapp-calls",
+    "C.phone-calls"
+   ]
+  }
+ ],
+ "flows": [
+  {
+   "id": "first-run-setup",
+   "name": "First run: the setup chat",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "wake: the face fades in, blinks, says hello (Skip available)",
+    "setup-chat: \"Hey, I'm Cindro. What should I call you?\" → type Sam",
+    "setup-chat: \"Checking what's already here\" rows tick in (Codex, Claude Code, Tailscale, GitHub)",
+    "Branch A (found): one \"Use them\" card → proof \"I asked Codex: Say hi in five words…\"",
+    "Branch B (fresh PC): Sign in to a brain tiles → ChatGPT device code (code, Copy and open, 15:00 ring) → optional \"Show me an error\" → fix → \"Signed in · ChatGPT\" + proof; or Claude Code / Local model / API key vault card",
+    "setup-chat: \"What do you want me for?\" chips → \"That's 5 quick cards, about two minutes\"",
+    "Cards in order (each with a proof and Later): GitHub, voice & chattiness, laptop for coding, Google (browser-signin), phone line key + test call, \"What I can do on this PC\" preview",
+    "At any time: ask \"What's the difference between Codex and Claude?\" (answered, card stays); paste a key (paste guard makes a vault card); say \"skip all that\"",
+    "Your phone: QR → \"I scanned it\" → the same chat appears on the phone → fingerprint approval test",
+    "Optional \"Moving from another PC?\" card restores everything from your Core",
+    "Bots born: Forge, Atlas, Echo faces form → first task chip \"Check my repos for open pull requests\" → task card → proof",
+    "\"You're set, Sam\" summary (later items have Do it now) → Show me around (coach-tour) or Start a task → nav fades in → home"
+   ],
+   "features": [
+    "A.onboarding",
+    "P.first-chat-setup",
+    "P.pick-brain-signin",
+    "P.secure-key-cards",
+    "P.connector-cards",
+    "P.setup-card-kinds",
+    "P.boot-sequence"
+   ]
+  },
+  {
+   "id": "first-run-android",
+   "name": "First run on the phone",
+   "platforms": [
+    "android"
+   ],
+   "steps": [
+    "wake on the phone",
+    "phone-pair-scanner: scan the QR on the PC (or Type it instead)",
+    "phone-setup: notifications → keep awake → fingerprint approvals → recovery PIN → what bots may use here (Later on each)",
+    "Cindro's chat opens on the phone; the PC's pair card ticks ✓ live",
+    "home (Android bottom nav)"
+   ],
+   "features": [
+    "C.qr-pairing",
+    "P.phone-pair-setup",
+    "C.approval-key-enrolment",
+    "P.phone-tools"
+   ]
+  },
+  {
+   "id": "connect-client-pc",
+   "name": "Connect another PC to your Cindro Core",
+   "platforms": [
+    "windows"
+   ],
+   "steps": [
+    "connect: choose \"Connect to my Cindro Core\"",
+    "Find my server → homebox · 23 ms (or Tailscale missing → Open Tailscale)",
+    "Enter the 6-digit code made on the host (pair-sheet > Computer)",
+    "Choose what bots may use on this computer",
+    "Title shows \"Streaming from cindro-core · 23 ms\" and a laptop dot; host-only settings are hidden (about-device)"
+   ],
+   "features": [
+    "N.install-mode-switch",
+    "N.tailnet-discovery",
+    "N.remote-core-pairing",
+    "C.remote-desktop-client-role",
+    "P.devices-lending",
+    "X8"
+   ]
+  },
+  {
+   "id": "approve-command",
+   "name": "Approve something a bot wants to do",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "A dashed \"Checking if this needs your OK…\" ghost appears in Atlas's chat",
+    "It fills: \"Atlas wants to send an email to Dana Ruiz\"; face turns amber; Inbox count goes up; a toast / heads-up fires",
+    "Read why, rule, risk, \"If you approve: Atlas sends 1 email to Dana. Only this once.\"; pick Once / For this task / Always",
+    "PC: Approve → \"Waiting for your phone\" (approval-sheet) → phone fingerprint; or Use recovery PIN",
+    "Phone: Approve → fingerprint (an-fingerprint) → double tick; or from the lock screen (an-lock-approval)",
+    "Card collapses to \"Approved once · by your phone · 10:42\"; on the other device \"Answered on your phone\"",
+    "Alternative: Deny… → \"Tell Atlas what to change\" → Request changes"
+   ],
+   "features": [
+    "A.approvals-actions",
+    "P.approval-fingerprint",
+    "C.signed-approvals",
+    "C.lockscreen-approval",
+    "N.desktop-notifications"
+   ]
+  },
+  {
+   "id": "start-stop-task",
+   "name": "Start a task and stop it",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "Type \"Find out why the build is failing\" in Forge's chat → bubble ◌ → ✓",
+    "Face thinks; ghost task card \"Investigating the build failure · Starting · 0:01\"",
+    "Live step \"Reading CI logs · 0:12\" with hairline; Detailed shows the steps",
+    "Keep talking: Send becomes Queue (\"Will send after this step\")",
+    "Stop on the card → \"Stopping…\" → \"Stopped\" (grey, no sound); or Stop in the status line stops all the chat's tasks"
+   ],
+   "features": [
+    "P.job-cards-stop",
+    "P.talk-while-working",
+    "P.activity-status-line",
+    "A.jobs-workers"
+   ]
+  },
+  {
+   "id": "coding-task",
+   "name": "A coding task on the laptop",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "Forge starts \"Fix the failing test\" with Claude Code on thinkpad",
+    "Coding card shows last 3 lines; tap → stage-code",
+    "\"Claude Code wants to: edit 3 files\" → Allow",
+    "Laptop goes offline → \"Laptop offline: waiting for it to come back\" → back",
+    "Diff card → Commit → Open pull request",
+    "If setup is missing: checklist card with in-place fixes"
+   ],
+   "features": [
+    "P.coding-workers",
+    "A.coding-agents",
+    "P.no-dead-ends",
+    "A.files-workspaces"
+   ]
+  },
+  {
+   "id": "connect-laptop-coding",
+   "name": "Connect a laptop and coding agents",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "On the host: set-devices > Add a computer (pair-sheet QR + code + 5:00)",
+    "On the laptop: connect flow with the code",
+    "set-devices > thinkpad > Coding agents: Install Cursor (4-line progress) → Sign in Codex",
+    "Turn Sharing on, add a shared folder"
+   ],
+   "features": [
+    "A.coding-agents",
+    "N.coding-provider-local",
+    "A.devices-pairing-lending"
+   ]
+  },
+  {
+   "id": "pair-phone-from-desktop",
+   "name": "Pair the phone from the PC",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "pair-sheet > Phone: 240 px QR, code 482 913, 5:00 ring (Get a new code at 0)",
+    "Phone scans → \"Paired\" → QR tile flips into the phone tile ✓",
+    "Mirror checklist ticks as phone-setup runs",
+    "A phone dot appears in the title bar; approvals now go to the phone"
+   ],
+   "features": [
+    "N.devices-and-pairing",
+    "C.qr-pairing",
+    "P.phone-pair-setup"
+   ]
+  },
+  {
+   "id": "stop-everything-flow",
+   "name": "STOP everything",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "Hold STOP (title bar, tray menu, or More > STOP tile) for 600 ms; \"This will:\" line shows what stops",
+    "Every face goes to Paused; red banner \"Everything is stopped · Resume on your phone\"; sends fail with \"STOP is on\"",
+    "On the phone: Resume → fingerprint → everything resumes"
+   ],
+   "features": [
+    "P.emergency-stop",
+    "C.emergency-stop",
+    "A.security-center"
+   ]
+  },
+  {
+   "id": "unlock-desktop-from-phone",
+   "name": "Unlock the PC with your phone",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "lock-gate on the PC: \"Unlock with your phone\"",
+    "Phone: an-unlock-desktop notification → Approve with fingerprint",
+    "PC unlocks; or PIN fallback; or Deny"
+   ],
+   "features": [
+    "A.desktop-lock",
+    "C.desktop-unlock-2fa",
+    "N.lock-gate-security"
+   ]
+  },
+  {
+   "id": "watch-and-take-over",
+   "name": "Watch a bot, take over, and real-screen use",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "chat-coworker: start Pilot as a co-worker; live peek",
+    "Open big → stage-computer; Take the controls; give back",
+    "Pilot asks to use your real screen → consent-prompt (Allow once)",
+    "driving-overlay: pill + glowing cursor over the win-desktop; Esc stops it"
+   ],
+   "features": [
+    "N.coworker-session",
+    "A.agent-desktops-takeover",
+    "N.windows-local-consent",
+    "N.takeover-driving-overlay",
+    "P.watch-takeover"
+   ]
+  },
+  {
+   "id": "phone-call",
+   "name": "Calls: a bot calls for you, screens and calls you",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "Echo asks to call Dr. Lee's office → approve (call)",
+    "call: \"On a call · 1:42\" with live transcript → Take over or let it finish → call card summary",
+    "Unknown caller → call-screening → Take over / End",
+    "Echo calls you back → an-incoming-call → Accept"
+   ],
+   "features": [
+    "P.phone-calls",
+    "M.call-screening-live",
+    "M.agent-phone-inapp-calls"
+   ]
+  },
+  {
+   "id": "capture-and-route",
+   "name": "Capture something and send it to a bot",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "Phone: share a screenshot from another app → an-share-target → pick Scout → Send (queued if offline)",
+    "PC: drop a PDF receipt on the window",
+    "inbox-messages > Captures: \"Sent to Scout\", what was pulled out, Re-route"
+   ],
+   "features": [
+    "P.inbox-capture"
+   ]
+  },
+  {
+   "id": "offline-and-reconnect",
+   "name": "Lose the connection and come back",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "connection-banner: \"Reconnecting in 4 s · Retry now\"",
+    "Send two messages: \"2 waiting to send\"",
+    "After 3 failures: core-unreachable page with Find my server",
+    "Back online: messages send in order, \"Caught up · 3 new\""
+   ],
+   "features": [
+    "P.offline-state",
+    "C.offline-outbox",
+    "N.offline-outbox",
+    "X6",
+    "X9"
+   ]
+  },
+  {
+   "id": "hire-a-bot",
+   "name": "Hire a bot",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "bots: Cindro suggests \"A bot for your bills?\" → hire-sheet",
+    "Edit name, body, colour, brain → Hire (fingerprint on phone)",
+    "Face is born; bot-studio to fine-tune"
+   ],
+   "features": [
+    "A.bots-team",
+    "P.bot-studio",
+    "C.team-proactive-modes-connectors"
+   ]
+  },
+  {
+   "id": "chief-of-staff",
+   "name": "Morning brief and standing orders",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "inbox-updates: morning brief after quiet hours → Play",
+    "Mark items Later / Not important / Always tell me",
+    "set-chief: add standing order \"File receipts from Chase into Drive\" → approve with fingerprint"
+   ],
+   "features": [
+    "A.proactive",
+    "P.proactive-chief"
+   ]
+  },
+  {
+   "id": "summon-and-voice",
+   "name": "Summon from anywhere and talk",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "win-desktop: press Win+Space → summon-bar",
+    "Hold the mic → voice: listening → thinking → speaking",
+    "Phone: quick settings tile (an-qs-tile) or \"Hey Cindro\""
+   ],
+   "features": [
+    "N.global-hotkey",
+    "P.voice",
+    "C.voice-ptt",
+    "C.wake-word"
+   ]
+  },
+  {
+   "id": "move-from-another-pc",
+   "name": "Moving from another PC",
+   "platforms": [
+    "windows"
+   ],
+   "steps": [
+    "setup-chat: \"Moving from another PC?\" card → pick your Core / recovery kit",
+    "Fingerprint on the phone",
+    "Bots, memories and vault restored; proof \"Found 5 bots, 312 memories\""
+   ],
+   "features": [
+    "A.vault-browser-profiles",
+    "A.onboarding"
+   ]
+  },
+  {
+   "id": "plan-then-build",
+   "name": "Plan first, then build",
+   "platforms": [
+    "windows",
+    "android"
+   ],
+   "steps": [
+    "chat-plan: switch the composer to Plan",
+    "Forge fills the to-do card and presents a plan",
+    "Request changes with a note → new plan → Approve & build"
+   ],
+   "features": [
+    "A.plan-mode",
+    "M.live-todo-plan-card"
+   ]
+  },
+  {
+   "id": "homelab-question",
+   "name": "Answer a question from the home server",
+   "platforms": [
+    "windows"
+   ],
+   "steps": [
+    "inbox-needs-you: \"vm-104 disk is 92% full: grow or clean up?\"",
+    "Pick \"Clean up old downloads\"",
+    "set-remote-machines shows \"Still working · 1:20 (can take up to 5 min)\" then done"
+   ],
+   "features": [
+    "P.proxmox-fleet",
+    "X2"
+   ]
+  }
+ ],
+ "features": [
+  {
+   "id": "X1",
+   "title": "Frames",
+   "platforms": "W L A",
+   "where": {
+    "screen": "error-card",
+    "how": "Pick \"Garbled reply\" in the error gallery: instead of raw text you see \"Core sent a reply I couldn't read · Try again\"."
+   }
+  },
+  {
+   "id": "X2",
+   "title": "Correlate by id, never by order",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-remote-machines",
+    "how": "Press Restart on vm-104: the row shows \"Still working · 1:20 (can take up to 5 min)\" while every other screen keeps answering; it never says \"timed out\"."
+   }
+  },
+  {
+   "id": "X3",
+   "title": "Error codes mapped to plain words and a fix:",
+   "platforms": "W L A",
+   "where": {
+    "screen": "error-card",
+    "how": "Step through the error gallery: each code (not allowed, out of date, locked out, STOP is on…) becomes one plain sentence plus one fix button."
+   }
+  },
+  {
+   "id": "X4",
+   "title": "Idempotency",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat",
+    "how": "Go offline (toolbar), send \"Book the table\", come back online: the bubble goes Waiting to send → Sent exactly once. Double-click Approve on a card: the second click shows \"Already done\"."
+   }
+  },
+  {
+   "id": "X5",
+   "title": "Host security proof",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-permissions",
+    "how": "Switch the mode to Run everything: the toggle sits in a third state \"Waiting for your fingerprint…\" and lands On when the phone approves; with no phone it shows \"Set a recovery PIN\" in place."
+   }
+  },
+  {
+   "id": "X6",
+   "title": "Session events",
+   "platforms": "W L A",
+   "where": {
+    "screen": "connection-banner",
+    "how": "Toggle the sim offline and back while a chat is open: a \"Caught up · 3 new\" marker appears where the missed messages start."
+   }
+  },
+  {
+   "id": "X7",
+   "title": "Binary frames:",
+   "platforms": "W L A",
+   "where": {
+    "screen": "stage-computer",
+    "how": "Open Pilot's computer: live frames update a few times a second; Detailed shows \"4 fps · 960 px\"."
+   }
+  },
+  {
+   "id": "X8",
+   "title": "Host-only methods are hidden",
+   "platforms": "W L A",
+   "where": {
+    "screen": "about-device",
+    "how": "On the Android sim open More > About this device: it explains that hooks, updates, unlock approvals and Remote machines are only on the PC; those rows are hidden, not greyed."
+   }
+  },
+  {
+   "id": "X9",
+   "title": "No sample data, ever",
+   "platforms": "W L A",
+   "where": {
+    "screen": "core-unreachable",
+    "how": "Toolbar \"Core unreachable\": every page swaps to \"cindro-core isn't reachable\" with Retry now / Find my server; no sample numbers stay on screen."
+   }
+  },
+  {
+   "id": "X10",
+   "title": "Plain-words glossary",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-you",
+    "how": "Switch Simple ↔ Detailed: Simple only ever says chat, task, Needs your OK, Tool connection, Off switch, Restore point; technical names appear only in Detailed panels."
+   }
+  },
+  {
+   "id": "A.connection-status",
+   "title": "Connect, health, status",
+   "platforms": "W L A",
+   "where": {
+    "screen": "connection-banner",
+    "how": "Click the title-bar pill: \"Online · cindro-core 0.32 · Brain: ChatGPT · 6 Tool connections\"; go offline and back and nothing is lost."
+   }
+  },
+  {
+   "id": "A.chat-sessions",
+   "title": "Chat with a bot",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat",
+    "how": "Open Cindro's chat: send text and an image, watch the reply stream, see thinking, tool rows (Detailed), Stop, Load earlier, switch brain from the model chip."
+   }
+  },
+  {
+   "id": "A.plan-mode",
+   "title": "Plan mode",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat-plan",
+    "how": "Pick Plan in the composer mode pill: \"Plan only\" lock shows; Forge presents a plan card; press Approve & build or Request changes."
+   }
+  },
+  {
+   "id": "A.approvals-actions",
+   "title": "Approvals, questions, action history",
+   "platforms": "W L A",
+   "where": {
+    "screen": "inbox-needs-you",
+    "how": "Open Atlas's \"Send an email to Dana\" card: pick Once / For this task / Always, Approve, or Deny… with a note; questions are answered here too."
+   }
+  },
+  {
+   "id": "A.policy-autonomy",
+   "title": "Approval mode, rules, Standing OKs, profiles",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-permissions",
+    "how": "Change global and per-bot mode (Auto-review / Run everything / Ask / Read-only), add an \"ask before deleting files\" rule, revoke a Standing OK, try a rule with Explain."
+   }
+  },
+  {
+   "id": "A.security-reviewer",
+   "title": "Safety reviewer and House rules",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-safety",
+    "how": "Pick the reviewer brain, press Test, run an evaluation, edit House rules with preview and roll back."
+   }
+  },
+  {
+   "id": "A.security-center",
+   "title": "Security overview, Off switches, Restore points, Activity record, STOP",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-security",
+    "how": "Turn Pilot's Off switch on, take a Restore point, block a site, open Incidents, verify and export the Activity record."
+   }
+  },
+  {
+   "id": "A.bots-team",
+   "title": "Bots, hire, identity, inbox, holds",
+   "platforms": "W L A",
+   "where": {
+    "screen": "bots",
+    "how": "See every bot once with its activity line; Hire a bot from Cindro's suggestion, archive Ledger and restore it."
+   }
+  },
+  {
+   "id": "A.jobs-workers",
+   "title": "Tasks (jobs) and the Queue",
+   "platforms": "W L A",
+   "where": {
+    "screen": "now",
+    "how": "Open Now: live tasks with timers and tails; switch to the Queue board to hold, resume, retry, reassign, re-prioritise or cancel tasks."
+   }
+  },
+  {
+   "id": "A.coding-agents",
+   "title": "Claude Code / Codex / Cursor on laptops",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-devices",
+    "how": "Open thinkpad: Claude Code \"Installed & signed in\", Codex \"Installed · Sign in\", Cursor \"Not installed · Install\" (install streams 4 lines of progress)."
+   }
+  },
+  {
+   "id": "A.notes",
+   "title": "Shared notes",
+   "platforms": "W L A",
+   "where": {
+    "screen": "bot-panel",
+    "how": "Bot panel > Library > Notes: add, edit and remove a shared note (\"Offsite ideas\")."
+   }
+  },
+  {
+   "id": "A.memory",
+   "title": "Memory",
+   "platforms": "W L A",
+   "where": {
+    "screen": "bot-panel",
+    "how": "Bot panel > Library > Memory: Atlas's memories with search, edit, pin and delete."
+   }
+  },
+  {
+   "id": "A.skills-commands-review",
+   "title": "Skills, custom commands, proposed-write review",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-skills",
+    "how": "Skills tab and Commands tab (create /standup); proposed skill writes arrive in Inbox > Updates > Reviews to approve or reject."
+   }
+  },
+  {
+   "id": "A.mcp-plugins",
+   "title": "Tool connections, Add-ons, gateway",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-tools",
+    "how": "Add a Tool connection, test it, toggle Claude Code's own tools, install the Notion Add-on, approve a changed tool definition."
+   }
+  },
+  {
+   "id": "A.connectors",
+   "title": "Accounts (Google, GitHub, Canvas) and per-bot access",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-accounts",
+    "how": "Google and GitHub cards are connected; connect Canvas; change which bots may use Gmail (read on, write asks first)."
+   }
+  },
+  {
+   "id": "A.schedules-checkins",
+   "title": "Routines",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-routines",
+    "how": "Add a routine, turn one off, Run now on \"Morning brief\", edit the Sunday check-in."
+   }
+  },
+  {
+   "id": "A.proactive",
+   "title": "Briefings, notifications, chief of staff",
+   "platforms": "W L A",
+   "where": {
+    "screen": "inbox-updates",
+    "how": "Open the morning brief, then tap Later / Done / Not important / Always tell me / Mute sender on items Cindro noticed."
+   }
+  },
+  {
+   "id": "A.modes",
+   "title": "Modes",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-modes",
+    "how": "Edit when Focus starts, add a Driving mode from phone signals, override with \"Focus for 1 h\" and clear it."
+   }
+  },
+  {
+   "id": "A.settings-prefs",
+   "title": "Settings, look, home summary, hooks",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-you",
+    "how": "Change theme, level, motion and notifications; the Home summary updates; every panel ends with Ask Cindro instead."
+   }
+  },
+  {
+   "id": "A.models-signin",
+   "title": "Brains, sign-in, usage, capacity",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-vault",
+    "how": "Vault > Sign-ins: ChatGPT and Claude signed in with health; Sign in again shows the device-code card; Sign out."
+   }
+  },
+  {
+   "id": "A.onboarding",
+   "title": "First-run onboarding",
+   "platforms": "W L A",
+   "where": {
+    "screen": "setup-chat",
+    "how": "Restart setup from the toolbar: the whole first run is one chat with cards, resumable and skippable."
+   }
+  },
+  {
+   "id": "A.devices-pairing-lending",
+   "title": "Devices, pairing, What bots may use here, Sharing",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-devices",
+    "how": "See WORK-PC, thinkpad, Pixel 8 and build-box with status; Add a phone; change what bots may use on a device; remove one."
+   }
+  },
+  {
+   "id": "A.agent-desktops-takeover",
+   "title": "Bot computers: watch, drive, take over",
+   "platforms": "W L A",
+   "where": {
+    "screen": "stage-computer",
+    "how": "Watch Pilot's desktop, press Take the controls, click and type, give control back; change the screen-time budget."
+   }
+  },
+  {
+   "id": "A.desktop-lock",
+   "title": "Desktop lock and unlock with phone",
+   "platforms": "W L A",
+   "where": {
+    "screen": "lock-gate",
+    "how": "Toolbar \"Lock\": Cindro shows Locked; Unlock with your phone (countdown) or enter a PIN."
+   }
+  },
+  {
+   "id": "A.files-workspaces",
+   "title": "Files, workspaces, diffs",
+   "platforms": "W L A",
+   "where": {
+    "screen": "bot-panel",
+    "how": "Library > Files: browse Forge's folder, rename, delete, upload; open the diff card and Stage / Commit / Open pull request."
+   }
+  },
+  {
+   "id": "A.voice",
+   "title": "Voice",
+   "platforms": "W L A",
+   "where": {
+    "screen": "voice",
+    "how": "Open Voice from the nav or Win+Space: talk, see captions, hear the reply, interrupt it."
+   }
+  },
+  {
+   "id": "A.phone-calls",
+   "title": "Phone number, calls, SMS bridge",
+   "platforms": "W L A",
+   "where": {
+    "screen": "inbox-messages",
+    "how": "Calls filter: recent calls with transcripts and summaries, missed calls, texts bridged from the phone."
+   }
+  },
+  {
+   "id": "A.widgets-canvas",
+   "title": "Live cards and canvas",
+   "platforms": "W L A",
+   "where": {
+    "screen": "stage-canvas",
+    "how": "Open Canvas from a chat: all Live cards big; save one to Home, pop one out, clear."
+   }
+  },
+  {
+   "id": "A.vault-browser-profiles",
+   "title": "Vault and bot browser profiles",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-vault",
+    "how": "Add a secret (masked, shows only …a3f), see bot browser profiles, export a recovery kit, sync with Vaultwarden."
+   }
+  },
+  {
+   "id": "A.updates",
+   "title": "Updates",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-updates",
+    "how": "Press Check for updates: \"Core 0.33 ready · Update now\"."
+   }
+  },
+  {
+   "id": "A.remote-machines",
+   "title": "Remote machines (Outpost) and Proxmox",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-remote-machines",
+    "how": "Pair build-box with a code, take a screenshot of it, install tools, remove it."
+   }
+  },
+  {
+   "id": "C.qr-pairing",
+   "title": "Pair a phone by QR or code",
+   "platforms": "A W L",
+   "where": {
+    "screen": "phone-pair-scanner",
+    "how": "On the Android sim: allow camera, scan the QR (or Type it instead with address + code) → \"Paired with cindro-core\"."
+   }
+  },
+  {
+   "id": "C.reconnect-auth",
+   "title": "Signed reconnect, mutual auth, fp-pin warning",
+   "platforms": "A W L",
+   "where": {
+    "screen": "connection-banner",
+    "how": "Toolbar \"Server key changed\": Android shows a soft warning \"Your server's key changed · Check\"; Windows blocks with \"Pair again\"."
+   }
+  },
+  {
+   "id": "C.capability-tiers",
+   "title": "Read / action / biometric gating",
+   "platforms": "A",
+   "where": {
+    "screen": "an-fingerprint",
+    "how": "On the phone edit a routine: the fingerprint prompt comes first. Hold STOP: no fingerprint asked."
+   }
+  },
+  {
+   "id": "C.heartbeat-liveness",
+   "title": "Heartbeat, caps, lend",
+   "platforms": "A W L",
+   "where": {
+    "screen": "set-devices",
+    "how": "Pixel 8 shows battery and network; toggle it offline: after 3 missed check-ins it turns \"Offline · last seen 2 min ago\"; device dots in the title bar update."
+   }
+  },
+  {
+   "id": "C.chat-sessions",
+   "title": "Chats on the device channel",
+   "platforms": "A W L",
+   "where": {
+    "screen": "chat",
+    "how": "On the Android sim: attach from camera or photos, feel the send tick, a notification for a reply opens that chat."
+   }
+  },
+  {
+   "id": "C.offline-outbox",
+   "title": "Outbox and resume from the last seq",
+   "platforms": "A W L",
+   "where": {
+    "screen": "chat",
+    "how": "Go offline on the phone and send two messages: both show \"Waiting to send\" and the title shows \"2 waiting\"; they send in order when back online."
+   }
+  },
+  {
+   "id": "C.signed-approvals",
+   "title": "Fingerprint-signed approvals",
+   "platforms": "A",
+   "where": {
+    "screen": "approval-sheet",
+    "how": "On the Android sim open Atlas's approval: title, why, what, risk, safer options; Approve asks for your fingerprint; Deny does not."
+   }
+  },
+  {
+   "id": "C.approval-key-enrolment",
+   "title": "Set up fingerprint approvals, rotation, recovery PIN",
+   "platforms": "A",
+   "where": {
+    "screen": "phone-setup",
+    "how": "Step 3 Fingerprint approvals then step 4 Recovery PIN; rotation shows in Vault > Recovery PIN."
+   }
+  },
+  {
+   "id": "C.lockscreen-approval",
+   "title": "Approve or deny from the lock screen and shade",
+   "platforms": "A",
+   "where": {
+    "screen": "an-lock-approval",
+    "how": "Toolbar \"Lock phone\" then \"New approval\": a redacted heads-up; Deny from the shade, or Approve opens the sheet over the lock screen."
+   }
+  },
+  {
+   "id": "C.action-history",
+   "title": "Action history and cancel",
+   "platforms": "A W L",
+   "where": {
+    "screen": "bot-panel",
+    "how": "Activity tab: actions with states (checking permissions, waiting for your OK, running, done, denied, expired…); Cancel a queued one."
+   }
+  },
+  {
+   "id": "C.desktop-unlock-2fa",
+   "title": "Unlock the desktop from the phone",
+   "platforms": "A",
+   "where": {
+    "screen": "an-unlock-desktop",
+    "how": "Lock the PC sim, then on the phone tap \"Unlock Cindro on WORK-PC?\" → Approve with fingerprint."
+   }
+  },
+  {
+   "id": "C.fcm-push",
+   "title": "FCM push",
+   "platforms": "A",
+   "where": {
+    "screen": "an-shade",
+    "how": "Close the app (toolbar): notifications still arrive in the shade."
+   }
+  },
+  {
+   "id": "C.bg-connection-service",
+   "title": "Always-connected service",
+   "platforms": "A",
+   "where": {
+    "screen": "an-shade",
+    "how": "The ongoing \"Cindro connected · Forge running tests\" notification with Stop all."
+   }
+  },
+  {
+   "id": "C.routed-notifications",
+   "title": "Notification channels, Later / Not important",
+   "platforms": "A",
+   "where": {
+    "screen": "an-shade",
+    "how": "Notifications in channels (Needs you, Updates, Urgent, Briefs), bot face as icon, Later / Not important actions; duplicates never show twice."
+   }
+  },
+  {
+   "id": "C.emergency-stop",
+   "title": "STOP, Off switches, incidents, Restore points",
+   "platforms": "A W L",
+   "where": {
+    "screen": "an-more",
+    "how": "More tab: hold the STOP tile (no fingerprint); Resume needs your fingerprint; Off switches and Restore points are a tap away."
+   }
+  },
+  {
+   "id": "C.file-offers",
+   "title": "Files sent to the phone",
+   "platforms": "A W L",
+   "where": {
+    "screen": "file-offer",
+    "how": "Forge sends build-report.pdf: Open, Share or Save."
+   }
+  },
+  {
+   "id": "C.mobile-workspace",
+   "title": "Browse, download, upload workspace files",
+   "platforms": "A W L",
+   "where": {
+    "screen": "bot-panel",
+    "how": "On the phone: Library > Files lets you browse Forge's folder, download a file and upload a photo."
+   }
+  },
+  {
+   "id": "C.voice-ptt",
+   "title": "Push to talk and spoken replies",
+   "platforms": "A W L",
+   "where": {
+    "screen": "voice",
+    "how": "On the phone: hold to talk with a level meter; replies play one after another; talk to interrupt."
+   }
+  },
+  {
+   "id": "C.voice-library",
+   "title": "Cloned voices",
+   "platforms": "A W L",
+   "where": {
+    "screen": "set-voice",
+    "how": "Voice library: preview, rename, delete a clone, set default."
+   }
+  },
+  {
+   "id": "C.wake-word",
+   "title": "\"Hey Cindro\"",
+   "platforms": "A",
+   "where": {
+    "screen": "voice",
+    "how": "Turn on \"Hey Cindro\", then press the sim's \"Say Hey Cindro\": push to talk opens; the shade shows \"Listening for Hey Cindro\" with Stop."
+   }
+  },
+  {
+   "id": "C.live-mirror-remote-drive",
+   "title": "Watch and drive the agent desktop",
+   "platforms": "A W L",
+   "where": {
+    "screen": "stage-computer",
+    "how": "On the phone: fingerprint, then watch Pilot's desktop, pinch to zoom, tap to click, Take the controls."
+   }
+  },
+  {
+   "id": "C.live-widgets-home",
+   "title": "Live cards on the home screen",
+   "platforms": "A",
+   "where": {
+    "screen": "an-home-screen",
+    "how": "Live card widgets in four sizes refreshing about once a minute while unlocked."
+   }
+  },
+  {
+   "id": "C.launcher-preview-widget",
+   "title": "Saved card previews on the launcher",
+   "platforms": "A",
+   "where": {
+    "screen": "an-home-screen",
+    "how": "Saved card previews; toolbar \"Unpair\" wipes them."
+   }
+  },
+  {
+   "id": "C.bot-face-widget",
+   "title": "Bot face home widget",
+   "platforms": "A",
+   "where": {
+    "screen": "an-home-screen",
+    "how": "Cindro's face widget shows its real state; offline when Core is unreachable."
+   }
+  },
+  {
+   "id": "C.phone-calls",
+   "title": "Agent phone, screening, SMS, phone permissions",
+   "platforms": "A",
+   "where": {
+    "screen": "set-phone-calls",
+    "how": "On the phone: the Android section asks for call and text permissions and a battery exemption so bots can answer, screen and text."
+   }
+  },
+  {
+   "id": "C.jobs-questions-coding",
+   "title": "Jobs, questions, coding workers",
+   "platforms": "A W L",
+   "where": {
+    "screen": "chat-coding",
+    "how": "On the phone: the coding card, Allow / Deny chips, answer Forge's question, cancel the task."
+   }
+  },
+  {
+   "id": "C.tasks-queue-schedules",
+   "title": "Tasks, Queue, Routines, Activity record",
+   "platforms": "A W L",
+   "where": {
+    "screen": "set-routines",
+    "how": "On the phone: create a routine (fingerprint first); open the Queue and the Activity record."
+   }
+  },
+  {
+   "id": "C.memory-skills-agents-notes",
+   "title": "Memory, skills, helpers and notes on every device",
+   "platforms": "A W L",
+   "where": {
+    "screen": "set-memory",
+    "how": "On the phone: Export memory asks for your fingerprint; skills and notes are browsable."
+   }
+  },
+  {
+   "id": "C.team-proactive-modes-connectors",
+   "title": "Team, chief of staff, modes and accounts on every device",
+   "platforms": "A W L",
+   "where": {
+    "screen": "hire-sheet",
+    "how": "On the phone: Hire asks for your fingerprint; connecting Google and standing orders do too."
+   }
+  },
+  {
+   "id": "C.security-policy",
+   "title": "Permissions and safety on the phone",
+   "platforms": "A",
+   "where": {
+    "screen": "set-permissions",
+    "how": "On the phone: changing mode, Standing OKs or the reviewer asks for your fingerprint."
+   }
+  },
+  {
+   "id": "C.models-auth-usage",
+   "title": "Brains, sign-in and usage on every device",
+   "platforms": "A W L",
+   "where": {
+    "screen": "set-usage",
+    "how": "On the phone: limits, resets and usage by bot, same as the PC."
+   }
+  },
+  {
+   "id": "C.config-tools-devices",
+   "title": "Settings, tools and devices on every device",
+   "platforms": "A W L",
+   "where": {
+    "screen": "confirm-sheet",
+    "how": "On the phone: Settings > Devices > Unpair this phone → \"This will: remove only this phone\" → confirm."
+   }
+  },
+  {
+   "id": "C.remote-desktop-client-role",
+   "title": "Remote Windows/Linux desktop as a client",
+   "platforms": "W L",
+   "where": {
+    "screen": "connect",
+    "how": "Choose Connect to my Cindro Core on a second PC: enter a code made on the host; host-only rows are then hidden on that PC."
+   }
+  },
+  {
+   "id": "C.device-provider",
+   "title": "Lend a device's tools (Sharing enrolment)",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-this-device",
+    "how": "Sharing row shows \"Connected · verified\" with the last key rotation."
+   }
+  },
+  {
+   "id": "C.deep-links",
+   "title": "Notification and widget deep links",
+   "platforms": "A",
+   "where": {
+    "screen": "an-home-screen",
+    "how": "Tap a widget or notification: it opens straight to that chat, bot, unlock sheet, voice or card preview."
+   }
+  },
+  {
+   "id": "N.daemon-connect-local",
+   "title": "Connect to the local daemon",
+   "platforms": "W L",
+   "where": {
+    "screen": "wake",
+    "how": "The wake shows the real steps finding Core on this PC; toolbar \"No token\" shows the fix in place."
+   }
+  },
+  {
+   "id": "N.remote-core-pairing",
+   "title": "Pair with a remote Core as a client",
+   "platforms": "W L",
+   "where": {
+    "screen": "connect",
+    "how": "Enter address + 6-digit code; paired server is remembered; Forget server goes back to local; identity change blocks with Pair again."
+   }
+  },
+  {
+   "id": "N.tailnet-discovery",
+   "title": "Find Core on the tailnet",
+   "platforms": "W L",
+   "where": {
+    "screen": "connect",
+    "how": "Press Find my server: tailnet machines listed reachable first; \"Tailscale isn't running · Open Tailscale\" variant."
+   }
+  },
+  {
+   "id": "N.remote-presence-heartbeat",
+   "title": "Latency label and laptop caps",
+   "platforms": "W L",
+   "where": {
+    "screen": "home",
+    "how": "In client mode the title shows \"Streaming from cindro-core · 23 ms\" updating every few seconds."
+   }
+  },
+  {
+   "id": "N.local-judge-runner",
+   "title": "Run the Safety reviewer with this laptop's Claude Code",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-safety",
+    "how": "\"Runs on: thinkpad's Claude Code (no tools, no keys)\" with recent checks it answered."
+   }
+  },
+  {
+   "id": "N.lend-settings",
+   "title": "What bots may use on this computer",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-this-device",
+    "how": "On Windows: What bots may use here (files, desktop, Claude Code on, real screen: ask)."
+   }
+  },
+  {
+   "id": "N.install-mode-switch",
+   "title": "Standalone or client mode",
+   "platforms": "W",
+   "where": {
+    "screen": "connect",
+    "how": "Pick \"Run Cindro on this PC\" or \"Connect to my Cindro Core\"; switching shows \"Restarting Cindro in client mode…\"."
+   }
+  },
+  {
+   "id": "N.windows-sharing-provider-setup",
+   "title": "Sharing setup with the Windows engine",
+   "platforms": "W",
+   "where": {
+    "screen": "set-this-device",
+    "how": "Sharing setup runs with steps Setting up → Waiting for you → Ready; press Run again."
+   }
+  },
+  {
+   "id": "N.windows-local-consent",
+   "title": "Local consent before using the real Windows desktop or Chrome",
+   "platforms": "W",
+   "where": {
+    "screen": "consent-prompt",
+    "how": "Pilot asks to type in Notepad: Allow once / Always for Notepad / Deny on this PC, plus a toast."
+   }
+  },
+  {
+   "id": "N.windows-chrome-connect",
+   "title": "Chrome provider status",
+   "platforms": "W",
+   "where": {
+    "screen": "set-this-device",
+    "how": "Chrome row \"Connected 12 s ago\"; when stale, Open Chrome."
+   }
+  },
+  {
+   "id": "N.chrome-extension-guide",
+   "title": "Add the Chrome/Edge extension",
+   "platforms": "W L",
+   "where": {
+    "screen": "pair-sheet",
+    "how": "Browser tab: Open extensions page (address copied), Open the extension folder, paste the one-time code."
+   }
+  },
+  {
+   "id": "N.window-modes-linux",
+   "title": "Float and Dock (layer-shell)",
+   "platforms": "L",
+   "where": {
+    "screen": "dock",
+    "how": "Same Float / Dock layout as on Windows (Linux docks as a side panel)."
+   }
+  },
+  {
+   "id": "N.window-modes-windows",
+   "title": "Placement, dock to edge, hide",
+   "platforms": "W",
+   "where": {
+    "screen": "dock",
+    "how": "Window menu: Dock right / Float / Hide; size and position are remembered."
+   }
+  },
+  {
+   "id": "N.single-instance-linux",
+   "title": "Single instance (Linux)",
+   "platforms": "L",
+   "where": {
+    "screen": "win-desktop",
+    "how": "Click the launcher again: the running window toggles instead of a second copy opening."
+   }
+  },
+  {
+   "id": "N.single-instance-windows",
+   "title": "Single instance (Windows)",
+   "platforms": "W",
+   "where": {
+    "screen": "win-desktop",
+    "how": "Click the Start shortcut while Cindro runs: the existing window comes forward."
+   }
+  },
+  {
+   "id": "N.global-hotkey",
+   "title": "Global hotkey",
+   "platforms": "W L",
+   "where": {
+    "screen": "summon-bar",
+    "how": "Press Win+Space (sim button): the summon bar appears over any app; Change shortcut offers Ctrl+Alt+J."
+   }
+  },
+  {
+   "id": "N.tray-icon",
+   "title": "Tray icon",
+   "platforms": "W",
+   "where": {
+    "screen": "win-tray-menu",
+    "how": "Hover the tray icon for the top activity line; right-click for the menu."
+   }
+  },
+  {
+   "id": "N.desktop-notifications",
+   "title": "Desktop notifications",
+   "platforms": "W L",
+   "where": {
+    "screen": "win-toast",
+    "how": "Unfocus Cindro and let Forge finish: \"Forge finished: build fixed\" toast; approvals and consent asks also toast."
+   }
+  },
+  {
+   "id": "N.scheduled-reminders",
+   "title": "Scheduled reminders",
+   "platforms": "W L",
+   "where": {
+    "screen": "win-toast",
+    "how": "Sunday reminder \"Water the plants\" shows once and never repeats."
+   }
+  },
+  {
+   "id": "N.takeover-driving-overlay",
+   "title": "\"Cindro is using your computer\" overlay",
+   "platforms": "W L",
+   "where": {
+    "screen": "driving-overlay",
+    "how": "Approve Pilot's real-screen ask: the pill \"Pilot is using your computer · Esc to stop\" and glowing cursor appear; press Esc."
+   }
+  },
+  {
+   "id": "N.agent-pointer-stream",
+   "title": "Agent cursor",
+   "platforms": "W L",
+   "where": {
+    "screen": "stage-computer",
+    "how": "The bot's glowing cursor moves and ripples on each click."
+   }
+  },
+  {
+   "id": "N.driving-demo",
+   "title": "Driving demo cursor (developer only)",
+   "platforms": "W L",
+   "where": {
+    "screen": "driving-overlay",
+    "how": "Toolbar \"Demo cursor\" plays the cursor path on its own (a developer preview, not product UI)."
+   }
+  },
+  {
+   "id": "N.agent-desktop-mirror",
+   "title": "In-chat peek and Computer view",
+   "platforms": "W L",
+   "where": {
+    "screen": "chat-coworker",
+    "how": "The small live peek inside Pilot's chat; Open big grows it into Stage."
+   }
+  },
+  {
+   "id": "N.bot-desktop-streams",
+   "title": "Per-bot thumbnails and big view",
+   "platforms": "W L",
+   "where": {
+    "screen": "bot-panel",
+    "how": "Computer thumbnail in the panel head (slow refresh) that grows into the live big view."
+   }
+  },
+  {
+   "id": "N.coworker-session",
+   "title": "Start a co-worker on its own desktop",
+   "platforms": "W L",
+   "where": {
+    "screen": "chat-coworker",
+    "how": "Start a co-worker: pick brain and model; it works on its own desktop; Stop."
+   }
+  },
+  {
+   "id": "N.in-app-browser",
+   "title": "Watch and drive the agent's browser",
+   "platforms": "W L",
+   "where": {
+    "screen": "stage-browser",
+    "how": "Watch Scout's browser; go back, reload, open a new tab, click a link."
+   }
+  },
+  {
+   "id": "N.personal-desktop-control",
+   "title": "Take the controls of a bot desktop",
+   "platforms": "W L",
+   "where": {
+    "screen": "stage-computer",
+    "how": "Take the controls: your clicks and keys go to Pilot's desktop; open an app from Apps."
+   }
+  },
+  {
+   "id": "N.voice-dictation",
+   "title": "Mic dictation into the composer",
+   "platforms": "W L",
+   "where": {
+    "screen": "chat",
+    "how": "Press the mic in the composer, speak, text appears; the mic is hidden when \"No mic\" is toggled."
+   }
+  },
+  {
+   "id": "N.voice-mode-handsfree",
+   "title": "Voice orb",
+   "platforms": "W L",
+   "where": {
+    "screen": "voice",
+    "how": "Hands-free on desktop: it stops listening while thinking or speaking; pick the output device."
+   }
+  },
+  {
+   "id": "N.speak-replies",
+   "title": "Speak replies",
+   "platforms": "W L",
+   "where": {
+    "screen": "chat",
+    "how": "Press Read aloud on two replies quickly: they play one after the other, never overlapping."
+   }
+  },
+  {
+   "id": "N.voice-clone-library",
+   "title": "Voice clone library",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-voice",
+    "how": "Record about 20 s or pick a file to make \"Sam's voice\", preview it, set default."
+   }
+  },
+  {
+   "id": "N.clipboard-image-paste",
+   "title": "Clipboard image paste",
+   "platforms": "W L",
+   "where": {
+    "screen": "chat",
+    "how": "Paste an image (sim button): it becomes a chip; with a text-only brain you see \"Can't see images · Switch\"."
+   }
+  },
+  {
+   "id": "N.clipboard-copy",
+   "title": "Clipboard copy",
+   "platforms": "W L",
+   "where": {
+    "screen": "stage-code",
+    "how": "Copy output in the terminal; Copy on any message shows \"Copied\"."
+   }
+  },
+  {
+   "id": "N.system-stats",
+   "title": "CPU/RAM/net/GPU",
+   "platforms": "W L",
+   "where": {
+    "screen": "home",
+    "how": "Switch to Detailed: CPU, RAM, network and GPU meters refresh live."
+   }
+  },
+  {
+   "id": "N.reduced-motion",
+   "title": "Follow the OS",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-you",
+    "how": "Turn Reduce motion on (or follow the system): faces stop looping, cards fade instead of moving."
+   }
+  },
+  {
+   "id": "N.offline-outbox",
+   "title": "Offline outbox",
+   "platforms": "W L",
+   "where": {
+    "screen": "connection-banner",
+    "how": "Offline sends show \"2 waiting to send\" in the title; they go out in order on reconnect."
+   }
+  },
+  {
+   "id": "N.chat-sessions",
+   "title": "Chat sessions",
+   "platforms": "W L",
+   "where": {
+    "screen": "chat",
+    "how": "Composer mode pill: Chat · Plan · Build · Co-worker; \"Start as\" a custom agent; choose a folder for this chat."
+   }
+  },
+  {
+   "id": "N.approvals-and-questions",
+   "title": "Approvals and questions",
+   "platforms": "W L",
+   "where": {
+    "screen": "inbox-needs-you",
+    "how": "A card Forge withdrew turns grey \"Forge withdrew this\"; questions answered on the phone vanish here."
+   }
+  },
+  {
+   "id": "N.lock-gate-security",
+   "title": "App unlock, STOP, Off switches, passwords",
+   "platforms": "W L",
+   "where": {
+    "screen": "lock-gate",
+    "how": "Type a password into the secure field: dots only, and the chat says \"Password used (not shown)\"."
+   }
+  },
+  {
+   "id": "N.widgets-canvas",
+   "title": "Live cards canvas, saved cards, home order",
+   "platforms": "W L",
+   "where": {
+    "screen": "home",
+    "how": "Saved Live cards on Home; drag to reorder; the order is kept."
+   }
+  },
+  {
+   "id": "N.widget-popout",
+   "title": "Pop a card out into its own window",
+   "platforms": "W L",
+   "where": {
+    "screen": "popout-card",
+    "how": "Pop out the package-tracking card: a small always-on-top window."
+   }
+  },
+  {
+   "id": "N.bot-folder-sync",
+   "title": "Two-way folder sync per bot",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-folders",
+    "how": "Forge's ~/Cindro/Forge syncs every 30 s; a conflict keeps both \"budget (laptop).xlsx\"."
+   }
+  },
+  {
+   "id": "N.coding-provider-local",
+   "title": "Coding agents on this laptop",
+   "platforms": "L (W through Sharing)",
+   "where": {
+    "screen": "set-devices",
+    "how": "On this laptop: Install Claude Code streams progress lines, then Sign in."
+   }
+  },
+  {
+   "id": "N.google-oauth-loopback",
+   "title": "Google sign-in through the browser",
+   "platforms": "W L",
+   "where": {
+    "screen": "browser-signin",
+    "how": "Connect Google: the browser step shows the consent, Cindro waits (5 min), then \"Connected\"."
+   }
+  },
+  {
+   "id": "N.github-app-connect",
+   "title": "Connect a GitHub app",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-accounts",
+    "how": "GitHub > Use a GitHub app: pick the .pem key file (sim file picker), \"Connected as cindro-bot\"."
+   }
+  },
+  {
+   "id": "N.auto-update",
+   "title": "Auto update",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-updates",
+    "how": "Update ready → Restart now → \"Updated to 1.4.3\"."
+   }
+  },
+  {
+   "id": "N.autostart-and-launcher",
+   "title": "Autostart and launcher",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-you",
+    "how": "Start with Windows on/off."
+   }
+  },
+  {
+   "id": "N.launch-flags-and-diagnostics",
+   "title": "Launch flags and diagnostics",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-updates",
+    "how": "Detailed > Diagnostics: run a self-test, take a screenshot, copy the UI log."
+   }
+  },
+  {
+   "id": "N.devices-and-pairing",
+   "title": "Devices and pairing",
+   "platforms": "W L",
+   "where": {
+    "screen": "pair-sheet",
+    "how": "Add a phone: QR + code + 5:00 ring; Get a new code at 0; ticks when the phone joins."
+   }
+  },
+  {
+   "id": "N.rpc-settings-and-catalog",
+   "title": "Settings and catalog panels",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-tools",
+    "how": "Each brain's own Tool connections list (Claude Code's, Codex's) and the Add-on catalog in one place."
+   }
+  },
+  {
+   "id": "N.rpc-team-jobs-ops",
+   "title": "Team, tasks and operations panels",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-bots",
+    "how": "Detailed: bot-to-bot threads and resource holds (\"Forge holds thinkpad desktop · Release\")."
+   }
+  },
+  {
+   "id": "P.one-chat-per-bot",
+   "title": "One chat per bot",
+   "platforms": "W L A",
+   "where": {
+    "screen": "bots",
+    "how": "Tap Forge: its one chat opens; its tasks are cards inside it, never separate chats."
+   }
+  },
+  {
+   "id": "P.bots-nav-pinning",
+   "title": "Nav and pinned bots",
+   "platforms": "W L A",
+   "where": {
+    "screen": "home",
+    "how": "Nav Home · Bots · Inbox · Search · Settings (phone: Home · Bots · Inbox · More); pin Scout and its face joins the nav."
+   }
+  },
+  {
+   "id": "P.simple-detailed",
+   "title": "Simple and Detailed",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat",
+    "how": "Switch Simple ↔ Detailed in the chat header: asides, tool rows and step details appear; the scroll stays where it was."
+   }
+  },
+  {
+   "id": "P.activity-status-line",
+   "title": "Live activity line",
+   "platforms": "W L A",
+   "where": {
+    "screen": "bots",
+    "how": "Every row's line follows one ladder: Needs your OK > On a call > coding step > step > Starting > Thinking > Done; \"Still working · 0:45\"."
+   }
+  },
+  {
+   "id": "P.reply-chips",
+   "title": "Reply chips",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat",
+    "how": "Tap \"Thursday works\" under Cindro's last message: the chip becomes your bubble."
+   }
+  },
+  {
+   "id": "P.copy-button",
+   "title": "Copy button",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat",
+    "how": "Copy on a long reply: the screen shows a \"showing the first part\" notice, Copy takes it all."
+   }
+  },
+  {
+   "id": "P.question-cards",
+   "title": "Question cards",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat",
+    "how": "Answer \"Which day works for the offsite?\" with an option or your own words; answering late says \"Already answered\"."
+   }
+  },
+  {
+   "id": "P.approval-fingerprint",
+   "title": "Approval fingerprint",
+   "platforms": "W L A",
+   "where": {
+    "screen": "approval-sheet",
+    "how": "Approve on the PC: the button turns into \"Waiting for your phone\"; Use recovery PIN (3 tries, then a 30-minute lock)."
+   }
+  },
+  {
+   "id": "P.job-cards-stop",
+   "title": "Task cards and Stop",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat-coding",
+    "how": "Stop on the task card → \"Stopping…\" → grey \"Stopped\"; Stop in the status line stops every task in the chat."
+   }
+  },
+  {
+   "id": "P.talk-while-working",
+   "title": "Talk while working",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat-coding",
+    "how": "While Forge works, Send reads Queue and shows \"Will send after this step\"; \"On it\" appears within 3 s."
+   }
+  },
+  {
+   "id": "P.thinking-indicator",
+   "title": "Thinking indicator",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat",
+    "how": "A turn shows \"Thinking… 4s\" collapsed, then \"Thought for 6s\"."
+   }
+  },
+  {
+   "id": "P.chat-history-windowed",
+   "title": "Chat history windowed",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat",
+    "how": "Scroll up: Load earlier; the model chip says \"GPT-5 · fell back from Claude: weekly limit\"."
+   }
+  },
+  {
+   "id": "P.secure-key-cards",
+   "title": "Secure key cards",
+   "platforms": "W L A",
+   "where": {
+    "screen": "setup-chat",
+    "how": "Pick API key: a lock card with one masked field and \"Goes straight to Cindro's vault. I never see it.\"; paste a key into the composer and it is caught."
+   }
+  },
+  {
+   "id": "P.first-chat-setup",
+   "title": "First chat setup",
+   "platforms": "W L A",
+   "where": {
+    "screen": "setup-chat",
+    "how": "Run setup end to end: progress dots fill, Later cards collect in Finish setup, it ends with \"You're set\"."
+   }
+  },
+  {
+   "id": "P.setup-card-kinds",
+   "title": "Setup card kinds",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat",
+    "how": "Type \"set up my phone\" in any chat: the ghost chip \"↵ Open phone setup card\" brings the pair card back; a worker card says \"From Forge's task: Fix the build\"."
+   }
+  },
+  {
+   "id": "P.pick-brain-signin",
+   "title": "Pick a brain and sign in",
+   "platforms": "W L A",
+   "where": {
+    "screen": "setup-chat",
+    "how": "Choose ChatGPT / Codex: the code in big mono, Copy and open, 15:00 ring, Show me an error → exact error + one fix, then \"Signed in · ChatGPT\"."
+   }
+  },
+  {
+   "id": "P.connector-cards",
+   "title": "Connector cards",
+   "platforms": "W L A",
+   "where": {
+    "screen": "setup-chat",
+    "how": "The Google card: read on, write \"asks first\", mail watch and save-drafts toggles; Later grants nothing."
+   }
+  },
+  {
+   "id": "P.no-dead-ends",
+   "title": "No dead ends",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat-coding",
+    "how": "Toolbar \"Laptop not ready\": a checklist card names each missing step with an in-place fix (Install, Turn on sharing, Give Forge access)."
+   }
+  },
+  {
+   "id": "P.boot-sequence",
+   "title": "Boot sequence",
+   "platforms": "W L A",
+   "where": {
+    "screen": "wake",
+    "how": "Restart the app: the wake plays; Skip; under reduced motion it is a short fade."
+   }
+  },
+  {
+   "id": "P.bot-faces",
+   "title": "Bot faces",
+   "platforms": "W L A",
+   "where": {
+    "screen": "bots",
+    "how": "Faces show only real states (working, thinking, talking, waiting for approval, paused, offline, done) with a text label; tap one for a trick."
+   }
+  },
+  {
+   "id": "P.bot-studio",
+   "title": "Bot studio",
+   "platforms": "W L A",
+   "where": {
+    "screen": "bot-studio",
+    "how": "Change Forge's body to star, colour to orange, personality to Dry & funny; the preview cycles idle → thinking → happy."
+   }
+  },
+  {
+   "id": "P.bot-panel",
+   "title": "Bot panel",
+   "platforms": "W L A",
+   "where": {
+    "screen": "bot-panel",
+    "how": "Open Atlas's panel: head with Pin, tabs Activity / Tasks / Library."
+   }
+  },
+  {
+   "id": "P.big-views",
+   "title": "Big views",
+   "platforms": "W L A",
+   "where": {
+    "screen": "stage-code",
+    "how": "Stage tabs Computer · App · Code · Browser · Canvas · Replay; Esc (or back) closes."
+   }
+  },
+  {
+   "id": "P.coding-workers",
+   "title": "Coding workers",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat-coding",
+    "how": "The coding card \"Claude Code · cindro · thinkpad · no window\", live chip, last 3 lines, \"1/2 running\", modes plan / ask / edit / full."
+   }
+  },
+  {
+   "id": "P.per-bot-models",
+   "title": "Per bot models",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-bot-brains",
+    "how": "Forge: Chat = GPT-5 mini, Work = Claude Code, Phone = Mistral; set a fallback; Use default; Test."
+   }
+  },
+  {
+   "id": "P.home-dashboard",
+   "title": "Home dashboard",
+   "platforms": "W L A",
+   "where": {
+    "screen": "home",
+    "how": "Home: executive face, greeting, \"3 things need you\", Needs you, Handled, apps, brief, bots, devices."
+   }
+  },
+  {
+   "id": "P.devices-lending",
+   "title": "Devices and what bots may use",
+   "platforms": "W L",
+   "where": {
+    "screen": "connect",
+    "how": "On a client PC: Find my server, enter the code, choose what bots may use; the title shows latency and device dots."
+   }
+  },
+  {
+   "id": "P.phone-pair-setup",
+   "title": "Phone pair setup",
+   "platforms": "A",
+   "where": {
+    "screen": "phone-setup",
+    "how": "Walk the 5 steps with Later; finishing ticks the PC's pair card."
+   }
+  },
+  {
+   "id": "P.phone-calls",
+   "title": "Phone calls",
+   "platforms": "W L A",
+   "where": {
+    "screen": "call",
+    "how": "Call a bot (ext 100), \"Call me\", approve Echo's call request, \"On a call · 1:42\", live transcript, call card after hang-up."
+   }
+  },
+  {
+   "id": "P.proactive-chief",
+   "title": "Proactive chief",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-chief",
+    "how": "Add VIP Dana Ruiz, set alert levels, add a standing order (fingerprint), pause the chief of staff."
+   }
+  },
+  {
+   "id": "P.inbox-capture",
+   "title": "Inbox capture",
+   "platforms": "W L A",
+   "where": {
+    "screen": "inbox-messages",
+    "how": "Captures filter: a screenshot shared from the phone \"Sent to Scout\" with what was pulled out; drop a PDF on the window to capture it."
+   }
+  },
+  {
+   "id": "P.global-search",
+   "title": "Global search",
+   "platforms": "W L A",
+   "where": {
+    "screen": "lens",
+    "how": "Ctrl K: search \"monitor\" → chats, memories, a skill, a task; footer says which sources were searched."
+   }
+  },
+  {
+   "id": "P.settings-grok",
+   "title": "Six-section Settings with Ask Cindro instead",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-you",
+    "how": "Six sections; every panel ends with Ask Cindro instead, which opens Cindro's chat with the question typed in."
+   }
+  },
+  {
+   "id": "P.security-permissions",
+   "title": "Security permissions",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-permissions",
+    "how": "Overview first (\"No recovery PIN · Set one\"), mode picker, plain rules, per-bot mode, stages (raising asks for a fingerprint)."
+   }
+  },
+  {
+   "id": "P.emergency-stop",
+   "title": "Emergency stop",
+   "platforms": "W L A",
+   "where": {
+    "screen": "stop-everything",
+    "how": "Hold STOP 600 ms: ring fills, \"This will:\" line, everything pauses; red banner \"Resume on your phone\"."
+   }
+  },
+  {
+   "id": "P.memory-ui",
+   "title": "Memory screens",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-memory",
+    "how": "Search memories, edit and pin one, see its source, context usage and compactions, dreaming settings, sharing."
+   }
+  },
+  {
+   "id": "P.skill-studio",
+   "title": "Skill studio",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-skills",
+    "how": "Open pr-triage: Markdown preview, edit, history and roll back, assign to Forge, activate."
+   }
+  },
+  {
+   "id": "P.bot-apps",
+   "title": "Bot apps",
+   "platforms": "W L A",
+   "where": {
+    "screen": "stage-app",
+    "how": "Open Scout's Monitor tracker in a sandbox; Atlas shows \"hasn't built its app yet\"."
+   }
+  },
+  {
+   "id": "P.watch-takeover",
+   "title": "Watch takeover",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat-coworker",
+    "how": "The execution label \"On Pilot's own desktop\" changes to \"On your real screen\" after you approve; banner and glowing cursor follow."
+   }
+  },
+  {
+   "id": "P.files-sync",
+   "title": "Files sync",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-folders",
+    "how": "See each bot's synced folder and conflicts; on the phone browse authorised files."
+   }
+  },
+  {
+   "id": "P.modes",
+   "title": "Modes",
+   "platforms": "W L A",
+   "where": {
+    "screen": "mode-chip",
+    "how": "Click \"Focus until 3:10 pm → Free\": reason, switch now; end it and see \"3 things waited for you\"."
+   }
+  },
+  {
+   "id": "P.voice",
+   "title": "Voice",
+   "platforms": "W L A",
+   "where": {
+    "screen": "voice",
+    "how": "Push to talk, per-bot voices, Win+Space to voice; approvals always need a tap (voice never approves)."
+   }
+  },
+  {
+   "id": "P.notifications",
+   "title": "Notifications",
+   "platforms": "W L A",
+   "where": {
+    "screen": "win-toast",
+    "how": "Stop a running task: no \"Task done\" toast arrives; a finished one does."
+   }
+  },
+  {
+   "id": "P.offline-state",
+   "title": "Offline state",
+   "platforms": "W L A",
+   "where": {
+    "screen": "home",
+    "how": "Toolbar Offline: a banner, blocks marked \"From 3 min ago\", and the outbox count."
+   }
+  },
+  {
+   "id": "P.phone-tools",
+   "title": "Phone tools",
+   "platforms": "A",
+   "where": {
+    "screen": "set-this-device",
+    "how": "On the phone: torch, battery, volume, timers, apps, location, share, dial, notifications, files, screen capture each off / ask / on, with OS permission state."
+   }
+  },
+  {
+   "id": "P.usage-backups",
+   "title": "Usage, limits and backups",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-usage",
+    "how": "Limits and resets (reported vs estimated), budgets and fallbacks, last backup and restore test."
+   }
+  },
+  {
+   "id": "P.design-tokens",
+   "title": "Design tokens and fonts",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-you",
+    "how": "Dark / Light / Follow system: the whole app re-colours from one token set (the five looks share the same screens)."
+   }
+  },
+  {
+   "id": "P.proxmox-fleet",
+   "title": "Proxmox fleet",
+   "platforms": "W L",
+   "where": {
+    "screen": "set-remote-machines",
+    "how": "Proxmox tab: report, VM questions with option pills and free text (also in Inbox), pinged rules, scout progress, VM profiles."
+   }
+  },
+  {
+   "id": "M.agent-phone-inapp-calls",
+   "title": "In-app calls with bots (ext 100)",
+   "platforms": "A W L",
+   "where": {
+    "screen": "an-incoming-call",
+    "how": "Echo calls you in the app: full-screen incoming call (also on the lock screen); Accept and talk, or Decline."
+   }
+  },
+  {
+   "id": "M.call-screening-live",
+   "title": "Live screening with Take over / End",
+   "platforms": "A W L",
+   "where": {
+    "screen": "call-screening",
+    "how": "An unknown number calls: Echo screens it with a live transcript; Take over or End."
+   }
+  },
+  {
+   "id": "M.phone-inbox-messages",
+   "title": "Bot-to-user phone messages",
+   "platforms": "A W L",
+   "where": {
+    "screen": "inbox-messages",
+    "how": "Echo's message \"Dentist moved you to Thu 4 pm\" with a priority badge and OK / Call them buttons."
+   }
+  },
+  {
+   "id": "M.war-room-conference",
+   "title": "Red alert, group chat, conference",
+   "platforms": "A W L",
+   "where": {
+    "screen": "war-room",
+    "how": "Red alert (confirm sheet first), group chat with all bots, conference roster."
+   }
+  },
+  {
+   "id": "M.sms-agent-device-sms",
+   "title": "Sms agent device sms",
+   "platforms": "A",
+   "where": {
+    "screen": "an-sms",
+    "how": "Let Echo send texts: a bot-sent text appears \"Sent by Echo\"; a failed one shows the reason."
+   }
+  },
+  {
+   "id": "M.relay-puck-mode",
+   "title": "Bluetooth relay puck",
+   "platforms": "A",
+   "where": {
+    "screen": "set-phone-calls",
+    "how": "Bluetooth relay puck: on, \"Connected · echo cancelling\"."
+   }
+  },
+  {
+   "id": "M.call-voice-profiles",
+   "title": "Call voice profiles",
+   "platforms": "A W L",
+   "where": {
+    "screen": "set-voice",
+    "how": "Call voices tab: pick a voice and speed for each phone line, play a sample."
+   }
+  },
+  {
+   "id": "M.session-replay",
+   "title": "Replay",
+   "platforms": "W L A",
+   "where": {
+    "screen": "stage-replay",
+    "how": "Replay Forge's fix: play at 2×, step, scrub."
+   }
+  },
+  {
+   "id": "M.subagent-tree",
+   "title": "Subagent tree",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat-coding",
+    "how": "Tap \"✦ 2\" on Forge's chat: two helpers; open one with a breadcrumb back."
+   }
+  },
+  {
+   "id": "M.slash-palette-quick-switcher",
+   "title": "Slash palette quick switcher",
+   "platforms": "W L A",
+   "where": {
+    "screen": "slash-menu",
+    "how": "Type / in a composer: commands, skills, bots, brains; Ctrl K opens Search."
+   }
+  },
+  {
+   "id": "M.live-todo-plan-card",
+   "title": "Live todo plan card",
+   "platforms": "W L A",
+   "where": {
+    "screen": "chat-plan",
+    "how": "The to-do card ticks steps as Forge works; the plan card to approve."
+   }
+  },
+  {
+   "id": "M.workflows",
+   "title": "Workflows",
+   "platforms": "W L A",
+   "where": {
+    "screen": "set-routines",
+    "how": "Scout's \"Watch monitor prices\" with a webhook trigger: URL and token shown once with Copy."
+   }
+  },
+  {
+   "id": "M.manifest-custom-pages",
+   "title": "Manifest custom pages",
+   "platforms": "W L A",
+   "where": {
+    "screen": "custom-page",
+    "how": "A \"Homelab\" page added by Core appears in the nav; its commands are the only buttons."
+   }
+  }
+ ],
+ "data": {
+  "user": {
+   "name": "Sam",
+   "timeZone": "America/Chicago",
+   "now": "Monday 14 December, 10:42 am"
+  },
+  "core": {
+   "name": "cindro-core",
+   "host": "WORK-PC (this Windows PC, standalone)",
+   "version": "0.32.0",
+   "appVersion": "1.4.2",
+   "clientModeExample": "Streaming from cindro-core · 23 ms (on thinkpad)"
+  },
+  "bots": [
+   {
+    "id": "cindro",
+    "name": "Cindro",
+    "executive": true,
+    "color": "#f4f4f5",
+    "body": "blob",
+    "personality": "calm",
+    "role": "Your executive: runs the team",
+    "state": "idle",
+    "activity": "Ready",
+    "brain": "ChatGPT (GPT-5)",
+    "pinned": true
+   },
+   {
+    "id": "forge",
+    "name": "Forge",
+    "color": "#ff9f1c",
+    "body": "star",
+    "personality": "zippy",
+    "role": "Code and pull requests",
+    "state": "working",
+    "activity": "Running tests · 1:12",
+    "brain": "Claude Code on thinkpad",
+    "pinned": true
+   },
+   {
+    "id": "atlas",
+    "name": "Atlas",
+    "color": "#3b82f6",
+    "body": "drop",
+    "personality": "steady",
+    "role": "Inbox and calendar",
+    "state": "approval",
+    "activity": "Needs your OK: send an email to Dana",
+    "brain": "ChatGPT (GPT-5 mini)",
+    "pinned": true
+   },
+   {
+    "id": "echo",
+    "name": "Echo",
+    "color": "#f472b6",
+    "body": "flower",
+    "personality": "bouncy",
+    "role": "Phone calls and texts",
+    "state": "talking",
+    "activity": "On a call with Dr. Lee's office · 1:42",
+    "brain": "Mistral (phone)",
+    "pinned": false
+   },
+   {
+    "id": "pilot",
+    "name": "Pilot",
+    "color": "#2dd4bf",
+    "body": "cloud",
+    "personality": "curious",
+    "role": "This PC and its apps",
+    "state": "sleeping",
+    "activity": "Paused · Off switch on",
+    "brain": "ChatGPT (computer use)",
+    "pinned": false
+   },
+   {
+    "id": "scout",
+    "name": "Scout",
+    "color": "#22c55e",
+    "body": "clover",
+    "personality": "shy",
+    "role": "Research",
+    "state": "blocked",
+    "activity": "Asked you: 27 or 32 inch?",
+    "brain": "Claude (Sonnet)",
+    "pinned": false
+   },
+   {
+    "id": "ledger",
+    "name": "Ledger",
+    "color": "#a855f7",
+    "body": "circle",
+    "personality": "dramatic",
+    "role": "Bills and receipts",
+    "state": "offline",
+    "activity": "Archived",
+    "archived": true
+   }
+  ],
+  "faceStates": [
+   "idle",
+   "listening",
+   "thinking",
+   "talking",
+   "working",
+   "happy",
+   "surprised",
+   "blocked",
+   "alert",
+   "sleeping",
+   "offline",
+   "approval",
+   "using_tool"
+  ],
+  "faceStateLabels": {
+   "idle": "Idle",
+   "listening": "Listening",
+   "thinking": "Thinking",
+   "talking": "Talking",
+   "working": "Working",
+   "happy": "Done",
+   "surprised": "Surprised",
+   "blocked": "Needs you",
+   "alert": "Urgent",
+   "sleeping": "Paused",
+   "offline": "Offline",
+   "approval": "Waiting for approval",
+   "using_tool": "Using a tool"
+  },
+  "jobs": [
+   {
+    "bot": "forge",
+    "title": "Fix the failing build in cindro",
+    "kind": "coding",
+    "agent": "Claude Code",
+    "repo": "cindro",
+    "device": "thinkpad",
+    "step": "Running tests",
+    "elapsed": "1:12",
+    "state": "running",
+    "tail": [
+     "PASS core/session.test.ts",
+     "FAIL core/outbox.test.ts › keeps order",
+     "Re-running 1 failed test…"
+    ]
+   },
+   {
+    "bot": "forge",
+    "title": "Review pull request #212",
+    "kind": "coding",
+    "agent": "Codex",
+    "repo": "dotfiles",
+    "device": "WORK-PC",
+    "state": "queued"
+   },
+   {
+    "bot": "atlas",
+    "title": "Reply to Dana about Friday's offsite",
+    "state": "needs-ok"
+   },
+   {
+    "bot": "scout",
+    "title": "Compare budget 4K monitors",
+    "step": "Reading 6 reviews",
+    "elapsed": "4:05",
+    "state": "needs-input"
+   },
+   {
+    "bot": "pilot",
+    "title": "Tidy the Downloads folder",
+    "state": "done",
+    "result": "Moved 48 files into 6 folders"
+   },
+   {
+    "bot": "echo",
+    "title": "Reschedule the dental cleaning",
+    "state": "on-call",
+    "elapsed": "1:42"
+   }
+  ],
+  "approvals": [
+   {
+    "bot": "atlas",
+    "action": "Send an email to Dana Ruiz",
+    "why": "You asked me to confirm Friday",
+    "rule": "Sending email always asks",
+    "risk": "low",
+    "ifApprove": "Atlas sends 1 email to Dana. Only this once.",
+    "scopes": [
+     "Once",
+     "For this task",
+     "Always for this"
+    ]
+   },
+   {
+    "bot": "forge",
+    "action": "Push 3 commits to cindro",
+    "why": "The fix passed all tests",
+    "rule": "Pushing code asks",
+    "risk": "medium",
+    "ifApprove": "Forge pushes to the fix-outbox branch, not main.",
+    "scopes": [
+     "Once",
+     "For this task"
+    ]
+   },
+   {
+    "bot": "echo",
+    "action": "Call Dr. Lee's office",
+    "why": "To move your cleaning",
+    "rule": "Bot calls ask (quiet hours, 3 per hour)",
+    "risk": "low",
+    "scopes": [
+     "Once"
+    ]
+   },
+   {
+    "bot": "pilot",
+    "action": "Use your real screen to type in Notepad",
+    "why": "You asked for a shopping list in Notepad",
+    "rule": "Real screen always asks",
+    "risk": "high",
+    "securityClass": true,
+    "scopes": [
+     "Once"
+    ]
+   }
+  ],
+  "questions": [
+   {
+    "bot": "scout",
+    "text": "Which size do you want?",
+    "options": [
+     "27 inch",
+     "32 inch",
+     "Either",
+     "Show me both"
+    ]
+   },
+   {
+    "bot": "cindro",
+    "text": "Which day works for the offsite?",
+    "options": [
+     "Thursday",
+     "Friday",
+     "Next week"
+    ]
+   },
+   {
+    "source": "Proxmox · pve-1",
+    "text": "vm-104 (media) disk is 92% full. Grow it or clean up?",
+    "options": [
+     "Grow by 50 GB",
+     "Clean up old downloads",
+     "Ignore for now"
+    ]
+   }
+  ],
+  "inbox": {
+   "emails": [
+    {
+     "from": "Dana Ruiz",
+     "subject": "Friday offsite: room is booked",
+     "bot": "atlas",
+     "vip": true
+    },
+    {
+     "from": "Chase",
+     "subject": "Your statement is ready",
+     "bot": "atlas"
+    },
+    {
+     "from": "GitHub",
+     "subject": "CI failed on cindro main",
+     "bot": "forge",
+     "urgent": true
+    }
+   ],
+   "texts": [
+    {
+     "from": "Mom",
+     "text": "Call me when you're free"
+    },
+    {
+     "from": "Echo",
+     "text": "Dentist moved you to Thu 4 pm. OK?",
+     "priority": "high",
+     "replies": [
+      "OK",
+      "Call them"
+     ]
+    },
+    {
+     "from": "Pharmacy",
+     "text": "Your prescription is ready"
+    }
+   ],
+   "missedCalls": [
+    {
+     "from": "Unknown (555) 013-8842",
+     "note": "Echo screened it: car warranty"
+    },
+    {
+     "from": "Dr. Lee's office",
+     "note": "Left a voicemail · transcript"
+    }
+   ],
+   "captures": [
+    {
+     "from": "Phone share",
+     "what": "Screenshot of a monitor deal",
+     "to": "scout",
+     "status": "Sent to Scout",
+     "extracted": "Dell S2722QC · $279"
+    },
+    {
+     "from": "Dropped on PC",
+     "what": "receipt-hardware-store.pdf",
+     "to": "atlas",
+     "status": "Filed in Drive"
+    }
+   ],
+   "reviews": [
+    {
+     "bot": "scout",
+     "kind": "memory",
+     "text": "You prefer 27-inch screens"
+    },
+    {
+     "bot": "forge",
+     "kind": "skill",
+     "text": "New skill: pr-triage"
+    }
+   ],
+   "brief": {
+    "title": "Morning brief",
+    "items": [
+     "3 events today; next is Dentist at 3:30 pm",
+     "Dana confirmed Friday's offsite",
+     "Package from B&H arrives today"
+    ]
+   }
+  },
+  "routines": [
+   {
+    "name": "Morning brief",
+    "when": "Weekdays 7:30 am",
+    "bot": "cindro",
+    "next": "in 20 h 48 m"
+   },
+   {
+    "name": "Check open pull requests",
+    "when": "Every 2 hours",
+    "bot": "forge",
+    "next": "in 1 h 18 m"
+   },
+   {
+    "name": "Inbox sweep",
+    "when": "9 am, 1 pm, 5 pm",
+    "bot": "atlas",
+    "next": "in 2 h 18 m"
+   },
+   {
+    "name": "Watch monitor prices",
+    "when": "Daily · only report if it changed · webhook",
+    "bot": "scout",
+    "next": "in 6 h"
+   },
+   {
+    "name": "Water the plants",
+    "when": "Sundays 10:00 am (check-in)",
+    "bot": "cindro",
+    "next": "in 6 d"
+   }
+  ],
+  "modes": [
+   {
+    "name": "Focus",
+    "active": true,
+    "until": "3:10 pm",
+    "next": "Free",
+    "reason": "From your calendar: Deep work"
+   },
+   {
+    "name": "Work",
+    "when": "Weekdays 9-5"
+   },
+   {
+    "name": "Driving",
+    "when": "Phone says you are driving"
+   },
+   {
+    "name": "Sleep",
+    "when": "11 pm - 7 am"
+   }
+  ],
+  "memories": [
+   {
+    "text": "Sam likes short answers",
+    "bot": "shared",
+    "pinned": true
+   },
+   {
+    "text": "Mock trial practice is Tuesdays at 4 pm",
+    "bot": "shared"
+   },
+   {
+    "text": "Dentist is Dr. Lee (555) 014-2290",
+    "bot": "echo"
+   },
+   {
+    "text": "The cindro repo lives on thinkpad in ~/code/cindro",
+    "bot": "forge"
+   },
+   {
+    "text": "Dana Ruiz is Sam's manager",
+    "bot": "atlas"
+   }
+  ],
+  "skills": [
+   {
+    "name": "weekly-review",
+    "bots": [
+     "cindro"
+    ],
+    "origin": "built in"
+   },
+   {
+    "name": "pr-triage",
+    "bots": [
+     "forge"
+    ],
+    "origin": "made by Forge",
+    "version": 3
+   },
+   {
+    "name": "receipt-filing",
+    "bots": [
+     "atlas"
+    ],
+    "origin": "you"
+   },
+   {
+    "name": "trip-planner",
+    "bots": [
+     "scout"
+    ],
+    "origin": "Add-on"
+   }
+  ],
+  "commands": [
+   "/standup",
+   "/tidy",
+   "/plan",
+   "/build",
+   "/coworker",
+   "/brain",
+   "/stop"
+  ],
+  "accounts": [
+   {
+    "name": "Google",
+    "status": "Connected",
+    "parts": [
+     "Gmail",
+     "Calendar",
+     "Drive"
+    ],
+    "bots": [
+     "atlas",
+     "cindro"
+    ]
+   },
+   {
+    "name": "GitHub",
+    "status": "Connected as sam-k",
+    "bots": [
+     "forge"
+    ]
+   },
+   {
+    "name": "Canvas",
+    "status": "Not connected"
+   }
+  ],
+  "toolConnections": [
+   "Computer use (built in)",
+   "Remote machines",
+   "Files",
+   "Home Assistant"
+  ],
+  "addons": [
+   {
+    "name": "Spotify",
+    "installed": true
+   },
+   {
+    "name": "Notion",
+    "installed": false
+   },
+   {
+    "name": "Weather",
+    "installed": true
+   }
+  ],
+  "devices": [
+   {
+    "name": "WORK-PC",
+    "kind": "Windows PC",
+    "note": "This PC · Core runs here",
+    "status": "online"
+   },
+   {
+    "name": "thinkpad",
+    "kind": "Linux laptop",
+    "status": "online",
+    "latency": "23 ms",
+    "coding": {
+     "Claude Code": "Installed & signed in",
+     "Codex": "Installed · Sign in",
+     "Cursor": "Not installed"
+    },
+    "sharing": true
+   },
+   {
+    "name": "Pixel 8",
+    "kind": "Android phone",
+    "status": "online",
+    "battery": "81%",
+    "approvals": "Fingerprint"
+   },
+   {
+    "name": "build-box",
+    "kind": "Remote machine (Ubuntu)",
+    "status": "online"
+   }
+  ],
+  "proxmox": {
+   "host": "pve-1",
+   "vms": [
+    "vm-101 home-assistant",
+    "vm-104 media (disk 92%)",
+    "vm-110 ci-runner"
+   ]
+  },
+  "call": {
+   "bot": "echo",
+   "with": "Dr. Lee's office",
+   "elapsed": "1:42",
+   "transcript": [
+    "Echo: Hi, I'm calling for Sam to move a cleaning.",
+    "Office: Sure, we have Thursday at 4.",
+    "Echo: Thursday at 4 works, thank you."
+   ]
+  },
+  "vault": [
+   {
+    "name": "OpenAI key",
+    "tail": "a3f"
+   },
+   {
+    "name": "Phone line key",
+    "tail": "9c2"
+   },
+   {
+    "name": "Mistral key",
+    "tail": "71d"
+   },
+   {
+    "name": "GitHub token",
+    "tail": "k2p"
+   }
+  ],
+  "signIns": [
+   {
+    "name": "ChatGPT",
+    "plan": "Plus",
+    "status": "Signed in"
+   },
+   {
+    "name": "Claude",
+    "plan": "Max",
+    "status": "Signed in"
+   }
+  ],
+  "usage": [
+   {
+    "name": "ChatGPT Plus",
+    "used": "62% of 5-hour limit",
+    "resets": "in 2 h 14 m",
+    "source": "reported"
+   },
+   {
+    "name": "Claude Max",
+    "used": "38% of weekly",
+    "source": "estimated"
+   }
+  ],
+  "security": {
+   "offSwitches": [
+    {
+     "target": "Pilot",
+     "on": true
+    }
+   ],
+   "restorePoints": [
+    "Today 9:00 am",
+    "Yesterday 6:12 pm"
+   ],
+   "activityRecord": [
+    "10:41 Atlas asked to send an email (waiting)",
+    "10:30 Forge ran tests on thinkpad",
+    "10:02 Pilot was paused by an Off switch",
+    "09:58 You approved: Forge push (once, by phone)"
+   ],
+   "houseRules": [
+    "Never spend money without asking",
+    "Never email anyone new without asking",
+    "Keep work and personal accounts apart"
+   ]
+  },
+  "liveCards": [
+   "Package from B&H · Out for delivery",
+   "cindro CI · 1 failing",
+   "Weather · 4°C, snow at 3 pm",
+   "Forge to-do · 4 of 6"
+  ],
+  "apps": [
+   {
+    "bot": "scout",
+    "name": "Monitor tracker"
+   },
+   {
+    "bot": "forge",
+    "name": "PR board"
+   },
+   {
+    "bot": "atlas",
+    "name": null
+   }
+  ],
+  "voices": [
+   "Nova · bright",
+   "Ember · warm",
+   "Sage · calm",
+   "Sam's voice (clone)"
+  ],
+  "setupDetect": {
+   "found": [
+    "Codex: installed, signed in to ChatGPT",
+    "Claude Code: installed, signed in",
+    "Tailscale: on · this PC is WORK-PC",
+    "GitHub: signed in on this PC"
+   ],
+   "fresh": [
+    "Codex: not installed",
+    "Claude Code: not installed",
+    "Tailscale: not found",
+    "GitHub: not signed in"
+   ],
+   "deviceCode": "KD4R-9QX2",
+   "pairCode": "482 913"
+  },
+  "notes": "One shared sample world for all five prototypes. Monday 14 December, 10:42 am; Sam is in Focus mode until 3:10 pm. Core runs on this Windows PC (WORK-PC); the Linux laptop thinkpad runs coding agents; the Pixel 8 is paired with fingerprint approvals; build-box is a remote machine and pve-1 a Proxmox server. Six active bots (Cindro, Forge, Atlas, Echo, Pilot, Scout) plus archived Ledger, each in a different real face state. Three things need Sam (Atlas email OK, Scout size question, Pilot real-screen ask). Echo is on a live call. Forge is running a coding task. The prototype toolbar (marked once as a simulation) switches platform (Windows / Android), Simple / Detailed, online / reconnecting / unreachable, STOP, lock, and fires events (new approval, incoming call, reminder, file offer, laptop offline, server key changed). All user-typed text is escaped."
+ }
+}
