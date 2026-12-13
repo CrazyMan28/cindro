@@ -563,7 +563,12 @@ Item {
         chatModel.append({ "kind":"message","role":"user","text":"Refactor the auth module and add tests.","callId":"","toolName":"","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"message","role":"assistant","text":"On it. I'll inspect the current auth flow, extract the token logic into a service, then add coverage. Starting with a quick scan.","callId":"","toolName":"","approvalId":"","risk":"","ok":true,"streaming":false })
         // the unified tool row the live path builds (label from the daemon's ToolLabeler)
+        // (I4) Detailed mode reads each as a sentence from desktop/qml/ToolWords.js.
+        chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\n  \"shell\": \"powershell\",\n  \"command\": \"Get-ChildItem C:\\\\Users\\\\me\\\\src\"\n}", o: "    Directory: C:\\Users\\me\\src\n\nMode  LastWriteTime  Name\nd----  12/13/2026     auth", d: true, l: "Listing the project folder", s: "cindro_gateway" }),"callId":"c0","toolName":"mcp__cindro_gateway__office_pc__shell_run","approvalId":"","risk":"","ok":true,"streaming":false })
+        chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"app\":\"chrome\"}", o: "Chrome is open on the agent desktop.", d: true, l: "Opening an app" }),"callId":"c3","toolName":"computer_use__app_launch","approvalId":"","risk":"","ok":true,"streaming":false })
+        chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"file_path\":\"/home/me/src/README.md\"}", o: "# Auth service\nIssues and verifies session tokens.", d: true, l: "Reading a file" }),"callId":"c4","toolName":"Read","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"cmd\":\"rg -n 'token' src/auth\"}", o: "src/auth/login.ts:42  const token = sign(user)\nsrc/auth/mw.ts:11   verify(token)", d: true, l: "Searching the code" }),"callId":"c1","toolName":"shell","approvalId":"","risk":"","ok":true,"streaming":false })
+        chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"text\":\"Token logic now lives in src/auth/token.ts\"}", o: "ok", d: true, l: "" }),"callId":"c5","toolName":"mcp__cindro__notes_append","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"tool","role":"tool","text":JSON.stringify({ i: "{\"path\":\"src/auth/token.ts\"}", o: "", d: false, l: "Editing src/auth/token.ts" }),"callId":"c2","toolName":"write_file","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"diff","role":"tool","text":"--- a/src/auth/token.ts\n+++ b/src/auth/token.ts\n+export function sign(user) {\n+  return jwt(user, KEY)\n-  // old inline impl\n }","callId":"","toolName":"src/auth/token.ts","approvalId":"","risk":"","ok":true,"streaming":false })
         chatModel.append({ "kind":"approval","role":"system","text":"Run the test suite with network access enabled?","callId":"","toolName":"","approvalId":"a1","risk":"medium","ok":true,"streaming":false })
@@ -1346,7 +1351,8 @@ Item {
         // "Request Changes" option labels independently in both this file and
         // ChatDelegate.qml; a single explicit tag from the source of truth is
         // more robust against a future relabeling.
-        function onAgentQuestion(id, question, options, kind) {
+        // `title` is the job a worker's or helper's card is for ("For <job>").
+        function onAgentQuestion(id, question, options, kind, title) {
             // Idempotent: a re-surfaced daemon question (reconnect, history reload)
             // must not stack a second card.
             for (var qi = 0; qi < chatModel.count; qi++) {
@@ -1357,7 +1363,7 @@ Item {
             chatModel.append({
                 "kind": "question", "role": "system",
                 "text": JSON.stringify({ "q": question, "options": options || [],
-                                         "kind": kind || "" }),
+                                         "kind": kind || "", "for": title || "" }),
                 "callId": "", "toolName": "", "approvalId": id, "risk": "", "ok": true,
                 "streaming": false
             })

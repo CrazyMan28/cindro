@@ -6,6 +6,8 @@
 
 #include "jarvis/ApiBrain.h"
 #include "jarvis/Brain.h"
+#include "jarvis/ClaudeBrain.h"
+#include "jarvis/CliResolve.h"
 #include "jarvis/Config.h"
 #include "jarvis/ControlTokens.h"
 #include "jarvis/PolicyEngine.h"
@@ -979,6 +981,7 @@ void ControlServer::runProfileTest(const QString &provider, const QString &model
              << QStringLiteral("--ignore-user-config") << QStringLiteral("--sandbox") << QStringLiteral("read-only");
         if (!model.isEmpty())
             args << QStringLiteral("-m") << model;
+        args << prompt;
     } else {
         const bool server = provider == QStringLiteral("server_claude");
         if (server != m_config.isServer()) {
@@ -993,13 +996,8 @@ void ControlServer::runProfileTest(const QString &provider, const QString &model
         program = launch.program;
         env.insert(QStringLiteral("CLAUDE_CONFIG_DIR"),
                    launch.configDir.isEmpty() ? m_settings.claudeConfigDir() : launch.configDir);
-        args << QStringLiteral("-p") << QStringLiteral("--output-format") << QStringLiteral("text")
-             << QStringLiteral("--strict-mcp-config") << QStringLiteral("--mcp-config")
-             << QStringLiteral("{\"mcpServers\":{}}") << QStringLiteral("--tools") << QString();
-        if (!model.isEmpty())
-            args << QStringLiteral("--model") << model;
+        args = ClaudeBrain::profileTestArgs(model, prompt);
     }
-    args << prompt;
     auto *proc = new QProcess(this);
     proc->setProcessEnvironment(env);
     auto *timer = new QTimer(proc);
@@ -1017,6 +1015,9 @@ void ControlServer::runProfileTest(const QString &provider, const QString &model
             proc->deleteLater();
         }
     });
+    // On Windows an npm install is a `claude.cmd` / `codex.cmd` shim that
+    // CreateProcess can't start on its own; real turns go through this too.
+    jarvis::resolveCliLaunch(program, args);
     proc->start(program, args);
     proc->closeWriteChannel();
     timer->start(90000);
@@ -1219,7 +1220,14 @@ Response ControlServer::dispatchIntel(const Request &req)
         const QString provider = str(p, "provider");
         if (!ProfileStore::providers().contains(provider))
             return fail(QStringLiteral("bad_request"), QStringLiteral("Unknown model provider"));
-        runProfileTest(provider, str(p, "model"));
+        // The model name reaches the CLI's argv and, on Windows, a cmd.exe shim
+        // (resolveCliLaunch), so only plain model ids are accepted.
+        static const QRegularExpression modelName(
+            QRegularExpression::anchoredPattern(QStringLiteral("[a-zA-Z0-9_.:/][a-zA-Z0-9_.:/-]{0,127}")));
+        const QString model = str(p, "model");
+        if (!model.isEmpty() && !modelName.match(model).hasMatch())
+            return fail(QStringLiteral("bad_request"), QStringLiteral("That is not a model name"));
+        runProfileTest(provider, model);
         return ok(QJsonObject{{QStringLiteral("state"), QStringLiteral("testing")}});
     }
     if (m == QStringLiteral("models.capabilities")) {

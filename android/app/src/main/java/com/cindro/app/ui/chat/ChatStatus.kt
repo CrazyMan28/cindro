@@ -249,6 +249,9 @@ fun proactiveSourceLabel(fields: JsonObject): String {
     return if (who.isEmpty()) source else "$source · $who"
 }
 
+/** "For <job>" on a job worker's or helper's question or approval card; null without a job. */
+fun forJobLabel(title: String): String? = title.trim().takeIf { it.isNotEmpty() }?.let { "For $it" }
+
 /**
  * An ask_user question card (talker or job worker) as `question.asked` / `question.list`
  * carry it. [jobId] is empty when the talker itself asked. Answered with `question.answer`.

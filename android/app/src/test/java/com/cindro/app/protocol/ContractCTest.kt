@@ -118,6 +118,9 @@ class ContractCTest {
         assertEquals(Tier.ACTION, JarvisRepository.tierOf("voice.stt"))
         assertEquals(Tier.ACTION, JarvisRepository.tierOf("voice.tts"))
         assertEquals(Tier.ACTION, JarvisRepository.tierOf("input.event"))
+        // Installing / signing in a coding agent asks for your OK on its approval card.
+        assertEquals(Tier.ACTION, JarvisRepository.tierOf("coding.install"))
+        assertEquals(Tier.ACTION, JarvisRepository.tierOf("coding.login"))
         // biometric
         assertEquals(Tier.BIOMETRIC, JarvisRepository.tierOf("settings.set"))
         assertEquals(Tier.BIOMETRIC, JarvisRepository.tierOf("mcp.add"))

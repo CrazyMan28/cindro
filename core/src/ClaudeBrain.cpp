@@ -160,6 +160,22 @@ QString ClaudeBrain::writeSystemPromptFile(const QString &text)
     return path;
 }
 
+QStringList ClaudeBrain::profileTestArgs(const QString &model, const QString &prompt)
+{
+    QStringList args;
+    args << QStringLiteral("-p") << QStringLiteral("--output-format=text")
+         << QStringLiteral("--strict-mcp-config")
+         // Every flag is one token. --mcp-config and --tools are variadic: in the
+         // two-token form, whichever came last would read the prompt as one more
+         // value (a bare `--tools ""` with no --model after it refused to run).
+         << QStringLiteral("--mcp-config={\"mcpServers\":{}}")
+         << QStringLiteral("--tools=");
+    if (!model.isEmpty())
+        args << QStringLiteral("--model=") + model;
+    args << prompt;
+    return args;
+}
+
 QStringList ClaudeBrain::buildArgs(const QString &prompt, const QStringList &images)
 {
     QStringList args;
@@ -553,18 +569,50 @@ void ClaudeBrain::drainBuffer(bool flushIncomplete)
     }
 }
 
+QString ClaudeBrain::exitMessage(int exitCode, QProcess::ExitStatus status, bool posix)
+{
+    // On Linux, Qt reports a signal death as CrashExit with exitCode = the
+    // signal. A wrapper that waits for the CLI (bubblewrap for scoped workers,
+    // the cindro-core guard, a shell) reports it as a normal exit of 128 + N.
+    // Windows has neither: its CrashExit codes (0xF291 for kill()) and exit
+    // codes are never signal numbers.
+    int signal = 0;
+    if (posix && status == QProcess::CrashExit && exitCode >= 1 && exitCode <= 64)
+        signal = exitCode;
+    else if (posix && status == QProcess::NormalExit && exitCode > 128 && exitCode <= 128 + 64)
+        signal = exitCode - 128;
+    const QString check = QStringLiteral("If it keeps happening, ask whoever set up that computer to check that "
+                                         "claude --version runs there");
+    if (signal <= 0) {
+        if (status == QProcess::CrashExit)
+            return QStringLiteral("Claude crashed. Try again. ") + check + QLatin1Char('.');
+        return QStringLiteral("Claude stopped with an error (code %1). Try again.").arg(exitCode);
+    }
+    const QString number = QString::number(signal);
+    switch (signal) {
+    case 1:  // SIGHUP
+    case 2:  // SIGINT
+    case 15: // SIGTERM (Stop sends this first)
+        return QStringLiteral("Claude was stopped (signal %1) before it finished.").arg(number);
+    case 9: // SIGKILL: Stop's last resort, or the kernel's out-of-memory killer
+        return QStringLiteral("Claude was stopped (signal 9) before it finished. If you didn't stop it, "
+                              "the computer may have run out of memory: close other work and try again.");
+    default:
+        break;
+    }
+    // A crash in the CLI or its runtime: typically a build the CPU can't run,
+    // or a file missing from a scoped worker's sandbox.
+    return QStringLiteral("Claude crashed (signal %1). Claude Code may not work on this computer, or something "
+                          "it needs is missing. Try again. ").arg(number) +
+        check + QStringLiteral(" (on Cindro Core: /opt/cindro/bin/claude-guard --self-test).");
+}
+
 void ClaudeBrain::onFinished(int exitCode, QProcess::ExitStatus status)
 {
     drainBuffer(/*flushIncomplete=*/true);
 
-    if (status == QProcess::CrashExit) {
-        emitEvent(NormalizedBrainEvent::error(
-            QStringLiteral("claude crashed (exit ") + QString::number(exitCode) +
-            QStringLiteral(")")));
-    } else if (exitCode != 0 && !m_sawFinal) {
-        emitEvent(NormalizedBrainEvent::error(
-            QStringLiteral("claude exited with code ") + QString::number(exitCode)));
-    }
+    if (status == QProcess::CrashExit || (exitCode != 0 && !m_sawFinal))
+        emitEvent(NormalizedBrainEvent::error(exitMessage(exitCode, status)));
 
     // Guarantee a terminal final even if the stream ended without a result line.
     if (!m_sawFinal)

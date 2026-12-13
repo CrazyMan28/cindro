@@ -709,6 +709,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(workspace_process_test PRIVATE jarvis-core)
     add_test(NAME workspace_process_test COMMAND workspace_process_test)
     set_tests_properties(workspace_process_test PROPERTIES SKIP_RETURN_CODE 77)
+    # I4: a CLI killed by a signal (bwrap reports 128 + N) reads as a plain sentence.
+    add_executable(claude_crash_message_test tests/claude_crash_message_test.cpp)
+    target_link_libraries(claude_crash_message_test PRIVATE jarvis-core Qt6::Core)
+    add_test(NAME claude_crash_message_test COMMAND claude_crash_message_test)
 endif()
 
 
