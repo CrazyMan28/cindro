@@ -19,16 +19,21 @@ export interface Message {
   message_id?: string;
 }
 
+/** The tool call in flight. Core sends call_id, name, args and server only: no plain phrase. */
 export interface ToolNow {
   name: string;
-  label?: string;
-  status?: string;
+  /** When this app heard the call (its own clock). */
+  since: number;
+  /** For start_job: the title the bot gave the job (`args.title`). */
+  title?: string;
 }
 
 export interface SessionView {
   messages: Message[];
   /** The highest seq seen; -1 before any (Core's seqs start at 0). */
   lastSeq: number;
+  // Liveness times are this app's receipt times (`Input.at`), never Core's ts: one clock, so a
+  // skewed Core cannot fake silence. Core's ts stays on messages for display.
   working: boolean;
   thinking: boolean;
   streaming: string;
@@ -53,6 +58,8 @@ export interface Job extends Obj {
   question?: string;
   /** When this app last heard about the job (its own clock). */
   seenAt: number;
+  /** When this app heard the job enter its current state (its own clock): the work's start. */
+  since: number;
 }
 
 export interface Approval extends Obj {
@@ -155,9 +162,9 @@ function toMessage(ev: Obj, seq: number | undefined, ts: number | undefined): Me
  * messages array is already a private copy and is appended in place (a long replay stays
  * linear); otherwise it is copied. Returns false when the event changes nothing.
  */
-function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined, ownMessages: boolean): boolean {
+function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined, at: number, ownMessages: boolean): boolean {
   if (seq !== undefined) next.lastSeq = seq;
-  if (ts !== undefined) next.lastEventAt = ts;
+  next.lastEventAt = at;
   switch (str(ev.kind)) {
     case "turn_started":
       next.working = true;
@@ -166,7 +173,7 @@ function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: num
       delete next.tool;
       delete next.error;
       delete next.finishedAt;
-      if (ts !== undefined) next.turnStartedAt = ts;
+      next.turnStartedAt = at;
       return true;
     case "thinking":
       next.working = true;
@@ -188,11 +195,9 @@ function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: num
     case "tool_call": {
       next.working = true;
       next.thinking = false;
-      const tool: ToolNow = { name: str(ev.name) ?? "" };
-      const label = str(ev.label);
-      const status = str(ev.status);
-      if (label) tool.label = label;
-      if (status) tool.status = status;
+      const tool: ToolNow = { name: str(ev.name) ?? "", since: at };
+      const title = tool.name === "start_job" && isObj(ev.args) ? str(ev.args.title) : undefined;
+      if (title) tool.title = title;
       next.tool = tool;
       return true;
     }
@@ -201,7 +206,7 @@ function applyEvent(next: SessionView, ev: Obj, seq: number | undefined, ts: num
       return true;
     case "final":
       endTurn(next);
-      if (ts !== undefined) next.finishedAt = ts;
+      next.finishedAt = at;
       return true;
     case "error":
       endTurn(next);
@@ -220,17 +225,17 @@ function endTurn(next: SessionView): void {
 }
 
 /** One live brain event into one session. Returns the same object when nothing changed. */
-function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined): SessionView {
+function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined, at: number): SessionView {
   if (seq !== undefined && seq <= s.lastSeq) return s;
   const next: SessionView = { ...s };
-  return applyEvent(next, ev, seq, ts, false) ? next : s;
+  return applyEvent(next, ev, seq, ts, at, false) ? next : s;
 }
 
 function sessionEvent(st: AppState, d: Obj, at: number): AppState {
   const sid = str(d.session_id);
   if (!sid || !isObj(d.ev)) return st;
   const cur = st.sessions[sid] ?? emptySession();
-  const next = sessionStep(cur, d.ev, num(d.seq), num(d.ts) ?? at);
+  const next = sessionStep(cur, d.ev, num(d.seq), num(d.ts), at);
   return next === cur ? st : slice(st, "sessions", put(st.sessions, sid, next));
 }
 
@@ -275,7 +280,7 @@ function sessionHistory(st: AppState, params: unknown, result: unknown, at: numb
   for (const r of rows) {
     if (r.seq !== undefined) histLast = Math.max(histLast, r.seq);
     if (r.seq === undefined || r.seq <= next.lastSeq) continue;
-    applyEvent(next, r.ev, r.seq, r.ts ?? at, true);
+    applyEvent(next, r.ev, r.seq, r.ts, at, true);
   }
 
   const state = str(sess.state);
@@ -318,7 +323,7 @@ function botsList(st: AppState, result: unknown): AppState {
 
 const JOB_STATES: ReadonlySet<string> = new Set(["queued", "running", "needs_input", "done", "failed", "cancelled"]);
 
-function toJob(d: unknown, at: number): Job | undefined {
+function toJob(d: unknown, at: number, prev?: Job): Job | undefined {
   if (!isObj(d)) return undefined;
   const id = str(d.id);
   const state = str(d.state);
@@ -332,6 +337,7 @@ function toJob(d: unknown, at: number): Job | undefined {
     status: str(d.status) ?? "",
     active: typeof d.active === "boolean" ? d.active : state === "queued" || state === "running" || state === "needs_input",
     seenAt: at,
+    since: prev?.state === state ? prev.since : at,
   };
 }
 
@@ -409,7 +415,7 @@ function jobsList(st: AppState, params: unknown, result: unknown, at: number): A
   const activeOnly = isObj(params) && params.active_only === true;
   const incoming = new Map<string, Job>();
   for (const j of listOf(result, "jobs")) {
-    const job = toJob(j, at);
+    const job = toJob(j, at, isObj(j) ? st.jobs[str(j.id) ?? ""] : undefined);
     if (job) incoming.set(job.id, job);
   }
   // No session: exactly Core's activeJobs(). A session: its latest jobs (or its active ones).
@@ -479,7 +485,7 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
     case "session.event":
       return sessionEvent(st, d, at);
     case "job.changed": {
-      const job = toJob(d, at);
+      const job = toJob(d, at, st.jobs[str(d.id) ?? ""]);
       return job ? slice(st, "jobs", put(st.jobs, job.id, job)) : st;
     }
     case "approval.requested": {

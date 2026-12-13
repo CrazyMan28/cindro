@@ -3,10 +3,12 @@
  * highest rung wins:
  *   needs-OK > call > coding event > worker step > start_job label > thinking > done > idle.
  * When a working rung has been silent for 30 s it reads "Still working · m:ss", timed from
- * when that work started.
+ * when that work started. Every time here is this app's clock (receipt times), never Core's.
+ * Core's tool_call has no plain phrase, so a tool call in a turn reads "Thinking"; a start_job
+ * call is the Starting rung.
  */
 import { activity as copy } from "../../copy/strings";
-import { approvalLive, type AppState, type Job, type SessionView } from "../ingest";
+import { approvalLive, type AppState, type SessionView } from "../ingest";
 
 export const STILL_WORKING_MS = 30_000;
 
@@ -16,8 +18,10 @@ export type ActivityKind =
 export interface Activity {
   kind: ActivityKind;
   text: string;
-  /** For still_working: when the work started (ms). */
+  /** For the working rungs: when the work started (ms, this app's clock). */
   since?: number;
+  /** For starting: the job's title (the ghost job card's heading). */
+  title?: string;
 }
 
 const IDLE: Activity = Object.freeze({ kind: "idle", text: "" });
@@ -30,12 +34,19 @@ export function elapsed(ms: number): string {
 const byTime = <T extends { seenAt: number }>(a: T, b: T) => a.seenAt - b.seenAt;
 
 /** A working rung, unless it has gone quiet for too long. */
-function working(kind: ActivityKind, text: string, heardAt: number, since: number, now: number): Activity {
-  if (now - heardAt < STILL_WORKING_MS) return { kind, text };
-  return { kind: "still_working", text: copy.stillWorking(elapsed(now - since)), since };
+function working(kind: ActivityKind, text: string, heardAt: number, since: number, now: number, title?: string): Activity {
+  if (now - heardAt >= STILL_WORKING_MS) return { kind: "still_working", text: copy.stillWorking(elapsed(now - since)), since };
+  const a: Activity = { kind, text, since };
+  if (title !== undefined) a.title = title;
+  return a;
 }
 
-const jobSince = (j: Job) => (typeof j.started === "number" && j.started > 0 ? j.started : j.seenAt);
+const TIMED: ReadonlySet<ActivityKind> = new Set(["starting", "step", "coding"]);
+
+/** The line as shown: a timed rung gets " · m:ss" since its work started (DESIGN 10.5). */
+export function formatActivity(a: Activity, now: number): string {
+  return a.since !== undefined && TIMED.has(a.kind) ? copy.timed(a.text, elapsed(now - a.since)) : a.text;
+}
 
 export function selectActivity(st: AppState, botId: string, now: number): Activity {
   const sids = new Set(Object.entries(st.sessionBots).filter(([, b]) => b === botId).map(([s]) => s));
@@ -56,19 +67,22 @@ export function selectActivity(st: AppState, botId: string, now: number): Activi
 
   // 3–5. Work.
   const coding = jobs.filter((j) => j.state === "running" && typeof j.agent === "string" && j.agent !== "").at(-1);
-  if (coding) return working("coding", coding.status || coding.title, coding.seenAt, jobSince(coding), now);
+  if (coding) return working("coding", coding.status || coding.title, coding.seenAt, coding.since, now);
   const step = jobs.filter((j) => j.state === "running").at(-1);
-  if (step) return working("step", step.status || step.title, step.seenAt, jobSince(step), now);
+  if (step) return working("step", step.status || step.title, step.seenAt, step.since, now);
+
+  // 5. A job being started: queued in Core, or the bot's start_job call still in flight.
+  const sessions = [...sids].map((s) => st.sessions[s]).filter((s): s is SessionView => s !== undefined);
   const queued = jobs.find((j) => j.state === "queued");
-  if (queued) return { kind: "starting", text: queued.title };
+  if (queued) return working("starting", copy.starting, queued.seenAt, queued.since, now, queued.title);
+  const starting = sessions.find((s) => s.working && s.tool?.name === "start_job");
+  if (starting?.tool) return working("starting", copy.starting, starting.lastEventAt ?? starting.tool.since, starting.tool.since, now, starting.tool.title);
 
   // 6–7. The bot's own turn.
-  const sessions = [...sids].map((s) => st.sessions[s]).filter((s): s is SessionView => s !== undefined);
   const turn = sessions.find((s) => s.working);
   if (turn) {
-    const text = turn.tool?.status || turn.tool?.label || copy.thinking;
     const heard = turn.lastEventAt ?? now;
-    return working("thinking", text, heard, turn.turnStartedAt ?? heard, now);
+    return working("thinking", copy.thinking, heard, turn.turnStartedAt ?? heard, now);
   }
   if (sessions.some((s) => s.finishedAt !== undefined)) return { kind: "done", text: copy.done };
   return IDLE;

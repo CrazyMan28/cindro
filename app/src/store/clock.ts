@@ -74,10 +74,10 @@ export function createClock(env: ClockEnv): Clock {
   };
 }
 
-/** The browser's clock. */
+/** The browser's clock. Wall-clock ms: the same source as the store's receipt times. */
 export function browserClock(): Clock {
   return createClock({
-    now: () => performance.timeOrigin + performance.now(),
+    now: () => Date.now(),
     raf: (fn) => requestAnimationFrame(fn),
     caf: (h) => { cancelAnimationFrame(h); },
     setInterval: (fn, ms) => window.setInterval(fn, ms),

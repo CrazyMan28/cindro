@@ -16,7 +16,7 @@ const state = (...inputs: Input[]): AppState => [bots, ...inputs].reduce(ingest,
 
 describe("selectActivity ladder", () => {
   const T = 10_000;
-  const rungs: [string, Input[], { kind: string; text?: string }][] = [
+  const rungs: [string, Input[], { kind: string; text?: string; title?: string; since?: number }][] = [
     ["nothing known is idle", [], { kind: "idle" }],
     ["a finished turn is done", [se(1, { kind: "turn_started" }, T), se(2, { kind: "final" }, T)], { kind: "done" }],
     ["a turn that is thinking", [se(1, { kind: "turn_started" }, T), se(2, { kind: "thinking", text: "hmm" }, T)], { kind: "thinking", text: "Thinking" }],
