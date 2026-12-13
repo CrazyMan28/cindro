@@ -43,7 +43,7 @@ export function AskBar({ floating }: { floating: boolean }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setOpen(true);
       }

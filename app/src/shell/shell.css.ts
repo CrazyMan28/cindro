@@ -442,3 +442,15 @@ export const tileHint = style({ fontSize: vars.type.small.size, color: vars.colo
 export const sheetTitle = style([h1, { fontSize: vars.type.title.size }]);
 
 export const sidePanel = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, padding: `${vars.space.s8} ${vars.space.s6}` });
+
+/** Text only screen readers get. */
+export const srOnly = style({
+  position: "absolute",
+  width: vars.size.hairline,
+  height: vars.size.hairline,
+  overflow: "hidden",
+  clipPath: "inset(50%)",
+  whiteSpace: "nowrap",
+});
+
+export const pillText = style({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });

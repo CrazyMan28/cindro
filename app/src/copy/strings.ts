@@ -54,6 +54,8 @@ export const shell = {
   connecting: "Connecting…",
   reconnecting: "Reconnecting…",
   reconnectingIn: (s: number) => `Reconnecting in ${String(s)} s`,
+  /** The phone strip's shorter line. */
+  reconnectingShort: (s: number) => `Reconnecting · ${String(s)} s`,
   waiting: (n: number) => ` · ${String(n)} waiting`,
   retryNow: "Retry now",
   keyRefused: "Key not accepted",
@@ -65,7 +67,7 @@ export const shell = {
   stopped: "Stopped everything",
   stopFailed: "Couldn't stop. Try again.",
   side: { title: "Now", empty: "Live work and what each bot is doing show up here." },
-  working: (n: number) => (n === 1 ? "1 bot working" : `${String(n)} bots working`),
+  working: (n: number) => (n === 1 ? "1 task running" : `${String(n)} tasks running`),
   sheetTiles: {
     you: { title: "You", hint: "Name, voice, theme, quiet hours" },
     connected: { title: "Connected", hint: "Accounts, tools, devices, phone" },

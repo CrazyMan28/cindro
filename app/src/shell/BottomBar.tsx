@@ -13,7 +13,7 @@ export function CompactStrip() {
   return (
     <header className={s.strip} data-region="strip">
       <CindroFace compact />
-      <LivePill />
+      <LivePill compact />
       <div className={s.spacer} />
       <StopButton />
     </header>
