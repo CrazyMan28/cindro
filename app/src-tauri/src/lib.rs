@@ -16,8 +16,6 @@ use std::sync::Arc;
 use tauri::utils::assets::AssetKey;
 use tauri::Manager;
 
-pub const APP_COMMANDS: [&str; 4] = ["link_connect", "link_call", "link_close", "launch_flags"];
-
 /// The flag that makes the binary check itself and exit without opening a window.
 pub const SELFTEST_FLAG: &str = "--selftest";
 
@@ -108,11 +106,42 @@ pub fn selftest() -> Result<SelftestReport, String> {
     })
 }
 
-/// Runs `--selftest` and returns the process exit code (0 on success).
+/// One ping to this machine's Cindro Core (N.daemon-connect-local): its config dir, port and
+/// admin key, then the first reply. Any reply, even an error, proves Core took the key.
+pub async fn core_reachable(timeout: std::time::Duration) -> bool {
+    let vars = std::env::vars().collect();
+    let Ok(resolved) = config::resolve(&vars, cfg!(windows)) else {
+        return false;
+    };
+    let Ok(Ok((conn, _events))) = tokio::time::timeout(
+        timeout,
+        link::control::ControlConn::connect(&resolved.url()),
+    )
+    .await
+    else {
+        return false;
+    };
+    let ok = matches!(
+        conn.call("ping", serde_json::json!({}), Some(timeout))
+            .await,
+        Ok(_) | Err(link::control::CallError::Core { .. })
+    );
+    conn.close().await;
+    ok
+}
+
+/// Runs `--selftest` and returns the process exit code: 0 when the bundled config checks out,
+/// whether or not Cindro Core answers (the line ends `core=connected` or `core=unreachable`).
 pub fn run_selftest() -> i32 {
     match selftest() {
         Ok(report) => {
-            println!("{}", report.summary());
+            let core =
+                tauri::async_runtime::block_on(core_reachable(std::time::Duration::from_secs(5)));
+            println!(
+                "{} core={}",
+                report.summary(),
+                if core { "connected" } else { "unreachable" }
+            );
             0
         }
         Err(err) => {
@@ -125,9 +154,12 @@ pub fn run_selftest() -> i32 {
 /// Starts the app. On Android this is the mobile entry point.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    builder(desktop::launch_flags::UiFlags::default())
-        .setup(|app| {
+    let hub = desktop::Hub::new(std::env::temp_dir(), false);
+    builder(desktop::launch_flags::UiFlags::default(), Arc::clone(&hub))
+        .setup(move |app| {
             manage_link(app);
+            let host = Arc::new(desktop::TauriHost(app.handle().clone()));
+            hub.attach(host, desktop::single_instance::Command::Present);
             Ok(())
         })
         .run(context())
@@ -144,19 +176,95 @@ fn manage_link(app: &mut tauri::App<tauri::Wry>) {
     ));
 }
 
-fn builder(flags: desktop::launch_flags::UiFlags) -> tauri::Builder<tauri::Wry> {
+/// The app's own commands. Each one is also in `generate_handler!` below, in build.rs's
+/// AppManifest and granted in capabilities/main.json (tests/capabilities.rs keeps them in step).
+pub const APP_COMMANDS: [&str; 5] = [
+    "link_connect",
+    "link_call",
+    "link_close",
+    "launch_flags",
+    "instance_ready",
+];
+
+fn builder(
+    flags: desktop::launch_flags::UiFlags,
+    hub: Arc<desktop::Hub>,
+) -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .manage(flags)
+        .manage(hub)
         .invoke_handler(tauri::generate_handler![
             link::tauri_cmds::link_connect,
             link::tauri_cmds::link_call,
             link::tauri_cmds::link_close,
-            desktop::launch_flags
+            desktop::launch_flags,
+            desktop::instance_ready
         ])
 }
 
 /// Exit code for a command line the app can't use (EX_USAGE).
 pub const EXIT_USAGE: i32 = 64;
+
+/// How a launch ends up with the single-instance lock.
+#[cfg(desktop)]
+enum Lock {
+    /// This process is the instance (`None`: running without the lock, Linux only).
+    Run(Option<desktop::single_instance::Serving>),
+    /// It forwarded to the running instance, or failed: exit with this code.
+    Exit(i32),
+}
+
+/// Takes the lock and starts serving at once, or forwards `first` to the running instance.
+/// An instance that quits between the two is taken over (up to three tries).
+#[cfg(desktop)]
+fn take_the_lock(
+    endpoint: &desktop::single_instance::Endpoint,
+    first: &desktop::single_instance::Command,
+    hub: &Arc<desktop::Hub>,
+) -> Lock {
+    use desktop::single_instance::{self as si, Acquired, Reply};
+    use tauri::async_runtime::block_on;
+
+    const TRIES: usize = 3;
+    for attempt in 1..=TRIES {
+        match block_on(si::acquire(endpoint)) {
+            Ok(Acquired::Primary(listener)) => {
+                let hub = Arc::clone(hub);
+                let handler: si::Handler = Arc::new(move |cmd| hub.handle(cmd));
+                // Serve now: a launch that comes before Tauri is up waits in the hub.
+                return Lock::Run(Some(block_on(async move { listener.serve(handler) })));
+            }
+            Ok(Acquired::AlreadyRunning) => match block_on(si::forward(endpoint, first)) {
+                Ok(Reply::Ok) => return Lock::Exit(0),
+                Ok(Reply::Invalid) => {
+                    eprintln!(
+                        "cindro-sidebar: the running app refused {}",
+                        first.to_line().trim()
+                    );
+                    return Lock::Exit(2);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && attempt < TRIES => {}
+                Err(e) => {
+                    eprintln!("cindro-sidebar: the running app did not answer: {e}");
+                    return Lock::Exit(2);
+                }
+            },
+            // Windows exits like the Qt shell; Linux runs without the lock (a later launch
+            // may then open a second window).
+            Err(e) if cfg!(windows) => {
+                eprintln!("cindro-sidebar: could not open the desktop instance lock: {e}");
+                return Lock::Exit(2);
+            }
+            Err(e) => {
+                eprintln!(
+                    "cindro-sidebar: single-instance lock unavailable, running without it: {e}"
+                );
+                return Lock::Run(None);
+            }
+        }
+    }
+    Lock::Exit(2)
+}
 
 /// The desktop entry point: parses the flags, keeps one instance per user and runs the app.
 /// Returns the process exit code for runs that end without opening a window.
@@ -166,15 +274,23 @@ where
     I: IntoIterator<Item = S>,
     S: Into<String>,
 {
-    use desktop::single_instance::{self as si, Acquired, Reply};
+    use desktop::launch_flags::{parse, USAGE};
+    use desktop::single_instance as si;
 
-    let flags = match desktop::launch_flags::parse(args) {
+    let flags = match parse(args) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("cindro-sidebar: {e}");
+            eprintln!("cindro-sidebar: {e} (cindro-sidebar --help lists the options)");
             return EXIT_USAGE;
         }
     };
+    if flags.help {
+        print!("{USAGE}");
+        return 0;
+    }
+    for flag in &flags.ignored {
+        eprintln!("cindro-sidebar: ignoring {flag}, a design-preview option of the old Qt app");
+    }
     if flags.selftest {
         return run_selftest();
     }
@@ -182,54 +298,43 @@ where
         eprintln!("cindro-sidebar: --shot, --sync-once and --pair-once are not in this build yet");
         return EXIT_USAGE;
     }
-    let endpoint = si::Endpoint::for_current_user("cindro-sidebar");
+    let ctx = context();
+    let identifier = ctx.config().identifier.clone();
+    let endpoint = si::Endpoint::for_current_user(si::endpoint_base(&identifier));
     if flags.present_if_running {
         return tauri::async_runtime::block_on(si::present_if_running(&endpoint));
     }
-    let listener = match tauri::async_runtime::block_on(si::acquire(&endpoint)) {
-        Ok(Acquired::Primary(listener)) => Some(listener),
-        Ok(Acquired::AlreadyRunning) => {
-            let cmd = flags.forward_command();
-            return match tauri::async_runtime::block_on(si::forward(&endpoint, &cmd)) {
-                Ok(Reply::Ok) => 0,
-                Ok(Reply::Invalid) => {
-                    eprintln!(
-                        "cindro-sidebar: the running app refused {}",
-                        cmd.to_line().trim()
-                    );
-                    2
-                }
-                Err(e) => {
-                    eprintln!("cindro-sidebar: the running app did not answer: {e}");
-                    2
-                }
-            };
-        }
-        // Without the lock the app still runs; a second launch then opens a second window.
-        Err(e) => {
-            eprintln!("cindro-sidebar: single-instance lock unavailable: {e}");
-            None
-        }
-    };
+    let hotkey_dir = desktop::hotkey::config_dir(&identifier)
+        .unwrap_or_else(|| std::env::temp_dir().join(&identifier));
+    let hub = desktop::Hub::new(hotkey_dir, flags.log_ui);
     let first = flags.forward_command();
-    builder(flags.ui())
+    let mut serving = match take_the_lock(&endpoint, &first, &hub) {
+        Lock::Run(s) => s,
+        Lock::Exit(code) => return code,
+    };
+    let setup_hub = Arc::clone(&hub);
+    let app = builder(flags.ui(), hub)
         .setup(move |app| {
             manage_link(app);
-            if let Some(listener) = listener {
-                let handle = app.handle().clone();
-                let handler: si::Handler =
-                    Arc::new(move |cmd| desktop::on_instance_command(&handle, cmd));
-                let serving =
-                    tauri::async_runtime::block_on(async move { listener.serve(handler) });
-                tauri::Manager::manage(app, serving);
-            }
-            if first != si::Command::Present {
-                desktop::on_instance_command(app.handle(), first);
-            }
+            let host = Arc::new(desktop::TauriHost(app.handle().clone()));
+            setup_hub.attach(host, first);
             Ok(())
         })
-        .run(context())
-        .expect("error while running the Cindro app");
+        .build(ctx);
+    let app = match app {
+        Ok(app) => app,
+        Err(e) => {
+            eprintln!("cindro-sidebar: could not start: {e}");
+            return 1;
+        }
+    };
+    app.run(move |_, event| {
+        // The event loop ends the process without running destructors: remove the socket and
+        // free the lock here.
+        if let tauri::RunEvent::Exit = event {
+            drop(serving.take());
+        }
+    });
     0
 }
 

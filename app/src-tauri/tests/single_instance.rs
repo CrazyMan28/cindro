@@ -64,6 +64,8 @@ fn hotkeys_match_qt_parse_hotkey() {
         "Shift+F24",
         "Alt+F01",
         "Win+z",
+        // One letter wins over the F-key rule: this is the F key.
+        "Ctrl+F",
     ] {
         assert!(valid_hotkey(ok), "Qt accepts {ok:?}");
     }
@@ -84,7 +86,6 @@ fn hotkeys_match_qt_parse_hotkey() {
         "Ctrl+Up",
         "Ctrl+F0",
         "Ctrl+F25",
-        "Ctrl+F",
         "Ctrl+é",
         "Ctrl+-",
         "Hyper+K",

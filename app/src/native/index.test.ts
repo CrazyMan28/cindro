@@ -7,18 +7,19 @@ import { INSTANCE_EVENT, launchFlags, onInstanceCommand, parseInstanceCommand, t
 function fakeIpc(answers: Record<string, unknown>) {
   const handlers = new Map<string, (e: { payload: unknown }) => void>();
   const calls: string[] = [];
+  const invoke = vi.fn((cmd: string) => {
+    calls.push(`invoke ${cmd}`);
+    return cmd in answers ? Promise.resolve(answers[cmd]) : Promise.reject(new Error(`no ${cmd}`));
+  });
   const ipc: TauriIpc = {
-    invoke: vi.fn((cmd: string) => {
-      calls.push(`invoke ${cmd}`);
-      return cmd in answers ? Promise.resolve(answers[cmd]) : Promise.reject(new Error(`no ${cmd}`));
-    }),
+    invoke,
     listen: vi.fn((event: string, fn: (e: { payload: unknown }) => void) => {
       calls.push(`listen ${event}`);
       handlers.set(event, fn);
       return Promise.resolve(() => handlers.delete(event));
     }),
   };
-  return { ipc, calls, emit: (event: string, payload: unknown) => handlers.get(event)?.({ payload }) };
+  return { ipc, invoke, calls, emit: (event: string, payload: unknown) => handlers.get(event)?.({ payload }) };
 }
 
 const PLAIN = {
@@ -35,9 +36,9 @@ const PLAIN = {
 describe("launch flags from the native side", () => {
   it("reads what the UI needs to open on, the first-launch hotkey included", async () => {
     const flags = { ...PLAIN, page: "bots", lens: "today", voice: true, hotkey: "Ctrl+Alt+Space", drivingDemo: true };
-    const { ipc } = fakeIpc({ launch_flags: flags });
+    const { ipc, invoke } = fakeIpc({ launch_flags: flags });
     await expect(launchFlags(ipc)).resolves.toEqual(flags);
-    expect(ipc.invoke).toHaveBeenCalledWith("launch_flags");
+    expect(invoke).toHaveBeenCalledWith("launch_flags");
   });
 
   it("falls back to a plain launch when the native side has no flags (browser dev)", async () => {
@@ -94,7 +95,10 @@ describe("commands from a second launch", () => {
     let answer: (v: unknown) => void = () => undefined;
     const handlers = new Map<string, (e: { payload: unknown }) => void>();
     const ipc: TauriIpc = {
-      invoke: () => new Promise((r) => (answer = r)),
+      invoke: () =>
+        new Promise((r) => {
+          answer = r;
+        }),
       listen: (event, fn) => {
         handlers.set(event, fn);
         return Promise.resolve(() => handlers.delete(event));
@@ -102,7 +106,9 @@ describe("commands from a second launch", () => {
     };
     const got: InstanceCommand[] = [];
     const ready = onInstanceCommand(ipc, (c) => got.push(c));
-    await vi.waitFor(() => expect(handlers.has(INSTANCE_EVENT)).toBe(true));
+    await vi.waitFor(() => {
+      expect(handlers.has(INSTANCE_EVENT)).toBe(true);
+    });
     handlers.get(INSTANCE_EVENT)?.({ payload: { command: "present" } });
     expect(got).toEqual([]);
     answer([{ command: "voice" }]);

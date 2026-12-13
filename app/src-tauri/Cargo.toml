@@ -34,20 +34,37 @@ ed25519-dalek = "2"
 sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
+# F11: the app config dir before Tauri is up (hotkey.json), as Tauri's app_config_dir() finds it.
+dirs = "7"
+
+# F11 single instance on Linux: flock, umask and getuid.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# F11 single instance on Windows: the instance mutex, the named pipe and its user-only DACL
+# (Security, Security_Authorization), the server's session and user (RemoteDesktop,
+# Threading), LocalAppData as Qt finds it (UI_Shell, System_Com) and AllowSetForegroundWindow.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Com",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # The device seed lives in the OS keychain on desktop: Secret Service on Linux,
 # Credential Manager on Windows. Android keeps it in the Keystore (M5).
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
-
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "windows-native"] }
 
 [features]
 # Live tests against a real jarvisd (tests/contract.rs); CI's app-contract job runs them.
 contract = []
-# Screenshot fixture builds only: allows --demo.
-fixtures = []
 # Live desktop tests that launch the real binary (tests/desktop_live.rs); need a display.
 desktop-live = []
 

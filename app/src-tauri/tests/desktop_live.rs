@@ -18,6 +18,8 @@ use cindro_sidebar_lib::desktop::single_instance::{acquire, Acquired, Endpoint};
 
 const BIN: &str = env!("CARGO_BIN_EXE_cindro-sidebar");
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+const SHOWN: &str = "uistate:window shown";
+const HIDDEN: &str = "uistate:window hidden";
 
 struct Kill(Child);
 impl Drop for Kill {
@@ -105,6 +107,16 @@ fn count(log: &Path, needle: &str) -> usize {
         .count()
 }
 
+/// The last `uistate:window …` line.
+fn last_state(log: &Path) -> Option<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("uistate:window"))
+        .map(|l| l.trim().to_string())
+}
+
 /// Waits until `needle` has been logged `n` times.
 fn wait_logged(log: &Path, needle: &str, n: usize) {
     let start = Instant::now();
@@ -187,20 +199,29 @@ fn a_second_launch_forwards_and_exits() {
         "nothing runs yet"
     );
 
-    // A first launch with --toggle shows the window; it never hides it.
+    // A first launch with --toggle shows the window; it never hides it. (Its own toggle is
+    // applied before the launches that wait_listening forwarded meanwhile.)
     let (first, log) = sb.first("first", &["--log-ui", "--toggle"]);
     sb.wait_listening();
-    wait_logged(&log, "uistate:window shown", 1);
-    assert_eq!(count(&log, "uistate:window hidden"), 0);
+    wait_logged(&log, SHOWN, 1);
+    let lines = std::fs::read_to_string(&log).unwrap();
+    let first_state = lines.lines().find(|l| l.starts_with("uistate:window"));
+    assert_eq!(first_state, Some(SHOWN), "log:\n{lines}");
+    assert_eq!(count(&log, HIDDEN), 0);
 
-    // Each forwarded --toggle flips the window.
+    // Each forwarded --toggle flips the window: the second one only shows it again if the
+    // first really hid it. (Launches are applied in order on the main thread, so once the
+    // toggle is logged every earlier one is too.)
     assert_eq!(exit_code(sb.app(&["--toggle"])), 0);
-    wait_logged(&log, "uistate:window hidden", 1);
+    wait_logged(&log, HIDDEN, 1);
+    assert_eq!(last_state(&log).as_deref(), Some(HIDDEN));
+    let shown = count(&log, SHOWN);
     assert_eq!(exit_code(sb.app(&["--toggle"])), 0);
-    wait_logged(&log, "uistate:window shown", 2);
+    wait_logged(&log, SHOWN, shown + 1);
     assert_eq!(exit_code(sb.app(&["--voice"])), 0);
+    wait_logged(&log, SHOWN, shown + 2);
     assert_eq!(exit_code(sb.app(&[])), 0);
-    wait_logged(&log, "uistate:window shown", 4);
+    wait_logged(&log, SHOWN, shown + 3);
     assert_eq!(
         exit_code(sb.app(&["--hotkey", "Ctrl+Banana"])),
         2,
@@ -208,7 +229,7 @@ fn a_second_launch_forwards_and_exits() {
     );
     settle(&sb, 1);
     assert_eq!(instances(&sb), 1, "only the first instance runs");
-    assert_eq!(count(&log, "uistate:window hidden"), 1);
+    assert_eq!(count(&log, HIDDEN), 1);
 
     drop(first);
     assert_eq!(
@@ -241,7 +262,7 @@ fn a_relaunch_after_the_first_instance_dies_takes_over() {
         "the relaunch must run, not forward to a dead instance"
     );
     assert_eq!(exit_code(sb.app(&["--toggle"])), 0);
-    wait_logged(&log, "uistate:window hidden", 1);
+    wait_logged(&log, HIDDEN, 1);
     settle(&sb, 1);
     assert_eq!(instances(&sb), 1);
 }

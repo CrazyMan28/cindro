@@ -254,9 +254,14 @@ jobs:
           workspaces: app/src-tauri -> target
           # PRs restore the base branch's cache but do not save their own (several GB each).
           save-if: ${{ github.ref == 'refs/heads/feat/react-app' }}
+      # N.daemon-connect-local: the built binary's `--selftest` must print core=connected
+      # against the harness jarvisd. Its own step so a failure names it.
+      - name: Selftest the built binary against jarvisd
+        working-directory: app/src-tauri
+        run: JARVISD="$GITHUB_WORKSPACE/build/daemon/jarvisd" cargo test --locked --features contract --test contract -- --exact the_built_binary_selftest_reaches_the_harness_jarvisd
       - name: Contract tests (Rust link against jarvisd)
         working-directory: app/src-tauri
-        run: JARVISD="$GITHUB_WORKSPACE/build/daemon/jarvisd" cargo test --locked --features contract --test contract
+        run: JARVISD="$GITHUB_WORKSPACE/build/daemon/jarvisd" cargo test --locked --features contract --test contract -- --skip the_built_binary_selftest_reaches_the_harness_jarvisd
 
   app-desktop-linux:
     name: app-desktop-linux (.deb + AppImage)

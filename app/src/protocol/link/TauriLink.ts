@@ -3,13 +3,11 @@
  * config dir and holds the socket; this side only sends method names and params, and hears
  * events and link state back. Nothing secret ever crosses into the webview.
  */
+import type { TauriIpc } from "../../native/ipc";
 import type { CoreError } from "../contractA/errors";
 import { asCoreError, BaseLink, LINK_STATES, type CoreEvent, type LinkState, type Params } from "./CoreLink";
 
-export interface TauriIpc {
-  invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown>;
-  listen(event: string, fn: (e: { payload: unknown }) => void): Promise<() => void>;
-}
+export type { TauriIpc };
 
 export const LINK_EVENT = "link://event";
 export const LINK_STATE = "link://state";
@@ -17,7 +15,7 @@ export const LINK_STATE = "link://state";
 /** What Rust sends on `link://state` and returns from `link_connect` (src-tauri/src/link/tauri_cmds.rs). */
 export interface LinkStatePayload {
   state: LinkState;
-  /** Set with `offline` while the Rust loop waits to reconnect. */
+  /** Set while the Rust loop waits to reconnect (`offline`) or for the admin key to appear. */
   retryInMs?: number;
   /** Reconnects scheduled since the link was last connected. */
   attempt?: number;
