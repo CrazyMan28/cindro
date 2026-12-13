@@ -14,15 +14,19 @@ workflow or doc, check this list. Reuse; never regenerate.**
 | **Architecture and protocol** | `app/docs/ARCHITECTURE.md` | Earlier workflow |
 | **Ripping out QML and Compose**: already planned as PLAN.md **M7 (R01–R04)**, gated on parity (V01). **The owner waived the sign-off (2026-12-13): delete it from main when M7 comes; the old code stays on old branches.** | `app/docs/PLAN.md` §4 M7, §5 | Earlier workflow |
 | **F01 scaffold**: React root, Tauri shell with `--selftest`, Android project, CI | `app/`, `.github/workflows/app-ci.yml` | Done, reviewed |
-| **F02 tokens and primitives**: tokens, theme, motion, contrast, and 13 primitives (Button, HoldButton, CommitButton, Skeleton, EmptyState, ErrorState, CopyButton, IntentChip, ReceiptPill, Toggle3, AskCindro, NextLane, HostOnlyNote) plus the gallery, with tests | `app/src/design`, `app/src/ui`, `app/src/gallery` | Done (placeholder values; re-skin to B+ only) |
+| **F02 tokens and primitives**: the app's own B+ tokens and generator (`app/design/`), theme, motion (MOTION.md §2), contrast, bundled fonts, and 13 primitives (Button, HoldButton, CommitButton, Skeleton, EmptyState, ErrorState, CopyButton, IntentChip, ReceiptPill, Toggle3, AskCindro, NextLane, HostOnlyNote) plus the gallery, with tests | `app/design`, `app/src/design`, `app/src/ui`, `app/src/gallery` | **Done (B+)**, branch `app/F02-bplus` |
 | **F00 looks**: five clickable prototypes; the owner picked B+ | `app/docs/looks/sim/`, artifacts | Done |
 | **Setup mockups** | `app/docs/reference/firstrun-mockup/` | Done |
 | **Owner decisions**: B+, the four rules, the new map, motion, setup | `app/docs/ui/BRIEF.md`, `MOTION.md`, `SETUP-CHAT.md` | Done |
 
 ## What the new decisions change in PLAN.md (small edits, not a rewrite)
 
-- **F02:** swap the placeholder token values for B+ (`looks/b/look.css`), and the motion values for
-  MOTION.md §2. The primitives stay; only their skin changes.
+- **F02:** done. The token values are B+ (`looks/sim/looks/b/look.css`) and the motion values
+  MOTION.md §2. The primitives stayed; only their skin changed.
+- **Rule 0, exactly:** the app's look (tokens, fonts, generator) never comes from the repo-root
+  `design/` folder (a unit test checks it). The shared face spec (`design/face-spec.json`,
+  `face-fixtures.json`) is a behaviour contract with Core (Core's `face_state` follows it), not
+  the look; F03 reads it on purpose.
 - **S12 Settings shell and P01–P09 Settings pages:** replaced by the Cindro sheet (You, Connected,
   Safety, About) and the bot page (BRIEF §3). The features stay the same; the inventory says
   where each one goes.
@@ -39,5 +43,5 @@ workflow or doc, check this list. Reuse; never regenerate.**
 
 ## Next real work
 
-PLAN.md order, from where it stopped: re-skin F02 to B+, then F03 onward. Each unit is TDD, with
+PLAN.md order, from where it stopped: **F03** (face renderer) onward; F02 is done (B+). Each unit is TDD, with
 its own PR, merged when green. CI runs in the background.

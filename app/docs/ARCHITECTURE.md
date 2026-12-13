@@ -36,7 +36,7 @@ This document describes how the app in `app/` is built, how it talks to Cindro C
 | Routing | **TanStack Router** (type-safe; memory history in Tauri, browser history in dev) | Overlays are search params, so deep links and back work |
 | Motion | **Motion** (`motion/react`), `LayoutGroup` + `layoutId` | View Transitions API only behind a capability probe |
 | Primitives | **Radix UI** primitives | Dialog, Popover, Tabs, Switch, ToggleGroup, Tooltip, DropdownMenu, ScrollArea, VisuallyHidden |
-| Styling | **vanilla-extract** (zero-runtime, typed) over **CSS custom properties** generated from `design/tokens.json` | Raw hex outside `tokens.css` is a stylelint error |
+| Styling | **vanilla-extract** (zero-runtime, typed) over **CSS custom properties** generated from the app's own `app/design/tokens.json` (B+, Rule 0) | Raw hex outside `tokens.css` is a stylelint error |
 | Icons | **lucide-react** | A fixed glossary in `icons.ts` |
 | Lists | **TanStack Virtual** | The thread, chat list, Activity record |
 | Markdown | `react-markdown` + `remark-gfm` + `rehype-sanitize`; **shiki** lazy-loaded for code | Links open in the system browser |
@@ -106,7 +106,7 @@ app/
                           no-secret-log, one-primary-per-card, no-raw-ids-in-simple)
 ```
 
-`design/gen_tokens.py` gains `--target web` (writes `app/src/design/tokens.{css,ts}`) and `--check`.
+The app's own generator, `app/design/gen_tokens.ts`, writes `app/src/design/tokens.{css,ts}` from `app/design/tokens.json`; `bun run tokens:check` (`--check`) fails on drift. It never reads the repo-root `design/` folder (Rule 0).
 
 ---
 
@@ -417,11 +417,11 @@ Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` 
 | Fake daemon | Node WS server replaying **recorded cassettes** | Deterministic flows for e2e and visual tests. Cassettes are **recorded from the real daemon** by the contract harness (`--record`) and redacted; nightly re-record plus diff flags protocol drift | Every PR |
 | E2E (fake) | **Playwright** (Chromium, WebKit as the WebKitGTK proxy) against the Vite app + fake daemon | Every DESIGN.md §10 flow and every screen's empty, error and offline state | Every PR |
 | **E2E (live)** | Playwright against the app + **real jarvisd** (+ mock brain) | The same specs tagged `@live`: send → stream → final; Stop → Stopped; approval request → respond with recovery PIN; question answer; job lifecycle; settings `needs_approval` path; pairing a fake phone via the Rust contract helper; reconnect with `since_seq` replay | Every PR (Linux), nightly (Windows) |
-| Visual | Playwright `toHaveScreenshot` | Every screen × {dark, light} × {390×844 compact, 1280×800 expanded, 1440×900 large} × {normal, reduced motion}; frozen clock and seeded faces; bundled fonts | Every PR; baselines updated only with reviewer approval |
+| Visual | Playwright `toHaveScreenshot` | Every screen × {dark, light} × {412×915 phone, 1280×800 desktop} (ui/MOTION.md §6.4) × {normal, reduced motion}; frozen clock and seeded faces; bundled fonts | Every PR; baselines updated only with reviewer approval |
 | Desktop shell | `tauri-driver` (WebDriver) on Linux (Xvfb + a headless wlroots compositor for layer-shell) and Windows | Launch, token read, connect to live jarvisd, `--selftest` exit 0, `--shot`, single instance (`--toggle`, pipe `present`), Dock surface created, overlay click-through flag set | PR (Linux), nightly (Windows) |
 | Android | Gradle `connectedAndroidTest` on an emulator (API 34, Google APIs) + Robolectric for pure-JVM pieces | Plugin tests (§8 table); a live handshake against jarvisd reachable at `10.0.2.2`; biometric via `adb emu finger touch` | Nightly + on plugin changes |
 | Live smoke scripts | The repo's existing `scripts/*.py` style | `app_live_smoke.py`: starts jarvisd, runs the built app with `--selftest --log-ui`, asserts `uistate:` lines for connect / chat / approval | Pre-merge on the self-hosted runner |
-| Lint | ESLint + `eslint-plugin-cindro`, stylelint, `tsc -b`, `gen_tokens.py --check`, `tools/method-inventory.ts` | Glossary copy, EmptyState/ErrorState require an action, no `faint` on s3/s4, no secret logging, one primary per card, no raw ids in Simple, no raw hex or durations | Every push |
+| Lint | ESLint + `eslint-plugin-cindro`, stylelint, `tsc -b`, `bun run tokens:check`, `tools/method-inventory.ts` | Glossary copy, EmptyState/ErrorState require an action, no `faint` on s3/s4, no secret logging, one primary per card, no raw ids in Simple, no raw hex or durations | Every push |
 | a11y | `@axe-core/playwright` per screen + keyboard-only specs | Zero serious violations; focus order snapshots | Every PR |
 
 ### 10.2 The live jarvisd harness (`tests/contract/harness/jarvisd.ts`)
@@ -473,7 +473,7 @@ These follow the repo's flow: work on `dev` → `qa` → PR to `main`. Full gate
 
 | Job | Runner | Steps |
 |---|---|---|
-| `app-lint` | ubuntu | `bun install --frozen-lockfile`, eslint, stylelint, `tsc -b` (app and node projects), `python3 design/gen_tokens.py --check`, `bun tools/method-inventory.ts` |
+| `app-lint` | ubuntu | `bun install --frozen-lockfile`, eslint, stylelint, `tsc -b` (app and node projects), `bun run tokens:check`, `bun tools/method-inventory.ts` |
 | `app-unit` | ubuntu | `vitest run --project unit --project component --coverage` |
 | `app-rust` | ubuntu + windows | `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` |
 | `app-contract` | the Linux CI image (Qt + C++ toolchain) | Build `jarvisd` (`cmake -S . -B build -G Ninja && ninja -C build jarvisd`), then `vitest run --project contract` and `cargo test --test contract` |

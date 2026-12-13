@@ -168,7 +168,7 @@ export const wave = style({
 });
 
 const zzRise = keyframes({
-  "0%": { opacity: 0, transform: "translate(0px, 0px)" },
+  "0%": { opacity: 0, transform: "translate(0, 0)" },
   [`${String(d.zz.peakAt * 100)}%`]: { opacity: d.zz.peak },
   "100%": { opacity: 0, transform: `translate(${String(d.zz.drift[0])}px, ${String(d.zz.drift[1])}px)` },
 });
