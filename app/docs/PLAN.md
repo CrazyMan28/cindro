@@ -164,6 +164,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: the harness self-test (start, ping, teardown, logs on failure); the mock brain streams a scripted turn, verified via `session.send` → `final`; recorder redaction (no tokens or b64 in cassettes); the fake daemon replays a cassette byte-for-byte to `WsLink`.
 - Live test: a full scripted turn including a `start_job` tool call, an `ask_user` question and an approval-triggering command against real jarvisd.
 - DoD: the `config.toml` port keys and ApiBrain custom-base-URL support are verified in Core source. If ApiBrain cannot be pointed at the mock, a separate Core PR adds a test-only scripted brain (env-gated, with its own ctest). This is the only Core change in M0.
+- Outcome: Core's api sessions had no base-URL override, so the Core PR `claude/core-api-base-url-test-hook` adds `JARVIS_API_BASE_URL` (loopback http(s) only, `ApiBrain::loopbackBaseUrlOverride`, ctest `api_base_url_hook_test`, smoke `scripts/api_base_url_hook_smoke.py`) instead of a separate scripted brain. The Rust contract twin keeps its own starter; `scripts/app_live_smoke.py` runs it with the TS suite.
 
 **F08 Stores, selectors and the shared clock**
 - Features: P.activity-status-line (selector), P.simple-detailed (filter), X5 (needs_approval state), N.scheduled-reminders (dedupe store).

@@ -1,0 +1,70 @@
+{
+ "version": 1,
+ "name": "api-chat-turn",
+ "frames": [
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":1,\"method\":\"ping\",\"params\":{}}"
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":1,\"ok\":true,\"result\":{\"pong\":true,\"ts\":1797194565807},\"v\":1}"
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":2,\"method\":\"bots.standing\",\"params\":{\"id\":\"exec\"}}"
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":2,\"ok\":true,\"result\":{\"bot\":{\"archived\":false,\"created\":1797194565662,\"face\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"state\":\"idle\"},\"id\":\"exec\",\"identity\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"name\":\"Cindro\",\"personality\":\"Calm, direct chief of staff who keeps the whole picture\"},\"kind\":\"executive\",\"memory_scope\":\"bot:exec\",\"name\":\"Cindro\",\"parent_id\":\"\",\"profile_ref\":\"\",\"slug\":\"\",\"stage\":\"trusted\",\"stage_source\":\"global\",\"trust_domain\":\"personal\",\"updated\":1797194565662,\"voice_id\":\"\",\"workspace_root\":\"\"},\"bot_id\":\"exec\",\"session_id\":\"sess_ea5be9eb50e85979672bc45caef75abe\"},\"v\":1}"
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":3,\"method\":\"session.switch_brain\",\"params\":{\"session_id\":\"sess_ea5be9eb50e85979672bc45caef75abe\",\"brain\":\"api\",\"model\":\"mock-model\"}}"
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":3,\"ok\":true,\"result\":{\"brain\":\"api\",\"handoff\":\"[HANDOFF] This conversation was running on claude (<model>) and continues on api (mock-model). You have not seen the earlier turns; this package is what you need.\\n(history_expand gives the exact earlier turns if you need them.)\",\"handoff_tokens\":74,\"model\":\"mock-model\",\"ok\":true},\"v\":1}"
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":4,\"method\":\"session.send\",\"params\":{\"session_id\":\"sess_ea5be9eb50e85979672bc45caef75abe\",\"text\":\"CASSETTE_HELLO, say hi\"}}"
+  },
+  {
+   "dir": "recv",
+   "text": "{\"data\":{\"ev\":{\"kind\":\"message\",\"role\":\"user\",\"text\":\"CASSETTE_HELLO, say hi\"},\"seq\":0,\"session_id\":\"sess_ea5be9eb50e85979672bc45caef75abe\",\"ts\":1797194565815},\"event\":\"session.event\",\"v\":1}"
+  },
+  {
+   "dir": "recv",
+   "text": "{\"data\":{\"budget\":{\"episodic\":120,\"memory_tokens\":800,\"procedural\":200,\"semantic\":280,\"window\":32000,\"working\":200},\"history_tokens_est\":22,\"memory_items\":0,\"memory_tokens\":0,\"percent\":0,\"session_id\":\"sess_ea5be9eb50e85979672bc45caef75abe\",\"skipped_already_injected\":0,\"turn\":1,\"used_tokens\":22,\"window\":32000},\"event\":\"context.meter\",\"v\":1}"
+  },
+  {
+   "dir": "recv",
+   "text": "{\"data\":{\"ev\":{\"kind\":\"turn_started\"},\"seq\":1,\"session_id\":\"sess_ea5be9eb50e85979672bc45caef75abe\",\"ts\":1797194565826},\"event\":\"session.event\",\"v\":1}"
+  },
+  {
+   "dir": "recv",
+   "text": "{\"data\":{\"ev\":{\"kind\":\"thread_started\",\"thread_id\":\"api_8e1cc02a1a028b1b\"},\"seq\":2,\"session_id\":\"sess_ea5be9eb50e85979672bc45caef75abe\",\"ts\":1797194565827},\"event\":\"session.event\",\"v\":1}"
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":4,\"ok\":true,\"result\":{\"accepted\":true},\"v\":1}"
+  },
+  {
+   "dir": "recv",
+   "text": "{\"data\":{\"ev\":{\"aside\":true,\"kind\":\"message\",\"role\":\"assistant\",\"text\":\"Hello from the recorded turn.\"},\"seq\":3,\"session_id\":\"sess_ea5be9eb50e85979672bc45caef75abe\",\"ts\":1797194565837},\"event\":\"session.event\",\"v\":1}"
+  },
+  {
+   "dir": "recv",
+   "text": "{\"data\":{\"ev\":{\"kind\":\"final\"},\"seq\":4,\"session_id\":\"sess_ea5be9eb50e85979672bc45caef75abe\",\"ts\":1797194565839},\"event\":\"session.event\",\"v\":1}"
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":5,\"method\":\"session.history\",\"params\":{\"session_id\":\"sess_ea5be9eb50e85979672bc45caef75abe\"}}"
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":5,\"ok\":true,\"result\":{\"events\":[{\"ev\":{\"kind\":\"message\",\"role\":\"user\",\"text\":\"CASSETTE_HELLO, say hi\"},\"seq\":0,\"ts\":1797194565815},{\"ev\":{\"kind\":\"turn_started\"},\"seq\":1,\"ts\":1797194565826},{\"ev\":{\"kind\":\"thread_started\",\"thread_id\":\"api_8e1cc02a1a028b1b\"},\"seq\":2,\"ts\":1797194565827},{\"ev\":{\"aside\":true,\"kind\":\"message\",\"role\":\"assistant\",\"text\":\"Hello from the recorded turn.\"},\"seq\":3,\"ts\":1797194565837},{\"ev\":{\"kind\":\"final\"},\"seq\":4,\"ts\":1797194565839}],\"session\":{\"agent\":\"\",\"brain\":\"api\",\"continuation_count\":0,\"created\":1797194565808,\"goals\":\"\",\"id\":\"sess_ea5be9eb50e85979672bc45caef75abe\",\"model\":\"mock-model\",\"parent_session_id\":\"\",\"profile\":\"coder\",\"standing_bot_id\":\"exec\",\"state\":\"idle\",\"target_ref\":\"\",\"thread_id\":\"api_8e1cc02a1a028b1b\",\"title\":\"Cindro\",\"updated\":1797194565840}},\"v\":1}"
+  }
+ ]
+}

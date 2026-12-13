@@ -61,8 +61,8 @@ describe("a full scripted turn against live jarvisd", () => {
 
     // 1) ask_user opens a question card; the answer becomes the model's next message.
     const asked = await untilEvent(link, "question.asked", (q) => String(q.question).includes("Which day"), 30_000);
-    const qid = String(asked.id ?? asked.question_id);
-    await expect(link.callRaw("question.answer", { id: qid, answer: "Today" })).resolves.toMatchObject({ answered: true });
+    const qid = String(asked.question_id);
+    await expect(link.callRaw("question.answer", { question_id: qid, answer: "Today" })).resolves.toMatchObject({ answered: true });
 
     // 2) start_job makes a job Core runs.
     const jobs = await untilCalled(() => link.callRaw("jobs.list", {}), (r) =>
@@ -72,10 +72,11 @@ describe("a full scripted turn against live jarvisd", () => {
     // 3) order_propose raises a real approval; allowing it activates the order.
     const pending = await untilCalled(() => link.callRaw("approval.list", {}), (r) =>
       JSON.stringify(r).includes("Morning tidy"), 30_000);
-    const approval = ((pending as { approvals?: { id: string; question?: string; state?: string }[] }).approvals ?? [])
+    const approval = ((pending as { approvals?: { approval_id: string; question?: string; kind?: string }[] }).approvals ?? [])
       .find((a) => JSON.stringify(a).includes("Morning tidy"));
-    expect(approval?.id).toBeTruthy();
-    await allowWithPin(link, approval?.id ?? "");
+    expect(approval?.approval_id).toBeTruthy();
+    expect(approval?.kind).toBe("standing_order");
+    await allowWithPin(link, approval?.approval_id ?? "");
     await untilCalled(() => link.callRaw("proactive.orders.list", {}), (r) =>
       ((r as { orders?: { title?: string; state?: string }[] }).orders ?? []).some((o) => o.title === "Morning tidy" && o.state === "active"), 20_000);
 

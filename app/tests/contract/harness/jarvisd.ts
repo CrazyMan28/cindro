@@ -4,9 +4,19 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, openSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { freePort } from "./ports";
+
+export interface JarvisdOpts {
+  /** The daemon binary; default jarvisdPath(). */
+  bin?: string;
+  /** Points every api-brain turn at this scripted model (JARVIS_API_BASE_URL, loopback only). */
+  mockBrain?: { baseUrl: string };
+  /** Extra environment for the daemon. */
+  env?: Record<string, string>;
+}
 
 export interface Jarvisd {
   url: string;
@@ -15,6 +25,7 @@ export interface Jarvisd {
   adminToken: string;
   engineToken: string;
   home: string;
+  pid: number;
   log(): string;
   stop(): Promise<void>;
 }
@@ -24,22 +35,19 @@ export function jarvisdPath(): string {
   return process.env.JARVISD ?? resolve(import.meta.dirname, "../../../../build/daemon/jarvisd");
 }
 
-const freePort = () =>
-  new Promise<number>((ok, fail) => {
-    const s = createServer();
-    s.unref();
-    s.on("error", fail);
-    s.listen(0, "127.0.0.1", () => {
-      const a = s.address();
-      s.close(() => { ok(typeof a === "object" && a ? a.port : 0); });
-    });
+/** True once something accepts TCP on the port. */
+const listening = (port: number) =>
+  new Promise<boolean>((ok) => {
+    const s = connect(port, "127.0.0.1");
+    s.once("connect", () => { s.destroy(); ok(true); });
+    s.once("error", () => { s.destroy(); ok(false); });
   });
 
 const STARTUP_POLLS = 900;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export async function startJarvisd(): Promise<Jarvisd> {
-  const bin = jarvisdPath();
+export async function startJarvisd(opts: JarvisdOpts = {}): Promise<Jarvisd> {
+  const bin = opts.bin ?? jarvisdPath();
   if (!existsSync(bin)) throw new Error(`jarvisd not built at ${bin} (set JARVISD or build the daemon)`);
   const home = mkdtempSync(join(tmpdir(), "cindro-contract-"));
   const cfg = join(home, ".config", "jarvis");
@@ -52,20 +60,40 @@ export async function startJarvisd(): Promise<Jarvisd> {
     if (!/^(JARVIS_|XDG_CONFIG_HOME|XDG_DATA_HOME|PYTHONPATH)/.test(k)) env[k] = v;
   }
   Object.assign(env, { HOME: home, QT_QPA_PLATFORM: "offscreen", XDG_RUNTIME_DIR: join(home, "run"), JARVIS_DEVICE_HEARTBEAT_MS: "1000" });
+  if (opts.mockBrain) env.JARVIS_API_BASE_URL = opts.mockBrain.baseUrl;
+  Object.assign(env, opts.env);
   const logPath = join(home, "jarvisd.log");
   const out = openSync(logPath, "w");
   const proc: ChildProcess = spawn(bin, [], { env, stdio: ["ignore", out, out], detached: true });
+  let spawnError: Error | undefined;
+  proc.on("error", (e) => { spawnError = e; });
 
   const adminPath = join(cfg, "admin", "admin_token");
   const enginePath = join(cfg, "control_token");
-  // A loaded CI box can take well over 10 s to bring jarvisd up.
-  for (let i = 0; i < STARTUP_POLLS && !(existsSync(adminPath) && existsSync(enginePath)); i++) await sleep(50);
-  if (!existsSync(adminPath) || !existsSync(enginePath)) {
-    proc.kill("SIGKILL");
+  const exited = () => proc.exitCode !== null || proc.signalCode !== null || spawnError !== undefined;
+  const fail = (why: string): never => {
+    if (!exited()) proc.kill("SIGKILL");
     const log = readFileSync(logPath, "utf8").slice(-4000);
     rmSync(home, { recursive: true, force: true });
-    throw new Error(`jarvisd did not write its control keys within ${String((STARTUP_POLLS * 50) / 1000)} s:\n${log}`);
+    throw new Error(`${why}:\n${log}`);
+  };
+  // A loaded CI box can take well over 10 s to bring jarvisd up; one that died says so at once.
+  for (let i = 0; i < STARTUP_POLLS && !(existsSync(adminPath) && existsSync(enginePath)); i++) {
+    if (exited()) {
+      await sleep(50); // let its last output reach the log
+      fail(spawnError ? `jarvisd could not start: ${spawnError.message}` : `jarvisd exited at start (exit code ${String(proc.exitCode ?? proc.signalCode)})`);
+    }
+    await sleep(50);
   }
+  if (!existsSync(adminPath) || !existsSync(enginePath)) {
+    fail(`jarvisd did not write its control keys within ${String((STARTUP_POLLS * 50) / 1000)} s`);
+  }
+  // The keys are written before the control socket listens.
+  for (let i = 0; i < STARTUP_POLLS && !(await listening(controlPort)); i++) {
+    if (exited()) fail(`jarvisd exited at start (exit code ${String(proc.exitCode ?? proc.signalCode)})`);
+    await sleep(50);
+  }
+  if (!(await listening(controlPort))) fail(`jarvisd did not listen on ${String(controlPort)} within ${String((STARTUP_POLLS * 50) / 1000)} s`);
   const stop = async () => {
     const running = () => proc.exitCode === null && proc.signalCode === null;
     if (running()) {
@@ -82,6 +110,7 @@ export async function startJarvisd(): Promise<Jarvisd> {
     adminToken: readFileSync(adminPath, "utf8").trim(),
     engineToken: readFileSync(enginePath, "utf8").trim(),
     home,
+    pid: proc.pid ?? -1,
     log: () => readFileSync(logPath, "utf8"),
     stop,
   };

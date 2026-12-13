@@ -18,6 +18,8 @@
     "typecheck": "tsc -b",
     "test:unit": "vitest run --project unit --project component --coverage",
     "test:contract": "vitest run --project contract --passWithNoTests",
+    "cassettes:record": "bun tests/fake-daemon/record.ts",
+    "fake-daemon": "bun tests/fake-daemon/server.ts",
     "test:e2e": "playwright test --project e2e",
     "test:e2e:live": "playwright test --project live --pass-with-no-tests",
     "test:visual": "playwright test --project visual --pass-with-no-tests",

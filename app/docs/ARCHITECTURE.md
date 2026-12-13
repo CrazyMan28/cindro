@@ -101,10 +101,10 @@ app/
                      (Rust crate + android/ Kotlin; each with instrumented tests)
   tests/
     unit/ (co-located *.test.ts(x) preferred) 
-    contract/        harness/jarvisd.ts harness/mockBrain.ts *.contract.test.ts link-conformance.ts
+    contract/        harness/{jarvisd,mockBrain,ports,session}.ts *.contract.test.ts link-conformance.ts
                      fakeDaemon.ts (FakeCore behind a WebSocket) fakeTauri.ts (FakeCore behind fake IPC)
     vectors/         frames.json backoff.json (shared by the TS and Rust tests)
-    fake-daemon/     server.ts cassettes/*.jsonl recorder.ts
+    fake-daemon/     server.ts recorder.ts cassette.ts record.ts cassettes/*.json
     e2e/             *.spec.ts (Playwright; fake + live projects)
     visual/          *.visual.spec.ts (screenshots)
   tools/
@@ -431,26 +431,25 @@ Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` 
 | Component | Vitest + Testing Library + `user-event` + `axe` (vitest-axe) | Each primitive, card and screen with `FakeLink`, written first. Asserts role, label, focus order, plain words, required actions, and motion token names (Motion mocked) | Every push |
 | Rust | `cargo test`, `cargo clippy -D warnings` | Link handshake (shared vectors), backoff, outbox, frame split, config resolution, single-instance protocol, folder-sync merge table, redaction | Every push |
 | **Contract (live)** | Vitest project `contract` + Rust `tests/contract.rs` | `WsLink` and the Rust link against a **real `build/daemon/jarvisd`** (§10.2). Every method in the app registry is exercised at least once for shape (Zod) and error codes. Contract C: mint a code via control `devices.pair_start` → pair → reconnect with challenge → `capabilities` → heartbeat → revoke → terminal close | Every PR (Linux CI image has the C++ build) |
-| Fake daemon | Node WS server replaying **recorded cassettes** | Deterministic flows for e2e and visual tests. Cassettes are **recorded from the real daemon** by the contract harness (`--record`) and redacted; nightly re-record plus diff flags protocol drift | Every PR |
+| Fake daemon | Node WS server replaying **recorded cassettes** | Deterministic flows for e2e and visual tests. Cassettes are **recorded from the real daemon** through `recorder.ts` (`bun run cassettes:record`) and redacted (secret keys and values, base64 blobs, model ids); nightly re-record plus diff flags protocol drift | Every PR |
 | E2E (fake) | **Playwright** (Chromium, WebKit as the WebKitGTK proxy) against the Vite app + fake daemon | Every DESIGN.md §10 flow and every screen's empty, error and offline state | Every PR |
 | **E2E (live)** | Playwright against the app + **real jarvisd** (+ mock brain) | The same specs tagged `@live`: send → stream → final; Stop → Stopped; approval request → respond with recovery PIN; question answer; job lifecycle; settings `needs_approval` path; pairing a fake phone via the Rust contract helper; reconnect with `since_seq` replay | Every PR (Linux), nightly (Windows) |
 | Visual | Playwright `toHaveScreenshot` | Every screen × {dark, light} × {412×915 phone, 1280×800 desktop} (ui/MOTION.md §6.4) × {normal, reduced motion}; frozen clock and seeded faces; bundled fonts | Every PR; baselines updated only with reviewer approval |
 | Desktop shell | `tauri-driver` (WebDriver) on Linux (Xvfb + a headless wlroots compositor for layer-shell) and Windows | Launch, token read, connect to live jarvisd, `--selftest` exit 0, `--shot`, single instance (`--toggle`, pipe `present`), Dock surface created, overlay click-through flag set | PR (Linux), nightly (Windows) |
 | Android | Gradle `connectedAndroidTest` on an emulator (API 34, Google APIs) + Robolectric for pure-JVM pieces | Plugin tests (§8 table); a live handshake against jarvisd reachable at `10.0.2.2`; biometric via `adb emu finger touch` | Nightly + on plugin changes |
-| Live smoke scripts | The repo's existing `scripts/*.py` style | `app_live_smoke.py`: starts jarvisd, runs the built app with `--selftest --log-ui`, asserts `uistate:` lines for connect / chat / approval | Pre-merge on the self-hosted runner |
+| Live smoke scripts | The repo's existing `scripts/*.py` style | `app_live_smoke.py` (F07): runs the TypeScript and Rust contract suites against one `--jarvisd`, prints PASS/FAIL per suite and ALL PASS. When F11's `--selftest` and F12's `--log-ui` land it also runs the built app and asserts `uistate:` lines for connect / chat / approval | Pre-merge on the self-hosted runner |
 | Lint | ESLint + `eslint-plugin-cindro`, stylelint, `tsc -b`, `bun run tokens:check`, `tools/method-inventory.ts` | Glossary copy, EmptyState/ErrorState require an action, no `faint` on s3/s4, no secret logging, one primary per card, no raw ids in Simple, no raw hex or durations | Every push |
 | a11y | `@axe-core/playwright` per screen + keyboard-only specs | Zero serious violations; focus order snapshots | Every PR |
 
 ### 10.2 The live jarvisd harness (`tests/contract/harness/jarvisd.ts`)
 
-F04 built the harness; F07 extends it (mock brain, cassettes). The Rust twin lives in `src-tauri/tests/contract.rs` until F07 folds it in.
+F04 built the harness; F07 extended it (options, fast failure, mock brain, session helpers, cassettes). The Rust twin in `src-tauri/tests/contract.rs` keeps its own starter (Rust cannot share the TS one) but follows these same steps, and `scripts/app_live_smoke.py` runs both against one jarvisd.
 
 1. Create a temp dir, set `HOME` and `XDG_RUNTIME_DIR` inside it, and drop every inherited `JARVIS_*`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `PYTHONPATH` (the config dir is then `<home>/.config/jarvis`).
 2. Write `config.toml` with free ports for `[ports]` control and device.
-3. Spawn `$JARVISD` (required; default `build/daemon/jarvisd`) with `JARVIS_DEVICE_HEARTBEAT_MS=1000` for fast liveness tests, its output going to `<home>/jarvisd.log`.
-4. Wait up to 45 s for both `admin/admin_token` and `control_token` to exist (the log is printed if they do not), then connect, retrying until the first `ping` succeeds. Every live call has a timeout.
-5. **Brain for deterministic turns:** start `mockBrain.ts`, a local OpenAI-compatible HTTP server with scripted streams (text, tool calls, `start_job`, `ask_user`, approval-triggering commands). Configure the API brain's base URL to it.
-   - Unit F07 must confirm that ApiBrain accepts a custom base URL. If it cannot, F07 adds a **test-only scripted brain** behind an env flag in a separate Core PR, with its own ctest, and production behaviour unchanged.
+3. Spawn `$JARVISD` (or `startJarvisd({bin})`; default `build/daemon/jarvisd`) with `JARVIS_DEVICE_HEARTBEAT_MS=1000` for fast liveness tests, its output going to `<home>/jarvisd.log`. A daemon that exits during start fails the harness at once with its exit code and log.
+4. Wait up to 45 s for both `admin/admin_token` and `control_token` to exist, then for the control port to accept TCP (the keys are written before it listens); the log is printed if either does not happen. Every live call has a timeout.
+5. **Brain for deterministic turns:** `startMockBrain(steps)` is a local OpenAI-compatible server (`/v1/chat/completions`, SSE) that plays scripted steps in order: text in small deltas, tool calls (`ask_user`, `start_job`, `order_propose`, `send_message`, …) split across chunks. Each step can wait for a condition on the request (`lastUserText()`, `lastToolText()`), because Core also wakes the talker on its own; `drained()` fails with the steps that never played. `startJarvisd({mockBrain})` sets `JARVIS_API_BASE_URL`, which Core honours for api sessions only when it names a loopback http(s) URL (`ApiBrain::loopbackBaseUrlOverride`, the one Core change of M0, with its own ctest and smoke). `session.ts` gives the talker chat on the api brain (`bots.standing exec` then `session.switch_brain`; a plain `session.create {brain:"api"}` gets only the router tool), waits (`untilEvents`, `untilEvent`, `untilCalled`) and allows approvals with the recovery PIN. Job workers do not use the api brain, so they never reach the mock.
 6. Tear down with SIGTERM, then remove the dir. On failure, logs are attached to the CI artifact.
 
 `ctest` and the Python smoke scripts stay the Core's own gates. The app's contract suite **adds** coverage from the client side.
@@ -459,7 +458,7 @@ F04 built the harness; F07 extends it (mock brain, cassettes). The Rust twin liv
 
 1. Write the failing tests: unit and component tests, a contract case if the unit adds methods, a Playwright spec against the fake daemon, and a `@live` spec when the flow touches Core.
 2. Implement until green, keeping the component pure, the effects in services and the copy in `copy/`.
-3. Record or refresh cassettes from the live harness when the protocol surface changes.
+3. Record or refresh cassettes from the live harness when the protocol surface changes (`JARVISD=… bun run cassettes:record`).
 4. Add screenshot baselines.
 5. Run the full gate locally: `bun run verify`, which runs lint, typecheck, unit, contract, e2e:fake, e2e:live, visual and cargo.
 6. Open the PR and pass the review gate.

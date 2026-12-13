@@ -54,7 +54,7 @@ describe("live harness", () => {
       await link.callRaw("session.send", { session_id: sid, text: "MOCK_HELLO there" });
       const events = await untilEvents(link, sid, (evs) => evs.some((e) => e.kind === "final"), 30_000);
       expect(events.some((e) => e.kind === "message" && e.role === "assistant" && String(e.text).includes("scripted model")) ||
-        (await history(link, sid)).some((e) => String(e.text ?? "").includes("scripted model"))).toBe(true);
+        (await history(link, sid)).some((e) => typeof e.text === "string" && e.text.includes("scripted model"))).toBe(true);
       await brain.drained(5_000);
     } finally {
       link.close();
