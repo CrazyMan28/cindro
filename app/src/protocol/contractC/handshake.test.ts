@@ -89,10 +89,20 @@ describe("server proof (FEATURES C.reconnect-auth)", () => {
 });
 
 describe("terminal states (ARCHITECTURE 4.3)", () => {
-  it("revoked, killed, not-paired and bad-signature closes are terminal and wipe launcher previews", () => {
-    for (const r of ["device revoked", "device stopped by a kill switch", "not paired", "bad signature"]) {
+  it("revoked, not-paired and bad-signature closes are terminal and wipe launcher previews", () => {
+    for (const r of ["device revoked", "not paired", "bad signature"]) {
       expect(classifyClose(r)).toEqual({ terminal: true, wipePreviews: true });
     }
+  });
+
+  // Corrected: a kill switch keeps the device paired (DeviceServer E11.02) and Android retries.
+  it("a kill switch wipes launcher previews but is not terminal: retry with backoff", () => {
+    expect(classifyClose("device stopped by a kill switch")).toEqual({ terminal: false, wipePreviews: true });
+  });
+
+  it("close reasons and handshake errors match the shared vectors", () => {
+    for (const c of v.closes) expect(classifyClose(c.reason), c.reason).toEqual({ terminal: c.terminal, wipePreviews: c.wipe_previews });
+    for (const c of v.handshake_errors) expect(classifyHandshakeError(c.code), c.code).toEqual({ terminal: c.terminal, wipePreviews: c.wipe_previews });
   });
 
   it("a bad code or key is terminal but leaves previews alone; anything else retries", () => {

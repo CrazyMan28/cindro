@@ -151,14 +151,18 @@ fn terminal_closes() {
         terminal: true,
         wipe_previews: true,
     };
-    for r in [
-        "device revoked",
-        "device stopped by a kill switch",
-        "not paired",
-        "bad signature",
-    ] {
+    for r in ["device revoked", "not paired", "bad signature"] {
         assert_eq!(classify_close(r), wipe, "{r}");
     }
+    // Corrected: a kill switch keeps the device paired (DeviceServer, E11.02) and Android
+    // retries, so it wipes previews but is not terminal.
+    assert_eq!(
+        classify_close("device stopped by a kill switch"),
+        CloseKind {
+            terminal: false,
+            wipe_previews: true
+        }
+    );
     assert_eq!(
         classify_close("bad pair code"),
         CloseKind {
@@ -454,4 +458,52 @@ async fn a_launcher_grant_needs_our_device_id_and_the_pinned_fp_in_the_ack() {
     assert!(other_fp.launcher_preview_sig.is_none());
     let other_device = connect_against(|a| a["device_id"] = json!("0000000000000000")).await;
     assert!(other_device.launcher_preview_sig.is_none());
+}
+
+#[test]
+fn close_reasons_and_handshake_errors_match_the_vectors() {
+    let v = v();
+    for c in v["closes"].as_array().unwrap() {
+        let want = CloseKind {
+            terminal: c["terminal"].as_bool().unwrap(),
+            wipe_previews: c["wipe_previews"].as_bool().unwrap(),
+        };
+        assert_eq!(classify_close(c["reason"].as_str().unwrap()), want, "{c}");
+    }
+    for c in v["handshake_errors"].as_array().unwrap() {
+        let want = CloseKind {
+            terminal: c["terminal"].as_bool().unwrap(),
+            wipe_previews: c["wipe_previews"].as_bool().unwrap(),
+        };
+        assert_eq!(
+            classify_handshake_error(c["code"].as_str().unwrap()),
+            want,
+            "{c}"
+        );
+    }
+}
+
+/// Core closes every device socket with 1008 (missed heartbeats too), so the device layer
+/// classifies the close reason text; only revoked, not-paired and the like are terminal.
+#[test]
+fn a_device_close_is_classified_by_its_reason_not_its_code() {
+    use cindro_sidebar_lib::link::control::CloseReason;
+    use cindro_sidebar_lib::link::handshake::classify_close_reason;
+    let retry = CloseKind {
+        terminal: false,
+        wipe_previews: false,
+    };
+    assert_eq!(
+        classify_close_reason(&CloseReason::Policy("missed heartbeats".into())),
+        retry
+    );
+    assert_eq!(classify_close_reason(&CloseReason::Lost), retry);
+    assert_eq!(classify_close_reason(&CloseReason::Unauthorized), retry);
+    assert_eq!(
+        classify_close_reason(&CloseReason::Policy("device revoked".into())),
+        CloseKind {
+            terminal: true,
+            wipe_previews: true
+        }
+    );
 }

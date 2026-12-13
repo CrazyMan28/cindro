@@ -112,5 +112,95 @@
    "raw": "123456",
    "want": null
   }
+ ],
+ "closes_comment": "Device close reasons (DeviceServer closes device sockets with 1008 for every reason) and id-0 handshake errors. A kill switch wipes launcher previews but is not terminal: the device stays paired and Android retries with backoff. 'the same machine came online as another OS' is terminal so two apps on one machine with different identities never kick each other in a loop.",
+ "closes": [
+  {
+   "reason": "device revoked",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "reason": "not paired",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "reason": "bad signature",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "reason": "device stopped by a kill switch",
+   "terminal": false,
+   "wipe_previews": true
+  },
+  {
+   "reason": "the same machine came online as another OS",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "reason": "bad pair code",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "reason": "bad pubkey",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "reason": "provider protocol required",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "reason": "missed heartbeats",
+   "terminal": false,
+   "wipe_previews": false
+  },
+  {
+   "reason": "unauthorized",
+   "terminal": false,
+   "wipe_previews": false
+  },
+  {
+   "reason": "",
+   "terminal": false,
+   "wipe_previews": false
+  }
+ ],
+ "handshake_errors": [
+  {
+   "code": "not_paired",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "code": "bad_signature",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "code": "bad_pair_code",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "code": "bad_pubkey",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "code": "no_challenge",
+   "terminal": false,
+   "wipe_previews": false
+  },
+  {
+   "code": "unauthorized",
+   "terminal": false,
+   "wipe_previews": false
+  }
  ]
 }
