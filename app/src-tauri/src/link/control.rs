@@ -97,6 +97,9 @@ impl ControlConn {
                     Err(_) => break,
                 }
             }
+            // Mark the end first, then drain: a call that inserts after the drain sees the end
+            // when it re-checks, so no reply slot is left waiting forever.
+            let _ = closed_tx.send(reason);
             let waiting: Vec<_> = reader
                 .pending
                 .lock()
@@ -105,7 +108,6 @@ impl ControlConn {
             for (_, tx) in waiting {
                 let _ = tx.send(Err(CallError::Closed));
             }
-            let _ = closed_tx.send(reason);
         });
         Ok((ControlConn { inner }, ev_rx))
     }
@@ -113,6 +115,11 @@ impl ControlConn {
     /// A fresh request id, starting at 1.
     pub fn next_id(&self) -> u64 {
         self.inner.next.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Whether `other` is this same connection.
+    pub fn same(&self, other: &ControlConn) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// Why the connection ended, or `Open`.
@@ -139,6 +146,11 @@ impl ControlConn {
         if let Ok(mut p) = self.inner.pending.lock() {
             p.insert(key, tx);
         }
+        // The reader may have ended (and drained) between the check above and the insert.
+        if self.close_reason() != CloseReason::Open {
+            self.inner.forget(key);
+            return Err(CallError::Closed);
+        }
         let text = encode_request(id, method, &params);
         if self
             .inner
@@ -152,7 +164,16 @@ impl ControlConn {
             self.inner.forget(key);
             return Err(CallError::Closed);
         }
-        let reply = async { rx.await.unwrap_or(Err(CallError::Closed)) };
+        // Also watch the connection's end, so a reply slot nobody answers cannot hang the call.
+        let reply = async {
+            tokio::select! {
+                r = rx => r.unwrap_or(Err(CallError::Closed)),
+                _ = self.closed() => {
+                    self.inner.forget(key);
+                    Err(CallError::Closed)
+                }
+            }
+        };
         match timeout {
             None => reply.await,
             Some(d) => match tokio::time::timeout(d, reply).await {

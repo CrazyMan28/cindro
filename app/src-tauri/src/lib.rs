@@ -11,6 +11,7 @@ use std::ffi::OsStr;
 use std::sync::Arc;
 
 use tauri::utils::assets::AssetKey;
+use tauri::Manager;
 
 /// The flag that makes the binary check itself and exit without opening a window.
 pub const SELFTEST_FLAG: &str = "--selftest";
@@ -120,7 +121,14 @@ pub fn run_selftest() -> i32 {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .manage(Arc::new(link::tauri_cmds::Link::default()))
+        .setup(|app| {
+            let emitter = Arc::new(link::tauri_cmds::TauriEmitter(app.handle().clone()));
+            app.manage(link::manager::Link::new(
+                emitter,
+                link::manager::LinkOpts::local(),
+            ));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             link::tauri_cmds::link_connect,
             link::tauri_cmds::link_call,
