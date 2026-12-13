@@ -432,10 +432,18 @@ int main()
             check(args.contains(QStringLiteral("-p")) &&
                       args.contains(QStringLiteral("--strict-mcp-config")),
                   "profile test: print mode with no MCP servers");
-            check(model.isEmpty() ? !args.contains(QStringLiteral("--model"))
-                                  : args.indexOf(QStringLiteral("--model")) >= 0 &&
-                                        args.value(args.indexOf(QStringLiteral("--model")) + 1) == model,
-                  "profile test: --model only when one is set");
+            check(model.isEmpty() ? !args.join(QLatin1Char('\n')).contains(QStringLiteral("--model"))
+                                  : args.contains(QStringLiteral("--model=") + model),
+                  "profile test: --model only when one is set, in the one-token --model= form");
+            check(args.contains(QStringLiteral("--mcp-config={\"mcpServers\":{}}")),
+                  "profile test: no MCP servers, in the one-token --mcp-config= form (it is variadic too)");
+            // Every argument before the prompt is a flag in one token, so no
+            // flag (variadic or not) can ever take the prompt as its value,
+            // whatever order the flags end up in.
+            bool allOneToken = true;
+            for (int i = 0; i + 1 < args.size(); ++i)
+                allOneToken = allOneToken && args.at(i).startsWith(QLatin1Char('-'));
+            check(allOneToken, "profile test: every argument before the prompt is a one-token flag");
         }
     }
 
