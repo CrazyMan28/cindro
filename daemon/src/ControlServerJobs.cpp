@@ -19,6 +19,7 @@
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QTimer>
 #include <QUuid>
 
@@ -170,7 +171,8 @@ QJsonArray ControlServer::talkerGatewayTools() const
                        "continue an earlier session."),
         {{QStringLiteral("title"), stringProp(QStringLiteral("A short title the user will recognise, at most 6 words."), 80)},
          {QStringLiteral("instructions"), stringProp(QStringLiteral("Everything the worker needs to do the task."), 16000)},
-         {QStringLiteral("device_hint"), stringProp(QStringLiteral("Optional device the work is about, e.g. laptop or phone."), 40)},
+         {QStringLiteral("device_hint"), stringProp(QStringLiteral("Optional: the name of a shared device the work is about "
+             "(see Shared devices or list_worker_sessions)."), 40)},
          {QStringLiteral("agent"), enumProp(QStringLiteral("Optional: run this coding CLI on the laptop as the worker."),
              {QStringLiteral("claude_code"), QStringLiteral("codex"), QStringLiteral("cursor")})},
          {QStringLiteral("repo"), stringProp(QStringLiteral("With agent: the shared folder on the laptop, by name or path."), 400)},
@@ -181,8 +183,9 @@ QJsonArray ControlServer::talkerGatewayTools() const
          {QStringLiteral("resume_session"), stringProp(QStringLiteral("With agent: continue this earlier session (cs_...)."), 80)}},
         {QStringLiteral("title"), QStringLiteral("instructions")}));
     out.append(tool(QStringLiteral("list_worker_sessions"),
-        QStringLiteral("List the laptops with coding agents (Claude Code, Codex, Cursor): which are installed and "
-                       "signed in, and their running and resumable sessions. Instant; reads Core's cache."), {}));
+        QStringLiteral("List what is shared with you: the laptops with coding agents (Claude Code, Codex, Cursor), "
+                       "which are installed and signed in, and their running and resumable sessions; and the devices "
+                       "a job can use (for example PowerShell on a Windows PC). Instant; reads Core's cache."), {}));
     out.append(tool(QStringLiteral("check_job"),
         QStringLiteral("Read a job's state, current status, elapsed time, recent steps and latest output. "
                        "Omit job_id to see every active job in this chat."),
@@ -342,9 +345,12 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
         return startCodingJob(row, args, text, isError, later, deferred);
     if (name == QStringLiteral("list_worker_sessions")) {
         const QJsonArray laptops = codingInventory(&row);
-        if (laptops.isEmpty())
-            return done(QStringLiteral("No laptop with coding agents is online and shared with this bot."));
-        return done(QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("laptops"), laptops}})
+        const QJsonArray devices = sharedDevicesFor(row);
+        if (laptops.isEmpty() && devices.isEmpty())
+            return done(QStringLiteral("No laptop with coding agents is online and shared with this bot, "
+                                       "and no device is shared with it."));
+        return done(QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("laptops"), laptops},
+                                                                 {QStringLiteral("devices"), devices}})
                                           .toJson(QJsonDocument::Compact)));
     }
 
@@ -354,6 +360,26 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
         const QString hint = args.value(QStringLiteral("device_hint")).toString().simplified().left(40);
         if (title.isEmpty() || instructions.isEmpty())
             return fail(QStringLiteral("title and instructions are required."));
+        if (!hint.isEmpty()) {
+            // A hint must name something really shared, so the worker is never
+            // sent looking for a device that is not there.
+            const auto key = [](QString text) {
+                return text.toLower().replace(QRegularExpression(QStringLiteral("[^a-z0-9]+")), QString());
+            };
+            QStringList names;
+            bool known = false;
+            for (const auto &entry : sharedDevicesFor(row))
+                names << entry.toObject().value(QStringLiteral("name")).toString();
+            for (const auto &entry : codingInventory(&row))
+                names << entry.toObject().value(QStringLiteral("name")).toString();
+            for (const auto &shared : std::as_const(names))
+                known |= !key(shared).isEmpty() && key(shared) == key(hint);
+            if (!known)
+                return fail(names.isEmpty()
+                    ? QStringLiteral("No device is shared with this bot, so leave device_hint out.")
+                    : QStringLiteral("No shared device is called \"%1\". Shared: %2. Use one of these names or leave "
+                                     "device_hint out.").arg(hint, names.join(QStringLiteral(", "))));
+        }
         QString startError;
         const QString jobId = startJob(row.id, title, instructions, hint, QStringLiteral("user"), QString(), &startError);
         if (jobId.isEmpty())
@@ -389,6 +415,10 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
                     {QStringLiteral("result"), step.ok < 0 ? QStringLiteral("running")
                                               : step.ok ? QStringLiteral("ok") : QStringLiteral("failed")}});
             o.insert(QStringLiteral("recent_steps"), recent);
+            if (const auto wait = jobApprovalWait(job); !wait.isEmpty()) {
+                o.insert(QStringLiteral("state"), QStringLiteral("waiting_for_approval"));
+                o.insert(QStringLiteral("waiting_for"), wait.value(QStringLiteral("label")));
+            }
             if (!job.latestOutput.isEmpty())
                 o.insert(QStringLiteral("latest_output"), job.latestOutput.left(1500));
             if (!job.question.isEmpty())
@@ -853,6 +883,19 @@ Response ControlServer::answerQuestion(const Request &req)
     return Response::success(req.id, {{QStringLiteral("answered"), true}, {QStringLiteral("question_id"), id}});
 }
 
+// A running job whose worker has an Action waiting for the user's approval
+// (its device change asks): what it wants to do, for the card and check_job.
+QJsonObject ControlServer::jobApprovalWait(const JobRow &job)
+{
+    if (!job.active() || job.workerSessionId.isEmpty() || !m_actions.isOpen())
+        return {};
+    for (const auto &action : m_actions.activeForSession(job.workerSessionId))
+        if (action.status == QStringLiteral("awaiting_approval"))
+            return {{QStringLiteral("action_id"), action.id}, {QStringLiteral("approval_id"), action.approvalId},
+                    {QStringLiteral("label"), action.details.value(QStringLiteral("label")).toString()}};
+    return {};
+}
+
 void ControlServer::announceJob(const QString &jobId)
 {
     const auto job = m_jobs.job(jobId);
@@ -861,6 +904,8 @@ void ControlServer::announceJob(const QString &jobId)
     if (job->state != QStringLiteral("needs_input"))
         closeQuestions(job->chatSessionId, job->id, job->active() ? QStringLiteral("answered") : job->state);
     QJsonObject data = decorateJob(*job, job->toJson());
+    if (const auto wait = jobApprovalWait(*job); !wait.isEmpty())
+        data.insert(QStringLiteral("waiting_for_approval"), wait);
     data.remove(QStringLiteral("instructions"));
     data.insert(QStringLiteral("active"), job->active());
     broadcastAdminEvent(QStringLiteral("job.changed"), data);
@@ -901,6 +946,7 @@ void ControlServer::drainTalker(const QString &sid)
     QStringList userLines;
     QStringList eventLines;
     QString actor;
+    bool foreignSender = false;
     bool retried = false;
     QList<qint64> proactiveIds;
     QString proactiveVia;
@@ -911,8 +957,18 @@ void ControlServer::drainTalker(const QString &sid)
         if (e.kind == QStringLiteral("user_message")) {
             userIds << e.id;
             userLines << p.value(QStringLiteral("text")).toString();
-            if (actor.isEmpty())
-                actor = p.value(QStringLiteral("actor")).toString();
+            // The turn is signed as the user's only when every line came from
+            // the user's own desktop or paired phone; one line from anywhere
+            // else (a phone call bridge, a peer, Core) makes the whole turn
+            // that sender's, which noteIntent signs as "queue", not "user".
+            const QString sender = p.value(QStringLiteral("actor")).toString();
+            if (!userClientActor(sender)) {
+                if (!foreignSender)
+                    actor = sender.isEmpty() ? QStringLiteral("unknown") : sender;
+                foreignSender = true;
+            } else if (actor.isEmpty()) {
+                actor = sender;
+            }
         } else if (e.kind == QStringLiteral("job_result")) {
             const QString state = p.value(QStringLiteral("state")).toString();
             QString line = QStringLiteral("- Job %1 \"%2\" ended: %3.")
@@ -993,6 +1049,12 @@ void ControlServer::drainTalker(const QString &sid)
         m_talkerTurnUser.remove(sid);
     else
         m_talkerTurnUser.insert(sid);
+    // Untrusted data rode along: a job started in this turn may have been
+    // prompted by it, so it keeps the chat's own record (delegateIntent).
+    if (eventLines.isEmpty())
+        m_talkerTurnEvents.remove(sid);
+    else
+        m_talkerTurnEvents.insert(sid);
     // Only the user's own words may become the turn's user intent
     // (trustedUserRequest, routine grants). Worker results and questions in
     // [CHAT EVENTS] stay untrusted data; an events-only turn keeps the intent.
@@ -1175,6 +1237,8 @@ QString ControlServer::talkerWorkerPreamble(const QString &sid)
             "already shown to the user as a card and their answer goes straight to the worker, so do not relay it; "
             "if the user answers in the chat instead, pass it on with message_job.\n");
         out += phoneCallPreamble(sid);
+        if (const auto talkerRow = m_store.get(sid))
+            out += sharedDevicesLine(*talkerRow);
         const auto active = m_jobs.jobsForChat(sid, /*activeOnly=*/true, 10);
         if (!active.isEmpty()) {
             out += QStringLiteral("Active jobs:\n");
@@ -1245,6 +1309,8 @@ Response ControlServer::dispatchJobs(const Request &req)
             QJsonObject o = decorateJob(job, job.toJson());
             o.remove(QStringLiteral("instructions"));
             o.insert(QStringLiteral("active"), job.active());
+            if (const auto wait = jobApprovalWait(job); !wait.isEmpty())
+                o.insert(QStringLiteral("waiting_for_approval"), wait);
             out.append(o);
         }
         return Response::success(req.id, {{QStringLiteral("jobs"), out}});
@@ -1255,6 +1321,8 @@ Response ControlServer::dispatchJobs(const Request &req)
             return Response::failure(req.id, QStringLiteral("not_found"), QStringLiteral("No such job."));
         QJsonObject o = decorateJob(*job, job->toJson());
         o.insert(QStringLiteral("active"), job->active());
+        if (const auto wait = jobApprovalWait(*job); !wait.isEmpty())
+            o.insert(QStringLiteral("waiting_for_approval"), wait);
         QJsonArray steps;
         for (const auto &step : m_jobs.steps(job->id, p.value(QStringLiteral("last")).toInt(0)))
             steps.append(step.toJson());

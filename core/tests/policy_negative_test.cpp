@@ -209,6 +209,11 @@ int main(int argc, char **argv)
         CanonicalAction w = act("github.issue.create");
         check(PolicyEngine::decide(w, u).ruleIds.value(0) == QStringLiteral("UNATTENDED"),
               "an unattended job without authorization asks before changing anything");
+        {
+            const QString reason = PolicyEngine::decide(w, u).reason;
+            check(reason.contains("approve") && !reason.contains("Unattended") && !reason.contains("standing authorization"),
+                  "the unattended ask says in plain words what approving does");
+        }
         check(PolicyEngine::decide(act("files.read"), u).decision == QStringLiteral("allow"),
               "an unattended job may still read");
         u.standingAuthorized = true;

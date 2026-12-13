@@ -713,7 +713,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     // Explicit Ask/Never rules and resource authority still apply below.
     if (mutation && !isUser && ctx.taskContextIncomplete && ctx.mode != QStringLiteral("Run Everything"))
         return make(a, ctx, "ask", "mandatory_ask",
-                    QStringLiteral("The complete trusted user request is unavailable. Ask the user to confirm the current task before changing anything."),
+                    QStringLiteral("Cindro can't check this against your whole request (the conversation is too long to show in full) — approve to go ahead."),
                     QStringLiteral("TASK-CONTEXT-INCOMPLETE"));
     // The compatibility default is discretionary approval behavior, not an
     // explicit tool/resource restriction. Run Everything replaces that default
@@ -754,7 +754,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
                     QStringLiteral("STAGE-SUPERVISED"));
     if (ctx.unattended && !ctx.standingAuthorized && !scopedTeam && !scopedNative && !scopedGrant && mutation && !isUser)
         return make(a, ctx, "ask", "mandatory_ask",
-                    QStringLiteral("Unattended job without a standing authorization: changes need your OK"),
+                    QStringLiteral("This is running on its own, not from something you just asked — approve to let it go ahead."),
                     QStringLiteral("UNATTENDED"));
     for (const AskRule &ar : kAskRules) {
         if (!has(ar.pattern, t))

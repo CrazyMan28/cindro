@@ -111,11 +111,18 @@ time out; a device going offline fails its pending calls at once.
 
 As built:
 
-- Job workers get the flat list. Their tools are re-read on every `tools/list`, so
+- Job workers get the flat list on every Core that hosts device providers
+  (a server Core, or the Windows edition / `CINDRO_LOCAL_PROVIDER_HOST=1`),
+  whatever the worker's brain. Their tools are re-read on every `tools/list`, so
   a device that drops out or comes back changes the list for the next turn. The
-  talker never gets device tools.
+  talker never gets device tools, but its `[TALKER MODE]` instructions carry a
+  "Shared devices" line rebuilt every turn from the live inventory (device name
+  and what a job can use, e.g. "PowerShell/CMD on your Windows PC"), and
+  `list_worker_sessions` returns `devices` next to the coding `laptops`.
+  `start_job`'s `device_hint` must name a shared device or laptop.
 - A worker uses its chat bot's device grants, lending and pins
-  (`deviceBotFor`). Calls go through the same policy, approval, signed-Action
+  (`deviceBotFor`: the job's worker resolves to its chat's bot when it is that
+  bot's worker in its standing chat and nothing is archived or killed). Calls go through the same policy, approval, signed-Action
   and receipt path as before (`callRemoteDevice`). The Action records
   `addressing: "device_name"` so a resumed approval keeps the same routing.
 - Names:
@@ -166,22 +173,52 @@ As built:
   turn's user intent (`trustedUserRequest`, routine grants), objective and
   memory; an events-only turn keeps the current intent.
 - A job's authority is the user turn that started it. A talker chat never
-  ends, so after 8 user turns (or one over 16 KB) its own signed record is
-  marked truncated for good, and in Auto every change would ask
-  (`TASK-CONTEXT-INCOMPLETE`). A job that `start_job` launches in a turn
-  carrying the user's own words instead gets that turn's text as its trusted
-  request, plus the most recent earlier user turns that fit the same budget
-  (8 turns, 16 KB) as context, and is marked truncated only if the starting
-  turn itself was cut. A job started outside such a turn (events-only or idle
-  talker) or by Core on its own keeps the old behaviour, and a later user turn
-  still cancels the job's authority.
+  ends, so once an earlier user turn no longer fits the signed context (more
+  than 8 earlier turns, or more than 16384 characters of them; characters, not
+  UTF-8 bytes) its own record is marked truncated for good, and in Auto every
+  change would ask (`TASK-CONTEXT-INCOMPLETE`). A job that `start_job`
+  launches in a turn of only the user's own words instead acts for that turn
+  (`delegateIntent`, `talkerTurnTrusted`):
+  - Its trusted request is that turn's text; its context is the most recent
+    earlier turns, oldest dropped first, with the signed `earlier_turns_omitted`
+    count. The reviewer is told that older turns are not shown and escalates
+    destructive, irreversible or outbound actions the request does not name.
+  - It is complete only when all of these hold: every line came from the
+    user's own desktop or paired phone (any other sender signs the turn
+    `queue`); no `[CHAT EVENTS]` rode along (job results, alerts, check-ins,
+    phone hand-offs); the request was not cut; the context window is intact
+    (the full 8 turns, or nothing omitted, and no entry was itself cut, so a
+    previous turn dropped for size keeps the job truncated); and this dispatch
+    is the job's own first worker. Otherwise the job keeps the chat's record.
+  - Routine grants never come from a window: only a stand-alone, complete,
+    first request gets them.
+  - Every text message to a talker, idle or busy, goes through the chat queue
+    (`queueTalkerUserMessage` → `drainTalker`), so its turn is always marked
+    as the user's. A retried turn (same words after a failed try) keeps its
+    intent, so jobs started in the first try keep their authority.
+  - After a new user turn (for example "how's it going?"), running jobs the
+    user started are re-signed onto it (`carryTalkerJobs`): they keep their own
+    request and intent id, and the new words join their signed context. A cut
+    turn or a context that no longer fits makes the job truncated; nothing can
+    clear it. A turn that is not the user's still ends the jobs' authority.
+    Steering a job stays explicit: `message_job`, `cancel_job`, Stop.
+  - A turn held at the injection gate restores the previous intent until the
+    user approves; a denied or expired hold ends the turn and releases the
+    chat queue.
   - Tradeoff: a constraint the user gave long before, outside that window, is
-    not in the job's signed record. We accept this because the job acts for
-    the turn that asked for it, the recent context travels with it, and the
-    reviewer plus every hard rule, Ask/Never rule, resource grant and lending
-    setting still apply to each call. Standing constraints belong in rules or
+    not in the job's signed record, and a later chat message no longer stops a
+    running job by itself (in Run Everything nothing reviews the new words). We
+    accept this because the job acts for the turn that asked for it, the recent
+    context travels with it, the reviewer is told when earlier turns are
+    missing, and every hard rule, Ask/Never rule, resource grant and lending
+    setting still applies to each call. Standing constraints belong in rules or
     notes, not in an old chat message. Ordinary (non-talker) sessions keep the
     permanent truncated flag until an authenticated scope replacement.
+- When a job's device change waits for the user, `jobs.get`/`jobs.list`/
+  `job.changed` carry `waiting_for_approval: {action_id, approval_id, label}`
+  and the talker's `check_job` shows `state: "waiting_for_approval"` with
+  `waiting_for`. The asks say in plain words what approving does
+  ("approve to go ahead"); the rule ids are unchanged.
 
 - E46 (`docs/PROACTIVE.md`) adds two chat event kinds: `proactive_alert`
   (things Cindro noticed) and `checkin_due`. Both are data inside

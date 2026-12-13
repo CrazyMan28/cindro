@@ -10,6 +10,11 @@ protocol fixture (not a model). Verifies:
   * a per-bot default computer targets new sessions without select_target
   * a talker's job on this non-server Core sees and runs the shared terminal
     (<pc>__shell_run) by name, like on a Linux server Core
+  * the talker knows what is shared: its [TALKER MODE] instructions name the
+    PC's PowerShell, list_worker_sessions reports it, and start_job refuses a
+    device_hint that names no shared device
+  * while the job's shell_run waits for the user, the job card and check_job
+    say waiting_for_approval with what it wants to do
 """
 from __future__ import annotations
 
@@ -17,6 +22,7 @@ import argparse
 import asyncio
 import base64
 import hashlib
+import json
 import os
 import sys
 from pathlib import Path
@@ -26,10 +32,20 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "computer-use"))
 from computer_use_mcp.device_provider import ExecutionJournal, Identity, serve_connection
 
-from device_provider_smoke import PROVIDER, ReferenceProvider, prepare_conversation
-from native_capabilities_smoke import action_outcome, call_raw, catalog
+from device_provider_smoke import PROVIDER as BASE_PROVIDER, ReferenceProvider, prepare_conversation
+from job_worker_smoke import codex_requests, first_turn_instructions
+from native_capabilities_smoke import action_outcome, call_raw, catalog, request as mcp_request
 from onboarding_smoke import until
 from smoke_lib import Daemon, admin_allow, control, finish, ok, pair_device
+
+# The same fixture, also logging every app-server request (the thread
+# instructions a talker turn ran with) to $HOME/.codex_requests.
+PROVIDER = BASE_PROVIDER.replace(
+    "    request = json.loads(line)\n",
+    "    request = json.loads(line)\n"
+    "    with open(Path.home() / \".codex_requests\", \"a\") as log:\n"
+    "        log.write(json.dumps({\"pid\": 0, \"request\": request}) + \"\\n\")\n", 1)
+assert PROVIDER != BASE_PROVIDER
 
 
 async def standalone(daemon: Daemon) -> None:
@@ -131,7 +147,24 @@ async def standalone(daemon: Daemon) -> None:
         assert (await admin.call("bots.architecture.set", {"id": "exec", "architecture": "talker"}))["architecture"] == "talker"
         chat = (await admin.call("bots.standing", {"id": "exec"}))["session_id"]
         tauth = await admin.call("mcp.gateway.token", {"session_id": chat})
-        started = await call_raw(tauth, "start_job", {"title": "Hold for the PC", "instructions": "FLAT_DEVICE_HOLD"})
+        pc = configured["devices"][0]["name"]
+
+        # The talker must know the PowerShell is shared (it used to say nothing was).
+        await admin.call("session.send", {"session_id": chat, "text": "SHARED_CHECK what can you use?"})
+        instructions = await until(lambda: asyncio.sleep(0, first_turn_instructions(daemon, "SHARED_CHECK")),
+                                   lambda got: got is not None, timeout=30)
+        ok(instructions is not None and "Shared devices" in instructions and pc in instructions and
+           "PowerShell/CMD on your Windows PC" in instructions,
+           "the talker's instructions name the PC and its shared PowerShell",
+           (instructions or "")[(instructions or "").find("Shared devices"):][:200])
+        _, reply = await asyncio.to_thread(mcp_request, tauth, "tools/call", {"name": "list_worker_sessions", "arguments": {}})
+        listed = reply["content"][0]["text"]
+        ok("PowerShell/CMD on your Windows PC" in listed and "No laptop" not in listed,
+           "list_worker_sessions reports the shared PowerShell, not 'nothing shared'", listed)
+        bogus = await call_raw(tauth, "start_job", {"title": "Mars", "instructions": "Look.", "device_hint": "Mars rover"})
+        ok(isinstance(bogus, str) and pc in bogus, "start_job refuses a device_hint that names no shared device", bogus)
+        started = await call_raw(tauth, "start_job", {"title": "Hold for the PC", "instructions": "FLAT_DEVICE_HOLD",
+                                                      "device_hint": pc})
         assert isinstance(started, dict) and started.get("job_id"), started
         job = (await until(lambda: admin.call("jobs.get", {"id": started["job_id"]}),
                            lambda reply: reply["job"]["state"] != "running", timeout=60))["job"]
@@ -141,8 +174,18 @@ async def standalone(daemon: Daemon) -> None:
         ok(len(shells) == 1, "a talker job on a local-provider-host Core lists the shared terminal by name", shells)
         if shells:
             before = fixture.executions
+            assert "__error__" not in await admin.call("policy.mode.set", {"mode": "Ask"})
             action = await call_raw(wauth, shells[0], {"status": "Running a command on the PC", "command": "Get-Date"})
             assert isinstance(action, dict) and action.get("action_id"), action
+            ok(action.get("status") == "awaiting_approval", "in Ask the job's shell_run waits for the user", action.get("status"))
+            card = (await admin.call("jobs.get", {"id": started["job_id"]}))["job"]
+            waiting = card.get("waiting_for_approval") or {}
+            ok(waiting.get("action_id") == action["action_id"] and waiting.get("label"),
+               "the job card says it is waiting for approval and of what", waiting)
+            checked = await call_raw(tauth, "check_job", {"job_id": started["job_id"]})
+            entry = checked[0] if isinstance(checked, list) and checked else {}
+            ok(entry.get("state") == "waiting_for_approval" and entry.get("waiting_for") == waiting.get("label"),
+               "check_job tells the talker the job waits for the user's approval", checked)
             if action.get("status") == "awaiting_approval":
                 assert "__error__" not in await admin_allow(admin, {"session_id": job["worker_session_id"],
                     "approval_id": action["approval_id"], "decision": "allow"})

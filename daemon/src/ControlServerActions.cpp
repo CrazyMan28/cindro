@@ -228,6 +228,10 @@ void ControlServer::publishAction(const ActionRow &a)
     if (isInternalEvent(a))
         return;
     broadcastAdminEvent(QStringLiteral("action.updated"), a.publicJson());
+    // A job's card shows when its worker waits for the user's approval.
+    if (m_jobs.isOpen() && !a.sessionId.isEmpty())
+        if (const auto job = m_jobs.jobForWorker(a.sessionId); job && job->active())
+            announceJob(job->id);
     m_audit.record(QStringLiteral("action.") + a.status,
                    a.status != QStringLiteral("failed") && a.status != QStringLiteral("uncertain"),
                    a.details.value(QStringLiteral("risk")).toString(),

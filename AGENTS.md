@@ -2597,3 +2597,32 @@ worker session in between. The server never runs these CLIs.
   fail with "can not load requested driver 'QSQLITE'".
 - **Verify:** `coding-workers/tests`, `job_store_test`, `scripts/coding_worker_smoke.py --jarvisd
   build/daemon/jarvisd` (real jarvisd + provider + fake CLIs; asserts every talker tool returns in < 5 s).
+
+## New subsystems (2026-12-13) — talker jobs act for the turn that started them
+
+User report: a bot's job on a shared Windows PowerShell asked at every `shell_run` (`TASK-CONTEXT-INCOMPLETE`),
+and approving only led to the next ask. See `docs/TALKER_WORKER.md` ("A job's authority…") for the full rules.
+
+**Gotchas**
+- **A talker chat's own intent is truncated for good** after 8 earlier user turns or 16384 characters of them
+  (characters, not UTF-8 bytes). That is unchanged and correct for the chat itself; jobs get their own record in
+  `delegateIntent` only when `talkerTurnTrusted` holds. Do not "fix" it by clearing the chat's flag.
+- **`IntentEnvelope` has two optional signed fields**, `earlier_turns_omitted` and `request_cut`. They are in the
+  canonical JSON only when set, so intents signed before them still verify. `narrow()` refuses a child that
+  changes them; `delegateIntent` is the one deliberate exception (it may clear `trustedRequestTruncated`).
+- **Every talker text message goes through `queueTalkerUserMessage` → `drainTalker`**, idle or busy. A direct
+  `sendToSession` to a talker never set `m_talkerTurnUser`, which also broke the chief tools' "only the user can
+  ask" check. Image messages and `replace_task_scope` still go direct (and set the flag themselves).
+- **`drainTalker` signs a turn as the user's only if every line's actor is the desktop (`admin`) or a paired
+  phone/client** (`userClientActor`); `m_talkerTurnEvents` marks turns that also carried `[CHAT EVENTS]`.
+- **`carryTalkerJobs` keeps the worker's intent id** when it re-signs a running job onto a new talker turn, so
+  the job's in-flight Actions (bound by `taskId == intentId`) stay valid.
+- **Injection-gate holds restore the pre-turn intent**; deny/expiry must call `releaseHeldTalkerTurn`, or the
+  talker never drains again.
+- **The phone `hand_off` with no transcribed user words** sends the phone agent's summary as data only
+  (`phone_handoff` event / `event` turn), never as the user's words.
+- **Job workers get device tools on any Core that hosts providers** (`deviceBotFor`), not only Linux server Cores.
+  `nativeCompanionId` then gives them the basic native tools managed workers have.
+- **Verify:** `scripts/talker_job_intent_smoke.py`, `job_worker_smoke.py`, `security_autonomy_smoke.py`,
+  `local_provider_host_smoke.py`, `coding_worker_smoke.py`, `judge_test`, `policy_engine_test`,
+  `policy_negative_test`. `security_autonomy_smoke` needs `bubblewrap` installed.

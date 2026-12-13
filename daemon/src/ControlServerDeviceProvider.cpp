@@ -1676,6 +1676,79 @@ QJsonArray ControlServer::flatDeviceTools(const SessionRow &row)
     return tools;
 }
 
+QJsonArray ControlServer::sharedDevicesFor(const SessionRow &talker)
+{
+    QJsonArray out;
+    const auto bot = botRowOf(talker.id);
+    if (!bot || bot->archived || !hostsDeviceProviders() || m_policy.corrupt() || m_emergency.isEngaged() ||
+        m_shuttingDown || m_sessionProfile.value(talker.id).chatOnly)
+        return out;
+    QStringList ids = m_deviceProviders.keys();
+    std::sort(ids.begin(), ids.end());
+    for (const QString &id : std::as_const(ids)) {
+        const auto live = m_deviceProviders.value(id);
+        const auto device = m_deviceReg.get(id);
+        if (live.report.isEmpty() || !device || device->role != QStringLiteral("provider") ||
+            !providerOwnerAvailable(id) || !allowsLauncherPreview(id) ||
+            m_toolPins.value(pinKey(id)).toObject().value(QStringLiteral("schema_hash")) != deviceProviderManifestHash(live.report))
+            continue;
+        const auto group = deviceGroup(id);
+        const auto allowed = m_policy.grants().value(bot->id).value(group);
+        if (m_policy.revoked().contains(bot->id + QLatin1Char(':') + group) ||
+            m_policy.revoked().contains(bot->id + QStringLiteral(":*")) ||
+            (allowed != QStringLiteral("y") && allowed != QStringLiteral("a")))
+            continue;
+        auto access = nativeToolAction(talker, QStringLiteral("device.status.read"), {});
+        access.target = QStringLiteral("device:") + id;
+        if (decideAction(access, talker.id, true).decision == QStringLiteral("deny"))
+            continue;
+        const auto lend = m_lend.get(id);
+        QJsonArray environments;
+        for (const auto &envEntry : live.report.value(QStringLiteral("environments")).toArray()) {
+            const auto environment = envEntry.toObject();
+            const QString environmentId = environment.value(QStringLiteral("id")).toString();
+            if (environmentId == QLatin1String(kCodingEnvironment) ||
+                !lendAllows(lend, environment, m_settings.letJarvisUseComputer()))
+                continue;
+            bool usable = false;
+            for (const auto &entry : environment.value(QStringLiteral("tools")).toArray()) {
+                const auto tool = entry.toObject();
+                if (tool.value(QStringLiteral("available")).toBool() && lendsToolResources(lend, tool) &&
+                    !isRemoteControlTool(tool.value(QStringLiteral("name")).toString())) {
+                    usable = true;
+                    break;
+                }
+            }
+            if (usable)
+                environments.append(QJsonObject{{QStringLiteral("id"), environmentId},
+                                                {QStringLiteral("label"), environmentLabel(environmentId)}});
+        }
+        if (!environments.isEmpty())
+            out.append(QJsonObject{{QStringLiteral("name"), Redactor::redact(device->name)},
+                                   {QStringLiteral("environments"), environments}});
+    }
+    return out;
+}
+
+// One line for [TALKER MODE], rebuilt every turn from the live inventory, so
+// the talker never tells the user that nothing is shared when something is.
+QString ControlServer::sharedDevicesLine(const SessionRow &talker)
+{
+    QStringList parts;
+    for (const auto &entry : sharedDevicesFor(talker)) {
+        const auto device = entry.toObject();
+        QStringList labels;
+        for (const auto &environment : device.value(QStringLiteral("environments")).toArray())
+            labels << environment.toObject().value(QStringLiteral("label")).toString();
+        parts << QStringLiteral("\"%1\" (%2)").arg(device.value(QStringLiteral("name")).toString(),
+                                                    labels.join(QStringLiteral("; ")));
+    }
+    if (parts.isEmpty())
+        return QStringLiteral("- Shared devices: none right now. A job cannot use the user's computers or phone.\n");
+    return QStringLiteral("- Shared devices (a job can use these; give the name as start_job's device_hint): ") +
+        parts.join(QStringLiteral(", ")) + QStringLiteral(".\n");
+}
+
 Response ControlServer::callFlatDeviceTool(const SessionRow &row, const QString &name, const QJsonObject &args,
                                            const std::function<void(const Response &)> &complete)
 {

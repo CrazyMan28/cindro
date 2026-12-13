@@ -567,6 +567,11 @@ int main(int argc, char **argv)
         c.mode = "Auto";
         check(PolicyEngine::decide(a, c).ruleIds == QStringList{"TASK-CONTEXT-INCOMPLETE"},
               "Auto still cannot review against a request it cannot see in full");
+        {
+            const QString reason = PolicyEngine::decide(a, c).reason;
+            check(reason.contains("approve") && !reason.contains("trusted") && !reason.contains("unavailable"),
+                  "the incomplete-request ask says in plain words what approving does");
+        }
         const QString originalTool = a.tool;
         a.tool = "file.read";
         check(PolicyEngine::decide(a, c).decision == "allow", "incomplete task context preserves inspection within current access");
