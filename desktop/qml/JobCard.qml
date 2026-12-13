@@ -23,8 +23,12 @@ Rectangle {
 
     readonly property string state_: "" + (job.state || "")
     readonly property bool active: job.active === true
-    readonly property bool needsYou: state_ === "needs_input"
-    readonly property string stateText: needsYou ? qsTr("Needs you")
+    // The worker waits on an approval card (waiting_for_approval: what it
+    // wants to do). Said in plain words on the card, like a question.
+    readonly property bool waitingForOk: active && !!job.waiting_for_approval
+    readonly property string waitingLabel: waitingForOk ? "" + (job.waiting_for_approval.label || "") : ""
+    readonly property bool needsYou: state_ === "needs_input" || waitingForOk
+    readonly property string stateText: waitingForOk ? qsTr("Waiting for your OK") : needsYou ? qsTr("Needs you")
         : state_ === "running" ? qsTr("In progress") : state_ === "queued" ? qsTr("Queued")
         : state_ === "done" ? qsTr("Done") : state_ === "failed" ? qsTr("Failed")
         : state_ === "cancelled" ? qsTr("Cancelled") : state_
@@ -135,7 +139,7 @@ Rectangle {
                     font.weight: Font.Medium
                     elide: Text.ElideRight
                 }
-                Chip { text: card.stateText; kind: card.stateKind; visible: card.stateText.length > 0 }
+                Chip { objectName: "jobStateChip"; text: card.stateText; kind: card.stateKind; visible: card.stateText.length > 0 }
                 Chip { visible: ("" + (card.job.device_hint || "")).length > 0; text: card.job.device_hint || ""; icon: "laptop" }
                 Text {
                     text: card.clock()
@@ -162,8 +166,11 @@ Rectangle {
             Layout.leftMargin: 32
             Layout.rightMargin: 12
             Layout.bottomMargin: 8
+            objectName: "jobStatusLine"
             visible: text.length > 0
-            text: card.needsYou && card.job.question ? card.job.question
+            text: card.waitingForOk ? (card.waitingLabel.length ? qsTr("Waiting for your OK: %1").arg(card.waitingLabel)
+                                                                : qsTr("Waiting for your OK"))
+                : card.needsYou && card.job.question ? card.job.question
                 : card.active ? (card.job.status || "") : (card.job.error || card.job.result || "")
             color: card.needsYou ? Tokens.amber : Tokens.mut
             font.family: Theme.fontSans

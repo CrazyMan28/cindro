@@ -490,7 +490,7 @@ Rectangle {
                 Layout.fillWidth: true; spacing: 8
                 Text { Layout.fillWidth: true; text: jr.job.title || "Job"; color: jr.job.state === "cancelled" ? Tokens.faint : Tokens.fg
                        font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; elide: Text.ElideRight }
-                Chip { kind: jr.feed ? jr.feed.kindOf(jr.job.state) : ""; text: jr.feed ? jr.feed.labelOf(jr.job.state) : (jr.job.state || "") }
+                Chip { kind: jr.feed ? jr.feed.kindOf(jr.job) : ""; text: jr.feed ? jr.feed.labelOf(jr.job) : (jr.job.state || "") }
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 8

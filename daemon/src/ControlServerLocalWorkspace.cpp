@@ -290,7 +290,7 @@ Response ControlServer::handleSessionWorkspace(const Request &req)
         // A resource selection does not authorize the old conversation task on
         // a new project. Cancel that task and require a fresh user instruction.
         cancelSession(sid, nullptr);
-        if (m_intents.remove(sid)) saveIntents();
+        if ((m_intents.remove(sid) > 0) | (m_talkerChains.remove(sid) > 0)) saveIntents();
         m_actionTasks.remove(sid);
         m_actionIntent.remove(sid);
         m_actionOrigins.remove(sid);

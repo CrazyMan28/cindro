@@ -23,8 +23,14 @@ data class ChatJob(
     val active: Boolean = true,
     /** Set on CLI coding jobs (docs/CODING_WORKERS.md): claude_code | codex | cursor. */
     val agent: String = "",
+    /** The job's worker waits on an approval card (`waiting_for_approval`). */
+    val waitingForApproval: Boolean = false,
+    /** What it wants to do, in plain words (`waiting_for_approval.label`); may be blank. */
+    val waitingFor: String = "",
 ) {
     val needsInput: Boolean get() = state == "needs_input"
+    /** Waiting on the user: a question or an approval. */
+    val needsYou: Boolean get() = needsInput || (active && waitingForApproval)
     /** A Claude Code / Codex / Cursor session on a laptop: tapping it opens its big view. */
     val isCoding: Boolean get() = agent.isNotBlank()
 
@@ -37,6 +43,7 @@ data class ChatJob(
             val id = o.text("id") ?: return null
             if (id.isBlank()) return null
             val state = o.text("state") ?: "queued"
+            val wait = o.get("waiting_for_approval")?.takeIf { it.isJsonObject }?.asJsonObject
             return ChatJob(
                 id = id,
                 sessionId = o.text("session_id").orEmpty(),
@@ -50,6 +57,8 @@ data class ChatJob(
                 active = o.get("active")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asBoolean }.getOrNull() }
                     ?: (state in ACTIVE_STATES),
                 agent = o.text("agent").orEmpty(),
+                waitingForApproval = wait != null,
+                waitingFor = wait?.text("label").orEmpty(),
             )
         }
 
@@ -94,10 +103,11 @@ data class StatusLineState(
 
 /** The job the line is about: the first one waiting on the user, else the latest status. */
 private fun focusJob(running: List<ChatJob>): ChatJob? =
-    running.firstOrNull { it.needsInput } ?: running.maxByOrNull { it.statusAt }
+    running.firstOrNull { it.needsYou } ?: running.maxByOrNull { it.statusAt }
 
 /**
- * The status text: with jobs, the focused job's status (or "Needs you · <question>"),
+ * The status text: with jobs, the focused job's status (or "Needs you · <question>", or
+ * "Waiting for your OK · <what>" while its worker waits on an approval card),
  * prefixed "N tasks · " when 2+ run; without jobs, the running turn's latest tool
  * status, else "Thinking".
  */
@@ -106,6 +116,7 @@ fun statusLineText(jobs: List<ChatJob>, turnLabel: String): String {
     val focus = focusJob(running)
     if (focus != null) {
         val what = if (focus.needsInput) "Needs you · ${focus.question.ifBlank { focus.title }}"
+        else if (focus.waitingForApproval) "Waiting for your OK · ${focus.waitingFor.ifBlank { focus.title.ifBlank { "a step" } }}"
         else focus.status.ifBlank { focus.title.ifBlank { "Working" } }
         return if (running.size > 1) "${running.size} tasks · $what" else what
     }
@@ -119,7 +130,7 @@ fun statusLine(jobs: List<ChatJob>, busy: Boolean, turnLabel: String, since: Lon
     return StatusLineState(
         shown = running.isNotEmpty() || busy,
         text = statusLineText(running, turnLabel),
-        needsYou = running.any { it.needsInput },
+        needsYou = running.any { it.needsYou },
         startedMs = if (focus != null) focus.started.takeIf { it > 0 } ?: focus.created else since,
         focusJobId = focus?.id,
         focusIsCoding = focus?.isCoding == true,

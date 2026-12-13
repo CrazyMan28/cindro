@@ -571,6 +571,22 @@ int main(int argc, char **argv)
             const QString reason = PolicyEngine::decide(a, c).reason;
             check(reason.contains("approve") && !reason.contains("trusted") && !reason.contains("unavailable"),
                   "the incomplete-request ask says in plain words what approving does");
+            // The same ask covers a missing request (no words of the user's
+            // recorded) and a cut one: it must not claim the chat is too long.
+            check(!reason.contains("too long") && !reason.contains("conversation"),
+                  "the incomplete-request ask does not claim a cause it cannot know");
+        }
+        {
+            // No reviewer at all: Auto asks (fail closed), in plain words.
+            PolicyContext none = c;
+            none.taskContextIncomplete = false;
+            none.classifierAvailable = false;
+            none.classifier = nullptr;
+            const auto closed = PolicyEngine::decide(a, none);
+            check(closed.ruleIds == QStringList{"FAIL-CLOSED"} && closed.decision == "ask",
+                  "with no reviewer Auto still asks");
+            check(!closed.reason.contains("judge") && closed.reason.contains("reviewer"),
+                  "the no-reviewer ask says so in plain words: " + closed.reason);
         }
         const QString originalTool = a.tool;
         a.tool = "file.read";

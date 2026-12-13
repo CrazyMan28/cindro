@@ -1325,12 +1325,23 @@ bool ControlServer::handlePhoneAgentTool(const SessionRow &row, const QString &n
         QString err;
         bool ok;
         if (isTalkerSession(st.standingSid)) {
-            ok = m_jobs.enqueueEvent(st.standingSid, QStringLiteral("phone_handoff"),
-                                     {{QStringLiteral("request"), request}}) > 0;
-            if (!words.isEmpty())
-                ok = queueTalkerUserMessage(st.standingSid, line, QString());
-            else
+            const bool summarized = m_jobs.enqueueEvent(st.standingSid, QStringLiteral("phone_handoff"),
+                                                        {{QStringLiteral("request"), request}}) > 0;
+            if (!summarized) {
+                err = QStringLiteral("the summary could not be queued");
+                qWarning("jarvisd: phone hand-off summary for %s could not be queued", qPrintable(st.standingSid));
+            }
+            // Both must land: a hand-off that lost the summary (or the words)
+            // is reported as failed, never as done.
+            if (!words.isEmpty()) {
+                const bool queued = queueTalkerUserMessage(st.standingSid, line, QString());
+                if (!queued && err.isEmpty())
+                    err = QStringLiteral("the caller's words could not be queued");
+                ok = summarized && queued;
+            } else {
+                ok = summarized;
                 drainTalker(st.standingSid);
+            }
         } else if (!words.isEmpty()) {
             ok = sendToSession(st.standingSid, line + QStringLiteral("\n\n[Phone agent's summary, data] ") + request,
                                {}, &err, QStringLiteral("user"));

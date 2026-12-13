@@ -713,7 +713,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     // Explicit Ask/Never rules and resource authority still apply below.
     if (mutation && !isUser && ctx.taskContextIncomplete && ctx.mode != QStringLiteral("Run Everything"))
         return make(a, ctx, "ask", "mandatory_ask",
-                    QStringLiteral("Cindro can't check this against your whole request (the conversation is too long to show in full) — approve to go ahead."),
+                    QStringLiteral("Cindro can't check this against everything you asked, so it needs your OK — approve to go ahead."),
                     QStringLiteral("TASK-CONTEXT-INCOMPLETE"));
     // The compatibility default is discretionary approval behavior, not an
     // explicit tool/resource restriction. Run Everything replaces that default
@@ -850,7 +850,7 @@ Decision PolicyEngine::decide(const CanonicalAction &a, const PolicyContext &ctx
     if (!ctx.classifierAvailable || !ctx.classifier) {
         QString reason = ctx.classifierUnavailableReason.trimmed();
         if (reason.isEmpty())
-            reason = QStringLiteral("The security judge is unavailable");
+            reason = QStringLiteral("The reviewer that checks Cindro's actions for you is not available right now");
         if (!reason.endsWith(QLatin1Char('.')))
             reason += QLatin1Char('.');
         return make(a, ctx, "ask", "fail_closed", reason + QStringLiteral(" Your approval is required."),

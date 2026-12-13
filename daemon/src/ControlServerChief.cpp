@@ -479,8 +479,9 @@ bool ControlServer::handleChiefTalkerTool(const SessionRow &row, const QString &
     if (!m_chief.isOpen())
         return fail(QStringLiteral("Proactive memory is unavailable right now."));
     // Anything that lasts (a rule, an order) needs the user's own words in this
-    // turn: an item's text must never be able to create one.
-    const bool userTurn = m_talkerTurnUser.contains(row.id);
+    // turn, and nothing else in it: an item's text, a worker's output, a
+    // picture or a web page must never be able to create one.
+    const bool userTurn = m_talkerTurnUser.contains(row.id) && !m_talkerTurnEvents.contains(row.id);
     const qint64 now = nowMs();
 
     if (name == QStringLiteral("proactive_act")) {

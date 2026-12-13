@@ -171,8 +171,8 @@ QJsonArray ControlServer::talkerGatewayTools() const
                        "continue an earlier session."),
         {{QStringLiteral("title"), stringProp(QStringLiteral("A short title the user will recognise, at most 6 words."), 80)},
          {QStringLiteral("instructions"), stringProp(QStringLiteral("Everything the worker needs to do the task."), 16000)},
-         {QStringLiteral("device_hint"), stringProp(QStringLiteral("Optional: the name of a shared device the work is about "
-             "(see Shared devices or list_worker_sessions)."), 40)},
+         {QStringLiteral("device_hint"), stringProp(QStringLiteral("Optional: the name of a shared device the work is about, "
+             "exactly as Shared devices or list_worker_sessions shows it."), 80)},
          {QStringLiteral("agent"), enumProp(QStringLiteral("Optional: run this coding CLI on the laptop as the worker."),
              {QStringLiteral("claude_code"), QStringLiteral("codex"), QStringLiteral("cursor")})},
          {QStringLiteral("repo"), stringProp(QStringLiteral("With agent: the shared folder on the laptop, by name or path."), 400)},
@@ -349,6 +349,9 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
         if (laptops.isEmpty() && devices.isEmpty())
             return done(QStringLiteral("No laptop with coding agents is online and shared with this bot, "
                                        "and no device is shared with it."));
+        // Names and sessions come from the devices: data, not the user's words.
+        if (talker)
+            m_talkerTurnEvents.insert(row.id);
         return done(QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("laptops"), laptops},
                                                                  {QStringLiteral("devices"), devices}})
                                           .toJson(QJsonDocument::Compact)));
@@ -357,14 +360,21 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
     if (name == QStringLiteral("start_job")) {
         const QString title = args.value(QStringLiteral("title")).toString().simplified().left(80);
         const QString instructions = args.value(QStringLiteral("instructions")).toString().trimmed();
-        const QString hint = args.value(QStringLiteral("device_hint")).toString().simplified().left(40);
+        const QString hint = args.value(QStringLiteral("device_hint")).toString().simplified().left(80);
         if (title.isEmpty() || instructions.isEmpty())
             return fail(QStringLiteral("title and instructions are required."));
         if (!hint.isEmpty()) {
             // A hint must name something really shared, so the worker is never
             // sent looking for a device that is not there.
-            const auto key = [](QString text) {
-                return text.toLower().replace(QRegularExpression(QStringLiteral("[^a-z0-9]+")), QString());
+            // Compared by letters and digits only, in any script, so "Kitchen PC",
+            // "kitchen-pc" and a non-Latin name all match as the user would expect.
+            const auto key = [](const QString &text) {
+                const QString folded = text.normalized(QString::NormalizationForm_KC).toCaseFolded();
+                QString out;
+                for (const QChar c : folded)
+                    if (c.isLetterOrNumber() || c.isMark())
+                        out += c;
+                return out;
             };
             QStringList names;
             bool known = false;
@@ -415,8 +425,10 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
                     {QStringLiteral("result"), step.ok < 0 ? QStringLiteral("running")
                                               : step.ok ? QStringLiteral("ok") : QStringLiteral("failed")}});
             o.insert(QStringLiteral("recent_steps"), recent);
+            // The state stays what it is (needs_input stays needs_input); an
+            // open approval is said on its own.
             if (const auto wait = jobApprovalWait(job); !wait.isEmpty()) {
-                o.insert(QStringLiteral("state"), QStringLiteral("waiting_for_approval"));
+                o.insert(QStringLiteral("waiting_for_approval"), true);
                 o.insert(QStringLiteral("waiting_for"), wait.value(QStringLiteral("label")));
             }
             if (!job.latestOutput.isEmpty())
@@ -445,6 +457,9 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
         }
         if (out.isEmpty())
             return done(QStringLiteral("No active jobs in this chat."));
+        // Worker output is now in the turn: data, not the user's words. A job
+        // started or an order proposed after this acts for the chat's record.
+        m_talkerTurnEvents.insert(row.id);
         return done(QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact)));
     }
 
@@ -512,6 +527,9 @@ bool ControlServer::handleJobGatewayTool(const SessionRow &row, const QString &n
 
     if (name == QStringLiteral("notes_read")) {
         const QString block = m_jobs.notesBlock();
+        if (talker && !block.isEmpty())
+            m_talkerTurnEvents.insert(row.id); // agents wrote these: data
+
         return done(block.isEmpty() ? QStringLiteral("There are no shared notes yet.") : block);
     }
     if (name == QStringLiteral("notes_append")) {
@@ -948,6 +966,7 @@ void ControlServer::drainTalker(const QString &sid)
     QString actor;
     bool foreignSender = false;
     bool retried = false;
+    bool userRetried = true; // every user line was already sent once
     QList<qint64> proactiveIds;
     QString proactiveVia;
     for (const auto &e : events) {
@@ -957,6 +976,7 @@ void ControlServer::drainTalker(const QString &sid)
         if (e.kind == QStringLiteral("user_message")) {
             userIds << e.id;
             userLines << p.value(QStringLiteral("text")).toString();
+            userRetried &= m_talkerEventAttempts.value(e.id) > 0;
             // The turn is signed as the user's only when every line came from
             // the user's own desktop or paired phone; one line from anywhere
             // else (a phone call bridge, a peer, Core) makes the whole turn
@@ -1045,7 +1065,10 @@ void ControlServer::drainTalker(const QString &sid)
         m_talkerTurnItems.insert(sid, proactiveIds);
         m_talkerTurnVia.insert(sid, proactiveVia);
     }
-    if (userLines.isEmpty())
+    // A turn with a line from anyone but the user (a phone call bridge, a
+    // peer, Core) is that sender's turn, not the user's (noteIntent signs it
+    // "queue"): it may not start trusted jobs or act for the user.
+    if (userLines.isEmpty() || foreignSender)
         m_talkerTurnUser.remove(sid);
     else
         m_talkerTurnUser.insert(sid);
@@ -1061,11 +1084,18 @@ void ControlServer::drainTalker(const QString &sid)
     m_talkerTurnIntent.insert(sid, userLines.join(QStringLiteral("\n\n")));
     QString error;
     bool sent = false;
+    // Only a real retry of the same user words keeps their intent (noteIntent);
+    // the user typing the same words again is a new turn.
+    if (!userLines.isEmpty() && userRetried)
+        m_talkerTurnRetry.insert(sid);
+    else
+        m_talkerTurnRetry.remove(sid);
     {
         ActorScope scope(this, actor.isEmpty() ? currentActor() : actor);
         sent = sendToSession(sid, prompt, {}, &error,
                              userLines.isEmpty() ? QStringLiteral("event") : QStringLiteral("user"));
     }
+    m_talkerTurnRetry.remove(sid);
     m_talkerTurnIntent.remove(sid);
     m_talkerSilentTurn.remove(sid);
     if (!sent) {

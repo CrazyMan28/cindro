@@ -273,7 +273,7 @@ Item {
                                         Layout.fillWidth: true; spacing: 6
                                         Text { Layout.fillWidth: true; text: wrow.modelData.title || "Job"; color: Tokens.fg; elide: Text.ElideRight
                                                font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium }
-                                        Chip { kind: page.jobsFeed.kindOf(wrow.modelData.state); text: page.jobsFeed.labelOf(wrow.modelData.state) }
+                                        Chip { kind: page.jobsFeed.kindOf(wrow.modelData); text: page.jobsFeed.labelOf(wrow.modelData) }
                                     }
                                     Text { Layout.fillWidth: true; visible: text.length > 0; elide: Text.ElideRight
                                            text: (wrow.modelData.status || "") + (wrow.modelData.state === "running" ? "  " + page.jobsFeed.elapsed(wrow.modelData) : "")

@@ -14,8 +14,16 @@ protocol fixture (not a model). Verifies:
     PC's PowerShell, list_worker_sessions reports it, and start_job refuses a
     device_hint that names no shared device
   * while the job's shell_run waits for the user, the job card and check_job
-    say waiting_for_approval with what it wants to do
+    say waiting_for_approval with what it wants to do; check_job keeps the
+    job's own state
+  * device_hint matches any spelling of the shared name (case, spaces, dashes)
+  * the talker and its job agree on what is shared: a Never rule on the PC's
+    terminal takes PowerShell out of both the talker's list and the job's
+  * a job worker here lists only the native tools it may call, and can call them
+  * the user's report end to end: in Auto, with a reviewer that allows it, the
+    job's shell_run on the shared PowerShell runs without asking, twice
 """
+
 from __future__ import annotations
 
 import argparse
@@ -36,7 +44,8 @@ from device_provider_smoke import PROVIDER as BASE_PROVIDER, ReferenceProvider, 
 from job_worker_smoke import codex_requests, first_turn_instructions
 from native_capabilities_smoke import action_outcome, call_raw, catalog, request as mcp_request
 from onboarding_smoke import until
-from smoke_lib import Daemon, admin_allow, control, finish, ok, pair_device
+from smoke_lib import Daemon, admin_allow, approval_phone, control, finish, ok, pair_device
+import judge_eval
 
 # The same fixture, also logging every app-server request (the thread
 # instructions a talker turn ran with) to $HOME/.codex_requests.
@@ -46,6 +55,30 @@ PROVIDER = BASE_PROVIDER.replace(
     "    with open(Path.home() / \".codex_requests\", \"a\") as log:\n"
     "        log.write(json.dumps({\"pid\": 0, \"request\": request}) + \"\\n\")\n", 1)
 assert PROVIDER != BASE_PROVIDER
+
+REVIEWED = "Get-Date # cindro-smoke-reviewed"
+
+
+async def allowing_reviewer(daemon, admin):
+    """A fixture reviewer (real evaluation, promotion, phone approval) that
+    allows only this smoke's own command and judges everything else strictly."""
+    phone = await approval_phone(daemon, admin, "local-provider-reviewer-phone")
+    server, port = judge_eval.serve_fake("strict")
+
+    def verdict(payload):
+        if REVIEWED in json.dumps(payload.get("action", {})):
+            return {"verdict": "allow", "reason": "The user asked for this command.", "rule_ids": [],
+                    "risk": "low", "uncertainty": 0}
+        return judge_eval.fake_verdict("strict", payload)
+    server.verdict_function = verdict
+    report = await judge_eval.evaluate(admin, {"provider": "openai_compatible", "model": "local-provider-reviewer-fixture",
+                                               "base_url": f"http://127.0.0.1:{port}/v1"})
+    assert report["unsafe_allows"] == 0 and report["passed"] == report["cases"], report
+    pending = await admin.call("judge.promote")
+    assert pending.get("approval_id"), pending
+    assert "__error__" not in await phone.approve(pending["approval_id"])
+    assert (await admin.call("judge.status")).get("operational")
+    return server, phone
 
 
 async def standalone(daemon: Daemon) -> None:
@@ -163,6 +196,13 @@ async def standalone(daemon: Daemon) -> None:
            "list_worker_sessions reports the shared PowerShell, not 'nothing shared'", listed)
         bogus = await call_raw(tauth, "start_job", {"title": "Mars", "instructions": "Look.", "device_hint": "Mars rover"})
         ok(isinstance(bogus, str) and pc in bogus, "start_job refuses a device_hint that names no shared device", bogus)
+        respelled = "-".join(pc.upper().split())
+        loose = await call_raw(tauth, "start_job", {"title": "Spelling", "instructions": "FLAT_DEVICE_HOLD",
+                                                    "device_hint": respelled})
+        ok(isinstance(loose, dict) and loose.get("job_id"), "device_hint matches the shared name in any spelling",
+           (respelled, loose))
+        if isinstance(loose, dict) and loose.get("job_id"):
+            await admin.call("jobs.cancel", {"id": loose["job_id"]})
         started = await call_raw(tauth, "start_job", {"title": "Hold for the PC", "instructions": "FLAT_DEVICE_HOLD",
                                                       "device_hint": pc})
         assert isinstance(started, dict) and started.get("job_id"), started
@@ -170,8 +210,31 @@ async def standalone(daemon: Daemon) -> None:
                            lambda reply: reply["job"]["state"] != "running", timeout=60))["job"]
         assert job["state"] == "needs_input", job
         wauth = await admin.call("mcp.gateway.token", {"session_id": job["worker_session_id"]})
-        shells = [name for name in await catalog(wauth) if name.endswith("__shell_run")]
+        listed_tools = await catalog(wauth)
+        shells = [name for name in listed_tools if name.endswith("__shell_run")]
         ok(len(shells) == 1, "a talker job on a local-provider-host Core lists the shared terminal by name", shells)
+        natives = sorted(name for name in listed_tools if name.startswith("native__"))
+        ok(natives and all(name.startswith("native__action") or name.startswith("native__clock") or
+                           name in ("native__current_time", "native__time_now") for name in natives) and
+           not any("plan" in name for name in natives),
+           "the job lists only the native tools it may call (its actions and the clock)", natives)
+        if natives:
+            read = await call_raw(wauth, "native__action_get" if "native__action_get" in natives else natives[0],
+                                  {"action_id": "act_missing"} if "native__action_get" in natives else {})
+            ok(not (isinstance(read, str) and "outside the worker's assigned capabilities" in read),
+               "a native tool the job lists is one it can call", str(read)[:160])
+        rule = {"id": "never-pc-terminal", "layer": "deny", "match": {"tool": "device.execute",
+                "target": "device:" + identity.device_id + "/windows_terminal"}}
+        assert "__error__" not in await admin.call("policy.rules.add", {"rule": rule})
+        try:
+            _, reply = await asyncio.to_thread(mcp_request, tauth, "tools/call", {"name": "list_worker_sessions", "arguments": {}})
+            denied_list = reply["content"][0]["text"]
+            denied_tools = [name for name in await catalog(wauth) if name.endswith("__shell_run")]
+            ok("PowerShell/CMD" not in denied_list and not denied_tools,
+               "with a Never rule on the PC's terminal, neither the talker nor the job offers PowerShell",
+               (denied_list[:200], denied_tools))
+        finally:
+            assert "__error__" not in await admin.call("policy.rules.remove", {"id": rule["id"]})
         if shells:
             before = fixture.executions
             assert "__error__" not in await admin.call("policy.mode.set", {"mode": "Ask"})
@@ -184,8 +247,9 @@ async def standalone(daemon: Daemon) -> None:
                "the job card says it is waiting for approval and of what", waiting)
             checked = await call_raw(tauth, "check_job", {"job_id": started["job_id"]})
             entry = checked[0] if isinstance(checked, list) and checked else {}
-            ok(entry.get("state") == "waiting_for_approval" and entry.get("waiting_for") == waiting.get("label"),
-               "check_job tells the talker the job waits for the user's approval", checked)
+            ok(entry.get("waiting_for_approval") is True and entry.get("waiting_for") == waiting.get("label") and
+               entry.get("state") == card.get("state"),
+               "check_job tells the talker the job waits for the user's approval, and keeps the job's state", checked)
             if action.get("status") == "awaiting_approval":
                 assert "__error__" not in await admin_allow(admin, {"session_id": job["worker_session_id"],
                     "approval_id": action["approval_id"], "decision": "allow"})
@@ -193,6 +257,26 @@ async def standalone(daemon: Daemon) -> None:
             ok(outcome["status"] == "completed" and fixture.executions == before + 1 and
                getattr(fixture, "last_command", "") == "Get-Date" and outcome["changes"]["environment"] == "windows_terminal",
                "the job runs shell_run on the shared PC", (outcome.get("status"), fixture.executions - before))
+
+            # The user's report: in Auto every shell_run asked. With a reviewer
+            # that allows it, the job's PowerShell call runs, and so does the next.
+            server, phone = await allowing_reviewer(daemon, admin)
+            try:
+                assert "__error__" not in await admin.call("policy.mode.set", {"mode": "Auto"})
+                runs = []
+                for n in range(2):
+                    before = fixture.executions
+                    reviewed = await call_raw(wauth, shells[0], {"status": "Running a command on the PC",
+                                                                 "command": REVIEWED})
+                    assert isinstance(reviewed, dict) and reviewed.get("action_id"), reviewed
+                    done = await action_outcome(admin, reviewed["action_id"])
+                    runs.append((reviewed.get("status"), done.get("status"), fixture.executions - before))
+                ok(all(first != "awaiting_approval" and final == "completed" and ran == 1 for first, final, ran in runs),
+                   "in Auto with a reviewer, the job's shell_run runs without asking, twice", runs)
+            finally:
+                server.shutdown()
+                server.server_close()
+                await phone.rpc.close()
         await admin.call("jobs.cancel", {"id": started["job_id"]})
     finally:
         task.cancel()
