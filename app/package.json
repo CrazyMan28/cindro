@@ -18,6 +18,7 @@
     "typecheck": "tsc -b",
     "test:unit": "vitest run --project unit --project component --coverage",
     "test:contract": "vitest run --project contract --passWithNoTests",
+    "test:contract:rust": "cargo test --manifest-path src-tauri/Cargo.toml --locked --features contract --test contract",
     "cassettes:record": "bun tests/fake-daemon/record.ts",
     "cassettes:drift": "bun tests/fake-daemon/drift.ts",
     "fake-daemon": "bun tests/fake-daemon/server.ts",
@@ -27,7 +28,7 @@
     "test:browser": "playwright test --project e2e --project live --project visual",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml --locked",
     "verify:android": "bun tools/verify-android.ts",
-    "verify": "bun run lint && bun run typecheck && bun run test:unit && bun run test:contract && bun run test:browser && bun run lint:rust && bun run test:rust && bun run verify:android"
+    "verify": "bun run lint && bun run typecheck && bun run test:unit && bun run test:contract && bun run test:contract:rust && bun run test:browser && bun run lint:rust && bun run test:rust && bun run verify:android"
   },
   "dependencies": {
     "@noble/ed25519": "3.3.0",
