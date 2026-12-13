@@ -177,8 +177,8 @@ private:
     static QString tierFor(const QString &method);
     static QJsonObject capabilityMap();
 
-    // Persist queued device images to ~/.local/share/jarvis/inbox/<session>/...
-    // and return on-disk paths suitable for the CodexBrain image args.
+    // Persist the phone's images to <data>/attachments/<session>/ (as session.send
+    // does for the desktop) and return their on-disk paths for the brains.
     QStringList storeImages(const QString &sessionId, const QJsonArray &images);
 
     Config m_config;

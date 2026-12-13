@@ -221,12 +221,29 @@ data class ApprovalCardEvent(
     val inTranscript: Boolean = false,
     val kind: String = "",
     val actionId: String = "",
+    /** The card's structured detail; for a device call this is the daemon's `changes`. */
+    val detail: JsonObject? = null,
+    /** A job worker's or helper's ask: the bot chat it shows in (docs/TALKER_WORKER.md). */
+    val chatSessionId: String? = null,
+    val jobId: String = "",
+    /** The job it is for, shown as "For <job>". Model-written: plain text only. */
+    val jobTitle: String = "",
 ) {
+    /** The title a person reads: plain words for device calls, the daemon's title otherwise. */
+    val plainTitle: String get() = ApprovalWords.title(detail, "awaiting_approval").ifEmpty { title }
+
+    /**
+     * Whether the open chat shows this card: its own session's, or the bot chat a
+     * job worker's or helper's ask belongs to. A card with no session shows anywhere.
+     */
+    fun belongsTo(openChat: String?): Boolean =
+        sessionId == null || (!openChat.isNullOrBlank() && (openChat == sessionId || openChat == chatSessionId))
+
     companion object {
         /** The button label for a choice — identical to the desktop's labels. */
         fun label(choice: String): String = when (choice) {
             "once" -> "Allow once"
-            "task" -> "Allow for this task"
+            "task" -> "Allow for this job"
             "standing" -> "Always allow"
             else -> "Deny"
         }
@@ -280,6 +297,10 @@ data class ApprovalCardEvent(
                 inTranscript = d.get("chat_transcript")?.takeIf { it.isJsonPrimitive }?.asBoolean == true,
                 kind = d.s("kind").orEmpty(),
                 actionId = c.s("action_id") ?: d.s("action_id").orEmpty(),
+                detail = detail,
+                chatSessionId = d.s("chat_session_id")?.ifBlank { null },
+                jobId = d.s("job_id").orEmpty(),
+                jobTitle = d.s("job_title").orEmpty(),
             )
         }
     }

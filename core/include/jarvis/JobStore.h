@@ -190,6 +190,10 @@ public:
     QString notesVersion();
 
     static QString truncate(const QString &s, int max);
+    // A job title as every app may show it: control and format characters (C0/C1,
+    // zero-width, bidi overrides/isolates, BOM, line/paragraph separators) removed,
+    // whitespace collapsed. U+009C is Qt's alternative-string separator.
+    static QString cleanTitle(const QString &s);
 
 private:
     bool exec(const QString &sql);

@@ -269,6 +269,8 @@ data class CodingDevice(
     val name: String,
     val online: Boolean,
     val agents: List<CodingAgentInfo>,
+    /** Whether any bot may code on it; null from an older Core that doesn't say. */
+    val shared: Boolean? = null,
 )
 
 /** `coding.agents` → one entry per laptop; rows without an agent id are dropped. */
@@ -283,6 +285,7 @@ fun parseCodingAgents(result: JsonObject?): List<CodingDevice> =
                 deviceId = id,
                 name = name.ifBlank { id },
                 online = d.bool("online") ?: false,
+                shared = d.bool("shared"),
                 agents = d.get("agents")?.takeIf { it.isJsonArray }?.asJsonArray
                     ?.mapNotNull { it.takeIf(JsonElement::isJsonObject)?.asJsonObject }
                     ?.mapNotNull { a ->
@@ -300,8 +303,18 @@ fun parseCodingAgents(result: JsonObject?): List<CodingDevice> =
         }
         .orEmpty()
 
-/** A `coding.install` push: [state] is running | done | failed. */
-data class CodingInstall(val deviceId: String, val agent: String, val state: String, val message: String = "") {
+/**
+ * A `coding.install` push: [state] is running | done | failed, [action] install | login,
+ * and [approvalId] the approval card it waits on (so the row can show Allow inline).
+ */
+data class CodingInstall(
+    val deviceId: String,
+    val agent: String,
+    val state: String,
+    val message: String = "",
+    val action: String = "install",
+    val approvalId: String = "",
+) {
     /** The agent row's line while/after an install that the laptop started through Core. */
     val text: String get() = when (state) {
         "running" -> message.ifBlank { "Installing…" }
@@ -314,9 +327,73 @@ data class CodingInstall(val deviceId: String, val agent: String, val state: Str
         fun from(o: JsonObject?): CodingInstall? {
             if (o == null) return null
             val agent = o.text("agent")?.takeIf { it.isNotBlank() } ?: return null
-            return CodingInstall(o.text("device_id").orEmpty(), agent, o.text("state").orEmpty(), o.text("message").orEmpty())
+            return CodingInstall(
+                o.text("device_id").orEmpty(), agent, o.text("state").orEmpty(), o.text("message").orEmpty(),
+                action = o.text("action")?.ifBlank { null } ?: "install",
+                approvalId = o.text("approval_id").orEmpty(),
+            )
         }
     }
+}
+
+/** Folds a coding.install push into the row's last one: the laptop's own "running" lines
+ *  don't carry the approval id, so a running row keeps the approval it waits on. */
+fun mergeCodingInstall(old: CodingInstall?, new: CodingInstall): CodingInstall =
+    if (old?.state == "running" && new.state == "running" && new.approvalId.isEmpty())
+        new.copy(approvalId = old.approvalId) else new
+
+/**
+ * What one agent row shows and offers. [line] is plain words; a failure keeps the
+ * laptop's raw text in [details] (behind a Details button) and names what [retry] redoes.
+ */
+data class CodingRowState(
+    val line: String,
+    val canInstall: Boolean = false,
+    val canSignIn: Boolean = false,
+    val busy: Boolean = false,
+    val failed: Boolean = false,
+    val retry: String = "",
+    val details: String = "",
+    val approvalId: String = "",
+)
+
+/**
+ * The phone's agent row: Install / Sign in only on an online laptop that bots may use
+ * (Core runs them there after your OK); progress and the waiting approval while one
+ * runs; a plain failure with Try again. Never points at another app's settings.
+ */
+fun codingRowState(d: CodingDevice, a: CodingAgentInfo, install: CodingInstall?): CodingRowState {
+    val login = install?.action == "login"
+    when (install?.state) {
+        "running" -> return CodingRowState(
+            line = install.message.ifBlank { if (login) "Opening sign-in…" else "Installing…" },
+            busy = true,
+            approvalId = install.approvalId,
+        )
+        "failed" -> return CodingRowState(
+            line = if (login) "Couldn't open ${a.label}'s sign-in on ${d.name}. Try again."
+            else "Couldn't install ${a.label} on ${d.name}. Try again.",
+            failed = true,
+            retry = install.action,
+            details = install.message,
+        )
+    }
+    val usable = d.online && d.shared != false
+    // The sign-in opened on the laptop; the hint goes once coding.agents says signed in.
+    val line = if (install?.state == "done" && login && a.installed && !a.signedIn)
+        "Finish signing in on ${d.name}." else a.summary
+    return CodingRowState(
+        line = line,
+        canInstall = usable && !a.installed,
+        canSignIn = usable && a.installed && !a.signedIn,
+    )
+}
+
+/** The one line under a laptop's name when bots can't use it right now; "" when they can. */
+fun codingDeviceNote(d: CodingDevice): String = when {
+    !d.online -> "Offline. Turn ${d.name} on and open Cindro there."
+    d.shared == false -> "Bots can't code on ${d.name} yet. Open Cindro on ${d.name} and choose which bots may."
+    else -> ""
 }
 
 // ---------------------------------------------------------------- tolerant JSON

@@ -10,6 +10,7 @@ Item {
     property var account: ({})
     property var chatgptLimits: ({})
     property var login: ({})
+    property bool loginFailed: false // the last ChatGPT code ended without signing in
     property var claudeLogin: ({})
     property string accountError: ""
     property string error: ""
@@ -64,7 +65,17 @@ Item {
 
     Component.onCompleted: refreshAll()
     Timer { interval: 10000; repeat: true; running: page.visible && bridge.connected; onTriggered: page.refresh(false) }
-    Timer { interval: 2000; repeat: true; running: page.visible && bridge.connected && !!page.login.loginId; onTriggered: page.refreshAccount() }
+    Timer {
+        interval: 2000; repeat: true; running: page.visible && bridge.connected && !!page.login.loginId
+        onTriggered: {
+            // A code past its poll window is dead even if its end event was missed.
+            if (Models.chatgptLoginExpired(page.login, Date.now())) {
+                page.login = ({})
+                page.loginFailed = true
+                page.error = "That code expired. Press Get a new code."
+            } else page.refreshAccount()
+        }
+    }
 
     Connections {
         target: bridge
@@ -77,6 +88,7 @@ Item {
                 page.account = ({})
                 page.accountError = ""
                 page.login = ({})
+                page.loginFailed = false
                 page.chatgptLimits = ({})
             }
         }
@@ -96,14 +108,22 @@ Item {
                     page.account = result
                     if (result.signed_in) {
                         page.login = ({})
+                        page.loginFailed = false
                         if (!wasConnected || !page.chatgptLimits.primary)
                             bridge.intelCall("auth.chatgpt.limits", {})
                     } else page.chatgptLimits = ({})
                 }
             } else if (method === "auth.chatgpt.login") {
-                if (result.userCode) page.login = result
+                // Show only a code Codex still polls for (Models.chatgptLogin).
+                const shown = page.login
+                const next = Models.chatgptLogin(shown, result, error)
+                page.login = next
+                if (next.userCode) page.loginFailed = false
                 else {
-                    page.error = error || result.error || ""
+                    if (next !== shown) {
+                        page.error = error || result.error || ""
+                        page.loginFailed = !!page.error
+                    }
                     if (!error) page.refreshAccount()
                 }
             } else if (method === "auth.claude.login" || method === "auth.claude.status" || method === "auth.claude.code"
@@ -560,13 +580,19 @@ Item {
                     Layout.fillWidth: true; spacing: 8
                     Btn {
                         visible: page.providerId === "chatgpt" && page.account.signed_in === false && !page.login.loginId
-                        text: "Connect ChatGPT"; variant: "pri"
-                        onClicked: bridge.intelCall("auth.chatgpt.login", { device: true })
+                        text: page.loginFailed ? "Get a new code" : "Connect ChatGPT"; variant: "pri"
+                        onClicked: { page.error = ""; bridge.intelCall("auth.chatgpt.login", { device: true, fresh: page.loginFailed }) }
                     }
                     Btn {
-                        visible: page.providerId === "chatgpt" && !!page.login.verificationUrl
+                        visible: page.providerId === "chatgpt" && !!Models.chatgptSignInUrl(page.login)
                         text: "Open sign-in"; variant: "pri"
-                        onClicked: { if (/^https:\/\//.test(page.login.verificationUrl)) Qt.openUrlExternally(page.login.verificationUrl) }
+                        onClicked: { const url = Models.chatgptSignInUrl(page.login); if (url) Qt.openUrlExternally(url) }
+                    }
+                    Btn {
+                        // Cancels the shown code and starts a fresh one.
+                        visible: page.providerId === "chatgpt" && !!page.login.loginId
+                        text: "Get a new code"
+                        onClicked: { page.error = ""; bridge.intelCall("auth.chatgpt.login", { device: true, fresh: true }) }
                     }
                     Btn {
                         visible: page.providerId === "chatgpt" && !!page.login.loginId

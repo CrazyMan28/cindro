@@ -11,6 +11,8 @@ import CindroSidebar
 Rectangle {
     id: cc
     property var job: ({})
+    property string botName: ""      // the bot this CLI job works for (JobCard passes it)
+    readonly property string workerFor: botName.length ? qsTr("Worker for %1").arg(botName) : ""
     signal openRequested(string jobId)
     signal stopRequested(string jobId)
 
@@ -43,6 +45,7 @@ Rectangle {
 
     Accessible.role: Accessible.Button
     Accessible.name: qsTr("Open %1 %2").arg(job.agent_label || qsTr("coding session")).arg(job.title || job.external_session || "")
+                     + (workerFor.length ? ", " + workerFor : "")
     Accessible.onPressAction: cc.openRequested(cc.job.id)
     activeFocusOnTab: true
     Keys.onReturnPressed: cc.openRequested(cc.job.id)
@@ -80,15 +83,30 @@ Rectangle {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 1
-                Text {
+                RowLayout {
                     Layout.fillWidth: true
-                    text: cc.job.title || cc.job.agent_label || qsTr("Coding session")
-                    textFormat: Text.PlainText
-                    color: cc.job.state === "cancelled" ? Tokens.mut : Tokens.fg
-                    font.family: Theme.fontSans
-                    font.pixelSize: 13
-                    font.weight: Font.Medium
-                    elide: Text.ElideRight
+                    spacing: 8
+                    // Only the title elides; "Worker for <bot>" always shows in full.
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 24
+                        text: cc.job.title || cc.job.agent_label || qsTr("Coding session")
+                        textFormat: Text.PlainText
+                        color: cc.job.state === "cancelled" ? Tokens.mut : Tokens.fg
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                        font.weight: Font.Medium
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        objectName: "codingJobBot"
+                        visible: cc.workerFor.length > 0
+                        text: cc.workerFor
+                        textFormat: Text.PlainText
+                        color: Tokens.mut
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                    }
                 }
                 Text {
                     Layout.fillWidth: true

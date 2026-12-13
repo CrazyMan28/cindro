@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import "SharingSettings.js" as Sharing
 
 // In-chat "set up this computer" card a bot raises when a Windows tool is not
 // available yet (setup__computer_card). Built on the reusable SetupCard: each
@@ -41,18 +42,11 @@ ColumnLayout {
         bridge.windowsProviderSetup({})
     }
     // Apply a change on top of the current saved sharing, keeping everything else.
+    // (SharingSettings.js: the same rule as every sharing save; bots come from
+    // Core's grants, so a bot revoked there is never quietly granted again.)
     function apply(changes) {
         if (busy) return
-        const l = local
-        const settings = {
-            enabled: true, inventory: l.inventory !== false, real: l.real === true,
-            origins: l.origins || [], files: l.files === true, office: l.office === true,
-            uploads: l.uploads === true, downloads: l.downloads === true,
-            directories: l.directories || [], bots: l.bots || [],
-            terminal: l.terminal === true, terminal_elevation: l.terminal_elevation === true,
-            chrome_access: l.chrome_access || "sites"
-        }
-        for (const k in changes) settings[k] = changes[k]
+        const settings = Sharing.sharingSettings(local, Object.assign({enabled: true}, changes))
         busy = true
         error = ""
         bridge.windowsProviderSetup(settings)

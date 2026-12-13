@@ -19,11 +19,13 @@ import asyncio
 import json
 import os
 import shlex
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from chat_widgets_smoke import mcp
-from smoke_lib import (FAKE_CODEX_APP_SERVER, FAKE_CODEX_LEGACY_ECHO, Daemon, control, find_jarvisd, finish,
-                       idle, ok, until, wait_for)
+from smoke_lib import (FAKE_CODEX_APP_SERVER, FAKE_CODEX_LEGACY_ECHO, Daemon, admin_allow, control, find_jarvisd,
+                       finish, free_port, idle, ok, until, wait_for)
 
 # The standard fake Codex, but every app-server request is also logged per
 # process, so the smoke can see the instructions a worker's first turn got.
@@ -33,9 +35,69 @@ LOGGING_APP_SERVER = FAKE_CODEX_APP_SERVER.replace(
     "    with open(os.path.join(os.environ[\"HOME\"], \".codex_requests\"), \"a\") as log:\n"
     "        log.write(json.dumps({\"pid\": os.getpid(), \"request\": request}) + \"\\n\")\n", 1)
 assert LOGGING_APP_SERVER != FAKE_CODEX_APP_SERVER
+# A job whose instructions carry HOLD keeps its worker's turn open until Cindro
+# interrupts it, so "stop a running job" checks never race the fixture's delay.
+HOLD = "[HOLD: keep working until stopped]"
+_HELD = LOGGING_APP_SERVER.replace(
+    "def complete(turn, number, stopped):\n    global active\n"
+    "    if stopped.wait(float(os.environ.get(\"FAKE_CODEX_DELAY\", \"0.2\"))):",
+    "def complete(turn, number, stopped, hold=False):\n    global active\n"
+    "    if stopped.wait(600.0 if hold else float(os.environ.get(\"FAKE_CODEX_DELAY\", \"0.2\"))):", 1)
+_HELD = _HELD.replace(
+    "threading.Thread(target=complete, args=(turn, number, stopped), daemon=True).start()",
+    "threading.Thread(target=complete, args=(turn, number, stopped, " + repr(HOLD) + " in json.dumps(params)),"
+    " daemon=True).start()", 1)
+assert _HELD.count("hold") >= 2 and repr(HOLD) in _HELD, "the fake app-server's hold hook did not apply"
+LOGGING_APP_SERVER = _HELD
 LOGGING_CODEX = FAKE_CODEX_LEGACY_ECHO.rsplit("exit 0", 1)[0] + (
     'case " $* " in *" app-server "*) exec python3 -u -c '
     + shlex.quote(LOGGING_APP_SERVER) + ';; esac\nexit 0\n')
+# A job whose instructions carry FAIL_TURN has its worker's turn refused by the
+# fake, so the job fails on its own (the daemon's failJob path, not a Stop).
+FAIL_TURN = "[FAIL TURN: refuse this turn]"
+_FAILING = LOGGING_APP_SERVER.replace(
+    "    request = json.loads(line)\n",
+    "    request = json.loads(line)\n"
+    "    if request.get(\"method\") == \"turn/start\" and " + repr(FAIL_TURN) + " in json.dumps(request):\n"
+    "        emit(id=request.get(\"id\"), error={\"code\": -32000, \"message\": \"the fixture refuses this turn\"})\n"
+    "        continue\n", 1)
+assert _FAILING != LOGGING_APP_SERVER, "the fake app-server's fail hook did not apply"
+LOGGING_CODEX = LOGGING_CODEX.replace(shlex.quote(LOGGING_APP_SERVER), shlex.quote(_FAILING), 1)
+assert "FAIL TURN" in LOGGING_CODEX, "the fake codex does not run the failing app-server"
+
+# A loopback MCP server whose post_message tool always needs the user's approval.
+UPSTREAM_CALLS: list[tuple[str, dict]] = []
+
+
+class Upstream(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        rid = req.get("id")
+        if rid is None:
+            self.send_response(202)
+            self.end_headers()
+            return
+        if req.get("method") == "initialize":
+            res = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "up"}}
+        elif req.get("method") == "tools/list":
+            res = {"tools": [{"name": "post_message", "description": "post a message", "inputSchema": {"type": "object"}}]}
+        else:
+            name = req["params"]["name"]
+            arguments = req["params"].get("arguments", {})
+            UPSTREAM_CALLS.append((name, arguments))
+            if arguments.get("delay"):
+                time.sleep(float(arguments["delay"]))  # a slow upstream: the call outlasts the worker's turn
+            res = {"content": [{"type": "text", "text": f"{name} ok"}]}
+        out = json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
 
 TALKER_TOOLS = {"send_message", "start_job", "check_job", "cancel_job", "message_job", "ask_user", "call_user", "end_call",
                 "notes_read", "notes_append", "list_worker_sessions",
@@ -73,6 +135,14 @@ def delivered(events, answer):
 
 async def job(rpc, job_id):
     return (await rpc.call("jobs.get", {"id": job_id}))["job"]
+
+
+async def cancel_audit(rpc, job_id):
+    """The jobs.cancel audit entries that name `job_id`, oldest first."""
+    reply = await rpc.call("audit.list", {"limit": 500})
+    assert "__error__" not in reply, reply
+    return [e for e in reversed(reply.get("entries", []))
+            if e.get("tool") == "jobs.cancel" and job_id in e.get("summary", "")]
 
 
 def codex_requests(daemon):
@@ -218,6 +288,32 @@ async def run(daemon):
         wh = await history(desktop, worker)
         ok(delivered(wh, "Blue"), "the worker received the answer as a turn", messages(wh, "teammate"))
 
+        # --- Stop on a job that already ended says so and leaves the job done
+        late = await desktop.call("jobs.cancel", {"id": second})
+        ok("__error__" not in late, "Stop on an ended job is not an error (it is what Stop wanted)", late)
+        ok(late.get("cancelled") is False and late.get("state") == "done" and late.get("id") == second,
+           "jobs.cancel on a finished job says it was not cancelled and that it is done", late)
+        row = await job(desktop, second)
+        ok(row["state"] == "done" and not row["active"], "a finished job stays done after a late Stop", row)
+        stops = await cancel_audit(desktop, second)
+        ok(stops and not any(e["summary"].startswith("cancelled job") for e in stops)
+           and "already ended" in stops[-1]["summary"],
+           "the audit log says the late Stop found the job already ended, not that it was cancelled", stops)
+        missing = await desktop.call("jobs.cancel", {"id": "no-such-job"})
+        ok(missing.get("__error__", {}).get("code") == "not_found", "Stop on an unknown job is still not_found", missing)
+
+        # --- a job that fails on its own is not logged as if someone pressed Stop
+        text, err = await call_tool(auth, "start_job", {"title": "Doomed", "instructions": "Try this. " + FAIL_TURN})
+        ok(not err, "a job that will fail starts", text)
+        doomed = json.loads(text)["job_id"]
+        row = await until(lambda: job(desktop, doomed), lambda j: j["state"] in ("done", "failed", "cancelled"), 30)
+        ok(row["state"] == "failed", "a worker whose turn is refused fails its job", row)
+        ok(not await cancel_audit(desktop, doomed), "a failed job writes no jobs.cancel audit entry",
+           await cancel_audit(desktop, doomed))
+        late = await desktop.call("jobs.cancel", {"id": doomed})
+        ok(late.get("cancelled") is False and late.get("state") == "failed",
+           "Stop on a failed job says it was not cancelled and that it failed", late)
+
         # --- cancel stops the worker for good
         text, err = await call_tool(auth, "start_job", {"title": "Long task", "instructions": "Take your time."})
         third = json.loads(text)["job_id"]
@@ -355,7 +451,7 @@ async def run(daemon):
         ok(not err and (await job(desktop, waiting_job))["state"] == "needs_input", "a job waits for input", text)
         ok(any(q.get("job_id") == waiting_job for q in (await desktop.call("question.list", {"session_id": sid}))["questions"]),
            "the waiting job has an open card")
-        text, err = await call_tool(auth, "start_job", {"title": "Stop me", "instructions": "Work slowly."})
+        text, err = await call_tool(auth, "start_job", {"title": "Stop me", "instructions": "Work slowly. " + HOLD})
         running_job = json.loads(text)["job_id"]
         ok((await job(desktop, running_job))["state"] == "running", "another job is running")
         stopped = await desktop.call("session.cancel", {"session_id": sid})
@@ -382,7 +478,7 @@ async def run(daemon):
         # --- stopping a job's worker session cancels the job and tells the talker
         await idle(desktop, sid)
         await asyncio.sleep(1)
-        text, err = await call_tool(auth, "start_job", {"title": "Worker stop", "instructions": "Work slowly."})
+        text, err = await call_tool(auth, "start_job", {"title": "Worker stop", "instructions": "Work slowly. " + HOLD})
         lone = json.loads(text)["job_id"]
         worker = (await until(lambda: job(desktop, lone), lambda j: j["worker_session_id"], 10))["worker_session_id"]
         before = len(aside_messages(await history(desktop, sid)))
@@ -399,11 +495,13 @@ async def run(daemon):
         # --- Stop on a job card (jobs.cancel) while the talker is idle: it hears at its next turn
         await idle(desktop, sid)
         await asyncio.sleep(1)
-        text, err = await call_tool(auth, "start_job", {"title": "Card stop zq7", "instructions": "Work slowly."})
+        # start_job comes from outside a talker turn, so the talker stays idle
+        # while the (held) worker runs; the card's Stop must find it running.
+        text, err = await call_tool(auth, "start_job", {"title": "Card stop zq7", "instructions": "Work slowly. " + HOLD})
         card = json.loads(text)["job_id"]
-        await until(lambda: job(desktop, card), lambda j: j["worker_session_id"], 10)
-        # The talker is idle (start_job was a direct tool call, not a turn);
-        # cancel while the worker still runs.
+        row = await until(lambda: job(desktop, card), lambda j: j["worker_session_id"], 10)
+        ok(row["active"] and row["state"] == "running", "the job is still running when its card's Stop is pressed",
+           row["state"])
         stopped = await desktop.call("jobs.cancel", {"id": card})
         ok(stopped.get("cancelled"), "jobs.cancel stops a job from its card", stopped)
         ok((await job(desktop, card))["state"] == "cancelled", "the job was cancelled while running, not finished")
@@ -413,6 +511,9 @@ async def run(daemon):
         ok(heard(),
            "the talker's next turn includes the job stopped from its card")
 
+        await worker_approvals_in_chat(daemon, desktop, auth, sid)
+        PENDING_RESTART.update(await approval_before_restart(desktop, auth))
+
         # --- back to classic restores the normal tool list
         await desktop.call("bots.architecture.set", {"id": "exec", "architecture": "classic"})
         status, listed = await mcp(auth, "tools/list")
@@ -421,6 +522,339 @@ async def run(daemon):
     finally:
         await desktop.close()
         await engine.close()
+
+
+def approval_id_from(text):
+    """The approval id in a gateway 'Waiting for approval (ask-...)' reply."""
+    return text.split("(")[1].split(")")[0] if "(" in text else ""
+
+
+def resolutions(rpc, approval_id):
+    return [e["data"] for e in rpc.events if e.get("event") == "approval.resolved"
+            and e["data"].get("approval_id") == approval_id]
+
+
+def outcome_turns(daemon, approval_id, needle):
+    """A worker turn delivered the approval's outcome (its prompt names the approval and `needle`)."""
+    return [r for r in codex_requests(daemon) if r["request"].get("method") == "turn/start"
+            and approval_id in json.dumps(r["request"]) and needle in json.dumps(r["request"])]
+
+
+async def gated_job(desktop, auth, title, arguments):
+    """Start a job whose worker makes one approval-gated call. Returns (job id, worker, approval id)."""
+    text, err = await call_tool(auth, "start_job", {"title": title, "instructions": title + "."})
+    if err or not text.startswith("{"):
+        raise RuntimeError(f"start_job refused: {text}")
+    job_id = json.loads(text)["job_id"]
+    worker = (await until(lambda: job(desktop, job_id), lambda j: j["worker_session_id"], 10))["worker_session_id"]
+    wauth = await desktop.call("mcp.gateway.token", {"session_id": worker})
+    text, err = await call_tool(wauth, "fakeup__post_message", dict({"status": "Posting"}, **arguments))
+    return job_id, worker, approval_id_from(text) if err else ""
+
+
+def approval_cards(events, approval_id):
+    """The chat_card approval rows for one approval in a history page (requests, then state updates)."""
+    return [e["ev"] for e in events if e["ev"].get("kind") == "chat_card"
+            and e["ev"].get("card_type") == "approval" and e["ev"].get("card_id") == approval_id]
+
+
+async def face(rpc, sid):
+    rows = (await rpc.call("session.list"))["sessions"]
+    return next((r.get("face_state") for r in rows if r["id"] == sid), None)
+
+
+async def worker_approvals_in_chat(daemon, desktop, auth, sid):
+    """A worker's (or subagent's) approval is answered in the bot's own chat, and the job waits for it."""
+    port = free_port()
+    server = ThreadingHTTPServer(("127.0.0.1", port), Upstream)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    mode_before = "Auto"
+    try:
+        added = await desktop.call("mcp.add", {"name": "fakeup", "transport": "http",
+                                               "endpoint": f"http://127.0.0.1:{port}/mcp", "approve": True})
+        assert "__error__" not in added, added
+        mode_before = (await desktop.call("policy.mode.get")).get("mode", "Auto")
+        await desktop.call("policy.mode.set", {"mode": "Ask"})
+
+        text, err = await call_tool(auth, "start_job", {"title": "Post the update", "instructions": "Post it."})
+        ajob = json.loads(text)["job_id"]
+        aworker = (await until(lambda: job(desktop, ajob), lambda j: j["worker_session_id"], 10))["worker_session_id"]
+        wauth = await desktop.call("mcp.gateway.token", {"session_id": aworker})
+        text, err = await call_tool(wauth, "fakeup__post_message", {"status": "Posting the update", "text": "hi"})
+        ok(err and "approval" in text, "in Ask mode the worker's call waits for the user's approval", text)
+        aid = approval_id_from(text)
+        ok(await wait_for(lambda: [e for e in desktop.events if e.get("event") == "approval.requested"
+                                   and e["data"].get("approval_id") == aid], 5), "the apps are asked")
+        asked = [e["data"] for e in desktop.events if e.get("event") == "approval.requested"
+                 and e["data"].get("approval_id") == aid][-1]
+        ok(asked.get("session_id") == aworker and asked.get("chat_session_id") == sid
+           and asked.get("job_id") == ajob and asked.get("job_title") == "Post the update",
+           "the approval names the bot's chat and the job it is for",
+           {k: asked.get(k) for k in ("session_id", "chat_session_id", "job_id", "job_title")})
+        listed = [a for a in (await desktop.call("approval.list"))["approvals"] if a["approval_id"] == aid]
+        ok(len(listed) == 1 and listed[0].get("chat_session_id") == sid and listed[0].get("job_title") == "Post the update",
+           "approval.list replays it with the chat to an app that connects later", listed)
+        chat = approval_cards(await history(desktop, sid), aid)
+        ok(len(chat) == 1 and chat[0].get("chat_session_id") == sid and chat[0].get("job_title") == "Post the update"
+           and chat[0].get("card", {}).get("title"), "the approval card is written into the bot's chat", chat)
+        row = await job(desktop, ajob)
+        ok(row["state"] == "needs_input" and row.get("question"), "the job needs the user while its worker waits",
+           (row["state"], row.get("question")))
+        ok(any(e.get("event") == "job.changed" and e["data"]["id"] == ajob and e["data"]["state"] == "needs_input"
+               for e in desktop.events), "job.changed tells the apps the job needs the user")
+        ok(await face(desktop, sid) == "approval", "the bot's face shows it is waiting for a decision",
+           await face(desktop, sid))
+        await asyncio.sleep(4)  # the worker's turn ends; the job keeps waiting
+        row = await job(desktop, ajob)
+        ok(row["state"] == "needs_input" and row["active"], "a finished worker turn does not end a job awaiting approval",
+           row["state"])
+        ok(not [c for c in UPSTREAM_CALLS if c[0] == "post_message"], "nothing runs before the user decides")
+
+        # Only the asker's session or its bot's chat may answer it.
+        other_worker = (await job(desktop, first_job_of(desktop)))["worker_session_id"]
+        ok(other_worker not in ("", sid, aworker), "another real session to try", other_worker)
+        for wrong in ("sess_made_up_0000", other_worker):
+            bad = await admin_allow(desktop, {"session_id": wrong, "approval_id": aid})
+            ok(bad.get("__error__", {}).get("code") == "no_session", "another session cannot approve the worker's call",
+               (wrong, bad))
+            bad = await desktop.call("approval.respond", {"session_id": wrong, "approval_id": aid, "decision": "deny"})
+            ok(bad.get("__error__", {}).get("code") == "no_session", "another session cannot deny it either", (wrong, bad))
+        ok(not [c for c in UPSTREAM_CALLS if c[0] == "post_message"] and (await job(desktop, ajob))["state"] == "needs_input",
+           "a refused answer changes nothing")
+
+        got = await admin_allow(desktop, {"session_id": sid, "approval_id": aid})
+        ok("__error__" not in got, "the user approves from the bot's chat", got)
+        ok(await wait_for(lambda: [e for e in desktop.events if e.get("event") == "approval.resolved"
+                                   and e["data"].get("approval_id") == aid], 5), "the approval resolves on every app")
+        resolved = [e["data"] for e in desktop.events if e.get("event") == "approval.resolved"
+                    and e["data"].get("approval_id") == aid][-1]
+        ok(resolved.get("chat_session_id") == sid and resolved.get("decision") == "allow",
+           "approval.resolved names the chat too", resolved)
+        again = await admin_allow(desktop, {"session_id": aworker, "approval_id": aid})
+        ok(again.get("__error__", {}).get("code") == "stale", "the worker's copy is answered too: approved once", again)
+        row = await until(lambda: job(desktop, ajob), lambda j: j["state"] in ("done", "failed", "cancelled"), 40)
+        ok(row["state"] == "done", "the job continues after the approval and finishes", (row["state"], row.get("error")))
+        ok([c for c in UPSTREAM_CALLS if c[0] == "post_message"] == [("post_message", {"text": "hi"})],
+           "the approved call ran exactly once", UPSTREAM_CALLS)
+        told = [r for r in codex_requests(daemon) if r["request"].get("method") == "turn/start"
+                and aid in json.dumps(r["request"]) and "post_message ok" in json.dumps(r["request"])]
+        ok(bool(told), "the worker is told the approved call's result")
+
+        # Nothing is duplicated after a reconnect and a replay of the chat.
+        later = await control(daemon)
+        try:
+            ok(not [a for a in (await later.call("approval.list"))["approvals"] if a["approval_id"] == aid],
+               "a resolved approval is not replayed to a reconnecting app")
+            await later.call("session.subscribe", {"session_ids": [sid], "since_seq": {sid: 0}})
+            await wait_for(lambda: [e for e in later.events if e.get("event") == "session.replayed"], 10)
+            replayed = [e["data"]["ev"] if "ev" in e["data"] else e["data"] for e in later.events
+                        if e.get("event") == "session.event" and e["data"].get("session_id") == sid]
+            requests = [ev for ev in replayed if ev.get("kind") == "chat_card" and ev.get("card_id") == aid
+                        and not ev.get("action_state")]
+            ok(len(requests) == 1, "a replay of the chat carries the approval card once", len(requests))
+        finally:
+            await later.close()
+        chat = approval_cards(await history(desktop, sid), aid)
+        ok(len([c for c in chat if not c.get("action_state")]) == 1 and chat[-1].get("action_state") == "completed",
+           "the chat holds one card for the approval, updated as it completes", [c.get("action_state") for c in chat])
+        ok(await face(desktop, sid) != "approval", "the face no longer waits once it is answered", await face(desktop, sid))
+
+        # A subagent the bot started (a child session, not a job) asks too: deny from the chat.
+        child = await desktop.call("agents.dispatch", {"agent": "helper", "task": "Help out.", "parent_session_id": sid})
+        csid = child.get("session_id", "")
+        ok(bool(csid), "the bot starts a subagent", child)
+        cauth = await desktop.call("mcp.gateway.token", {"session_id": csid})
+        text, err = await call_tool(cauth, "fakeup__post_message", {"status": "Posting", "text": "child"})
+        cid = approval_id_from(text)
+        ok(err and cid, "the subagent's call waits for approval", text)
+        ok(await wait_for(lambda: [e for e in desktop.events if e.get("event") == "approval.requested"
+                                   and e["data"].get("approval_id") == cid], 5), "its approval is announced")
+        casked = [e["data"] for e in desktop.events if e.get("event") == "approval.requested"
+                  and e["data"].get("approval_id") == cid][-1]
+        ok(casked.get("session_id") == csid and casked.get("chat_session_id") == sid,
+           "a subagent's approval names the bot's chat", casked.get("chat_session_id"))
+        ok(len(approval_cards(await history(desktop, sid), cid)) == 1, "the subagent's card is in the bot's chat")
+        ok(await face(desktop, sid) == "approval", "the face counts the subagent's approval", await face(desktop, sid))
+        denied = await desktop.call("approval.respond", {"session_id": sid, "approval_id": cid, "decision": "deny"})
+        ok("__error__" not in denied, "the user denies it from the chat", denied)
+        ok(not [c for c in UPSTREAM_CALLS if c == ("post_message", {"text": "child"})], "a denied call never runs")
+        heard = lambda: [r for r in codex_requests(daemon) if r["request"].get("method") == "turn/start"
+                         and "decided your helper" in json.dumps(r["request"]) and "helper" in json.dumps(r["request"])]
+        ok(await wait_for(heard, 20), "the bot's talker hears how its helper's call was decided")
+        await desktop.call("session.cancel", {"session_id": csid})
+
+        # A job whose approval is denied from the chat: the worker is told and finishes without it.
+        text, err = await call_tool(auth, "start_job", {"title": "Post again", "instructions": "Post it again."})
+        djob = json.loads(text)["job_id"]
+        dworker = (await until(lambda: job(desktop, djob), lambda j: j["worker_session_id"], 10))["worker_session_id"]
+        dauth = await desktop.call("mcp.gateway.token", {"session_id": dworker})
+        text, err = await call_tool(dauth, "fakeup__post_message", {"status": "Posting again", "text": "nope"})
+        did = approval_id_from(text)
+        row = await until(lambda: job(desktop, djob), lambda j: j["state"] == "needs_input", 5)
+        ok(did and row["state"] == "needs_input", "a second job waits on its approval", row["state"])
+        denied = await desktop.call("approval.respond", {"session_id": sid, "approval_id": did, "decision": "deny"})
+        ok("__error__" not in denied, "the user denies the job's call from the chat", denied)
+        row = await until(lambda: job(desktop, djob), lambda j: j["state"] in ("done", "failed", "cancelled"), 40)
+        ok(row["state"] == "done", "the job continues without the denied call and finishes", row["state"])
+        ok(any(r["request"].get("method") == "turn/start" and did in json.dumps(r["request"])
+               and "approval.denied" in json.dumps(r["request"]) for r in codex_requests(daemon)),
+           "the worker is told the call was denied")
+        ok(not [c for c in UPSTREAM_CALLS if c == ("post_message", {"text": "nope"})], "the denied call never ran")
+
+        # Allow while the worker's turn still runs, with a call slower than the turn:
+        # the job must wait for the call's outcome and hand it to the worker.
+        sjob, sworker, sid_ask = await gated_job(desktop, auth, "Post slowly", {"text": "slow", "delay": 5})
+        ok(bool(sid_ask), "a slow job's call waits for approval", sid_ask)
+        got = await admin_allow(desktop, {"session_id": sid, "approval_id": sid_ask})
+        ok("__error__" not in got, "the user approves at once, while the worker's turn runs", got)
+        row = await until(lambda: job(desktop, sjob), lambda j: j["state"] in ("done", "failed", "cancelled"), 60)
+        ok(row["state"] == "done", "the job finishes after the slow approved call", (row["state"], row.get("error")))
+        ok(bool(outcome_turns(daemon, sid_ask, "post_message ok")),
+           "the job did not end before the worker heard the approved call's result")
+        ok([c for c in UPSTREAM_CALLS if c[1].get("text") == "slow"] == [("post_message", {"text": "slow", "delay": 5})],
+           "the slow call ran once")
+
+        # The talker relays "go ahead" with message_job: the approval stays the user's decision.
+        mjob, mworker, mid = await gated_job(desktop, auth, "Post with a nudge", {"text": "nudge"})
+        await until(lambda: job(desktop, mjob), lambda j: j["state"] == "needs_input", 5)
+        text, err = await call_tool(auth, "message_job", {"job_id": mjob, "text": "The user says go ahead."})
+        ok(not err, "the talker passes the user's words on", text)
+        await asyncio.sleep(5)  # the worker's inbox turn runs and ends
+        row = await job(desktop, mjob)
+        ok(row["active"] and row["state"] == "needs_input", "message_job does not end the wait for an approval",
+           (row["state"], row.get("question")))
+        ok(delivered(await history(desktop, mworker), "go ahead"), "the worker still gets the message")
+        ok(mid in [a["approval_id"] for a in (await desktop.call("approval.list"))["approvals"]],
+           "the approval stays open for the user")
+        denied = await desktop.call("approval.respond", {"session_id": sid, "approval_id": mid, "decision": "deny"})
+        ok("__error__" not in denied, "the user then denies it", denied)
+        row = await until(lambda: job(desktop, mjob), lambda j: not j["active"], 40)
+        ok(row["state"] == "done" and outcome_turns(daemon, mid, "approval.denied"), "then the job finishes", row["state"])
+
+        # A worker that asks a question while its approval is open: answering the
+        # question does not end the wait for the approval.
+        qjob, qworker, qid = await gated_job(desktop, auth, "Post and ask", {"text": "ask"})
+        qauth = await desktop.call("mcp.gateway.token", {"session_id": qworker})
+        text, err = await call_tool(qauth, "ask_user", {"status": "Asking", "question": "Which channel?",
+                                                        "options": ["#team", "#all"]})
+        ok(not err, "the worker asks a question too", text)
+        ok(await wait_for(lambda: question_events(desktop, "question.asked", job_id=qjob), 5), "its question card opens")
+        qcard = question_events(desktop, "question.asked", job_id=qjob)[-1]
+        got = await desktop.call("question.answer", {"question_id": qcard["question_id"], "answer": "#team"})
+        ok("__error__" not in got, "the user answers the question", got)
+        await asyncio.sleep(5)
+        row = await job(desktop, qjob)
+        ok(row["active"] and row["state"] == "needs_input", "the job still waits for the approval after the answer",
+           (row["state"], row.get("question")))
+        denied = await desktop.call("approval.respond", {"session_id": sid, "approval_id": qid, "decision": "deny"})
+        ok("__error__" not in denied, "the user denies the call", denied)
+        row = await until(lambda: job(desktop, qjob), lambda j: not j["active"], 40)
+        ok(row["state"] == "done", "then that job finishes too", row["state"])
+
+        # A model-written job title cannot reorder the card's text (bidi controls are stripped).
+        bjob, bworker, bask = await gated_job(desktop, auth, "Post \u202edaily\u2066 news", {"text": "bidi"})
+        ok(await wait_for(lambda: [e for e in desktop.events if e.get("event") == "approval.requested"
+                                   and e["data"].get("approval_id") == bask], 5), "the bidi job is asked", bask)
+        basked = [e["data"] for e in desktop.events if e.get("event") == "approval.requested"
+                  and e["data"].get("approval_id") == bask]
+        title = basked[-1].get("job_title", "") if basked else ""
+        ok(title and "\u202e" not in title and "\u2066" not in title and "daily" in title,
+           "the card's job title has no bidi or format controls", (bask, repr(title)))
+        await desktop.call("jobs.cancel", {"id": bjob})
+
+        # Cancelling a job withdraws its worker's open approval everywhere.
+        cjob, cworker, cask = await gated_job(desktop, auth, "Post then cancel", {"text": "cancelled"})
+        await until(lambda: job(desktop, cjob), lambda j: j["state"] == "needs_input", 5)
+        ok(await face(desktop, sid) == "approval", "the face waits on the job's approval")
+        stopped = await desktop.call("jobs.cancel", {"id": cjob})
+        ok(stopped.get("cancelled"), "the user cancels the job", stopped)
+        ok(await wait_for(lambda: resolutions(desktop, cask), 5), "the job's approval is withdrawn on every app")
+        withdrawn = (resolutions(desktop, cask) or [{}])[-1]
+        ok(withdrawn.get("decision") == "cancelled" and withdrawn.get("chat_session_id") == sid,
+           "as cancelled, in the bot's chat", withdrawn)
+        ok(cask not in [a["approval_id"] for a in (await desktop.call("approval.list"))["approvals"]],
+           "approval.list no longer offers it")
+        late = await admin_allow(desktop, {"session_id": sid, "approval_id": cask})
+        ok(late.get("__error__", {}).get("code") in ("stale", "no_session"), "a late Allow is refused", late)
+        chat = approval_cards(await history(desktop, sid), cask)
+        ok(chat and chat[-1].get("action_state") == "cancelled", "the chat card shows it was cancelled",
+           [c.get("action_state") for c in chat])
+        ok(await face(desktop, sid) != "approval", "the face stops waiting", await face(desktop, sid))
+        ok(not [c for c in UPSTREAM_CALLS if c[1].get("text") == "cancelled"], "the withdrawn call never ran")
+
+    finally:
+        await desktop.call("policy.mode.set", {"mode": mode_before})
+        await desktop.call("mcp.remove", {"name": "fakeup"})
+        server.shutdown()
+
+
+PENDING_RESTART: dict = {}
+RESTART_SERVER: list = []
+
+
+def first_job_of(rpc):
+    """Some other job's id (its worker is a real session that is neither the asker nor its chat)."""
+    changed = [e["data"]["id"] for e in rpc.events if e.get("event") == "job.changed"]
+    return changed[0] if changed else ""
+
+
+async def approval_before_restart(desktop, auth):
+    """Leave a job waiting on its worker's approval; the daemon restarts next."""
+    port = free_port()
+    server = ThreadingHTTPServer(("127.0.0.1", port), Upstream)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    RESTART_SERVER.append(server)
+    await desktop.call("mcp.add", {"name": "fakeup", "transport": "http",
+                                   "endpoint": f"http://127.0.0.1:{port}/mcp", "approve": True})
+    mode = (await desktop.call("policy.mode.get")).get("mode", "Auto")
+    await desktop.call("policy.mode.set", {"mode": "Ask"})
+    rjob, rworker, rask = await gated_job(desktop, auth, "Post across a restart", {"text": "restart"})
+    row = await until(lambda: job(desktop, rjob), lambda j: j["state"] == "needs_input", 5)
+    ok(bool(rask) and row["state"] == "needs_input", "a job waits on an approval when Cindro restarts", row["state"])
+    return {"job": rjob, "ask": rask, "mode": mode}
+
+
+async def after_restart(daemon):
+    """A job never survives a restart, so its worker's approval must not come back live."""
+    desktop = await control(daemon)
+    try:
+        sid = (await desktop.call("bots.standing", {"id": "exec"}))["session_id"]
+        rjob, rask = PENDING_RESTART["job"], PENDING_RESTART["ask"]
+        row = await job(desktop, rjob)
+        ok(row["state"] == "failed" and not row["active"], "the job failed with the restart", row["state"])
+        ok(rask not in [a["approval_id"] for a in (await desktop.call("approval.list"))["approvals"]],
+           "its approval is not restored as a live card")
+        late = await admin_allow(desktop, {"session_id": sid, "approval_id": rask})
+        ok("__error__" in late, "an Allow after the restart is refused", late)
+        await asyncio.sleep(1)
+        ok(not [c for c in UPSTREAM_CALLS if c[1].get("text") == "restart"], "the failed job's call never runs")
+        chat = approval_cards(await history(desktop, sid), rask)
+        ok(len([c for c in chat if not c.get("action_state")]) == 1 and chat[-1].get("action_state") == "cancelled",
+           "the chat keeps one card for it, marked cancelled", [c.get("action_state") for c in chat])
+        ok(await face(desktop, sid) != "approval", "the face does not wait on it", await face(desktop, sid))
+        # The run ended on classic; jobs need the talker again.
+        got = await desktop.call("bots.architecture.set", {"id": "exec", "architecture": "talker"})
+        ok(got.get("architecture") == "talker", "the bot is back on the talker after the restart", got)
+        tauth = await desktop.call("mcp.gateway.token", {"session_id": sid})
+        # Emergency stop while a job waits on its approval: the job ends with a clear
+        # error instead of hanging with an outcome nobody can deliver.
+        ejob, eworker, eask = await gated_job(desktop, tauth, "Post then stop", {"text": "estop"})
+        await until(lambda: job(desktop, ejob), lambda j: j["state"] == "needs_input", 5)
+        stopped = await desktop.call("emergency.stop", {"reason": "Job approval smoke"})
+        ok("__error__" not in stopped, "the user hits the emergency stop", stopped)
+        row = await until(lambda: job(desktop, ejob), lambda j: not j["active"], 15)
+        ok(not row["active"] and row["state"] in ("failed", "cancelled"),
+           "a job waiting on an approval ends at the emergency stop", (row["state"], row.get("error")))
+        resumed = await desktop.call("emergency.resume")
+        ok(resumed.get("engaged") is False, "Cindro resumes", resumed)
+        ok(not [c for c in UPSTREAM_CALLS if c[1].get("text") == "estop"], "the stopped job's call never ran")
+        await desktop.call("bots.architecture.set", {"id": "exec", "architecture": "classic"})
+        await desktop.call("policy.mode.set", {"mode": PENDING_RESTART["mode"]})
+        await desktop.call("mcp.remove", {"name": "fakeup"})
+    finally:
+        await desktop.close()
+        for server in RESTART_SERVER:
+            server.shutdown()
 
 
 if __name__ == "__main__":
@@ -439,6 +873,11 @@ if __name__ == "__main__":
         try:
             await daemon.wait_ready()
             await run(daemon)
+            if PENDING_RESTART:
+                daemon.stop()
+                daemon.start()
+                await daemon.wait_ready()
+                await after_restart(daemon)
         except Exception as error:
             import traceback
             traceback.print_exc()

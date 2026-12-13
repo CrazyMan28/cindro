@@ -2476,6 +2476,21 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
   - Closing is centralised: `announceJob` closes a job's card whenever the job is not `needs_input`; `queueTalkerUserMessage` closes the talker's own card; `talkerStopped` closes it on Stop. Add new job-ending paths through `announceJob` and they close the card for free.
   - Desktop re-shows open cards with `bridge.surfaceQuestions()` after every history load (history never contains them); the chat dedupes by id. Android keeps them in `ChatUiState.questions` and replays `question.list` on every connect.
   - The file-bus `ask_user` of the computer-use engine (`ask_bus.ask`) is unchanged and still drives the desktop card for classic bots. The gateway tool and the engine tool share a name, not a path.
+- **Approvals from workers and helpers land in the bot's chat** (`docs/TALKER_WORKER.md` › Approvals from workers).
+  - Before this, an approval asked by a worker went only to the worker's session, which Simple mode hides. The job looked like it was running, its turn ended, and it finished "done" without the call ever running. Approving from the chat failed with `no_session`.
+  - `registerAsk` stamps `chat_session_id` / `job_id` / `job_title` into the approval **payload** (`approvalChatLink`), so `approval.list`, a restart and `approval.resolved` all keep them. Write the card into both transcripts with the same `card_id`, and dedupe by `card_id`. Don't open a second approval.
+  - `respondApprovalFor` must use `approvalSessionMatches` (the asker's session **or** its chat). Add any new session check the same way.
+  - **Job state lives in `m_jobApprovals`**, from the ask until the outcome reaches the worker.
+    - `syncJobApprovalWait` sets `needs_input` while an approval is undecided and clears it only when the job's question is still the one the approval set. It never clobbers an `ask_user` question.
+    - Every path that resolves or drops a pending approval must call `jobApprovalReleased`. With `outcomeFollows`, Core runs the call and reports back. `announceApprovalResolved`, `cancelRegistryApproval`, session teardown, device revoke and `reapPendingApprovals` already do. A missed path leaves the job amber.
+  - **Don't let a job end before its worker hears the outcome.** `finishJobWorkerTurn` holds the job while `jobAwaitsApproval`, because an Allow can land while the worker's turn is still running and the approved call can outlast it.
+    - The outcome goes to the worker as a **structured** Core event (`sendStructuredTurn`, `continuation: wait` on the worker's own task). It is not a plain `event` turn, which would be stored as a user message and gated as a whole.
+    - `scheduleJobApprovalFlush` retries the delivery until the worker is ready. Never deliver it synchronously from a resolution path.
+  - `message_job` and `question.answer` must not clear a wait that an approval set. Text in the chat never decides an approval.
+  - **A job that ends withdraws its approvals.** `announceJob` on an inactive job calls `withdrawJobApprovals`. At boot, `withdrawEndedJobApprovals` runs after the loop that fails every active job, so a restored ask never comes back live for a dead job.
+  - Helpers whose parent was guessed (`m_inferredParentSessions`) and `proxmox-op` asks are not linked. When a helper's call is decided, a talker chat hears about it through a `helper_approval` event. Helpers have no `ask_user`.
+  - Desktop: `Bridge::askBelongsToChat` filters non-transcript asks to their chat, and `surfaceQuestions()` re-shows them when the chat opens. `agentQuestion` has a 5th `title` arg ("For <job>"). Android: `ApprovalCardEvent.belongsTo(openChat)`.
+  - Test: `scripts/job_worker_smoke.py` › `worker_approvals_in_chat` (fake loopback MCP server in Ask mode).
 
 **Desktop**
 - **Fractional `font.pixelSize` literal = app-wide segfault.**
@@ -2496,7 +2511,8 @@ Spec: `docs/TALKER_WORKER.md`. Draft PR #799 (supersedes the companion attempt i
 - **Simple/Detailed projection.**
   - `ChatDelegate.hiddenInSimple` hides tool rows, thinking, diff and aside messages.
   - `ComputerPage` and `ReplayPage` set `simpleProjection: false`.
-- **Desktop smoke-test flags:** `--detailed`, `--bot-panel`, `--bot-tab <tab>`.
+  - Every list of workers (helpers, subagents, worker jobs) is Detailed-only and titled "Workers"; Simple shows running helpers only on the status line, and Stop still reaches them.
+- **Desktop smoke-test flags:** `--detailed`, `--bot-panel`, `--bot-tab <tab>`, `--demo-helper` (the demo chat has a running helper instead of a job).
 
 **Android**
 - 4-tab nav: Home / Bots / Inbox / More. Search and Settings live in the More hub, so emulator UI smokes tap **More → Settings**.
@@ -2598,6 +2614,21 @@ worker session in between. The server never runs these CLIs.
 - **CLI jobs:** 4 h budget, no 200-step cap; laptop offline keeps the job running ("Laptop offline: …"); a
   sessions snapshot after a provider restart fails jobs whose session stopped, with a `resume_session` hint.
 - **`coding_stop` is allowed even after the user pressed Stop in the chat** (that Stop is what asks for it).
+- **Settings' Install / Sign in never dead-ends** (`CodingAgentsList.qml`): every online laptop's rows call
+  `coding.install` / `coding.login` (`codingSetupRequest`: runs as the executive, else the oldest bot the laptop is
+  shared with; never a bot mid-turn) unless this is a Linux laptop with the local `cindro-coding-provider` helper.
+  The click runs under its own one-off signed intent (`beginCodingSetupScope` / `endCodingSetupScope`): fixed
+  words + agent label + device_id, NEVER the laptop-supplied device name (it would land in a signed intent the
+  reviewer trusts), and the bot's earlier task/objective/origin is restored afterwards. The action pump only runs
+  an approved action while `effectiveIntent(sid).intentId == a.taskId`, so the scope must last until the call ends.
+  `codingCall` reports `approval_id` through its `awaiting` hook as soon as the card exists (with a security
+  reviewer that is after the RPC returned). No terminal instructions on the page (no `install.sh`). On Windows,
+  this PC is the ENGINE's provider id (`windowsProviderSetup` status `device_id`), not `thisDeviceId()`, and an
+  unshared PC gets "Let bots code on this PC" inline (`WindowsCodingSetup.qml`). The engine's not-enrolled reply
+  must carry `coding_available` (else "Set up" hides on a never-shared PC). The sharing payload is built in ONE place,
+  `SharingSettings.js`, for WindowsSharing / ComputerSetupCard / WindowsCodingSetup; bots come from Core grants,
+  never pre-ticked. A bot that can't code gets a `coding_setup` chat card instead of "go to Settings".
+  `platformOs` exists so `desktop/tests/test_coding_agents_list.py` can test the Windows layout on Linux.
 - **Dev image:** the Ubuntu `cindro-dev` image needs `libqt6sql6-sqlite`, or every DB-backed test and jarvisd
   fail with "can not load requested driver 'QSQLITE'".
 - **Verify:** `coding-workers/tests`, `job_store_test`, `scripts/coding_worker_smoke.py --jarvisd
@@ -2651,3 +2682,53 @@ has it.
   sentence end). Regex escapes in `QStringLiteral` need `\\b`/`\\1`.
 - **Server-role workers run with HOME in `worker-sandboxes/<sid>/state`**; `scripted_codex.read_log`
   reads those logs too.
+
+## New subsystems (2026-12-13) — ChatGPT device-code sign-in: one live code (F1)
+
+- **Every `account/login/start` kills the code before it.** codex-cli (0.177, `app-server/.../account_processor.rs`)
+  asks auth.openai.com for a NEW device code on each start and drops the active login: the old code's poller stops
+  and `account/login/completed {loginId: <old>, success: false, error: "Login was not completed"}` follows. A double
+  click, the Models page plus the onboarding chat, or desktop plus phone therefore showed codes that could never sign
+  anyone in ("code not valid").
+- **The daemon now keeps one sign-in** (`m_chatgptLogin`, `m_chatgptLoginStarting` in `ControlServerIntel.cpp`):
+  while a device code is live (Codex polls 15 min; handed out until 3 min before, `CINDRO_CHATGPT_CODE_REUSE_MS`
+  overrides the 12 min for tests) every `auth.chatgpt.login` gets that same reply (plus `expiresAt`, ms); callers
+  during the start's network round trip join it. `{fresh: true}` ("Get a new code") skips reuse; each new code is
+  broadcast as `auth.chatgpt.login` to every client (desktop and phones), and the old loginId's "not completed"
+  event is broadcast but not notified (`m_chatgptReplaced`). Completion, `auth.chatgpt.cancel`, logout and the
+  account app-server exiting (`CodexAppServerBrain::appServerStopped`) end it; on exit the daemon broadcasts
+  `auth.chatgpt.login {loginId, success: false, error}` so clients drop the dead code.
+- **A hung start cannot block sign-in:** after 30 s (`CINDRO_CHATGPT_START_TIMEOUT_MS`) every waiter gets
+  "ChatGPT did not answer. Check the internet connection and try again." and the account app-server is killed
+  (`CodexAppServerBrain::stopAppServer`); the next login starts a new one. Failure text is plain
+  (`plainChatgptLoginError`: "That code expired. Press Get a new code.", "Sign-in stopped. Press Get a new code.");
+  Codex's raw message rides along in `detail` and the audit log.
+- **Desktop shows only a live code:** `ModelSettings.js` `chatgptLogin(current, result, error)` (returns the SAME
+  object when the event is about another loginId), `chatgptLoginExpired`, `chatgptSignInUrl` (https only), used by
+  IntelligencePage and OnboardingChat. Both show "Get a new code" (fresh) beside the code and after a failure.
+- **Android mirrors it:** `ui/brains/ChatgptLogin.kt` (`next`/`status`/`expired`/`signInUrl`, JUnit
+  `ChatgptLoginTest`) drives both `BrainsScreen` and `ExecutiveOnboardingScreen`; both collect
+  `repo.modelEvents` for `auth.chatgpt.login`, drop the code on disconnect, and offer "Get a new code".
+- **Verify:** `scripts/chatgpt_device_code_smoke.py` (real jarvisd, fake app-server that behaves like codex-cli;
+  covers the phone via DeviceServer, the reuse window and a start that never answers), ctest `chatgpt_login_qml`,
+  `desktop/tests/test_chatgpt_signin.py` (PySide, loads the real OnboardingChat.qml). To run the REAL codex app-server offline, point `HTTPS_PROXY` at a local CONNECT proxy
+  that serves auth.openai.com (`/api/accounts/deviceauth/usercode`, `/deviceauth/token`, `/oauth/token`) and
+  chatgpt.com (`/backend-api/wham/accounts/check`) with a test CA in `CODEX_CA_CERTIFICATE`.
+
+## New subsystems (2026-12-13) — I4: worker "exited with code 139", readable tool rows
+
+**Scoped Core workers crashed with "claude exited with code 139"**
+- **Root cause.** On cindro-core a scoped worker runs `claude-guard` inside `WorkspaceProcess::wrap()`'s bubblewrap. The guard runs the pinned 2.1.112 on the official Node.js in `/opt/cindro/node`, but `wrap()` mounted only `/opt/cindro/bin` and the pinned CLI. Inside the sandbox the guard fell back to `/usr/bin/node-24` (Fedora's nodejs24), which segfaults in `Intl.Segmenter` on the Core's non-AVX Xeon. A `-p` turn reaches `Intl.Segmenter` before any network call, so every worker turn died; bubblewrap reports the child's SIGSEGV as exit 128 + 11 = 139. Talkers were fine: they run the guard outside `wrap()`.
+- **The mount list is `WorkspaceProcess::cliRuntimePaths()`** (pure, tested in `workspace_process_test`). The guard gets `/opt/cindro/{bin,claude-code-2.1.112,node}` + `/etc/claude-code`. A native build (the installer's `~/.local/share/claude/versions/<v>`, npm's `bin/claude.exe`) needs only its own file. A script CLI (npm's `cli.js`) gets its npm package root and its shebang interpreter file, at the PATH location and the symlink target. Everything is read-only. If the guard learns a new runtime path, add it here too.
+- **The package-root walk is narrow on purpose.** A directory counts only if it is an installed npm package (directly under `node_modules/`, or `node_modules/@scope/`) or its `package.json` is named `@anthropic-ai/claude-code`. A wrapper beside someone's own `package.json` (e.g. `~/tools/bin/claude` + `~/tools/.env`) mounts only itself. It never mounts `$HOME`, an ancestor of it or `/`, compared both as set and resolved: on Silverblue-style systems `/home` -> `/var/home`, and the CLI path is resolved. `wrap()` also drops any CLI mount that would cover the worker's workspace, private state, Git metadata, Cindro's data dir or `$HOME`, and mounts the CLI file alone instead.
+- **Signal exits read as sentences.** `ClaudeBrain::exitMessage()` maps a CrashExit or a wrapper's 128 + N exit to "Claude crashed (signal N). …" with a next step. SIGTERM/SIGINT/SIGHUP/SIGKILL read as "Claude was stopped (signal N) …", because Stop sends them. Other codes read "Claude stopped with an error (code N). Try again." Only Unix gets signals, 1..64: on Windows Qt reports `kill()` as CrashExit 0xF291, which reads as a plain "Claude crashed." The text is plain (no backticks: chat rows are plain text); the `claude --version` / `claude-guard --self-test` check comes last.
+- **Host tools.** Every jarvisd Claude brain is `conversationOnly` (`--tools=`). Live, the 2.1.112 and current native init frames list only `mcp__cindro_gateway__*`. `claude_buildargs_test` case 9 locks it.
+- **Reproducing a worker turn** needs a non-root user: as root, `--cap-drop ALL` stops the guard's nested bubblewrap ("Creating new namespace failed").
+
+**Detailed tool rows read as sentences (desktop + Android)**
+- **One helper, two ports, one fixture.** `desktop/qml/ToolWords.js` (Linux + Windows) and Android `ui/chat/ToolWords.kt` turn a tool name plus its key argument into a sentence: "Ran a command on office pc (PowerShell): Get-ChildItem", "Opened Chrome", "Read README.md". Both must reproduce `design/tool-words.json`, checked by `node design/test_tool_words_qml.mjs` (run by `pytest design`), `desktop/tests/test_tool_rows.py` (inside the real QML engine) and `ToolWordsTest.kt`. Add a tool or change wording in all three together. The fixture's `bare` table is every known tool name, and both tests fail on any drift. Regenerate it with `node design/test_tool_words_qml.mjs --bare` and review the diff.
+- **Name parsing.** Names come as `mcp__<server>__<tool>` (Claude Code), `<server>.<tool>`, `<server>__<tool>` (Codex's app-server, e.g. `cindro_gateway__office_pc__shell_run`) or the gateway's flat `<device|group>__<tool>`. Only Cindro's own servers (the fixture's `servers`: `cindro_gateway`, `cindro`, `gateway`, `jarvis`, `computer-use`) get the device/group split and the `remote__execute_tool` unwrap. Any other server keeps "(via <server>)" in the sentence, so a user-added or compromised MCP server can't pass for "Ran a command on office pc" or a built-in Read. In `<prefix>__<tool>`, a prefix that is not one of the fixture's `groups` is the device ("on office pc"). `design/test_design.py` checks that `groups` covers `ControlServer::isGatewayGroupPrefix`, so add a new reserved prefix there too. The daemon's `label` is used only for tools the helper doesn't know.
+- **Same output on every platform.** Arguments are strict JSON (Kotlin reads with Gson `Strictness.STRICT`, like `JSON.parse`). Only whole numbers JSON reads exactly (up to 2^53 - 1) are shown, so "1.0" reads "1" everywhere. Anything else numeric is left out. `clean()` stops once the result is known to be cut, so a megabyte argument costs about one JSON parse (the node test times a 4 MB one). Android `remember`s the sentence.
+- **Activity transcripts fold calls too.** The Computer page feeds brain events through `desktop/qml/ToolRows.js`, which folds `tool_result` into its `tool_call` row (the chat and Replay already did). A finished call reads in the past tense, and the card has the chat's keyboard and screen-reader handling. ChatDelegate no longer has separate `tool_call` / `tool_result` components.
+- **Safety.** Shown arguments go through `clean()`, by code point. It drops control, bidi and default-ignorable characters: zero-width, soft hyphen, Hangul fillers, variation selectors and the U+E0000 tag block ("ASCII smuggling"). Text is capped at 80 UTF-16 units. The raw name/JSON behind the expander goes through `reveal()`, which shows those characters as `\uXXXX` (`\u{XXXXX}` above U+FFFF). Every QML Text on these rows is `Text.PlainText`, including Simple's pill, whose label is `clean()`ed as on Android, and the record grid. Typed text (`type_text`) is never shown, because it can be a password.
+- **`desktop/tests/test_tool_rows.py` keeps its Bridge alive on the view.** A `setContextProperty` object with no Python reference is collected, and `bridge` becomes null in QML. Set `CINDRO_TOOL_ROWS_SHOT=<png>` to save a screenshot of the rows.

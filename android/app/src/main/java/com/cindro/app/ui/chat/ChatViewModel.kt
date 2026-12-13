@@ -53,6 +53,11 @@ data class ChatUiState(
     val loadingOlder: Boolean = false,
     /** This chat's active talker jobs (jobs.list on open + job.changed), for the status line. */
     val jobs: List<ChatJob> = emptyList(),
+    /** Job ids whose Stop is in flight (their card's Stop stays disabled meanwhile). */
+    val stoppingJobs: Set<String> = emptySet(),
+    /** This chat's running helpers (child sessions that are not job workers, from
+     *  session.list): Simple mode lists them nowhere, so the status line counts them. */
+    val helpers: List<ChatHelper> = emptyList(),
     /** Open ask_user questions of this chat (a talker's or a worker's), shown as cards under the messages. */
     val questions: List<ChatQuestion> = emptyList(),
     /** The running turn's latest tool_call status ("what I'm doing"), reset at turn start. */
@@ -134,6 +139,40 @@ class ChatViewModel(
         loadHistory()
         loadSessionInfo()
         subscribe()
+        watchHelpers()
+    }
+
+    /** Polls session.list for this chat's running helpers while a turn runs (a model can
+     *  start one mid-turn), once more as it ends, and while any helper still runs. */
+    private fun watchHelpers() {
+        viewModelScope.launch {
+            var wasBusy = false
+            while (true) {
+                val s = liveState.value
+                if (repo.connectionState.value == DeviceClient.State.CONNECTED &&
+                    (s.busy || wasBusy || s.helpers.isNotEmpty())
+                ) refreshHelpers()
+                wasBusy = s.busy
+                delay(3_000)
+            }
+        }
+    }
+
+    private suspend fun refreshHelpers() {
+        val sid = liveState.value.sessionId
+        if (sid.isBlank()) return
+        runCatching { withContext(Dispatchers.IO) { repo.listSessions() } }.onSuccess { sessions ->
+            val rows = sessions.map {
+                ChatHelper(
+                    id = it.id,
+                    parentId = it.parentSessionId.orEmpty(),
+                    state = it.state.orEmpty(),
+                    title = it.title?.takeIf { t -> t.isNotBlank() } ?: it.agent.orEmpty(),
+                    updated = it.updatedAt ?: 0L,
+                )
+            }
+            liveState.update { it.copy(helpers = runningHelpers(rows, it.sessionId, it.jobs)) }
+        }
     }
 
     private fun loadSessionInfo() {
@@ -443,15 +482,17 @@ class ChatViewModel(
 
     /** Append a widget, or replace an existing one with the same id in place. */
     private fun showPendingApproval(card: ApprovalCardEvent) {
-        if (card.approvalId in closedCards ||
-            (card.sessionId != null && card.sessionId != liveState.value.sessionId)) return
+        // A job worker's or helper's ask shows in its bot's chat (chat_session_id);
+        // approval.respond from this chat resolves it (the daemon accepts either session).
+        if (card.approvalId in closedCards || !card.belongsTo(liveState.value.sessionId)) return
         pendingCards[card.approvalId] = card
         val existing = liveState.value.items.filterIsInstance<ChatItem.Approval>()
             .firstOrNull { it.approvalId == card.approvalId }
         if (existing?.card?.inTranscript == true) {
             upsertApproval(existing.copy(
                 card = existing.card.copy(challenge = card.challenge, choices = card.choices,
-                    actionId = card.actionId.ifBlank { existing.card.actionId }),
+                    actionId = card.actionId.ifBlank { existing.card.actionId },
+                    jobTitle = existing.card.jobTitle.ifBlank { card.jobTitle }),
                 resolved = null,
             ))
         } else if (!card.inTranscript) {
@@ -613,17 +654,33 @@ class ChatViewModel(
         send(text)
     }
 
-    /** Stop: cancel every active job of this chat (jobs.cancel) and, if a turn is
-     *  running, the existing turn stop. */
+    /** Stop: cancel every active job of this chat (jobs.cancel) and, if a turn or a
+     *  helper is running, the existing turn stop: session.cancel on this chat also stops
+     *  its running helpers, so it goes out for them even while the bot itself is idle. */
     fun stopAll() {
-        val jobs = liveState.value.jobs.filter { it.active }
-        jobs.forEach { job ->
-            viewModelScope.launch {
-                runCatching { withContext(Dispatchers.IO) { repo.cancelJob(job.id) } }
-                    .onFailure { e -> _uiState.update { it.copy(error = "Stop failed: ${e.message}") } }
+        val state = liveState.value
+        val jobs = state.jobs.filter { it.active }
+        jobs.forEach { stopJob(it.id) }
+        if (state.busy || jobs.isEmpty() || state.helpers.isNotEmpty()) cancel()
+    }
+
+    /** Stop one job (jobs.cancel). A second tap while it is in flight does nothing. A job
+     *  that already ended replies `cancelled: false` (not an error), and an unknown or
+     *  removed job (`not_found`) is also what Stop wanted, so neither shows an error. */
+    fun stopJob(id: String) {
+        if (id in liveState.value.stoppingJobs) return
+        liveState.update { it.copy(stoppingJobs = it.stoppingJobs + id) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { repo.cancelJob(id) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                stopFailedText((e as? JarvisRpcException)?.code)?.let { msg -> _uiState.update { it.copy(error = msg) } }
+            } finally {
+                liveState.update { it.copy(stoppingJobs = it.stoppingJobs - id) }
             }
         }
-        if (liveState.value.busy || jobs.isEmpty()) cancel()
     }
 
     fun cancel() {
@@ -635,7 +692,9 @@ class ChatViewModel(
         _uiState.update { it.copy(busy = false) }
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { repo.cancel(_uiState.value.sessionId) } }
-                .onFailure { e -> _uiState.update { it.copy(error = "Stop failed: ${e.message}") } }
+                .onFailure { e ->
+                    stopFailedText((e as? JarvisRpcException)?.code)?.let { msg -> _uiState.update { it.copy(error = msg) } }
+                }
         }
     }
 
@@ -862,6 +921,9 @@ class ChatViewModel(
                             addProperty("approval_id", id)
                             addProperty("chat_transcript", true)
                             add("card", ev.obj("card"))
+                            // A job worker's or helper's card in this chat: the job it is for.
+                            for (key in listOf("chat_session_id", "job_id", "job_title"))
+                                ev.str(key)?.let { addProperty(key, it) }
                         }
                         val actionState = ev.str("action_state")
                         val previous = if (actionState != null)
@@ -872,7 +934,8 @@ class ChatViewModel(
                         val pending = pendingCards[id]
                         val card = display.copy(challenge = pending?.challenge,
                             choices = pending?.choices ?: display.choices,
-                            actionId = display.actionId.ifBlank { pending?.actionId.orEmpty() })
+                            actionId = display.actionId.ifBlank { pending?.actionId.orEmpty() },
+                            jobTitle = display.jobTitle.ifBlank { pending?.jobTitle.orEmpty() })
                         upsertApproval(ChatItem.Approval("approval-$id", id, card.why.ifBlank { card.title },
                             card.risk, resolved = if (pending == null) repo.approvalOutcomes.value[id] ?: "closed" else null, card = card,
                             action = findApprovalAction(id), actionState = actionState, actionError = ev.str("action_error")))
