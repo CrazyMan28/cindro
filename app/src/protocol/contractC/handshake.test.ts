@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import v from "../../../tests/vectors/handshake.json";
 import {
   acceptPairAck,
@@ -14,6 +14,7 @@ import {
   reconnectHello,
   signerFromSeed,
   unb64,
+  verifyPresented,
   verifyServer,
 } from "./handshake";
 
@@ -157,5 +158,29 @@ describe("pairing trusts the QR fp (FEATURES C.qr-pairing; Android PairingViewMo
     await expect(acceptPairAck({ ...ack, paired: false }, { expectedFp: null, role: "client" })).resolves.toEqual({ ok: false, reason: "protocol" });
     await expect(acceptPairAck({ ...ack, server_pk: "not base64 !!" }, { expectedFp: null, role: "client" })).resolves.toEqual({ ok: false, reason: "protocol" });
     await expect(acceptPairAck({ ...ack, fp: 7 }, { expectedFp: null, role: "client" })).resolves.toEqual({ ok: false, reason: "protocol" });
+  });
+});
+
+describe("hardening", () => {
+  const nonce = unb64(v.client_nonce_b64);
+
+  it("verifyPresented checks the proof against the key the server presents, whatever was pinned", async () => {
+    await expect(verifyPresented(frame, nonce)).resolves.toBe(true);
+    await expect(verifyPresented({ ...frame, server_sig: v.challenge_sig_b64 }, nonce)).resolves.toBe(false);
+    await expect(verifyPresented({ ...frame, server_pk: v.device.pubkey_b64 }, nonce)).resolves.toBe(false);
+    await expect(verifyPresented({ challenge: v.challenge_b64 }, nonce)).resolves.toBe(false);
+  });
+
+  it("signerFromSeed signs with a key that cannot be exported, so the seed cannot be read back", async () => {
+    const sign = vi.spyOn(crypto.subtle, "sign");
+    try {
+      const s = await signerFromSeed(hex(v.device.seed_hex));
+      await s.sign(unb64(v.challenge_b64));
+      const key = sign.mock.calls[0]?.[1] as CryptoKey;
+      expect(key.extractable).toBe(false);
+      await expect(crypto.subtle.exportKey("pkcs8", key)).rejects.toThrow();
+    } finally {
+      sign.mockRestore();
+    }
   });
 });
