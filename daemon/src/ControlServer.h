@@ -1419,6 +1419,7 @@ private:
     QHash<QString, QStringList> m_codingTails;             // job id -> the last terminal lines
     QHash<QString, std::function<void(const Response &)>> m_codingCalls; // action id -> waiter
     QHash<QString, qint64> m_talkerUserAt;                 // talker session -> last user message
+    QHash<QString, QString> m_talkerUserText;              // talker session -> that message's text
     bool m_codingInternalCall = false;
     Response handleSessionDiagnostics(const Request &req);
     bool localProviderHost() const;

@@ -64,7 +64,11 @@ Item {
             var s = Math.max(0, (Date.now() - t) / 1000)
             return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + "m ago" : s < 86400 ? Math.floor(s / 3600) + "h ago" : Math.floor(s / 86400) + "d ago"
         }
-        if (Array.isArray(v) || (v && typeof v === "object" && typeof v.length === "number")) return Lists.join(v, ", ")
+        // Bridge lists are Qt wrappers (Lists.js): instanceof Array holds, isArray does not.
+        if (v instanceof Array) {
+            var items = Lists.toArray(v)
+            return items.every(x => x === null || typeof x !== "object") ? items.join(", ") : JSON.stringify(items)
+        }
         if (typeof v === "object") return JSON.stringify(v)
         return "" + v
     }

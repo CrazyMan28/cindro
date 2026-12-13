@@ -665,9 +665,12 @@ bool ControlServer::messageCodingJob(const SessionRow &row, const JobRow &job, c
                                             QRegularExpression::CaseInsensitiveOption);
         const bool allow = decision ? *decision : yes.match(body).hasMatch();
         // Only the user's own answer can allow: a talker relay needs a user
-        // message that arrived after the prompt was raised.
-        if (allow && !fromUser && m_talkerUserAt.value(row.id) <= permission.raisedAt)
-            return fail(QStringLiteral("Ask the user first: only their own answer can allow this."));
+        // message that arrived after the prompt was raised AND says yes itself.
+        // Any other message (a "Not now" chip, a question) is not consent.
+        if (allow && !fromUser && (m_talkerUserAt.value(row.id) <= permission.raisedAt ||
+                                   !yes.match(m_talkerUserText.value(row.id)).hasMatch()))
+            return fail(QStringLiteral("Ask the user first: only their own yes can allow this. "
+                                       "Offer suggested_replies Allow / Deny."));
         QJsonObject call{{QStringLiteral("session_id"), permission.sessionId},
                          {QStringLiteral("request_id"), permission.requestId}};
         const bool plainDeny = QRegularExpression(QStringLiteral("\\A\\s*(deny|no|n|reject|don'?t|stop)\\W*\\z"),

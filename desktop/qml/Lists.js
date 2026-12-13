@@ -1,17 +1,23 @@
 .pragma library
 
 // Lists that come from C++ (daemon events and RPC results through Bridge) are
-// Qt sequence wrappers, not JS Arrays: they index and have .length, but
-// Array.isArray() is false and they lack filter/map/join. Every list read from an
-// event or result goes through toArray() first.
+// Qt sequence wrappers: `instanceof Array` is true and Array methods work, but
+// Array.isArray() is FALSE. Never gate Bridge data on Array.isArray(); use
+// toArray() (a real JS array copy, capped) or join().
 
-function toArray(value) {
+const MAX_ITEMS = 10000
+
+function toArray(value, max) {
+    const cap = max === undefined ? MAX_ITEMS : max
     if (Array.isArray(value))
-        return value
-    if (value === null || value === undefined || typeof value !== "object" || typeof value.length !== "number")
+        return value.length > cap ? value.slice(0, cap) : value
+    if (value === null || value === undefined || typeof value !== "object")
+        return []
+    const n = value.length
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 0)
         return []
     const out = []
-    for (let i = 0; i < value.length; i++)
+    for (let i = 0; i < Math.min(n, cap); i++)
         out.push(value[i])
     return out
 }
@@ -20,7 +26,7 @@ function toArray(value) {
 function suggestedReplies(ev) {
     if (!ev)
         return []
-    return toArray(ev.suggested_replies)
+    return toArray(ev.suggested_replies, 16)
         .filter(x => typeof x === "string" && x.trim().length)
         .slice(0, 4)
 }

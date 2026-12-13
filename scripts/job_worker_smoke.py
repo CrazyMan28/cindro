@@ -138,8 +138,17 @@ async def run(daemon):
         ok(said and said[-1].get("text") == "Hello there." and said[-1].get("suggested_replies") == ["Hi", "Not now"]
            and said[-1].get("via") == "send_message", "send_message posts a message with suggested replies",
            said[-1] if said else None)
-        text, err = await call_tool(auth, "send_message", {"text": "x", "suggested_replies": ["a", "b", "c", "d", "e"]})
-        ok(err, "more than 4 suggested replies are refused", text)
+        # Chips never sink a message: extras and bad ones are dropped, hidden characters removed.
+        text, err = await call_tool(auth, "send_message", {"text": "Chips", "suggested_replies": [
+            "a", "b", "", 7, "x" * 200, "No\u202etw", "Not\u2800now", "c", "d", "e"]})
+        said = messages(await history(desktop, sid), "assistant")
+        ok(not err and said[-1].get("text") == "Chips"
+           and said[-1].get("suggested_replies") == ["a", "b", "Notw", "Notnow"],
+           "bad suggested replies are dropped or cleaned, the message still posts", said[-1] if said else text)
+        text, err = await call_tool(auth, "send_message", {"text": "Stringly", "suggested_replies": '["Yes", "No"]'})
+        said = messages(await history(desktop, sid), "assistant")
+        ok(not err and said[-1].get("suggested_replies") == ["Yes", "No"],
+           "a JSON-string list of replies is accepted", said[-1] if said else text)
 
         # --- a job runs to completion and reports into the chat's event queue
         text, err = await call_tool(auth, "start_job", {"title": "Count files", "instructions": "Count the files."})

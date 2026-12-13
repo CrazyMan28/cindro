@@ -124,6 +124,11 @@ the build order (milestones → epics → issues) is [`docs/redesign/IMPLEMENTAT
 
 ## Hard rules / gotchas (learned the hard way)
 
+- **Lists from Bridge are not JS Arrays in QML.** A list inside an event or RPC result (QVariantMap → QML)
+  is a Qt sequence wrapper: `instanceof Array` is true and Array methods work, but **`Array.isArray()` is
+  false**. Gating on it silently dropped every reply chip for months. Use `desktop/qml/Lists.js`
+  (`toArray`, `join`, `suggestedReplies`); never gate Bridge data on `Array.isArray`.
+
 - Run **all** Python/builds with `env -u PYTHONPATH` — a user `PYTHONPATH` leaks system PIL and breaks
   the venv.
 - **Never** broad-kill `foot` / `sway` / `kwin` / a running `cindro-sidebar`/`jarvisd`. Stop by

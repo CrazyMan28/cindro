@@ -652,6 +652,14 @@ Item {
             if (partialIndex >= 0) {
                 chatModel.setProperty(partialIndex, "text", ev.text || "")
                 panel.finishPartial()
+                // The streamed reply keeps its chips too (finishPartial cleared its id).
+                var streamedReplies = panel.suggestionReplies(ev)
+                if (streamedReplies.length) {
+                    var streamedKey = "sugg-" + Date.now() + "-" + partialIndex
+                    chatModel.setProperty(partialIndex, "callId", streamedKey)
+                    panel.suggestions = streamedReplies
+                    panel.suggestionsKey = streamedKey
+                } else if (ev.aside !== true) panel.clearSuggestions()
                 break
             }
             if (msgRole === "user") panel.clearSuggestions()

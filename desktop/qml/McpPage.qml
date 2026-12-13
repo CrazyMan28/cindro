@@ -3,7 +3,6 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import CindroSidebar
-import "Lists.js" as Lists
 
 // MCP page: list of registered servers (name, endpoint, enable switch, connected
 // dot, tools_count) with Test + Remove; an "Add MCP server" dialog. The built-in
@@ -1167,7 +1166,7 @@ Item {
                 tokenField.text = tok
             } else if (typeof server.command === "string" && server.command.length) {
                 addDialog.transport = "stdio"
-                var args = Lists.toArray(server.args)
+                var args = Array.isArray(server.args) ? server.args : []
                 var parts = [server.command.trim()]
                 for (var i = 0; i < args.length; i++) parts.push("" + args[i])
                 endpointField.text = parts.join(" ").trim()

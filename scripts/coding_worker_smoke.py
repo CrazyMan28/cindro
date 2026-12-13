@@ -189,6 +189,10 @@ async def run(daemon):
            "Claude Code's permission prompt makes the job needs_input with Allow/Deny", waiting)
         text, err, _ = await call_tool(auth, "message_job", {"job_id": job_id, "text": "Allow"})
         ok(err and "Ask the user first" in text, "the talker cannot allow a prompt without the user's own answer", text)
+        # A reply chip such as "Not now" is a user message, but it is not consent.
+        assert "__error__" not in await admin.call("session.send", {"session_id": sid, "text": "Not now"})
+        text, err, _ = await call_tool(auth, "message_job", {"job_id": job_id, "text": "Allow"})
+        ok(err and "Ask the user first" in text, "a user message that is not a yes cannot allow the prompt", text)
         respond = await admin.call("jobs.respond", {"id": job_id, "allow": True})
         assert "__error__" not in respond, respond
         done = await until(lambda: job(admin, job_id), lambda j: j["state"] == "done", 30, "the Claude Code job to finish")
@@ -208,6 +212,18 @@ async def run(daemon):
         denied = await until(lambda: job(admin, guided), lambda j: j["state"] in ("done", "failed"), 30, "the denied job")
         ok("denied" in (denied.get("result") or "").lower(), "an answer that is not just an allow word denies the prompt",
            (denied.get("result") or "")[:200])
+
+        # ---- the user's own "yes", relayed by the talker, allows ------------
+        text, err, _ = await call_tool(auth, "start_job", {
+            "title": "Relay a yes", "agent": "claude_code", "repo": "shop", "mode": "ask",
+            "instructions": "Run the linter. PERMISSION"})
+        relayed = json.loads(text)["job_id"]
+        await until(lambda: job(admin, relayed), lambda j: j["state"] == "needs_input", 20, "the third prompt")
+        assert "__error__" not in await admin.call("session.send", {"session_id": sid, "text": "yes"})
+        text, err, _ = await call_tool(auth, "message_job", {"job_id": relayed, "text": "Allow"})
+        ok(not err, "the talker relays the user's own yes", text)
+        allowed = await until(lambda: job(admin, relayed), lambda j: j["state"] in ("done", "failed"), 30, "the relayed job")
+        ok(allowed["state"] == "done", "the job continues after the relayed yes", {"state": allowed["state"]})
 
         # ---- resume the finished session ------------------------------------
         text, err, took = await call_tool(auth, "start_job", {
