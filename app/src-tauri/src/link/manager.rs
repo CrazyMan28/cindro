@@ -174,12 +174,18 @@ struct Resume {
     outbox: Outbox,
     subs: Subscriptions,
     counter: ReplayCounter,
-    /// True once this connection's resume finished (subscribe, catch-up); flushes wait for it.
-    resumed: bool,
+    /// The connection whose resume finished (subscribe, catch-up); flushes wait for it. Kept as
+    /// the connection, so an old connection's pump or resume never touches a newer one's.
+    resumed: Option<ControlConn>,
     union_version: u64,
     subscribed_version: u64,
+    /// A coalesced resubscribe is scheduled.
+    sub_pending: bool,
     time_zone: String,
 }
+
+/// Union changes within this window coalesce into one session.subscribe.
+const SUBSCRIBE_COALESCE_MS: u64 = 15;
 
 /// Delays between in_progress retries of one session.send (as the TS link).
 const IN_PROGRESS_DELAYS_MS: [u64; 4] = [250, 500, 1000, 2000];
@@ -241,7 +247,10 @@ impl LinkOpts {
 
 struct Shared {
     conn: Option<ControlConn>,
+    /// Windows that called connect.
     holders: BTreeSet<String>,
+    /// Windows watching at least one session; they hold the link too.
+    watching: BTreeSet<String>,
     /// The backoff index of the next reconnect.
     attempt: u32,
     /// The generation whose reconnect loop is running, if any.
@@ -275,9 +284,10 @@ impl Link {
                 outbox,
                 subs: Subscriptions::default(),
                 counter: ReplayCounter::default(),
-                resumed: false,
+                resumed: None,
                 union_version: 0,
                 subscribed_version: 0,
+                sub_pending: false,
                 time_zone: default_zone(),
             }),
             flushing: tokio::sync::Mutex::new(()),
@@ -287,6 +297,7 @@ impl Link {
             shared: Mutex::new(Shared {
                 conn: None,
                 holders: BTreeSet::new(),
+                watching: BTreeSet::new(),
                 attempt: 0,
                 loop_gen: None,
                 wake: Arc::new(Notify::new()),
@@ -355,13 +366,14 @@ impl Link {
         let others = {
             let mut s = self.lock();
             s.holders.remove(holder);
-            !s.holders.is_empty()
+            s.watching.remove(holder);
+            !s.holders.is_empty() || !s.watching.is_empty()
         };
         if others {
             self.emitter
                 .state(Some(holder), &StatePayload::of(LinkState::Idle));
             if changed {
-                self.resubscribe().await;
+                self.resubscribe();
             }
             return;
         }
@@ -375,7 +387,7 @@ impl Link {
         // A loop of the old generation wakes, sees it, and stops.
         wake.notify_waiters();
         wake.notify_one();
-        self.res().resumed = false;
+        self.res().resumed = None;
         if let Some(c) = conn {
             c.close().await;
         }
@@ -423,7 +435,6 @@ impl Link {
             s.conn = Some(conn.clone());
             s.attempt = 0;
         }
-        self.res().resumed = false;
         self.emit(LinkState::Connected);
         tokio::spawn(Arc::clone(self).pump(conn.clone(), events, gen));
         tokio::spawn(Arc::clone(self).resume_steps(conn));
@@ -442,7 +453,13 @@ impl Link {
                 self.emitter.event(&ev);
             }
         }
-        self.res().resumed = false;
+        {
+            // Only this connection's resume: a newer one may already have resumed.
+            let mut r = self.res();
+            if r.resumed.as_ref().is_some_and(|c| c.same(&conn)) {
+                r.resumed = None;
+            }
+        }
         self.resume_done.notify_waiters();
         let reason = conn.closed().await;
         {
@@ -546,6 +563,12 @@ impl Link {
         self.current().is_some_and(|c| c.same(conn))
     }
 
+    /// True once the open connection's resume has finished.
+    fn resumed_now(&self) -> bool {
+        let done = self.res().resumed.clone();
+        done.is_some_and(|c| self.live(&c))
+    }
+
     /// Drops a seen session.event (false) and counts new ones into session.replayed.
     fn incoming(&self, ev: &mut Value) -> bool {
         let mut r = self.res();
@@ -568,7 +591,7 @@ impl Link {
 
     /// On every connect: subscribe, catch up, then flush. A step Core refuses is skipped.
     async fn resume_steps(self: Arc<Self>, conn: ControlConn) {
-        self.subscribe().await;
+        self.subscribe(true).await;
         if !self.live(&conn) {
             return;
         }
@@ -595,23 +618,32 @@ impl Link {
         }
         let stale = {
             let mut r = self.res();
-            r.resumed = true;
+            // Set under the same check as live(): a dropped connection never counts as resumed.
+            if !self.live(&conn) {
+                return;
+            }
+            r.resumed = Some(conn.clone());
             r.union_version != r.subscribed_version
         };
         self.resume_done.notify_waiters();
         if stale {
-            self.subscribe().await;
+            self.subscribe(false).await;
         }
         self.flush().await;
     }
 
-    /// session.subscribe{mode: replace} of the union, with each session's cursor.
-    async fn subscribe(&self) {
+    /// session.subscribe{mode: replace} of the union, with each session's cursor. `resume`: the
+    /// subscribe of a connect's resume, the only one counted for "Caught up · N new".
+    async fn subscribe(&self, resume: bool) {
         let params = {
             let mut r = self.res();
             let union = r.subs.union();
             let params = subscribe_params(&union, r.outbox.cursor());
-            r.counter.begin_ids(union);
+            if resume {
+                let since: BTreeMap<String, i64> =
+                    serde_json::from_value(params["since_seq"].clone()).unwrap_or_default();
+                r.counter.begin(&since);
+            }
             r.subscribed_version = r.union_version;
             params
         };
@@ -619,26 +651,41 @@ impl Link {
         let _ = self.call("session.subscribe", params).await;
     }
 
-    /// Resubscribes after the union changed, once this connection has resumed.
-    async fn resubscribe(&self) {
-        let ready = {
+    /// The union changed: changes within a short window coalesce into one resubscribe, sent
+    /// once this connection has resumed (a resume in progress sends its own).
+    fn resubscribe(self: &Arc<Self>) {
+        {
             let mut r = self.res();
             r.union_version += 1;
-            r.resumed
-        };
-        if ready && self.current().is_some() {
-            self.subscribe().await;
+            if r.sub_pending {
+                return;
+            }
+            r.sub_pending = true;
         }
+        let link = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(SUBSCRIBE_COALESCE_MS)).await;
+            let stale = {
+                let mut r = link.res();
+                r.sub_pending = false;
+                r.union_version != r.subscribed_version
+            };
+            if stale && link.resumed_now() {
+                link.subscribe(false).await;
+            }
+        });
     }
 
     /// Window `holder` watches `ids`; `seen` seeds the cursor from a loaded session.history.
-    /// A watching window holds the link like a connected one.
+    /// A window watching sessions holds the link like a connected one; one watching none does
+    /// not (so a window that lets go never keeps the link open).
     pub async fn watch(
         self: &Arc<Self>,
         holder: &str,
         ids: Vec<String>,
         seen: BTreeMap<String, i64>,
     ) {
+        let watching = !ids.is_empty();
         let changed = {
             let mut r = self.res();
             if r.outbox.cursor_mut().seed(&seen) {
@@ -646,9 +693,16 @@ impl Link {
             }
             r.subs.set(holder, ids)
         };
-        self.lock().holders.insert(holder.to_string());
+        {
+            let mut s = self.lock();
+            if watching {
+                s.watching.insert(holder.to_string());
+            } else {
+                s.watching.remove(holder);
+            }
+        }
         if changed {
-            self.resubscribe().await;
+            self.resubscribe();
         }
     }
 
@@ -701,7 +755,7 @@ impl Link {
                 break;
             }
             let waiter = self.resume_done.notified();
-            if self.res().resumed {
+            if self.resumed_now() {
                 self.flush().await;
                 break;
             }
@@ -777,7 +831,7 @@ impl Link {
             return Ok(());
         }
         self.emit_outbox();
-        if self.current().is_some() && self.res().resumed {
+        if self.resumed_now() {
             self.flush().await;
         }
         Ok(())

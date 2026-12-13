@@ -153,7 +153,9 @@ where
     (emitted, at)
 }
 
-/// Counts the new events each session gets back from a subscribe, for "Caught up · N new".
+/// Counts the new events each session gets back from the subscribe a connect's resume sends, for
+/// "Caught up · N new". Only that subscribe is counted (`begin` with its since_seq): a
+/// session.replayed for a session it did not replay passes on without a count.
 #[derive(Debug, Clone, Default)]
 pub struct ReplayCounter {
     counts: BTreeMap<String, i64>,
@@ -162,12 +164,7 @@ pub struct ReplayCounter {
 impl ReplayCounter {
     /// Starts counting for the sessions in `since` (the subscribe's since_seq).
     pub fn begin(&mut self, since: &BTreeMap<String, i64>) {
-        self.begin_ids(since.keys().cloned());
-    }
-
-    /// Starts counting for these sessions (the subscribed union).
-    pub fn begin_ids(&mut self, ids: impl IntoIterator<Item = String>) {
-        self.counts = ids.into_iter().map(|id| (id, 0)).collect();
+        self.counts = since.keys().map(|id| (id.clone(), 0)).collect();
     }
 
     /// Counts a new session.event; adds `count` to a session.replayed frame in place.
@@ -184,7 +181,10 @@ impl ReplayCounter {
                 }
             }
             Some("session.replayed") => {
-                let count = self.counts.remove(&sid).unwrap_or(0);
+                // Not one the counted subscribe replayed: passed on without a count.
+                let Some(count) = self.counts.remove(&sid) else {
+                    return;
+                };
                 if let Some(d) = frame.get_mut("data").and_then(Value::as_object_mut) {
                     d.insert("count".into(), json!(count));
                 }

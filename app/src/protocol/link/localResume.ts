@@ -97,7 +97,7 @@ export class LocalResume {
   private async resume(epoch: number) {
     const live = () => epoch === this.epoch && this.host.connected();
     if (this.host.role() === "admin") {
-      await this.subscribe();
+      await this.subscribe(true);
       if (!live()) return;
       const caught = await eventsSince((p) => this.host.call("events.since", p), this.box.cursor.gseq);
       if (!live()) return;
@@ -120,15 +120,17 @@ export class LocalResume {
     if (this.subTimer !== undefined) return;
     this.subTimer = setTimeout(() => {
       this.subTimer = undefined;
-      if (this.resumed && this.host.connected() && this.host.role() === "admin") void this.subscribe();
+      const stale = this.subscribedVersion !== this.unionVersion;
+      if (stale && this.resumed && this.host.connected() && this.host.role() === "admin") void this.subscribe(false);
     }, 0);
   }
 
-  private async subscribe() {
+  /** `resume`: the subscribe of a connect's resume, the only one counted for "Caught up". */
+  private async subscribe(resume: boolean) {
     const union = this.subs.union();
     const params = subscribeParams(union, this.box.cursor);
     this.subscribedVersion = this.unionVersion;
-    this.counter.begin(union);
+    if (resume) this.counter.begin(params.since_seq);
     // An older Core without session.subscribe still gets the rest of the resume.
     await this.host.call("session.subscribe", params as unknown as Params).catch(() => undefined);
   }

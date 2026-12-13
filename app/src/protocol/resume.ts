@@ -173,7 +173,11 @@ export async function eventsSince(
 
 const isList = (v: SeqMap | readonly string[]): v is readonly string[] => Array.isArray(v);
 
-/** Counts the new events each session gets back from a subscribe, for "Caught up · N new". */
+/**
+ * Counts the new events each session gets back from the subscribe a connect's resume sends, for
+ * "Caught up · N new". Only that subscribe is counted (begin with its since_seq): a session.replayed
+ * for a session it did not replay (a resubscribe while connected) passes on without a count.
+ */
 export class ReplayCounter {
   private readonly counts = new Map<string, number>();
 
@@ -194,7 +198,8 @@ export class ReplayCounter {
       return e;
     }
     if (e.event === "session.replayed") {
-      const count = this.counts.get(sid) ?? 0;
+      const count = this.counts.get(sid);
+      if (count === undefined) return e;
       this.counts.delete(sid);
       return { ...e, data: { ...(e.data as object), count } };
     }
