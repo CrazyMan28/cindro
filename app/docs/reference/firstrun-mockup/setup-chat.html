@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Setup chat mockup</title>
+<meta name="claude:search" content="A clickable mockup of an AI co-worker's first-run setup chat. You click through a dark chat app where a face wakes up, checks the PC, signs in to a model, and shows cards for keys, GitHub, a laptop, phone calls and the phone app, then creates bots. Switch between a desktop window and a phone frame, and between a PC with things already installed and a fresh PC. Like an onboarding prototype or app walkthrough.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0c0b10;--s1:#15141b;--s2:#1d1c25;--s3:#272632;--line:#2c2b38;--ink:#f3f2f7;--mut:#a9a7b6;--faint:#8a889c;--gr:#2fd27a;--or:#ff9a3c;--bl:#5b9dff;--pk:#ff8fa3;--tl:#3cc7c0;--am:#ffc24a;--rd:#ff6b6b}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--bl);outline-offset:2px}
+.band{padding-block:clamp(18px,3vw,36px);padding-inline:max(4vw,16px)}
+h1{font-size:clamp(28px,4vw,44px);line-height:1.05;margin:0 0 8px;font-weight:700}
+.lead{color:var(--mut);margin:0 0 16px;max-width:70ch}
+.ctl{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:16px}
+.seg{display:inline-flex;background:var(--s1);border:1px solid var(--line);border-radius:99px;padding:3px}
+.seg button{border:0;background:none;border-radius:99px;padding:0 14px;min-height:38px;color:var(--mut);cursor:pointer;font-size:14px}
+.seg button[aria-pressed=true]{background:var(--s3);color:var(--ink)}
+.ghost{background:none;border:1px solid var(--line);border-radius:99px;padding:0 16px;min-height:40px;color:var(--mut);cursor:pointer;font-size:14px}
+.ghost:hover{color:var(--ink)}
+.stage{display:flex;justify-content:center}
+.dev{width:100%;max-width:1120px;height:min(740px,86vh);min-height:580px;background:#09090c;border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column;position:relative;box-shadow:0 40px 90px -40px #000}
+.droid .dev{max-width:392px;height:min(820px,90vh);border:10px solid #1b1a22;border-radius:46px}
+.bar{height:36px;display:flex;align-items:center;gap:10px;padding:0 4px 0 12px;border-bottom:1px solid #1c1b24;font-size:13px;color:var(--mut);flex:none}
+.bar b{color:var(--ink);font-weight:600}.bar .sp{flex:1}.bar i{font-style:normal;width:36px;text-align:center;color:var(--faint)}
+.droid .bar{padding:0 24px;border:0}.droid .bar i,.droid .bar .mini{display:none}
+.bar .clock{display:none}.droid .bar .clock{display:inline}.droid .bar b.t{display:none}
+.body{flex:1;display:grid;grid-template-columns:62px minmax(0,1fr);min-height:0}
+.droid .body{grid-template-columns:minmax(0,1fr)}
+.rail{border-right:1px solid #1c1b24;display:flex;flex-direction:column;align-items:center;gap:12px;padding-top:14px}
+.droid .rail{display:none}
+.chat{display:flex;flex-direction:column;min-height:0;position:relative}
+.head{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid #1c1b24;flex:none;flex-wrap:wrap;row-gap:8px}
+.who b{display:block;font-weight:600;line-height:1.2}
+.act{font-size:13px;color:var(--mut);display:flex;align-items:center;gap:6px;line-height:1.3}
+.act::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--gr);flex:none;animation:pulse 1.6s infinite}
+.act.wait::before{background:var(--am)}
+@keyframes pulse{50%{opacity:.35}}
+.hr{margin-left:auto;display:flex;align-items:center;gap:10px}
+.dots{display:flex;gap:4px}
+.dots button{border:0;background:none;cursor:pointer;width:30px;height:30px;display:grid;place-items:center;padding:0;border-radius:8px}
+.dots button::after{content:"";width:10px;height:10px;border-radius:50%;border:2px solid #4a4858;transition:background .3s,border-color .3s,transform .3s}
+.dots button[data-s="1"]::after{border-color:var(--gr);background:linear-gradient(90deg,var(--gr) 50%,transparent 50%)}
+.dots button[data-s="2"]::after{border-color:var(--gr);background:var(--gr);transform:scale(1.15)}
+.tray{display:none;border:1px solid var(--line);background:var(--s2);border-radius:99px;padding:0 12px;min-height:32px;font-size:13px;cursor:pointer}
+.tray.on{display:inline-flex;align-items:center}
+.log{flex:1;overflow-y:auto;padding:18px 16px 8px;scroll-behavior:smooth}
+.col{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.msg{display:flex;gap:10px;align-items:flex-start;animation:rise .32s cubic-bezier(.2,.9,.3,1.2) both}
+.msg .tx{background:none;padding-top:3px;max-width:60ch}
+.msg.me{justify-content:flex-end}
+.msg.me .tx{background:var(--s3);border-radius:18px 18px 4px 18px;padding:9px 14px}
+.note{font-size:13px;color:var(--faint);text-align:center;animation:rise .3s both}
+.note.safe{color:#9be7bd}
+.typing{display:inline-flex;gap:4px;padding:10px 2px}
+.typing i{width:6px;height:6px;border-radius:50%;background:var(--faint);animation:bob 1s infinite}
+.typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
+@keyframes bob{50%{transform:translateY(-4px);opacity:.5}}
+@keyframes rise{from{opacity:0;transform:translateY(12px) scale(.98)}to{opacity:1;transform:none}}
+.card{background:var(--s1);border:1px solid var(--line);border-radius:18px;padding:16px;margin-left:40px;animation:rise .38s cubic-bezier(.2,.9,.3,1.15) both;display:flex;flex-direction:column;gap:12px}
+.droid .card{margin-left:0;border-radius:22px}
+.card h3{margin:0;font-size:16px;font-weight:600;display:flex;align-items:center;gap:8px}
+.card p{margin:0;color:var(--mut);font-size:14px}
+.card.done{opacity:.72}
+.card.done .acts{display:none}
+.acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn{border:0;border-radius:12px;min-height:44px;padding:0 18px;font-weight:600;cursor:pointer;background:var(--ink);color:#0c0b10;transition:transform .12s}
+.btn:active{transform:scale(.97)}
+.btn.s{background:var(--s3);color:var(--ink)}
+.btn:disabled{opacity:.5;cursor:default}
+.later{border:0;background:none;color:var(--faint);min-height:44px;padding:0 10px;cursor:pointer;font-size:14px;margin-left:auto}
+.later:hover{color:var(--ink)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.tile{background:var(--s2);border:1px solid var(--line);border-radius:14px;padding:12px 14px;text-align:left;cursor:pointer;transition:transform .15s,border-color .15s;min-height:72px}
+.tile:hover{transform:translateY(-2px);border-color:#4b4970}
+.tile b{display:block;font-weight:600;font-size:15px}.tile span{font-size:13px;color:var(--mut)}
+.rows{display:flex;flex-direction:column;gap:2px}
+.row{display:flex;align-items:center;gap:10px;font-size:14px;padding:5px 0}
+.row b{font-weight:600}.row span{color:var(--mut)}
+.st{width:20px;height:20px;flex:none;display:grid;place-items:center;border-radius:50%}
+.st.spin{border:2px solid #3a3948;border-top-color:var(--ink);animation:spin .8s linear infinite}
+.st.ok{background:var(--gr);color:#06200f;font-size:12px;font-weight:700}
+.st.no{background:var(--s3);color:var(--faint);font-size:12px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.proof{background:#0f1a14;border:1px solid #1f3a2a;border-radius:12px;padding:10px 12px;color:#bdf5d3;font-size:14px;display:flex;gap:10px;align-items:flex-start;animation:rise .3s both}
+.proof .st{margin-top:1px}
+.proof code{color:#e3fff0;font-size:13px}
+.err{background:#221316;border:1px solid #4a2228;border-radius:12px;padding:10px 12px;color:#ffc9cf;font-size:14px}
+.pill{align-self:flex-start;display:inline-flex;align-items:center;gap:8px;background:#0f1a14;border:1px solid #1f3a2a;color:#bdf5d3;border-radius:99px;padding:6px 12px 6px 6px;font-size:14px;animation:rise .3s both}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{border:1px solid var(--line);background:var(--s2);border-radius:99px;padding:0 14px;min-height:40px;cursor:pointer;font-size:14px;transition:background .15s,border-color .15s}
+.chip[aria-pressed=true]{background:#232a3d;border-color:var(--bl)}
+.codebox{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.code{font:600 30px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;letter-spacing:.08em}
+.code span{display:inline-block;animation:rise .25s both}
+.ring{position:relative;width:58px;height:58px;flex:none}
+.ring svg{position:absolute;inset:0;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:3}
+.ring .bg{stroke:#2a2935}.ring .fg{stroke:var(--gr);stroke-linecap:round;transition:stroke-dashoffset 1s linear}
+.ring .face{position:absolute;inset:11px}
+.tmr{font-size:13px;color:var(--mut)}
+.vault{display:flex;gap:8px;flex-wrap:wrap}
+.vault input,.field{flex:1;min-width:180px;background:#0e0d12;border:1px solid var(--line);border-radius:12px;min-height:44px;padding:0 12px;font-size:16px}
+.vault select{background:#0e0d12;border:1px solid var(--line);border-radius:12px;min-height:44px;padding:0 10px;font-size:16px}
+.lock{width:28px;height:28px;border-radius:9px;background:#1c2a22;display:grid;place-items:center;flex:none}
+.small{font-size:13px;color:var(--faint)}
+.qrwrap{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.qr{display:grid;grid-template-columns:repeat(21,1fr);width:136px;height:136px;background:#fff;padding:8px;border-radius:10px;flex:none}
+.qr i{background:#0c0b10}.qr b{background:#fff}
+.mini{width:170px;border:6px solid #1b1a22;border-radius:22px;background:#09090c;padding:10px 8px;display:flex;flex-direction:column;gap:8px;font-size:12px;animation:slidein .5s cubic-bezier(.2,.9,.3,1.1) both}
+@keyframes slidein{from{opacity:0;transform:translateX(30px) rotate(4deg)}to{opacity:1;transform:none}}
+.fp{width:64px;height:64px;border-radius:50%;border:1px solid var(--line);background:var(--s2);display:grid;place-items:center;cursor:pointer;margin:auto}
+.fp.ok{background:#173322;border-color:var(--gr)}
+.toggle{width:44px;height:26px;border-radius:99px;background:var(--s3);border:0;position:relative;cursor:pointer;flex:none}
+.toggle::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:var(--faint);transition:transform .2s,background .2s}
+.toggle[aria-pressed=true]{background:#1d4a31}.toggle[aria-pressed=true]::after{transform:translateX(18px);background:var(--gr)}
+.prow{display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid #22212b;font-size:14px}
+.prow:last-child{border:0}.prow span{flex:1}
+.demo{border:0;background:none;color:var(--bl);cursor:pointer;min-height:36px;font-size:13px}
+.wave{display:inline-flex;gap:3px;align-items:center;height:18px}
+.wave i{width:3px;height:6px;border-radius:2px;background:var(--mut)}
+.wave.on i{animation:wv .6s infinite alternate}
+.wave i:nth-child(2){animation-delay:.1s}.wave i:nth-child(3){animation-delay:.2s}.wave i:nth-child(4){animation-delay:.3s}
+@keyframes wv{to{height:18px;background:var(--ink)}}
+.ringing{animation:shake .5s infinite}
+@keyframes shake{25%{transform:rotate(-12deg)}75%{transform:rotate(12deg)}}
+.bots{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px}
+.bot{display:flex;align-items:center;gap:10px;background:var(--s2);border:1px solid var(--line);border-radius:14px;padding:10px 12px;cursor:pointer;text-align:left}
+.bot[aria-pressed=false]{opacity:.45}
+.bot b{display:block}.bot span{font-size:13px;color:var(--mut)}
+.face{position:relative;width:var(--fs,32px);height:var(--fs,32px);border-radius:44%;background:var(--fc,radial-gradient(120% 100% at 30% 20%,#fff,#dcdbe6));box-shadow:0 0 0 1px rgba(255,255,255,.12);flex:none}
+.face .e{position:absolute;top:38%;width:11%;height:20%;border-radius:40%;background:#0c0b10;animation:blink 5.5s infinite 2s}
+.face .e.l{left:30%}.face .e.r{right:30%}
+@keyframes blink{0%,93%,100%{transform:scaleY(1)}96%{transform:scaleY(.1)}}
+.face.happy{animation:hop .5s}
+@keyframes hop{40%{transform:translateY(-5px) scale(1.06)}}
+.born{animation:born .7s cubic-bezier(.2,1.4,.4,1) both}
+@keyframes born{from{transform:scale(0) rotate(-30deg);opacity:0}}
+.burst{position:absolute;inset:0;pointer-events:none}
+.burst i{position:absolute;left:50%;top:50%;width:5px;height:5px;margin:-2.5px;border-radius:50%;background:var(--pc,#fff);animation:fly .9s ease-out both}
+@keyframes fly{to{transform:rotate(var(--a)) translateY(calc(var(--r,60px) * -1));opacity:0}}
+.comp{flex:none;padding:8px 16px 14px;border-top:1px solid #1c1b24}
+.comp .col{gap:8px}
+.try{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.try .small{margin-right:2px}
+.try button{border:1px dashed #3a3948;background:none;border-radius:99px;padding:0 12px;min-height:34px;color:var(--mut);cursor:pointer;font-size:13px}
+.try button:hover{color:var(--ink);border-color:var(--faint)}
+.inrow{display:flex;gap:8px;background:var(--s1);border:1px solid var(--line);border-radius:16px;padding:6px 6px 6px 14px}
+.inrow input{flex:1;background:none;border:0;outline:0;font-size:16px;min-height:40px}
+.inrow:focus-within{border-color:#4b4970}
+.send{width:40px;height:40px;border-radius:12px;border:0;background:var(--ink);color:#0c0b10;cursor:pointer;display:grid;place-items:center}
+.wake{position:absolute;inset:0;background:#000;display:grid;place-items:center;z-index:9;transition:opacity .6s;cursor:pointer}
+.wake.gone{opacity:0;pointer-events:none}
+.wake .in{display:flex;flex-direction:column;align-items:center;gap:16px;position:relative}
+.wake .dot{width:10px;height:10px;border-radius:50%;background:#fff;box-shadow:0 0 30px 10px rgba(255,255,255,.35);animation:breathe 1.1s ease-in-out 2}
+@keyframes breathe{50%{transform:scale(1.8);opacity:.6}}
+.wake .face{--fs:96px;animation:swell .8s cubic-bezier(.2,1.3,.4,1) both;box-shadow:0 0 70px 6px rgba(150,170,255,.22)}
+@keyframes swell{from{transform:scale(.1);opacity:0}}
+.wake .face .e{animation:open .5s .5s both,blink 5.5s infinite 2s}
+@keyframes open{from{transform:scaleY(.08)}}
+.wake .nm{font-size:22px;font-weight:600;letter-spacing:.01em;animation:rise .6s .7s both}
+.wake .skip{position:absolute;bottom:18px;font-size:13px;color:#666}
+.out{margin-top:14px;display:flex;flex-wrap:wrap;gap:8px 20px;color:var(--faint);font-size:14px}
+.out b{color:var(--mut);font-weight:500}
+@media(max-width:600px){.card{margin-left:0}.head .who .act{max-width:52vw}.dev{border-radius:12px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head>
+<body>
+<section class="band">
+<h1>Setup chat, clickable</h1>
+<p class="lead">This is the first run you'll get: the setup is just your first chat. Click through it, type in the box, or try the dashed chips under it. Switch to a fresh PC to see what happens when nothing is installed.</p>
+<div class="ctl">
+ <div class="seg" role="group" aria-label="Scenario"><button id="scFound" aria-pressed="true">Things already installed</button><button id="scFresh" aria-pressed="false">Fresh PC</button></div>
+ <div class="seg" role="group" aria-label="Device"><button id="vDesk" aria-pressed="true">Windows / Linux</button><button id="vDroid" aria-pressed="false">Android</button></div>
+ <button class="ghost" id="restart">Start over</button>
+</div>
+<div class="stage" id="stage">
+ <div class="dev">
+  <div class="bar"><span class="face mini" style="--fs:14px"><i class="e l"></i><i class="e r"></i></span><b class="t">Cindro</b><span class="clock">9:41</span><span class="sp"></span><i>&#8211;</i><i>&#9633;</i><i>&#10005;</i></div>
+  <div class="body">
+   <nav class="rail" id="rail" aria-label="Bots"></nav>
+   <div class="chat">
+    <div class="head">
+     <span class="face" id="hface" style="--fs:36px"><i class="e l"></i><i class="e r"></i></span>
+     <div class="who"><b>Cindro</b><span class="act" id="act">Waking up</span></div>
+     <div class="hr"><button class="tray" id="tray"></button><div class="dots" id="dots" aria-label="Setup progress"></div></div>
+    </div>
+    <div class="log" id="log" aria-live="polite"><div class="col" id="col"></div></div>
+    <div class="comp"><div class="col">
+     <div class="try"><span class="small">Try:</span><button data-try="key">Paste a key by mistake</button><button data-try="q">Ask a question mid-setup</button><button data-try="skip">Skip all that</button></div>
+     <form class="inrow" id="form"><input id="msg" autocomplete="off" placeholder="Message Cindro" aria-label="Message Cindro"><button class="send" aria-label="Send"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
+    </div></div>
+   </div>
+  </div>
+  <div class="wake" id="wake"><div class="in"><span class="dot" id="wdot"></span></div><span class="skip">Tap to skip</span></div>
+ </div>
+</div>
+<div class="out"><span><b>Sample data:</b> WORK-PC, the repos, events and codes are examples.</span><span><b>Not real:</b> nothing here signs in or calls anyone.</span></div>
+</section>
+<script>
+{
+const $=s=>document.querySelector(s);
+const col=$('#col'),log=$('#log'),act=$('#act'),stage=$('#stage');
+const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const FACE=(fs,fc,cls='')=>`<span class="face ${cls}" style="--fs:${fs}px${fc?';--fc:'+fc:''}"><i class="e l"></i><i class="e r"></i></span>`;
+const OK='<span class="st ok">&#10003;</span>',NO='<span class="st no">&#8211;</span>',SPIN='<span class="st spin"></span>';
+const LOCK='<span class="lock"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9be7bd" stroke-width="2.4" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span>';
+const DOTS=['Brain','Accounts','Devices','Phone','Bots'];
+let run=0,S;
+const sleep=ms=>{const r=run;return new Promise((ok,no)=>setTimeout(()=>r===run?ok():no('stop'),ms))};
+window.addEventListener('unhandledrejection',e=>{if(e.reason==='stop')e.preventDefault()});
+
+function reset(){
+ run++;
+ S={found:$('#scFound').getAttribute('aria-pressed')==='true',name:'',uses:new Set(),dots:[0,0,0,0,0],later:[],pending:null,skipAll:false,brain:'',keys:[]};
+ col.innerHTML='';$('#rail').innerHTML=FACE(34);$('#tray').classList.remove('on');
+ drawDots();setAct('Waking up');
+ const w=$('#wake');w.classList.remove('gone');w.querySelector('.in').innerHTML='<span class="dot"></span>';
+ flow().catch(e=>{if(e!=='stop')console.error(e)});
+}
+function setAct(t,wait){act.textContent=t;act.classList.toggle('wait',!!wait)}
+function drawDots(){$('#dots').innerHTML=DOTS.map((d,i)=>`<button data-dot="${i}" data-s="${S.dots[i]}" aria-label="${d}: ${['not started','started','done'][S.dots[i]]}" title="${d}"></button>`).join('')}
+function dot(i,v){if(S.dots[i]<v){S.dots[i]=v;drawDots()}}
+function scroll(){requestAnimationFrame(()=>log.scrollTop=log.scrollHeight)}
+function add(html,cls){const d=document.createElement('div');d.className=cls;d.innerHTML=html;col.appendChild(d);scroll();return d}
+function me(t){add(`<div class="tx">${esc(t)}</div>`,'msg me')}
+function note(t,safe){add(esc(t),'note'+(safe?' safe':''))}
+async function say(t,ms){const m=add(`${FACE(30)}<div class="tx"><span class="typing"><i></i><i></i><i></i></span></div>`,'msg');await sleep(ms??Math.min(900,350+t.length*6));m.querySelector('.tx').innerHTML=t;scroll();return m}
+function card(html,d){const c=add(html,'card');if(d!=null)c.dataset.dot=d;return c}
+function happy(){const f=$('#hface');f.classList.remove('happy');void f.offsetWidth;f.classList.add('happy')}
+function burst(el,color,n=14,r=60){const b=document.createElement('span');b.className='burst';b.innerHTML=Array.from({length:n},(_,i)=>`<i style="--a:${i*360/n}deg;--r:${r}px;--pc:${color||'#fff'}"></i>`).join('');el.style.position='relative';el.appendChild(b);setTimeout(()=>b.remove(),1000)}
+function proof(c,html){const p=document.createElement('div');p.className='proof';p.innerHTML=OK+'<div>'+html+'</div>';c.appendChild(p);scroll();return p}
+// wait for a click on [data-v] inside el, or a composer action (skip all)
+function pick(el){return new Promise(res=>{S.pending=res;el.addEventListener('click',function h(e){const b=e.target.closest('[data-v]');if(!b||b.disabled)return;el.removeEventListener('click',h);S.pending=null;res(b.dataset.v)})})}
+function finish(c){c.classList.add('done')}
+function later(c,name,fn,d){finish(c);S.later.push({name,fn,d});note(`${name} moved to Finish setup. It's one tap away whenever you want it.`);drawTray()}
+function drawTray(){const t=$('#tray');t.textContent=`Finish setup · ${S.later.length}`;t.classList.toggle('on',S.later.length>0)}
+const LATER='<button class="later" data-v="later">Later</button>';
+
+/* ---------- the flow ---------- */
+async function flow(){
+ const w=$('#wake');
+ const sk=new Promise(r=>S.skipWake=r);
+ await Promise.race([sleep(1900),sk]);
+ w.querySelector('.in').innerHTML=FACE(96)+'<span class="nm">Cindro</span>';burst(w.querySelector('.in'),'#cfd6ff',18,110);
+ await Promise.race([sleep(1700),sk]);await sleep(0);w.classList.add('gone');happy();setAct('Saying hi');
+ await say("Hey, I'm Cindro. What should I call you?");
+ const c=card(`<div class="vault"><input class="field" id="nameIn" placeholder="Your name" aria-label="Your name"><button class="btn" data-v="ok">Continue</button></div>`);
+ setTimeout(()=>$('#nameIn')?.focus({preventScroll:true}),50);
+ $('#nameIn').addEventListener('keydown',e=>{if(e.key==='Enter')c.querySelector('[data-v="ok"]').click()});
+ S.waitName=true;
+ const v=await pick(c);S.waitName=false;
+ if(v!=='name'){S.name=($('#nameIn').value||'').trim().slice(0,40)}
+ finish(c);if(S.skipAll)return done();if(S.name&&v!=='name')me(S.name);
+ await say(S.name?`Nice to meet you, ${esc(S.name)}. Give me a second, I'm looking around this PC.`:`Nice to meet you. Give me a second, I'm looking around this PC.`);
+ setAct('Looking around this PC');
+ await detect();
+ if(S.skipAll)return done();
+ await uses();
+ if(S.skipAll)return done();
+ const q=[];
+ if(S.uses.has('code')){q.push(github,laptop)}
+ if(S.uses.has('mail'))q.push(google);
+ if(S.uses.has('calls'))q.push(calls);
+ if(S.uses.has('pc'))q.push(perms);
+ q.splice(1,0,personality);
+ q.push(phoneApp);
+ for(const f of q){if(S.skipAll)break;await f()}
+ if(!S.skipAll)await bots();
+ await done();
+}
+
+async function detect(){
+ const items=S.found?[['Codex','installed, signed in to ChatGPT',1],['Claude Code','installed, signed in',1],['Tailscale','on · this PC is WORK-PC',1],['GitHub','signed in on this PC',1]]:[['Codex','not installed',0],['Claude Code','not installed',0],['Tailscale','not found',0],['GitHub','not signed in',0]];
+ const c=card(`<h3>Checking what's already here</h3><div class="rows">${items.map(i=>`<div class="row">${SPIN}<b>${i[0]}</b><span>checking…</span></div>`).join('')}</div>`);
+ const rows=c.querySelectorAll('.row');
+ for(let i=0;i<items.length;i++){await sleep(420);rows[i].innerHTML=(items[i][2]?OK:NO)+`<b>${items[i][0]}</b><span>${items[i][1]}</span>`}
+ await sleep(300);finish(c);
+ if(S.found){
+  await say("I looked around. Codex and Claude Code are both signed in, GitHub is connected, and this PC is on your Tailscale. Want me to use all that?");
+  const u=card(`<div class="acts"><button class="btn" data-v="use">Use them</button><button class="btn s" data-v="pick">Let me pick</button></div>`,0);
+  setAct('Waiting for you',1);
+  const v=await pick(u);finish(u);
+  if(v==='skipall')return;
+  if(v==='use'){me('Use them');S.brain='Codex (ChatGPT)';dot(0,2);dot(1,1);dot(2,1);happy();
+   const p=card(`<h3>Quick test</h3>`,0);await sleep(500);proof(p,'I asked Codex <i>"Say hi in five words"</i> and it answered <i>"Hi there, ready to help!"</i> Your brain works.');finish(p);burst($('#hface'),'#2fd27a');
+   return;}
+  me('Let me pick');
+ }else{
+  await say("This PC is fresh, so let's start with the one thing I need: a brain. Pick how you want me to think.");
+ }
+ await brain();
+}
+
+async function brain(){
+ setAct('Picking a brain',1);
+ const c=card(`<h3>Sign in to a brain</h3><p>Use a plan you already pay for, a model on this PC, or a key.</p><div class="tiles">
+  <button class="tile" data-v="claude"><b>Claude Code</b><span>Sign in with your Claude plan</span></button>
+  <button class="tile" data-v="gpt"><b>ChatGPT / Codex</b><span>Sign in with a code</span></button>
+  <button class="tile" data-v="local"><b>Local model</b><span>Runs on this PC, free</span></button>
+  <button class="tile" data-v="key"><b>API key</b><span>OpenAI, Anthropic, Mistral, Gemini</span></button></div>`,0);
+ const v=await pick(c);finish(c);if(v==='skipall')return;
+ c.querySelector(`[data-v="${v}"]`)?.style.setProperty('border-color','var(--gr)');
+ if(v==='gpt')await signGpt();
+ if(v==='claude')await signClaude();
+ if(v==='local')await localModel();
+ if(v==='key')await apiKey();
+}
+
+async function signGpt(){
+ const code='KD4R-9QX2';
+ const c=card(`<h3>Sign in to ChatGPT</h3>
+  <div class="codebox"><div class="ring"><svg viewBox="0 0 58 58"><circle class="bg" cx="29" cy="29" r="26"/><circle class="fg" cx="29" cy="29" r="26" stroke-dasharray="163.4" stroke-dashoffset="0"/></svg>${FACE(36,'','')}</div>
+  <div><div class="code">${[...code].map((ch,i)=>`<span style="animation-delay:${i*45}ms">${ch}</span>`).join('')}</div><div class="tmr">Good for <b class="left">15:00</b></div></div></div>
+  <p>Open the ChatGPT page, sign in, and type this code. I'll notice the moment you're done.</p>
+  <div class="acts"><button class="btn" data-v="open">Copy and open</button><button class="btn s" data-v="err">Show me an error</button>${LATER}</div>`,0);
+ c.querySelector('.ring .face').style.cssText+=';position:absolute;inset:11px';
+ let s=900;const fg=c.querySelector('.fg'),left=c.querySelector('.left');const r=run;
+ const tick=setInterval(()=>{if(r!==run||c.classList.contains('done')||!c.querySelector('.left'))return clearInterval(tick);s--;left.textContent=`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;fg.style.strokeDashoffset=163.4*(1-s/900)},1000);
+ setAct('Waiting for you in ChatGPT',1);
+ for(;;){
+  const v=await pick(c);
+  if(v==='skipall'){finish(c);return}
+  if(v==='later'){later(c,'ChatGPT sign-in',signGpt,0);return}
+  if(v==='err'){c.querySelector('.err')?.remove();const e=document.createElement('div');e.className='err';e.innerHTML='<b>ChatGPT said:</b> "Device code sign-in is turned off for this account." Turn it on in ChatGPT, then press Try again. Your code still works.';c.insertBefore(e,c.querySelector('.acts'));c.querySelector('[data-v="err"]').outerHTML='<button class="btn s" data-v="fix">Turn it on in ChatGPT</button>';scroll();continue}
+  if(v==='fix'){c.querySelector('.err').innerHTML='Opened ChatGPT › Settings › Security. Switch on <b>Device code sign-in</b>, then come back.';c.querySelector('[data-v="fix"]').outerHTML='<button class="btn s" data-v="open">Try again</button>';continue}
+  break;
+ }
+ c.querySelector('[data-v="open"]').textContent='Copied. Waiting for you…';c.querySelectorAll('.acts button').forEach(b=>b.disabled=true);c.querySelector('.err')?.remove();
+ await sleep(2600);
+ c.innerHTML=`<span class="pill">${FACE(22)}Signed in · ChatGPT</span>`;c.classList.remove('done');
+ happy();burst($('#hface'),'#2fd27a');S.brain='ChatGPT';dot(0,2);setAct('Testing the brain');
+ await sleep(700);proof(c,'I asked ChatGPT <i>"Say hi in five words"</i> and it answered <i>"Hi there, ready to help!"</i> Your brain works.');
+}
+async function signClaude(){
+ const c=card(`<h3>Sign in to Claude Code</h3><p>Your browser opens Claude's sign-in page. Approve it there and come back.</p><div class="acts"><button class="btn" data-v="go">Open Claude sign-in</button>${LATER}</div>`,0);
+ setAct('Waiting for you in Claude',1);
+ const v=await pick(c);if(v==='later')return later(c,'Claude sign-in',signClaude,0);if(v==='skipall')return finish(c);
+ c.querySelector('[data-v="go"]').textContent='Waiting for Claude…';c.querySelector('[data-v="go"]').disabled=true;
+ await sleep(2200);c.innerHTML=`<span class="pill">${FACE(22)}Signed in · Claude Code</span>`;happy();burst($('#hface'),'#2fd27a');S.brain='Claude';dot(0,2);
+ await sleep(600);proof(c,'I asked Claude <i>"Say hi in five words"</i> and it answered <i>"Hello! Happy to help today."</i> Your brain works.');
+}
+async function localModel(){
+ const c=card(`<h3>A model on this PC</h3><div class="rows"><div class="row">${SPIN}<b>Looking for Ollama</b><span>…</span></div></div>`,0);
+ setAct('Looking for a local model');
+ await sleep(1200);
+ c.querySelector('.rows').innerHTML=`<div class="row">${OK}<b>Ollama</b><span>running</span></div><div class="row">${OK}<b>llama3.1 8B</b><span>downloaded, fits your GPU</span></div>`;
+ c.insertAdjacentHTML('beforeend',`<div class="acts"><button class="btn" data-v="use">Use llama3.1 8B</button>${LATER}</div>`);
+ const v=await pick(c);if(v==='later')return later(c,'Local model',localModel,0);if(v==='skipall')return finish(c);finish(c);
+ S.brain='llama3.1';dot(0,2);happy();await sleep(500);proof(c,'Asked it <i>"Say hi in five words"</i>: <i>"Hi! What can I do?"</i> Runs fully on this PC.');
+}
+async function apiKey(){
+ const c=vaultCard('Paste an API key','<select aria-label="Provider" id="prov"><option>OpenAI</option><option>Anthropic</option><option>Mistral</option><option>Gemini</option></select>',0);
+ const v=await vaultSave(c,'API key',apiKey,0);if(!v)return;
+ S.brain=v.label;dot(0,2);await sleep(600);proof(c,`Checked the key with ${esc(v.label)}: it works. I asked <i>"Say hi in five words"</i>: <i>"Hi, ready when you are."</i>`);
+}
+
+/* vault cards */
+function vaultCard(title,extra,d,pre=''){
+ return card(`<h3>${LOCK}${title}</h3><div class="vault">${extra||''}<input type="password" class="vk" autocomplete="off" aria-label="${title}" placeholder="Paste here" value="${esc(pre)}"><button class="btn" data-v="save">Save</button></div><p class="small">Goes straight to Cindro's vault. I never see it.</p><div class="acts">${LATER}</div>`,d);
+}
+async function vaultSave(c,name,fn,d){
+ setAct('Waiting for a key',1);
+ for(;;){
+  const v=await pick(c);
+  if(v==='later'){later(c,name,fn,d);return null}
+  if(v==='skipall'){finish(c);return null}
+  const k=c.querySelector('.vk').value.trim();
+  if(!k){c.querySelector('.vk').focus();c.querySelector('.small').textContent='Paste the key first. It goes straight to the vault.';continue}
+  const label=c.querySelector('select')?.value||name;
+  c.innerHTML=`<span class="pill">${LOCK}Saved to the vault · ${esc(label)} …${esc(k.slice(-3))}</span>`;
+  note(`What I was told: "${label} key saved (…${k.slice(-3)})". Nothing else.`,1);
+  S.keys.push(label);happy();return {label,k};
+ }
+}
+
+async function uses(){
+ await say("What do you want me for? Pick as many as you like, and I'll only set up what you need.");
+ setAct('Waiting for you',1);
+ const opts=[['code','Coding'],['mail','Email & calendar'],['calls','Phone calls'],['pc','My PC'],['research','Research'],['all','Everything']];
+ const c=card(`<div class="chips">${opts.map(o=>`<button class="chip" aria-pressed="false" data-c="${o[0]}">${o[1]}</button>`).join('')}</div><div class="acts"><button class="btn" data-v="go" disabled>Continue</button></div>`);
+ c.addEventListener('click',e=>{const b=e.target.closest('[data-c]');if(!b||c.classList.contains('done'))return;
+  const on=b.getAttribute('aria-pressed')!=='true';
+  if(b.dataset.c==='all')c.querySelectorAll('[data-c]').forEach(x=>x.setAttribute('aria-pressed',on));
+  else{b.setAttribute('aria-pressed',on);if(!on)c.querySelector('[data-c="all"]').setAttribute('aria-pressed',false)}
+  c.querySelector('[data-v="go"]').disabled=!c.querySelector('[data-c][aria-pressed="true"]')});
+ const v=await pick(c);finish(c);if(v==='skipall')return;
+ c.querySelectorAll('[data-c][aria-pressed="true"]').forEach(b=>S.uses.add(b.dataset.c));
+ me(opts.filter(o=>S.uses.has(o[0])&&o[0]!=='all').map(o=>o[1]).join(', '));
+ const n=['code','mail','calls','pc'].filter(x=>S.uses.has(x)).length;
+ await say(`Got it. That's ${n+2} quick cards, about two minutes.${S.uses.has('research')?' Research works out of the box: I can search the web and read pages.':''}`);
+}
+
+async function github(){
+ if(S.found){
+  const c=card(`<h3>GitHub</h3><p>Already signed in on this PC, so I just checked it works.</p>`,1);
+  setAct('Checking GitHub');await sleep(900);
+  proof(c,'Your latest repos: <b>cindro</b>, <b>dotfiles</b>, <b>homelab-notes</b>.');dot(1,2);finish(c);return;
+ }
+ const c=card(`<h3>Connect GitHub</h3><p>So I can read your repos and open pull requests. You approve it on GitHub.</p><div class="acts"><button class="btn" data-v="go">Connect GitHub</button>${LATER}</div>`,1);
+ setAct('Waiting for you',1);
+ const v=await pick(c);if(v==='later')return later(c,'GitHub',github,1);if(v==='skipall')return finish(c);
+ const b=c.querySelector('[data-v="go"]');b.textContent='Waiting for GitHub…';b.disabled=true;setAct('Waiting for you in GitHub',1);
+ await sleep(1800);finish(c);happy();dot(1,2);
+ proof(c,'Connected. Your latest repos: <b>cindro</b>, <b>dotfiles</b>, <b>homelab-notes</b>.');
+}
+async function laptop(){
+ if(S.found){
+  const c=card(`<h3>Code on WORK-PC</h3><p>I can see WORK-PC on your Tailscale. Want jobs to code there?</p><div class="acts"><button class="btn" data-v="go">Use WORK-PC</button>${LATER}</div>`,2);
+  setAct('Waiting for you',1);
+  const v=await pick(c);if(v==='later')return later(c,'Laptop for coding',laptop,2);if(v==='skipall')return finish(c);
+  c.querySelector('.acts').outerHTML=`<div class="rows">${['Connected','Codex installed','Coding sharing on','This bot has access'].map(t=>`<div class="row">${SPIN}<b>${t}</b></div>`).join('')}</div>`;
+  setAct('Checking WORK-PC');
+  const rows=c.querySelectorAll('.row');for(const r of rows){await sleep(380);r.firstElementChild.outerHTML=OK}
+  await sleep(300);finish(c);dot(2,2);happy();
+  proof(c,'Ran <code>whoami</code> on WORK-PC: <code>work-pc\\you</code>. Windows 11, PowerShell 7.5 works.');return;
+ }
+ const c=card(`<h3>Code on your laptop</h3><p>Cindro needs to be on the laptop too. I'll send it a link; open it there and it installs itself.</p><div class="acts"><button class="btn" data-v="go">Send link to my laptop</button><button class="btn s" data-v="here">Use this PC</button>${LATER}</div>`,2);
+ setAct('Waiting for you',1);
+ const v=await pick(c);if(v==='later')return later(c,'Laptop for coding',laptop,2);if(v==='skipall')return finish(c);
+ const b=c.querySelector(`[data-v="${v}"]`);b.textContent=v==='go'?'Waiting for your laptop…':'Setting up this PC…';c.querySelectorAll('.acts button').forEach(x=>x.disabled=true);
+ setAct(v==='go'?'Waiting for your laptop':'Installing Codex',1);
+ await sleep(2400);finish(c);dot(2,2);happy();
+ proof(c,`Ran <code>whoami</code> on ${v==='go'?'LAPTOP':'this PC'}: it answered. Windows 11, PowerShell 7.5 works, Codex installed.`);
+}
+async function google(){
+ const c=card(`<h3>Email &amp; calendar</h3><p>Connect Google so I can read your calendar and draft emails. I always ask before sending.</p><div class="acts"><button class="btn" data-v="go">Connect Google</button>${LATER}</div>`,1);
+ setAct('Waiting for you',1);
+ const v=await pick(c);if(v==='later')return later(c,'Email & calendar',google,1);if(v==='skipall')return finish(c);
+ c.querySelector('[data-v="go"]').textContent='Waiting for Google…';c.querySelector('[data-v="go"]').disabled=true;setAct('Waiting for you in Google',1);
+ await sleep(1800);finish(c);happy();dot(1,2);
+ proof(c,'Connected. You have 3 events today; next is <b>Dentist at 3:30 PM</b>.');
+}
+async function calls(){
+ await say('For phone calls I need a phone line. Paste its key here.');
+ const c=vaultCard('Phone line key (Twilio)','',3);
+ const r=await vaultSave(c,'Phone line key',calls,3);if(!r)return;
+ const t=card(`<h3>Test call</h3><p>I'll ring the phone number on your account and say hi.</p><div class="acts"><button class="btn" data-v="go">Call my phone</button>${LATER}</div>`,3);
+ const v=await pick(t);if(v==='later')return later(t,'Test call',calls,3);if(v==='skipall')return finish(t);
+ t.querySelector('.acts').outerHTML=`<div class="row"><span class="ringing" style="display:inline-block">&#128222;</span><b>Calling (555) 014-2290…</b></div>`;setAct('Calling your phone');
+ await sleep(2400);t.querySelector('.row').innerHTML=OK+'<b>Picked up</b>';finish(t);dot(3,1);happy();
+ proof(t,'You heard: <i>"Hi, it\'s Cindro. Calls work."</i>');
+}
+async function perms(){
+ const p=[['Open apps and windows','Opening Notepad…',1],['Type and click for you','Typing "hello" in Notepad…',1],['Read files in Documents','Listing 12 files in Documents…',1],['Run PowerShell (asks you first)','Asking you: run Get-Date?',1],['Watch the screen while working','Taking one screenshot…',0]];
+ const c=card(`<h3>What I can do on this PC</h3><p>Tap Show me to see each one for 3 seconds.</p><div>${p.map((x,i)=>`<div class="prow"><span>${x[0]}</span><button class="demo" data-d="${i}">Show me</button><button class="toggle" aria-pressed="${!!x[2]}" aria-label="${x[0]}"></button></div>`).join('')}</div><div class="acts"><button class="btn" data-v="ok">Looks good</button>${LATER}</div>`,2);
+ c.addEventListener('click',async e=>{const t=e.target.closest('.toggle');if(t&&!c.classList.contains('done'))t.setAttribute('aria-pressed',t.getAttribute('aria-pressed')!=='true');
+  const d=e.target.closest('.demo');if(d&&!d.disabled){const o=d.textContent;d.disabled=true;d.textContent=p[d.dataset.d][1];setTimeout(()=>{d.textContent=o;d.disabled=false},3000)}});
+ setAct('Waiting for you',1);
+ const v=await pick(c);if(v==='later')return later(c,'What I can do on this PC',perms,2);finish(c);if(v==='skipall')return;dot(2,2);
+ note('Saved. You can change any of these later by asking me.');
+}
+async function personality(){
+ await say('While that settles, pick how I sound.');
+ const voices=[['Nova','bright',1.15],['Ember','warm',.9],['Sage','calm',1]];
+ const c=card(`<h3>My voice</h3><div class="chips">${voices.map((v,i)=>`<button class="chip" aria-pressed="${i==0}" data-vo="${i}"><span class="wave"><i></i><i></i><i></i><i></i></span> ${v[0]} · ${v[1]}</button>`).join('')}</div>
+  <h3>How chatty</h3><div class="seg" role="group" aria-label="How chatty">${['Short','Balanced','Chatty'].map((t,i)=>`<button aria-pressed="${i==1}" data-ch="${i}">${t}</button>`).join('')}</div>
+  <div class="acts"><button class="btn" data-v="ok">Sounds good</button>${LATER}</div>`);
+ c.addEventListener('click',e=>{if(c.classList.contains('done'))return;const b=e.target.closest('[data-vo]');
+  if(b){c.querySelectorAll('[data-vo]').forEach(x=>x.setAttribute('aria-pressed',x===b));const w=b.querySelector('.wave');w.classList.add('on');setTimeout(()=>w.classList.remove('on'),1600);
+   const v=voices[b.dataset.vo];try{const u=new SpeechSynthesisUtterance(`Hi${S.name?' '+S.name:''}, I'm Cindro.`);u.pitch=v[2];speechSynthesis.cancel();speechSynthesis.speak(u)}catch(_){}}
+  const h=e.target.closest('[data-ch]');if(h)c.querySelectorAll('[data-ch]').forEach(x=>x.setAttribute('aria-pressed',x===h))});
+ const v=await pick(c);if(v==='later')return later(c,'Voice and chattiness',personality);finish(c);
+}
+function qr(){let x=7,h='';const f=(r,c)=>(r<7&&c<7)||(r<7&&c>13)||(r>13&&c<7);
+ for(let r=0;r<21;r++)for(let c=0;c<21;c++){let on;if(f(r,c)){const rr=r>13?r-14:r,cc=c>13?c-14:c;on=rr==0||rr==6||cc==0||cc==6||(rr>1&&rr<5&&cc>1&&cc<5)}else{x=(x*1103515245+12345)&0x7fffffff;on=(x>>16)&1}h+=on?'<i></i>':'<b></b>'}return h}
+async function phoneApp(){
+ const droid=stage.classList.contains('droid');
+ if(droid){
+  const c=card(`<h3>Approve with your fingerprint</h3><p>Big actions ask for your fingerprint. Try it on something harmless.</p><button class="fp" data-v="fp" aria-label="Touch the fingerprint sensor">${FP()}</button><div class="acts">${LATER}</div>`,3);
+  setAct('Waiting for your fingerprint',1);
+  const v=await pick(c);if(v==='later')return later(c,'Fingerprint approvals',phoneApp,3);if(v==='skipall')return finish(c);
+  c.querySelector('.fp').classList.add('ok');finish(c);dot(3,2);happy();proof(c,'Approved with your fingerprint. A test notification popped up.');return;
+ }
+ const c=card(`<h3>Your phone</h3><div class="qrwrap"><div class="qr" aria-label="QR code">${qr()}</div><p style="flex:1;min-width:180px">Scan this with your phone's camera. The Cindro app opens <b>in this same chat</b>, so we can keep going there.</p></div><div class="acts"><button class="btn" data-v="scan">I scanned it</button>${LATER}</div>`,3);
+ setAct('Waiting for your phone',1);
+ let v=await pick(c);if(v==='later')return later(c,'Phone app',phoneApp,3);if(v==='skipall')return finish(c);
+ c.querySelector('.qr').outerHTML=`<div class="mini"><div style="display:flex;gap:6px;align-items:center">${FACE(18)}<b>Cindro</b></div><div style="color:var(--mut)">Same chat, now on your phone.</div><div style="background:var(--s2);border-radius:10px;padding:8px">Approve test: show a notification on this phone</div><button class="fp" data-v="fp" aria-label="Touch the fingerprint sensor">${FP()}</button></div>`;
+ c.querySelector('p').innerHTML='Your phone joined this chat. Now try approving something with your fingerprint: tap the sensor on the phone.';
+ c.querySelector('[data-v="scan"]').remove();dot(3,1);setAct('Waiting for your fingerprint',1);
+ v=await pick(c);if(v==='later')return later(c,'Fingerprint approvals',phoneApp,3);if(v==='skipall')return finish(c);
+ c.querySelector('.fp').classList.add('ok');finish(c);dot(3,2);happy();burst($('#hface'),'#2fd27a');
+ proof(c,'Approved with your fingerprint. Anything risky will ask you this way.');
+}
+const FP=()=>'<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#a9a7b6" stroke-width="1.6" stroke-linecap="round"><path d="M12 11v4M8.5 9.5A4 4 0 0 1 16 11v2.5M8 13v-1M6 8.5A7 7 0 0 1 19 11v2M5 12v1M9 17.5c.6-1 1-2.3 1-4M15.5 15.5c-.3 1.3-.8 2.5-1.5 3.5M12 19.5c.8-1.4 1.2-3 1.2-4.5"/></svg>';
+
+async function bots(){
+ const all=[['code','Forge','code and pull requests','#ff9a3c'],['mail','Atlas','your inbox and calendar','#5b9dff'],['calls','Echo','phone calls','#ff8fa3'],['pc','Pilot','this PC','#3cc7c0'],['research','Scout','research','#2fd27a']];
+ const pro=all.filter(b=>S.uses.has(b[0])).slice(0,3);
+ if(!pro.length)pro.push(all[0]);
+ await say(`Last thing. From what you told me, want me to make ${pro.length>1?'these bots':'this bot'}? Each gets its own chat.`);
+ const c=card(`<div class="bots">${pro.map((b,i)=>`<button class="bot" aria-pressed="true" data-b="${i}">${FACE(34,b[3])}<div><b>${b[1]}</b><span>for ${b[2]}</span></div></button>`).join('')}</div><div class="acts"><button class="btn" data-v="go">Make them</button>${LATER}</div>`,4);
+ c.addEventListener('click',e=>{const b=e.target.closest('[data-b]');if(b&&!c.classList.contains('done'))b.setAttribute('aria-pressed',b.getAttribute('aria-pressed')!=='true')});
+ setAct('Waiting for you',1);
+ const v=await pick(c);if(v==='later')return later(c,'Your first bots',bots,4);if(v==='skipall')return finish(c);
+ const made=pro.filter((b,i)=>c.querySelector(`[data-b="${i}"]`).getAttribute('aria-pressed')==='true');finish(c);
+ if(!made.length){note('No bots for now. Say "make me a bot" any time.');dot(4,2);return}
+ setAct('Making your bots');
+ const born=card(`<div class="bots"></div>`,4);const g=born.querySelector('.bots');
+ for(const b of made){await sleep(450);const el=document.createElement('div');el.className='bot';el.innerHTML=`${FACE(38,b[3],'born')}<div><b>${b[1]}</b><span>ready</span></div>`;g.appendChild(el);burst(el.firstElementChild,b[3],16,46);
+  $('#rail').insertAdjacentHTML('beforeend',FACE(34,b[3],'born'));scroll()}
+ dot(4,2);happy();await sleep(500);
+ const f=made[0];
+ const tasks={Forge:'Check my repos for open pull requests',Atlas:'What\'s on my calendar today?',Echo:'Call me at 9 tomorrow with my day',Pilot:'Tidy up my Downloads folder',Scout:'Find the best budget 4K monitors'};
+ await say(`${f[1]} is ready. Want to give it a first job?`);
+ const t=card(`<div class="chips"><button class="chip" data-v="t">${tasks[f[1]]}</button><button class="chip" data-v="no">Not now</button></div>`,4);
+ const tv=await pick(t);finish(t);if(tv!=='t')return;
+ me(tasks[f[1]]);
+ const j=card(`<div class="row">${FACE(26,f[3])}<b>${f[1]}</b><span>Working: ${f[1]==='Forge'?'checking 3 repos':'on it'}</span>${SPIN}</div>`,4);
+ setAct(`${f[1]} is working`);await sleep(2200);
+ j.querySelector('.st').outerHTML=OK;j.querySelector('span').textContent='Done';finish(j);
+ proof(j,f[1]==='Forge'?'Found <b>2 open pull requests</b> in cindro. One has failing checks.':'Done. Full answer is in its chat.');
+}
+
+async function done(){
+ S.pending=null;
+ if(S.skipAll){note('Skipped the rest. Everything is in Finish setup whenever you want it.')}
+ setAct('Ready');happy();
+ const items=[['Brain',S.dots[0]],['Accounts',S.dots[1]],['Devices',S.dots[2]],['Phone',S.dots[3]],['Bots',S.dots[4]]];
+ const c=card(`<h3>You're set${S.name?', '+esc(S.name):''}</h3><div class="rows">${items.map(i=>`<div class="row">${i[1]==2?OK:i[1]==1?'<span class="st ok" style="background:var(--am)">&#183;</span>':NO}<b>${i[0]}</b><span>${i[1]==2?'done':i[1]==1?'partly done':'later'}</span></div>`).join('')}</div><div class="chips"><button class="chip" data-v="tour">Show me around</button><button class="chip" data-v="task">Start a task</button></div>`);
+ const rows=c.querySelectorAll('.row');rows.forEach((r,i)=>{r.style.animation=`rise .3s ${i*90}ms both`});
+ burst($('#hface'),'#cfd6ff',20,70);
+}
+
+/* ---------- composer ---------- */
+const KEY=/\b(sk-[A-Za-z0-9_-]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|SK[0-9a-f]{32})\b/;
+$('#form').addEventListener('submit',async e=>{
+ e.preventDefault();const i=$('#msg'),t=i.value.trim();if(!t)return;i.value='';
+ const m=t.match(KEY);
+ if(m){
+  note('Caught a key before it was sent. It never reached me.',1);
+  const kind=m[1].startsWith('sk-ant')?'Anthropic':m[1].startsWith('sk-')?'OpenAI':m[1].startsWith('gh')||m[1].startsWith('github')?'GitHub':m[1].startsWith('AKIA')?'AWS':m[1].startsWith('AIza')?'Gemini':'Twilio';
+  const c=vaultCard(`Save this ${kind} key?`,'',1,m[1]);
+  const prev=S.pending;
+  c.addEventListener('click',function h(ev){const b=ev.target.closest('[data-v]');if(!b)return;c.removeEventListener('click',h);
+   if(b.dataset.v==='later'){finish(c);note('Thrown away. It was never sent.');return}
+   const k=c.querySelector('.vk').value.trim();c.innerHTML=`<span class="pill">${LOCK}Saved to the vault · ${kind} …${esc(k.slice(-3))}</span>`;note(`What I was told: "${kind} key saved (…${k.slice(-3)})". Nothing else.`,1);happy();dot(1,1)});
+  S.pending=prev;return;
+ }
+ me(t);
+ if(/skip/i.test(t)){S.skipAll=true;await say("No problem. Let's just talk. I'll keep the rest in Finish setup.");const p=S.pending;S.pending=null;if(p)p('skipall');return}
+ if(S.waitName&&S.pending){S.name=t.slice(0,40);S.pending('name');return}
+ if(/codex|claude|differen/i.test(t)){await say('Codex is OpenAI\'s coding agent and runs on your ChatGPT plan. Claude Code is Anthropic\'s and runs on your Claude plan. Both can work on your laptop. I can use either, and switch to the other if one is down. The card above is still there when you\'re ready.');return}
+ if(/\?$/.test(t)){await say('Good question. Short version: you can change anything here later, just by asking me in any chat. The card above is still waiting.');return}
+ await say('Got it. The card above is still there when you want it.');
+});
+document.querySelector('.try').addEventListener('click',e=>{const b=e.target.closest('[data-try]');if(!b)return;
+ const i=$('#msg');i.value={key:'here is my key sk-proj-4f9QaXw2LmT8vB7nK3pZr1a3f',q:"What's the difference between Codex and Claude?",skip:"skip all that, let's just talk"}[b.dataset.try];
+ i.focus({preventScroll:true});setTimeout(()=>$('#form').requestSubmit(),500)});
+
+/* ---------- chrome ---------- */
+$('#wake').addEventListener('click',()=>{/* skipping the wake: jump the timers */const w=$('#wake');if(w.classList.contains('gone'))return;w.classList.add('gone');S.skipWake?.()});
+$('#dots').addEventListener('click',e=>{const b=e.target.closest('[data-dot]');if(!b)return;const c=[...col.querySelectorAll(`.card[data-dot="${b.dataset.dot}"]`)].pop();
+ if(c){c.scrollIntoView({behavior:'smooth',block:'center'});c.animate([{boxShadow:'0 0 0 2px #5b9dff'},{boxShadow:'0 0 0 0 transparent'}],{duration:1200})}
+ else{const m=S.later.find(l=>l.d==b.dataset.dot);if(m)reopen(m);else note(`${DOTS[b.dataset.dot]} comes up soon.`)}});
+function reopen(l){S.later=S.later.filter(x=>x!==l);drawTray();note(`Back to: ${l.name}`);l.fn().catch(e=>{if(e!=='stop')console.error(e)})}
+$('#tray').addEventListener('click',async()=>{
+ const c=card(`<h3>Finish setup</h3><div class="chips">${S.later.map((l,i)=>`<button class="chip" data-v="${i}">${esc(l.name)}</button>`).join('')}</div>`);
+ c.addEventListener('click',function h(e){const b=e.target.closest('[data-v]');if(!b)return;c.removeEventListener('click',h);finish(c);const l=S.later[+b.dataset.v];if(l)reopen(l)})});
+function seg(a,b,fn){[a,b].forEach(x=>$(x).addEventListener('click',()=>{$(a).setAttribute('aria-pressed',x===a);$(b).setAttribute('aria-pressed',x===b);fn(x===a)}))}
+seg('#scFound','#scFresh',()=>reset());
+seg('#vDesk','#vDroid',d=>{stage.classList.toggle('droid',!d)});
+$('#restart').addEventListener('click',reset);
+reset();
+}
+</script>
+</body></html>
