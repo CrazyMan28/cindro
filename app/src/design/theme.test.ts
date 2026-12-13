@@ -33,6 +33,15 @@ describe("theme contract", () => {
     expect(vars.type.body.size).toBe("var(--type-body-size)");
   });
 
+  it("has size, opacity and weight vars, and a case and numerals var per text style", () => {
+    expect(vars.size.control).toBe("var(--size-control)");
+    expect(vars.size.toggleW).toBe("var(--size-toggle-w)");
+    expect(vars.opacity.disabled).toBe("var(--opacity-disabled)");
+    expect(vars.weight.medium).toBe("var(--weight-medium)");
+    expect(vars.type.label.transform).toBe("var(--type-label-transform)");
+    expect(vars.type.timer.numeric).toBe("var(--type-timer-numeric)");
+  });
+
   it("has a duration var for every named duration, stagger included", () => {
     expect(Object.keys(vars.duration).sort()).toEqual([...tokens.durations].sort());
     expect(vars.duration.stagger).toBe("var(--dur-stagger)");

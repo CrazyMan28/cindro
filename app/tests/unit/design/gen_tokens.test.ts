@@ -51,6 +51,20 @@ describe("app/design/gen_tokens.ts (the app's own token generator)", () => {
     expect(css).not.toContain("--dur-stagger-max");
   });
 
+  it("emits sizes, opacities, weights and each text style's case and numerals", () => {
+    const root = scratch();
+    expect(run(root).status).toBe(0);
+    const css = readFileSync(join(root, "src/design/tokens.css"), "utf8");
+    expect(css).toContain("--size-control: 44px;");
+    expect(css).toContain("--size-knob: 22px;");
+    expect(css).toContain("--opacity-disabled: 0.5;");
+    expect(css).toContain("--weight-medium: 500;");
+    expect(css).toContain("--type-label-transform: uppercase;");
+    expect(css).toContain("--type-body-transform: none;");
+    expect(css).toContain("--type-timer-numeric: tabular-nums;");
+    expect(css).toContain("--type-body-numeric: normal;");
+  });
+
   it("refuses a duration name that is not a motion number", () => {
     const root = scratch();
     const file = join(root, "design/tokens.json");
