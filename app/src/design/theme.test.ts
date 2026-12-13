@@ -6,15 +6,19 @@ import { vars } from "./theme.css";
 describe("theme contract", () => {
   it("points every var at the generated custom property", () => {
     expect(vars.color.bg).toBe("var(--bg)");
-    expect(vars.color.amberDim).toBe("var(--amber-dim)");
-    expect(vars.color.faceInk).toBe("var(--face-ink)");
+    expect(vars.color.terra).toBe("var(--terra)");
+    expect(vars.color.terraDim).toBe("var(--terra-dim)");
+    expect(vars.color.glow).toBe("var(--glow)");
     expect(vars.semantic.needsYou).toBe("var(--needs-you)");
+    expect(vars.semantic.needsYouDim).toBe("var(--needs-you-dim)");
+    expect(vars.semantic.live).toBe("var(--live)");
     expect(vars.semantic.failed).toBe("var(--failed)");
     expect(vars.elevation.e3.shadow).toBe("var(--e3-shadow)");
-    expect(vars.radius.r3).toBe("var(--radius-r3)");
+    expect(vars.radius.card).toBe("var(--radius-card)");
     expect(vars.space.s4).toBe("var(--space-s4)");
-    expect(vars.duration.fast).toBe("var(--dur-fast)");
-    expect(vars.font.sans).toBe("var(--font-sans)");
+    expect(vars.duration.card).toBe("var(--dur-card)");
+    expect(vars.font.serif).toBe("var(--font-serif)");
+    expect(vars.type.display.family).toBe("var(--type-display-family)");
     expect(vars.type.body.size).toBe("var(--type-body-size)");
   });
 });
