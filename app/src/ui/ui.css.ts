@@ -34,9 +34,9 @@ const buttonBase = style([
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    gap: vars.space.s2,
+    gap: vars.space.s3,
     minHeight: 44,
-    padding: `0 ${vars.space.s5}`,
+    padding: `0 ${vars.space.s6}`,
     borderRadius: vars.radius.pill,
     border: "1px solid transparent",
     fontFamily: vars.type.button.family,
@@ -105,7 +105,7 @@ export const hold = style([
     background: vars.color.fg,
     color: vars.color.inkFg,
     boxShadow: vars.elevation.e1.shadow,
-    paddingLeft: vars.space.s4,
+    paddingLeft: vars.space.s5,
     selectors: { '&[data-holding="true"]': { transform: `scale(${vars.pressScale})` } },
   },
 ]);
@@ -128,7 +128,7 @@ export const holdRing = style({
 
 export const holdTrack = style({ stroke: vars.color.mut, opacity: 0.35, strokeDashoffset: "0" });
 
-export const toggleRow = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s3 });
+export const toggleRow = style({ display: "inline-flex", alignItems: "center", gap: vars.space.s5 });
 
 export const toggle = style({
   position: "relative",
@@ -172,8 +172,8 @@ export const state = style({
   display: "flex",
   flexDirection: "column",
   alignItems: "flex-start",
-  gap: vars.space.s3,
-  padding: vars.space.s5,
+  gap: vars.space.s4,
+  padding: vars.space.s7,
   borderRadius: vars.radius.card,
   background: vars.elevation.e2.bg,
   border: `1px solid ${vars.elevation.e2.border}`,
@@ -194,7 +194,7 @@ export const stateBody = style({ margin: 0, fontSize: vars.type.small.size, line
 
 const shimmer = keyframes({ from: { backgroundPosition: "200% 0" }, to: { backgroundPosition: "-200% 0" } });
 
-export const skeleton = style({ display: "flex", flexDirection: "column", gap: vars.space.s2 });
+export const skeleton = style({ display: "flex", flexDirection: "column", gap: vars.space.s3 });
 
 export const skeletonBar = style({
   height: 14,
@@ -206,11 +206,11 @@ export const skeletonBar = style({
   selectors: { ':root[data-motion="reduced"] &': { animation: "none" } },
 });
 
-export const lane = style({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: vars.space.s2 });
+export const lane = style({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: vars.space.s3 });
 export const laneItem = style({
   display: "flex",
   alignItems: "center",
-  gap: vars.space.s2,
+  gap: vars.space.s3,
   fontSize: vars.type.small.size,
   color: vars.color.mut,
   selectors: {
@@ -235,9 +235,9 @@ export const chip = style([
   {
     display: "inline-flex",
     alignItems: "center",
-    gap: vars.space.s1,
+    gap: vars.space.s2,
     minHeight: 34,
-    padding: `0 ${vars.space.s4}`,
+    padding: `0 ${vars.space.s5}`,
     borderRadius: vars.radius.pill,
     border: `1px dashed ${vars.color.line2}`,
     background: "transparent",
@@ -261,13 +261,13 @@ export const pillBase = style({
   display: "inline-flex",
   alignItems: "center",
   gap: vars.space.s1,
-  padding: `${vars.space.s1} ${vars.space.s3}`,
+  padding: `${vars.space.s1} ${vars.space.s4}`,
   borderRadius: vars.radius.pill,
   fontSize: vars.type.chip.size,
   fontWeight: vars.type.chip.weight,
 });
 
-export const note = style({ display: "flex", flexDirection: "column", gap: vars.space.s2, fontSize: vars.type.small.size, color: vars.color.mut });
+export const note = style({ display: "flex", flexDirection: "column", gap: vars.space.s3, fontSize: vars.type.small.size, color: vars.color.mut });
 
 export const link = style({
   alignSelf: "flex-start",

@@ -117,128 +117,141 @@ export const tokens = {
   ],
   "mono": [
    "JetBrains Mono",
-   "Cascadia Mono",
+   "Cascadia Code",
    "ui-monospace",
-   "Menlo",
    "Consolas",
    "monospace"
   ],
-  "sizeBase": 14,
+  "sizeBase": 15,
   "lineHeight": 1.5
  },
  "radius": {
-  "r1": 8,
-  "r2": 12,
-  "r3": 16,
-  "card": 20,
+  "r1": 10,
+  "r2": 14,
+  "r3": 18,
+  "card": 22,
   "tile": 16,
-  "modal": 22,
-  "sheet": 28,
+  "modal": 26,
+  "sheet": 30,
   "pill": 999
  },
  "space": {
   "s1": 4,
-  "s2": 8,
-  "s3": 12,
-  "s4": 16,
-  "s5": 24,
-  "s6": 32,
-  "s7": 48,
-  "row": 14,
-  "thread": 18
+  "s2": 6,
+  "s3": 8,
+  "s4": 10,
+  "s5": 14,
+  "s6": 18,
+  "s7": 22,
+  "s8": 28,
+  "s9": 40
  },
  "type": {
   "display": {
    "family": "serif",
-   "size": 40,
+   "size": 54,
    "weight": 400,
-   "tracking": -0.4,
-   "line": 1.05
+   "tracking": -1.2,
+   "line": 1.02
   },
   "h1": {
    "family": "serif",
-   "size": 28,
+   "size": 34,
    "weight": 400,
-   "tracking": -0.28,
-   "line": 1.15
+   "tracking": -0.4,
+   "line": 1.08
   },
   "title": {
    "family": "serif",
-   "size": 21,
+   "size": 25,
    "weight": 400,
-   "tracking": -0.15,
-   "line": 1.2
+   "tracking": -0.25,
+   "line": 1.15
   },
   "h2": {
    "family": "sans",
-   "size": 15,
+   "size": 16,
    "weight": 600,
-   "tracking": -0.1,
+   "tracking": 0,
    "line": 1.3
   },
   "label": {
    "family": "sans",
    "size": 11.5,
    "weight": 600,
-   "tracking": 0.6,
+   "tracking": 1.4,
    "line": 1.3,
    "caps": true
   },
   "body": {
    "family": "sans",
-   "size": 14,
+   "size": 15,
    "weight": 400,
    "tracking": 0,
-   "line": 1.55
+   "line": 1.5
   },
   "small": {
    "family": "sans",
-   "size": 12.5,
+   "size": 13,
    "weight": 400,
    "tracking": 0,
    "line": 1.45
   },
-  "meta": {
+  "tiny": {
    "family": "sans",
-   "size": 11,
+   "size": 12,
    "weight": 400,
    "tracking": 0,
-   "line": 1.3
+   "line": 1.4
   },
   "chip": {
    "family": "sans",
-   "size": 12,
+   "size": 14,
    "weight": 500,
    "tracking": 0,
    "line": 1.2
   },
-  "button": {
+  "tag": {
    "family": "sans",
-   "size": 13.5,
+   "size": 12,
    "weight": 600,
    "tracking": 0,
-   "line": 1.2
+   "line": 1.4
+  },
+  "button": {
+   "family": "sans",
+   "size": 14,
+   "weight": 600,
+   "tracking": 0,
+   "line": 1
   },
   "buttonSm": {
    "family": "sans",
-   "size": 12.5,
+   "size": 13,
    "weight": 600,
    "tracking": 0,
-   "line": 1.2
+   "line": 1
+  },
+  "link": {
+   "family": "sans",
+   "size": 13,
+   "weight": 600,
+   "tracking": 0,
+   "line": 1.3
   },
   "mono": {
    "family": "mono",
-   "size": 12,
+   "size": 13,
    "weight": 400,
    "tracking": 0,
    "line": 1.5
   },
   "status": {
    "family": "sans",
-   "size": 13,
-   "weight": 400,
+   "size": 13.5,
+   "weight": 500,
    "tracking": 0,
-   "line": 1.3
+   "line": 1.4
   },
   "timer": {
    "family": "sans",

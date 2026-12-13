@@ -4,8 +4,8 @@ import { vars } from "../design/theme.css";
 export const page = style({
   display: "flex",
   flexDirection: "column",
-  gap: vars.space.s6,
-  padding: vars.space.s5,
+  gap: vars.space.s8,
+  padding: vars.space.s7,
   maxWidth: 760,
   margin: "0 auto",
 });
@@ -15,7 +15,7 @@ export const title = style({
   fontWeight: vars.type.h1.weight,
   letterSpacing: vars.type.h1.tracking,
 });
-export const story = style({ display: "flex", flexDirection: "column", gap: vars.space.s3 });
+export const story = style({ display: "flex", flexDirection: "column", gap: vars.space.s4 });
 export const storyTitle = style({
   margin: 0,
   fontSize: vars.type.label.size,
