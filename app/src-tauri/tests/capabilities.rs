@@ -1,11 +1,38 @@
-//! Least privilege (ARCHITECTURE 9): the link commands are declared to tauri-build and the main
+//! Least privilege (ARCHITECTURE 9): the app's commands are declared to tauri-build and the main
 //! window is granted exactly them, so an undeclared command is refused at the IPC boundary.
+//! `APP_COMMANDS`, `generate_handler!`, build.rs and capabilities/main.json must stay in step:
+//! a command missing from one of them fails at runtime (F11's `launch_flags` once did, and the
+//! UI silently fell back to a plain launch).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
+use cindro_sidebar_lib::APP_COMMANDS;
 use serde_json::Value;
 
-const COMMANDS: [&str; 3] = ["link_connect", "link_call", "link_close"];
+const COMMANDS: [&str; 5] = [
+    "link_connect",
+    "link_call",
+    "link_close",
+    "launch_flags",
+    "instance_ready",
+];
+
+fn text(rel: &str) -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+/// The quoted or path names between `start` and the next `]`.
+fn names_after(src: &str, start: &str) -> BTreeSet<String> {
+    let at = src.find(start).unwrap_or_else(|| panic!("no {start}")) + start.len();
+    let body = &src[at..at + src[at..].find(']').unwrap()];
+    body.split(',')
+        .map(|s| s.trim().trim_matches('"'))
+        .filter(|s| !s.is_empty() && !s.starts_with("//"))
+        .map(|s| s.rsplit("::").next().unwrap().to_string())
+        .collect()
+}
 
 fn json(rel: &str) -> Value {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
@@ -43,4 +70,29 @@ fn the_main_window_is_granted_exactly_the_link_commands() {
         assert!(granted.contains(&allow.as_str()), "main.json lacks {allow}");
     }
     assert!(granted.contains(&"core:event:allow-listen"));
+}
+
+#[test]
+fn every_list_of_app_commands_agrees() {
+    let want: BTreeSet<String> = COMMANDS.iter().map(|c| c.to_string()).collect();
+    let consts: BTreeSet<String> = APP_COMMANDS.iter().map(|c| c.to_string()).collect();
+    assert_eq!(consts, want, "APP_COMMANDS");
+    let lib = text("src/lib.rs");
+    let handlers = names_after(&lib, "generate_handler![");
+    assert_eq!(handlers, want, "generate_handler! in src/lib.rs");
+    assert_eq!(
+        names_after(&text("build.rs"), ".commands(&["),
+        want,
+        "build.rs AppManifest"
+    );
+    let cap = json("capabilities/main.json");
+    let granted: BTreeSet<String> = cap["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|p| p.strip_prefix("allow-"))
+        .map(|p| p.replace('-', "_"))
+        .collect();
+    assert_eq!(granted, want, "capabilities/main.json grants");
 }

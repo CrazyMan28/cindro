@@ -313,3 +313,32 @@ async fn rust_device_link_pairs_authenticates_heartbeats_and_ends_on_revoke() {
         }
     }
 }
+
+/// N.daemon-connect-local: the built binary's `--selftest` reaches the harness jarvisd
+/// (app-contract runs this as its own step).
+#[test]
+fn the_built_binary_selftest_reaches_the_harness_jarvisd() {
+    let d = start();
+    let mut last = String::new();
+    // jarvisd may still be opening its control port.
+    let end = Instant::now() + STARTUP;
+    while Instant::now() < end {
+        let out = Command::new(env!("CARGO_BIN_EXE_cindro-sidebar"))
+            .arg("--selftest")
+            .env("JARVIS_CONFIG_DIR", &d.cfg)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .output()
+            .expect("spawn cindro-sidebar --selftest");
+        assert!(out.status.success(), "{out:?}");
+        last = String::from_utf8_lossy(&out.stdout).into_owned();
+        if last.lines().any(|l| l.ends_with(" core=connected")) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!(
+        "selftest never said core=connected; last stdout:\n{last}\njarvisd log:\n{}",
+        d.log()
+    );
+}

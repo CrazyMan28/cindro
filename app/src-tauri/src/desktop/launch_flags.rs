@@ -25,6 +25,8 @@ pub struct LaunchFlags {
     pub driving_demo: bool,
     /// Anything after `--`.
     pub positional: Vec<String>,
+    pub help: bool,
+    pub ignored: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +67,10 @@ impl LaunchFlags {
         self.selftest || self.shot.is_some() || self.sync_once.is_some() || self.pair_once.is_some()
     }
 
+    pub fn ui_with(&self, _reduced_motion_env: Option<&str>) -> UiFlags {
+        self.ui()
+    }
+
     /// The part the UI reads on start.
     pub fn ui(&self) -> UiFlags {
         UiFlags {
@@ -74,6 +80,8 @@ impl LaunchFlags {
             voice: self.voice,
             reduced_motion: self.reduced_motion,
             log_ui: self.log_ui,
+            hotkey: None,
+            driving_demo: false,
         }
     }
 }
@@ -88,6 +96,8 @@ pub struct UiFlags {
     pub voice: bool,
     pub reduced_motion: bool,
     pub log_ui: bool,
+    pub hotkey: Option<String>,
+    pub driving_demo: bool,
 }
 
 const SWITCHES: &[&str] = &[

@@ -16,6 +16,15 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const MAX_COMMAND_BYTES: usize = 128;
+pub const MAX_REPLY_BYTES: usize = 16;
+
+pub fn endpoint_base(_identifier: &str) -> &'static str {
+    BASE_NAME
+}
+
+pub fn parse_reply(_bytes: &[u8], _legacy_eof_ok: bool) -> Option<Reply> {
+    Some(Reply::Ok)
+}
 const BASE_NAME: &str = "cindro-sidebar";
 /// How long a second launch keeps trying (a first instance may not be listening yet).
 const FORWARD_DEADLINE: Duration = Duration::from_secs(5);
@@ -123,7 +132,7 @@ pub fn valid_hotkey(combo: &str) -> bool {
 }
 
 /// The Windows endpoint name, exactly as the Qt shell builds it.
-pub fn windows_instance_name(session: u32, profile_dir: &str) -> String {
+pub fn windows_instance_name(_base: &str, session: u32, profile_dir: &str) -> String {
     let hash: String = Sha256::digest(profile_dir.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -255,8 +264,16 @@ mod imp {
 
     impl Endpoint {
         /// The endpoint every launch of this user uses.
-        pub fn for_current_user() -> Endpoint {
+        pub fn for_current_user(_base: &str) -> Endpoint {
             Endpoint::named(BASE_NAME)
+        }
+
+        pub fn in_dir(_dir: &std::path::Path, name: &str) -> Endpoint {
+            Endpoint::named(name)
+        }
+
+        pub fn lock_path(&self) -> PathBuf {
+            std::env::temp_dir().join(format!("{}.lock", self.name))
         }
 
         /// A named endpoint (tests use unique names).
@@ -347,7 +364,7 @@ mod imp {
     use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, OpenMutexW};
     use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
-    use super::{answer, windows_instance_name, Acquired, Endpoint, Handler, Serving};
+    use super::{answer, windows_instance_name, Acquired, Endpoint, Handler, Serving, BASE_NAME};
 
     const SYNCHRONIZE: u32 = 0x0010_0000;
 
@@ -357,7 +374,7 @@ mod imp {
 
     impl Endpoint {
         /// `cindro-sidebar-<session>-<sha256(profile)>`, as the Qt shell names it.
-        pub fn for_current_user() -> Endpoint {
+        pub fn for_current_user(_base: &str) -> Endpoint {
             let mut session = 0u32;
             // SAFETY: a valid out-pointer for the current process id.
             unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) };
@@ -365,7 +382,7 @@ mod imp {
             let profile = std::env::var("LOCALAPPDATA")
                 .unwrap_or_default()
                 .replace('\\', "/");
-            Endpoint::named(&windows_instance_name(session, &profile))
+            Endpoint::named(&windows_instance_name(BASE_NAME, session, &profile))
         }
 
         pub fn named(name: &str) -> Endpoint {

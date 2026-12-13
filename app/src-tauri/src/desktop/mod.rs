@@ -2,6 +2,7 @@
 //! the name `cindro-sidebar` and the Qt app's flags and IPC, so the Sway keybind, the KDE
 //! applet and jarvis-launch.vbs keep working (ARCHITECTURE §7).
 
+pub mod hotkey;
 pub mod launch_flags;
 pub mod single_instance;
 
@@ -20,8 +21,45 @@ pub fn launch_flags(flags: State<'_, UiFlags>) -> UiFlags {
     flags.inner().clone()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowAction {
+    Present,
+    Hide,
+    Nothing,
+}
+
+pub fn window_action(cmd: &Command, visible: bool, minimized: bool, _cold: bool) -> WindowAction {
+    match cmd {
+        Command::Toggle if visible && !minimized => WindowAction::Hide,
+        Command::Hotkey(_) => WindowAction::Nothing,
+        _ => WindowAction::Present,
+    }
+}
+
+pub trait Host: Send + Sync + 'static {
+    fn on_main(&self, f: Box<dyn FnOnce() + Send>);
+    fn view(&self) -> (bool, bool);
+    fn apply(&self, action: WindowAction);
+    fn emit(&self, payload: Value);
+}
+
+pub struct Hub;
+
+impl Hub {
+    pub fn new(_hotkey_dir: std::path::PathBuf, _log_ui: bool) -> std::sync::Arc<Hub> {
+        std::sync::Arc::new(Hub)
+    }
+    pub fn handle(&self, _cmd: Command) -> Reply {
+        Reply::Ok
+    }
+    pub fn attach(&self, _host: std::sync::Arc<dyn Host>, _first: Command) {}
+    pub fn ui_ready(&self) -> Vec<Value> {
+        Vec::new()
+    }
+}
+
 /// The event payload for a command.
-pub fn payload(cmd: &Command) -> Value {
+pub fn payload(cmd: &Command, _shown: bool) -> Value {
     match cmd {
         Command::Present => json!({ "command": "present" }),
         Command::Voice => json!({ "command": "voice" }),
@@ -52,6 +90,6 @@ pub fn on_instance_command<R: Runtime>(app: &AppHandle<R>, cmd: Command) -> Repl
             }
         }
     }
-    let _ = app.emit(INSTANCE_EVENT, payload(&cmd));
+    let _ = app.emit(INSTANCE_EVENT, payload(&cmd, true));
     Reply::Ok
 }

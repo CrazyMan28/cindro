@@ -16,6 +16,8 @@ use std::sync::Arc;
 use tauri::utils::assets::AssetKey;
 use tauri::Manager;
 
+pub const APP_COMMANDS: [&str; 4] = ["link_connect", "link_call", "link_close", "launch_flags"];
+
 /// The flag that makes the binary check itself and exit without opening a window.
 pub const SELFTEST_FLAG: &str = "--selftest";
 
@@ -180,7 +182,7 @@ where
         eprintln!("cindro-sidebar: --shot, --sync-once and --pair-once are not in this build yet");
         return EXIT_USAGE;
     }
-    let endpoint = si::Endpoint::for_current_user();
+    let endpoint = si::Endpoint::for_current_user("cindro-sidebar");
     if flags.present_if_running {
         return tauri::async_runtime::block_on(si::present_if_running(&endpoint));
     }

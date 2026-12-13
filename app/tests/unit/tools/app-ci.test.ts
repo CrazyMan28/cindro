@@ -198,6 +198,18 @@ describe("live single instance (PLAN F11)", () => {
   });
 });
 
+describe("live selftest (N.daemon-connect-local)", () => {
+  it("app-contract runs the built binary's --selftest against the harness jarvisd", () => {
+    const runs = steps("app-contract").map((s) => s.run ?? "");
+    const live = runs.find((r) => r.includes("the_built_binary_selftest_reaches_the_harness_jarvisd"));
+    expect(live).toContain('JARVISD="$GITHUB_WORKSPACE/build/daemon/jarvisd" cargo test --locked --features contract --test contract');
+    expect(live).toContain("--exact");
+    // The general contract step skips it, so it runs once, as its own step.
+    const general = runs.find((r) => r.includes("--test contract") && r !== live);
+    expect(general).toContain("--skip the_built_binary_selftest_reaches_the_harness_jarvisd");
+  });
+});
+
 describe("generated tokens", () => {
   it("app-lint fails when src/design/tokens.{ts,css} drift from design/tokens.json", () => {
     const pkg = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")) as {
