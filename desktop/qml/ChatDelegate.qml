@@ -916,7 +916,8 @@ Item {
                         at: transcriptCard.event.ts || (pending && pending.at) || 0,
                         waiting: !!pending && pending.waiting,
                         actionState: transcriptCard.event.action_state || "",
-                        actionError: transcriptCard.event.action_error || "" })
+                        actionError: transcriptCard.event.action_error || "",
+                        jobTitle: transcriptCard.event.job_title || (pending && pending.job_title) || "" })
                 bot: ({ name: del.botName, body: del.botBody, colour: del.botColour })
             }
             Btn {
@@ -988,7 +989,8 @@ Item {
             ask: ({ "id": del.approvalId, "question": del.text, "risk": del.risk, "at": 0,
                     "card": pending && pending.card ? pending.card
                           : { "risk": del.risk, "choices": ["once", "standing", "deny"] },
-                    "waiting": !!(pending && pending.waiting) })
+                    "waiting": !!(pending && pending.waiting),
+                    "jobTitle": (pending && pending.job_title) || "" })
             bot: ({ name: del.botName, body: del.botBody, colour: del.botColour })
             onSessionAnswered: function(decision) {
                 if (decision === "deny") del.deny(del.approvalId)
@@ -1021,6 +1023,8 @@ Item {
             // rather than a generic question, and (b) give "Request Changes" richer
             // behavior below (see requestingChanges).
             property bool isPlanDecision: qRoot.parsed.kind === "plan"
+            // A job worker's or helper's ask in the bot's chat: the job it is for.
+            readonly property string forJob: typeof qRoot.parsed["for"] === "string" ? qRoot.parsed["for"] : ""
             // E44.03: a SECURITY approval from the daemon registry (trust-policy
             // ask, phone permission, command scanner, install). Tap Allow/Deny
             // only — no free-text box, because typed text can never approve.
@@ -1047,7 +1051,7 @@ Item {
                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
                 visible: qRoot.sharedCard
                 compact: false
-                ask: ({ "id": del.approvalId, "card": qRoot.card, "at": Date.now(),
+                ask: ({ "id": del.approvalId, "card": qRoot.card, "at": Date.now(), "jobTitle": qRoot.forJob,
                          "waiting": bridge.pendingApprovals.some(function (a) { return a.id === del.approvalId && a.waiting }) })
             }
 
@@ -1104,6 +1108,19 @@ Item {
                     font.letterSpacing: Theme.trackMid
                     font.pixelSize: 11
                     font.family: Theme.fontDisplay
+                }
+                Text {
+                    objectName: "questionFor"
+                    Layout.fillWidth: true
+                    visible: qRoot.forJob.length > 0
+                    text: qRoot.forJob.length ? qsTr("For %1").arg(qRoot.forJob) : ""
+                    textFormat: Text.PlainText
+                    color: Theme.textMuted
+                    font.pixelSize: 12
+                    font.family: Theme.fontSans
+                    elide: Text.ElideRight
+                    maximumLineCount: 2
+                    wrapMode: Text.Wrap
                 }
                 // ---- E08.09 structured approval card ----------------------------
                 ColumnLayout {

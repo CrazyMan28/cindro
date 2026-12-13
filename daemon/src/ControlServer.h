@@ -2291,6 +2291,40 @@ public:
     void talkerStopped(const QString &sid);
     // The talker's tool cap: end only the talker's current turn.
     void interruptTalkerTurn(const QString &sid);
+    // Approvals of job workers and subagents land in the bot's chat
+    // (docs/TALKER_WORKER.md › Approvals from workers). The link
+    // {chat_session_id, job_id?, job_title} rides in the approval payload.
+    QJsonObject approvalChatLink(const QString &sessionId);
+    static QJsonObject approvalLinkFields(const QJsonObject &payload);
+    static void mergeApprovalLink(QJsonObject &into, const QJsonObject &link, bool keepExisting = false);
+    static bool approvalSessionMatches(const QString &approvalSession, const QJsonObject &payload,
+                                       const QString &caller);
+    void jobApprovalRaised(const QString &approvalId, const QJsonObject &payload, const QString &question);
+    // Call wherever a pending approval is resolved or dropped (see AGENTS.md).
+    void jobApprovalReleased(const QString &approvalId, bool outcomeFollows = false);
+    void deliverJobApprovalOutcome(const ApprovalRow &row, const QString &state);
+    void helperApprovalOutcome(const ApprovalRow &row, const QString &state);
+    void syncJobApprovalWait(const QString &jobId);
+    bool jobAwaitsApproval(const QString &jobId, bool undecidedOnly) const;
+    void scheduleJobApprovalFlush(const QString &jobId, int attempt);
+    bool flushJobApprovalOutcome(const QString &jobId);
+    void withdrawJobApprovals(const QString &jobId);
+    void withdrawEndedJobApprovals();
+    void cancelRegistryApproval(const QString &approvalId, const QString &by);
+    // A job's approval, from the ask until its outcome reached the worker.
+    struct JobApproval {
+        QString jobId;
+        QString summary;     // "Needs you · <summary>"
+        bool decided = false; // the user answered (or it expired / was cancelled)
+        QJsonObject outcome;  // settled, waiting for the worker to take a turn
+    };
+    QHash<QString, JobApproval> m_jobApprovals;   // approval id -> its job wait
+    QHash<QString, QString> m_jobApprovalAsked;   // job id -> the needs_input question an approval set
+    QHash<QString, QJsonObject> m_approvalLinks;  // pending approval id -> its chat link
+    QSet<QString> m_inferredParentSessions;       // helpers whose parent Core guessed (agents.dispatch)
+    QSet<QString> m_helperOutcomesTold;           // helper approvals whose outcome the talker heard
+    // The source-marked prompt of a Core event delivery (shared with sendStructuredTurn).
+    static QString coreEventPrompt(const QJsonArray &events);
     int retryTalkerEvents(const QString &sid, const QList<qint64> &ids);
     // E21.02: the first-run conversation's resumable state (ControlServerOnboarding.cpp)
     static bool isOnboardingMethod(const QString &m);

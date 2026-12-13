@@ -190,6 +190,7 @@ jobs:
         run: |
           python3 -m pip install "PySide6==6.10.2" pytest
           python3 -m pytest desktop/tests/test_helpers_list.py desktop/tests/test_bot_chat_workers.py -q
+          python3 -m pytest desktop/tests/test_worker_cards.py -q
 
       # E07: cindro-watchdog / cindro-backup / unit files, against the jarvisd just built
       # (crash-loop stop + phone alert, secrets-grep over a decrypted backup, ...).

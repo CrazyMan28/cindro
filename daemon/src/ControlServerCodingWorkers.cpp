@@ -497,8 +497,16 @@ void ControlServer::codingDeviceOffline(const QString &deviceId)
 
 QJsonObject ControlServer::decorateJob(const JobRow &job, QJsonObject o) const
 {
-    if (!job.isCli())
+    if (!job.isCli()) {
+        // Its worker waits on an approval (shown in the bot's chat).
+        for (auto it = m_jobApprovals.cbegin(); it != m_jobApprovals.cend() && job.active(); ++it)
+            if (it->jobId == job.id && !it->decided) {
+                o.insert(QStringLiteral("approval"), QJsonObject{{QStringLiteral("approval_id"), it.key()},
+                                                                 {QStringLiteral("summary"), it->summary}});
+                break;
+            }
         return o;
+    }
     const auto live = m_deviceProviders.value(job.deviceId);
     const auto device = m_deviceReg.get(job.deviceId);
     o.insert(QStringLiteral("agent_label"), agentLabel(job.agent));
