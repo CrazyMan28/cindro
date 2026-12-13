@@ -952,6 +952,15 @@ Item {
                 visible: active
                 sourceComponent: CallCard { call: transcriptCard.event.card || {} }
             }
+            // A bot can't code yet (nothing shared, a CLI missing or signed
+            // out): the Coding agents buttons for that computer, right here.
+            Loader {
+                Layout.fillWidth: true
+                Layout.preferredHeight: item ? item.implicitHeight : 0
+                active: transcriptCard.event.card_type === "coding_setup"
+                visible: active
+                sourceComponent: CodingSetupCard { card: transcriptCard.event.card || {} }
+            }
             // A bot asked to set up what this Windows PC shares (Chrome, terminal):
             // a guided setup card with live status, not the whole settings panel.
             Loader {

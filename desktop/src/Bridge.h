@@ -595,10 +595,13 @@ public:
         return m_codingProcs.contains(action + QLatin1Char(':') + agent); }
     // Linux laptop sharing for coding (Settings → Devices → Coding on this
     // laptop): runs `cindro-coding-provider` with one of `status --json`,
-    // `folders add|remove <path>`, `sharing on|off`; anything else is refused.
+    // `folders add|remove <path>`, `sharing on|off`, or `pair --url
+    // ws://host:port/device/ws --code CODE --fingerprint HEX` (Connect, with
+    // the code Core just made); anything else is refused.
     // The end -> codingProviderResult(args[0], ok, stdout+stderr). false if it
     // could not start (no provider, refused, or that command already running).
     Q_INVOKABLE bool codingProviderCommand(const QStringList &args);
+    static bool codingProviderArgsAllowed(const QStringList &args);
     // The Windows edition shares coding folders through WindowsSharing instead.
     Q_INVOKABLE bool codingLocalSharing() const {
 #ifdef Q_OS_WIN

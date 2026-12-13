@@ -3041,16 +3041,28 @@ bool Bridge::runCodingProvider(const QString &action, const QString &agent)
     return true;
 }
 
-bool Bridge::codingProviderCommand(const QStringList &args)
+bool Bridge::codingProviderArgsAllowed(const QStringList &args)
 {
     const QString cmd = args.value(0);
-    const bool allowed =
-        (cmd == QStringLiteral("status") && args == QStringList{cmd, QStringLiteral("--json")}) ||
+    static const QRegularExpression url(QStringLiteral(R"(\Awss?://[A-Za-z0-9.\-\[\]:]+/device/ws\z)"));
+    static const QRegularExpression code(QStringLiteral(R"(\A[A-Za-z0-9\-]{4,32}\z)"));
+    static const QRegularExpression fingerprint(QStringLiteral(R"(\A[0-9a-f]{64}\z)"));
+    return (cmd == QStringLiteral("status") && args == QStringList{cmd, QStringLiteral("--json")}) ||
         (cmd == QStringLiteral("folders") && args.size() == 3 &&
          (args.at(1) == QStringLiteral("add") || args.at(1) == QStringLiteral("remove")) &&
          QDir::isAbsolutePath(args.at(2))) ||
         (cmd == QStringLiteral("sharing") && args.size() == 2 &&
-         (args.at(1) == QStringLiteral("on") || args.at(1) == QStringLiteral("off")));
+         (args.at(1) == QStringLiteral("on") || args.at(1) == QStringLiteral("off"))) ||
+        (cmd == QStringLiteral("pair") && args.size() == 7 && args.at(1) == QStringLiteral("--url") &&
+         url.match(args.at(2)).hasMatch() && args.at(3) == QStringLiteral("--code") &&
+         code.match(args.at(4)).hasMatch() && args.at(5) == QStringLiteral("--fingerprint") &&
+         fingerprint.match(args.at(6)).hasMatch());
+}
+
+bool Bridge::codingProviderCommand(const QStringList &args)
+{
+    const QString cmd = args.value(0);
+    const bool allowed = codingProviderArgsAllowed(args);
     const QString key = QStringLiteral("cmd:") + cmd;
     if (!allowed || m_codingProcs.contains(key))
         return false;

@@ -26,6 +26,7 @@
 #include <QRegularExpression>
 #include <QScopedValueRollback>
 #include <QTimer>
+#include <QUuid>
 
 namespace jarvis {
 
@@ -187,37 +188,60 @@ Response codingOutcome(const ActionRow &a)
 // ---------------------------------------------------------------------------
 // calls to the laptop
 
-void ControlServer::codingCall(const SessionRow &row, const QString &deviceId, const QString &tool,
-                               const QJsonObject &arguments, std::function<void(const Response &)> done)
+ControlServer::CodingCallStart ControlServer::codingCall(const SessionRow &row, const QString &deviceId,
+                                                        const QString &tool, const QJsonObject &arguments,
+                                                        std::function<void(const Response &)> done,
+                                                        std::function<void(const QString &)> awaiting)
 {
-    auto finish = std::make_shared<std::function<void(const Response &)>>(std::move(done));
-    // An immediate (or security-review deferred) answer: either a refusal or
-    // the Action that will carry the result.
-    auto handle = std::make_shared<std::function<void(const Response &)>>();
-    *handle = [this, finish](const Response &r) {
-        if (!*finish)
-            return;
-        auto once = std::exchange(*finish, nullptr);
+    // What callRemoteDevice answered: a refusal or an Action that already
+    // finished settles now; otherwise Core waits on the Action (its outcome
+    // comes through codingActionUpdated).
+    const auto settle = [this](const Response &r, CodingCallStart *start) {
         if (!r.ok) {
-            once(r);
+            start->settled = r;
             return;
         }
         const QString actionId = r.result.value(QStringLiteral("action_id")).toString();
         const auto action = actionId.isEmpty() ? std::nullopt : m_actions.get(actionId);
         if (!action) {
-            once(Response::failure(0, QStringLiteral("unavailable"), QStringLiteral("Core could not track the laptop call.")));
-            return;
-        }
-        if (action->terminal()) {
+            start->settled = Response::failure(0, QStringLiteral("unavailable"),
+                                               QStringLiteral("Core could not track the laptop call."));
+        } else if (action->terminal()) {
             m_actions.acknowledge(actionId);
-            once(codingOutcome(*action));
-            return;
+            start->settled = codingOutcome(*action);
+        } else {
+            start->actionId = actionId;
+            if (action->status == QStringLiteral("awaiting_approval"))
+                start->approvalId = action->approvalId;
         }
-        m_codingCalls.insert(actionId, once);
+    };
+    const auto wait = [this](const CodingCallStart &start, CodingWaiter waiter) {
+        if (!start.approvalId.isEmpty() && waiter.awaiting) {
+            waiter.announced = true;
+            waiter.awaiting(start.approvalId);
+        }
+        const QString actionId = start.actionId;
+        m_codingCalls.insert(actionId, std::move(waiter));
         QTimer::singleShot(kCodingCallTimeoutMs, this, [this, actionId] {
-            if (auto waiter = m_codingCalls.take(actionId))
-                waiter(Response::failure(0, QStringLiteral("timeout"), QStringLiteral("The laptop did not answer in time.")));
+            if (m_codingCalls.contains(actionId))
+                if (auto waiter = m_codingCalls.take(actionId); waiter.done)
+                    waiter.done(Response::failure(0, QStringLiteral("timeout"),
+                                                  QStringLiteral("The laptop did not answer in time.")));
         });
+    };
+    CodingWaiter waiter{std::move(done), std::move(awaiting)};
+    // A security review answers later: the same settling, then. `fired` keeps
+    // done to exactly once should both paths ever answer.
+    auto fired = std::make_shared<bool>(false);
+    const auto later = [settle, wait, waiter, fired](const Response &r) {
+        if (std::exchange(*fired, true))
+            return;
+        CodingCallStart start;
+        settle(r, &start);
+        if (start.settled)
+            waiter.done(*start.settled);
+        else
+            wait(start, waiter);
     };
     ActorScope caller(this, QStringLiteral("gateway:") + row.id);
     QScopedValueRollback<bool> flat(m_flatDeviceCall, true);
@@ -225,20 +249,38 @@ void ControlServer::codingCall(const SessionRow &row, const QString &deviceId, c
     const Response r = callRemoteDevice(row, tool,
         {{QStringLiteral("device_id"), deviceId}, {QStringLiteral("environment"), QLatin1String(kCodingEnvironment)},
          {QStringLiteral("arguments"), arguments}, {QStringLiteral("continuation"), QStringLiteral("silent")}},
-        nullptr, *handle);
-    if (!r.deferred)
-        (*handle)(r);
+        nullptr, later);
+    CodingCallStart start;
+    if (r.deferred || std::exchange(*fired, true))
+        return start; // nothing settled, no Action yet: `later` takes it from here
+    settle(r, &start);
+    if (start.settled)
+        waiter.done(*start.settled);
+    else
+        wait(start, std::move(waiter));
+    return start;
 }
 
-void ControlServer::codingActionSettled(const ActionRow &a)
+void ControlServer::codingActionUpdated(const ActionRow &a)
 {
-    if (!a.terminal() || !m_codingCalls.contains(a.id))
+    const auto it = m_codingCalls.find(a.id);
+    if (it == m_codingCalls.end())
         return;
+    if (!a.terminal()) {
+        // An Action can come to wait for the user's OK after it was created.
+        if (a.status == QStringLiteral("awaiting_approval") && !a.approvalId.isEmpty() && !it->announced &&
+            it->awaiting) {
+            it->announced = true;
+            const auto awaiting = it->awaiting;
+            awaiting(a.approvalId);
+        }
+        return;
+    }
     auto waiter = m_codingCalls.take(a.id);
     // Core consumed the outcome: it must not also wake the talker as an Action result.
     m_actions.acknowledge(a.id);
-    if (waiter)
-        waiter(codingOutcome(a));
+    if (waiter.done)
+        waiter.done(codingOutcome(a));
 }
 
 QStringList ControlServer::codingDevicesFor(const SessionRow &row)
@@ -271,17 +313,31 @@ QJsonArray ControlServer::codingInventory(const SessionRow *row)
                 ids << it.key();
         std::sort(ids.begin(), ids.end());
     }
+    // For the user's own view (no row): which laptops some bot may already
+    // code on, so Settings offers "Let bots code on <name>" instead of an
+    // Install that would only be refused. Read-only: no standing session is
+    // created for this.
+    QSet<QString> shared;
+    if (!row)
+        for (const BotRow &bot : m_team.bots(false, false))
+            if (const QString sid = m_store.standingSession(bot.id); !sid.isEmpty())
+                if (const auto standing = m_store.get(sid))
+                    for (const auto &id : codingDevicesFor(*standing))
+                        shared.insert(id);
     for (const auto &id : std::as_const(ids)) {
         const auto device = m_deviceReg.get(id);
         if (!device)
             continue;
         const auto live = m_deviceProviders.value(id);
         const auto snap = m_codingDevices.value(id);
-        out.append(QJsonObject{{QStringLiteral("device_id"), id},
-                               {QStringLiteral("name"), Redactor::redact(device->name)},
-                               {QStringLiteral("online"), !live.report.isEmpty() && hasCodingEnvironment(live.report)},
-                               {QStringLiteral("agents"), snap.agents},
-                               {QStringLiteral("sessions"), snap.sessions}});
+        QJsonObject o{{QStringLiteral("device_id"), id},
+                      {QStringLiteral("name"), Redactor::redact(device->name)},
+                      {QStringLiteral("online"), !live.report.isEmpty() && hasCodingEnvironment(live.report)},
+                      {QStringLiteral("agents"), snap.agents},
+                      {QStringLiteral("sessions"), snap.sessions}};
+        if (!row)
+            o.insert(QStringLiteral("shared"), shared.contains(id));
+        out.append(o);
     }
     return out;
 }
@@ -292,7 +348,7 @@ QJsonArray ControlServer::codingInventory(const SessionRow *row)
 Response ControlServer::codingSetupRequest(const Request &req)
 {
     // dispatchJobs already refused the engine token and the gateway: this is
-    // the user's own app (the admin desktop or a paired desktop client).
+    // the user's own app (the admin desktop, a paired desktop or the phone).
     const bool login = req.method == QStringLiteral("coding.login");
     const QString deviceId = req.params.value(QStringLiteral("device_id")).toString();
     const QString agent = req.params.value(QStringLiteral("agent")).toString();
@@ -311,82 +367,198 @@ Response ControlServer::codingSetupRequest(const Request &req)
 
     // The call goes out like every other laptop call: as a bot this laptop's
     // coding is shared with (its grant, the lending, policy and the catalog
-    // pin all still apply), from that bot's standing conversation.
-    std::optional<SessionRow> row;
-    for (const BotRow &bot : m_team.bots(false, false)) {
-        const QString sid = m_store.standingSession(bot.id);
-        if (sid.isEmpty())
-            continue;
-        if (auto candidate = m_store.get(sid); candidate && codingDevicesFor(*candidate).contains(deviceId)) {
-            row = candidate;
-            break;
-        }
-    }
+    // pin all still apply).
+    QString busyBot;
+    const auto row = codingSetupRow(deviceId, &busyBot);
+    if (!row && !busyBot.isEmpty())
+        return Response::failure(req.id, QStringLiteral("busy"),
+                                 QStringLiteral("%1 is busy right now. Try again in a moment.").arg(busyBot));
     if (!row)
         return Response::failure(req.id, QStringLiteral("not_shared"),
-                                 QStringLiteral("Bots can't code on %1 yet. Turn on coding in Cindro on %1 first.").arg(name));
-    // Device calls belong to a task. A bot that never had a turn has none yet:
-    // the user's click is the request, so it becomes that conversation's task
-    // (the same signed user intent a typed message would create).
-    if (m_actionTasks.value(row->id).isEmpty() && effectiveIntent(row->id).intentId.isEmpty()) {
-        noteIntent(row->id, QStringLiteral("%1 %2 on %3.")
-                                .arg(login ? QStringLiteral("Open the sign-in of") : QStringLiteral("Install"),
-                                     agentLabel(agent), name),
-                   QStringLiteral("user"));
-        if (const QString task = effectiveIntent(row->id).intentId; !task.isEmpty())
-            m_actionTasks.insert(row->id, task);
-    }
-
+                                 QStringLiteral("Bots can't code on %1 yet. Choose which bots may.").arg(name));
     const QString action = login ? QStringLiteral("login") : QStringLiteral("install");
-    const auto event = [this, deviceId, agent, action](const QString &state, const QString &message,
-                                                       const QString &approvalId = QString()) {
-        QJsonObject data{{QStringLiteral("device_id"), deviceId}, {QStringLiteral("agent"), agent},
-                         {QStringLiteral("action"), action}, {QStringLiteral("state"), state}};
-        if (!approvalId.isEmpty())
-            data.insert(QStringLiteral("approval_id"), approvalId);
-        if (!message.isEmpty())
-            data.insert(QStringLiteral("message"), message.left(300));
-        broadcastAdminEvent(QStringLiteral("coding.install"), data);
-    };
+    // Who pressed it: the admin app, a paired desktop or the phone.
+    m_audit.record(req.method, true, QStringLiteral("low"),
+                   QStringLiteral("%1 %2 on %3").arg(action, agentLabel(agent), deviceId), row->id);
+
+    // This click is its own small task: the signed intent the policy and the
+    // security reviewer read is fixed wording (the agent and the computer's
+    // id, never the name the laptop chose for itself), and it is not the bot's
+    // conversation task: what was there before comes back once the call ends.
+    const QString intentId = beginCodingSetupScope(*row,
+        QStringLiteral("%1 %2 on computer %3 (the user pressed %4 in Cindro's coding agents settings).")
+            .arg(login ? QStringLiteral("Open the sign-in of") : QStringLiteral("Install"), agentLabel(agent), deviceId,
+                 login ? QStringLiteral("Sign in") : QStringLiteral("Install")));
+    if (intentId.isEmpty())
+        return Response::failure(req.id, QStringLiteral("unavailable"),
+                                 QStringLiteral("Cindro couldn't start this. Try again."));
+
     // Every app shows the row as busy at once; the laptop's own install events
     // (running / done / failed) follow. Sign-in has no events of its own, so
     // Core reports when the laptop opened it.
-    event(QStringLiteral("running"), QString());
-    auto refused = std::make_shared<std::optional<Response>>();
-    auto returned = std::make_shared<bool>(false);
-    const auto waitingBefore = m_codingCalls.keys();
-    codingCall(*row, deviceId, login ? QStringLiteral("coding_login") : QStringLiteral("coding_install"),
-               {{QStringLiteral("agent"), agent}},
-               [event, login, refused, returned, name](const Response &r) {
-        if (!r.ok) {
-            event(QStringLiteral("failed"), r.errorMessage);
-            if (!*returned)
-                *refused = r; // refused before anything ran: the RPC says why, too
-            return;
-        }
-        if (login)
-            event(r.result.value(QStringLiteral("opened")).toBool() ? QStringLiteral("done") : QStringLiteral("failed"),
-                  r.result.value(QStringLiteral("opened")).toBool()
-                      ? QString()
-                      : QStringLiteral("%1 couldn't open a sign-in window.").arg(name));
-    });
-    *returned = true;
-    if (*refused)
-        return Response::failure(req.id, (*refused)->errorCode, (*refused)->errorMessage);
+    broadcastCodingInstall(deviceId, agent, action, QStringLiteral("running"), QString());
+    const QString sessionId = row->id;
+    const auto start = codingCall(*row, deviceId, login ? QStringLiteral("coding_login") : QStringLiteral("coding_install"),
+        {{QStringLiteral("agent"), agent}},
+        [this, deviceId, agent, action, login, name, sessionId, intentId](const Response &r) {
+            endCodingSetupScope(sessionId, intentId);
+            if (!r.ok) {
+                broadcastCodingInstall(deviceId, agent, action, QStringLiteral("failed"), r.errorMessage);
+                return;
+            }
+            if (login) {
+                const bool opened = r.result.value(QStringLiteral("opened")).toBool();
+                broadcastCodingInstall(deviceId, agent, action, opened ? QStringLiteral("done") : QStringLiteral("failed"),
+                                       opened ? QString() : QStringLiteral("%1 couldn't open a sign-in window.").arg(name));
+            }
+        },
+        // Policy wants the user's OK (Ask mode, no security reviewer, or the
+        // reviewer escalated, possibly after this returned): the apps show
+        // that card right on the row, not elsewhere.
+        [this, deviceId, agent, action](const QString &approvalId) {
+            broadcastCodingInstall(deviceId, agent, action, QStringLiteral("running"),
+                                   QStringLiteral("Waiting for your OK."), approvalId);
+        });
+    if (start.settled && !start.settled->ok)
+        return Response::failure(req.id, start.settled->errorCode, Redactor::redact(start.settled->errorMessage));
     QJsonObject result{{QStringLiteral("started"), true}, {QStringLiteral("device_id"), deviceId},
                        {QStringLiteral("agent"), agent}, {QStringLiteral("action"), action}};
-    // Policy may still want the user's OK (Ask mode, or no security reviewer):
-    // the apps then show that approval card right on the row, not elsewhere.
-    for (const auto &actionId : m_codingCalls.keys()) {
-        if (waitingBefore.contains(actionId))
+    if (!start.approvalId.isEmpty())
+        result.insert(QStringLiteral("approval_id"), start.approvalId);
+    return Response::success(req.id, result);
+}
+
+std::optional<SessionRow> ControlServer::codingSetupRow(const QString &deviceId, QString *busyBot)
+{
+    // Deterministic: the executive first, then the other bots oldest first
+    // (TeamStore::bots' order), the first one this laptop's coding is shared
+    // with. A bot in the middle of a turn, or already waiting on another
+    // Install, is skipped: its own task must stay its own.
+    for (const BotRow &bot : m_team.bots(false, false)) {
+        const QString sid = ensureStanding(bot.id);
+        const auto row = sid.isEmpty() ? std::nullopt : m_store.get(sid);
+        if (!row || !codingDevicesFor(*row).contains(deviceId))
             continue;
-        if (const auto a = m_actions.get(actionId); a && a->status == QStringLiteral("awaiting_approval") &&
-                                                    !a->approvalId.isEmpty()) {
-            result.insert(QStringLiteral("approval_id"), a->approvalId);
-            event(QStringLiteral("running"), QStringLiteral("Waiting for your OK."), a->approvalId);
+        const Brain *brain = m_brains.value(sid, nullptr);
+        if ((brain && brain->isBusy()) || m_codingSetupScopes.contains(sid)) {
+            if (busyBot && busyBot->isEmpty())
+                *busyBot = bot.name.isEmpty() ? bot.id : bot.name;
+            continue;
+        }
+        return row;
+    }
+    return std::nullopt;
+}
+
+QString ControlServer::beginCodingSetupScope(const SessionRow &row, const QString &text)
+{
+    const QString sid = row.id;
+    CodingSetupScope scope;
+    if (m_intents.contains(sid))
+        scope.intent = m_intents.value(sid);
+    if (m_actionTasks.contains(sid))
+        scope.task = m_actionTasks.value(sid);
+    if (m_actionObjectives.contains(sid))
+        scope.objective = m_actionObjectives.value(sid);
+    if (m_actionOrigins.contains(sid))
+        scope.origin = m_actionOrigins.value(sid);
+    if (m_actionIntent.contains(sid))
+        scope.actionIntent = m_actionIntent.value(sid);
+    // A fresh, complete scope: nothing of an older (maybe unrelated) task
+    // carries over into what the reviewer reads.
+    noteIntent(sid, text, QStringLiteral("user"), QString(), true);
+    const auto intent = effectiveIntent(sid);
+    if (intent.intentId.isEmpty() || intent.intentId == (scope.intent ? scope.intent->intentId : QString())) {
+        if (scope.intent)
+            m_intents.insert(sid, *scope.intent);
+        return {};
+    }
+    m_actionTasks.insert(sid, intent.intentId);
+    m_actionObjectives.insert(sid, intent.objective);
+    m_actionOrigins.insert(sid, intent.trigger);
+    m_actionIntent.insert(sid, intent);
+    scope.intentId = intent.intentId;
+    m_codingSetupScopes.insert(sid, scope);
+    return intent.intentId;
+}
+
+void ControlServer::endCodingSetupScope(const QString &sid, const QString &intentId)
+{
+    if (m_codingSetupScopes.value(sid).intentId != intentId)
+        return;
+    const CodingSetupScope scope = m_codingSetupScopes.take(sid);
+    // Only undo what is still ours: a turn the bot started meanwhile keeps its own task.
+    if (m_intents.value(sid).intentId == intentId) {
+        if (scope.intent)
+            m_intents.insert(sid, *scope.intent);
+        else
+            m_intents.remove(sid);
+        saveIntents();
+    }
+    if (m_actionTasks.value(sid) != intentId)
+        return;
+    const auto put = [sid](auto &hash, const auto &value) {
+        if (value)
+            hash.insert(sid, *value);
+        else
+            hash.remove(sid);
+    };
+    put(m_actionTasks, scope.task);
+    put(m_actionObjectives, scope.objective);
+    put(m_actionOrigins, scope.origin);
+    put(m_actionIntent, scope.actionIntent);
+}
+
+void ControlServer::broadcastCodingInstall(const QString &deviceId, const QString &agent, const QString &action,
+                                           const QString &state, const QString &message, const QString &approvalId)
+{
+    QJsonObject data{{QStringLiteral("device_id"), deviceId}, {QStringLiteral("agent"), agent},
+                     {QStringLiteral("state"), state}};
+    if (!action.isEmpty())
+        data.insert(QStringLiteral("action"), action);
+    if (!approvalId.isEmpty())
+        data.insert(QStringLiteral("approval_id"), approvalId);
+    // Laptop and policy text alike: redacted, one bounded line.
+    if (const QString text = line(message, 300); !text.isEmpty())
+        data.insert(QStringLiteral("message"), text);
+    broadcastAdminEvent(QStringLiteral("coding.install"), data);
+}
+
+QString ControlServer::presentCodingSetupCard(const SessionRow &row, const QString &need, const QString &deviceId,
+                                              const QString &agent)
+{
+    const auto device = deviceId.isEmpty() ? std::nullopt : m_deviceReg.get(deviceId);
+    const QString deviceName = device ? Redactor::redact(device->name).left(80) : QString();
+    const QString purpose = need == QStringLiteral("share")
+        ? QStringLiteral("Let your bots code on a computer.")
+        : need == QStringLiteral("install") ? QStringLiteral("Install %1 so bots can use it.").arg(agentLabel(agent))
+                                             : QStringLiteral("Sign in to %1 so bots can use it.").arg(agentLabel(agent));
+    // One card per need and computer, not one per retry in a loop.
+    const QString key = row.id + QLatin1Char('|') + need + QLatin1Char('|') + deviceId + QLatin1Char('|') + agent;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    bool shown = now - m_codingCardsShown.value(key, 0) < 60000;
+    if (!shown) {
+        QJsonObject card{{QStringLiteral("need"), need}, {QStringLiteral("purpose"), purpose}};
+        if (!deviceId.isEmpty()) {
+            card.insert(QStringLiteral("device_id"), deviceId);
+            card.insert(QStringLiteral("device_name"), deviceName);
+        }
+        if (!agent.isEmpty())
+            card.insert(QStringLiteral("agent"), agent);
+        shown = publishLifecycleEvent(row.id, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard,
+            {{QStringLiteral("card_id"), QUuid::createUuid().toString(QUuid::WithoutBraces)},
+             {QStringLiteral("card_type"), QStringLiteral("coding_setup")}, {QStringLiteral("card"), card}})) >= 0;
+        if (shown) {
+            m_codingCardsShown.insert(key, now);
+            m_cardPresentedThisTurn.insert(row.id);
         }
     }
-    return Response::success(req.id, result);
+    const QString where = QStringLiteral("(the same buttons are in Settings → Devices → Coding agents in this app, "
+                                         "from any computer)");
+    if (!shown)
+        return QStringLiteral("The user sets this up in Settings → Devices → Coding agents in this app, from any computer.");
+    return QStringLiteral("A coding setup card with the buttons is now in this chat %1. Tell the user in one short "
+                          "line to use it; do not list steps.").arg(where);
 }
 
 // ---------------------------------------------------------------------------
@@ -456,15 +628,11 @@ bool ControlServer::codingEventFrame(const QString &deviceId, const QJsonObject 
         if (!codingAgents().contains(agent) ||
             !QStringList{QStringLiteral("running"), QStringLiteral("done"), QStringLiteral("failed")}.contains(state))
             return true;
-        QJsonObject data{{QStringLiteral("device_id"), deviceId}, {QStringLiteral("agent"), agent},
-                         {QStringLiteral("state"), state}};
         // The provider puts the failure text (or the installed version) in
         // `detail`; `message` is the older name.
         const QJsonValue text = event.contains(QStringLiteral("message")) ? event.value(QStringLiteral("message"))
                                                                           : event.value(QStringLiteral("detail"));
-        if (text.isString() && !text.toString().trimmed().isEmpty())
-            data.insert(QStringLiteral("message"), line(text, 300));
-        broadcastAdminEvent(QStringLiteral("coding.install"), data);
+        broadcastCodingInstall(deviceId, agent, QString(), state, text.isString() ? text.toString() : QString());
         return true;
     }
 
@@ -649,8 +817,8 @@ bool ControlServer::startCodingJob(const SessionRow &row, const QJsonObject &arg
 
     const QStringList devices = codingDevicesFor(row);
     if (devices.isEmpty())
-        return fail(QStringLiteral("No laptop with coding agents is online and shared with this bot. The user turns it on "
-                                   "in the laptop's Cindro Settings (Devices → Coding agents)."));
+        return fail(QStringLiteral("No laptop with coding agents is online and shared with this bot. ") +
+                    presentCodingSetupCard(row, QStringLiteral("share"), QString(), QString()));
     QString deviceId;
     if (!wanted.isEmpty()) {
         for (const auto &id : devices) {
@@ -678,11 +846,11 @@ bool ControlServer::startCodingJob(const SessionRow &row, const QJsonObject &arg
         if (info.value(QStringLiteral("agent")).toString() != agent)
             continue;
         if (!info.value(QStringLiteral("installed")).toBool())
-            return fail(QStringLiteral("%1 is not installed on that laptop. The user can install it in the laptop's "
-                                       "Cindro Settings → Devices → Coding agents.").arg(agentLabel(agent)));
+            return fail(QStringLiteral("%1 is not installed on that laptop. ").arg(agentLabel(agent)) +
+                        presentCodingSetupCard(row, QStringLiteral("install"), deviceId, agent));
         if (info.value(QStringLiteral("signed_in")) == QJsonValue(false))
-            return fail(QStringLiteral("%1 is not signed in on that laptop. The user signs in from the laptop's "
-                                       "Cindro Settings → Devices → Coding agents.").arg(agentLabel(agent)));
+            return fail(QStringLiteral("%1 is not signed in on that laptop. ").arg(agentLabel(agent)) +
+                        presentCodingSetupCard(row, QStringLiteral("login"), deviceId, agent));
     }
     const auto device = m_deviceReg.get(deviceId);
     const QString deviceName = device ? Redactor::redact(device->name) : deviceId;

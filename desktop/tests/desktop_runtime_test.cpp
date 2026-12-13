@@ -53,6 +53,22 @@ int main(int argc, char **argv)
     qputenv("XDG_DATA_HOME", (home.path() + "/data").toUtf8());
     QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName("CindroRuntimeTest");
+
+    // Settings → Coding agents' Connect hands Core's pairing code to the local
+    // helper; only that exact command shape may run, never anything else.
+    const QString fp(64, QLatin1Char('a'));
+    REQUIRE(Bridge::codingProviderArgsAllowed({"pair", "--url", "ws://100.64.0.7:8796/device/ws", "--code", "123456",
+                                               "--fingerprint", fp}));
+    REQUIRE(Bridge::codingProviderArgsAllowed({"status", "--json"}));
+    REQUIRE(Bridge::codingProviderArgsAllowed({"sharing", "off"}));
+    REQUIRE(!Bridge::codingProviderArgsAllowed({"pair", "--url", "ws://evil/x", "--code", "1", "--fingerprint", fp}));
+    REQUIRE(!Bridge::codingProviderArgsAllowed({"pair", "--url", "ws://h:1/device/ws", "--code", "1 2",
+                                                "--fingerprint", fp}));
+    REQUIRE(!Bridge::codingProviderArgsAllowed({"pair", "--url", "ws://h:1/device/ws", "--code", "123456",
+                                                "--fingerprint", "zz"}));
+    REQUIRE(!Bridge::codingProviderArgsAllowed({"pair", "--url", "ws://h:1/device/ws", "--code", "123456",
+                                                "--fingerprint", fp, "--name", "x"}));
+    REQUIRE(!Bridge::codingProviderArgsAllowed({"serve"}));
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home.path());
 

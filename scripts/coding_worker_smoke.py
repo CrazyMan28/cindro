@@ -16,7 +16,14 @@ gateway tools drive the CLIs as job workers:
   finished session;
 - cancel_job stops the CLI on the laptop; the provider going offline marks
   the job "laptop offline" instead of failing it;
-- a model-facing catalog never offers the coding environment.
+- a model-facing catalog never offers the coding environment;
+- when a bot can't code yet (nothing shared, a CLI missing or signed out) the
+  chat gets a coding setup card with the buttons, and no tool text sends the
+  user to "the laptop's Cindro Settings";
+- Settings' Install / Sign in (coding.install / coding.login) work from the
+  desktop and the phone, never the engine token; the inline approval shows
+  with and without a security reviewer, and the laptop's own name never ends
+  up in the signed intent the reviewer reads.
 
 env -u PYTHONPATH python3 scripts/coding_worker_smoke.py --jarvisd build/daemon/jarvisd
 (needs websockets, cryptography; the repo's computer-use/ and coding-workers/ are put on sys.path)
@@ -44,7 +51,8 @@ from cindro_coding.environment import CodingEnvironment  # noqa: E402
 from cindro_coding.provider import CodingProvider  # noqa: E402
 from chat_widgets_smoke import mcp  # noqa: E402
 from onboarding_smoke import turn  # noqa: E402
-from smoke_lib import Daemon, admin_allow, control, find_jarvisd, finish, ok, wait_for  # noqa: E402
+from judge_eval import active_fixture_reviewer  # noqa: E402
+from smoke_lib import Daemon, admin_allow, approval_phone, control, find_jarvisd, finish, ok, wait_for  # noqa: E402
 import cindro_coding.environment as coding_environment  # noqa: E402
 import install_fakes  # noqa: E402
 
@@ -68,6 +76,11 @@ async def call_tool(auth, name, arguments):
     assert status == 200, reply
     result = reply["result"]
     return result["content"][0]["text"], bool(result.get("isError")), time.monotonic() - started
+
+
+def coding_cards(rpc, sid):
+    return [e["ev"] for e in rpc.session_events(sid)
+            if e.get("ev", {}).get("kind") == "chat_card" and e["ev"].get("card_type") == "coding_setup"]
 
 
 async def job(rpc, job_id):
@@ -101,7 +114,7 @@ async def setup_buttons(daemon, admin, sid, device_id, environment):
         result = await admin.call("coding.install", {"device_id": device_id, "agent": "codex"})
         ok("__error__" not in result and result.get("started") is True, "coding.install starts an install on the laptop",
            result)
-        await approve(admin, sid, result, events(start, "codex"))
+        await approve(admin, sid, result, lambda: events(start, "codex"))
         finished = await wait_for(lambda: [d for d in events(start, "codex") if d["state"] in ("done", "failed")], 20)
         ok(installs == ["codex"], "the laptop received coding_install for Codex", installs)
         ok(bool(finished) and finished[-1]["state"] == "done" and finished[-1]["device_id"] == device_id,
@@ -113,7 +126,7 @@ async def setup_buttons(daemon, admin, sid, device_id, environment):
         result = await admin.call("coding.login", {"device_id": device_id, "agent": "claude_code"})
         ok("__error__" not in result and result.get("started") is True, "coding.login starts a sign-in on the laptop",
            result)
-        await approve(admin, sid, result, events(start, "claude_code"))
+        await approve(admin, sid, result, lambda: events(start, "claude_code"))
         await wait_for(lambda: opened, 20)
         ok(len(opened) == 1 and "claude" in Path(opened[0][0]).name, "the laptop opened Claude Code's own sign-in",
            opened)
@@ -136,19 +149,70 @@ async def setup_buttons(daemon, admin, sid, device_id, environment):
         await asyncio.sleep(0.5)
         ok(installs == ["codex"] and len(opened) == 1, "nothing ran on the laptop for the engine token",
            {"installs": installs, "opened": opened})
+
     finally:
         coding_environment.install_steps = real_steps
         environment._opener = real_opener
 
 
-async def approve(admin, sid, result, seen):
-    """The user's OK on the card the Settings row shows (Ask / no reviewer)."""
+async def phone_and_reviewer(daemon, admin, sid, device_id):
+    """Last, because they change the daemon for good: a phone with approval
+    keys, and an active security reviewer (later device calls would go to it)."""
+    installs = []
+    real_steps = coding_environment.install_steps
+    coding_environment.install_steps = lambda agent: installs.append(agent) or [[sys.executable, "-c", "print(1)"]]
+
+    def events(start, agent):
+        return [e["data"] for e in admin.events[start:]
+                if e.get("event") == "coding.install" and e.get("data", {}).get("agent") == agent]
+
+    try:
+        # ---- the phone's own Install button (Android) ---------------------
+        phone = await approval_phone(daemon, admin, "coding-phone")
+        start = len(admin.events)
+        result = await phone.rpc.call("coding.install", {"device_id": device_id, "agent": "cursor"})
+        ok("__error__" not in result and result.get("started") is True, "the paired phone can press Install", result)
+        await approve(admin, sid, result, lambda: events(start, "cursor"), phone)
+        await wait_for(lambda: [d for d in events(start, "cursor") if d["state"] in ("done", "failed")], 20)
+        ok(installs == ["cursor"], "the laptop installed Cursor for the phone's click", installs)
+        audit = (await admin.call("audit.list", {"limit": 400})).get("entries", [])
+        callers = {e.get("actor") for e in audit if e.get("tool") in ("coding.install", "coding.login")}
+        ok({"admin", f"device:{phone.device_id}"} <= callers, "the audit log names who pressed Install / Sign in",
+           sorted(c for c in callers if c))
+
+        # ---- with a security reviewer: the review finishes after the reply -
+        async with active_fixture_reviewer(admin, phone) as reviewer:
+            start, looked = len(admin.events), len(reviewer.payloads)
+            result = await admin.call("coding.install", {"device_id": device_id, "agent": "claude_code"})
+            ok("__error__" not in result and result.get("started") is True,
+               "coding.install starts while the security reviewer looks", result)
+            await approve(admin, sid, result, lambda: events(start, "claude_code"), phone, timeout=30)
+            await wait_for(lambda: [d for d in events(start, "claude_code") if d["state"] in ("done", "failed")], 20)
+            ok(installs[-1] == "claude_code", "the reviewed install ran after the user's OK", installs)
+            reviewed = [json.dumps(p.get("intent", {})) for p in reviewer.payloads[looked:]]
+            ok(bool(reviewed) and all("Victus" not in i for i in reviewed) and all("Claude Code" in i for i in reviewed),
+               "the signed intent the reviewer reads names the agent, never the laptop's own name", reviewed[:1])
+        await phone.rpc.close()
+    finally:
+        coding_environment.install_steps = real_steps
+
+
+async def approve(admin, sid, result, seen, phone=None, timeout=20):
+    """The user's OK on the card the Settings row shows. Policy here always
+    asks (no reviewer = fail closed; the fixture reviewer escalates), so an
+    approval id must reach the row: in the reply, or in a coding.install
+    event once a security review finishes."""
     approval = result.get("approval_id")
     if not approval:
+        named = await wait_for(lambda: [e for e in seen() if e.get("approval_id")], timeout)
+        approval = named[0]["approval_id"] if named else ""
+    ok(bool(approval), "the approval the row must show reaches it", {"result": result, "events": seen()})
+    if not approval:
         return
-    ok(any(e.get("approval_id") == approval and e["state"] == "running" for e in seen),
-       "the running coding.install event names the approval the row shows", seen)
-    allowed = await admin_allow(admin, {"session_id": sid, "approval_id": approval})
+    named = await wait_for(lambda: [e for e in seen() if e.get("approval_id") == approval and e["state"] == "running"], 5)
+    ok(bool(named), "the running coding.install event names the approval the row shows", seen())
+    allowed = await (phone.approve(approval, session_id=sid) if phone
+                     else admin_allow(admin, {"session_id": sid, "approval_id": approval}))
     assert "__error__" not in allowed, allowed
 
 
@@ -187,8 +251,15 @@ async def run(daemon):
        {n: l for n, l in lanes.items() if l != "talker"})
     schema = next(t for t in listed["result"]["tools"] if t["name"] == "start_job")["inputSchema"]["properties"]
     ok({"agent", "repo", "mode", "device", "resume_session"} <= set(schema), "start_job takes the coding-agent fields")
+    stale = [f"{path.name}: {phrase}" for path in (ROOT / "daemon" / "src").glob("*.cpp")
+             for phrase in ("laptop's Cindro Settings", "Cindro Settings →", "Install from")
+             if phrase in path.read_text(encoding="utf-8")]
+    ok(not stale, "no tool text sends the user to the laptop's own Cindro Settings", stale)
     text, err, _ = await call_tool(auth, "list_worker_sessions", {})
-    ok("No laptop" in text, "without a laptop, list_worker_sessions says so", text)
+    ok("No laptop" in text and "Cindro Settings" not in text and "card" in text,
+       "without a laptop, list_worker_sessions says so and points to the card", text)
+    card = await wait_for(lambda: coding_cards(admin, sid), 5)
+    ok(bool(card) and card[-1]["card"].get("need") == "share", "the chat shows a coding setup card", card)
 
     # ---- the laptop: fake CLIs, a shared repo, the coding provider ----------
     laptop = Path(daemon.home, "laptop")
@@ -223,6 +294,10 @@ async def run(daemon):
         status = await until(studio, lambda d: d["state"] == "online", 15, "the provider online")
         envs = [e["id"] for e in status.get("environments", [])]
         ok("coding" in envs, "the provider reports a native coding environment", envs)
+        unshared = await admin.call("coding.agents")
+        row = next((d for d in unshared.get("devices", []) if d["device_id"] == device_id), {})
+        ok(row.get("shared") is False and "exec" in {b["id"] for b in unshared.get("bots", [])},
+           "coding.agents says the laptop isn't shared yet and lists the bots to pick", unshared)
         for method, params in [
             ("mcp.provider.approve", {"device_id": device_id, "manifest_hash": status["manifest_hash"]}),
             ("grants.set_agent", {"agent": "exec", "group": f"device.{device_id}", "mode": "y"}),
@@ -235,6 +310,7 @@ async def run(daemon):
                              lambda r: any(d["device_id"] == device_id and d["online"] and d["agents"]
                                            for d in r.get("devices", [])), 15, "the agents snapshot")
         laptop_row = next(d for d in agents["devices"] if d["device_id"] == device_id)
+        ok(laptop_row.get("shared") is True, "once lent and granted, coding.agents says it is shared", laptop_row)
         installed = {a["agent"] for a in laptop_row["agents"] if a["installed"] and a["signed_in"]}
         ok(installed == {"claude_code", "codex", "cursor"},
            "coding.agents shows Claude Code, Codex and Cursor installed and signed in on the laptop", laptop_row["agents"])
@@ -243,6 +319,29 @@ async def run(daemon):
            "list_worker_sessions lists the laptop instantly", text[:300])
 
         await setup_buttons(daemon, admin, sid, device_id, environment)
+
+        # ---- a signed-out CLI: the bot gets the card, not "go to Settings" --
+        (home / ".codex" / "auth.json").unlink()
+        environment.catalog.invalidate()
+        environment.push_agents(force=True)
+        await until(lambda: admin.call("coding.agents"), lambda r: any(
+            a["agent"] == "codex" and a["signed_in"] is False
+            for d in r.get("devices", []) if d["device_id"] == device_id for a in d["agents"]), 15, "codex signed out")
+        before = len(coding_cards(admin, sid))
+        text, err, _ = await call_tool(auth, "start_job", {"title": "x", "agent": "codex", "repo": "shop",
+                                                          "instructions": "Say hello."})
+        ok(err and "not signed in" in text and "Cindro Settings" not in text and "card" in text,
+           "a signed-out CLI points the bot to the in-chat card", text)
+        card = await wait_for(lambda: coding_cards(admin, sid)[before:], 5)
+        ok(bool(card) and card[-1]["card"] == {**card[-1]["card"], "need": "login", "device_id": device_id,
+                                                 "agent": "codex"}, "the card offers Codex's sign-in on that laptop",
+           card)
+        (home / ".codex" / "auth.json").write_text("{}")
+        environment.catalog.invalidate()
+        environment.push_agents(force=True)
+        await until(lambda: admin.call("coding.agents"), lambda r: all(
+            a["signed_in"] for d in r.get("devices", []) if d["device_id"] == device_id for a in d["agents"]),
+            15, "codex signed in again")
 
         # ---- a first start: on a hang, show where the laptop call is stuck --
         try:
@@ -382,6 +481,19 @@ async def run(daemon):
         names = {t["name"] for t in listed["result"]["tools"]}
         ok(not any("coding_" in n for n in names), "no model-facing catalog offers coding_* tools", sorted(names)[:40])
 
+        # ---- two bots may use the laptop: Install always goes through the
+        # executive (then the oldest bot), never whichever comes first by chance.
+        mine = lambda s: admin.call("action.list", {"session_id": s})  # noqa: E731
+        before = {a["action_id"] for a in (await mine(sid)).get("actions", [])}
+        before2 = {a["action_id"] for a in (await mine(second_sid)).get("actions", [])}
+        result = await admin.call("coding.install", {"device_id": device_id, "agent": "codex"})
+        new = [a for a in (await mine(sid)).get("actions", []) if a["action_id"] not in before]
+        new2 = [a for a in (await mine(second_sid)).get("actions", []) if a["action_id"] not in before2]
+        ok("__error__" not in result and new and not new2, "Install picks the executive when two bots may code there",
+           {"exec": len(new), "other": len(new2), "result": result})
+        if result.get("approval_id"):
+            await admin_allow(admin, {"session_id": sid, "approval_id": result["approval_id"], "decision": "deny"})
+
         # ---- Install through a bot that never had a turn (a fresh setup) ----
         # Only the new bot may use the laptop now; its standing conversation has
         # no task yet, so the user's click becomes that task.
@@ -400,6 +512,10 @@ async def run(daemon):
             ok(fresh == ["cursor"], "the laptop installed Cursor for that bot", fresh)
         finally:
             coding_environment.install_steps = real_steps
+
+        assert "__error__" not in await admin.call("grants.set_agent", {
+            "agent": "exec", "group": f"device.{device_id}", "mode": "y"})
+        await phone_and_reviewer(daemon, admin, sid, device_id)
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

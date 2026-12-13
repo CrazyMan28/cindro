@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import "SharingSettings.js" as Sharing
 
 // Used by both pairing and Settings so upgrades get the same sharing controls.
 ColumnLayout {
@@ -61,13 +62,14 @@ ColumnLayout {
         busy = true
         message = ""
         const urls = origins.text.trim()
-        const settings = {enabled: enabledSharing.checked, inventory: inventory.checked,
+        // Every switch comes from this panel; SharingSettings.js keeps the
+        // shape and the rules the same as the other sharing saves.
+        const settings = Sharing.sharingSettings(local, {enabled: enabledSharing.checked, inventory: inventory.checked,
             real: real.checked, origins: urls.length ? urls.split(/\s+/) : [],
             files: files.checked, office: office.checked, uploads: uploads.checked,
-            downloads: downloads.checked, terminal: terminal.checked, terminal_elevation: terminal.checked && terminalElevation.checked,
+            downloads: downloads.checked, terminal: terminal.checked, terminal_elevation: terminalElevation.checked,
             directories: folders, bots: selectedBots, rotate_key: rotateKey === true,
-            chrome_access: chromeAccess}
-        if (codingAvailable) settings.coding = coding.checked
+            chrome_access: chromeAccess, coding: coding.checked})
         bridge.windowsProviderSetup(settings)
     }
     Component.onCompleted: if (bridge.connected) refresh()
@@ -81,7 +83,7 @@ ColumnLayout {
             if (error && !Object.keys(status).length) return
             sharing.local = status
             sharing.core = status.core || sharing.core
-            sharing.codingAvailable = status.coding_available === true
+            sharing.codingAvailable = Sharing.codingAvailable(status)
             if (preserveEdits) return
             sharing.applyingState = true
             enabledSharing.checked = status.enabled === true
@@ -99,7 +101,7 @@ ColumnLayout {
             sharing.folders = status.directories || []
             // Current Core grants are authoritative after a remote revocation.
             const device = sharing.device
-            sharing.selectedBots = status.pending ? status.bots || [] : device.grants ? sharing.authorizedBots : status.bots || []
+            sharing.selectedBots = Sharing.selectedBots(status)
             sharing.loaded = true
             sharing.edited = false
             sharing.applyingState = false

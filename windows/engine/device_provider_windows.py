@@ -489,6 +489,15 @@ def _start_enrolled_provider() -> None:
 
 
 def _desktop_setup(path: Path, pending: Path, engine: Path | None, request: dict) -> dict:
+    """Every status reply says whether this engine has coding agents, the
+    not-enrolled and damaged ones too: the app offers "Let bots code on this
+    PC" before this PC ever shared anything."""
+    reply = _desktop_setup_status(path, pending, engine, request)
+    reply.setdefault("coding_available", _CODING is not None)
+    return reply
+
+
+def _desktop_setup_status(path: Path, pending: Path, engine: Path | None, request: dict) -> dict:
     """Prepare locally, register through the paired app, then acknowledge.
 
     The DPAPI identity and pending choices survive lost responses and upgrades.

@@ -189,20 +189,25 @@ Simple mode shows only `status`/messages; Detailed mode shows `args` and `output
 
 | method | params | result |
 |---|---|---|
-| `coding.agents` | – | `{"devices":[{"device_id","name","online","agents":[{"agent","label","installed","version","signed_in","install"}],"sessions":[{"id","agent","repo","state","title","mode","job_id","updated","tail":[...]}]}]}` |
+| `coding.agents` | – | `{"devices":[{"device_id","name","online","shared","agents":[{"agent","label","installed","version","signed_in","install"}],"sessions":[{"id","agent","repo","state","title","mode","job_id","updated","tail":[...]}]}],"bots":[{"id","name"}]}`. `shared` is whether any bot may code on that computer (an older Core omits it: treat as unknown, not as no); `bots` lists the user's bots for the "choose which bots may" picker. |
 | `jobs.respond` | `{"id": job_id, "allow": bool, "message"?: str}` | `{"sent": true}` — answers the open permission prompt (the job card's Allow / Deny) |
 | `jobs.message` | `{"id": job_id, "text": str}` | `{"sent": true}` — the big view's composer ("Tell Claude Code something…") |
 | `jobs.cancel` | `{"id": job_id}` | existing; also stops the CLI on the laptop |
-| `coding.install` / `coding.login` | `{"device_id", "agent"}` | `{"started": true, "approval_id"?, ...}` — Settings' Install / Sign in for any online laptop. `approval_id` is set when policy waits for the user's OK; the row shows that approval card inline. Core runs the laptop's `coding_install` / `coding_login` as a bot that laptop's coding is shared with (from its standing conversation; a bot that never had a turn gets the click as its task). Errors: `offline` ("<name> is offline. Turn on Cindro on <name>."), `not_shared`, `not_found`, `bad_request`. The user's apps only (the engine token and the gateway are refused; not on the phone socket). |
+| `coding.install` / `coding.login` | `{"device_id", "agent"}` | `{"started": true, "device_id", "agent", "action": "<action id>", "approval_id"?}` — Install / Sign in for any online, shared laptop (Settings, the in-chat coding setup card, the phone). `approval_id` is set when policy waits for the user's OK; the row shows that approval card inline. Core runs the laptop's `coding_install` / `coding_login` as a bot that laptop's coding is shared with (the executive first, else the oldest; never a bot mid-turn). The click gets its own one-off signed task with fixed words ("Install <agent> on computer <device_id> (the user pressed Install …)") — never the laptop-supplied name, never the conversation's task — and the bot's earlier task is restored when the call ends. Each call writes an audit line naming the human caller (`admin` or `device:<id>`). Errors: `offline`, `not_shared` ("Bots can't code on <name> yet. Choose which bots may."), `busy`, `not_found`, `bad_request`. The user's apps only: the desktop control socket and, deliberately, the phone socket at the `action` tier (the approval card is where the fingerprint is asked); the engine token and the gateway are refused. |
 
 ### Events
 
 - `job.changed` — as today, with the fields above.
 - `coding.changed` `{"device_id"}` — a laptop's agents or sessions changed: re-read `coding.agents`.
-- `coding.install` `{"device_id","agent","state":"running"|"done"|"failed","message"?,"action"?}` — install progress
+- `coding.install` `{"device_id","agent","state":"running"|"done"|"failed","message"?,"action"?,"approval_id"?}` — install progress
   when an install was started on the laptop through Core. `action` is `"login"` for a sign-in started with
   `coding.login` (Core reports `done` once the laptop opened it); absent or `"install"` otherwise.
-  `approval_id` names the approval card Core waits for before the laptop is called.
+  `approval_id` names the approval card Core waits for before the laptop is called; it is sent as soon as
+  the card exists, including when a security reviewer creates it later. `message` is redacted, one line.
+- `chat_card` with `card_type: "coding_setup"` `{need: "share"|"install"|"login", device_id?, device_name?, agent?, purpose}`
+  — when a bot can't start a coding job (no shared computer, the agent missing or signed out), Core puts this card
+  in the chat and tells the bot to point at it in one line. Desktop renders it as the Coding agents list narrowed
+  to that computer, with the real buttons (Let bots code / Install / Sign in).
 
 ### Installing a CLI from Settings (desktop on the laptop)
 
@@ -214,8 +219,12 @@ terminal). Every other laptop, and this PC on Windows, goes through Core (`codin
 Cindro on <name>". The page never shows terminal instructions. Afterwards it refreshes
 `coding.agents`. On Windows, when this PC's coding is not shared yet, the page shows "Let bots code on
 this PC" with the folders and bots inline (the same `windowsProviderSetup` call as WindowsSharing,
-keeping what the PC already shares). On Android the rows are read-only with the hint "Install from the
-laptop's Cindro Settings". The first-run setup offers the same rows as one optional step.
+keeping what the PC already shares; bots come from Core's grants, never pre-ticked). An unshared online
+laptop gets an inline bot picker (`devices.lend.set` + `grants.set_agent`), and Install / Sign in stay hidden
+until it is shared. Failures read "Couldn't install <agent> on <name>. Try again." with the raw text behind
+Details. On Android each row has Install / Sign in (an online, shared laptop), the approval card inline while
+Core waits, progress, and Try again with Details; an unshared laptop says to choose bots in Cindro on that
+computer. The first-run setup offers the same rows as one optional step.
 
 On Linux the same page has **Coding on this laptop**: the on/off switch and the shared folders,
 through `cindro-coding-provider status --json`, `folders add|remove <path>` and

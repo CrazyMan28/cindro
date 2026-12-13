@@ -2600,12 +2600,20 @@ worker session in between. The server never runs these CLIs.
   sessions snapshot after a provider restart fails jobs whose session stopped, with a `resume_session` hint.
 - **`coding_stop` is allowed even after the user pressed Stop in the chat** (that Stop is what asks for it).
 - **Settings' Install / Sign in never dead-ends** (`CodingAgentsList.qml`): every online laptop's rows call
-  `coding.install` / `coding.login` (`codingSetupRequest`: runs as a bot the laptop's coding is shared with, from
-  its standing conversation; no task yet → the click becomes its user intent) unless this is a Linux laptop with
-  the local `cindro-coding-provider` helper. No terminal instructions on the page (no `install.sh`). On Windows,
+  `coding.install` / `coding.login` (`codingSetupRequest`: runs as the executive, else the oldest bot the laptop is
+  shared with; never a bot mid-turn) unless this is a Linux laptop with the local `cindro-coding-provider` helper.
+  The click runs under its own one-off signed intent (`beginCodingSetupScope` / `endCodingSetupScope`): fixed
+  words + agent label + device_id, NEVER the laptop-supplied device name (it would land in a signed intent the
+  reviewer trusts), and the bot's earlier task/objective/origin is restored afterwards. The action pump only runs
+  an approved action while `effectiveIntent(sid).intentId == a.taskId`, so the scope must last until the call ends.
+  `codingCall` reports `approval_id` through its `awaiting` hook as soon as the card exists (with a security
+  reviewer that is after the RPC returned). No terminal instructions on the page (no `install.sh`). On Windows,
   this PC is the ENGINE's provider id (`windowsProviderSetup` status `device_id`), not `thisDeviceId()`, and an
-  unshared PC gets "Let bots code on this PC" inline. `platformOs` exists so `desktop/tests/test_coding_agents_list.py`
-  can test the Windows layout on Linux.
+  unshared PC gets "Let bots code on this PC" inline (`WindowsCodingSetup.qml`). The engine's not-enrolled reply
+  must carry `coding_available` (else "Set up" hides on a never-shared PC). The sharing payload is built in ONE place,
+  `SharingSettings.js`, for WindowsSharing / ComputerSetupCard / WindowsCodingSetup; bots come from Core grants,
+  never pre-ticked. A bot that can't code gets a `coding_setup` chat card instead of "go to Settings".
+  `platformOs` exists so `desktop/tests/test_coding_agents_list.py` can test the Windows layout on Linux.
 - **Dev image:** the Ubuntu `cindro-dev` image needs `libqt6sql6-sqlite`, or every DB-backed test and jarvisd
   fail with "can not load requested driver 'QSQLITE'".
 - **Verify:** `coding-workers/tests`, `job_store_test`, `scripts/coding_worker_smoke.py --jarvisd

@@ -175,6 +175,7 @@ jobs:
         run: |
           python3 -m pip install "PySide6==6.10.2" pytest
           python3 -m pytest desktop/tests/test_security_permissions.py desktop/tests/test_copy_button.py -q
+          python3 -m pytest desktop/tests/test_coding_agents_list.py -q
 
       # One chat per bot: the bot chat's worker lists, job cards, status line and Stop
       # in Simple vs Detailed, through the production QML with a stub Bridge.
