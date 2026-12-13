@@ -217,6 +217,8 @@ pub struct LinkOpts {
     pub delay: Delay,
     /// How long Core may take to answer the first ping.
     pub handshake: Duration,
+    /// How long Core may take to answer the link's own calls (subscribe, catch-up, flush).
+    pub call_timeout: Duration,
 }
 
 fn jitter() -> f64 {
@@ -241,6 +243,7 @@ impl LinkOpts {
                 Duration::from_millis(control_delay_ms(attempt, jitter()) as u64)
             }),
             handshake: Duration::from_secs(10),
+            call_timeout: Duration::from_secs(15),
         }
     }
 }

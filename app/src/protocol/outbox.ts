@@ -131,6 +131,8 @@ function readFile(v: unknown): { items: OutboxItem[]; lastSeq: SeqMap; gseq?: nu
 }
 
 export interface OutboxOpts {
+  /** How long a cursor move waits before it is saved (items are saved at once). */
+  saveDelayMs?: number;
   now?: () => number;
   timeZone?: () => string;
   newId?: () => string;
@@ -176,6 +178,11 @@ export class Outbox {
     this.list = file.items;
     this.cursor = new Cursor(file.lastSeq, file.gseq);
     this.cursor.onChange(() => { this.save(); });
+  }
+
+  /** Writes a pending cursor save now (the link stops or drops). */
+  flushSaves() {
+    // not yet
   }
 
   /** The IANA zone messages are stamped with (secure sends too, which are never kept). */

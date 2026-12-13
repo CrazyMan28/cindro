@@ -293,6 +293,40 @@ export function outboxConformance(name: string, make: (opts: { store: OutboxStor
       expect(b.s.of("session.send")).toMatchObject([{ text: "kept", request_id: queued.request_id }]);
     });
 
+    it("saves cursor moves after a wait, and close writes the pending one", async () => {
+      const saves: { last_seq?: Record<string, number> }[] = [];
+      const store: OutboxStore = { load: () => undefined, save: (f) => { saves.push(structuredClone(f) as { last_seq?: Record<string, number> }); } };
+      const { link, core, s } = await start(store);
+      link.watchSessions(["s"]);
+      const seqs: unknown[] = [];
+      link.onEvent((e) => { if (e.event === "session.event") seqs.push((e.data as { seq?: number }).seq); });
+      await link.connect();
+      await until(() => s.of("events.since").length === 1);
+      await tick(5);
+      const before = saves.length;
+      for (let seq = 1; seq <= 20; seq++) core.emit("session.event", { session_id: "s", seq, ev: { kind: "message" } });
+      await until(() => seqs.length === 20);
+      expect(saves.length).toBeLessThanOrEqual(before + 1);
+      expect(saves.filter((f) => f.last_seq?.s !== undefined).length).toBe(0);
+      link.close();
+      await until(() => saves.at(-1)?.last_seq?.s === 20);
+    });
+
+    it("a retryable refusal while connected is sent again later, with no reconnect", async () => {
+      const { link, s } = await start();
+      let n = 0;
+      s.on("session.send", () => (n++ === 0 ? { error: { code: "unavailable", message: "restarting" } } : { accepted: true }));
+      await link.connect();
+      await until(() => s.of("events.since").length === 1);
+      await tick(10);
+      await expect(link.send({ session_id: "s1", text: "later" })).resolves.toMatchObject({ status: "queued" });
+      await until(() => link.outbox().length === 0, 3000);
+      const ids = s.of("session.send").map((p) => p.request_id);
+      expect(ids).toHaveLength(2);
+      expect(ids[0]).toBe(ids[1]);
+      expect(link.state).toBe("connected");
+    });
+
     it("catches up on global events by gseq after a reconnect, and re-emits them with their gseq", async () => {
       const { link, core, s } = await start();
       s.on("events.since", (p) => (p.limit === 1

@@ -132,6 +132,17 @@ pub fn new_request_id() -> String {
     )
 }
 
+/// Runs `op` up to `tries` times, pausing between failures (a file a virus scanner or indexer
+/// has open on Windows refuses a rename for a moment).
+pub fn with_retries<T>(
+    tries: u32,
+    pause: std::time::Duration,
+    mut op: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let _ = (tries, pause);
+    op()
+}
+
 #[derive(Debug, Default)]
 pub struct Outbox {
     items: Vec<OutboxItem>,

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use cindro_sidebar_lib::link::outbox::{classify, Outbox, OutboxMessage, SendClass};
+use cindro_sidebar_lib::link::outbox::{classify, with_retries, Outbox, OutboxMessage, SendClass};
 use cindro_sidebar_lib::link::resume::{
     events_since, subscribe_params, Cursor, ReplayCounter, Verdict,
 };
@@ -348,4 +348,59 @@ fn replay_count_vectors() {
         }
         assert_eq!(json!(out), v["replayed"], "{}", v["name"]);
     }
+}
+
+#[test]
+fn an_unreadable_file_is_moved_aside_never_overwritten() {
+    for junk in ["{not json", r#"{"version":2,"items":[]}"#] {
+        let path = temp_file("aside");
+        std::fs::write(&path, junk).unwrap();
+        let mut o = Outbox::open(&path);
+        assert!(o.items().is_empty());
+        o.enqueue(msg("new"), 1, "UTC");
+        let dir = path.parent().unwrap();
+        let aside: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p != &path)
+            .collect();
+        assert_eq!(aside.len(), 1, "{junk}: {aside:?}");
+        assert!(aside[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("outbox.json.unreadable-"));
+        assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), junk);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // A readable file is never moved.
+    let path = temp_file("kept");
+    std::fs::write(&path, r#"{"version":1,"items":"x"}"#).unwrap();
+    Outbox::open(&path);
+    assert_eq!(
+        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+        1
+    );
+}
+
+#[test]
+fn a_refused_rename_is_tried_again() {
+    let pause = std::time::Duration::from_millis(1);
+    let mut calls = 0;
+    let ok = with_retries(5, pause, || {
+        calls += 1;
+        if calls < 3 {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        } else {
+            Ok(calls)
+        }
+    });
+    assert_eq!((ok.unwrap(), calls), (3, 3));
+    let mut calls = 0;
+    let err = with_retries(4, pause, || -> std::io::Result<()> {
+        calls += 1;
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    });
+    assert!(err.is_err());
+    assert_eq!(calls, 4);
 }

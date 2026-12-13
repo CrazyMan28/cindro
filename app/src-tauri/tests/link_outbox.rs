@@ -71,6 +71,8 @@ impl Core {
                                 let a = f(&method, &req["params"]);
                                 // `{"__drop": true}`: the socket dies before Core answers.
                                 if a.get("__drop").is_some() { break; }
+                                // `{"__silent": true}`: Core never answers this request.
+                                if a.get("__silent").is_some() { continue; }
                                 // `{"__before": [frames], "result": r}`: frames Core sends before
                                 // its reply (a subscribe's replay).
                                 let a = match a.get("__before").and_then(Value::as_array) {
@@ -168,6 +170,7 @@ fn opts(url: &str) -> LinkOpts {
         url: Arc::new(move || Ok(url.clone())),
         delay: Arc::new(|_| Duration::from_millis(30)),
         handshake: Duration::from_secs(2),
+        call_timeout: Duration::from_secs(15),
     }
 }
 
@@ -668,4 +671,119 @@ async fn an_old_connections_pump_never_unresumes_the_new_one() {
         .expect("send waited for a resume that had already happened")
         .unwrap();
     assert_eq!(out.status, SendStatus::Sent);
+}
+
+fn temp_outbox(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "cindro-link-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("outbox.json")
+}
+
+fn saved_seq(path: &std::path::Path, sid: &str) -> Option<i64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<Value>(&text).ok()?["last_seq"][sid].as_i64()
+}
+
+#[tokio::test]
+async fn cursor_saves_wait_and_the_last_holders_close_writes_the_pending_one() {
+    let path = temp_outbox("cursor");
+    let core = Core::start().await;
+    let rec = Arc::new(Rec::default());
+    let link = Link::with_outbox(rec.clone(), opts(&core.url), Outbox::open(&path));
+    link.watch("main", vec!["s".into()], BTreeMap::new()).await;
+    link.connect("main").await.unwrap();
+    until("the catch-up", 3000, || {
+        core.params("events.since").len() == 1
+    })
+    .await;
+    let count = || {
+        rec.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "session.event")
+            .count()
+    };
+    for seq in 1..=30 {
+        core.push(json!({"v":1,"event":"session.event","data":{"session_id":"s","seq":seq,"ev":{"kind":"message"}}}));
+    }
+    until("thirty events", 3000, || count() == 30).await;
+    // Not once per event: the file has not caught up yet...
+    assert_ne!(saved_seq(&path, "s"), Some(30));
+    // ...but it does within the save window.
+    until("the cursor save", 3000, || {
+        saved_seq(&path, "s") == Some(30)
+    })
+    .await;
+    for seq in 31..=35 {
+        core.push(json!({"v":1,"event":"session.event","data":{"session_id":"s","seq":seq,"ev":{"kind":"message"}}}));
+    }
+    until("five more", 3000, || count() == 35).await;
+    link.close("main").await;
+    assert_eq!(saved_seq(&path, "s"), Some(35));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[tokio::test]
+async fn a_retryable_refusal_while_connected_is_sent_again_later() {
+    let core = Core::start().await;
+    let link = Link::with_outbox(
+        Arc::new(Rec::default()),
+        opts(&core.url),
+        Outbox::in_memory(),
+    );
+    link.connect("main").await.unwrap();
+    until("the catch-up", 3000, || {
+        core.params("events.since").len() == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let n = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    core.answer(move |m, p| match m {
+        "session.send" if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => {
+            json!({"error": {"code": "desktop_busy", "message": "starting"}})
+        }
+        _ => default_answer()(m, p),
+    });
+    let out = link.send(msg("later"), false).await.unwrap();
+    assert_eq!(out.status, SendStatus::Queued);
+    until("the re-flush", 4000, || link.outbox_items().is_empty()).await;
+    let ids: Vec<Value> = core
+        .params("session.send")
+        .iter()
+        .map(|p| p["request_id"].clone())
+        .collect();
+    assert_eq!(ids, [json!(out.request_id), json!(out.request_id)]);
+}
+
+#[tokio::test]
+async fn a_core_that_stops_answering_times_out_and_the_message_waits() {
+    let core = Core::start().await;
+    let mut o = opts(&core.url);
+    o.call_timeout = Duration::from_millis(200);
+    let link = Link::with_outbox(Arc::new(Rec::default()), o, Outbox::in_memory());
+    link.connect("main").await.unwrap();
+    until("the catch-up", 3000, || {
+        core.params("events.since").len() == 1
+    })
+    .await;
+    core.answer(|m, p| match m {
+        "session.send" => json!({"__silent": true}),
+        _ => default_answer()(m, p),
+    });
+    for text in ["one", "two"] {
+        let out = tokio::time::timeout(Duration::from_secs(3), link.send(msg(text), false))
+            .await
+            .expect("a send never hangs on a silent Core")
+            .unwrap();
+        assert_eq!(out.status, SendStatus::Queued);
+    }
+    assert_eq!(link.outbox_items().len(), 2);
 }
