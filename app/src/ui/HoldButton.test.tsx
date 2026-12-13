@@ -65,6 +65,13 @@ describe("HoldButton", () => {
     expect(onHold).toHaveBeenCalledTimes(1);
   });
 
+  it("has a compact stop tone for the frame's STOP (F09), and the default tone otherwise", () => {
+    const { b } = setup();
+    expect(b).toHaveAttribute("data-tone", "default");
+    render(<HoldButton onHold={vi.fn()} tone="stop">Halt</HoldButton>);
+    expect(screen.getByRole("button", { name: /Halt/ })).toHaveAttribute("data-tone", "stop");
+  });
+
   it("tells the user to hold", () => {
     const { b } = setup();
     expect(b).toHaveAccessibleDescription("Hold to confirm");
