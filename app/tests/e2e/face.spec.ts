@@ -41,6 +41,28 @@ test.describe("faces", () => {
     expect(errors).toEqual([]);
   });
 
+  test("hover and press squash only a live face", async ({ page }) => {
+    const squashOf = async (reduced: boolean) => {
+      await page.emulateMedia({ reducedMotion: reduced ? "reduce" : "no-preference" });
+      await page.goto("/?gallery");
+      const face = page.getByRole("region", { name: "Face states", exact: true }).getByRole("img").first();
+      await expect(face).toHaveAttribute("data-motion", reduced ? "still" : "live");
+      const squash = face.locator('[data-layer="state"] > g').first();
+      await face.hover();
+      await page.waitForTimeout(400);
+      const hovered = await squash.evaluate((el) => getComputedStyle(el).transform);
+      await page.mouse.down();
+      await page.waitForTimeout(200);
+      const pressed = await squash.evaluate((el) => getComputedStyle(el).transform);
+      await page.mouse.up();
+      return { hovered, pressed };
+    };
+    const live = await squashOf(false);
+    expect(live.hovered).not.toBe("none");
+    expect(live.pressed).not.toBe("none");
+    expect(await squashOf(true)).toEqual({ hovered: "none", pressed: "none" });
+  });
+
   test("reduced motion: faces hold a still pose", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/?gallery");
