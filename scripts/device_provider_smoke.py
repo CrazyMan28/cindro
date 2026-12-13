@@ -1108,7 +1108,13 @@ async def run(daemon):
             dropped = await call_raw(auth, "remote__echo", invocation | {"operation_key": "smoke_operation_3"})
             assert dropped["status"] == "awaiting_approval", dropped
             assert "__error__" not in await phone.approve(dropped["approval_id"], session_id=sid)
+            # Core may send heartbeat and session-lease revoke frames at any time
+            # (a finished turn hands its leases back); the provider skips them,
+            # and so must this raw socket while it waits for the invocation.
             envelope = channel.open(await asyncio.wait_for(socket.recv(), 10))
+            while envelope.get("type") in ("heartbeat", "revoke"):
+                envelope = channel.open(await asyncio.wait_for(socket.recv(), 10))
+            assert envelope.get("type") == "invoke", {k: envelope.get(k) for k in ("type", "session_id")}
             local_report = await fixture.report()
             forged = envelope | {"signature": base64.b64encode(bytes(64)).decode()}
             try:
