@@ -4,10 +4,15 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const seen: string[] = [];
+const groups: number[] = [];
 vi.mock("motion/react", async (orig) => ({
   ...(await orig<typeof import("motion/react")>()),
   MotionConfig: ({ reducedMotion, children }: { reducedMotion: string; children: ReactNode }) => {
     seen.push(reducedMotion);
+    return children;
+  },
+  LayoutGroup: ({ children }: { children: ReactNode }) => {
+    groups.push(1);
     return children;
   },
 }));
@@ -28,6 +33,13 @@ function stubMedia(matches: boolean) {
 }
 
 describe("MotionRoot", () => {
+  it("wraps the app in one LayoutGroup for shared-element moves (ARCHITECTURE 6.2)", () => {
+    stubMedia(false);
+    groups.length = 0;
+    render(<MotionRoot><p>x</p></MotionRoot>);
+    expect(groups.length).toBeGreaterThan(0);
+  });
+
   it("full motion by default", () => {
     stubMedia(false);
     render(<MotionRoot><p>x</p></MotionRoot>);
