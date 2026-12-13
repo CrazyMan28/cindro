@@ -2,7 +2,7 @@
 # Job ids follow app/docs/ARCHITECTURE.md §12.
 #
 # Fast gates (pushes to feat/react-app, PRs that touch app/, manual runs):
-#   app-lint      eslint, stylelint, tsc -b
+#   app-lint      eslint, stylelint, tsc -b, generated tokens up to date
 #   app-unit      Vitest (unit + component projects) with the coverage floor
 #   app-e2e-fake  Playwright smoke against the built app (vite preview, production CSP)
 #   app-rust      cargo fmt --check, clippy -D warnings, cargo test (Linux and Windows)
@@ -69,6 +69,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run lint
       - run: bun run typecheck
+      - run: bun run tokens:check
 
   app-unit:
     name: app-unit
