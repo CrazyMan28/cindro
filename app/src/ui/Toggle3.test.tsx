@@ -1,0 +1,35 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { Toggle3 } from "./Toggle3";
+
+describe("Toggle3", () => {
+  it("off → asks to turn on", () => {
+    const fn = vi.fn();
+    render(<Toggle3 label="Use my real screen" value="off" onChange={fn} />);
+    const s = screen.getByRole("switch", { name: "Use my real screen" });
+    expect(s).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(s);
+    expect(fn).toHaveBeenCalledWith(true);
+  });
+
+  it("on → asks to turn off", () => {
+    const fn = vi.fn();
+    render(<Toggle3 label="Use my real screen" value="on" onChange={fn} />);
+    const s = screen.getByRole("switch", { name: "Use my real screen" });
+    expect(s).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(s);
+    expect(fn).toHaveBeenCalledWith(false);
+  });
+
+  it("third state: waiting for your fingerprint (busy, not clickable)", () => {
+    const fn = vi.fn();
+    render(<Toggle3 label="Use my real screen" value="pending" onChange={fn} />);
+    const s = screen.getByRole("switch", { name: "Use my real screen" });
+    expect(s).toHaveAttribute("aria-busy", "true");
+    expect(s).toHaveAttribute("data-state", "pending");
+    expect(s).toHaveAccessibleDescription("Waiting for your fingerprint");
+    expect(screen.getByText("Waiting for your fingerprint")).toBeVisible();
+    fireEvent.click(s);
+    expect(fn).not.toHaveBeenCalled();
+  });
+});

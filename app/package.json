@@ -26,9 +26,21 @@
     "verify": "bun run lint && bun run typecheck && bun run test:unit && bun run test:contract && bun run test:browser && bun run lint:rust && bun run test:rust && bun run verify:android"
   },
   "dependencies": {
+    "@noble/ed25519": "3.3.0",
+    "@noble/hashes": "2.5.0",
+    "@tanstack/react-query": "5.108.7",
+    "@tanstack/react-router": "1.171.0",
+    "@tanstack/react-virtual": "3.14.34",
     "@tauri-apps/api": "2.13.0",
+    "@vanilla-extract/css": "1.21.3",
+    "@vanilla-extract/vite-plugin": "5.2.6",
+    "lucide-react": "1.91.0",
+    "motion": "15.0.2",
+    "radix-ui": "1.8.4",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "zod": "4.6.7",
+    "zustand": "5.1.0"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
