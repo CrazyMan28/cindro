@@ -1656,6 +1656,7 @@ private:
         QString chatSessionId;
         QString jobTitle;
         bool transcript = false; // the chat transcript carries its card
+        QStringList options;     // the buttons as first shown, for showing it again
     };
     QHash<QString, DaemonAsk> m_daemonAsks;
     // ask_user questions from the daemon (talker or job worker): id -> {session_id,
@@ -1665,7 +1666,7 @@ private:
     void noteOpenQuestion(const QJsonObject &q);
     QVariantMap m_approvalOutcomes;
     void surfaceDaemonAsk(const QJsonObject &data, bool announce = true);
-    void emitDaemonAsk(const QString &id, const DaemonAsk &ask, QStringList options);
+    void emitDaemonAsk(const QString &id, const DaemonAsk &ask);
     QHash<QString, QVariantMap> m_actions;
     QHash<QString, QVariantMap> m_inspectedActions;
     QSet<QString> m_actionInspections;

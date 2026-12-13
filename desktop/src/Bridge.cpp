@@ -5240,6 +5240,7 @@ void Bridge::surfaceDaemonAsk(const QJsonObject &data, bool announce)
     ask.chatSessionId = data.value(QStringLiteral("chat_session_id")).toString();
     ask.jobTitle = data.value(QStringLiteral("job_title")).toString();
     ask.transcript = data.value(QStringLiteral("chat_transcript")).toBool();
+    ask.options = options;
     m_daemonAsks.insert(id, ask);
     emit approvalsChanged();
     if (!announce || ask.transcript)
@@ -5248,7 +5249,7 @@ void Bridge::surfaceDaemonAsk(const QJsonObject &data, bool announce)
     // chat surfaces it (surfaceQuestions).
     if (!ask.chatSessionId.isEmpty() && !askBelongsToChat(ask.sessionId, ask.chatSessionId, m_sessionId))
         return;
-    emitDaemonAsk(id, ask, options);
+    emitDaemonAsk(id, ask);
 }
 
 bool Bridge::askBelongsToChat(const QString &sessionId, const QString &chatSessionId, const QString &openChat)
@@ -5256,21 +5257,11 @@ bool Bridge::askBelongsToChat(const QString &sessionId, const QString &chatSessi
     return !openChat.isEmpty() && (openChat == sessionId || openChat == chatSessionId);
 }
 
-void Bridge::emitDaemonAsk(const QString &id, const DaemonAsk &ask, QStringList options)
+void Bridge::emitDaemonAsk(const QString &id, const DaemonAsk &ask)
 {
-    if (options.isEmpty()) {
-        if (!ask.labelScope.isEmpty()) {
-            for (const QJsonValue &c : QJsonObject::fromVariantMap(ask.card).value(QStringLiteral("choices")).toArray())
-                for (auto it = ask.labelScope.cbegin(); it != ask.labelScope.cend(); ++it)
-                    if (it.value() == c.toString() && !options.contains(it.key()))
-                        options << it.key();
-        }
-        if (options.isEmpty())
-            options = {ask.allowLabel, ask.denyLabel};
-    }
     // "plan" keeps the plan card (Markdown + Request Changes note); every other
     // registry ask is an "approval" card (tap Allow/Deny; no free-text approve).
-    emit agentQuestion(id, ask.question, options,
+    emit agentQuestion(id, ask.question, ask.options,
                        ask.kind == QStringLiteral("plan") ? QStringLiteral("plan") : QStringLiteral("approval"),
                        ask.jobTitle);
 }
@@ -5309,11 +5300,11 @@ void Bridge::surfaceQuestions()
     QList<QPair<QString, DaemonAsk>> asks;
     for (auto it = m_daemonAsks.cbegin(); it != m_daemonAsks.cend(); ++it)
         if (!it->transcript && !it->waitingFinger && !it->chatSessionId.isEmpty() &&
-            it->chatSessionId != it->sessionId && askBelongsToChat(QString(), it->chatSessionId, m_sessionId))
+            it->chatSessionId != it->sessionId && it->chatSessionId == m_sessionId)
             asks.append({it.key(), it.value()});
     std::sort(asks.begin(), asks.end(), [](const auto &a, const auto &b) { return a.second.at < b.second.at; });
     for (const auto &[id, ask] : std::as_const(asks))
-        emitDaemonAsk(id, ask, {});
+        emitDaemonAsk(id, ask);
 }
 
 void Bridge::answerQuestion(const QString &id, const QString &answer)

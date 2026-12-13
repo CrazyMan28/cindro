@@ -94,37 +94,62 @@ Simple mode hides workers, so an approval a worker (or a helper/subagent
 session under a chat) needs shows in the **bot's chat**, as the normal
 approval card. It does not show in a separate session the user never opens.
 
-- `registerAsk` looks up the asker (`approvalChatLink`). For an active job's
-  worker it records `chat_session_id` (the job's chat), `job_id` and `job_title`.
-  For a child session it records the top of the `parentSessionId` chain and the
-  helper's name. These fields are stored in the approval's payload, so they
-  survive a restart. They ride on `approval.requested`, `approval.list` /
-  `approval.pending`, `approval.resolved` and on the `chat_card` approval cards.
-- The card is written into the worker's transcript and also into the chat's
-  transcript, with the same `card_id` (the approval id). State updates
-  (approved, executing, completed, failed, denied, expired, cancelled) go to both.
-  Apps keep one card per `card_id`, so a reconnect or a `session.subscribe`
-  replay never shows it twice.
-- Either session may answer it. `approval.respond` accepts the worker's
-  `session_id` or its `chat_session_id` (`approvalSessionMatches`). There is
-  one approval, so the first answer resolves it everywhere and a late one gets
-  `stale`.
-- While an approval is pending, the job is `needs_input` and its question is the
-  approval's summary, so the status line reads "Needs you · <what>". The job
-  row carries `approval{approval_id, summary}` (`decorateJob`). The chat's face
-  shows `approval` (`faceStateFor` counts approvals whose `chat_session_id` is
-  the chat). When the approval resolves, the job goes back to `running`.
-  A worker's own `ask_user` question is never overwritten by an approval.
-- The worker's turn ends while it waits. The job stays `needs_input` until the
-  approval settles. The outcome (`approval.completed` with the tool's
-  output, or `approval.denied` / `failed` / `expired` / `cancelled`) is then
-  delivered to the worker once, as a Cindro Core event (`deliverJobApprovalOutcome`,
-  the same guarded prompt as `sendStructuredTurn`). The worker carries on from
-  there and finishes the job.
-- Apps: a card whose `session_id` or `chat_session_id` is the open chat shows
-  there. When the chat transcript already holds the card, apps only refresh its
-  buttons. Worker question and approval cards show "For <job title>" (plain
-  text).
+- **The link.** `registerAsk` looks up the asker (`approvalChatLink`):
+  - For an active job's worker, it records `chat_session_id` (the job's chat),
+    `job_id` and `job_title`.
+  - For a helper started by a job's worker, it records the same, so that job
+    waits too.
+  - For any other child session, it records the top of the `parentSessionId`
+    chain and the helper's name. A helper whose parent Core only guessed
+    (`agents.dispatch` without a parent) gets no link, because the guess may be
+    another bot's chat.
+  - `proxmox-op` asks are never linked, because their operator action is bound
+    to the asker's session.
+  - Titles are redacted and stripped of control and bidi characters.
+  - The fields are stored in the approval's payload. They ride on
+    `approval.requested`, `approval.list` / `approval.pending`,
+    `approval.resolved` and on the `chat_card` approval cards.
+  - The card's title names the chat's bot ("Atlas wants to …"). The job goes on
+    its own "For <job>" line.
+- **One card.** The card is written into the worker's transcript and into the
+  chat's transcript, with the same `card_id` (the approval id). State updates
+  (approved, executing, completed, failed, denied, expired, cancelled) go to
+  both. Apps keep one card per `card_id`, so a reconnect or a
+  `session.subscribe` replay never shows it twice.
+- **Who can answer.** `approval.respond` accepts the worker's `session_id` or
+  its `chat_session_id` (`approvalSessionMatches`). Any other session gets
+  `no_session`. There is one approval, so the first answer resolves it
+  everywhere and a late one gets `stale`.
+- **The job waits** (`m_jobApprovals`):
+  - While the user decides, the job is `needs_input` with a plain summary
+    ("Your OK to post message in fakeup"), so the status line reads
+    "Needs you · …". The job row carries `approval{approval_id, summary}`, and
+    the chat's face shows `approval`.
+  - Text in the chat never decides an approval. `message_job` passes the text to
+    the worker but keeps the wait. An answered `ask_user` question gives way to
+    a still-open approval, and the job goes back to `needs_input`.
+  - After the user decides, the job is `running` while Core runs the call. It
+    cannot end until the worker has the outcome: `finishJobWorkerTurn` holds it
+    while any of its approvals is open or undelivered.
+- **The outcome reaches the worker once**, as a structured Core event
+  (`approval.completed` with the tool's output, or `approval.denied` /
+  `failed` / `expired` / `cancelled`). It is delivered through
+  `sendStructuredTurn`, so it is screened data and not a user message. It
+  continues the worker's own task (`continuation: wait`) and is retried until
+  the worker can take a turn. If the worker can never take one (emergency
+  stop), the job fails with a clear error.
+- **A job that ends withdraws its approvals.** This applies to cancel, fail,
+  done and a restart (jobs never survive one). Each of its pending approvals is
+  cancelled in the store and on every app, and its card shows "cancelled".
+  After a restart the card is never restored as live.
+- **Helpers** (not job workers) get the card and the face state. When the user
+  has decided a helper's call, a talker chat hears the outcome as a
+  `helper_approval` chat event (data). Helpers have **no question path**: the
+  gateway refuses `ask_user` for them, and only talkers and job workers can ask.
+- **Apps.** A card whose `session_id` or `chat_session_id` is the open chat
+  shows there. When the chat transcript already holds the card, apps only
+  refresh its buttons. Worker question and approval cards show
+  "For <job title>" in plain text.
 
 ## Status field
 

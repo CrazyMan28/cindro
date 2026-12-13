@@ -499,10 +499,10 @@ QJsonObject ControlServer::decorateJob(const JobRow &job, QJsonObject o) const
 {
     if (!job.isCli()) {
         // Its worker waits on an approval (shown in the bot's chat).
-        for (auto it = m_jobApprovalWaits.cbegin(); it != m_jobApprovalWaits.cend() && job.active(); ++it)
-            if (m_approvalLinks.value(it.key()).value(QStringLiteral("job_id")).toString() == job.id) {
+        for (auto it = m_jobApprovals.cbegin(); it != m_jobApprovals.cend() && job.active(); ++it)
+            if (it->jobId == job.id && !it->decided) {
                 o.insert(QStringLiteral("approval"), QJsonObject{{QStringLiteral("approval_id"), it.key()},
-                                                                 {QStringLiteral("summary"), it.value()}});
+                                                                 {QStringLiteral("summary"), it->summary}});
                 break;
             }
         return o;

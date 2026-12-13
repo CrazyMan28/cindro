@@ -463,6 +463,8 @@ bool ControlServer::start()
                  {QStringLiteral("state"), QStringLiteral("failed")},
                  {QStringLiteral("error"), QStringLiteral("Cindro restarted while it ran.")}});
         }
+        // Their workers' approvals were restored above; none may come back live.
+        withdrawEndedJobApprovals();
         QTimer::singleShot(3000, this, [this] {
             for (const QString &chat : m_jobs.chatsWithPendingEvents())
                 drainTalker(chat);
@@ -5837,12 +5839,17 @@ bool ControlServer::deleteSession(const QString &sessionId, QString *err)
         setTakeOverActive(sessionId, false);
     m_injectionHeld.remove(sessionId);
     // Drop any pending take-over/injection approvals for this (now-gone) session.
+    QStringList droppedAsks;
     for (auto it = m_pendingApprovals.begin(); it != m_pendingApprovals.end();) {
-        if (it->sessionId == sessionId)
+        if (it->sessionId == sessionId) {
+            droppedAsks << it.key();
             it = m_pendingApprovals.erase(it);
-        else
+        } else {
             ++it;
+        }
     }
+    for (const QString &id : std::as_const(droppedAsks))
+        jobApprovalReleased(id); // a job no longer waits on it
     // 3) Tear down the nested agent desktop (compositor + per-session engine) and
     //    drop its port/bearer reservation — the session is gone for good.
     if (!m_workerDesktopReleasing.contains(sessionId)) m_agentDesktops.releaseSession(sessionId);
@@ -7066,8 +7073,9 @@ void ControlServer::reapResolvedApprovals()
                 announceApprovalResolved({{QStringLiteral("approval_id"), it.key()},
                     {QStringLiteral("session_id"), it->sessionId}, {QStringLiteral("decision"), ra.decision}});
             }
+            const bool outcomeSent = it->payload.contains(QStringLiteral("action_execution"));
             it = m_pendingApprovals.erase(it);
-            jobApprovalReleased(approvalId);
+            jobApprovalReleased(approvalId, outcomeSent);
             if (m_actions.byApproval(approvalId))
                 announceApprovalResolved({{QStringLiteral("approval_id"), approvalId},
                     {QStringLiteral("session_id"), ra.sessionId}, {QStringLiteral("decision"), ra.decision}});
@@ -7106,10 +7114,22 @@ QString ControlServer::registerAsk(const QString &kind, const QString &askKind,
         pa.payload.insert(QStringLiteral("binding"), binding);
     }
     // A job worker's or subagent's ask is shown and answered in the bot's chat.
-    const QJsonObject chatLink = approvalChatLink(sessionId);
-    for (auto it = chatLink.constBegin(); it != chatLink.constEnd(); ++it)
-        pa.payload.insert(it.key(), it.value());
+    // Not a proxmox-op ask: its operator action is bound to the asker's session.
+    const QJsonObject chatLink = kind == QStringLiteral("proxmox-op") ? QJsonObject{} : approvalChatLink(sessionId);
+    mergeApprovalLink(pa.payload, chatLink);
     const QString chatSid = chatLink.value(QStringLiteral("chat_session_id")).toString();
+    if (!chatSid.isEmpty()) {
+        // The card speaks for the chat's bot ("Atlas wants to ..."), with the
+        // job on its own "For <job>" line, not as "job: <title> wants to ...".
+        auto card = pa.payload.value(QStringLiteral("card")).toObject();
+        const QString title = card.value(QStringLiteral("title")).toString();
+        const auto asker = botRowOf(sessionId);
+        const auto chatBot = botRowOf(chatSid);
+        if (asker && chatBot && !asker->name.isEmpty() && title.startsWith(asker->name + QStringLiteral(" wants to "))) {
+            card.insert(QStringLiteral("title"), chatBot->name + title.mid(asker->name.size()));
+            pa.payload.insert(QStringLiteral("card"), card);
+        }
+    }
     if (managed) {
         managed->approvalId = id;
         managed->expiresAt = pa.expiresAt;
@@ -7168,8 +7188,7 @@ QString ControlServer::registerAsk(const QString &kind, const QString &askKind,
             display.insert(QStringLiteral("detail"), source.value(QStringLiteral("detail")));
         QJsonObject cardFields{{QStringLiteral("card_id"), id}, {QStringLiteral("card_type"), QStringLiteral("approval")},
                                {QStringLiteral("card"), display}};
-        for (auto it = chatLink.constBegin(); it != chatLink.constEnd(); ++it)
-            cardFields.insert(it.key(), it.value());
+        mergeApprovalLink(cardFields, chatLink);
         if (publishLifecycleEvent(sessionId, NormalizedBrainEvent(NormalizedBrainEvent::Kind::ChatCard, cardFields)) < 0) {
             m_approvalStore.resolve(id, QStringLiteral("deny"), QStringLiteral("daemon"),
                                     QStringLiteral("Could not persist the approval card."));
@@ -7209,9 +7228,7 @@ QJsonObject ControlServer::pendingAskJson(const QString &id, const PendingApprov
     if (pa.payload.value(QStringLiteral("chat_transcript")).toBool())
         o.insert(QStringLiteral("chat_transcript"), true);
     // A worker's or subagent's ask: the bot chat that shows it (and the job).
-    const QJsonObject link = approvalLinkFields(pa.payload);
-    for (auto it = link.constBegin(); it != link.constEnd(); ++it)
-        o.insert(it.key(), it.value());
+    mergeApprovalLink(o, approvalLinkFields(pa.payload));
     // E10.04: what the phone signs.
     o.insert(QStringLiteral("challenge"),
              const_cast<ControlServer *>(this)->challengeFor(id).toJson());
@@ -7330,13 +7347,13 @@ void ControlServer::announceApprovalResolved(const QJsonObject &resolved)
     QJsonObject ev = resolved;
     const QString resolvedId = ev.value(QStringLiteral("approval_id")).toString();
     QJsonObject link = m_approvalLinks.value(resolvedId);
-    if (link.isEmpty() && m_approvalStore.isOpen())
-        if (const auto row = m_approvalStore.get(resolvedId))
-            link = approvalLinkFields(row->payload);
-    for (auto it = link.constBegin(); it != link.constEnd(); ++it)
-        if (!ev.contains(it.key()))
-            ev.insert(it.key(), it.value());
-    jobApprovalReleased(resolvedId);
+    const auto stored = m_approvalStore.isOpen() ? m_approvalStore.get(resolvedId) : std::nullopt;
+    if (link.isEmpty() && stored)
+        link = approvalLinkFields(stored->payload);
+    mergeApprovalLink(ev, link, /*keepExisting=*/true);
+    // Core runs a gateway call itself and reports its outcome to the worker
+    // (deliverJobApprovalOutcome): until then the job is not done.
+    jobApprovalReleased(resolvedId, stored && stored->payload.contains(QStringLiteral("action_execution")));
     onPhoneCallApprovalResolved(ev); // a bot's call waiting for the user's OK
     if (const auto action = m_actions.byApproval(ev.value(QStringLiteral("approval_id")).toString())) {
         publishAction(*action);
@@ -7721,12 +7738,23 @@ Response ControlServer::handleApprovalCancel(const Request &req)
         (it->kind != QStringLiteral("ask") && it->kind != QStringLiteral("plan")))
         return Response::failure(req.id, QStringLiteral("not_found"),
                                  QStringLiteral("no pending ask with that id"));
+    cancelRegistryApproval(id, currentActor());
+    return Response::success(req.id);
+}
+
+// Withdraws one pending registry ask as cancelled: the store, every app, and
+// its card in each transcript that shows it.
+void ControlServer::cancelRegistryApproval(const QString &id, const QString &by)
+{
+    const auto it = m_pendingApprovals.find(id);
+    if (it == m_pendingApprovals.end())
+        return;
     ResolvedApproval ra;
     ra.decision = QStringLiteral("cancelled");
     ra.kind = it->kind;
     ra.sessionId = it->sessionId;
     ra.at = QDateTime::currentMSecsSinceEpoch();
-    ra.by = currentActor();
+    ra.by = by;
     if (m_approvalStore.isOpen())
         m_approvalStore.resolve(id, ra.decision, ra.by, QString(), ra.at);
     m_pendingApprovals.erase(it);
@@ -7739,7 +7767,6 @@ Response ControlServer::handleApprovalCancel(const Request &req)
     announceApprovalResolved(ev);
     if (const auto row = m_approvalStore.get(id); row && !row->execution.isEmpty())
         publishApprovalExecution(*row, QStringLiteral("cancelled"));
-    return Response::success(req.id);
 }
 
 Response ControlServer::handleApprovalList(const Request &req)
@@ -8931,7 +8958,9 @@ Response ControlServer::handleDevicesRevoke(const Request &req)
             if (m_approvalStore.isOpen())
                 m_approvalStore.resolve(it.key(), QStringLiteral("cancelled"),
                                         QStringLiteral("revoke:") + id);
+            const QString dropped = it.key();
             it = m_pendingApprovals.erase(it);
+            jobApprovalReleased(dropped);
         } else {
             ++it;
         }
@@ -9187,12 +9216,17 @@ Response ControlServer::handleAgentDesktopInfo(const Request &req)
 void ControlServer::reapPendingApprovals(const QString &sessionId, const QString &kind)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QStringList dropped;
     for (auto it = m_pendingApprovals.begin(); it != m_pendingApprovals.end();) {
-        if (it->expiresAt <= now || (it->sessionId == sessionId && it->kind == kind))
+        if (it->expiresAt <= now || (it->sessionId == sessionId && it->kind == kind)) {
+            dropped << it.key();
             it = m_pendingApprovals.erase(it);
-        else
+        } else {
             ++it;
+        }
     }
+    for (const QString &id : std::as_const(dropped))
+        jobApprovalReleased(id);
 }
 
 bool ControlServer::requestTakeOver(const QString &sessionId, QString *err,
@@ -10376,6 +10410,7 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
     // otherwise only auto-attach when EXACTLY ONE top-level session is running;
     // if it's ambiguous, leave parent empty (a correctly-orphaned subagent still
     // runs — better than surfacing under the wrong chat).
+    const bool parentInferred = parent.isEmpty();
     if (parent.isEmpty()) {
         QStringList runningTop;
         for (const SessionRow &s : m_store.list())
@@ -10444,6 +10479,8 @@ Response ControlServer::handleAgentsDispatch(const Request &req, bool remote)
         inheritSelfPlanMode, {}, false, {}, managed, files);
     if (sid.isEmpty())
         return Response::failure(req.id, QStringLiteral("dispatch_failed"), err);
+    if (parentInferred && !parent.isEmpty())
+        m_inferredParentSessions.insert(sid); // its approvals never land in a guessed chat
     m_routeReason.insert(sid, QStringLiteral("dispatched as a worker by its parent"));
     // E08.06: the subagent's grant = the parent's grant ∩ this task scope (tool
     // groups). A nested worker can only narrow further (∩ its parent's scope).

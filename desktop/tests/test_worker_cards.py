@@ -123,7 +123,7 @@ def _find(root, name):
     return None
 
 
-def _plain(window, item):
+def _plain(item):
     expression = QQmlExpression(QQmlEngine.contextForObject(item), item, "textFormat === Text.PlainText")
     value, _ = expression.evaluate()
     return value is True
@@ -131,8 +131,8 @@ def _plain(window, item):
 
 def _delegate(kind, text, approval_id):
     return ("ChatDelegate { objectName: \"row\"; width: 540; index: 0; kind: \"%s\"; role: \"system\"; "
-            "text: %s; callId: \"%s\"; toolName: \"\"; approvalId: \"%s\"; risk: \"\"; ok: true; "
-            "streaming: false }" % (kind, json.dumps(text), approval_id, approval_id))
+            "text: %s; callId: \"\"; toolName: \"\"; approvalId: \"%s\"; risk: \"\"; ok: true; "
+            "streaming: false }" % (kind, json.dumps(text), approval_id))
 
 
 def test_approval_card_says_which_job_it_is_for(app, tmp_path):
@@ -142,7 +142,7 @@ def test_approval_card_says_which_job_it_is_for(app, tmp_path):
     label = _find(window.rootObject(), "approvalFor")
     assert label is not None and label.isVisible()
     assert label.property("text") == "For Post the update"
-    assert _plain(window, label)  # Text.PlainText: the title is model-written
+    assert _plain(label)  # Text.PlainText: the title is model-written
     window.close()
 
 
@@ -174,7 +174,7 @@ def test_worker_question_card_says_which_job_asked(app, tmp_path):
     label = _find(window.rootObject(), "questionFor")
     assert label is not None and label.isVisible()
     assert label.property("text") == "For Pick a colour"
-    assert _plain(window, label)
+    assert _plain(label)
     window.close()
 
 

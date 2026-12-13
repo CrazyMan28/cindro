@@ -341,11 +341,11 @@ int main(int argc, char **argv)
     REQUIRE(Bridge::askBelongsToChat("chat-a", "", "chat-a"));
     REQUIRE(!Bridge::askBelongsToChat("worker-b", "chat-b", "chat-a"));
     REQUIRE(!Bridge::askBelongsToChat("", "", ""));
-    struct Surfaced { QString id, kind, title, chat; };
+    struct Surfaced { QString id, kind, title, chat; QStringList options; };
     QList<Surfaced> surfaced;
     QObject::connect(&bridge, &Bridge::agentQuestion, &bridge,
-        [&](const QString &id, const QString &, const QStringList &, const QString &kind, const QString &title) {
-            surfaced.append({id, kind, title, bridge.sessionId()});
+        [&](const QString &id, const QString &, const QStringList &options, const QString &kind, const QString &title) {
+            surfaced.append({id, kind, title, bridge.sessionId(), options});
         });
     const auto shown = [&](const QString &id, const QString &chat = {}) {
         return std::any_of(surfaced.cbegin(), surfaced.cend(), [&](const Surfaced &s) {
@@ -365,7 +365,11 @@ int main(int argc, char **argv)
     workerAsk("ask-chat-a", "worker-a", "chat-a", false);
     workerAsk("ask-chat-b", "worker-b", "chat-b", false);
     workerAsk("ask-in-transcript", "worker-a", "chat-a", true);
-    REQUIRE(until([&] { return bridge.pendingApprovals().size() >= 3; }));
+    // A card-less worker ask with its own options keeps them when it is shown later.
+    event("approval.requested", {{"approval_id", "ask-plain-b"}, {"session_id", "worker-b"}, {"kind", "mcp"},
+        {"question", "Use the shared drive?"}, {"options", QJsonArray{"Allow", "Deny", "Ask me later"}},
+        {"chat_session_id", "chat-b"}, {"job_title", "Tidy files"}, {"created_at", 3}});
+    REQUIRE(until([&] { return bridge.pendingApprovals().size() >= 4; }));
     const auto pendingAsk = [&](const QString &id) {
         for (const auto &v : bridge.pendingApprovals())
             if (v.toMap().value("id") == id)
@@ -388,6 +392,10 @@ int main(int argc, char **argv)
     bridge.openSession("chat-b");
     bridge.surfaceQuestions(); // the panel calls this after every history load
     REQUIRE(until([&] { return shown("ask-chat-b", "chat-b"); }));
+    REQUIRE(until([&] { return shown("ask-plain-b", "chat-b"); }));
+    REQUIRE(std::any_of(surfaced.cbegin(), surfaced.cend(), [](const Surfaced &s) {
+        return s.id == "ask-plain-b" && s.title == "Tidy files" &&
+               s.options == QStringList{"Allow", "Deny", "Ask me later"}; }));
     REQUIRE(!shown("ask-chat-a", "chat-b"));
     std::printf("desktop_runtime_test: PASS (%d watches, %d releases, %d captures, %d live watches)\n", watches, removes, captures, liveWatches);
     return 0;

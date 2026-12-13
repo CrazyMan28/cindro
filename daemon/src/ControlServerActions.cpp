@@ -539,7 +539,8 @@ QString ControlServer::coreEventPrompt(const QJsonArray &events)
     for (const auto &entry : events) {
         auto item = entry.toObject();
         item.remove(QStringLiteral("task_scope"));
-        for (const auto &key : {QStringLiteral("body"), QStringLiteral("result"), QStringLiteral("objective")}) {
+        for (const auto &key : {QStringLiteral("body"), QStringLiteral("result"), QStringLiteral("objective"),
+                                QStringLiteral("error")}) {
             const auto value = item.value(key);
             const auto text = value.isObject()
                 ? QString::fromUtf8(QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact)) : value.toString();
