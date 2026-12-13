@@ -96,7 +96,7 @@ describe("shared clock", () => {
     const f = fakes();
     const clock = createClock(f.env);
     const seen: string[] = [];
-    let offB = () => undefined as void;
+    let offB: () => void = () => undefined;
     clock.subscribe(() => { seen.push("a"); offB(); });
     offB = clock.subscribe(() => seen.push("b"));
     f.frame();

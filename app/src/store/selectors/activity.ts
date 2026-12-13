@@ -53,14 +53,21 @@ export function formatActivity(a: Activity, now: number): string {
   return a.since !== undefined && TIMED.has(a.kind) ? copy.timed(a.text, elapsed(now - a.since)) : a.text;
 }
 
+/** Core's executive bot: asks with no session are its (ControlServer.cpp executiveFaceState). */
+export const EXEC_BOT = "exec";
+
 export function selectActivity(st: AppState, botId: string, now: number): Activity {
   const sids = new Set(Object.entries(st.sessionBots).filter(([, b]) => b === botId).map(([s]) => s));
   const mine = (sid: string) => sids.has(sid);
+  // A job's worker runs in its own session; what it asks belongs to the job's chat's bot.
+  const workerChat = new Map<string, string>();
+  for (const j of Object.values(st.jobs)) if (typeof j.worker_session_id === "string" && j.worker_session_id) workerChat.set(j.worker_session_id, j.session_id);
+  const asksMine = (sid: string) => (sid === "" ? botId === EXEC_BOT : mine(sid) || mine(workerChat.get(sid) ?? ""));
 
   // 1. Something needs the user's OK.
-  const approval = Object.values(st.approvals).filter((a) => mine(a.session_id) && approvalLive(a, now)).sort(byTime)[0];
+  const approval = Object.values(st.approvals).filter((a) => asksMine(a.session_id) && approvalLive(a, now)).sort(byTime)[0];
   if (approval) return { kind: "needs_ok", text: approval.question };
-  const question = Object.values(st.questions).filter((q) => mine(q.session_id)).sort(byTime)[0];
+  const question = Object.values(st.questions).filter((q) => asksMine(q.session_id)).sort(byTime)[0];
   if (question) return { kind: "needs_ok", text: question.question };
   const jobs = Object.values(st.jobs).filter((j) => j.active && mine(j.session_id)).sort(byTime);
   const asking = jobs.find((j) => j.state === "needs_input");
