@@ -37,6 +37,7 @@ describe("app/design/gen_tokens.ts (the app's own token generator)", () => {
     expect(css).toContain("--needs-you: var(--terra);");
     expect(css).toContain("--dur-card: 220ms;");
     expect(css).toContain("--type-display-family: var(--font-serif);");
+    expect(css).toContain("--font-weight-bold: 700;");
   });
 
   it("--check passes on the committed files", () => {
