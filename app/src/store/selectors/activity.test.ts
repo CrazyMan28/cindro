@@ -54,8 +54,29 @@ describe("selectActivity ladder", () => {
   });
 
   it("needs-OK is never replaced by Still working", () => {
+    // 59 s of silence, still inside the approval's 60 s life (created_at 5000, expires_at 65000).
     const s = state(e(ev.approval_requested, 5_000));
-    expect(selectActivity(s, "exec", 500_000).kind).toBe("needs_ok");
+    expect(selectActivity(s, "exec", 64_000).kind).toBe("needs_ok");
+  });
+
+  // Core erases an expired ask without an event (ControlServer.cpp reapResolvedApprovals).
+  // Its life is Core's expires_at - created_at, counted from when this app heard of it.
+  it("an approval past its expiry no longer needs an OK", () => {
+    const s = state(e(ev.job_running, 5_000), e(ev.approval_requested, 5_000));
+    expect(selectActivity(s, "exec", 5_000 + 60_000).kind).toBe("needs_ok");
+    expect(selectActivity(s, "exec", 5_000 + 60_001).kind).not.toBe("needs_ok");
+  });
+
+  it("a fresh approval.pending clears a needs-OK whose approval went away unannounced", () => {
+    const s = state(e(ev.job_running, T), e(ev.approval_requested, T));
+    const repaired = ingest(s, { type: "rpc", method: "approval.pending", params: {}, result: { approvals: [], daemon_fp: "fp" }, at: T });
+    expect(selectActivity(repaired, "exec", T + 1000).kind).toBe("step");
+  });
+
+  it("a fresh jobs.list clears a needs-OK from a job that ended unannounced", () => {
+    const s = state(e(ev.job_needs_input, T));
+    const repaired = ingest(s, { type: "rpc", method: "jobs.list", params: {}, result: { jobs: [] }, at: T });
+    expect(selectActivity(repaired, "exec", T + 1000).kind).toBe("idle");
   });
 });
 

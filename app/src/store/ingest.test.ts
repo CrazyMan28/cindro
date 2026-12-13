@@ -10,6 +10,7 @@ import { createAppStore, emptyState, ingest, type AppState, type Input } from ".
 
 const e = (x: { event: string; data: unknown }, at = 10_000): Input => ({ type: "event", event: x, at });
 const run = (inputs: Input[], s: AppState = emptyState()) => inputs.reduce(ingest, s);
+const rpc = (method: string, params: unknown, result: unknown, at = 20_000): Input => ({ type: "rpc", method, params, result, at });
 const sessionEvent = (sid: string, seq: number | undefined, evBody: Record<string, unknown>, ts?: number): Input =>
   e({ event: "session.event", data: { session_id: sid, ...(seq === undefined ? {} : { seq }), ...(ts === undefined ? {} : { ts }), ev: evBody } });
 
@@ -122,9 +123,22 @@ describe("jobs slice", () => {
     expect(s.jobs.job_2?.state).toBe("queued");
   });
 
-  it("jobs.list replaces what it lists", () => {
-    const s = ingest(run([e(ev.job_running)]), { type: "rpc", method: "jobs.list", params: {}, result: { jobs: [ev.job_coding.data] }, at: 1 });
-    expect(Object.keys(s.jobs).sort()).toEqual(["job_1", "job_3"]);
+  // Core's jobs.list with no session_id is exactly activeJobs() (ControlServerJobs.cpp), so an
+  // active job it leaves out ended while this app was not listening.
+  it("jobs.list with no session lists every active job: an active job it leaves out is stale", () => {
+    const s = ingest(run([e(ev.job_running)]), rpc("jobs.list", {}, { jobs: [ev.job_coding.data] }));
+    expect(Object.keys(s.jobs).sort()).toEqual(["job_3"]);
+  });
+
+  it("jobs.list with no session keeps the ended jobs it does not cover", () => {
+    const s = ingest(run([e(ev.job_running), e(ev.job_done)]), rpc("jobs.list", {}, { jobs: [] }));
+    expect(s.jobs.job_1?.state).toBe("done");
+  });
+
+  it("a session's jobs.list replaces only that session's jobs", () => {
+    const other = { event: "job.changed", data: { ...ev.job_queued.data, id: "job_9", session_id: "s_mia" } };
+    const s = ingest(run([e(ev.job_running), e(other)]), rpc("jobs.list", { session_id: "s_exec" }, { jobs: [] }));
+    expect(Object.keys(s.jobs)).toEqual(["job_9"]);
   });
 });
 
@@ -140,6 +154,30 @@ describe("approvals and questions slices", () => {
     expect(Object.keys(s.approvals)).toEqual(["ap_1"]);
   });
 
+  // approval.list covers ask/plan/install only; approval.pending covers every kind and leaves
+  // out expired ones (ControlServer.cpp pendingApprovalsForDevices). Core erases expired asks
+  // without an event, so only approval.pending can repair the slice.
+  it("approval.list only adds: it does not cover every kind", () => {
+    const s = ingest(run([e(ev.approval_requested)]), rpc("approval.list", {}, { approvals: [] }));
+    expect(Object.keys(s.approvals)).toEqual(["ap_1"]);
+  });
+
+  it("approval.pending replaces the approvals", () => {
+    const other = { ...ev.approval_requested.data, approval_id: "ap_2", question: "Send it?" };
+    const s = ingest(run([e(ev.approval_requested)]), rpc("approval.pending", {}, { approvals: [other], daemon_fp: "fp" }));
+    expect(Object.keys(s.approvals)).toEqual(["ap_2"]);
+    expect(s.approvals.ap_2).toMatchObject({ question: "Send it?", approval_kind: "ask" });
+  });
+
+  it("question.list replaces the questions; a session's list replaces only that session's", () => {
+    const mia = { event: "question.asked", data: { ...ev.question_asked.data, question_id: "q-2", session_id: "s_mia" } };
+    const both = run([e(ev.question_asked), e(mia)]);
+    expect(Object.keys(ingest(both, rpc("question.list", {}, { questions: [] })).questions)).toEqual([]);
+    expect(Object.keys(ingest(both, rpc("question.list", { session_id: "s_exec" }, { questions: [] })).questions)).toEqual(["q-2"]);
+    const fresh = ingest(both, rpc("question.list", {}, { questions: [ev.question_asked.data] }));
+    expect(Object.keys(fresh.questions)).toEqual(["q-1"]);
+  });
+
   it("a question waits until it is resolved", () => {
     const s = run([e(ev.question_asked)]);
     expect(s.questions["q-1"]).toMatchObject({ question: "Which folder?", options: ["Downloads", "Desktop"], job_id: "job_1" });
@@ -148,6 +186,14 @@ describe("approvals and questions slices", () => {
 });
 
 describe("calls slice", () => {
+  // Core keeps live calls in memory (m_phoneCalls): a restart drops them with no event.
+  it("phone.calls.list's live calls replace the calls that are not over", () => {
+    const s = ingest(run([e(ev.call_ringing)]), rpc("phone.calls.list", {}, { live: [], recent: [], bots: [], reachable: true }));
+    expect(s.calls.c_1).toBeUndefined();
+    const again = ingest(emptyState(), rpc("phone.calls.list", {}, { live: [ev.call_active.data], recent: [], bots: [], reachable: true }));
+    expect(again.calls.c_1?.state).toBe("active");
+  });
+
   it("follows a call from ringing to ended", () => {
     expect(run([e(ev.call_ringing)]).calls.c_1?.state).toBe("ringing");
     expect(run([e(ev.call_ringing), e(ev.call_active)]).calls.c_1?.state).toBe("active");
