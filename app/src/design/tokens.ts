@@ -41,7 +41,10 @@ export const tokens = {
   "termOk": "#7fd6a2",
   "termDim": "#9c9183",
   "faceInk": "#16120d",
-  "faceLight": "#fffaf2"
+  "faceLight": "#fffaf2",
+  "faceBlush": "#ff7d9c",
+  "faceOutline": "#00000000",
+  "faceShadow": "#7a6b58"
  },
  "light": {
   "bg": "#f4efe6",
@@ -83,7 +86,10 @@ export const tokens = {
   "termOk": "#86d6a6",
   "termDim": "#a99f90",
   "faceInk": "#221d17",
-  "faceLight": "#fffaf2"
+  "faceLight": "#fffaf2",
+  "faceBlush": "#e2557a",
+  "faceOutline": "#d9cdb9",
+  "faceShadow": "#221d17"
  },
  "semantic": {
   "needsYou": "terra",
@@ -126,7 +132,8 @@ export const tokens = {
    "monospace"
   ],
   "sizeBase": 14,
-  "lineHeight": 1.5
+  "lineHeight": 1.5,
+  "weightBold": 700
  },
  "radius": {
   "r1": 8,

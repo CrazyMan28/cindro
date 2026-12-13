@@ -43,7 +43,7 @@ export const vars = createGlobalThemeContract({
     ...Object.fromEntries(Object.keys(tokens.semantic).map((k) => [`${k}Dim`, `${kebab(k)}-dim`])),
   } as { [K in keyof typeof tokens.semantic | `${keyof typeof tokens.semantic}Dim`]: string },
   bot: Object.fromEntries(tokens.botPalette.map((_, i) => [i, `bot-${String(i)}`])),
-  font: { sans: "font-sans", serif: "font-serif", mono: "font-mono", sizeBase: "font-size-base", lineHeight: "line-height" },
+  font: { sans: "font-sans", serif: "font-serif", mono: "font-mono", sizeBase: "font-size-base", lineHeight: "line-height", weightBold: "font-weight-bold" },
   radius: map(tokens.radius, (k) => `radius-${kebab(k)}`),
   space: map(tokens.space, (k) => `space-${kebab(k)}`),
   type: typeVars,

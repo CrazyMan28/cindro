@@ -42,6 +42,9 @@
   --term-dim: #9c9183;
   --face-ink: #16120d;
   --face-light: #fffaf2;
+  --face-blush: #ff7d9c;
+  --face-outline: #00000000;
+  --face-shadow: #7a6b58;
   --needs-you: var(--terra);
   --needs-you-dim: var(--terra-dim);
   --live: var(--blue);
@@ -67,6 +70,7 @@
   --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace;
   --font-size-base: 14px;
   --line-height: 1.5;
+  --font-weight-bold: 700;
   --radius-r1: 8px;
   --radius-r2: 12px;
   --radius-r3: 16px;
@@ -237,6 +241,9 @@
   --term-dim: #a99f90;
   --face-ink: #221d17;
   --face-light: #fffaf2;
+  --face-blush: #e2557a;
+  --face-outline: #d9cdb9;
+  --face-shadow: #221d17;
   --e0-bg: var(--bg);
   --e0-border: transparent;
   --e0-shadow: none;
@@ -303,6 +310,9 @@
     --term-dim: #a99f90;
     --face-ink: #221d17;
     --face-light: #fffaf2;
+    --face-blush: #e2557a;
+    --face-outline: #d9cdb9;
+    --face-shadow: #221d17;
     --e0-bg: var(--bg);
     --e0-border: transparent;
     --e0-shadow: none;
