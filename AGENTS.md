@@ -136,6 +136,11 @@ the build order (milestones → epics → issues) is [`docs/redesign/IMPLEMENTAT
 
 - Run **all** Python/builds with `env -u PYTHONPATH` — a user `PYTHONPATH` leaks system PIL and breaks
   the venv.
+- In `linux-ci.yml`, a smoke that starts a scoped worker or a sandboxed hook (bubblewrap) runs as
+  `runuser -u cindro-test -- env -u PYTHONPATH python3 …`, never as container root. Root there has no
+  CAP_SYS_ADMIN, so `PluginSandbox::bwrapAvailable()` fails. A worker then fails closed with
+  "bubblewrap is required to launch a scoped server worker" and never asks for approval. A hook is
+  skipped: "no hook sandbox available".
 - **Never** broad-kill `foot` / `sway` / `kwin` / a running `cindro-sidebar`/`jarvisd`. Stop by
   PID or systemd unit only.
 - Secrets live in `~/.config/jarvis/` (0600) — `admin/admin_token` (dir 0700), `control_token`
