@@ -213,6 +213,8 @@ void CodexAppServerBrain::processStopped(const QString &error)
             emit accountResult(method, QJsonObject(), error);
     for (const auto &request : queued)
         emit accountResult(request.first, QJsonObject(), error);
+    if (m_accountOnly)
+        emit appServerStopped(error);
     if (m_busy) {
         emit event(sessionId(), NormalizedBrainEvent::error(error));
         finishTurn();

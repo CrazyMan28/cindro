@@ -140,6 +140,9 @@ jobs:
           # A talker sees attached images (desktop and phone) and hands them only to a
           # job started in reply to that message (fake claude + codex).
           runuser -u cindro-test -- env -u PYTHONPATH python3 scripts/talker_image_smoke.py --jarvisd build/daemon/jarvisd
+          # F1: ChatGPT sign-in hands every client the device code Codex still
+          # polls for (fake app-server that cancels on a second login, like codex-cli).
+          python3 scripts/chatgpt_device_code_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/local_provider_host_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/reminder_smoke.py --jarvisd build/daemon/jarvisd
           python3 scripts/video_review_smoke.py --jarvisd build/daemon/jarvisd

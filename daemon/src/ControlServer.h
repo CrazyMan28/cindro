@@ -2398,6 +2398,14 @@ private:
     CodexAppServerBrain *chatgptAccount();
     CodexAppServerBrain *m_chatgptAccount = nullptr;
     QHash<QString, QList<ReplyCtx>> m_chatgptPending;
+    // F1: ONE ChatGPT sign-in at a time. Every account/login/start makes Codex
+    // ask for a new device code and drop the login it was polling for, so the
+    // code another click, page or phone already shows would never complete.
+    // While a code is live every client gets that same code.
+    QJsonObject m_chatgptLogin;     // live device-code login (+ expiresAt), or {}
+    QString m_chatgptLoginStarting; // login type of the account/login/start in flight
+    bool chatgptLoginLive() const;
+    void endChatgptLogin(const QString &loginId, const QString &error);
     // In-app Claude Code sign-in on a Core server: claude-guard --login-session
     // runs `claude setup-token` on a PTY; the URL and the resulting token are
     // read from its output (the token is stored by the guard, never kept).

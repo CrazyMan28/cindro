@@ -27,6 +27,7 @@
 #include <QRegularExpression>
 #include <QUuid>
 #include <memory>
+#include <utility>
 
 namespace jarvis {
 
@@ -225,6 +226,23 @@ CodexAppServerBrain *ControlServer::chatgptAccount()
                     return;
                 }
                 auto &q = m_chatgptPending[method];
+                if (method == QStringLiteral("account/login/start")) {
+                    // One start is in flight at a time: everyone who asked
+                    // meanwhile gets the same code.
+                    const QList<ReplyCtx> waiters = std::exchange(q, {});
+                    m_chatgptLoginStarting.clear();
+                    QJsonObject out = result;
+                    if (error.isEmpty() && str(result, "type") == QStringLiteral("chatgptDeviceCode")
+                        && !str(result, "loginId").isEmpty() && !str(result, "userCode").isEmpty()) {
+                        // Codex polls for the code for 15 minutes (device_code_auth.rs).
+                        out.insert(QStringLiteral("expiresAt"), QDateTime::currentMSecsSinceEpoch() + 15 * 60 * 1000);
+                        m_chatgptLogin = out;
+                    }
+                    for (const ReplyCtx &rc : waiters)
+                        completeDeferred(rc, error.isEmpty() ? Response::success(rc.req.id, out)
+                                                             : Response::failure(rc.req.id, QStringLiteral("chatgpt"), error));
+                    return;
+                }
                 if (q.isEmpty())
                     return;
                 const ReplyCtx rc = q.takeFirst();
@@ -245,6 +263,8 @@ CodexAppServerBrain *ControlServer::chatgptAccount()
             [this](const QString &method, const QJsonObject &params) {
                 if (method == QStringLiteral("account/login/completed")) {
                     const bool okLogin = params.value(QStringLiteral("success")).toBool();
+                    if (str(params, "loginId") == str(m_chatgptLogin, "loginId"))
+                        m_chatgptLogin = QJsonObject();
                     broadcastAdminEvent(QStringLiteral("auth.chatgpt.login"), params);
                     m_audit.record(QStringLiteral("auth.chatgpt.login"), okLogin, QStringLiteral("medium"),
                                    okLogin ? QStringLiteral("signed in with ChatGPT") : params.value(QStringLiteral("error")).toString());
@@ -256,8 +276,32 @@ CodexAppServerBrain *ControlServer::chatgptAccount()
                     broadcastAdminEvent(QStringLiteral("usage.chatgpt.limits"), params);
                 }
             });
+    connect(m_chatgptAccount, &CodexAppServerBrain::appServerStopped, this, [this](const QString &) {
+        // Codex polled for the live code; nothing does now. Tell every client
+        // to drop it so nobody types a code that can never sign them in.
+        endChatgptLogin(str(m_chatgptLogin, "loginId"),
+                        QStringLiteral("ChatGPT sign-in stopped because Codex exited. Start it again for a new code."));
+    });
     connect(m_chatgptAccount, &QObject::destroyed, this, [this] { m_chatgptAccount = nullptr; });
     return m_chatgptAccount;
+}
+
+bool ControlServer::chatgptLoginLive() const
+{
+    // Hand out a code only while Codex still has over a minute to poll for it.
+    return !str(m_chatgptLogin, "userCode").isEmpty()
+        && QDateTime::currentMSecsSinceEpoch() < qint64(m_chatgptLogin.value(QStringLiteral("expiresAt")).toDouble()) - 60 * 1000;
+}
+
+void ControlServer::endChatgptLogin(const QString &loginId, const QString &error)
+{
+    if (loginId.isEmpty() || loginId != str(m_chatgptLogin, "loginId"))
+        return;
+    m_chatgptLogin = QJsonObject();
+    broadcastAdminEvent(QStringLiteral("auth.chatgpt.login"),
+                        QJsonObject{{QStringLiteral("loginId"), loginId}, {QStringLiteral("success"), false},
+                                    {QStringLiteral("error"), error}});
+    m_audit.record(QStringLiteral("auth.chatgpt.login"), false, QStringLiteral("medium"), error);
 }
 
 void ControlServer::initIntel()
@@ -934,14 +978,29 @@ Response ControlServer::dispatchIntel(const Request &req)
             // device code by default: cindro-core is headless, the code is
             // entered on any device (enable it in ChatGPT security settings).
             method = QStringLiteral("account/login/start");
-            params = p.value(QStringLiteral("device")).toBool(true)
-                         ? QJsonObject{{QStringLiteral("type"), QStringLiteral("chatgptDeviceCode")}}
-                         : QJsonObject{{QStringLiteral("type"), QStringLiteral("chatgpt")}};
+            const QString type = p.value(QStringLiteral("device")).toBool(true) ? QStringLiteral("chatgptDeviceCode")
+                                                                                  : QStringLiteral("chatgpt");
+            params = QJsonObject{{QStringLiteral("type"), type}};
+            // F1: a new start would make Codex drop the code a client already
+            // shows (double click, the other page, the phone). Hand out the
+            // live code, or join the start that is already in flight.
+            if (type == QStringLiteral("chatgptDeviceCode") && chatgptLoginLive())
+                return ok(m_chatgptLogin);
+            if (!m_chatgptLoginStarting.isEmpty()) {
+                if (m_chatgptLoginStarting != type)
+                    return fail(QStringLiteral("busy"), QStringLiteral("A ChatGPT sign-in is already starting."));
+                m_chatgptPending[method].append(m_replyCtx);
+                return Response::deferredReply(req.id);
+            }
+            m_chatgptLoginStarting = type;
         } else if (m == QStringLiteral("auth.chatgpt.cancel")) {
             method = QStringLiteral("account/login/cancel");
             params = QJsonObject{{QStringLiteral("loginId"), p.value(QStringLiteral("login_id")).toString()}};
+            if (str(params, "loginId") == str(m_chatgptLogin, "loginId"))
+                m_chatgptLogin = QJsonObject(); // the next sign-in asks for a fresh code
         } else if (m == QStringLiteral("auth.chatgpt.logout")) {
             method = QStringLiteral("account/logout");
+            m_chatgptLogin = QJsonObject(); // Codex cancels the active login on logout
         } else if (m == QStringLiteral("auth.chatgpt.limits")) {
             method = QStringLiteral("account/rateLimits/read");
         } else {

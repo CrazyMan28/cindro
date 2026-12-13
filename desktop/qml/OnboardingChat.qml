@@ -4,6 +4,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import "WidgetState.js" as WidgetState
 import "Configuration.js" as Configuration
+import "ModelSettings.js" as Models
 
 Rectangle {
     id: setup
@@ -151,7 +152,10 @@ Rectangle {
                 setup.call("get")
                 bridge.teamCall("bots.list", {})
                 if (!setup.reviewing) bridge.onboardingHistory(setup.lastSeq)
-            } else setup.waiting = false
+            } else {
+                setup.waiting = false
+                setup.login = ({}) // a restarted daemon is no longer polling for this code
+            }
         }
         function onOnboardingState(incoming, error) {
             if (error) { setup.errorText = error; setup.waiting = false; return }
@@ -189,8 +193,12 @@ Rectangle {
         function onVoiceCloneResult(ok, error) { setup.voiceError = ok ? "" : error }
         function onIntelResult(method, result, error) {
             if (method === "auth.chatgpt.login") {
-                if (error) setup.errorText = error
-                else setup.login = result
+                // Show only a code Codex still polls for (Models.chatgptLogin).
+                const shown = setup.login
+                const next = Models.chatgptLogin(shown, result, error)
+                setup.login = next
+                if (!next.userCode && next !== shown && (error || result.error))
+                    setup.errorText = error || result.error
             }
         }
     }

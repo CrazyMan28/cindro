@@ -101,9 +101,12 @@ Item {
                     } else page.chatgptLimits = ({})
                 }
             } else if (method === "auth.chatgpt.login") {
-                if (result.userCode) page.login = result
-                else {
-                    page.error = error || result.error || ""
+                // Show only a code Codex still polls for (Models.chatgptLogin).
+                const shown = page.login
+                const next = Models.chatgptLogin(shown, result, error)
+                page.login = next
+                if (!next.userCode) {
+                    if (next !== shown) page.error = error || result.error || ""
                     if (!error) page.refreshAccount()
                 }
             } else if (method === "auth.claude.login" || method === "auth.claude.status" || method === "auth.claude.code"
