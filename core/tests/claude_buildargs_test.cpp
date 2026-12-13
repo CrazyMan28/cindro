@@ -409,6 +409,44 @@ int main()
         QDir(base).removeRecursively();
     }
 
+    // Case: the provider "test" one-shot (ControlServer::runProfileTest). Its prompt IS
+    // a trailing positional, so no flag before it may be variadic. A bare `--tools ""`
+    // is variadic: with no --model after it, the CLI read the prompt as a second
+    // --tools value and refused to run ("... was read as a value of --tools").
+    {
+        const QString testPrompt = QStringLiteral("Reply with exactly: OK");
+        for (const QString &model : {QString(), QStringLiteral("sonnet")}) {
+            const QStringList args = ClaudeBrain::profileTestArgs(model, testPrompt);
+            std::fprintf(stderr, "profile args (model '%s'):", qPrintable(model));
+            for (const QString &a : args)
+                std::fprintf(stderr, " [%s]", qPrintable(a));
+            std::fprintf(stderr, "\n");
+            check(!args.isEmpty() && args.last() == testPrompt,
+                  "profile test: the prompt is the last argument");
+            check(args.count(testPrompt) == 1, "profile test: the prompt appears once");
+            check(args.contains(QStringLiteral("--tools=")),
+                  "profile test: no tools, in the one-token --tools= form");
+            check(!args.contains(QStringLiteral("--tools")),
+                  "profile test: no bare variadic --tools that would swallow the prompt");
+            check(!args.contains(QString()), "profile test: no empty argument");
+            check(args.contains(QStringLiteral("-p")) &&
+                      args.contains(QStringLiteral("--strict-mcp-config")),
+                  "profile test: print mode with no MCP servers");
+            check(model.isEmpty() ? !args.join(QLatin1Char('\n')).contains(QStringLiteral("--model"))
+                                  : args.contains(QStringLiteral("--model=") + model),
+                  "profile test: --model only when one is set, in the one-token --model= form");
+            check(args.contains(QStringLiteral("--mcp-config={\"mcpServers\":{}}")),
+                  "profile test: no MCP servers, in the one-token --mcp-config= form (it is variadic too)");
+            // Every argument before the prompt is a flag in one token, so no
+            // flag (variadic or not) can ever take the prompt as its value,
+            // whatever order the flags end up in.
+            bool allOneToken = true;
+            for (int i = 0; i + 1 < args.size(); ++i)
+                allOneToken = allOneToken && args.at(i).startsWith(QLatin1Char('-'));
+            check(allOneToken, "profile test: every argument before the prompt is a one-token flag");
+        }
+    }
+
     if (g_failures) {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);
         return 1;

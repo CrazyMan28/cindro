@@ -112,6 +112,13 @@ public:
     // carries only a path — see writeSystemPromptFile().
     QStringList buildArgs(const QString &prompt, const QStringList &images = {});
 
+    // argv for the Models page's "test this provider" one-shot: print mode, no MCP
+    // servers, no tools, optional --model, then the prompt as the last argument.
+    // Every flag before the prompt is ONE token (`--flag` or `--flag=value`).
+    // --tools and --mcp-config are variadic, so in the two-token form they would
+    // read the prompt as another value; one-token flags can't, in any order.
+    static QStringList profileTestArgs(const QString &model, const QString &prompt);
+
     // What send() writes to the CLI's stdin for this turn. Normally the prompt
     // text. A conversation-only brain has no Read tool, so its attached images
     // travel inside the turn instead: one stream-json user message with a text
