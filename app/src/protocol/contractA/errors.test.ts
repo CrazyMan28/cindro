@@ -42,4 +42,38 @@ describe("error table (FEATURES X3)", () => {
     expect(t.copy.title).toBe("Cindro Core didn't answer");
     expect(new OfflineError().copy.title).toBe("Connect to Cindro Core first");
   });
+
+  it("every code, the link's own included, offers one action", () => {
+    for (const code of [...KNOWN_CODES, "timeout", "offline", "no_token", "no_admin_key", "unknown"]) {
+      expect(errorCopy(code).fix, code).toBeDefined();
+    }
+    expect(errorCopy("locked_out").fix?.action).toBe("retry");
+    expect(errorCopy("in_progress").fix?.action).toBe("retry");
+    expect(errorCopy("not_found").fix?.action).toBe("go_back");
+    expect(errorCopy("no_session").fix?.action).toBe("go_back");
+    expect(errorCopy("bad_request").fix?.action).toBe("go_back");
+    expect(errorCopy("channel_not_allowed").fix?.action).toBe("open_settings");
+  });
+
+  it("a refused or missing admin key says so and offers Repair", () => {
+    expect(errorCopy("no_token")).toMatchObject({ fix: { label: "Repair", action: "repair_admin_key" } });
+    expect(errorCopy("no_admin_key")).toMatchObject({ fix: { label: "Repair", action: "repair_admin_key" } });
+    expect(errorCopy("no_token").title).not.toBe(errorCopy("unknown").title);
+    expect(errorCopy("no_admin_key").title).not.toBe(errorCopy("unknown").title);
+  });
+
+  it("forbidden depends on the role: the admin repairs its key, a client device cannot", () => {
+    expect(errorCopy("forbidden")).toEqual({ title: "This app needs Cindro's admin key", fix: { label: "Repair", action: "repair_admin_key" } });
+    expect(errorCopy("forbidden", { role: "admin" })).toEqual(errorCopy("forbidden"));
+    const client = errorCopy("forbidden", { role: "client" });
+    expect(client.title).toBe("This device can't do that");
+    expect(client.fix?.action).not.toBe("repair_admin_key");
+  });
+
+  it("an older Core reads as ARCHITECTURE §11 says", () => {
+    expect(errorCopy("unknown_method")).toEqual({
+      title: "This app is newer than your Cindro Core",
+      fix: { label: "Update Cindro Core", action: "update_core" },
+    });
+  });
 });
