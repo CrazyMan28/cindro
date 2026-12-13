@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import ev from "../../../tests/vectors/events.json";
 import { emptyState, ingest, type AppState, type Input } from "../ingest";
-import { makeActivitySelector, selectActivity, STILL_WORKING_MS } from "./activity";
+import { formatActivity, makeActivitySelector, selectActivity, STILL_WORKING_MS } from "./activity";
 
 const e = (x: { event: string; data: unknown }, at = 10_000): Input => ({ type: "event", event: x, at });
 const se = (seq: number | undefined, body: Record<string, unknown>, ts: number): Input =>
@@ -20,9 +20,10 @@ describe("selectActivity ladder", () => {
     ["nothing known is idle", [], { kind: "idle" }],
     ["a finished turn is done", [se(1, { kind: "turn_started" }, T), se(2, { kind: "final" }, T)], { kind: "done" }],
     ["a turn that is thinking", [se(1, { kind: "turn_started" }, T), se(2, { kind: "thinking", text: "hmm" }, T)], { kind: "thinking", text: "Thinking" }],
-    ["a tool call shows its plain status", [se(1, { kind: "turn_started" }, T), se(2, { kind: "tool_call", name: "files.list", status: "Looking at your files" }, T)], { kind: "thinking", text: "Looking at your files" }],
-    ["a queued job shows its title", [e(ev.job_queued, T)], { kind: "starting", text: "Book the dentist" }],
-    ["a running worker shows its step", [e(ev.job_queued, T), e(ev.job_running, T)], { kind: "step", text: "Sorting 40 files" }],
+    ["a tool call is still thinking: Core sends no plain phrase for it", [se(1, { kind: "turn_started" }, T), se(2, { kind: "tool_call", call_id: "c", name: "files.list", args: {} }, T)], { kind: "thinking", text: "Thinking" }],
+    ["a start_job call is starting, with the job's title", [se(1, { kind: "turn_started" }, T), se(2, { kind: "tool_call", call_id: "c", name: "start_job", args: { title: "Investigate the build" } }, T)], { kind: "starting", text: "Starting", title: "Investigate the build", since: T }],
+    ["a queued job is starting, with its title", [e(ev.job_queued, T)], { kind: "starting", text: "Starting", title: "Book the dentist", since: T }],
+    ["a running worker shows its step", [e(ev.job_queued, T), e(ev.job_running, T)], { kind: "step", text: "Sorting 40 files", since: T }],
     ["a coding job beats a worker step", [e(ev.job_running, T), e(ev.job_coding, T)], { kind: "coding", text: "Editing auth.ts" }],
     ["a call beats work", [e(ev.job_coding, T), e(ev.call_active, T)], { kind: "call" }],
     ["a ringing call counts", [e(ev.call_ringing, T)], { kind: "call" }],
@@ -47,10 +48,29 @@ describe("selectActivity ladder", () => {
     expect(selectActivity(s, "exec", 46_000)).toEqual({ kind: "still_working", text: "Still working · 0:45", since: 1_000 });
   });
 
-  it("a silent worker step also turns into Still working, timed from its start", () => {
-    const s = state(e(ev.job_running));
-    expect(selectActivity(s, "exec", 1_000 + 31_000).kind).toBe("step");
-    expect(selectActivity(s, "exec", 950 + 95_000)).toMatchObject({ kind: "still_working", text: "Still working · 1:35" });
+  it("a silent worker step also turns into Still working, timed from when this app heard it start", () => {
+    const s = state(e(ev.job_running, T));
+    expect(selectActivity(s, "exec", T + STILL_WORKING_MS - 1).kind).toBe("step");
+    expect(selectActivity(s, "exec", T + 95_000)).toMatchObject({ kind: "still_working", text: "Still working · 1:35", since: T });
+  });
+
+  it("a step update keeps the timer running from the step's start", () => {
+    const later = { event: "job.changed", data: { ...ev.job_running.data, status: "Sorting 20 files" } };
+    const s = state(e(ev.job_running, T), e(later, T + 20_000));
+    expect(selectActivity(s, "exec", T + 40_000)).toMatchObject({ kind: "step", text: "Sorting 20 files", since: T });
+    expect(formatActivity(selectActivity(s, "exec", T + 40_000), T + 40_000)).toBe("Sorting 20 files · 0:40");
+  });
+
+  it("Core's clock never decides silence: a Core 60 s behind still reads as fresh work", () => {
+    const skewed: Input = { type: "event", event: { event: "session.event", data: { session_id: "s_exec", seq: 1, ts: 940_000, ev: { kind: "turn_started" } } }, at: 1_000_000 };
+    expect(selectActivity(state(skewed), "exec", 1_001_000)).toMatchObject({ kind: "thinking", since: 1_000_000 });
+  });
+
+  it("formats the line with the time since the work started (DESIGN 10.5)", () => {
+    const s = state(se(1, { kind: "turn_started" }, T), se(2, { kind: "tool_call", call_id: "c", name: "start_job", args: { title: "Investigate the build" } }, T));
+    expect(formatActivity(selectActivity(s, "exec", T + 1_000), T + 1_000)).toBe("Starting · 0:01");
+    expect(formatActivity({ kind: "idle", text: "" }, T)).toBe("");
+    expect(formatActivity({ kind: "still_working", text: "Still working · 0:45", since: 0 }, 45_000)).toBe("Still working · 0:45");
   });
 
   it("needs-OK is never replaced by Still working", () => {

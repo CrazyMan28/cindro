@@ -11,8 +11,8 @@ import { createAppStore, emptyState, ingest, type AppState, type Input } from ".
 const e = (x: { event: string; data: unknown }, at = 10_000): Input => ({ type: "event", event: x, at });
 const run = (inputs: Input[], s: AppState = emptyState()) => inputs.reduce(ingest, s);
 const rpc = (method: string, params: unknown, result: unknown, at = 20_000): Input => ({ type: "rpc", method, params, result, at });
-const sessionEvent = (sid: string, seq: number | undefined, evBody: Record<string, unknown>, ts?: number): Input =>
-  e({ event: "session.event", data: { session_id: sid, ...(seq === undefined ? {} : { seq }), ...(ts === undefined ? {} : { ts }), ev: evBody } });
+const sessionEvent = (sid: string, seq: number | undefined, evBody: Record<string, unknown>, ts?: number, at?: number): Input =>
+  e({ event: "session.event", data: { session_id: sid, ...(seq === undefined ? {} : { seq }), ...(ts === undefined ? {} : { ts }), ev: evBody } }, at);
 
 describe("ingest is pure", () => {
   it("never mutates the state it was given and returns the same state for an event no slice takes", () => {
@@ -26,32 +26,40 @@ describe("ingest is pure", () => {
 });
 
 describe("sessions slice", () => {
+  // Times that drive liveness are this app's receipt times (`at`); Core's ts is kept on
+  // messages for display only, so a skewed Core clock cannot fake silence.
   it("keeps messages once each by seq, tracks the turn, the tool and streaming text", () => {
     const s = run([
-      sessionEvent("s1", 1, { kind: "message", role: "user", text: "hi" }, 100),
-      sessionEvent("s1", 2, { kind: "turn_started" }, 110),
-      sessionEvent("s1", undefined, { kind: "message_delta", text: "Hel" }),
-      sessionEvent("s1", undefined, { kind: "message_delta", text: "lo" }),
-      sessionEvent("s1", 3, { kind: "tool_call", call_id: "c1", name: "files.list", args: {}, label: "Files", status: "Looking at your files" }, 120),
+      sessionEvent("s1", 1, { kind: "message", role: "user", text: "hi" }, 100, 5_100),
+      sessionEvent("s1", 2, { kind: "turn_started" }, 110, 5_110),
+      sessionEvent("s1", undefined, { kind: "message_delta", text: "Hel" }, undefined, 5_111),
+      sessionEvent("s1", undefined, { kind: "message_delta", text: "lo" }, undefined, 5_112),
+      sessionEvent("s1", 3, { kind: "tool_call", call_id: "c1", name: "files.list", args: {} }, 120, 5_120),
     ]);
     const s1 = s.sessions.s1;
     expect(s1?.lastSeq).toBe(3);
     expect(s1?.messages).toEqual([{ seq: 1, role: "user", text: "hi", ts: 100 }]);
     expect(s1?.working).toBe(true);
     expect(s1?.streaming).toBe("Hello");
-    expect(s1?.tool).toEqual({ name: "files.list", label: "Files", status: "Looking at your files" });
-    expect(s1?.turnStartedAt).toBe(110);
-    expect(s1?.lastEventAt).toBe(120);
+    expect(s1?.tool).toEqual({ name: "files.list", since: 5_120 });
+    expect(s1?.turnStartedAt).toBe(5_110);
+    expect(s1?.lastEventAt).toBe(5_120);
     const done = run([
-      sessionEvent("s1", 4, { kind: "tool_result", call_id: "c1", ok: true, output: "" }, 130),
-      sessionEvent("s1", 5, { kind: "message", role: "assistant", text: "Hello", aside: true }, 140),
-      sessionEvent("s1", 5, { kind: "message", role: "assistant", text: "Hello", aside: true }, 140),
-      sessionEvent("s1", 6, { kind: "final" }, 150),
+      sessionEvent("s1", 4, { kind: "tool_result", call_id: "c1", ok: true, output: "" }, 130, 5_130),
+      sessionEvent("s1", 5, { kind: "message", role: "assistant", text: "Hello", aside: true }, 140, 5_140),
+      sessionEvent("s1", 5, { kind: "message", role: "assistant", text: "Hello", aside: true }, 140, 5_141),
+      sessionEvent("s1", 6, { kind: "final" }, 150, 5_150),
     ], s).sessions.s1;
     expect(done?.messages.map((m) => m.seq)).toEqual([1, 5]);
     expect(done?.messages[1]).toEqual({ seq: 5, role: "assistant", text: "Hello", aside: true, ts: 140 });
-    expect(done).toMatchObject({ working: false, thinking: false, streaming: "", lastSeq: 6, finishedAt: 150 });
+    expect(done).toMatchObject({ working: false, thinking: false, streaming: "", lastSeq: 6, finishedAt: 5_150 });
     expect(done?.tool).toBeUndefined();
+  });
+
+  // Core's tool_call carries call_id, name, args and server only (core/src/Protocol.cpp toolCall).
+  it("a start_job tool call keeps the title the bot gave the job", () => {
+    const s = run([sessionEvent("s", 1, { kind: "turn_started" }, 1, 7_000), sessionEvent("s", 2, { kind: "tool_call", call_id: "c", name: "start_job", args: { title: "Investigate the build", instructions: "…" } }, 2, 7_010)]);
+    expect(s.sessions.s?.tool).toEqual({ name: "start_job", since: 7_010, title: "Investigate the build" });
   });
 
   it("an error ends the turn", () => {
@@ -172,6 +180,11 @@ describe("sessions slice", () => {
 });
 
 describe("jobs slice", () => {
+  it("a job's work is timed from when this app heard it start, kept across status updates", () => {
+    const s = run([e(ev.job_queued, 1_000), e({ event: "job.changed", data: { ...ev.job_queued.data, state: "running", status: "Calling" } }, 2_000), e({ event: "job.changed", data: { ...ev.job_queued.data, state: "running", status: "On hold" } }, 3_000)]);
+    expect(s.jobs.job_2).toMatchObject({ since: 2_000, seenAt: 3_000, status: "On hold" });
+  });
+
   it("keeps the latest job.changed per id and drops nothing that ended", () => {
     const s = run([e(ev.job_running), e(ev.job_queued), e(ev.job_needs_input), e(ev.job_done)]);
     expect(Object.keys(s.jobs).sort()).toEqual(["job_1", "job_2"]);
