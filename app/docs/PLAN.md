@@ -1,0 +1,610 @@
+# Cindro app: build plan
+
+This plan builds the new React 19 + Tauri 2 app (Windows, Linux, Android) to full parity with FEATURES.md, then removes the QML desktop UI and the Compose Android UI. Each unit is written under **strict TDD**, **live-tested against a real `jarvisd`**, and **code-reviewed** before merge.
+
+- Scope: FEATURES.md (178 items).
+- Design: DESIGN.md.
+- Architecture and test stack: ARCHITECTURE.md.
+- Branch flow (AGENTS.md): units merge into `feat/react-app`, then `dev → qa → PR qa → main`. The user merges to `main`. Nothing is pushed directly to `main`.
+
+## Contents
+
+1. Milestones and waves
+2. How a unit is built (TDD loop)
+3. Review gate (every unit)
+4. Work list (all units)
+5. Parity gate and removal gate
+6. Risks and spikes
+
+---
+
+## 1. Milestones and waves
+
+| Milestone | Goal | Units | Can start when |
+|---|---|---|---|
+| **M0 Foundation** | Scaffold, tokens, faces, protocol (A, C, AgentPhone), outbox, harnesses, stores, shell, lint | F01–F13 (13) | Now (F01 first; then F02–F13 in parallel per the dependency table) |
+| **M1 Core screens** | Connect, Home, Bots, Chat, composer, cards, Now, panel, Inbox, Lens, onboarding, Settings shell | S01–S12 (12) | F04, F06, F08, F09 merged (S units list exact deps) |
+| **M2 Settings and libraries** | Every Settings section and the library screens | P01–P09 (9) | S12 merged |
+| **M3 Stage, live and comms** | Computer, Code, Browser, App, Canvas, Replay, voice, calls, overlays, manifest pages | L01–L08 (8) | S04 + F12 (L01), others per table |
+| **M4 Desktop natives** | Rust shell integrations for Windows and Linux | N01–N09 (9) | F01, F11; parallel with M1–M3 |
+| **M5 Android natives** | Kotlin plugins | A01–A08 (8) | F01, F05; parallel with M1–M3 |
+| **M6 Parity and hardening** | FEATURES.md audit, live acceptance suite, perf/a11y/visual baselines, beta | V01–V04 (4) | All of M1–M5 merged |
+| **M7 Removal** | Delete the QML desktop UI, the Windows Qt shell UI and the Compose UI; switch packaging and CI | R01–R04 (4) | V01 says 178/178 and the user signs off |
+
+**Total: 8 milestones, 67 units.**
+
+Suggested waves for parallel agents. Each wave runs its units concurrently; a unit only waits on its listed deps.
+
+| Wave | Units |
+|---|---|
+| W1 | F01 |
+| W2 | F02, F03, F04, F05, F10, F11 |
+| W3 | F06, F07, F08, F09, F12, F13, N01, N02, A01 |
+| W4 | S01–S12, N03–N09, A02–A08 (deps permitting) |
+| W5 | P01–P09, L01–L08 |
+| W6 | V01–V04 |
+| W7 | R01–R04 |
+
+---
+
+## 2. How a unit is built (TDD loop, mandatory)
+
+1. **Claim** the unit. Create the branch `app/<unit-id>-<slug>` from `feat/react-app`.
+2. **Red.** Write the tests listed under *Tests first*: unit and component (Vitest), contract cases (live jarvisd) for any new method, a Playwright spec against the fake daemon, a `@live` spec when the flow touches Core, Rust or Kotlin tests for native code, and the screenshot spec. Commit as `test(<unit>): …`. These tests **must fail** at this point (CI on the commit shows red).
+3. **Green.** Implement the smallest code that passes. Copy goes in `copy/`, tokens only (no raw numbers), cards pure, effects in services.
+4. **Record.** If the protocol surface changed, re-record cassettes from the live harness (`bun run cassettes:record <unit>`). Commit the redacted cassettes.
+5. **Live.** Run the unit's *Live test* (below) and paste its output into the PR.
+6. **Verify.** `bun run verify` locally: lint, typecheck, unit, contract, e2e:fake, e2e:live, visual, cargo, plus android when the unit touches it.
+7. **PR** to `feat/react-app`, with a checklist of the FEATURES.md items covered (ticked only by the V01 audit, not by the author).
+8. **Review gate** (§3). Merge only when all four reviewers pass and CI is green.
+
+**Definition of done (applies to every unit, on top of the unit's own list):**
+
+- The tests were written first and are now green.
+- Coverage holds (`protocol/`, `store/`, `cards/` ≥ 90% lines; overall ≥ 80%).
+- No lint waivers.
+- Screenshots reviewed in dark and light at compact and expanded.
+- Reduced motion verified.
+- Every new empty or error state has an action.
+- No banned glossary words.
+- The live test is green.
+- The FEATURES.md items listed are demonstrably covered.
+
+---
+
+## 3. Review gate (every unit)
+
+Four independent reviewer passes run on the PR diff (subagents or humans). Each produces findings. Any blocking finding sends the unit back to step 2 or 3, and the reviewer re-checks the fix.
+
+| Reviewer | Checks | Blocks on |
+|---|---|---|
+| **Correctness** | Protocol use matches `docs/ARCHITECTURE.md` and the daemon source (method names, params, error codes, event shapes). State transitions are right. Ids are correlated, not ordered. The outbox is exactly-once. Edge cases: offline, reconnect mid-turn, stale approvals, deferred replies, host-only on remote roles. Tests really assert the behaviour (no snapshot-only tests) and were committed before the implementation. | Any wrong behaviour, missing edge case, or test that does not fail without the code |
+| **Red team** | Secret leakage (logs, store, outbox, cassettes, `--log-ui`, devtools). Admin token kept out of JS. Approval proofs only native. TierGate bypass. Optimistic security mutations. XSS through markdown, QR SVG or bot apps. Sandbox escapes from ST.App. Tauri capability over-grant. Deep-link spoofing. Path traversal in folder sync and file offers. Spawned-process argument injection. | Any exploitable path or a secret in any sink |
+| **Quality** | Readability, component purity, token use, glossary and plain words, one primary per card, a11y (axe, keyboard, screen-reader labels), motion per DESIGN.md §7, reduced motion, performance budgets, no dead code, no duplication with existing primitives | Sloppy or inaccessible UI, jargon, raw values, budget regressions |
+| **Plan** | The unit delivers exactly its FEATURES.md items and DESIGN.md surfaces. No scope creep. No QML or Compose screen code was read or used as a basis. Platforms: Windows, Linux and Android only (no web, TUI or Apple). The core and daemon are untouched except for listed Core gaps. Decisions match DESIGN.md §12. | Missing items, scope drift, or a forbidden source used |
+
+---
+
+## 4. Work list
+
+Each unit has its id, the FEATURES.md items it covers, its files, the tests to write first, its live test and its unit-specific definition of done. All paths are under `app/` unless noted.
+
+### M0 Foundation
+
+**F01 Scaffold and CI skeleton**
+- Features: none directly (enables all).
+- Files: `package.json`, `bunfig.toml`, `tsconfig.json`, `vite.config.ts`, `vitest.workspace.ts`, `playwright.config.ts`, `eslint.config.js`, `stylelint.config.js`, `src/main.tsx`, `src-tauri/{Cargo.toml,tauri.conf.json,src/main.rs,src/lib.rs,capabilities/main.json}`, `.github/workflows/app-ci.yml` (lint, unit, rust jobs).
+- Tests first: a Vitest smoke (`app.test.tsx` renders the root); a Playwright smoke (the app loads with no console errors); `cargo test` with an empty lib test; a CI-red proof commit.
+- Live test: `cargo tauri dev` launches a window on Linux. `cargo tauri build --debug` produces a binary that runs `--selftest` and exits 0.
+- DoD: `bun run verify` exists and runs every layer (empty projects allowed). The binary is named `cindro-sidebar`. Android `cargo tauri android init` builds a debug APK.
+
+**F02 Design tokens and primitives**
+- Features: P.design-tokens; base for P.no-dead-ends.
+- Files: `design/gen_tokens.py` (repo root; add `--target web`, `--check`, and the new tokens `display`, springs, `skeletonDelay` 150, `skeletonMin` 300, `doneHold` 6000, elevation), `src/design/{tokens.css,tokens.ts,theme.css.ts,motion.ts}`, `src/ui/{Button,CommitButton,HoldButton,Toggle3,EmptyState,ErrorState,Skeleton,NextLane,CopyButton,ReceiptPill,HostOnlyNote,IntentChip,AskCindro}`, fonts.
+- Tests first: `design/test_design.py` additions (web output matches JSON; `--check` fails on drift); a component test per primitive (roles, required `action` type test via `tsd`/`expectTypeOf`, the Toggle3 third state, the HoldButton 600 ms with fake timers, the Skeleton 150/300 timing); contrast unit test (`mut` and `faint` ratios per surface from tokens); visual stories.
+- Live test: none (pure UI). The visual baseline is approved.
+- DoD: no raw hex or durations outside generated files (stylelint passes). Light and dark both pass the contrast test.
+
+**F03 Face renderer**
+- Features: P.bot-faces, C.bot-face-widget (shared math).
+- Files: `src/face/{faceMath.ts,Face.tsx,faceState.ts,personality.ts}`.
+- Tests first: fixture parity with `design/face-fixtures.json` (every fixture within 1e-3); the `truthfulStates` ladder table test (first match wins; the client adds only offline, listening, talking); reduced-motion renders a static pose; the a11y label includes name, state word and activity.
+- Live test: the face states rendered from a live `bots.list` `face_state` in the contract harness (snapshot of state names).
+- DoD: 60 fps idle loop for 10 faces (Playwright trace). No per-frame React renders (driven by CSS/Motion values).
+
+**F04 Contract A link core (TS + Rust ControlConn)**
+- Features: X1–X4, A.connection-status (protocol part), N.daemon-connect-local (protocol part).
+- Files: `src/protocol/link/{CoreLink.ts,WsLink.ts,FakeLink.ts,TauriLink.ts}`, `src/protocol/contractA/{errors.ts,events.ts,methods/core.ts}`, `src/protocol/{requestId.ts,timeouts.ts,redact.ts}`, `src-tauri/src/link/{mod.rs,control.rs,backoff.rs,frames.rs}`, `src-tauri/src/config.rs`, `tests/contract/link-conformance.ts`, `tests/vectors/*.json`.
+- Tests first: correlation by id with out-of-order and deferred replies; timeouts per family; `request_id` replay and `in_progress`; backoff 1→30 s with jitter and never reopening while connecting; the error table to copy and fix; redaction; Rust config resolution (`JARVIS_CONFIG_DIR`, `$HOME`, Windows `%USERPROFILE%`, `config.toml` port, admin token, fallback); the conformance suite shared by WsLink, FakeLink and TauriLink.
+- Live test: `tests/contract/connect.contract.test.ts` against built jarvisd: admin connect, `ping`, `status.get`, the engine token gets `forbidden`, a malformed frame gets `bad_request` with id 0, `request_id` replay.
+- DoD: the admin token never appears in JS (a test asserts that TauriLink's connect takes no token argument). Method inventory tooling is in place.
+
+**F05 Contract C device link (Rust DeviceConn + TS TierGate)**
+- Features: C.qr-pairing (protocol), C.reconnect-auth, C.capability-tiers, C.heartbeat-liveness (protocol), C.remote-desktop-client-role (protocol), C.launcher-preview-widget (grant verification).
+- Files: `src-tauri/src/link/{device.rs,handshake.rs,heartbeat.rs}`, `src-tauri/src/identity.rs`, `src/protocol/contractC/{capabilities.ts,tierGate.ts,launcherGrant.ts}`.
+- Tests first: handshake vectors (server_sig over `"cindro-server-auth-v1"+nonce+challenge`, the fp from `sha256(server_pk)[0:16]`, `device_id` from the pubkey); terminal close reasons with no retry; fp mismatch → blocked (desktop) or warn (phone); backoff 500 ms·2^n capped at 15 s; TierGate (biometric methods call `confirm`, stop-class never does); launcher grant verify and wipe on terminal close.
+- Live test: `tests/contract/device.contract.test.ts` and `cargo test --test contract`: mint `devices.pair_start{role:client}` over control → pair over :8796 → reconnect with challenge → capabilities map present → heartbeat (with `JARVIS_DEVICE_HEARTBEAT_MS=1000`) → `devices.revoke` → terminal close. Run the same with `role:phone`. A client calling `auth.approve` gets `forbidden`.
+- DoD: the seed lives in the OS keychain on desktop. The phone role is exercised end-to-end with a test key.
+
+**F06 Outbox, resume and subscriptions**
+- Features: C.offline-outbox, N.offline-outbox, X6, P.offline-state (data part).
+- Files: `src-tauri/src/link/{outbox.rs,subscriptions.rs}`, `src/store/connection.ts`, `src/protocol/resume.ts`.
+- Tests first: an outbox persisted across restart; flush order after the replay marker; exactly-once with `request_id`; secure calls refused when offline; per-window subscription union → one `session.subscribe{mode:replace,since_seq}`; `last_seq` persistence; paging `events.since` with `has_more`.
+- Live test: send three messages while jarvisd is stopped, restart jarvisd, and assert each appears exactly once in `session.history`. Kill the socket mid-stream and assert the replay fills the gap (seq continuity).
+- DoD: "Caught up · N new" data is available (`replayedCount`) for the UI.
+
+**F07 Test harnesses: live jarvisd, mock brain, fake daemon, cassettes**
+- Features: enables every live test.
+- Files: `tests/contract/harness/{jarvisd.ts,mockBrain.ts,ports.ts}`, `tests/fake-daemon/{server.ts,recorder.ts,cassettes/}`, `scripts/app_live_smoke.py` (repo root).
+- Tests first: the harness self-test (start, ping, teardown, logs on failure); the mock brain streams a scripted turn, verified via `session.send` → `final`; recorder redaction (no tokens or b64 in cassettes); the fake daemon replays a cassette byte-for-byte to `WsLink`.
+- Live test: a full scripted turn including a `start_job` tool call, an `ask_user` question and an approval-triggering command against real jarvisd.
+- DoD: the `config.toml` port keys and ApiBrain custom-base-URL support are verified in Core source. If ApiBrain cannot be pointed at the mock, a separate Core PR adds a test-only scripted brain (env-gated, with its own ctest). This is the only Core change in M0.
+
+**F08 Stores, selectors and the shared clock**
+- Features: P.activity-status-line (selector), P.simple-detailed (filter), X5 (needs_approval state), N.scheduled-reminders (dedupe store).
+- Files: `src/store/*.ts`, `src/store/selectors/activity.ts`, `src/store/clock.ts`, `src/query/{client.ts,keys.ts,invalidation.ts}`.
+- Tests first: one event-in/state-out test per slice from cassette fixtures; the `selectActivity` ladder table (each rung, the 30 s "Still working", needs-OK beating everything); the clock (one rAF, hidden-tab interval); event → query invalidation map; needs_approval → pending state → applied on `security.configuration_applied`; reminder dedupe (128 per fp).
+- Live test: feed a recorded live session through `ingest` and compare to the stored-state snapshot from `session.history`.
+- DoD: no component calls the network directly (lint rule `no-link-in-components`).
+
+**F09 App shell, routing, layout math, motion base**
+- Features: P.bots-nav-pinning (frame), X9, C.deep-links (router side), P.offline-state (banner).
+- Files: `src/routes/*`, `src/shell/{Spine,TabBar,TitleBar,ConnectionPill,NowPill,ModeChip,StopButton,Toaster}`, `src/shell/layout.ts`, `src/native/deepLinks.ts`.
+- Tests first: the breakpoint and width-sum table (1024, 1280, 1440 add up; never 4 columns); route params and overlay search params; deep-link mapping and referrer rejection; the ConnectionPill states (connecting, connected, offline with count, no token, blocked); Esc closes the top layer only and never stops; the reduced-motion `MotionConfig`.
+- Live test: e2e `@live`: the app connects to jarvisd → pill "connected"; stop jarvisd → "Reconnecting in N s · Retry now"; restart → connected.
+- DoD: visual baselines for the shell at the three sizes. Dock layout equals compact (a screenshot diff test at 540 px vs 390 px structure).
+
+**F10 Lint rules, copy and glossary**
+- Features: X10, P.no-dead-ends (enforcement), DESIGN.md §9.
+- Files: `tools/lint-rules/*`, `src/copy/{strings.ts,glossary.ts,intents.ts}`.
+- Tests first: a RuleTester case per rule (empty-state-action, glossary-copy, no-faint-on-raised, no-secret-log, one-primary-per-card, no-raw-ids-in-simple, no-raw-motion-values, no-link-in-components).
+- Live test: none.
+- DoD: the rules run in `app-lint`, and seeded violations fail CI.
+
+**F11 Desktop bootstrap natives**
+- Features: N.daemon-connect-local (native), N.single-instance-linux and -windows (protocol part), N.launch-flags-and-diagnostics (parser).
+- Files: `src-tauri/src/desktop/{single_instance.rs,launch_flags.rs}`, `src/native/index.ts`.
+- Tests first: the flag parser table; the single-instance protocol (`toggle`, `present`, `voice`, `hotkey <combo>` → `ok|invalid`); `--present-if-running` exit codes; the Linux stale socket cleanup.
+- Live test: launch twice on Linux and Windows. The second launch toggles or presents and exits. `--selftest` exits 0 while connected to live jarvisd.
+- DoD: `jarvis-launch.vbs` and the Sway drop-in work unchanged.
+
+**F12 Binary frames and the canvas portal**
+- Features: X7, N.agent-desktop-mirror (decode), C.live-mirror-remote-drive (decode).
+- Files: `src-tauri/src/link/frames.rs`, `src/protocol/frames/binaryFrame.ts`, `src/ui/CanvasPortal.tsx`.
+- Tests first: header-length and size limits (4096 / 2 MiB) with malformed frames rejected; `createImageBitmap` decode with bitmap close; the portal moves the node without remount (no frame gap); watch refcounting with the widest width winning; re-watch after 6 s with no frame.
+- Live test: `desktop.watch` on a jarvisd agent desktop (where the CI image supports one; otherwise on the self-hosted runner) receives at least 3 frames, and `desktop.unwatch` stops them.
+- DoD: 1920 px decode within 8 ms on CI hardware.
+
+**F13 AgentPhone client interface and bridges**
+- Features: M.agent-phone-inapp-calls (protocol), M.call-screening-live (protocol), M.phone-inbox-messages (protocol).
+- Files: `src/protocol/agentPhone/{AgentPhoneClient.ts,CorePhoneBridge.ts,NativePhoneBridge.ts,frames.ts}`.
+- Tests first: flat frame codec for every type in FEATURES.md M; the call state machine (created → … → terminal states); CorePhoneBridge mapping of `phone.event` and `phone.http`; NativePhoneBridge contract via a mocked plugin.
+- Live test: against jarvisd: `phone.event.subscribe{on:true}` returns `bridge_connected`. When an agent-phone server is configured on the runner, `phone.http GET /health`.
+- DoD: one interface for UI units L06 and P09.
+
+### M1 Core screens
+
+**S01 Wake, Connect and TitleBar**
+- Features: P.boot-sequence, A.connection-status (UI), N.remote-core-pairing (UI), N.tailnet-discovery (UI), N.install-mode-switch (UI), N.lend-settings (first-run step), P.devices-lending (connect), A.modes (chip), N.remote-presence-heartbeat (label).
+- Files: `src/screens/wake/*`, `src/screens/connect/*`, `src/shell/TitleBar.tsx` (device dots, latency, mode chip popover).
+- Deps: F03 F04 F05 F09.
+- Tests first: the Wake timeline uses real `status.get{boot:true}` lines (FakeLink), any key skips, reduced motion becomes a fade; the Connect state machine (local silent, Windows tiles, find server list states, code entry, lend step pre-filled from the INI fake); the identity-changed block; mode chip countdown text.
+- Live test: e2e `@live` connect to a local jarvisd (silent path). Pair as a client against jarvisd's device port with a minted code (harness) → title shows latency.
+- DoD: every Connect error has an action (Open Tailscale, Retry, Pair again).
+
+**S02 Home**
+- Features: P.home-dashboard, A.settings-prefs (`home.summary`), A.proactive (briefing card), N.system-stats (Detailed tile).
+- Files: `src/screens/home/*`, `src/shell/ActivityRail.tsx` (Now / Coming up / Devices).
+- Deps: F08 F09 F03.
+- Tests first: section order and the stagger token; Needs you items from the approvals and questions slices; Coming up countdowns from `schedule.list`, `checkin.list` and the briefing; "From N min ago" when offline; "Finish setting up · N left" from the onboarding slice; empty states with actions.
+- Live test: e2e `@live`: create a schedule via RPC → Coming up shows it with a countdown; raise an approval (mock brain) → Needs you shows it.
+- DoD: Home renders with no sample data when Core is down (a test asserts the no-fixture code path).
+
+**S03 Bots index, pins and the subagent tree**
+- Features: P.one-chat-per-bot (index), P.bots-nav-pinning, M.subagent-tree, A.bots-team (list and hire entry), C.team-proactive-modes-connectors (list part).
+- Files: `src/screens/bots/*`.
+- Deps: F08 F09 F03.
+- Tests first: one row per bot (dedupe); pins persisted to `ui.prefs.pins` and reordered optimistically with rollback; the subagent tree from `parent_session_id` (orphans become roots; `✦ n` badge; finished ones drop out); prefetch on 120 ms hover or pointerdown; Hire a bot opens the executive's chat with the proposal intent.
+- Live test: e2e `@live`: `agents.dispatch{parent_session_id}` → child nested with a badge; pin syncs to a second connected client (two WsLinks).
+- DoD: the faces row is keyboard-roving and screen-reader labelled.
+
+**S04 Chat thread**
+- Features: A.chat-sessions (thread), C.chat-sessions, N.chat-sessions, P.one-chat-per-bot, P.copy-button, P.thinking-indicator, P.chat-history-windowed, P.reply-chips, P.simple-detailed (thread), N.clipboard-copy, C.file-offers (card), A.files-workspaces (diff cards).
+- Files: `src/screens/chat/{BotSpace,Thread,Message,ThinkingBlock,ReplyChips,TodayStrip,SetupProgress,ModelChip}.tsx`, `src/cards/{DiffCard,AttachmentCard,FileOfferCard}.tsx`.
+- Deps: F04 F06 F08 F09.
+- Tests first: rendering for every `ev.kind`; `aside` hidden in Simple; the 12k cap with full Copy; "Thinking… Ns" → "Thought for Ns" from timestamps; history paging (`limit:60`, `before_seq`, `max_field_chars`); Stop shown on reopen with no `final`; `final{cancelled}` → "Stopped"; lossless Simple/Detailed switch keeps the anchor; reply chip → bubble morph sends text; the model chip shows the running model and fallback reason; the TodayStrip only in the executive chat; "Caught up · N new" toast.
+- Live test: e2e `@live`: send → stream → final with the mock brain; reopen a long chat (500 seeded events) under 100 ms from cache; cancel → "Stopped".
+- DoD: virtualized thread, no frame over 16 ms at 2,000 messages.
+
+**S05 Composer**
+- Features: A.chat-sessions (send, cancel), P.talk-while-working, P.job-cards-stop (Stop next to Send), A.plan-mode (mode pill), N.coworker-session (mode pill), N.clipboard-image-paste, M.slash-palette-quick-switcher (slash menu), A.skills-commands-review (commands), C.chat-sessions (images, haptics hook).
+- Files: `src/screens/chat/{Composer,SlashMenu,AttachmentChips,QueueChip}.tsx`, `src/copy/intents.ts` usage.
+- Deps: S04 F06.
+- Tests first: Send and Stop side by side (Stop never replaces Send, colour never changes); Queue label while running; the outbox bubble states; image paste/pick → chip and the "can't see images" notice from `models.capabilities`; the `/` menu from `ui.manifest.commands`, skills and agents; intent ghost chips with Tab; Ctrl . stops the turn; no paste-chord bindings; `time_zone` sent.
+- Live test: e2e `@live`: send while a turn runs → queued, then delivered after; plan mode `plan.enter` → status restricted; image send accepted.
+- DoD: the composer works with the keyboard alone, and IME composition is safe (no send on Enter while composing).
+
+**S06 Card registry, approvals and questions**
+- Features: A.approvals-actions, P.approval-fingerprint (UI), P.question-cards, N.approvals-and-questions, C.signed-approvals (UI), C.jobs-questions-coding (questions), P.setup-card-kinds (registry), X5 (inline fix).
+- Files: `src/cards/{registry.ts,NoticeCard,ApprovalCard,QuestionCard,GhostApprovalCard,GhostQuestionCard}.tsx`, `src/screens/overlays/ApprovalSheet.tsx`.
+- Deps: F08 F04.
+- Tests first: registry fallback to NoticeCard; plain-words rendering (no ids or JSON in Simple); scope choices limited to the card's offered scopes; the "If you approve…" preview; Approve → "Waiting for your phone" pill on desktop (`forwarded_to_phone`); recovery PIN (3 tries → locked-until time; `bad_pin`, `locked_out`); `independent_authorization_required` → Set a recovery PIN in place; Deny with note (8000 characters or fewer); stale or answered-elsewhere collapse; `approval.withdrawn`; ghost approval from `action.updated` checking_permissions; ghost question from job `needs_input`; question replay on connect; the first answer wins (`stale`).
+- Live test: e2e `@live`: the mock brain triggers an approval → card → respond with a recovery PIN set via `recovery_pin.set` in the harness → resolved on two clients; a question answered on one client closes on the other.
+- DoD: approvals are never optimistic (a test asserts no state change before `approval.resolved`).
+
+**S07 Jobs, status line and Now**
+- Features: A.jobs-workers (cards), P.job-cards-stop, P.activity-status-line (UI), P.coding-workers (card), A.coding-agents (card), C.jobs-questions-coding (jobs), A.schedules-checkins (Coming up).
+- Files: `src/cards/JobCard.tsx`, `src/screens/chat/StatusLine.tsx`, `src/shell/{NowPill,NowSheet,ActivityRail}.tsx`, `src/ui/ActivityLine.tsx`.
+- Deps: F08 S04.
+- Tests first: the ghost JobCard from a `start_job` tool_call shares the layoutId and becomes real on `job.changed`, with "Didn't start" after 20 s; steps in Detailed; Stop on the card (`jobs.cancel`) vs the status line (`session.cancel`); coding variant (tail ≤3, live / laptop offline chip, permission Allow/Deny via `jobs.respond`); the Now pill amber when needs-you; the ActivityLine timer from the shared clock; the 6 s Done hold.
+- Live test: e2e `@live`: the mock brain's `start_job` → ghost → real job → cancel → "The task was stopped."
+- DoD: the same `selectActivity` output appears in the header, row, rail and pill (one test asserts all four).
+
+**S08 Bot panel**
+- Features: P.bot-panel, A.notes, C.action-history, C.mobile-workspace (Files UI), A.files-workspaces (library), A.memory (per-bot list), C.tasks-queue-schedules (Tasks tab), A.bots-team (holds, suggestions), C.memory-skills-agents-notes (library part).
+- Files: `src/screens/panel/{BotPanel,ActivityTab,TasksTab,LibraryTab,FilesBrowser,NotesList,ActionHistory}.tsx`.
+- Deps: S04 F08.
+- Tests first: tabs and the head; suggestions hide (`bots.suggestion.hide`); the computer thumbnail placeholder state (stream in L01); action history states and cancel; the files browser (workspace and mobile roots; paging `after`; upload limits; sha256 verify); notes CRUD optimistic with rollback; queue a task now or later (`task.queue`); a sheet on compact.
+- Live test: e2e `@live`: `notes.put` → `notes.changed` → list updates on a second client; workspace write/read round trip.
+- DoD: every Library list has search and an empty state with an action.
+
+**S09 Inbox**
+- Features: P.inbox-capture, A.proactive (Updates), C.routed-notifications (in-app list), P.proactive-chief (chips), A.skills-commands-review (Reviews), M.phone-inbox-messages (UI), A.bots-team (inbox threads).
+- Files: `src/screens/inbox/*`.
+- Deps: F08 F13 S06.
+- Tests first: three segments plus the Captures filter; chips Later / Done / Not important / Always tell me / Mute sender → `proactive.items.act`; review approve/reject; phone message thread with priority badges, reply buttons and the missed-call fallback card; red alert confirm sheet ("This will: …"); empty states.
+- Live test: e2e `@live`: `notify.send` → appears in Updates → `notify.ack` sent; `inbox.send` between bots → thread visible.
+- DoD: a notification deep link lands on the right row with the pulse (#10).
+
+**S10 Lens**
+- Features: P.global-search, M.slash-palette-quick-switcher (Ctrl K), M.manifest-custom-pages (listing).
+- Files: `src/shell/Lens.tsx`, `src/services/searchFanout.ts`.
+- Deps: F09 F08.
+- Tests first: the fan-out over `session.search`, `memory.search`, `skills.list`, `task.list`, `notes.list`, manifest pages and settings rows; the honest coverage line; keyboard navigation; `?` shortcut list.
+- Live test: e2e `@live`: seed a chat and a memory → both found.
+- DoD: results appear within 150 ms for local sources, with remote groups streaming in.
+
+**S11 Onboarding (Stage mode) and setup cards**
+- Features: A.onboarding, P.first-chat-setup, P.setup-card-kinds, P.pick-brain-signin, P.secure-key-cards, P.connector-cards (cards), A.models-signin (sign-in), A.vault-browser-profiles (secure card), A.connectors (cards), N.google-oauth-loopback (UI).
+- Files: `src/cards/SetupCard/*` (every kind), `src/cards/{BrainPickerCard,DeviceCodeCard,SecureFieldCard,ConnectorCard}.tsx`, `src/ui/SecureField.tsx`, `src/routes/onboarding.tsx`.
+- Deps: S06 S04 F02.
+- Tests first: the DESIGN.md §10.2 stage table, each row's RPC verified against `daemon/src/ControlServerOnboarding.cpp` (contract cases); Stage mode hides the nav until `onboarding.finish`; the device code card (15:00 ring, Copy and open, exact error, success pill); SecureField (value only in a ref, never in store, logs, outbox or cassettes; zeroed; a spy-logger test plus a Playwright frame and storage scan); scope ticks (read on, write off); skip grants nothing; "You're set" summary with "Do it now" per skipped item; intent "set up my phone" re-presents the pair card; raw `CINDRO_CARD` never rendered.
+- Live test: e2e `@live`: `onboarding.start` → answer the identity and names cards → `vault.add` through the secure card (verify the key is stored and the transcript has no value) → `onboarding.finish` → nav appears.
+- DoD: red-team reviewer signs off on secret handling specifically.
+
+**S12 Settings shell**
+- Features: P.settings-grok, A.settings-prefs (shell), X5 (Toggle3 wiring), X8 (host-only hiding), C.config-tools-devices (shell).
+- Files: `src/screens/settings/{SettingsSheet,SectionList,PanelFrame,SettingsSearch}.tsx`, `src/screens/settings/registry.ts` (row ↔ card map).
+- Deps: F09 F02 F08.
+- Tests first: an in-window sheet (not an OS window) with the shared element from the gear; six sections with summaries; search highlights; every panel ends with Ask Cindro instead (pre-fills the executive composer); host-only rows hidden for client and phone roles with one note; a registry test that every Settings row has a card kind and vice versa; Toggle3 needs_approval → applied.
+- Live test: e2e `@live`: `settings.set` of a security key on a host with exposed computer control → Waiting for your fingerprint → resolve via the harness → applied.
+- DoD: keyboard and focus trap in the sheet. Compact uses a full-screen push.
+
+### M2 Settings and libraries
+
+**P01 Settings › You**
+- Features: A.settings-prefs (You), A.modes (define, rules, signals), C.voice-library, N.voice-clone-library, N.desktop-notifications (switch), N.autostart-and-launcher (toggle), N.reduced-motion (override), P.simple-detailed (prefs), P.modes, A.desktop-lock (Lock app setting), C.desktop-unlock-2fa (fingerprint gate setting).
+- Files: `src/screens/settings/you/*`.
+- Deps: S12, N05 (recording; stub until merged).
+- Tests first: theme, detail and motion prefs sync through `ui.prefs.set` and `ui.prefs.changed`; the modes editor; voice library CRUD with preview; notification switch → `settings.set{notifications}`.
+- Live test: e2e `@live`: change Detail on client A → client B updates; create and rename a voice clone (when a voice provider is configured; otherwise assert the honest "Set up voice" card).
+- DoD: every row has its chat card counterpart.
+
+**P02 Settings › Bots**
+- Features: P.bot-studio, P.per-bot-models, A.models-signin (profiles), A.schedules-checkins, M.workflows, A.proactive (Chief of staff), A.jobs-workers (Queue board), A.bots-team (Teammates, custom agents, architecture, stage), C.tasks-queue-schedules, C.team-proactive-modes-connectors, C.models-auth-usage (profiles).
+- Files: `src/screens/settings/bots/*`.
+- Deps: S12 F03.
+- Tests first: Bot Studio live preview of every state; Chat/Work/Phone tabs with "Use default"; `profile.test` result event; Routines (cron or natural language, time zones, enable, run now, webhook URL shown once on host); the Chief of staff panel (rules, quiet hours, VIPs, open loops, standing orders approved with exact text and re-approval on edit); the stage raise needing approval.
+- Live test: e2e `@live`: `profile.set` for the Work role → `profile.changed`; create a Routine → Coming up shows it.
+- DoD: biometric-tier calls go through TierGate on phone builds (FakeLink test with the phone role).
+
+**P03 Settings › Connections: Accounts and Tool connections**
+- Features: A.connectors, A.mcp-plugins, P.connector-cards (settings), N.github-app-connect, C.team-proactive-modes-connectors (connectors).
+- Files: `src/screens/settings/connections/{Accounts,Tools}.tsx`.
+- Deps: S12 S11, N06 (loopback and pem picker).
+- Tests first: per-bot scope grant and ungrant; Google watch status; Tool connection add/test/enable (needs_approval path); Add-on catalog install/enable/remove (`plugins.catalog`); pins approve; gateway under More; legacy connectors under More.
+- Live test: e2e `@live`: `mcp.add` of a local stdio test server → `mcp.test` ok; `connector.list` renders.
+- DoD: Tool connections are never called "MCP" in Simple (lint).
+
+**P04 Settings › Connections: Devices, Sharing and coding agents**
+- Features: A.devices-pairing-lending, C.qr-pairing (desktop side), C.heartbeat-liveness (lend), N.devices-and-pairing, N.lend-settings, N.windows-sharing-provider-setup (UI), N.windows-chrome-connect (UI), N.chrome-extension-guide (UI), N.coding-provider-local (UI), A.coding-agents, P.devices-lending, P.coding-workers (settings).
+- Files: `src/screens/settings/connections/devices/*`, `src/screens/overlays/DeviceSheet.tsx`.
+- Deps: S12, N04 N07 (stubs until merged).
+- Tests first: the pairing QR (sanitized SVG, 5:00 ring, new code); the desktop mirror checklist of the phone setup; lend toggles with "This will:" and widening → needs_approval; revoke with confirmation; coding agent rows and install progress lines; Sharing toggles on Windows (fake engine IPC); Chrome row states.
+- Live test: e2e `@live`: mint a phone code → pair a test phone via the harness → the device appears → lend set → revoke → gone.
+- DoD: host-only (`extension.pair_start`) is hidden on client roles.
+
+**P05 Settings › Connections: Folders & sync, Remote machines and Proxmox**
+- Features: A.files-workspaces (folders, conflicts), N.bot-folder-sync (UI), P.files-sync, A.remote-machines, P.proxmox-fleet.
+- Files: `src/screens/settings/connections/{Folders,RemoteMachines,Proxmox}.tsx`.
+- Deps: S12, N06.
+- Tests first: folder map per bot and device; sync status; conflict inspect/resolve; retention; outpost pair/exec/screenshot/revoke with deferred replies (300 s timeout UI); Proxmox panels; hidden on the phone with an explanation (`channel_not_allowed`).
+- Live test: e2e `@live`: `workspace.folder.set` and `workspace.sync_status`; `outpost.list` (empty) renders the Pair action.
+- DoD: a deferred reply shows progress, never a frozen button.
+
+**P06 Settings › Permissions**
+- Features: A.policy-autonomy, A.security-reviewer, A.security-center (panels), C.security-policy, P.security-permissions, C.emergency-stop (Off switches, domains, Restore points), N.lock-gate-security (Off switches).
+- Files: `src/screens/settings/permissions/*`.
+- Deps: S12 S06.
+- Tests first: Overview first with each problem paired with a fix; mode picker per bot with inheritance; rules in plain language; Standing OKs revoke; Safety reviewer set/test/eval/activate; House rules preview/propose/rollback; Off switches set (no fingerprint) and clear (fingerprint tier); Restore points; Activity record list/verify/export (save dialog); incidents; domains.
+- Live test: e2e `@live`: `policy.mode.set` loosen → needs_approval path; `audit.verify` ok; `killswitch.set` → `killswitch.list`.
+- DoD: the glossary holds (House rules, Off switch, Restore point, Activity record, Standing OK, Safety reviewer).
+
+**P07 Settings › Vault and Usage & updates**
+- Features: A.vault-browser-profiles, A.models-signin (sign-ins, usage, capacity), A.updates, P.usage-backups, A.settings-prefs (hooks, host-only), N.auto-update (UI), C.models-auth-usage, C.approval-key-enrolment (recovery PIN UI).
+- Files: `src/screens/settings/{vault,usage}/*`.
+- Deps: S12 S11.
+- Tests first: keys list (masked, never values); sign-ins status, logout, limits; passwords via Vaultwarden configure/sync and per-site login style; recovery PIN set/status; browser profiles under More; usage by bot and task, reported vs estimated; capacity; backups; `update.check` and `update.apply` (host only); hooks hidden on clients.
+- Live test: e2e `@live`: `recovery_pin.set` → status shows set; `update.check` renders current vs latest.
+- DoD: no secret value is ever rendered (a test scans the DOM).
+
+**P08 Memory, Skills and Reviews libraries**
+- Features: A.memory, P.memory-ui, A.skills-commands-review, P.skill-studio, C.memory-skills-agents-notes.
+- Files: `src/screens/settings/bots/{Memory,Skills}/*`, `src/screens/panel/library/*` (shared lists).
+- Deps: S12 S08.
+- Tests first: memory search, edit, supersede, revisions, pin, share, life profile, timeline, compactions, export (save dialog; biometric tier on phone); "Memories used" chip in Detailed; skills Markdown edit with diff and history, pin/archive/unarchive, invoke; custom commands.
+- Live test: e2e `@live`: `memory.add` → search finds it → edit → revisions shows 2.
+- DoD: the default memory view stays clean (Simple hides graph and ids).
+
+**P09 Phone calls settings**
+- Features: A.phone-calls (settings), P.phone-calls (setup card), M.call-screening-live (settings), M.sms-agent-device-sms (settings), M.relay-puck-mode (settings), M.call-voice-profiles, C.phone-calls (policy).
+- Files: `src/screens/settings/connections/phone/*`, `src/cards/SetupCard/CallsCard.tsx`.
+- Deps: S12 F13.
+- Tests first: the setup checklist with an embedded key paste box (secure) and Set up calling; Twilio verify and caller IDs; who answers and per-bot line; screening transport; texts and SIM permission state; relay puck under More; voice sample playback and speed; phone policy (biometric tier on phone).
+- Live test: e2e `@live`: `phone.calls.settings` get/set round trip; `phone.policy.list`.
+- DoD: never "Settings → API keys"; the key paste box is in the card.
+
+### M3 Stage, live and comms
+
+**L01 Stage shell and Computer**
+- Features: A.agent-desktops-takeover, N.agent-desktop-mirror, N.bot-desktop-streams, N.personal-desktop-control, C.live-mirror-remote-drive, P.big-views (frame), P.watch-takeover (in-app), N.agent-pointer-stream (in-app cursor), N.coworker-session (watch).
+- Files: `src/screens/stage/{Stage,ComputerView,ComputerPeek,AppsDrawer}.tsx`.
+- Deps: F12 S08.
+- Tests first: thumb → live switch after landing (shared element #5 with no frame gap); input mapping (mouse and touch → `desktop.input`); take the controls / hand back; apps list/launch; the budget under More; lease `widget.viewing desktop-bot:<id>`; `mirror.start` biometric tier on phone; the execution location label.
+- Live test: e2e `@live` (self-hosted runner with agent desktops): watch → frames → take over → input → hand back → unwatch.
+- DoD: a stream that stops is re-watched automatically after 6 s with a visible "Reconnecting video" state.
+
+**L02 Code and Browser stages**
+- Features: P.coding-workers (ST.Code), N.in-app-browser, A.jobs-workers (`jobs.message`).
+- Files: `src/screens/stage/{CodeView,BrowserView}.tsx`.
+- Deps: L01 S07.
+- Tests first: the job tail → xterm shared element; "Tell Claude Code something…" → `jobs.message`; Allow/Deny; session tabs; browser operations each mapped to `desktop.browser`; base64 PNG render.
+- Live test: e2e `@live`: a coding job via `coding-workers` smoke conditions (self-hosted) or a mock job stream → message round trip.
+- DoD: xterm loads lazily and stays outside the main bundle.
+
+**L03 Live cards, Canvas, App and pop-out**
+- Features: A.widgets-canvas, N.widgets-canvas, N.widget-popout, C.live-widgets-home (in-app part), P.bot-apps.
+- Files: `src/cards/LiveCard.tsx`, `src/screens/stage/{CanvasView,AppView}.tsx`, `src-tauri/src/desktop/popout.rs`.
+- Deps: S04 L01 N08.
+- Tests first: `widget.render/remove/clear`; leases at 15 s; `widget_state` patches; pop-out window shares the link (subscription union); app iframe sandbox attributes (no `allow-same-origin`); the postMessage schema; the "hasn't built its app yet" state.
+- Live test: e2e `@live`: the mock brain renders a widget → visible → pop out (tauri-driver on Linux) → still live.
+- DoD: red team confirms the iframe cannot reach IPC.
+
+**L04 Replay, Todo and Plan cards, plan mode**
+- Features: M.session-replay, M.live-todo-plan-card, A.plan-mode (cards).
+- Files: `src/screens/stage/ReplayView.tsx`, `src/cards/{TodoCard,PlanCard}.tsx`.
+- Deps: S04 S06.
+- Tests first: the scrubber over history with per-event `ts` and 0.5–4× speed; cards from the same registry; todo state from `todo_*` tool events; present_plan → Approve & build (`plan.approve`) or Request changes (deny note).
+- Live test: e2e `@live`: `plan.enter` → mock `present_plan` → approve → `plan.status` unrestricted.
+- DoD: Replay of a 1,000-event session scrubs at 60 fps.
+
+**L05 Voice**
+- Features: A.voice, C.voice-ptt (UI), N.voice-dictation, N.voice-mode-handsfree, N.speak-replies, P.voice (UI), N.global-hotkey (Summon UI).
+- Files: `src/screens/voice/{VoiceOrb,Summon,Captions}.tsx`, the composer mic.
+- Deps: S05, N05 (desktop audio), A04 (Android audio).
+- Tests first: mic → orb shared element; RMS-driven scale; hands-free pauses while thinking or speaking; FIFO playback order and barge-in; the mic hidden without a device; Summon → Open in Cindro morph; voice never approves (approval cards ignore voice input).
+- Live test: e2e `@live`: `voice.stt` with a WAV fixture → transcript in the composer (when a voice provider is configured in the harness; otherwise assert the honest setup card).
+- DoD: all audio paths have typed equivalents.
+
+**L06 Calls**
+- Features: A.phone-calls (UI), C.phone-calls (UI), P.phone-calls, M.agent-phone-inapp-calls (UI), M.call-screening-live (UI), M.war-room-conference.
+- Files: `src/screens/call/{CallScreen,CallPill,ScreeningCard,Conference}.tsx`.
+- Deps: F13 S09.
+- Tests first: call state labels; push to talk; transcript and live log; incoming accept/reject; screening take over/end; conference roster; the "On a call" ActivityLine rung; Call me with approval and quiet-hours copy.
+- Live test: against a local agent-phone server on the self-hosted runner: dial ext 100 ↔ a test agent; screening events via a fake caller.
+- DoD: the desktop call pill window shares the link.
+
+**L07 Overlays and STOP**
+- Features: A.desktop-lock, C.desktop-unlock-2fa (desktop side), A.security-center (STOP), C.emergency-stop, P.emergency-stop, N.lock-gate-security, N.windows-local-consent (UI), N.takeover-driving-overlay (UI content).
+- Files: `src/screens/overlays/{LockGate,DrivingOverlay,ConsentPrompt,StopBanner}.tsx`, `src/shell/StopButton.tsx`.
+- Deps: S06 N08.
+- Tests first: lock gate states (`auth.request` → waiting; `auth.event` approved → unlock; PIN path; expiry → new challenge); the STOP hold ring (600 ms) and "This will:" effect; the stopped banner with "Resume from your phone"; Esc in the driving overlay → `take_over.cancel` and `session.cancel`; consent Allow/Deny/Remember.
+- Live test: e2e `@live`: hold STOP → `emergency.status` engaged → sends fail with `emergency_stop` → resume via the harness (phone role) → normal.
+- DoD: STOP is reachable in one action from every screen and in compact More.
+
+**L08 Manifest pages**
+- Features: M.manifest-custom-pages, A.connection-status (status segments, `tui.layout.*`).
+- Files: `src/screens/manifest/{ManifestPage,TableRenderer}.tsx`.
+- Deps: S10 S12.
+- Tests first: `ui.manifest.get` page rendering (table, markdown, list, log); invoking only declared verbs (an undeclared verb is refused); refetch on `ui.manifest.changed` and `tui.layout.changed`; custom page add/edit/reorder/remove.
+- Live test: e2e `@live`: `tui.layout.add` → page appears → remove.
+- DoD: unknown page kinds render a NoticeCard with an action.
+
+### M4 Desktop natives (Rust)
+
+**N01 Linux shell integration**
+- Features: N.window-modes-linux, N.single-instance-linux (full), N.desktop-notifications (Linux), N.reduced-motion (Linux), N.autostart-and-launcher (Linux), N.global-hotkey (Sway/KDE compatibility).
+- Files: `src-tauri/src/desktop/{layer_shell.rs,window_modes.rs,notify.rs,reduced_motion.rs,autostart.rs}`.
+- Tests first: the window-mode state machine (toggle table); reduced-motion parsers (kdeglobals, gsettings output); notify-send argv construction (no shell); XDG autostart file content.
+- Live test: on a wlroots compositor (Sway headless in CI), the Dock creates a layer surface with exclusive zone 540 (checked via `swaymsg -t get_tree`); `--toggle` cycles hidden → docked → hidden; a notification is delivered to a test notification daemon.
+- DoD: X11 or non-wlroots falls back to a normal right-edge window, with a test for the fallback.
+
+**N02 Windows shell integration**
+- Features: N.window-modes-windows, N.single-instance-windows (full), N.global-hotkey (Windows), N.tray-icon, N.desktop-notifications (Windows), N.reduced-motion (Windows), N.autostart-and-launcher (Windows), N.scheduled-reminders (balloons).
+- Files: `src-tauri/src/desktop/{hotkey.rs,tray.rs,notify.rs (win),window_modes.rs (win),autostart.rs (win)}`.
+- Tests first: combo parsing and validation (a bare key is refused); the placement persistence debounce; pipe command table; AUMID set at start; tray click mapping.
+- Live test: Windows runner: Win+Space opens Summon (or the fallback when taken); a second launch presents; the toast shows under "Cindro"; the tray tooltip equals `selectActivity`.
+- DoD: `jarvis-launch.vbs` works unchanged (`--present-if-running` exits 1 when not running).
+
+**N03 Remote Core client natives**
+- Features: N.remote-core-pairing, N.tailnet-discovery, N.remote-presence-heartbeat, N.local-judge-runner, C.remote-desktop-client-role (native).
+- Files: `src-tauri/src/desktop/{tailscale.rs,presence.rs,judge.rs}`, `config.rs` (remote_server.json).
+- Deps: F05.
+- Tests first: tailscale JSON parsing (online, offline, signed out, missing binary); TCP probe timeout; presence caps (fingerprint only, no raw credentials); judge spawn (argv validation, empty cwd, env scrub, timeout kill) with a fake `claude`.
+- Live test: pair a desktop client to jarvisd (harness) → `judge.request` from Core → the fake `claude` answers → `judge.result` accepted; heartbeat caps visible in `devices.overview`.
+- DoD: forget server returns to local; `remote_server.json` is 0600.
+
+**N04 Windows engine IPC and Sharing**
+- Features: N.windows-sharing-provider-setup, N.windows-local-consent, N.windows-chrome-connect, N.install-mode-switch, N.lend-settings (INI), C.device-provider.
+- Files: `src-tauri/src/desktop/windows_engine/*`.
+- Tests first: the request allow-list (unknown keys rejected); the two-phase ack; the 45 s timeout; atomic write/rename of `app-alive.json` and replies; consent request parsing (expiry, 32-hex id); INI parsing; status.json freshness.
+- Live test: Windows runner with the engine: Sharing on → `mcp.provider.self.status` shows enrolled; the consent request round trip via a test engine.
+- DoD: no window flashes (CREATE_NO_WINDOW verified).
+
+**N05 Audio: mic and playback**
+- Features: N.voice-dictation (native), N.voice-mode-handsfree (native), N.speak-replies (native), N.voice-clone-library (recording).
+- Files: `src-tauri/src/desktop/{mic.rs,audio_out.rs}`.
+- Tests first: WAV header; resampling to 16 kHz mono s16; the RMS meter; the VAD end-of-utterance at 0.5 s on synthetic signals; FIFO queue and barge-in; device enumeration.
+- Live test: `pw-record` path on Linux CI (PipeWire null sink) and WASAPI on Windows → WAV → `voice.stt` (when configured).
+- DoD: the mic button hides when no input device exists.
+
+**N06 Files: folder sync, OAuth loopback, pickers**
+- Features: N.bot-folder-sync, N.google-oauth-loopback, N.github-app-connect (picker), P.files-sync, A.files-workspaces (native).
+- Files: `src-tauri/src/desktop/{folder_sync/*,oauth_loopback.rs}`.
+- Tests first: the three-way merge truth table (create/edit/delete on each side, conflicts → `(laptop)` copy, the first sync never deletes, skip rules); path traversal rejection; the OAuth listener (state check, 5-minute expiry, single use); the pem size cap.
+- Live test: `scripts/folder_sync_smoke.py`-style against jarvisd: two-way sync of a temp folder with a conflict; `--sync-once`.
+- DoD: the red team signs off on path handling.
+
+**N07 Helpers: coding provider, stats, clipboard, browser launch**
+- Features: N.coding-provider-local, N.system-stats, N.clipboard-image-paste (native), N.clipboard-copy, N.chrome-extension-guide (native).
+- Files: `src-tauri/src/desktop/{coding_provider.rs,stats.rs,clipboard.rs,browser_launch.rs}`.
+- Tests first: coding-provider argv allow-list and line streaming; `/proc` parsers; nvidia-smi CSV; clipboard JPEG q82 at 1600 px; browser discovery order.
+- Live test: `cindro-coding-provider status --json` on the dev host → rows render; clipboard paste → send.
+- DoD: PYTHONPATH is removed for spawned Python tools (repo gotcha).
+
+**N08 Multi-window: Summon, pop-outs, overlays, agent pointer**
+- Features: N.takeover-driving-overlay (windows), N.agent-pointer-stream, N.driving-demo, N.widget-popout (window), N.global-hotkey (Summon window).
+- Files: `src-tauri/src/desktop/{overlay.rs,popout.rs,summon.rs,pointer.rs}`, `capabilities/{popout,summon,overlay}.json`.
+- Tests first: per-monitor geometry mapping (global pixels → overlay); click-through flags; least-privilege capabilities; the subscription union on window close; the `agent_pointer.jsonl` tailer (local only); `--driving-demo` loop.
+- Live test: `--driving-demo` screenshot on Linux (Sway headless) and Windows; a real-screen take-over via `take_over.request` → overlay up → Esc → down.
+- DoD: the overlay never takes pointer input (an automated click passes through).
+
+**N09 Packaging, updater and launch flags**
+- Features: N.auto-update, N.autostart-and-launcher (installers), N.launch-flags-and-diagnostics, A.updates (restart path).
+- Files: `src-tauri/tauri.conf.json` (bundles), `packaging/install.sh` (app build and install), `windows/installer/jarvis.iss` (ship the app exe; WebView2 bootstrapper), updater config for the standalone AppImage.
+- Tests first: the installer idempotency script (`scripts/installer_idempotency.sh` extended); `--selftest` / `--shot` / `--log-ui` behaviour tests; update manifest signature verification.
+- Live test: `packaging/install.sh` on a clean user → `cindro-sidebar` launches and connects; a Windows installer silent install → the launcher starts Core and the app; `--shot` PNG produced offscreen.
+- DoD: the existing systemd units, Sway drop-in and KDE applet work unchanged.
+
+### M5 Android natives (Kotlin plugins)
+
+**A01 Pairing and identity**
+- Features: C.qr-pairing (native), C.reconnect-auth (native signer), P.phone-pair-setup (scan step).
+- Files: `plugins/tauri-plugin-cindro-identity/*`, `plugins/tauri-plugin-cindro-pair/*`, `src/screens/connect/PairScanner.tsx`.
+- Deps: F05.
+- Tests first: instrumented sign/verify vectors; seed persistence and wipe; `jarvis://pair` parsing; cleartext network config scoped.
+- Live test: emulator pairs with jarvisd at `10.0.2.2:8796` using a harness-minted code, then reconnects with a challenge.
+- DoD: the seed is never exported to JS.
+
+**A02 Fingerprint approvals and TierGate**
+- Features: C.signed-approvals, C.approval-key-enrolment, C.lockscreen-approval (activity), C.capability-tiers (native), P.approval-fingerprint (phone).
+- Files: `plugins/tauri-plugin-cindro-approvals/*`.
+- Deps: A01 S06.
+- Tests first: JCS vectors identical to `core/src/ApprovalProof.cpp` expectations; key properties (StrongBox when available, invalidated on enrollment); enrolment signature format per slot; KeyPermanentlyInvalidated → re-enrol prompt; deny without biometric.
+- Live test: emulator with an enrolled fingerprint: `device.approval_key.register` accepted within 15 minutes of pairing → a mock-brain approval → `approval.respond{proof}` accepted by jarvisd (not `bad_proof`).
+- DoD: the red team signs off. The proof is never built in JS.
+
+**A03 Connection service, notifications, FCM, deep links**
+- Features: C.bg-connection-service, C.fcm-push, C.routed-notifications, C.lockscreen-approval (notification), C.deep-links, C.emergency-stop (Stop all), P.notifications.
+- Files: `plugins/tauri-plugin-cindro-{service,push}/*`.
+- Deps: A01.
+- Tests first: channel set; routing by `kind`; seen-set dedupe across live, FCM and replay; Later / Not important receivers; Stop all → `estop.trigger`; deep-link extras and referrer check; the ongoing notification text from `selectActivity`.
+- Live test: emulator: background the app → jarvisd `notify.send` → notification posted → tap → the right chat. An approval while locked → full-screen heads-up → Deny from the shade.
+- DoD: works with the FCM backend absent (logging stub), through the foreground service.
+
+**A04 Voice, wake word and assistant**
+- Features: C.voice-ptt (native), C.wake-word, P.voice (assistant role, QS tile).
+- Files: `plugins/tauri-plugin-cindro-voice/*`.
+- Tests first: WAV framing; FIFO playback; the wake service notification and Stop; assistant role request flow; QS tile intent.
+- Live test: emulator mic injection → `voice.stt` (when configured) → transcript; "Hey Cindro" with the recognizer stubbed → opens push to talk.
+- DoD: the microphone foreground service type is declared and visible.
+
+**A05 Home widgets**
+- Features: C.live-widgets-home, C.launcher-preview-widget, C.bot-face-widget.
+- Files: `plugins/tauri-plugin-cindro-widgets/*`.
+- Deps: F03 L03.
+- Tests first: the bitmap renderer against goldens; size tiers; bindings survive process death; previews wiped on a terminal close; the bot face widget offline state.
+- Live test: emulator: pin a live card → updated by `widget.render` within the 60 s cap while unlocked.
+- DoD: refresh only while interactive (battery policy test).
+
+**A06 Agent phone, calls, SMS, relay**
+- Features: C.phone-calls (native), M.agent-phone-inapp-calls (native), M.call-screening-live (native), M.sms-agent-device-sms, M.relay-puck-mode.
+- Files: `plugins/tauri-plugin-cindro-phone/*` (vendored non-UI agent-phone code).
+- Deps: F13.
+- Tests first: frame codec; state machine; half-duplex gate; VAD; `send_sms` permission-denied path; the screening flow against a fake server; the boot receiver.
+- Live test: emulator against a local agent-phone server: incoming call → full-screen activity → accept → push-to-talk round trip.
+- DoD: battery exemption and foreground service types are declared; the permission prompts flow through `<PhoneSetup>`.
+
+**A07 Files, sharing and captures**
+- Features: C.file-offers (native), C.mobile-workspace (native), P.inbox-capture (share target).
+- Files: `plugins/tauri-plugin-cindro-files/*`.
+- Tests first: name sanitization; 12 MiB inline vs `file.get`; SAF upload limits (11 MiB); sha256 verify; share intent parsing (text, URL, image, PDF).
+- Live test: emulator: `file.push{name,b64}` from the harness → offer → open; share a URL into Cindro → appears in Captures → sent to the chosen bot.
+- DoD: FileProvider paths are scoped to cache/downloads only.
+
+**A08 Phone setup, phone tools, unlock and identity banner**
+- Features: P.phone-pair-setup (stepper), P.phone-tools, C.desktop-unlock-2fa, C.heartbeat-liveness (caps), C.reconnect-auth (banner), C.config-tools-devices (unpair self), A.desktop-lock (phone side).
+- Files: `src/screens/connect/PhoneSetup.tsx`, `src/screens/settings/connections/devices/ThisPhone.tsx`, `src/screens/overlays/UnlockSheet.tsx`, battery and network caps in `plugins/tauri-plugin-cindro-service`.
+- Deps: A01 A02 A03.
+- Tests first: the stepper (resumable, Later on each step, finishing answers the desktop pair stage); the 7 lend rows starting at ask; `auth.challenge` → notification → UnlockSheet → `auth.approve` with biometric; the identity-changed soft banner; unpair self only.
+- Live test: emulator + desktop app (tauri-driver) + jarvisd: desktop `auth.request` → phone approves → desktop unlocks.
+- DoD: every step has Later, and Later is recorded in "Finish setting up".
+
+### M6 Parity and hardening
+
+**V01 Parity audit**
+- Features: all 178 items.
+- Work: an independent auditor (not an author of the units) walks FEATURES.md item by item on Windows, Linux and Android builds against a live Core, ticking a box only with evidence (test names plus a live log or screen capture). Untickable items become fix units (`V01-xx`).
+- DoD: 178/178 ticked or explicitly waived by the user in writing. Core gaps are closed or the user has accepted their interim behaviour.
+
+**V02 Live acceptance suite**
+- Work: `scripts/acceptance/app_*` nightly. It runs every DESIGN.md §10 flow end-to-end on real installs (Linux desktop, Windows desktop, Android emulator) against one Core, and adds the job to `acceptance-nightly.yml`.
+- DoD: 5 consecutive green nights.
+
+**V03 Performance, accessibility and visual baselines**
+- Work: enforce the ARCHITECTURE.md §6.5 budgets in CI; full axe pass; keyboard-only walkthrough; screen reader passes (Orca on Linux, Narrator on Windows, TalkBack on Android); visual baselines locked.
+- DoD: zero serious a11y violations, budgets met on the reference hardware.
+
+**V04 Beta and migration**
+- Work: ship to the user's machines alongside the old UI (a separate binary name for beta only: `cindro-app-beta`); dogfood checklist; migrate pins, prefs and window placement (`ui.prefs` is server-side; local placement keys are read once); release notes.
+- DoD: the user signs off on the new app as the default.
+
+### M7 Removal (gated on §5)
+
+**R01 Linux desktop QML removal**
+- Work: delete `desktop/qml/**`, the QML JS and QML-only C++ (`desktop/src/Bridge*`, `FrameProvider`, `WindowController` and others no longer used). The new app takes over the `cindro-sidebar` name. Update `CMakeLists.txt`, `packaging/install.sh`, `build-appimage.sh` and the KDE applet if paths change.
+- DoD: `cmake` builds Core without the desktop target; `ctest` is green; live smoke passes on the new app.
+
+**R02 Windows shell UI removal**
+- Work: delete the Qt UI parts of `windows/shell` and replace them in `jarvis.iss` with the Tauri app. Keep the engine, launcher scripts and installer logic (`windows/` rules from AGENTS.md: changes there never touch `core/`, `daemon/`, `desktop/` or `computer-use/` beyond what R01 does).
+- DoD: the Windows build workflow produces the installer with the new app; silent install and update work.
+
+**R03 Android Compose UI removal**
+- Work: replace `android/` with the Tauri Android project, or retire `android/` after the plugins hold every native piece. Delete `com/cindro/app/ui/**` and Compose dependencies. Keep the version code continuity, so the upgrade installs over the old app with the same applicationId and signing key.
+- DoD: the upgrade from the last Compose build keeps the pairing (identity migration test) and approval keys (or a guided re-enrolment).
+
+**R04 Docs, CI and cleanup**
+- Work: update `AGENTS.md`, `CLAUDE.md`, `README.md` and `docs/ARCHITECTURE.md` for the new app; remove the QML/Compose CI jobs; make the app jobs required checks; move `app/docs` decisions into `AGENTS.md` "New subsystems". The web dashboard, TUI and iPhone app are untouched (out of scope; the iPhone app stays frozen).
+- DoD: CI is green on `main` after the user merges, with no references to the removed UIs.
+
+---
+
+## 5. Parity gate and removal gate
+
+- **Parity gate (end of M6):** V01 shows 178/178 FEATURES.md items with evidence; V02 has 5 green nights; V03 budgets and a11y are met; and the user signs off on V04.
+- **Removal gate (M7):** the parity gate has passed, a rollback plan exists (the last QML/Compose release stays downloadable), and every R unit passes the four-reviewer gate plus a live install test on each platform.
+
+---
+
+## 6. Risks and spikes
+
+| Risk | Mitigation (owner unit) |
+|---|---|
+| Layer-shell with Tauri's GTK window (the role must be set before the first map) | Spike in N01 in week 1; fallback to a normal right-edge window |
+| WebKitGTK performance (blur, Motion layout) | Glass probe (DESIGN.md §4.4); Linux budget CI (V03); Motion `layout` used only on shared elements |
+| Android WebView paused in the background | The Rust link plus the foreground service own the socket (ARCHITECTURE.md §3) |
+| A deterministic brain for live tests | F07 verifies ApiBrain base URL; the fallback is a test-only Core brain PR |
+| Approval proof format drift | JCS vectors shared with Core tests (A02); cassette drift job |
+| Core gaps (`bot.activity`, `search.*`, `phone.capabilities`) | Honest interim behaviour in the app; Core PRs tracked in FEATURES.md |
+| Upgrading Android users from the Compose app | R03 identity migration test; same applicationId and signing |
+| Windows hotkey Win+Space reserved by the OS or IME | N02 fallback to Ctrl+Alt+J with an in-app notice |
