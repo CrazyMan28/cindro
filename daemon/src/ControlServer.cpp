@@ -3544,6 +3544,8 @@ Brain *ControlServer::makeBrain(const SessionRow &row, const QString &cwdOverrid
             opts.effort = profile->effort;
         }
         opts.systemPrompt = memorySystemBlock();
+        // Live app tests point sessions at a local mock model (loopback only; see ApiBrain).
+        opts.baseUrl = ApiBrain::loopbackBaseUrlOverride(qEnvironmentVariable("JARVIS_API_BASE_URL"));
         // Resolve a key (or pool of keys — jarvis#76 item 5) for the model's
         // provider from secrets.json. Ollama needs none; every other provider
         // family (incl. gemini/xai/deepseek — jarvis#76 item 11) reads its own
