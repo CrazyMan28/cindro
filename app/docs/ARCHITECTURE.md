@@ -299,7 +299,7 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
 ### 5.2 TanStack Query
 
 - Used for request/response reads that are not event streams: settings panels, lists (`mcp.list`, `memory.search`, `skills.list`…), `models.overview`, `devices.overview`, `home.summary`.
-- `query/invalidation.ts` maps events to keys (for example `devices.changed` → `['devices']`, `policy.changed` → `['policy']`, `ui.manifest.changed` → `['manifest']`). Events win; there is no polling while connected. Refetch on reconnect.
+- `query/invalidation.ts` maps events to keys (for example `devices.changed` → `['devices']`, `policy.changed` → `['policy']`, `ui.manifest.changed` → `['manifest']`). Events win; there is no polling while connected. Refetch on reconnect (F08: the map lists only names Core sends — `broadcastAdminEvent` plus the `ui.manifest.changed` and `tui.layout.changed` frames ControlServer builds directly — and a test pins that.)
 - **Cache persistence:** the Query cache is persisted (Tauri store) for the "From 3 min ago" offline views. The persister excludes the vault, secrets and Activity record.
 - **Mutations:** optimistic only for the low-risk set (DESIGN.md §8.2). Rollback triggers the shake-back.
 
