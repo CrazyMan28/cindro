@@ -70,3 +70,8 @@ export function redactFrame(text: string, secrets: readonly string[]): string {
   const out = JSON.stringify(scrub(parsed, secrets));
   return out === JSON.stringify(parsed) ? text : out;
 }
+
+/** A whole cassette as it may be saved: each frame redacted, in order. */
+export function redactCassette(c: Cassette, secrets: readonly string[] = []): Cassette {
+  return { ...c, frames: c.frames.map((f) => ({ ...f, text: redactFrame(f.text, secrets) })) };
+}
