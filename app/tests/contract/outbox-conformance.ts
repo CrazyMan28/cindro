@@ -132,14 +132,68 @@ export function outboxConformance(name: string, make: (opts: { store: OutboxStor
       expect(replayed[0]).toEqual({ session_id: "s", last_seq: 3, count: 2 });
     });
 
+    it("a resubscribe while connected passes session.replayed on without a count (only a connect's resume is counted)", async () => {
+      const { link, core, s } = await start();
+      const replayed: unknown[] = [];
+      link.onEvent((e) => { if (e.event === "session.replayed") replayed.push(e.data); });
+      await link.connect();
+      await until(() => s.of("session.subscribe").length === 1);
+      s.on("session.subscribe", (p) => {
+        core.emit("session.event", { session_id: "b", seq: 6, ev: { kind: "message" } });
+        core.emit("session.replayed", { session_id: "b", last_seq: 6 });
+        return { subscribed: p.session_ids };
+      });
+      link.watchSessions(["b"], { b: 5 });
+      await until(() => replayed.length === 1);
+      expect(replayed[0]).toEqual({ session_id: "b", last_seq: 6 });
+    });
+
+    it("flushes the outbox only after the subscribe's replay was delivered", async () => {
+      const { link, core, s } = await start();
+      link.watchSessions(["s"], { s: 1 });
+      const order: string[] = [];
+      link.onEvent((e) => { if (e.event === "session.replayed") order.push("replayed"); });
+      s.on("session.subscribe", (p) => {
+        core.emit("session.event", { session_id: "s", seq: 2, ev: { kind: "message" } });
+        core.emit("session.replayed", { session_id: "s", last_seq: 2 });
+        return { subscribed: p.session_ids };
+      });
+      s.on("session.send", () => { order.push("send"); return { accepted: true }; });
+      await link.send({ session_id: "s", text: "queued" });
+      await link.connect();
+      await until(() => link.outbox().length === 0);
+      expect(order).toEqual(["replayed", "send"]);
+    });
+
+    it("after close, connecting again still subscribes to what is watched", async () => {
+      const { link, s } = await start();
+      link.watchSessions(["s1"]);
+      await link.connect();
+      await until(() => s.of("session.subscribe").length === 1);
+      link.close();
+      await link.connect();
+      await until(() => s.of("session.subscribe").length === 2);
+      expect(s.of("session.subscribe")[1]).toMatchObject({ session_ids: ["s1"], mode: "replace" });
+    });
+
     it("send while connected goes at once and resolves sent with its request_id", async () => {
       const { link, s } = await start();
       await link.connect();
-      const out = await link.send({ session_id: "s1", text: "now", client_message_id: "bubble-1" });
+      const out = await link.send({ session_id: "s1", text: "now" });
       expect(out.status).toBe("sent");
       const p = s.of("session.send")[0];
-      expect(p).toMatchObject({ session_id: "s1", text: "now", client_message_id: "bubble-1", request_id: out.request_id });
+      // Core's device channel honours client_message_id only when it equals request_id.
+      expect(p).toMatchObject({ session_id: "s1", text: "now", client_message_id: out.request_id, request_id: out.request_id });
       expect(link.outbox()).toEqual([]);
+    });
+
+    it("a caller's UUID client_message_id is sent as the request_id too", async () => {
+      const { link, s } = await start();
+      await link.connect();
+      const bubble = "0190a5b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b";
+      const out = await link.send({ session_id: "s1", text: "mine", client_message_id: bubble });
+      expect(out).toEqual({ status: "sent", request_id: bubble });
+      expect(s.of("session.send")[0]).toMatchObject({ client_message_id: bubble, request_id: bubble });
     });
 
     it("tells onOutbox listeners what is waiting", async () => {
@@ -217,6 +271,16 @@ export function outboxConformance(name: string, make: (opts: { store: OutboxStor
       expect(s.of("session.send")).toHaveLength(1);
     });
 
+    it("a secure send carries the time zone, and its client_message_id is its request_id", async () => {
+      const { link, s } = await start();
+      await link.connect();
+      const out = await link.send({ session_id: "s1", text: "secret" }, { secure: true });
+      const p = s.of("session.send")[0];
+      expect(typeof p?.time_zone).toBe("string");
+      expect((p?.time_zone as string).length).toBeGreaterThan(0);
+      expect(p).toMatchObject({ request_id: out.request_id, client_message_id: out.request_id });
+    });
+
     it("the outbox outlives the link: a new link on the same store sends what the old one held", async () => {
       const store = memoryStore();
       const a = await start(store);
@@ -227,6 +291,40 @@ export function outboxConformance(name: string, make: (opts: { store: OutboxStor
       await b.link.connect();
       await until(() => b.link.outbox().length === 0);
       expect(b.s.of("session.send")).toMatchObject([{ text: "kept", request_id: queued.request_id }]);
+    });
+
+    it("saves cursor moves after a wait, and close writes the pending one", async () => {
+      const saves: { last_seq?: Record<string, number> }[] = [];
+      const store: OutboxStore = { load: () => undefined, save: (f) => { saves.push(structuredClone(f) as { last_seq?: Record<string, number> }); } };
+      const { link, core, s } = await start(store);
+      link.watchSessions(["s"]);
+      const seqs: unknown[] = [];
+      link.onEvent((e) => { if (e.event === "session.event") seqs.push((e.data as { seq?: number }).seq); });
+      await link.connect();
+      await until(() => s.of("events.since").length === 1);
+      await tick(5);
+      const before = saves.length;
+      for (let seq = 1; seq <= 20; seq++) core.emit("session.event", { session_id: "s", seq, ev: { kind: "message" } });
+      await until(() => seqs.length === 20);
+      expect(saves.length).toBeLessThanOrEqual(before + 1);
+      expect(saves.filter((f) => f.last_seq?.s !== undefined).length).toBe(0);
+      link.close();
+      await until(() => saves.at(-1)?.last_seq?.s === 20);
+    });
+
+    it("a retryable refusal while connected is sent again later, with no reconnect", async () => {
+      const { link, s } = await start();
+      let n = 0;
+      s.on("session.send", () => (n++ === 0 ? { error: { code: "unavailable", message: "restarting" } } : { accepted: true }));
+      await link.connect();
+      await until(() => s.of("events.since").length === 1);
+      await tick(10);
+      await expect(link.send({ session_id: "s1", text: "later" })).resolves.toMatchObject({ status: "queued" });
+      await until(() => link.outbox().length === 0, 3000);
+      const ids = s.of("session.send").map((p) => p.request_id);
+      expect(ids).toHaveLength(2);
+      expect(ids[0]).toBe(ids[1]);
+      expect(link.state).toBe("connected");
     });
 
     it("catches up on global events by gseq after a reconnect, and re-emits them with their gseq", async () => {

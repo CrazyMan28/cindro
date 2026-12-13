@@ -63,12 +63,15 @@ app/
                      blink and glance plans) Face.tsx (SVG + Web Animations, FaceHandle) face.css.ts
     protocol/
       link/          CoreLink.ts (interface + BaseLink) TauriLink.ts WsLink.ts FakeLink.ts
+                     localResume.ts (F06: the TS outbox and resume steps WsLink and FakeLink run)
       contractA/     registry.ts (defineMethod) methods/*.ts (Zod schemas per family) frames.ts
                      errors.ts events.ts (F06)
       contractC/     capabilities.ts tierGate.ts launcherGrant.ts handshake.ts
       agentPhone/    AgentPhoneClient.ts CorePhoneBridge.ts NativePhoneBridge.ts frames.ts
       frames/        binaryFrame.ts (u32 BE header ≤4096 + JPEG ≤2 MiB)
       redact.ts  requestId.ts  timeouts.ts  backoff.ts
+      outbox.ts (F06: Outbox, OutboxStore, memoryStore/browserStore)  resume.ts (F06: Cursor,
+                     SubscriptionUnion, subscribeParams, eventsSince, ReplayCounter)
     store/           ingest.ts (one reducer: sessions, sessionBots, jobs, approvals, questions, calls,
                      security) connection.ts (F06) clock.ts reminders.ts view.ts
                      selectors/activity.ts (selectActivity) selectors/security.ts
@@ -88,10 +91,11 @@ app/
     src/
       main.rs lib.rs
       link/          mod.rs control.rs (ControlConn, redact) manager.rs (the app-wide Link,
-                     reconnect loop, Emitter) tauri_cmds.rs (link_connect/call/close) backoff.rs
+                     reconnect loop, Emitter, F06 resume steps) tauri_cmds.rs (link_connect/call/close; F06
+                     link_send/watch/outbox/outbox_retry/outbox_discard) backoff.rs
                      frames.rs device.rs (one Contract C handshake) handshake.rs heartbeat.rs
                      device_conn.rs (DeviceConn supervisor, DeviceEmitter) device_cmds.rs
-                     (device_pair/connect/call/close) outbox.rs subscriptions.rs agent_phone.rs
+                     (device_pair/connect/call/close) outbox.rs resume.rs subscriptions.rs agent_phone.rs
       config.rs      (admin_token, config.toml ports via the daemon's flat parser, remote_server.json)
       identity.rs    (ed25519 seed in OS keychain; migrates client_identity.key)
       desktop/       single_instance.rs hotkey.rs tray.rs notify.rs layer_shell.rs overlay.rs
@@ -103,9 +107,11 @@ app/
                      (Rust crate + android/ Kotlin; each with instrumented tests)
   tests/
     unit/ (co-located *.test.ts(x) preferred) 
-    contract/        harness/{jarvisd,mockBrain,ports,session}.ts *.contract.test.ts link-conformance.ts
-                     fakeDaemon.ts (FakeCore behind a WebSocket) fakeTauri.ts (FakeCore behind fake IPC)
-    vectors/         frames.json backoff.json (shared by the TS and Rust tests)
+    contract/        harness/{jarvisd,mockBrain,ports,session,proxy}.ts *.contract.test.ts link-conformance.ts
+                     outbox-conformance.ts (F06) fakeDaemon.ts (FakeCore behind a WebSocket)
+                     fakeTauri.ts (FakeCore behind fake IPC; F06: the outbox via LocalResume, as Rust)
+    vectors/         frames.json backoff.json handshake.json outbox.json resume.json (shared by the
+                     TS and Rust tests)
     fake-daemon/     server.ts recorder.ts cassette.ts record.ts cassettes/*.json
     e2e/             *.spec.ts (Playwright; fake + live projects)
     visual/          *.visual.spec.ts (screenshots)
@@ -199,7 +205,7 @@ type SendOutcome = { status: 'sent' | 'queued'; request_id: string };
 A device link (`role` client or phone) runs its TierGate in `callRaw` before anything is sent, and only while connected, so a phone is never asked for a call that cannot go. Errors take the link's role for their copy. Owed by later units: `frames()` (binary frames, L units), `lease()` (`widget.viewing`, F12), `signal` in `CallOpts` (L units).
 
 - **States.** `idle` before `connect()` and after `close()`; `connecting`; `connected` only once Core has answered the first `ping` (Core accepts the WebSocket upgrade before it checks the key and then refuses with close 1008, so an open socket proves nothing); `offline` with `nextRetryAt`/`attempt` while a reconnect is scheduled; `no_token` when the key is refused or missing (no retry); `blocked` (Contract C fp mismatch, F05). TauriLink receives `{state, retryInMs?, attempt?}` on `link://state`, and `link_connect` returns the state it reached.
-- **Typing.** `contractA/registry.ts` holds the table; `contractA/methods/*.ts` declares each method as `defineMethod('session.send', ParamsSchema, ResultSchema, { timeoutMs, mutating, hostOnly })`. `MethodName`, `ParamsOf<M>` and `ResultOf<M>` derive from it by declaration merging. A method exempt from X4 is never `mutating`. Events are declared the same way in `events.ts` (F06), including every `NormalizedBrainEvent` kind.
+- **Typing.** `contractA/registry.ts` holds the table; `contractA/methods/*.ts` declares each method as `defineMethod('session.send', ParamsSchema, ResultSchema, { timeoutMs, mutating, hostOnly })`. `MethodName`, `ParamsOf<M>` and `ResultOf<M>` derive from it by declaration merging. A method exempt from X4 is never `mutating`. Events are a plain table in `events.ts` (F06): one zod schema per event name and the list of every `NormalizedBrainEvent` kind; `parseEvent` never throws and returns `known:false` for anything it does not know (no `defineMethod`, no declaration merging).
 - **Validation.** Dev and test builds check params and results with Zod and fail loudly (`ShapeError`). Release builds still `safeParse` every result and log a `shape` diagnostic instead of throwing; nothing is skipped. Unknown event kinds go to `NoticeCard`, never to a crash.
 - **Correlation.** Responses are matched by `id`, never by order. Each request gets a monotonic id from the link that sends it (Rust for TauriLink).
 - **Timeouts.** Default 15 s. Deferred families (`outpost.*`, `proxmox.*`, `proxmoxop.*`) get 300 s. `voice.*` gets 60 s. `desktop.watch` has no timeout (it ends on unwatch). A timeout rejects with `TimeoutError` and the transport forgets the call, but a late response is still reported as a `late` diagnostic.
@@ -212,7 +218,7 @@ A device link (`role` client or phone) runs its TierGate in `callRaw` before any
 - **Config dir:** `$JARVIS_CONFIG_DIR`, else `$HOME/.config/jarvis`. The same rule applies on Windows (`%USERPROFILE%\.config\jarvis`), never `%APPDATA%`.
 - **Token:** `admin/admin_token`, falling back to `control_token` only when the daemon is pre-E44 and the admin token is missing. The engine token gets `forbidden` for almost everything, so the UI then shows "This app needs Cindro's admin key" with a Repair action. The token is read in Rust only.
 - **Port:** `config.toml` `[ports] control` or top-level `control_port` (default 8795), read with the daemon's own flat line parser (`Config::parseToml`): quoted values, inline comments and lines that are not valid TOML elsewhere in the file never break it, and the last value wins. Rust watches `config.toml` and `admin_token` and reconnects when they change.
-- **On connect** (in order; TS `connection` slice drives it):
+- **On connect** (in order). Steps 5, 7 and 8 run inside the link itself on every connect (Rust for TauriLink, `LocalResume` for WsLink and FakeLink; §4.4), not in `store/connection.ts`, which only mirrors the link's state, outbox and replay count. The other steps belong to the screens and stores that need them (S units):
   1. `ping`.
   2. `ui.prefs.get`, `ui.manifest.get`.
   3. `approval.list`, `question.list` (cards are never in history).
@@ -245,7 +251,7 @@ A device link (`role` client or phone) runs its TierGate in `callRaw` before any
 
 ### 4.4 Outbox and resume
 
-- **Outbox** (Rust, persisted to `<appData>/outbox.json` via an atomic write): items `{request_id, client_message_id, session_id, text, images?, time_zone, queued_at}`.
+- **Outbox** (Rust, persisted to `<appData>/outbox.json`, a plain JSON file written atomically: a temp file synced to disk, then renamed): items `{request_id, client_message_id, session_id, text, images?, time_zone, queued_at, failed?}`, with `client_message_id` always equal to `request_id`.
   - Flushed in order after `session.subscribe` replay completes.
   - Each item is sent exactly once per `request_id`.
   - An item is removed on `accepted` or `idempotent_replay`. A non-retryable error moves it to the bubble's failed state with Retry/Delete.
@@ -255,14 +261,15 @@ A device link (`role` client or phone) runs its TierGate in `callRaw` before any
   - `events.since{gseq}` (paged by `has_more`) covers `approval.resolved`, `device.state`, `judge.verdict` and `policy.decision`.
 - **F06 design** (one behaviour in TS and Rust, pinned by `tests/vectors/{outbox,resume}.json`):
   - *Where it runs.* TauriLink: in Rust (`link/outbox.rs`, `link/subscriptions.rs`, the manager's resume step; commands `link_send`, `link_watch`, `link_outbox`, `link_outbox_retry`, `link_outbox_discard`; `link://outbox` carries the items). WsLink and FakeLink: the same steps in TS (`src/protocol/outbox.ts`, `src/protocol/resume.ts`, driven by `BaseLink`), with an `OutboxStore` (browser `localStorage`, or memory in tests). `tests/contract/fakeTauri.ts` mirrors Rust with the TS classes.
-  - *Core facts it relies on* (ControlServer `handleSessionSubscribe`, `replaySessionTo`, `eventsSinceResponse`): `since_seq` is a map `{session_id: last_seq}` (seq is per session, `-1` replays all); the replayed `session.event` frames and then `session.replayed{session_id,last_seq}` for each session are sent **before** the subscribe response; `events.since{gseq,limit}` returns `{events:[{gseq,ts,topic,session_id?,seq?,data?}], has_more, last_gseq}`.
+  - *Core facts it relies on* (ControlServer `handleSessionSubscribe`, `replaySessionTo`, `eventsSinceResponse`; DeviceServer `devSessionSend`): `since_seq` is a map `{session_id: last_seq}` (seq is per session, `-1` replays all); only sessions in `since_seq` are replayed; the replayed `session.event` frames and then `session.replayed{session_id,last_seq}` for each session are sent **before** the subscribe response; `events.since{gseq,limit}` returns `{events:[{gseq,ts,topic,session_id?,seq?,data?}], has_more, last_gseq}`. Core's device channel keeps a `client_message_id` (as the stored user message's `message_id`, so a resend after a restart is answered from the transcript) only when it **equals `request_id`** and is a lowercase UUID; admin `session.send` ignores it and dedupes by `request_id` alone. Neither echoes it back in an event.
   - *On every connect*, after the first ping: (1) `session.subscribe{session_ids: sorted union, mode:"replace", since_seq: cursors of the union}` — always sent, an empty union means "nothing"; (2) `events.since` from the stored `gseq`, page by page while `has_more` (at most 20 pages), each entry re-emitted as `{event: topic, data, gseq}` except `session.event` topics (the replay already covered them); with no stored `gseq` one call with `limit:1` only learns `last_gseq`; (3) flush the outbox. A step Core refuses (`unknown_method`, older Core) is skipped, never fatal.
-  - *Cursor.* Each `session.event` with `seq` moves that session's cursor; one at or below the cursor is a duplicate and is **dropped** before any listener sees it, so the UI gets each event once. `watchSessions(ids, seen)` seeds cursors from a loaded `session.history`. The cursor is saved with the outbox on every change.
-  - *Union.* Each caller (a window in Rust, a `watchSessions` handle in TS) holds a set; changes in one tick coalesce into one `session.subscribe{mode:"replace"}` of the union while connected. A closed window's share is dropped.
-  - *Replay count.* `session.replayed` is re-emitted with `count`: the new events delivered for that session since the subscribe. The `connection` store sums them into `replayedCount` for "Caught up · N new".
-  - *Outbox.* `send()` stamps `request_id` (UUIDv7), `client_message_id` (kept if given) and `time_zone` (IANA), appends, saves, then flushes when connected and resumed; flushing is one at a time, in order. Outcome per item: a result (`accepted`, `idempotent_replay`) → removed (`sent`); `offline`, `timeout`, `in_progress`, `unavailable` → kept, the flush stops and resumes on the next connect (`queued`); anything else → kept with `failed{code,message}` and the caller's promise rejects with that CoreError; `retrySend` clears it and flushes, `discardSend` removes it. The same `request_id` is reused on every attempt, so Core applies each item once.
-  - *Secure.* `send(…, {secure:true})` and `callRaw(…, {secure:true})` are never queued: offline they reject at once with `offline_secure` ("Connect to Cindro Core first").
-  - *Limits.* A device link (client or phone) runs only the flush for now; its subscribe and catch-up come with the L units. Live events carry no gseq, so a catch-up after a drop can re-emit a global event the app already saw live; consumers treat `approval.resolved`, `device.state` and the rest idempotently. TauriLink coalesces its window's watchers in one tick into one `link_watch`, and sends a pending one before `link_connect`.
+  - *Cursor.* Each `session.event` with `seq` moves that session's cursor; one at or below the cursor is a duplicate and is **dropped** before any listener sees it, so the UI gets each event once. `watchSessions(ids, seen)` seeds cursors from a loaded `session.history`. A cursor move is saved with the outbox within 1 s, once per burst of events; an item change (enqueue, sent, failed, discarded) is saved at once and takes any pending cursor move with it; a drop or close writes a pending one. A `last_gseq` below the stored gseq (Core's event log was reset) moves the gseq back to it.
+  - *Union.* Each caller (a window in Rust, a `watchSessions` handle in TS) holds a set; changes coalesce into one `session.subscribe{mode:"replace"}` of the union while connected: in one tick in TS, within 15 ms in Rust (two windows changing together send one subscribe). A closed window's share is dropped. In Rust a window watching at least one session holds the link like a connected one; one watching none does not. TauriLink chains its `link_watch` calls (Rust never applies an older union last), sends none while closed, and sends its union again on the next connect (Rust dropped it on `link_close`).
+  - *Replay count.* Only the subscribe of a connect's resume is counted: its `session.replayed` frames are re-emitted with `count`, the new events delivered for that session. A resubscribe while connected (a chat switch) passes `session.replayed` on without a count. The `connection` store sums the counts into `replayedCount` and sets `caughtUp` for "Caught up · N new" only when a count is above 0.
+  - *Outbox.* `send()` stamps `request_id` (a UUIDv7, or the caller's `client_message_id` when that is a lowercase UUID), `client_message_id` (always the same id) and `time_zone` (IANA), appends, saves, then flushes when connected and resumed; the same id twice gives back the item already kept. Flushing is one at a time, in order. Outcome per item: a result (`accepted`, `idempotent_replay`) → removed (`sent`); `offline`, `timeout`, `in_progress`, `unavailable`, `desktop_busy` → kept and the flush stops (`queued`): it resumes on the next connect, and while still connected it is tried again after 1 s, 2 s, 5 s, 10 s, then every 30 s; anything else → kept with `failed{code,message}` and the caller's promise rejects with that CoreError; `retrySend` clears it and flushes, `discardSend` removes it. The same `request_id` is reused on every attempt, so Core applies each item once. In Rust the link's own calls (subscribe, `events.since`, `session.send`) time out after 15 s (`LinkOpts.call_timeout`) and count as `timeout`, so a Core that stops answering never holds the flush.
+  - *Secure.* `send(…, {secure:true})` and `callRaw(…, {secure:true})` are never queued: offline they reject at once with `offline_secure` ("Connect to Cindro Core first"). A secure send carries `time_zone` and `client_message_id` = `request_id` like any other.
+  - *The file.* Rust moves an outbox file it cannot read (not JSON, another version) aside to `outbox.json.unreadable-<ms>` instead of overwriting it, and retries a refused rename (Windows).
+  - *Limits.* The TS device link (WsLink device mode, client or phone) runs only the flush; the Rust device link (`device_cmds.rs`, DeviceConn) has no outbox yet: N03 (desktop client role) and A03 (the phone's connection service) own both, with subscribe and catch-up. Live events carry no gseq, so a catch-up after a drop can re-emit a global event the app already saw live; consumers treat `approval.resolved`, `device.state` and the rest idempotently. A watched session with no cursor (`watchSessions` without `seen`) is not replayed, only followed live: a screen that shows history passes the seqs it loaded. Per-session cursors are never pruned. `browserStore` (localStorage) is not wired yet (S01 wires the link's store); two tabs on one key would overwrite each other's file. `approval.status` for refreshing pending cards is S06's.
 
 ### 4.5 Binary frames
 
@@ -442,7 +449,7 @@ Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` 
 - **Markdown** is sanitized (`rehype-sanitize` with a strict schema). The daemon's QR SVG is sanitized with DOMPurify's SVG profile before rendering.
 - **Approvals** are never optimistic. Proofs are signed only in native code. The JS layer never sees key material.
 - **Host-only methods** are hidden for remote roles, and the server still enforces them.
-- **Tauri capabilities** are least privilege per window. `build.rs` declares the app's own commands (`AppManifest::commands`: `link_connect`, `link_call`, `link_close`, `device_pair`, `device_connect`, `device_call`, `device_close`), so each needs an explicit `allow-…` grant in `capabilities/main.json`; `tests/capabilities.rs` checks both, and that they match `generate_handler!`. The `shell` plugin is not enabled; process spawning happens only in the named Rust modules with allow-listed arguments.
+- **Tauri capabilities** are least privilege per window. `build.rs` declares the app's own commands (`AppManifest::commands`: `link_connect`, `link_call`, `link_close`, `link_send`, `link_watch`, `link_outbox`, `link_outbox_retry`, `link_outbox_discard`, `device_pair`, `device_connect`, `device_call`, `device_close`), so each needs an explicit `allow-…` grant in `capabilities/main.json`; `tests/capabilities.rs` checks both, and that they match `generate_handler!`. The `shell` plugin is not enabled; process spawning happens only in the named Rust modules with allow-listed arguments.
 
 ---
 

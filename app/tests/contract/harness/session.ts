@@ -39,8 +39,7 @@ export async function apiChat(link: CoreLink): Promise<string> {
   return sid;
 }
 
-/** The session's events, oldest first, as Core stored them. */
-/** The session's stored events, each with its row's `seq` (F06 compares them with live ones). */
+/** The session's stored events, oldest first, each with its row's `seq` (F06 compares them with live ones). */
 export async function history(link: CoreLink, sid: string): Promise<SessionEv[]> {
   const r = (await link.callRaw("session.history", { session_id: sid })) as { events?: { ev?: SessionEv; seq?: number }[] };
   return (r.events ?? []).map((e) => (typeof e.seq === "number" ? { ...(e.ev ?? {}), seq: e.seq } : (e.ev ?? {})));

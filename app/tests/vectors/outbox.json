@@ -8,6 +8,7 @@
     { "reply": { "ok": false, "code": "timeout" }, "is": "retry" },
     { "reply": { "ok": false, "code": "in_progress" }, "is": "retry" },
     { "reply": { "ok": false, "code": "unavailable" }, "is": "retry" },
+    { "reply": { "ok": false, "code": "desktop_busy" }, "is": "retry" },
     { "reply": { "ok": false, "code": "forbidden" }, "is": "failed" },
     { "reply": { "ok": false, "code": "no_session" }, "is": "failed" },
     { "reply": { "ok": false, "code": "bad_request" }, "is": "failed" },
