@@ -34,6 +34,24 @@ describe("live harness", () => {
     expect(existsSync(d.home)).toBe(false);
   }, 90_000);
 
+  it("kill() stops Core but keeps its HOME; restart() brings the same Core back on the same ports and keys (F06)", async () => {
+    const d = await startJarvisd();
+    try {
+      const firstPid = d.pid;
+      await d.kill();
+      expect(alive(firstPid)).toBe(false);
+      expect(existsSync(d.home)).toBe(true);
+      await d.restart();
+      expect(d.pid).not.toBe(firstPid);
+      const link = new WsLink({ url: d.url, token: d.adminToken });
+      await link.connect();
+      await expect(link.call("ping", {})).resolves.toBeTypeOf("object");
+      link.close();
+    } finally {
+      await d.stop();
+    }
+  }, 120_000);
+
   it("fails fast with the daemon's own output and exit code when it dies at start", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cindro-badd-"));
     const bin = join(dir, "jarvisd");

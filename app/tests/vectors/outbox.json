@@ -1,0 +1,44 @@
+{
+  "comment": "F06 outbox behaviour, shared by src/protocol/outbox.test.ts and src-tauri/tests/outbox.rs (ARCHITECTURE 4.4). A reply is what session.send answered: {ok:true,result} or {ok:false,code}.",
+  "classify": [
+    { "reply": { "ok": true, "result": { "accepted": true } }, "is": "sent" },
+    { "reply": { "ok": true, "result": { "idempotent_replay": true } }, "is": "sent" },
+    { "reply": { "ok": true, "result": {} }, "is": "sent" },
+    { "reply": { "ok": false, "code": "offline" }, "is": "retry" },
+    { "reply": { "ok": false, "code": "timeout" }, "is": "retry" },
+    { "reply": { "ok": false, "code": "in_progress" }, "is": "retry" },
+    { "reply": { "ok": false, "code": "unavailable" }, "is": "retry" },
+    { "reply": { "ok": false, "code": "forbidden" }, "is": "failed" },
+    { "reply": { "ok": false, "code": "no_session" }, "is": "failed" },
+    { "reply": { "ok": false, "code": "bad_request" }, "is": "failed" },
+    { "reply": { "ok": false, "code": "emergency_stop" }, "is": "failed" },
+    { "reply": { "ok": false, "code": "turn_failed" }, "is": "failed" }
+  ],
+  "flush": [
+    {
+      "name": "sends in order, each once",
+      "queue": ["a", "b", "c"],
+      "replies": [{ "ok": true, "result": { "accepted": true } }, { "ok": true, "result": { "accepted": true } }, { "ok": true, "result": { "idempotent_replay": true } }],
+      "sent": ["a", "b", "c"], "left": [], "failed": []
+    },
+    {
+      "name": "a retryable error stops the flush and keeps the rest in order",
+      "queue": ["a", "b", "c"],
+      "replies": [{ "ok": true, "result": { "accepted": true } }, { "ok": false, "code": "offline" }],
+      "sent": ["a"], "left": ["b", "c"], "failed": []
+    },
+    {
+      "name": "a final error marks that item failed and the flush goes on",
+      "queue": ["a", "b", "c"],
+      "replies": [{ "ok": true, "result": { "accepted": true } }, { "ok": false, "code": "forbidden" }, { "ok": true, "result": { "accepted": true } }],
+      "sent": ["a", "c"], "left": ["b"], "failed": ["b"]
+    },
+    {
+      "name": "a failed item is not sent again until retried",
+      "queue": ["a"],
+      "replies": [{ "ok": false, "code": "no_session" }],
+      "then_flush_replies": [],
+      "sent": [], "left": ["a"], "failed": ["a"]
+    }
+  ]
+}

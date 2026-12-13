@@ -181,15 +181,21 @@ interface CoreLink {                                   // F04, src/protocol/link
   onState(fn): Unsubscribe;  onEvent(fn): Unsubscribe;  onDiagnostic(fn): Unsubscribe;
   events(): AsyncIterable<CoreEvent>;                  // overflow past 1000 → diagnostic {kind:'dropped'}
   setRetryDelays(ms: readonly number[]): void;         // in_progress retry pacing
+  // F06 (§4.4):
+  watchSessions(ids: readonly string[], seen?: Record<string, number>): Unsubscribe; // one caller's share of the union
+  send(msg: OutboxMessage, opts?: { secure?: boolean }): Promise<SendOutcome>;      // session.send through the outbox
+  outbox(): readonly OutboxItem[];  onOutbox(fn): Unsubscribe;
+  retrySend(requestId: string): Promise<void>;  discardSend(requestId: string): void;
 }
 interface CallOpts {
   timeoutMs?: number | null; requestId?: string;
   reason?: string;                                     // F05: the phone's fingerprint prompt text (TierGate)
-  secure?: boolean;                                    // F05: never recorded (§9); the links keep no params
+  secure?: boolean;                                    // F05: never recorded (§9); F06: never queued, offline → offline_secure
 }
+type SendOutcome = { status: 'sent' | 'queued'; request_id: string };
 ```
 
-A device link (`role` client or phone) runs its TierGate in `callRaw` before anything is sent, and only while connected, so a phone is never asked for a call that cannot go. Errors take the link's role for their copy. Owed by later units: `frames()` (binary frames, L units), `watchSessions()` and `send()` through the outbox (F06; it must skip `secure` calls), `lease()` (`widget.viewing`, F12), `signal` in `CallOpts` (L units).
+A device link (`role` client or phone) runs its TierGate in `callRaw` before anything is sent, and only while connected, so a phone is never asked for a call that cannot go. Errors take the link's role for their copy. Owed by later units: `frames()` (binary frames, L units), `lease()` (`widget.viewing`, F12), `signal` in `CallOpts` (L units).
 
 - **States.** `idle` before `connect()` and after `close()`; `connecting`; `connected` only once Core has answered the first `ping` (Core accepts the WebSocket upgrade before it checks the key and then refuses with close 1008, so an open socket proves nothing); `offline` with `nextRetryAt`/`attempt` while a reconnect is scheduled; `no_token` when the key is refused or missing (no retry); `blocked` (Contract C fp mismatch, F05). TauriLink receives `{state, retryInMs?, attempt?}` on `link://state`, and `link_connect` returns the state it reached.
 - **Typing.** `contractA/registry.ts` holds the table; `contractA/methods/*.ts` declares each method as `defineMethod('session.send', ParamsSchema, ResultSchema, { timeoutMs, mutating, hostOnly })`. `MethodName`, `ParamsOf<M>` and `ResultOf<M>` derive from it by declaration merging. A method exempt from X4 is never `mutating`. Events are declared the same way in `events.ts` (F06), including every `NormalizedBrainEvent` kind.
@@ -246,6 +252,15 @@ A device link (`role` client or phone) runs its TierGate in `callRaw` before any
 - **Resume:**
   - `last_seq` per session is persisted with the outbox. `session.subscribe{since_seq}` replays, then `session.replayed` drives the "Caught up · N new" toast.
   - `events.since{gseq}` (paged by `has_more`) covers `approval.resolved`, `device.state`, `judge.verdict` and `policy.decision`.
+- **F06 design** (one behaviour in TS and Rust, pinned by `tests/vectors/{outbox,resume}.json`):
+  - *Where it runs.* TauriLink: in Rust (`link/outbox.rs`, `link/subscriptions.rs`, the manager's resume step; commands `link_send`, `link_watch`, `link_outbox`, `link_outbox_retry`, `link_outbox_discard`; `link://outbox` carries the items). WsLink and FakeLink: the same steps in TS (`src/protocol/outbox.ts`, `src/protocol/resume.ts`, driven by `BaseLink`), with an `OutboxStore` (browser `localStorage`, or memory in tests). `tests/contract/fakeTauri.ts` mirrors Rust with the TS classes.
+  - *Core facts it relies on* (ControlServer `handleSessionSubscribe`, `replaySessionTo`, `eventsSinceResponse`): `since_seq` is a map `{session_id: last_seq}` (seq is per session, `-1` replays all); the replayed `session.event` frames and then `session.replayed{session_id,last_seq}` for each session are sent **before** the subscribe response; `events.since{gseq,limit}` returns `{events:[{gseq,ts,topic,session_id?,seq?,data?}], has_more, last_gseq}`.
+  - *On every connect*, after the first ping: (1) `session.subscribe{session_ids: sorted union, mode:"replace", since_seq: cursors of the union}` — always sent, an empty union means "nothing"; (2) `events.since` from the stored `gseq`, page by page while `has_more` (at most 20 pages), each entry re-emitted as `{event: topic, data, gseq}` except `session.event` topics (the replay already covered them); with no stored `gseq` one call with `limit:1` only learns `last_gseq`; (3) flush the outbox. A step Core refuses (`unknown_method`, older Core) is skipped, never fatal.
+  - *Cursor.* Each `session.event` with `seq` moves that session's cursor; one at or below the cursor is a duplicate and is **dropped** before any listener sees it, so the UI gets each event once. `watchSessions(ids, seen)` seeds cursors from a loaded `session.history`. The cursor is saved with the outbox on every change.
+  - *Union.* Each caller (a window in Rust, a `watchSessions` handle in TS) holds a set; changes in one tick coalesce into one `session.subscribe{mode:"replace"}` of the union while connected. A closed window's share is dropped.
+  - *Replay count.* `session.replayed` is re-emitted with `count`: the new events delivered for that session since the subscribe. The `connection` store sums them into `replayedCount` for "Caught up · N new".
+  - *Outbox.* `send()` stamps `request_id` (UUIDv7), `client_message_id` (kept if given) and `time_zone` (IANA), appends, saves, then flushes when connected and resumed; flushing is one at a time, in order. Outcome per item: a result (`accepted`, `idempotent_replay`) → removed (`sent`); `offline`, `timeout`, `in_progress`, `unavailable` → kept, the flush stops and resumes on the next connect (`queued`); anything else → kept with `failed{code,message}` and the caller's promise rejects with that CoreError; `retrySend` clears it and flushes, `discardSend` removes it. The same `request_id` is reused on every attempt, so Core applies each item once.
+  - *Secure.* `send(…, {secure:true})` and `callRaw(…, {secure:true})` are never queued: offline they reject at once with `offline_secure` ("Connect to Cindro Core first").
 
 ### 4.5 Binary frames
 
