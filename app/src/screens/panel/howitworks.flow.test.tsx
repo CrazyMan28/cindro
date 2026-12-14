@@ -689,6 +689,17 @@ describe("Routines", () => {
     for (const other of ["Daily briefing", "Tidy downloads", "Ada's thing"]) expect(within(l).queryByText(other)).toBeNull();
   });
 
+  it("a routine that reports to a thread says where, in the row's second line (M.workflows)", async () => {
+    const reports = { ...ROUTINES[0], report_thread: "CI reports", target: "proxmox-op-host1" };
+    open("/team/forge", core({ routines: [reports] }));
+    const l = list(await how());
+    const row = (await within(l).findByText("Check CI")).closest("li");
+    if (!row) throw new Error("no row");
+    expect(within(row).getByText("Mon, Dec 14 at 9:00 AM · Reports in CI reports")).toBeInTheDocument();
+    // The target is Core's routing id, not words: it is never shown.
+    expect(within(row).queryByText(/proxmox/)).toBeNull();
+  });
+
   it("Cindro's page lists the routines with no bot, still without the briefing", async () => {
     open("/team/exec");
     const l = list(await how("Cindro"), "Cindro");
