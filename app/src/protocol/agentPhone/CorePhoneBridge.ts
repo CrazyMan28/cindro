@@ -16,6 +16,7 @@ import {
   PhoneError,
   PhoneStore,
   replyBody,
+  resyncCalls,
   toBase64,
   toPhoneError,
   type AgentPhoneClient,
@@ -24,8 +25,8 @@ import {
   type PhoneHttpMethod,
   type ReplyInput,
 } from "./AgentPhoneClient";
-import { addMyLine, liveCallIds, putMessages, syncCall, type PhoneState } from "./callState";
-import { asCallRecord, encodeOut, type CallRecord, type InFrame, type OutFrame, type PhoneMessage } from "./frames";
+import { addMyLine, putMessages, type PhoneState } from "./callState";
+import { encodeOut, type InFrame, type OutFrame, type PhoneMessage } from "./frames";
 
 export type PhoneLink = Pick<CoreLink, "state" | "call" | "onEvent" | "onState">;
 
@@ -117,7 +118,7 @@ export class CorePhoneBridge implements AgentPhoneClient {
   private setOnline(up: boolean): void {
     const was = this.store.state.connection;
     this.store.setConnection(up ? "online" : "offline");
-    if (up && was !== "online") void this.resync();
+    if (up && was !== "online") void resyncCalls(this.store, this.me, (path) => this.http("GET", path));
   }
 
   private async subscribeCore(): Promise<void> {
@@ -127,21 +128,6 @@ export class CorePhoneBridge implements AgentPhoneClient {
       this.setOnline(r.bridge_ready ?? r.bridge_connected);
     } catch {
       this.store.setConnection("offline");
-    }
-  }
-
-  /** Frames missed while Core or its socket was down: check each live call with the server. */
-  private async resync(): Promise<void> {
-    for (const id of liveCallIds(this.store.state)) {
-      let record: CallRecord | undefined;
-      try {
-        record = asCallRecord(await this.http("GET", `/api/calls/${encodeURIComponent(id)}`));
-        if (!record) continue;
-      } catch (e) {
-        // Gone at the server: the call is over. Anything else: try again on the next reconnect.
-        if (!(e instanceof PhoneError && e.code === "http_404")) continue;
-      }
-      this.store.update((s) => syncCall(s, id, record, this.me));
     }
   }
 

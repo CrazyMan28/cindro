@@ -1,16 +1,19 @@
 /**
  * The Android phone client (ARCHITECTURE 4.6). The cindro-phone Kotlin plugin (A06) holds the
  * agent-phone socket, the device token (it authenticates by itself: no token ever reaches JS),
- * the mic and call audio. Every action here is one validated frame handed to the plugin.
+ * the mic and call audio. Every call action here is one validated frame handed to the plugin.
+ * Message replies use REST: the REST reply wakes an offline agent, the frame does not.
  */
 import {
   httpData,
   messageList,
   messagePath,
+  messagesFrom,
   messagesPath,
   PhoneError,
   PhoneStore,
   replyBody,
+  resyncCalls,
   toPhoneError,
   type AgentPhoneClient,
   type HttpReply,
@@ -18,8 +21,8 @@ import {
   type PhoneHttpMethod,
   type ReplyInput,
 } from "./AgentPhoneClient";
-import type { PhoneLinkState, PhoneState } from "./callState";
-import { encodeOut, type InFrame, type OutFrame, type PhoneMessage } from "./frames";
+import { addMyLine, putMessages, type PhoneLinkState, type PhoneState } from "./callState";
+import { decodeIn, encodeOut, type InFrame, type OutFrame, type PhoneMessage } from "./frames";
 
 /** The plugin's socket state (the old Android client's ConnectionStatus). */
 export type PhoneConnection = "connecting" | "authenticating" | "online" | "reconnecting" | "offline" | "error";
@@ -78,18 +81,42 @@ export class NativePhoneBridge implements AgentPhoneClient {
   async start(): Promise<void> {
     if (this.offs.length === 0) {
       this.offs = [
-        this.plugin.onFrame((json) => { this.store.ingestRaw(json); }),
-        this.plugin.onConnection((c) => { this.store.setConnection(CONNECTION[c]); }),
+        this.plugin.onFrame((json) => { this.onFrame(json); }),
+        this.plugin.onConnection((c) => { this.onConnection(CONNECTION[c]); }),
       ];
     }
     this.store.setConnection("connecting");
-    await this.plugin.start({ serverUrl: this.opts.serverUrl, extension: this.opts.extension });
+    try {
+      await this.plugin.start({ serverUrl: this.opts.serverUrl, extension: this.opts.extension });
+    } catch (e) {
+      this.store.setConnection("offline");
+      throw toPhoneError(e);
+    }
   }
 
+  /** Stops the plugin while its listeners are still attached, then lets go and goes idle. */
   stop(): void {
+    this.plugin.stop().catch(() => undefined);
     for (const off of this.offs) off();
     this.offs = [];
-    this.plugin.stop().catch(() => undefined);
+    this.store.setConnection("idle");
+  }
+
+  private onConnection(c: PhoneLinkState): void {
+    const was = this.store.state.connection;
+    this.store.setConnection(c);
+    if (c === "online" && was !== "online") void resyncCalls(this.store, this.me, (path) => this.http("GET", path));
+  }
+
+  private onFrame(json: string): void {
+    const got = decodeIn(json);
+    if (!got.ok) return;
+    this.store.ingest(got.frame);
+    // The ack marks it delivered and tells the sender (the old Android client did the same).
+    const f = got.frame;
+    if (f.type === "message_new" && f.message.to_extension === this.me) {
+      this.send({ type: "device_message_ack", messageId: f.message.id }).catch(() => undefined);
+    }
   }
 
   private async send(frame: OutFrame): Promise<void> {
@@ -126,8 +153,11 @@ export class NativePhoneBridge implements AgentPhoneClient {
     return this.send({ type: "call_end", callId, extension: this.me });
   }
 
-  say(callId: string, text: string): Promise<void> {
-    return this.send({ type: "call_message", callId, fromExtension: this.me, content: text });
+  /** Text into a call. The hub sends it only to the other side, so my line is added here. */
+  async say(callId: string, text: string): Promise<void> {
+    const words = text.trim();
+    await this.send({ type: "call_message", callId, fromExtension: this.me, content: words });
+    this.store.update((s) => addMyLine(s, callId, this.me, words));
   }
 
   async pttStart(callId: string): Promise<void> {
@@ -142,12 +172,16 @@ export class NativePhoneBridge implements AgentPhoneClient {
     return Promise.reject(new PhoneError("unsupported", `the device records push to talk itself (call ${callId}; ${String(pcm16.length)} bytes not sent)`));
   }
 
+  /** The plugin streamed the audio; the words it heard become my line. */
   async pttEnd(callId: string): Promise<string> {
+    let text: string;
     try {
-      return await this.plugin.pttEnd({ callId });
+      text = (await this.plugin.pttEnd({ callId })).trim();
     } catch (e) {
       throw toPhoneError(e);
     }
+    this.store.update((s) => addMyLine(s, callId, this.me, text));
+    return text;
   }
 
   screeningTakeOver(callId: string): Promise<void> {
@@ -160,12 +194,13 @@ export class NativePhoneBridge implements AgentPhoneClient {
 
   async messages(): Promise<PhoneMessage[]> {
     const list = messageList(await this.http("GET", messagesPath(this.me)));
-    for (const message of list) this.store.ingestRaw({ type: "message_updated", message });
+    this.store.update((s) => putMessages(s, list));
     return list;
   }
 
   async reply(messageId: string, input: ReplyInput): Promise<void> {
-    await this.http("POST", messagePath(messageId, "reply"), replyBody(input));
+    const rows = messagesFrom(await this.http("POST", messagePath(messageId, "reply"), replyBody(input)));
+    this.store.update((s) => putMessages(s, rows));
   }
 
   markRead(messageId: string): Promise<void> {

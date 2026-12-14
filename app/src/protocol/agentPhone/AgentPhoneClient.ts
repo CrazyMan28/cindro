@@ -3,8 +3,8 @@
  * the agent-phone socket: Core on the desktop (CorePhoneBridge), the cindro-phone plugin on
  * Android (NativePhoneBridge). Both feed the same PhoneStore through decodeIn and reducePhone.
  */
-import { emptyPhone, reducePhone, type PhoneLinkState, type PhoneState } from "./callState";
-import { asPhoneMessage, decodeIn, PhoneFrameError, type InFrame, type PhoneMessage } from "./frames";
+import { emptyPhone, liveCallIds, reducePhone, syncCall, type PhoneLinkState, type PhoneState } from "./callState";
+import { asCallRecord, asPhoneMessage, decodeIn, PhoneFrameError, type InFrame, type PhoneMessage } from "./frames";
 
 export interface PhoneCapabilities {
   /** `upload`: PCM16 from JS, sent for speech to text on release. `native`: the device's own mic. */
@@ -217,6 +217,25 @@ export class PhoneStore {
     } catch {
       this.listenerErrors++;
     }
+  }
+}
+
+/**
+ * After a gap (Core's socket or the plugin was down) frames were missed: checks every live call
+ * with GET /api/calls/:id. Ended at the server ends it here; 404 (gone) fails it; any other
+ * error leaves it for the next reconnect.
+ */
+export async function resyncCalls(store: PhoneStore, me: string, get: (path: string) => Promise<unknown>): Promise<void> {
+  for (const id of liveCallIds(store.state)) {
+    let data: unknown;
+    try {
+      data = await get(`/api/calls/${encodeURIComponent(id)}`);
+    } catch (e) {
+      if (e instanceof PhoneError && e.code === "http_404") store.update((s) => syncCall(s, id, undefined, me));
+      continue;
+    }
+    const record = asCallRecord(data);
+    if (record) store.update((s) => syncCall(s, id, record, me));
   }
 }
 
