@@ -592,6 +592,42 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: three segments plus the Captures filter; chips Later / Done / Not important / Always tell me / Mute sender → `proactive.items.act`; review approve/reject; phone message thread with priority badges, reply buttons and the missed-call fallback card; red alert confirm sheet ("This will: …"); empty states.
 - Live test: e2e `@live`: `notify.send` → appears in Updates → `notify.ack` sent; `inbox.send` between bots → thread visible.
 - DoD: a notification deep link lands on the right row with the pulse (#10).
+- **Build notes** (from a live jarvisd probe):
+  - Needs you comes from the store, the same way the Home count does (F08 + S06). Live approvals (`approval.pending`, `approval.requested`/`resolved`) and questions (`question.list`, `question.*`) carry a `session_id`; `sessionBots` maps it to the bot. An ask with no chat belongs to the exec bot.
+  - Notifications:
+    - `notify.list {limit}` → `{notifications[{id (number), agent, kind (checkin|brief|alert|reminder|…), urgency (normal|high|…), title, body, state (queued|sent|acked), created, deliver_after, sent_at, payload}]}`.
+    - A brief sits `queued` until `deliver_after`. `notify.ack {id}` → `{ok}` and sets `acked`.
+    - Each sent one is pushed as `notify.event` (the row plus `bot_id` and `face`).
+    - `notify.send {title, body, kind, urgency}` → `{id}`; it is the user's own and always from exec.
+  - Proactive items:
+    - `proactive.items.list {state?, limit?}` → `{items[{id, source, kind, ref, sender, subject, summary, level, urgency, reason, needs_by, state, created, release_at, told_at, told_via, payload}]}`.
+    - `proactive.items.act {id, action: later|dismiss|not_important|done|mute_sender|important_sender}` → `{ok}`. It fails with `not_found` "No such item." or `bad_request` "That item has no sender to make a rule for."
+    - Each change sends `proactive.changed {what}`. Items are the user's only; agents get `forbidden`.
+  - Reviews:
+    - `review.list {state?}` (default pending) → `{proposals[{id, kind (memory|skill|calendar), by, session_id, payload, state, created}]}`.
+    - `review.approve|reject {id}`. Approving applies exactly what was proposed, as the bot; a proposal not pending is `not_found` "no pending proposal". Core sends no review event, so the list is read again on `proactive.changed` and on open.
+  - Bot messages:
+    - `inbox.list {}` is what bots sent the user → `{messages[{id, from, to_agent, kind, body, state, thread, created, wake, sender_name, conversation_bot_id}]}`. `inbox.list {agent}` is a bot's own inbox.
+    - `inbox.thread {thread}` → `{messages}`. `inbox.send {to, body, thread?, kind?}` → `{id, thread, wake}`; `body` is required, and `to` is a bot id or "user".
+    - `inbox.ack {id}` → `{ok}`. `inbox.threads {agent}` (default exec) → `{threads[{thread, last_id, messages, queued}]}`.
+    - Events: `inbox.message` (the row) and `inbox.delivered`.
+  - Calls: `phone.calls.list` → `{bots, live, recent, reachable}`. `recent` is empty with no phone server.
+- **Design:**
+  - **Layout:** a segmented control (Needs you · Updates · Messages & calls), a filter row of chips, and the list. Each row has a face, a source line ("Forge · Approval", "Cindro · Brief"), a title, a time and an amber dot while it is new. Rows ease in with the stagger. A row that is acted on leaves at once and comes back with Core's words if Core refuses.
+  - **Needs you:** filter by bot. An approval row opens its sheet (`?approval=`). A question row goes to its bot's chat.
+  - **Updates:** filters Briefs · Alerts · Reviews.
+    - A notification row expands in place to its body and acks it (`notify.ack`).
+    - A proactive item has the chips Later · Done · Not important · Always tell me · Mute sender (`proactive.items.act`). Later, Done, Not important and Mute sender take the row away; Always tell me keeps it and says so.
+    - A review shows what the bot wants to remember or learn, with Approve and Reject.
+  - **Messages & calls:** filters Messages · Calls · Captures.
+    - Messages are the bots' threads to you: open one in place, read it (`inbox.thread`, acks what you read) and Reply (`inbox.send`).
+    - Calls are call recents with the transcript in place; with no phone server, the empty state leads to Phone calls setup.
+    - Captures are what you dropped on the Inbox or shared, each sent to a bot with `session.send` and its attachments. Each shows the bot it went to and Sent or Waiting (from the outbox), with Send again, Archive and "Send to…". They are kept in this app; Core has no capture store (FEATURES Core gap).
+  - **Deep link:** `?row=<key>` scrolls to that row and pulses it (#10). Notifications link to `/inbox/updates?row=notify:<id>`.
+  - **Empty:** "Nothing needs you" with what was handled today and **See what was handled** (the Updates segment).
+  - **Not in S09, with owners:**
+    - L06 (Calls), with F13's AgentPhone client, which is not on this branch: the agent-phone message threads (priority badges, reply buttons, missed-call fallback cards, receipt cards), Red alert with its confirm sheet, and group chat and conference starters. FEATURES M.phone-inbox-messages and M.war-room-conference list L06.
+    - A07: the Android share target into Captures.
 
 **S10 Ask (was Lens)**
 - Features: P.global-search, M.slash-palette-quick-switcher (Ctrl K), M.manifest-custom-pages (listing).
