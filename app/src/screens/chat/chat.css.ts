@@ -116,14 +116,15 @@ export const model = style([
       '&[data-tap="true"]:hover': { background: vars.color.s4Hover, color: vars.color.fg },
       '&[data-tap="true"]:active': pressed,
       "&:focus-visible": focus,
-      // Phone: the model in a short chip; its full name is in the title and the tap.
-      [compact]: { maxWidth: "28vw" },
+      // Phone: the header keeps the bot's name. The model the session asked for is left out;
+      // a fallback keeps only its amber dot (the name is in the title and the tap).
+      [`${app}[data-size='compact'] &:not([data-tap="true"])`]: { display: "none" },
     },
     "@media": hit,
   },
 ]);
 
-export const modelName = style({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+export const modelName = style({ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", selectors: { [compact]: { display: "none" } } });
 export const modelDot = style({ flex: "none", width: vars.size.dot, height: vars.size.dot, borderRadius: vars.radius.pill, background: vars.color.amber });
 
 export const modelWrap = style({ position: "relative", display: "inline-flex", minWidth: 0 });
@@ -645,3 +646,6 @@ export const threadWrap = style({ position: "relative", flex: 1, minHeight: 0, d
 
 /** The empty and error states in the thread's place. */
 export const state = style({ paddingTop: vars.space.s8 });
+
+/** Stop's word: on the phone only its glyph shows (its name stays "Stop this reply"). */
+export const stopLabel = style({ selectors: { [compact]: { display: "none" } } });

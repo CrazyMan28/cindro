@@ -121,7 +121,7 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
           {working && (
             <button type="button" className={s.stop} aria-label={t.stopReply} aria-keyshortcuts="Control+." disabled={stopping} onClick={stop}>
               <Square size={tokens.size.glyph} aria-hidden="true" />
-              {t.stop}
+              <span className={s.stopLabel}>{t.stop}</span>
             </button>
           )}
         </div>
