@@ -10,7 +10,7 @@ import { memoryWords as w, panel as p } from "../../../copy/strings";
 import type { MemoryRow } from "../../../protocol/contractA/methods/panel";
 import { agoWords } from "../../../services/inbox";
 import { useShownAt } from "../../../services/panel";
-import { useAddMemory, useForgetMemory, useMemoryFlags, useMemoryRows, useRevisions, useRewordMemory } from "../../../services/memory";
+import { useAddMemory, useForgetMemory, useMemoryFlags, type MemoryRowsView, useRevisions, useRewordMemory } from "../../../services/memory";
 import { motion } from "../../../design/motion";
 import * as ui from "../../../ui/ui.css";
 import * as s from "../panel.css";
@@ -163,27 +163,29 @@ function AddMemory({ botId, onDone }: { botId: string; onDone: () => void }) {
   );
 }
 
-export function MemorySection({ botId, name, query, onClear }: { botId: string; name: string; query: string; onClear: () => void }) {
-  const { rows, all, loaded } = useMemoryRows(botId, query);
+/**
+ * `query` is the Library's search, already trimmed and lower-cased, and `m` its memory rows
+ * (read once by the tab); a search with no hit hides the list.
+ */
+export function MemorySection({ botId, name, query, m: list }: { botId: string; name: string; query: string; m: MemoryRowsView }) {
+  const { rows, all, loaded } = list;
   const [open, setOpen] = useState<string | undefined>(undefined);
   const [adding, setAdding] = useState(false);
   const headId = useId();
+  if (query && rows.length === 0 && !adding) return null;
   const isOpen = (r: MemoryRow) => open === r.id;
   const add = <button type="button" className={s.small} onClick={() => { setAdding(true); }}>{w.add}</button>;
+  const form = <AddMemory botId={botId} onDone={() => { setAdding(false); }} />;
   return (
     <section className={s.group} aria-labelledby={headId}>
       <h3 id={headId} className={s.groupTitle}>{p.library.memory}</h3>
-      {adding ? <AddMemory botId={botId} onDone={() => { setAdding(false); }} /> : null}
-      {loaded && all === 0 && !query.trim() ? (
-        <div className={s.empty}>
-          <p className={s.emptyTitle}>{p.library.memoryEmpty(name)}</p>
-          {!adding && add}
-        </div>
-      ) : rows.length === 0 && query.trim() ? (
-        <div className={s.empty}>
-          <p className={s.emptyTitle}>{p.library.noMatch(query)}</p>
-          <button type="button" className={s.small} onClick={onClear}>{p.library.clear}</button>
-        </div>
+      {loaded && all === 0 && !query ? (
+        adding ? form : (
+          <div className={s.empty}>
+            <p className={s.emptyTitle}>{p.library.memoryEmpty(name)}</p>
+            {add}
+          </div>
+        )
       ) : (
         <>
           <ul className={s.list} aria-label={p.library.memory}>
@@ -205,7 +207,7 @@ export function MemorySection({ botId, name, query, onClear }: { botId: string; 
               </li>
             ))}
           </ul>
-          {!adding && loaded && <div className={l.actions}>{add}</div>}
+          {adding ? form : loaded && <div className={l.actions}>{add}</div>}
         </>
       )}
     </section>

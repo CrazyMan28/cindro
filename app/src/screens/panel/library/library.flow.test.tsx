@@ -361,7 +361,8 @@ describe("Memory on the bot page", () => {
     open(c);
     const lib = await library();
     fireEvent.change(within(lib).getByRole("searchbox", { name: "Search Forge's library" }), { target: { value: "oat" } });
-    const mem = within(lib).getByRole("region", { name: "Memory" });
+    // Memory steps aside until something matches (P08 review m1).
+    const mem = await within(lib).findByRole("region", { name: "Memory" }, { timeout: 3000 });
     fireEvent.click(await within(mem).findByRole("button", { name: /Oat milk, kept private/ }, { timeout: 3000 }));
     expect(within(mem).getByRole("switch", { name: "Share with every bot" })).toHaveAttribute("aria-checked", "false");
     expect(within(mem).getByText(/Saved 3 h/)).toBeInTheDocument();
@@ -373,7 +374,8 @@ describe("Memory on the bot page", () => {
     open(c);
     const lib = await library();
     fireEvent.change(within(lib).getByRole("searchbox", { name: "Search Forge's library" }), { target: { value: "oat" } });
-    const mem = within(lib).getByRole("region", { name: "Memory" });
+    // Memory steps aside until something matches (P08 review m1).
+    const mem = await within(lib).findByRole("region", { name: "Memory" }, { timeout: 3000 });
     expect(await within(mem).findByText("Oat milk from the corner shop")).toBeInTheDocument();
     expect(within(mem).getByText("Likes oat milk")).toBeInTheDocument();
     expect(within(mem).queryByText("Oat bars")).toBeNull();

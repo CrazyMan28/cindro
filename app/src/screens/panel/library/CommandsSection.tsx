@@ -4,8 +4,9 @@
  * says they are gone for good. A command's target is never shown.
  */
 import { useId, useState } from "react";
-import { memoryWords as w, panel as p } from "../../../copy/strings";
+import { memoryWords as w } from "../../../copy/strings";
 import { useCommandActions, useCommands } from "../../../services/skills";
+import { matches } from "../libraryQuery";
 import * as s from "../panel.css";
 import * as l from "./library.css";
 
@@ -37,28 +38,23 @@ function AddCommand({ onDone }: { onDone: () => void }) {
   );
 }
 
-export function CommandsSection({ query, onClear }: { query: string; onClear: () => void }) {
+/** `query` is the Library's search, already trimmed and lower-cased; a search with no hit hides the list. */
+export function CommandsSection({ query }: { query: string }) {
   const { rows, loaded } = useCommands();
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | undefined>(undefined);
   const act = useCommandActions();
   const headId = useId();
-  const q = query.trim().toLowerCase();
-  const shown = q ? rows.filter((c) => `${c.name}\n${c.description}`.toLowerCase().includes(q)) : rows;
+  const shown = rows.filter((c) => matches(query, c.name, c.description));
+  if (query && shown.length === 0 && !adding) return null;
   const addButton = <button type="button" className={s.small} onClick={() => { setAdding(true); }}>{w.addCommand}</button>;
   return (
     <section className={s.group} aria-labelledby={headId}>
       <h3 id={headId} className={s.groupTitle}>{w.commands}</h3>
-      {adding && <AddCommand onDone={() => { setAdding(false); }} />}
       {loaded && rows.length === 0 ? (
         <div className={s.empty}>
           <p className={s.emptyTitle}>{w.commandsEmpty}</p>
           {!adding && addButton}
-        </div>
-      ) : rows.length > 0 && shown.length === 0 ? (
-        <div className={s.empty}>
-          <p className={s.emptyTitle}>{p.library.noMatch(query)}</p>
-          <button type="button" className={s.small} onClick={onClear}>{p.library.clear}</button>
         </div>
       ) : (
         <ul className={s.list} aria-label={w.commands}>
@@ -92,7 +88,7 @@ export function CommandsSection({ query, onClear }: { query: string; onClear: ()
           ))}
         </ul>
       )}
-      {loaded && rows.length > 0 && !adding && <div className={l.actions}>{addButton}</div>}
+      {adding ? <AddCommand onDone={() => { setAdding(false); }} /> : loaded && rows.length > 0 && <div className={l.actions}>{addButton}</div>}
     </section>
   );
 }

@@ -17,6 +17,7 @@ import { lineDiff, useArchivedSkills, useSkillActions, useSkillNow, useSkillPage
 import { EXEC_BOT } from "../../../store/selectors/activity";
 import { Markdown } from "../../../ui/Markdown";
 import * as ui from "../../../ui/ui.css";
+import { matches } from "../libraryQuery";
 import * as s from "../panel.css";
 import * as l from "./library.css";
 
@@ -180,21 +181,21 @@ function Tidied() {
   );
 }
 
-export function SkillsSection({ botId, query, onClear }: { botId: string; query: string; onClear: () => void }) {
+/** `query` is the Library's search, already trimmed and lower-cased; a search with no hit hides the list. */
+export function SkillsSection({ botId, query }: { botId: string; query: string }) {
   const { rows, loaded } = useSkills();
   const [open, setOpen] = useState<string | undefined>(undefined);
   const [adding, setAdding] = useState(false);
   const exec = useChatSession(EXEC_BOT, undefined);
   const navigate = useNavigate();
   const headId = useId();
-  const q = query.trim().toLowerCase();
-  const shown = q ? rows.filter((k) => `${k.name}\n${k.description}`.toLowerCase().includes(q)) : rows;
+  const shown = rows.filter((k) => matches(query, k.name, k.description));
+  if (query && shown.length === 0 && !adding) return null;
   const newButton = <button type="button" className={s.small} onClick={() => { setAdding(true); }}>{w.newSkill}</button>;
   return (
     <section className={s.group} aria-labelledby={headId}>
       <h3 id={headId} className={s.groupTitle}>{p.library.skills}</h3>
       {loaded && rows.length > 0 && <p className={l.hint}>{w.shared}</p>}
-      {adding && <NewSkill active={rows} onDone={() => { setAdding(false); }} />}
       {loaded && rows.length === 0 ? (
         <div className={s.empty}>
           <p className={s.emptyTitle}>{p.library.skillsEmpty}</p>
@@ -211,11 +212,6 @@ export function SkillsSection({ botId, query, onClear }: { botId: string; query:
               {p.library.skillsAction}
             </button>
           </div>
-        </div>
-      ) : rows.length > 0 && shown.length === 0 ? (
-        <div className={s.empty}>
-          <p className={s.emptyTitle}>{p.library.noMatch(query)}</p>
-          <button type="button" className={s.small} onClick={onClear}>{p.library.clear}</button>
         </div>
       ) : (
         <ul className={s.list} aria-label={p.library.skills}>
@@ -242,7 +238,7 @@ export function SkillsSection({ botId, query, onClear }: { botId: string; query:
           ))}
         </ul>
       )}
-      {loaded && rows.length > 0 && !adding && <div className={l.actions}>{newButton}</div>}
+      {adding ? <NewSkill active={rows} onDone={() => { setAdding(false); }} /> : loaded && rows.length > 0 && <div className={l.actions}>{newButton}</div>}
       {loaded && <Tidied />}
     </section>
   );

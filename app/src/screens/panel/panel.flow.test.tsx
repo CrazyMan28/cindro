@@ -352,7 +352,7 @@ describe("Library", () => {
     expect(within(lib).getByRole("searchbox", { name: "Search Forge's library" })).toBeInTheDocument();
   });
 
-  it("one search filters every list, and says when nothing matches", async () => {
+  it("one search filters every list, and says once when nothing matches", async () => {
     open("/team/forge", core({
       notes: [{ id: "n1", title: "Groceries", body: "milk", updated: 1 }, { id: "n2", title: "Trip", body: "Lisbon", updated: 2 }],
       memories: [{ id: "m1", text: "Likes oat milk", kind: "fact" }, { id: "m2", text: "Works at night", kind: "fact" }],
@@ -363,14 +363,17 @@ describe("Library", () => {
     fireEvent.change(within(lib).getByRole("searchbox", { name: "Search Forge's library" }), { target: { value: "milk" } });
     const notes = within(lib).getByRole("region", { name: "Notes" });
     const memory = within(lib).getByRole("region", { name: "Memory" });
-    const skills = within(lib).getByRole("region", { name: "Skills" });
     expect(within(notes).getByText("Groceries")).toBeInTheDocument();
     expect(within(notes).queryByText("Trip")).toBeNull();
     expect(within(memory).getByText("Likes oat milk")).toBeInTheDocument();
     expect(within(memory).queryByText("Works at night")).toBeNull();
-    expect(within(skills).getByText(/Nothing matches/)).toBeInTheDocument();
-    fireEvent.click(within(skills).getByRole("button", { name: "Clear search" }));
+    // A list with no hits steps aside while you search (P08 review: no stack of "Nothing matches").
+    expect(within(lib).queryByRole("region", { name: "Skills" })).toBeNull();
+    fireEvent.change(within(lib).getByRole("searchbox", { name: "Search Forge's library" }), { target: { value: "zzz" } });
+    expect(await within(lib).findAllByText("Nothing in Forge's library matches “zzz”")).toHaveLength(1);
+    fireEvent.click(within(lib).getByRole("button", { name: "Clear search" }));
     expect(within(lib).getByRole("searchbox", { name: "Search Forge's library" })).toHaveValue("");
+    expect(await within(lib).findByRole("region", { name: "Skills" })).toBeInTheDocument();
   });
 
   it("files: folders from the root down, with a breadcrumb", async () => {

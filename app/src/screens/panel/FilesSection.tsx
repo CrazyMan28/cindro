@@ -2,9 +2,10 @@
  * The Library's Files (S08): the bot's folder from its root down, with a breadcrumb; a download
  * is checked against Core's sha256 before it is saved; an upload over the limit never leaves.
  */
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import { panel as t } from "../../copy/strings";
-import { type FileEntry, useFiles } from "../../services/panel";
+import type { FileEntry, FilesView } from "../../services/panel";
+import { matches } from "./libraryQuery";
 import * as s from "./panel.css";
 
 const KiB = 1024;
@@ -60,52 +61,63 @@ function Entry({ e, open, download }: { e: FileEntry; open: (d: string) => void;
   );
 }
 
-export function FilesSection({ botId, name, query, onClear }: { botId: string; name: string; query: string; onClear: () => void }) {
-  const f = useFiles(botId);
+/** `query` is the Library's search, already trimmed and lower-cased; a search with no hit hides the list. */
+export function FilesSection({ f, name, query }: { f: FilesView; name: string; query: string }) {
   const input = useRef<HTMLInputElement>(null);
-  const q = query.trim().toLowerCase();
-  const shown = q ? f.entries.filter((e) => e.name.toLowerCase().includes(q)) : f.entries;
-  const id = `${botId}-files`;
+  const id = useId();
+  const shown = f.entries.filter((e) => matches(query, e.name));
+  if (query && shown.length === 0) return null;
+  const upload = (
+    <>
+      <input
+        ref={input}
+        type="file"
+        tabIndex={-1}
+        className={s.hiddenInput}
+        aria-label={t.library.upload}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) f.upload(file);
+        }}
+      />
+      <button type="button" className={s.small} disabled={!f.canUpload} onClick={() => input.current?.click()}>
+        {t.library.upload}
+      </button>
+    </>
+  );
+  const empty = f.loaded && f.entries.length === 0;
   return (
     <section className={s.group} aria-labelledby={id}>
       <h3 id={id} className={s.groupTitle}>{t.library.files}</h3>
       {f.none ? (
-        <p className={s.quiet}>{t.library.noFolder(name)}</p>
+        <div className={s.empty}>
+          <p className={s.emptyTitle}>{t.library.noFolder(name)}</p>
+          {upload}
+        </div>
       ) : (
         <>
           <Crumbs name={name} dir={f.dir} open={f.open} />
-          {f.loaded && f.entries.length === 0 && <p className={s.quiet}>{t.library.filesEmpty}</p>}
-          {f.entries.length > 0 && shown.length === 0 && (
+          {empty ? (
             <div className={s.empty}>
-              <p className={s.emptyTitle}>{t.library.noMatch(query)}</p>
-              <button type="button" className={s.small} onClick={onClear}>{t.library.clear}</button>
+              <p className={s.emptyTitle}>{t.library.filesEmpty}</p>
+              {upload}
             </div>
+          ) : (
+            <>
+              {shown.length > 0 && (
+                <ul className={s.list} aria-label={t.library.files}>
+                  {shown.map((e) => <Entry key={e.path} e={e} open={f.open} download={f.download} />)}
+                </ul>
+              )}
+              <div className={s.actions}>
+                {f.hasMore && <button type="button" className={s.small} onClick={f.loadMore}>{t.library.more}</button>}
+                {upload}
+              </div>
+            </>
           )}
-          {shown.length > 0 && (
-            <ul className={s.list} aria-label={t.library.files}>
-              {shown.map((e) => <Entry key={e.path} e={e} open={f.open} download={f.download} />)}
-            </ul>
-          )}
-          {f.hasMore && <button type="button" className={s.small} onClick={f.loadMore}>{t.library.more}</button>}
         </>
       )}
-      <div className={s.formRow}>
-        <input
-          ref={input}
-          type="file"
-          tabIndex={-1}
-          className={s.hiddenInput}
-          aria-label={t.library.upload}
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = "";
-            if (file) f.upload(file);
-          }}
-        />
-        <button type="button" className={s.small} disabled={!f.canUpload} onClick={() => input.current?.click()}>
-          {t.library.upload}
-        </button>
-      </div>
     </section>
   );
 }

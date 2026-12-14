@@ -618,7 +618,7 @@ export const panel = {
   },
   library: {
     search: (bot: string) => `Search ${bot}'s library`,
-    noMatch: (q: string) => `Nothing matches “${q}”`,
+    noMatch: (name: string, q: string) => `Nothing in ${name}'s library matches “${q}”`,
     clear: "Clear search",
     files: "Files",
     memory: "Memory",

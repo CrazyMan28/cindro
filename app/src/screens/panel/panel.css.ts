@@ -170,6 +170,9 @@ export const field = style({
   selectors: { "&:focus-visible": focusRing },
 });
 export const area = style([field, { resize: "vertical", lineHeight: vars.type.small.line }]);
+/** A list's own actions, under it and lined up with its rows (P08 review m2). */
+export const actions = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s2, alignItems: "center" });
+
 export const formRow = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s3, justifyContent: "flex-end", position: "relative" });
 
 export const menu = style({

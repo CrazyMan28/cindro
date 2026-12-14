@@ -54,7 +54,15 @@ const GENERAL = "user";
 const byPinThenNew = (a: MemoryRow, b: MemoryRow) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated;
 
 /** The bot's memories, filtered by the Library search, plus Core's matches beyond the list. */
-export function useMemoryRows(botId: string, query: string): { rows: MemoryRow[]; all: number; loaded: boolean } {
+export interface MemoryRowsView {
+  rows: MemoryRow[];
+  all: number;
+  loaded: boolean;
+  /** Core is still being asked about the search. */
+  searching: boolean;
+}
+
+export function useMemoryRows(botId: string, query: string): MemoryRowsView {
   const isExec = botId === EXEC_BOT;
   const mine = useCoreQuery(qk.botMemory(botId), (link) => link.call("memory.list", { owner: botId, limit: 200 }));
   const general = useCoreQuery(qk.botMemory(GENERAL), (link) => link.call("memory.list", { owner: GENERAL, limit: 200 }), { when: isExec });
@@ -75,7 +83,9 @@ export function useMemoryRows(botId: string, query: string): { rows: MemoryRow[]
     const more = (find.data?.memories ?? []).filter((m) => (m.owner === botId || (isExec && m.owner === "")) && !seen.has(m.id));
     return [...shown, ...more.map((m) => ({ id: m.id, text: m.text, kind: m.kind ?? "", tags: [], owner: m.owner, shared: m.shared, pinned: m.pinned ?? false, updated: m.updated, provenance: "", domain: m.domain }))];
   }, [list.data, find.data, q, botId, isExec]);
-  return { rows, all: list.data?.memories.length ?? 0, loaded: list.data !== undefined };
+  // Still asking Core: a search with no local hit isn't "nothing" yet.
+  const searching = q.length >= 2 && (settled !== q || find.isFetching);
+  return { rows, all: list.data?.memories.length ?? 0, loaded: list.data !== undefined, searching };
 }
 
 export interface Outcome {

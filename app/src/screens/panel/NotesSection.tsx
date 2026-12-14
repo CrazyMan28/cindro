@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { panel as t } from "../../copy/strings";
 import type { Note } from "../../protocol/contractA/methods/panel";
 import { useNoteActions, useNotes } from "../../services/panel";
+import { matches } from "./libraryQuery";
 import * as s from "./panel.css";
 
 interface Draft {
@@ -37,59 +38,63 @@ function Editor({ draft, onSave, onCancel }: { draft: Draft; onSave: (d: Draft) 
   );
 }
 
-export function NotesSection({ query, onClear }: { query: string; onClear: () => void }) {
+/** `query` is the Library's search, already trimmed and lower-cased; a search with no hit hides the list. */
+export function NotesSection({ query }: { query: string }) {
   const { rows, loaded } = useNotes();
   const { save, remove } = useNoteActions();
   const [draft, setDraft] = useState<Draft | undefined>(undefined);
-  const q = query.trim().toLowerCase();
-  const shown = q ? rows.filter((n) => `${n.title}\n${n.body}`.toLowerCase().includes(q)) : rows;
+  const shown = rows.filter((n) => matches(query, n.title, n.body));
+  if (query && shown.length === 0 && !draft) return null;
   const edit = (n: Note) => { setDraft({ id: n.id, title: n.title, body: n.body }); };
+  const editor = (d: Draft) => (
+    <Editor
+      key={d.id ?? "new"}
+      draft={d}
+      onCancel={() => { setDraft(undefined); }}
+      onSave={(next) => {
+        save(next);
+        setDraft(undefined);
+      }}
+    />
+  );
+  const adding = draft !== undefined && draft.id === undefined;
+  const addButton = <button type="button" className={s.small} onClick={() => { setDraft({ title: "", body: "" }); }}>{t.library.addNote}</button>;
   return (
     <section className={s.group} aria-labelledby="library-notes">
       <h3 id="library-notes" className={s.groupTitle}>{t.library.notes}</h3>
-      {draft ? (
-        <Editor
-          key={draft.id ?? "new"}
-          draft={draft}
-          onCancel={() => { setDraft(undefined); }}
-          onSave={(d) => {
-            save(d);
-            setDraft(undefined);
-          }}
-        />
-      ) : (
-        <div className={s.formRow}>
-          <button type="button" className={s.small} onClick={() => { setDraft({ title: "", body: "" }); }}>{t.library.addNote}</button>
-        </div>
-      )}
-      {loaded && rows.length === 0 && <p className={s.quiet}>{t.library.notesEmpty}</p>}
-      {rows.length > 0 && shown.length === 0 && (
+      {loaded && rows.length === 0 && !adding ? (
         <div className={s.empty}>
-          <p className={s.emptyTitle}>{t.library.noMatch(query)}</p>
-          <button type="button" className={s.small} onClick={onClear}>{t.library.clear}</button>
+          <p className={s.emptyTitle}>{t.library.notesEmpty}</p>
+          {addButton}
         </div>
-      )}
-      {shown.length > 0 && (
-        <ul className={s.list} aria-label={t.library.notes}>
-          {shown.filter((n) => n.id !== draft?.id).map((n) => (
-            <li key={n.id} className={s.row}>
-              <span className={s.rowMain}>
-                <span className={s.noteTitle}>{n.title}</span>
-                {n.body && <span className={s.noteBody}>{n.body}</span>}
-              </span>
-              <button type="button" className={s.iconOnly} aria-label={t.library.edit(n.title)} onClick={() => { edit(n); }}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M4 20h4L19 9l-4-4L4 16z" />
-                </svg>
-              </button>
-              <button type="button" className={s.iconOnly} aria-label={t.library.remove(n.title)} onClick={() => { remove(n); }}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" />
-                </svg>
-              </button>
-            </li>
-          ))}
-        </ul>
+      ) : (
+        <>
+          {shown.length > 0 && (
+            <ul className={s.list} aria-label={t.library.notes}>
+              {shown.map((n) => draft && n.id === draft.id ? (
+                <li key={n.id}>{editor(draft)}</li>
+              ) : (
+                <li key={n.id} className={s.row}>
+                  <span className={s.rowMain}>
+                    <span className={s.noteTitle}>{n.title}</span>
+                    {n.body && <span className={s.noteBody}>{n.body}</span>}
+                  </span>
+                  <button type="button" className={s.iconOnly} aria-label={t.library.edit(n.title)} onClick={() => { edit(n); }}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M4 20h4L19 9l-4-4L4 16z" />
+                    </svg>
+                  </button>
+                  <button type="button" className={s.iconOnly} aria-label={t.library.remove(n.title)} onClick={() => { remove(n); }}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                      <path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" />
+                    </svg>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {draft && adding ? editor(draft) : <div className={s.actions}>{addButton}</div>}
+        </>
       )}
     </section>
   );
