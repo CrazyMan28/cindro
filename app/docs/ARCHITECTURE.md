@@ -63,15 +63,19 @@ app/
                      blink and glance plans) Face.tsx (SVG + Web Animations, FaceHandle) face.css.ts
     protocol/
       link/          CoreLink.ts (interface + BaseLink) TauriLink.ts WsLink.ts FakeLink.ts
+                     localResume.ts (F06: the TS outbox and resume steps WsLink and FakeLink run)
       contractA/     registry.ts (defineMethod) methods/*.ts (Zod schemas per family) frames.ts
                      errors.ts events.ts (F06)
       contractC/     capabilities.ts tierGate.ts launcherGrant.ts handshake.ts
       agentPhone/    AgentPhoneClient.ts CorePhoneBridge.ts NativePhoneBridge.ts frames.ts
       frames/        binaryFrame.ts (u32 BE header ≤4096 + JPEG ≤2 MiB)
       redact.ts  requestId.ts  timeouts.ts  backoff.ts
-    store/           sessions.ts jobs.ts approvals.ts questions.ts bots.ts devices.ts prefs.ts
-                     onboarding.ts proactive.ts inbox.ts phone.ts desktops.ts security.ts connection.ts
-                     selectors/activity.ts (selectActivity) clock.ts
+      outbox.ts (F06: Outbox, OutboxStore, memoryStore/browserStore)  resume.ts (F06: Cursor,
+                     SubscriptionUnion, subscribeParams, eventsSince, ReplayCounter)
+    store/           ingest.ts (one reducer: sessions, sessionBots, jobs, approvals, questions, calls,
+                     security) connection.ts (F06) clock.ts reminders.ts view.ts
+                     selectors/activity.ts (selectActivity) selectors/security.ts
+                     (later units add their slices: see §5.1)
     query/           client.ts keys.ts invalidation.ts (event → query keys)
     routes/          __root.tsx home.tsx bots.tsx bots.$botId.tsx stage.$kind.tsx inbox.$segment.tsx
     shell/           Spine TabBar TitleBar NowPill NowSheet ActivityRail Lens Toaster StopButton ModeChip
@@ -89,10 +93,11 @@ app/
     src/
       main.rs lib.rs
       link/          mod.rs control.rs (ControlConn, redact) manager.rs (the app-wide Link,
-                     reconnect loop, Emitter) tauri_cmds.rs (link_connect/call/close) backoff.rs
+                     reconnect loop, Emitter, F06 resume steps) tauri_cmds.rs (link_connect/call/close; F06
+                     link_send/watch/outbox/outbox_retry/outbox_discard) backoff.rs
                      frames.rs device.rs (one Contract C handshake) handshake.rs heartbeat.rs
                      device_conn.rs (DeviceConn supervisor, DeviceEmitter) device_cmds.rs
-                     (device_pair/connect/call/close) outbox.rs subscriptions.rs agent_phone.rs
+                     (device_pair/connect/call/close) outbox.rs resume.rs subscriptions.rs agent_phone.rs
       config.rs      (admin_token, config.toml ports via the daemon's flat parser, remote_server.json)
       identity.rs    (ed25519 seed in OS keychain; migrates client_identity.key)
       desktop/       single_instance.rs hotkey.rs tray.rs notify.rs layer_shell.rs overlay.rs
@@ -104,10 +109,12 @@ app/
                      (Rust crate + android/ Kotlin; each with instrumented tests)
   tests/
     unit/ (co-located *.test.ts(x) preferred) 
-    contract/        harness/jarvisd.ts harness/mockBrain.ts *.contract.test.ts link-conformance.ts
-                     fakeDaemon.ts (FakeCore behind a WebSocket) fakeTauri.ts (FakeCore behind fake IPC)
-    vectors/         frames.json backoff.json (shared by the TS and Rust tests)
-    fake-daemon/     server.ts cassettes/*.jsonl recorder.ts
+    contract/        harness/{jarvisd,mockBrain,ports,session,proxy}.ts *.contract.test.ts link-conformance.ts
+                     outbox-conformance.ts (F06) fakeDaemon.ts (FakeCore behind a WebSocket)
+                     fakeTauri.ts (FakeCore behind fake IPC; F06: the outbox via LocalResume, as Rust)
+    vectors/         frames.json backoff.json handshake.json outbox.json resume.json (shared by the
+                     TS and Rust tests)
+    fake-daemon/     server.ts recorder.ts cassette.ts record.ts cassettes/*.json
     e2e/             *.spec.ts (Playwright; fake + live projects)
     visual/          *.visual.spec.ts (screenshots)
   tools/
@@ -184,18 +191,24 @@ interface CoreLink {                                   // F04, src/protocol/link
   onState(fn): Unsubscribe;  onEvent(fn): Unsubscribe;  onDiagnostic(fn): Unsubscribe;
   events(): AsyncIterable<CoreEvent>;                  // overflow past 1000 → diagnostic {kind:'dropped'}
   setRetryDelays(ms: readonly number[]): void;         // in_progress retry pacing
+  // F06 (§4.4):
+  watchSessions(ids: readonly string[], seen?: Record<string, number>): Unsubscribe; // one caller's share of the union
+  send(msg: OutboxMessage, opts?: { secure?: boolean }): Promise<SendOutcome>;      // session.send through the outbox
+  outbox(): readonly OutboxItem[];  onOutbox(fn): Unsubscribe;
+  retrySend(requestId: string): Promise<void>;  discardSend(requestId: string): void;
 }
 interface CallOpts {
   timeoutMs?: number | null; requestId?: string;
   reason?: string;                                     // F05: the phone's fingerprint prompt text (TierGate)
-  secure?: boolean;                                    // F05: never recorded (§9); the links keep no params
+  secure?: boolean;                                    // F05: never recorded (§9); F06: never queued, offline → offline_secure
 }
+type SendOutcome = { status: 'sent' | 'queued'; request_id: string };
 ```
 
-A device link (`role` client or phone) runs its TierGate in `callRaw` before anything is sent, and only while connected, so a phone is never asked for a call that cannot go. Errors take the link's role for their copy. Owed by later units: `frames()` (binary frames, L units), `watchSessions()` and `send()` through the outbox (F06; it must skip `secure` calls), `lease()` (`widget.viewing`, F12), `signal` in `CallOpts` (L units).
+A device link (`role` client or phone) runs its TierGate in `callRaw` before anything is sent, and only while connected, so a phone is never asked for a call that cannot go. Errors take the link's role for their copy. Owed by later units: `frames()` (binary frames, L units), `lease()` (`widget.viewing`, F12), `signal` in `CallOpts` (L units).
 
 - **States.** `idle` before `connect()` and after `close()`; `connecting`; `connected` only once Core has answered the first `ping` (Core accepts the WebSocket upgrade before it checks the key and then refuses with close 1008, so an open socket proves nothing); `offline` with `nextRetryAt`/`attempt` while a reconnect is scheduled; `no_token` when the key is refused or missing (no retry); `blocked` (Contract C fp mismatch, F05). TauriLink receives `{state, retryInMs?, attempt?}` on `link://state`, and `link_connect` returns the state it reached.
-- **Typing.** `contractA/registry.ts` holds the table; `contractA/methods/*.ts` declares each method as `defineMethod('session.send', ParamsSchema, ResultSchema, { timeoutMs, mutating, hostOnly })`. `MethodName`, `ParamsOf<M>` and `ResultOf<M>` derive from it by declaration merging. A method exempt from X4 is never `mutating`. Events are declared the same way in `events.ts` (F06), including every `NormalizedBrainEvent` kind.
+- **Typing.** `contractA/registry.ts` holds the table; `contractA/methods/*.ts` declares each method as `defineMethod('session.send', ParamsSchema, ResultSchema, { timeoutMs, mutating, hostOnly })`. `MethodName`, `ParamsOf<M>` and `ResultOf<M>` derive from it by declaration merging. A method exempt from X4 is never `mutating`. Events are a plain table in `events.ts` (F06): one zod schema per event name and the list of every `NormalizedBrainEvent` kind; `parseEvent` never throws and returns `known:false` for anything it does not know (no `defineMethod`, no declaration merging).
 - **Validation.** Dev and test builds check params and results with Zod and fail loudly (`ShapeError`). Release builds still `safeParse` every result and log a `shape` diagnostic instead of throwing; nothing is skipped. Unknown event kinds go to `NoticeCard`, never to a crash.
 - **Correlation.** Responses are matched by `id`, never by order. Each request gets a monotonic id from the link that sends it (Rust for TauriLink).
 - **Timeouts.** Default 15 s. Deferred families (`outpost.*`, `proxmox.*`, `proxmoxop.*`) get 300 s. `voice.*` gets 60 s. `desktop.watch` has no timeout (it ends on unwatch). A timeout rejects with `TimeoutError` and the transport forgets the call, but a late response is still reported as a `late` diagnostic.
@@ -208,7 +221,7 @@ A device link (`role` client or phone) runs its TierGate in `callRaw` before any
 - **Config dir:** `$JARVIS_CONFIG_DIR`, else `$HOME/.config/jarvis`. The same rule applies on Windows (`%USERPROFILE%\.config\jarvis`), never `%APPDATA%`.
 - **Token:** `admin/admin_token`, falling back to `control_token` only when the daemon is pre-E44 and the admin token is missing. The engine token gets `forbidden` for almost everything, so the UI then shows "This app needs Cindro's admin key" with a Repair action. The token is read in Rust only.
 - **Port:** `config.toml` `[ports] control` or top-level `control_port` (default 8795), read with the daemon's own flat line parser (`Config::parseToml`): quoted values, inline comments and lines that are not valid TOML elsewhere in the file never break it, and the last value wins. Rust watches `config.toml` and `admin_token` and reconnects when they change.
-- **On connect** (in order; TS `connection` slice drives it):
+- **On connect** (in order). Steps 5, 7 and 8 run inside the link itself on every connect (Rust for TauriLink, `LocalResume` for WsLink and FakeLink; §4.4), not in `store/connection.ts`, which only mirrors the link's state, outbox and replay count. The other steps belong to the screens and stores that need them (S units):
   1. `ping`.
   2. `ui.prefs.get`, `ui.manifest.get`.
   3. `approval.list`, `question.list` (cards are never in history).
@@ -241,7 +254,7 @@ A device link (`role` client or phone) runs its TierGate in `callRaw` before any
 
 ### 4.4 Outbox and resume
 
-- **Outbox** (Rust, persisted to `<appData>/outbox.json` via an atomic write): items `{request_id, client_message_id, session_id, text, images?, time_zone, queued_at}`.
+- **Outbox** (Rust, persisted to `<appData>/outbox.json`, a plain JSON file written atomically: a temp file synced to disk, then renamed): items `{request_id, client_message_id, session_id, text, images?, time_zone, queued_at, failed?}`, with `client_message_id` always equal to `request_id`.
   - Flushed in order after `session.subscribe` replay completes.
   - Each item is sent exactly once per `request_id`.
   - An item is removed on `accepted` or `idempotent_replay`. A non-retryable error moves it to the bubble's failed state with Retry/Delete.
@@ -249,6 +262,17 @@ A device link (`role` client or phone) runs its TierGate in `callRaw` before any
 - **Resume:**
   - `last_seq` per session is persisted with the outbox. `session.subscribe{since_seq}` replays, then `session.replayed` drives the "Caught up · N new" toast.
   - `events.since{gseq}` (paged by `has_more`) covers `approval.resolved`, `device.state`, `judge.verdict` and `policy.decision`.
+- **F06 design** (one behaviour in TS and Rust, pinned by `tests/vectors/{outbox,resume}.json`):
+  - *Where it runs.* TauriLink: in Rust (`link/outbox.rs`, `link/subscriptions.rs`, the manager's resume step; commands `link_send`, `link_watch`, `link_outbox`, `link_outbox_retry`, `link_outbox_discard`; `link://outbox` carries the items). WsLink and FakeLink: the same steps in TS (`src/protocol/outbox.ts`, `src/protocol/resume.ts`, driven by `BaseLink`), with an `OutboxStore` (browser `localStorage`, or memory in tests). `tests/contract/fakeTauri.ts` mirrors Rust with the TS classes.
+  - *Core facts it relies on* (ControlServer `handleSessionSubscribe`, `replaySessionTo`, `eventsSinceResponse`; DeviceServer `devSessionSend`): `since_seq` is a map `{session_id: last_seq}` (seq is per session, `-1` replays all); only sessions in `since_seq` are replayed; the replayed `session.event` frames and then `session.replayed{session_id,last_seq}` for each session are sent **before** the subscribe response; `events.since{gseq,limit}` returns `{events:[{gseq,ts,topic,session_id?,seq?,data?}], has_more, last_gseq}`. Core's device channel keeps a `client_message_id` (as the stored user message's `message_id`, so a resend after a restart is answered from the transcript) only when it **equals `request_id`** and is a lowercase UUID; admin `session.send` ignores it and dedupes by `request_id` alone. Neither echoes it back in an event.
+  - *On every connect*, after the first ping: (1) `session.subscribe{session_ids: sorted union, mode:"replace", since_seq: cursors of the union}` — always sent, an empty union means "nothing"; (2) `events.since` from the stored `gseq`, page by page while `has_more` (at most 20 pages), each entry re-emitted as `{event: topic, data, gseq}` except `session.event` topics (the replay already covered them); with no stored `gseq` one call with `limit:1` only learns `last_gseq`; (3) flush the outbox. A step Core refuses (`unknown_method`, older Core) is skipped, never fatal.
+  - *Cursor.* Each `session.event` with `seq` moves that session's cursor; one at or below the cursor is a duplicate and is **dropped** before any listener sees it, so the UI gets each event once. `watchSessions(ids, seen)` seeds cursors from a loaded `session.history`. A cursor move is saved with the outbox within 1 s, once per burst of events; an item change (enqueue, sent, failed, discarded) is saved at once and takes any pending cursor move with it; a drop or close writes a pending one. A `last_gseq` below the stored gseq (Core's event log was reset) moves the gseq back to it.
+  - *Union.* Each caller (a window in Rust, a `watchSessions` handle in TS) holds a set; changes coalesce into one `session.subscribe{mode:"replace"}` of the union while connected: in one tick in TS, within 15 ms in Rust (two windows changing together send one subscribe). A closed window's share is dropped. In Rust a window watching at least one session holds the link like a connected one; one watching none does not. TauriLink chains its `link_watch` calls (Rust never applies an older union last), sends none while closed, and sends its union again on the next connect (Rust dropped it on `link_close`).
+  - *Replay count.* Only the subscribe of a connect's resume is counted: its `session.replayed` frames are re-emitted with `count`, the new events delivered for that session. A resubscribe while connected (a chat switch) passes `session.replayed` on without a count. The `connection` store sums the counts into `replayedCount` and sets `caughtUp` for "Caught up · N new" only when a count is above 0.
+  - *Outbox.* `send()` stamps `request_id` (a UUIDv7, or the caller's `client_message_id` when that is a lowercase UUID), `client_message_id` (always the same id) and `time_zone` (IANA), appends, saves, then flushes when connected and resumed; the same id twice gives back the item already kept. Flushing is one at a time, in order. Outcome per item: a result (`accepted`, `idempotent_replay`) → removed (`sent`); `offline`, `timeout`, `in_progress`, `unavailable`, `desktop_busy` → kept and the flush stops (`queued`): it resumes on the next connect, and while still connected it is tried again after 1 s, 2 s, 5 s, 10 s, then every 30 s; anything else → kept with `failed{code,message}` and the caller's promise rejects with that CoreError; `retrySend` clears it and flushes, `discardSend` removes it. The same `request_id` is reused on every attempt, so Core applies each item once. In Rust the link's own calls (subscribe, `events.since`, `session.send`) time out after 15 s (`LinkOpts.call_timeout`) and count as `timeout`, so a Core that stops answering never holds the flush.
+  - *Secure.* `send(…, {secure:true})` and `callRaw(…, {secure:true})` are never queued: offline they reject at once with `offline_secure` ("Connect to Cindro Core first"). A secure send carries `time_zone` and `client_message_id` = `request_id` like any other.
+  - *The file.* Rust moves an outbox file it cannot read (not JSON, another version) aside to `outbox.json.unreadable-<ms>` instead of overwriting it, and retries a refused rename (Windows).
+  - *Limits.* The TS device link (WsLink device mode, client or phone) runs only the flush; the Rust device link (`device_cmds.rs`, DeviceConn) has no outbox yet: N03 (desktop client role) and A03 (the phone's connection service) own both, with subscribe and catch-up. Live events carry no gseq, so a catch-up after a drop can re-emit a global event the app already saw live; consumers treat `approval.resolved`, `device.state` and the rest idempotently. A watched session with no cursor (`watchSessions` without `seen`) is not replayed, only followed live: a screen that shows history passes the seqs it loaded. Per-session cursors are never pruned. `browserStore` (localStorage) is not wired yet (S01 wires the link's store); two tabs on one key would overwrite each other's file. `approval.status` for refreshing pending cards is S06's.
 
 ### 4.5 Binary frames
 
@@ -277,16 +301,17 @@ The agent-phone server is a separate backend: a flat `{type,…}` WebSocket at `
 
 ### 5.1 Stores (Zustand, event-sourced)
 
-- Each family is a slice with a **pure reducer** `(state, CoreEvent | RpcResult) → state`, tested event-in/state-out against recorded fixtures. Slices: `connection`, `sessions` (messages, turn state, last seq), `jobs`, `approvals`, `questions`, `actions`, `bots`, `devices`, `prefs`, `onboarding`, `proactive`, `inbox`, `phone`, `desktops`, `security`, `widgets`.
-- A single `ingest(event)` dispatcher fans events out to slices. Slices never call the network; effects live in `services/` hooks.
-- **`selectActivity(state, botId)`** is the one ladder (needs-OK > call > coding event > worker step > start_job label > thinking > done; "Still working" after 30 s). It is memoised per bot. The same selector also feeds the Windows tray tooltip and the Android ongoing notification through a debounced (1 s) native push.
+- One **pure reducer**, `ingest(state, input)` in `store/ingest.ts`, where `input` is `{type:"event", event, at}` or `{type:"rpc", method, params, result, at}` and `at` is this app's receipt time. It is tested event-in/state-out (the sessions slice against a recorded cassette, the others against Core-shaped vectors). F08 built the slices `sessions` (messages, turn state, last seq), `sessionBots`, `jobs`, `approvals`, `questions`, `calls` and `security`; F06 built `connection` (`store/connection.ts`). The rest come with their units: `actions` (S06), `bots` (S03), `devices` (P04), `prefs` (P01), `onboarding` (S11), `proactive` and `inbox` (S09), `phone` beyond calls (L06), `desktops` (L01), `widgets` (L03).
+- Liveness uses one clock: receipt times, never Core's `ts` (kept on messages for display). List results (`approval.pending`, `jobs.list`, `question.list`, `phone.calls.list`) replace what they cover, because Core drops some records without an event; services re-seed them on every connect.
+- The reducer never calls the network; effects live in `services/` hooks.
+- **`selectActivity(state, botId, now)`** is the one ladder (needs-OK > call > coding event > worker step > start_job label ("Starting") > thinking > Done or Stopped for `doneHold`; "Still working" after 30 s). It is memoised per bot per second. The same selector also feeds the Windows tray tooltip and the Android ongoing notification through a debounced (1 s) native push.
 - **Shared clock** (`store/clock.ts`): one rAF loop while visible and a 1 s interval when hidden. Timers subscribe to it; components never call `setInterval`.
 - **Simple/Detailed** is a pure view filter over the same data, so switching is lossless. The thread keeps the anchor message id across the switch.
 
 ### 5.2 TanStack Query
 
 - Used for request/response reads that are not event streams: settings panels, lists (`mcp.list`, `memory.search`, `skills.list`…), `models.overview`, `devices.overview`, `home.summary`.
-- `query/invalidation.ts` maps events to keys (for example `devices.changed` → `['devices']`, `policy.changed` → `['policy']`, `ui.manifest.changed` → `['manifest']`). Events win; there is no polling while connected. Refetch on reconnect.
+- `query/invalidation.ts` maps events to keys (for example `devices.changed` → `['devices']`, `policy.changed` → `['policy']`, `ui.manifest.changed` → `['manifest']`). Events win; there is no polling while connected. Refetch on reconnect (seeded from `link.state`, so a link already connected at attach counts as the first connect). `job.changed` invalidates no query: it fires on every status line and the jobs slice carries the row. (F08: the map lists only names Core sends — `broadcastAdminEvent` plus the `ui.manifest.changed` and `tui.layout.changed` frames ControlServer builds directly — and a test pins that.)
 - **Cache persistence:** the Query cache is persisted (Tauri store) for the "From 3 min ago" offline views. The persister excludes the vault, secrets and Activity record.
 - **Mutations:** optimistic only for the low-risk set (DESIGN.md §8.2). Rollback triggers the shake-back.
 
@@ -427,7 +452,7 @@ Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` 
 - **Markdown** is sanitized (`rehype-sanitize` with a strict schema). The daemon's QR SVG is sanitized with DOMPurify's SVG profile before rendering.
 - **Approvals** are never optimistic. Proofs are signed only in native code. The JS layer never sees key material.
 - **Host-only methods** are hidden for remote roles, and the server still enforces them.
-- **Tauri capabilities** are least privilege per window. `build.rs` declares the app's own commands (`AppManifest::commands`: `link_connect`, `link_call`, `link_close`, `device_pair`, `device_connect`, `device_call`, `device_close`), so each needs an explicit `allow-…` grant in `capabilities/main.json`; `tests/capabilities.rs` checks both, and that they match `generate_handler!`. The `shell` plugin is not enabled; process spawning happens only in the named Rust modules with allow-listed arguments.
+- **Tauri capabilities** are least privilege per window. `build.rs` declares the app's own commands (`AppManifest::commands`: `link_connect`, `link_call`, `link_close`, `link_send`, `link_watch`, `link_outbox`, `link_outbox_retry`, `link_outbox_discard`, `device_pair`, `device_connect`, `device_call`, `device_close`), so each needs an explicit `allow-…` grant in `capabilities/main.json`; `tests/capabilities.rs` checks both, and that they match `generate_handler!`. The `shell` plugin is not enabled; process spawning happens only in the named Rust modules with allow-listed arguments.
 
 ---
 
@@ -443,27 +468,29 @@ Each plugin is a Tauri mobile plugin (a Rust crate plus a Kotlin `@TauriPlugin` 
 | Component | Vitest + Testing Library + `user-event` + `axe` (vitest-axe) | Each primitive, card and screen with `FakeLink`, written first. Asserts role, label, focus order, plain words, required actions, and motion token names (Motion mocked) | Every push |
 | Rust | `cargo test`, `cargo clippy -D warnings` | Link handshake (shared vectors), backoff, outbox, frame split, config resolution, single-instance protocol, folder-sync merge table, redaction | Every push |
 | **Contract (live)** | Vitest project `contract` + Rust `tests/contract.rs` | `WsLink` and the Rust link against a **real `build/daemon/jarvisd`** (§10.2). Every method in the app registry is exercised at least once for shape (Zod) and error codes. Contract C: mint a code via control `devices.pair_start` → pair → reconnect with challenge → `capabilities` → heartbeat → revoke → terminal close | Every PR (Linux CI image has the C++ build) |
-| Fake daemon | Node WS server replaying **recorded cassettes** | Deterministic flows for e2e and visual tests. Cassettes are **recorded from the real daemon** by the contract harness (`--record`) and redacted; nightly re-record plus diff flags protocol drift | Every PR |
+| Fake daemon | Node WS server replaying **recorded cassettes** (`tests/fake-daemon/server.ts`) | Deterministic flows for e2e and visual tests. Cassettes are **recorded from the real daemon** through `recorder.ts` (`bun run cassettes:record`) and redacted (every string under a secret-looking key, the pair_start code, provider keys, base64 blobs; each real model id becomes a stable `model-N`; shapes are kept). Replay starts over per connection and matches a call by method and params, answering with the client's own ids | Unit tests every push |
+| Cassette drift | `tests/fake-daemon/drift.ts` (`bun run cassettes:drift`) | Re-records each cassette from live jarvisd into `test-results/cassette-drift/` and fails on structural drift from the committed one: the calls, the event names (a `session.event` by its `ev.kind`), and every reply's and event's key paths with their value types. Timestamps, ids, text and how often an event came are not drift | Nightly (`app-cassette-drift` in `app-nightly.yml`) |
 | E2E (fake) | **Playwright** (Chromium, WebKit as the WebKitGTK proxy) against the Vite app + fake daemon | Every DESIGN.md §10 flow and every screen's empty, error and offline state | Every PR |
 | **E2E (live)** | Playwright against the app + **real jarvisd** (+ mock brain) | The same specs tagged `@live`: send → stream → final; Stop → Stopped; approval request → respond with recovery PIN; question answer; job lifecycle; settings `needs_approval` path; pairing a fake phone via the Rust contract helper; reconnect with `since_seq` replay | Every PR (Linux), nightly (Windows) |
 | Visual | Playwright `toHaveScreenshot` | Every screen × {dark, light} × {412×915 phone, 1280×800 desktop} (ui/MOTION.md §6.4) × {normal, reduced motion}; frozen clock and seeded faces; bundled fonts | Every PR; baselines updated only with reviewer approval |
 | Desktop shell | `tauri-driver` (WebDriver) on Linux (Xvfb + a headless wlroots compositor for layer-shell) and Windows | Launch, token read, connect to live jarvisd, `--selftest` exit 0, `--shot`, single instance (`--toggle`, pipe `present`), Dock surface created, overlay click-through flag set | PR (Linux), nightly (Windows) |
 | Android | Gradle `connectedAndroidTest` on an emulator (API 34, Google APIs) + Robolectric for pure-JVM pieces | Plugin tests (§8 table); a live handshake against jarvisd reachable at `10.0.2.2`; biometric via `adb emu finger touch` | Nightly + on plugin changes |
-| Live smoke scripts | The repo's existing `scripts/*.py` style | `app_live_smoke.py`: starts jarvisd, runs the built app with `--selftest --log-ui`, asserts `uistate:` lines for connect / chat / approval | Pre-merge on the self-hosted runner |
+| Live smoke scripts | The repo's existing `scripts/*.py` style | `app_live_smoke.py` (F07): runs the TypeScript and Rust contract suites with one `--jarvisd` binary (each suite starts its own throwaway daemons from it), prints PASS/FAIL per suite and ALL PASS. When F11's `--selftest` and N09's `--log-ui` land it also runs the built app and asserts `uistate:` lines for connect / chat / approval | Manual, before a PR is opened (on the dev box or the self-hosted runner); not a CI job (CI runs the same two suites in `app-contract`) |
 | Lint | ESLint + `eslint-plugin-cindro` (`tools/lint-rules`), stylelint, `tsc -b`, `bun run tokens:check`, `tools/method-inventory.ts` | The cindro rules, none of them on `*.test.ts(x)`: `no-raw-style-values` (no raw hex, rgb, durations or curves outside the generated tokens); `empty-state-action` (EmptyState/ErrorState need a written-out `action`); `glossary-copy` (DESIGN.md §9 plain words and allowed phrases, and no dead-end copy, in `src/copy` and `.tsx`); `no-faint-on-raised` (faint text only on bg/s1/s2); `no-secret-log` (no secrets passed to a logger, in `src/`, `tests/`, `tools/` and `design/`); `one-primary-per-card` (one primary action per card, counting CommitButton, HoldButton, EmptyState and ErrorState); `no-raw-ids-in-simple` (ids, fingerprints and hashes only in Detailed); `no-raw-motion-values` (motion from `design/motion.ts`, timers from `wait()`, no `setInterval` in components); `no-link-in-components` (no link, Tauri IPC, fetch or sockets outside `services/`, `native/`, `protocol/`, `query/`) | Every push |
 | a11y | `@axe-core/playwright` per screen + keyboard-only specs | Zero serious violations; focus order snapshots | Every PR |
 
 ### 10.2 The live jarvisd harness (`tests/contract/harness/jarvisd.ts`)
 
-F04 built the harness; F07 extends it (mock brain, cassettes). The Rust twin lives in `src-tauri/tests/contract.rs` until F07 folds it in.
+F04 built the harness; F07 extended it (options, fast failure, mock brain, session helpers, cassettes, the env allowlist, process groups, logs on failure). The Rust twin in `src-tauri/tests/contract.rs` (`try_start`) follows the same steps 1–4 (Rust cannot share the TS code), and both read the shared values from **`tests/vectors/harness.json`**: the env allowlist, the inert CLIs, the heartbeat, the startup limit, the poll and connect timeouts, the port attempts and the stop grace. `scripts/app_live_smoke.py` runs both suites with one jarvisd binary.
 
-1. Create a temp dir, set `HOME` and `XDG_RUNTIME_DIR` inside it, and drop every inherited `JARVIS_*`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `PYTHONPATH` (the config dir is then `<home>/.config/jarvis`).
-2. Write `config.toml` with free ports for `[ports]` control and device.
-3. Spawn `$JARVISD` (required; default `build/daemon/jarvisd`) with `JARVIS_DEVICE_HEARTBEAT_MS=1000` for fast liveness tests, its output going to `<home>/jarvisd.log`.
-4. Wait up to 45 s for both `admin/admin_token` and `control_token` to exist (the log is printed if they do not), then connect, retrying until the first `ping` succeeds. Every live call has a timeout.
-5. **Brain for deterministic turns:** start `mockBrain.ts`, a local OpenAI-compatible HTTP server with scripted streams (text, tool calls, `start_job`, `ask_user`, approval-triggering commands). Configure the API brain's base URL to it.
-   - Unit F07 must confirm that ApiBrain accepts a custom base URL. If it cannot, F07 adds a **test-only scripted brain** behind an env flag in a separate Core PR, with its own ctest, and production behaviour unchanged.
-6. Tear down with SIGTERM, then remove the dir. On failure, logs are attached to the CI artifact.
+1. **Home and env.** Create a temp dir (`cindro-contract-*`) with `.config/jarvis` and a `0700` `run/`. The daemon's env is built from an **allowlist**, never the runner's whole env: only `env_keep` (PATH, LANG, LANGUAGE, TZ, TMPDIR/TEMP/TMP, LD_LIBRARY_PATH, and on Windows SYSTEMROOT, SYSTEMDRIVE, WINDIR, COMSPEC, PATHEXT, PROGRAMDATA, PROGRAMFILES…, compared upper-case) and `env_keep_prefixes` (`LC_*`), and any of those whose name matches `env_drop` (a substring such as KEY, TOKEN, SECRET, PASSWORD, AUTH, SESSION, PROXY, or a `^` prefix such as `^CLAUDE`, `^ANTHROPIC`, `^OPENAI`, `^CODEX`, `^GEMINI`, `^GH_`, `^GITHUB`, `^AWS`, `^JARVIS_`, `^XDG_`, `^PYTHON`) is dropped. So no `*_API_KEY`, `CLAUDE*`, `ANTHROPIC*`, `OPENAI*`, `CODEX*`, `GEMINI*`, `GH_TOKEN`/`GITHUB_TOKEN`, cloud key or proxy setting reaches Core. The harness then sets `HOME`, `XDG_RUNTIME_DIR=<home>/run`, `JARVIS_CONFIG_DIR=<home>/.config/jarvis` (explicitly: on Windows `Config::configDir()` follows `QDir::homePath()`, the profile dir, not `$HOME`), `USERPROFILE` on Windows, `QT_QPA_PLATFORM=offscreen` and `JARVIS_DEVICE_HEARTBEAT_MS=1000`; the caller's `env` and `mockBrain` (`JARVIS_API_BASE_URL`) come last.
+2. **No real model.** Core launches a CLI brain by name on PATH (`ClaudeBrain`/`CodexBrain` `program`, `resolveCliLaunch`). The harness puts `<home>/inert-bin` first on PATH with `claude` and `codex` stubs that exit 127 (`.cmd` stubs on Windows, where dirs holding a native `claude.exe`/`codex.exe` are also dropped from PATH, because Core prefers an `.exe` anywhere on PATH). A `start_job` worker (the `worker.default` profile, a Codex app-server on a fresh Core) therefore fails in milliseconds ("Codex app-server exited") instead of running the runner's signed-in CLI, and an api-brain worker has no key and, with the mock brain, only the loopback mock. Live tests assert that a job exists (`jobs.list {session_id}`, which lists finished jobs too; plain `jobs.list {}` lists active ones only), never that it ran.
+3. **Config and spawn.** Write `config.toml` with free ports for `[ports]` control and device (keys verified in `Config.cpp`: `[ports] control`, `device`). Spawn `$JARVISD` (or `startJarvisd({bin})`; default `build/daemon/jarvisd`, `jarvisd.exe` on Windows) **detached, in its own process group**, `windowsHide`, its output going to `<home>/jarvisd.log` (the runner closes its copy of the fd). A daemon that exits during start fails the harness at once with its exit code and log.
+4. **Ready, and ours.** Wait up to `startup_limit_ms` (45 s) for both `admin/admin_token` and `control_token`, then for the control port to accept TCP (each connect has a 2 s timeout; the keys are written before it listens). Then ping the control socket with the admin key just read: a listener that does not answer is not this daemon (`freePort` closes its socket before jarvisd binds, so another process can take the port; jarvisd itself logs "failed to listen … already in use" and exits 1). That start is torn down and retried with new ports, up to `port_attempts` (3). Every live call has a timeout.
+5. **Brain for deterministic turns:** `startMockBrain(steps)` is a local OpenAI-compatible server (`/v1/chat/completions`, SSE, or one JSON `chat.completion` for `stream:false`) that plays scripted steps in order: text in small deltas, tool calls (`ask_user`, `start_job`, `order_propose`, `send_message`, …) split across chunks, ids counted per brain. Each step can wait for a condition on the request (`lastUserText()`, `lastToolText()`), because Core also wakes the talker on its own; a `when` that throws still gets an empty answer and is reported by `drained()`, which also fails with the steps that never played. `startJarvisd({mockBrain})` sets `JARVIS_API_BASE_URL`, which Core honours for api sessions only when it names a loopback http(s) URL (`ApiBrain::loopbackBaseUrlOverride`, the one Core change of M0, with its own ctest and smoke). `session.ts` gives the talker chat on the api brain (`bots.standing exec` then `session.switch_brain`; a plain `session.create {brain:"api"}` gets only the router tool), waits (`untilEvents`, `untilEvent`, which hands each event out once, `untilCalled`) and allows approvals with the recovery PIN.
+6. **Teardown and logs.** `stop()` sends SIGTERM to the process group, SIGKILLs it after `stop_grace_ms` (5 s; `taskkill /T /F` on Windows), waits for the exit, SIGKILLs any child that ignored SIGTERM, then removes the dir. Live daemons are also registered with exit/SIGINT/SIGTERM handlers, so a runner that dies without `stop()` still takes them (and their HOMEs) with it; only a SIGKILLed runner cannot. **On failure** `stop({failed: true})` prints the log's tail and keeps the whole log in `app/test-results/jarvisd/` before HOME goes: `withJarvisd(opts, fn)` passes a throwing `fn` on, and suites that start jarvisd in `beforeAll` use `trackFailures()` (`harness/failures.ts`). CI's `app-contract` job uploads `app/test-results` when it fails. The Rust twin prints the log in its panic.
+
+`bun run verify` runs both live suites (`test:contract`, `test:contract:rust`); both need `JARVISD`.
 
 `ctest` and the Python smoke scripts stay the Core's own gates. The app's contract suite **adds** coverage from the client side.
 
@@ -471,9 +498,9 @@ F04 built the harness; F07 extends it (mock brain, cassettes). The Rust twin liv
 
 1. Write the failing tests: unit and component tests, a contract case if the unit adds methods, a Playwright spec against the fake daemon, and a `@live` spec when the flow touches Core.
 2. Implement until green, keeping the component pure, the effects in services and the copy in `copy/`.
-3. Record or refresh cassettes from the live harness when the protocol surface changes.
+3. Record or refresh cassettes from the live harness when the protocol surface changes (`JARVISD=… bun run cassettes:record`).
 4. Add screenshot baselines.
-5. Run the full gate locally: `bun run verify`, which runs lint, typecheck, unit, contract, e2e:fake, e2e:live, visual and cargo.
+5. Run the full gate locally: `bun run verify`, which runs lint, typecheck, unit (with coverage), contract (`test:contract`, then the Rust twin `test:contract:rust`, both against `$JARVISD`), the browser layers (e2e, live, visual), the Rust lint and tests, and the Android check.
 6. Open the PR and pass the review gate.
 
 ---
@@ -507,7 +534,7 @@ These follow the repo's flow: work on `dev` → `qa` → PR to `main`. Full gate
 | `app-lint` | ubuntu | `bun install --frozen-lockfile`, `bun run lint` (eslint `--max-warnings 0` with `eslint-plugin-cindro`, then stylelint on `src/**/*.css`), `bun run typecheck` (`tsc -b`: app and node projects), `bun run tokens:check`, `bun tools/method-inventory.ts` |
 | `app-unit` | ubuntu | `vitest run --project unit --project component --coverage` |
 | `app-rust` | ubuntu + windows | `cargo fmt --check`, `cargo clippy --all-targets --features contract -D warnings` (compiles the live test too), `cargo test` |
-| `app-contract` | ubuntu runner, `fedora:44` container (the packages linux-ci installs) | Build `jarvisd` (`cmake -S . -B build -G Ninja`, `cmake --build build --target jarvisd`), then `bun run test:contract` and `cargo test --locked --features contract --test contract`, both with `JARVISD` set; Rust cache restored like `app-rust`. `app-ci` also runs on `daemon/**` and `core/**` changes for this job. |
+| `app-contract` | ubuntu runner, `fedora:44` container (the packages linux-ci installs) | Build `jarvisd` (`cmake -S . -B build -G Ninja`, `cmake --build build --target jarvisd`), then `bun run test:contract` and `cargo test --locked --features contract --test contract`, both with `JARVISD` set; Rust cache restored like `app-rust`. On failure it uploads `app/test-results` (the kept jarvisd logs). `app-ci` also runs on `daemon/**` and `core/**` changes for this job. |
 | `app-e2e-fake` | ubuntu | Playwright (chromium, webkit) against the fake daemon |
 | `app-e2e-live` | the Linux CI image | Playwright `@live` against the built jarvisd + mock brain |
 | `app-visual` | ubuntu (pinned fonts and image) | Playwright screenshots; artifacts on diff |
@@ -515,6 +542,6 @@ These follow the repo's flow: work on `dev` → `qa` → PR to `main`. Full gate
 | `app-desktop-windows` | windows (self-hosted lab where available) | `cargo tauri build`; Inno Setup packaging dry run; `tauri-driver` smoke (nightly against a Windows Core) |
 | `app-android` | ubuntu | `cargo tauri android build --apk`, Kotlin unit tests (Robolectric), version-bump check |
 | `app-android-instrumented` | ubuntu with KVM (nightly and on `app/plugins/**` changes) | Emulator API 34, `connectedAndroidTest`, live handshake against jarvisd |
-| `app-cassette-drift` | nightly | Re-record cassettes from live jarvisd; fail on unexpected protocol diffs |
+| `app-cassette-drift` | nightly, `.github/workflows/app-nightly.yml` (`fedora:44` container) | Build `jarvisd`, then `bun run cassettes:drift api-chat-turn`: re-record from live jarvisd and fail on structural drift (§10.1); uploads the fresh recording on failure |
 
 The existing `linux-ci`, `windows-build` and `android-build` workflows gain the app build in milestone M6. The QML and Compose UI jobs are removed in M7 (PLAN.md).

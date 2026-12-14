@@ -9,9 +9,11 @@ import "../../src/protocol/contractA/methods/core";
 import { newRequestId } from "../../src/protocol/requestId";
 import { WsLink } from "../../src/protocol/link/WsLink";
 import { startJarvisd, type Jarvisd } from "./harness/jarvisd";
+import { trackFailures } from "./harness/failures";
 import { rawText } from "./text";
 import { faceSpec } from "../../src/face/spec";
 
+const failed = trackFailures();
 let d: Jarvisd | undefined;
 let admin: WsLink | undefined;
 
@@ -36,7 +38,7 @@ const live = () => {
 
 afterAll(async () => {
   admin?.close();
-  await d?.stop();
+  await d?.stop({ failed: failed() });
 });
 
 describe("Contract A against a live jarvisd", () => {

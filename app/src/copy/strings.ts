@@ -24,6 +24,19 @@ export const ui = {
   askCindroPrefill: (panel: string) => `Help me with ${panel}: `,
 } as const;
 
+/** The bot's one-line activity (FEATURES P.activity-status-line). */
+export const activity = {
+  thinking: "Thinking",
+  starting: "Starting",
+  /** A working line with the time since the work started: "Reading CI logs · 0:12". */
+  timed: (what: string, elapsed: string) => `${what} · ${elapsed}`,
+  stillWorking: (elapsed: string) => `Still working · ${elapsed}`,
+  onCall: "On a call",
+  ringing: "Phone ringing",
+  done: "Done",
+  stopped: "Stopped",
+} as const;
+
 /**
  * Contract A error codes in plain words (FEATURES X3, DESIGN §5): what happened, why, and the
  * one fix the user can take. `ErrorState` shows `what` / `why` / `fix`.
@@ -154,6 +167,11 @@ export const errors = {
   offline: {
     what: "cindro-core isn't reachable",
     why: "This app isn't connected to it right now.",
+    fix: "Retry",
+  },
+  offline_secure: {
+    what: "Connect to Cindro Core first",
+    why: "Secrets go straight to Cindro Core and are never kept on this device, so this can't wait to send.",
     fix: "Retry",
   },
   /** Core refused the key this app holds (close 1008 "unauthorized"). */

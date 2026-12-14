@@ -1,0 +1,107 @@
+{
+  "comment": "F06 resume behaviour, shared by src/protocol/resume.test.ts and src-tauri/tests/outbox.rs (ARCHITECTURE 4.4). Core: since_seq is {session_id: last_seq}; replay frames and session.replayed precede the subscribe response; events.since returns {events, has_more, last_gseq}.",
+  "cursor": [
+    {
+      "name": "moves forward per session and drops what it has already seen",
+      "seed": {},
+      "events": [
+        { "session_id": "s1", "seq": 1 }, { "session_id": "s1", "seq": 2 }, { "session_id": "s1", "seq": 2 },
+        { "session_id": "s1", "seq": 1 }, { "session_id": "s2", "seq": 5 }, { "session_id": "s1" }, { "session_id": "s1", "seq": 4 }
+      ],
+      "verdicts": ["new", "new", "duplicate", "duplicate", "new", "unsequenced", "new"],
+      "last_seq": { "s1": 4, "s2": 5 }
+    },
+    {
+      "name": "a seed from session.history counts as seen",
+      "seed": { "s1": 7 },
+      "events": [{ "session_id": "s1", "seq": 7 }, { "session_id": "s1", "seq": 8 }],
+      "verdicts": ["duplicate", "new"],
+      "last_seq": { "s1": 8 }
+    }
+  ],
+  "subscribe": [
+    {
+      "name": "the sorted union of every holder; since_seq only for sessions with a cursor",
+      "holders": { "main": ["b", "a"], "summon": ["a", "c"] },
+      "last_seq": { "a": 3, "z": 9 },
+      "params": { "session_ids": ["a", "b", "c"], "mode": "replace", "since_seq": { "a": 3 } }
+    },
+    {
+      "name": "an empty union still subscribes, to nothing",
+      "holders": {},
+      "last_seq": { "a": 1 },
+      "params": { "session_ids": [], "mode": "replace", "since_seq": {} }
+    },
+    {
+      "name": "a holder that let go no longer counts",
+      "holders": { "main": ["a"], "popout": [] },
+      "last_seq": {},
+      "params": { "session_ids": ["a"], "mode": "replace", "since_seq": {} }
+    }
+  ],
+  "events_since": [
+    {
+      "name": "pages while has_more and re-emits everything but session.event topics",
+      "start_gseq": 10,
+      "pages": [
+        { "events": [{ "gseq": 11, "ts": 1, "topic": "approval.resolved", "data": { "approval_id": "x" } }, { "gseq": 12, "ts": 2, "topic": "session.event", "session_id": "s", "seq": 4, "data": { "kind": "message" } }], "has_more": true, "last_gseq": 14 },
+        { "events": [{ "gseq": 13, "ts": 3, "topic": "device.state", "data": { "id": "d" } }, { "gseq": 14, "ts": 4, "topic": "judge.verdict" }], "has_more": false, "last_gseq": 14 }
+      ],
+      "calls": [{ "gseq": 10, "limit": 500 }, { "gseq": 12, "limit": 500 }],
+      "emitted": [
+        { "event": "approval.resolved", "data": { "approval_id": "x" }, "gseq": 11 },
+        { "event": "device.state", "data": { "id": "d" }, "gseq": 13 },
+        { "event": "judge.verdict", "data": {}, "gseq": 14 }
+      ],
+      "gseq": 14
+    },
+    {
+      "name": "with no stored gseq one limit-1 call only learns last_gseq",
+      "start_gseq": null,
+      "pages": [{ "events": [{ "gseq": 3, "ts": 1, "topic": "approval.resolved" }], "has_more": true, "last_gseq": 99 }],
+      "calls": [{ "gseq": 0, "limit": 1 }],
+      "emitted": [],
+      "gseq": 99
+    },
+    {
+      "name": "a reset event log (last_gseq below the stored gseq) moves the cursor back to it",
+      "start_gseq": 50,
+      "pages": [{ "events": [], "has_more": false, "last_gseq": 7 }],
+      "calls": [{ "gseq": 50, "limit": 500 }],
+      "emitted": [],
+      "gseq": 7
+    },
+    {
+      "name": "stops after 20 pages even if Core still says has_more",
+      "start_gseq": 0,
+      "repeat_page": { "events": [{ "gseq": 1, "ts": 1, "topic": "device.state", "data": {} }], "has_more": true, "last_gseq": 1000 },
+      "max_pages": 20,
+      "gseq_after_pages": 1
+    }
+  ],
+  "replay_count": [
+    {
+      "name": "counts the new events of each session up to its session.replayed",
+      "since_seq": { "s1": 3, "s2": 0 },
+      "frames": [
+        { "event": "session.event", "data": { "session_id": "s1", "seq": 4 } },
+        { "event": "session.event", "data": { "session_id": "s1", "seq": 5 } },
+        { "event": "session.event", "data": { "session_id": "s1", "seq": 5 } },
+        { "event": "session.replayed", "data": { "session_id": "s1", "last_seq": 5 } },
+        { "event": "session.replayed", "data": { "session_id": "s2", "last_seq": 0 } }
+      ],
+      "replayed": [{ "session_id": "s1", "last_seq": 5, "count": 2 }, { "session_id": "s2", "last_seq": 0, "count": 0 }]
+    },
+    {
+      "name": "only the connect-time subscribe is counted: a session.replayed it did not ask for passes on without a count",
+      "since_seq": { "s1": 3 },
+      "frames": [
+        { "event": "session.replayed", "data": { "session_id": "s1", "last_seq": 3 } },
+        { "event": "session.event", "data": { "session_id": "s9", "seq": 2 } },
+        { "event": "session.replayed", "data": { "session_id": "s9", "last_seq": 2 } },
+        { "event": "session.replayed", "data": { "session_id": "s1", "last_seq": 3 } }
+      ],
+      "replayed": [{ "session_id": "s1", "last_seq": 3, "count": 0 }, { "session_id": "s9", "last_seq": 2 }, { "session_id": "s1", "last_seq": 3 }]
+    }
+  ]
+}

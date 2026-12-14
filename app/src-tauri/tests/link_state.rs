@@ -175,6 +175,7 @@ fn opts(url: &str, slow: Duration) -> LinkOpts {
             _ => slow,
         }),
         handshake: Duration::from_secs(2),
+        call_timeout: Duration::from_secs(15),
     }
 }
 
