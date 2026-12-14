@@ -12,6 +12,7 @@ import { CoreError } from "../protocol/contractA/errors";
 import { qk } from "../query/keys";
 import { useCoreQuery } from "./coreQuery";
 import { useServices, useToasts } from "./services";
+import { takenBy, useArchivedSkills, useSkills } from "./skills";
 import { saveText } from "./vault";
 
 export interface UsageRow {
@@ -197,9 +198,10 @@ export function useRevisions(id: string, open: boolean) {
   return { rows, loaded: q.data !== undefined };
 }
 
-/** One memory as Core has it now (a review's "was"); undefined until read, or when it is gone. */
-export function useMemoryOne(id: string | undefined): MemoryRow | undefined {
-  return useCoreQuery(qk.memoryOne(id ?? ""), (link) => link.call("memory.get", { id: id ?? "" }), { when: !!id }).data;
+/** One memory as Core has it now (a review's "was"): still being read, read, or gone. */
+export function useMemoryOne(id: string | undefined): { row: MemoryRow | undefined; state: "loading" | "ready" | "gone" } {
+  const q = useCoreQuery(qk.memoryOne(id ?? ""), (link) => link.call("memory.get", { id: id ?? "" }), { when: !!id });
+  return { row: q.data, state: q.data ? "ready" : q.isError ? "gone" : "loading" };
 }
 
 /** What a review would do, read from its payload: never the method name or the session. */
@@ -227,8 +229,47 @@ export function reviewShape(payload: Readonly<Record<string, unknown>>): ReviewS
   }
 }
 
-/** Core can't apply a skill change yet (no `skills.edit`): such a review offers only Reject. */
-export const reviewCanApply = (payload: Readonly<Record<string, unknown>>): boolean => reviewShape(payload).kind !== "skillChange";
+/** How a review reads: what it does in words, what it was, and whether Approve is offered. */
+export type ReviewView =
+  | { kind: "change"; now: string; was: string | undefined; state: "loading" | "ready" | "gone" }
+  | { kind: "forget"; was: string | undefined; state: "loading" | "ready" | "gone" }
+  | { kind: "newSkill"; name: string; what: string }
+  | { kind: "replaceSkill"; name: string; was: string; now: string }
+  | { kind: "skillChange"; name: string }
+  | { kind: "other" };
+
+/**
+ * A review as the person reads it. A memory change or forget reads the memory from Core first
+ * (Approve waits for it; a memory already gone offers only Not now). A new skill whose folder
+ * name is taken would overwrite that skill, so it reads as a replacement with what it was. Core
+ * can't apply a skill change (no `skills.edit`): only Not now.
+ */
+export function useReview(payload: Readonly<Record<string, unknown>>): { view: ReviewView; canApply: boolean } {
+  const shape = reviewShape(payload);
+  const memId = shape.kind === "change" || shape.kind === "forget" ? shape.id : undefined;
+  const mem = useMemoryOne(memId);
+  const isSkill = shape.kind === "newSkill";
+  const active = useSkills(isSkill);
+  const archived = useArchivedSkills(isSkill);
+  switch (shape.kind) {
+    case "change":
+      return { view: { kind: "change", now: shape.now, was: mem.row?.text, state: mem.state }, canApply: mem.state !== "gone" };
+    case "forget":
+      return { view: { kind: "forget", was: mem.row?.text, state: mem.state }, canApply: mem.state === "ready" };
+    case "newSkill": {
+      const rows = [...active.rows, ...archived.rows];
+      const had = takenBy(shape.name, rows.map((k) => k.name));
+      const old = had === undefined ? undefined : rows.find((k) => k.name === had);
+      return old
+        ? { view: { kind: "replaceSkill", name: shape.name, was: old.description, now: shape.what }, canApply: true }
+        : { view: { kind: "newSkill", name: shape.name, what: shape.what }, canApply: true };
+    }
+    case "skillChange":
+      return { view: { kind: "skillChange", name: shape.name }, canApply: false };
+    case "other":
+      return { view: { kind: "other" }, canApply: true };
+  }
+}
 
 // ------------------------------------------------------------------ what Cindro knows about you
 
@@ -272,6 +313,12 @@ export function useMemorySettings() {
       await link.call("memory.settings.set", patch);
       client.setQueryData<MemorySettings>(qk.memorySettings(), (d) => (d ? { ...d, ...patch } : d));
       void client.invalidateQueries({ queryKey: qk.memorySettings() });
+      // A new "Forget after" sweeps old memories at once, and Core says nothing about it: every
+      // memory list (each bot's, searches, the life profile) is read again.
+      if (patch.retention_days !== undefined) {
+        void client.invalidateQueries({ queryKey: qk.memory() });
+        void client.invalidateQueries({ queryKey: qk.memoryMore() });
+      }
       done();
       return true;
     } catch {

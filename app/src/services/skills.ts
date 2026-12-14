@@ -56,10 +56,32 @@ export function lineDiff(before: string, after: string): DiffLine[] {
   return out;
 }
 
+/**
+ * The folder Core writes a skill to (SkillStore::slug over FrontmatterUtil's slugComponent):
+ * letters and digits lower-cased, `-` and `_` kept, spaces and `/` as `-`, the rest dropped, runs
+ * of `-` collapsed; nothing usable is "skill". Two names with one slug are one skill to Core.
+ */
+export function skillSlug(name: string): string {
+  let out = "";
+  for (const ch of name) {
+    if (/[\p{L}\p{N}]/u.test(ch)) out += ch.toLowerCase();
+    else if (ch === "-" || ch === "_") out += ch;
+    else if (/\s/u.test(ch) || ch === "/") out += "-";
+  }
+  out = out.replace(/-{2,}/g, "-");
+  return out || "skill";
+}
+
+/** The existing skill Core would overwrite with a skill named `name`, if any. */
+export function takenBy(name: string, names: readonly string[]): string | undefined {
+  const slug = skillSlug(name.trim());
+  return names.find((n) => skillSlug(n) === slug);
+}
+
 const skillRefusal = (e: unknown): string => (e instanceof CoreError ? t.skillRefused[e.code] : undefined) ?? t.skillFailed;
 
-export function useSkills(): { rows: SkillRow[]; loaded: boolean } {
-  const q = useCoreQuery(qk.skills(), (link) => link.call("skills.list", {}));
+export function useSkills(when = true): { rows: SkillRow[]; loaded: boolean } {
+  const q = useCoreQuery(qk.skills(), (link) => link.call("skills.list", {}), { when });
   return { rows: q.data?.skills ?? [], loaded: q.data !== undefined };
 }
 
@@ -122,8 +144,10 @@ export function useSkillActions() {
   }, [run, write, show, reread]);
   const create = useCallback(async (d: Omit<SkillDraft, "group" | "tags">, taken: readonly string[]): Promise<boolean> => {
     const name = d.name.trim();
-    if (taken.some((n) => n.toLowerCase() === name.toLowerCase())) {
-      setError(t.taken(name));
+    // Core writes the skill to its folder name and overwrites what is there: refuse here.
+    const had = takenBy(name, taken);
+    if (had !== undefined) {
+      setError(t.taken(had));
       return false;
     }
     return run(() => write({ ...d, name, group: "self", tags: [] }), name);

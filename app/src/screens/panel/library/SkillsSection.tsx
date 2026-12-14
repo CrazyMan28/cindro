@@ -109,7 +109,10 @@ function OpenSkill({ k, botId }: { k: SkillRow; botId: string }) {
   );
 }
 
-function NewSkill({ taken, onDone }: { taken: readonly string[]; onDone: () => void }) {
+function NewSkill({ active, onDone }: { active: readonly SkillRow[]; onDone: () => void }) {
+  // A tidied-away skill keeps its folder: its name is taken too.
+  const archived = useArchivedSkills(true);
+  const taken = [...active, ...archived.rows].map((k) => k.name);
   const [name, setName] = useState("");
   const [what, setWhat] = useState("");
   const [body, setBody] = useState("");
@@ -176,7 +179,7 @@ export function SkillsSection({ botId, query, onClear }: { botId: string; query:
     <section className={s.group} aria-labelledby={headId}>
       <h3 id={headId} className={s.groupTitle}>{p.library.skills}</h3>
       {loaded && rows.length > 0 && <p className={l.hint}>{w.shared}</p>}
-      {adding && <NewSkill taken={rows.map((k) => k.name)} onDone={() => { setAdding(false); }} />}
+      {adding && <NewSkill active={rows} onDone={() => { setAdding(false); }} />}
       {loaded && rows.length === 0 ? (
         <div className={s.empty}>
           <p className={s.emptyTitle}>{p.library.skillsEmpty}</p>

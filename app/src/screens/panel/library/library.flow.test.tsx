@@ -129,7 +129,7 @@ function open(c = core(), path = "/team/forge") {
   const link = new FakeLink(c, { outbox: memoryStore() });
   const history = createMemoryHistory({ initialEntries: [path] });
   render(<App link={link} history={history} />);
-  return { c, link };
+  return { c, link, history };
 }
 
 /** Params as sent, without the request id a non-repeatable call carries. */
@@ -273,6 +273,28 @@ describe("Memory on the bot page", () => {
     await waitFor(() => { expect(within(mem).queryByText("Likes oat milk")).toBeNull(); });
   });
 
+  it("a shorter Forget after (which deletes with no event from Core) reads the memory lists again", async () => {
+    const c = core({ memories: [MEM("m1", "Likes oat milk")] });
+    c.handle("memory.settings.get", () => ({ retention_days: 90, never_store: [] }));
+    c.handle("memory.settings.set", () => ({ retention_days: 30, never_store: [], worker_workspaces: {} }));
+    c.handle("memory.life", () => ({ life: {} }));
+    const { history } = open(c);
+    const mem = await region("Memory");
+    await within(mem).findByRole("button", { name: /Likes oat milk/ });
+    const lists = c.seen("memory.list").length;
+    act(() => { history.push("/team/forge?sheet=you"); });
+    const d = await screen.findByRole("dialog", { name: "Cindro" });
+    const sec = await within(d).findByRole("region", { name: "What Cindro knows about you" });
+    const group = await within(sec).findByRole("radiogroup", { name: "Forget what bots learned after" });
+    await waitFor(() => { expect(within(group).getByRole("radio", { name: "90 days" })).toBeChecked(); });
+    fireEvent.click(within(group).getByRole("radio", { name: "30 days" }));
+    fireEvent.click(within(sec).getByRole("button", { name: "Forget after 30 days" }));
+    await waitFor(() => { expect(c.seen("memory.settings.set")).toHaveLength(1); });
+    act(() => { history.push("/team/forge"); });
+    await region("Memory");
+    await waitFor(() => { expect(c.seen("memory.list").length).toBeGreaterThan(lists); });
+  });
+
   it("the Library search also asks Core, and shows this bot's matches beyond the list", async () => {
     const c = core({ memories: [MEM("m1", "Likes oat milk")] });
     c.handle("memory.search", () => ({ memories: [MEM("m9", "Oat milk from the corner shop"), MEM("x1", "Oat bars", { owner: "exec" })] }));
@@ -368,6 +390,21 @@ describe("Skills on the bot page", () => {
     fireEvent.change(within(skills).getByRole("textbox", { name: "Name" }), { target: { value: "standup" } });
     fireEvent.click(within(skills).getByRole("button", { name: "Create" }));
     await waitFor(() => { expect(c.seen("skills.create")).toEqual([{ name: "standup", group: "self", description: "Plans", tags: [], body: "Do it." }]); });
+  });
+
+  it("a taken name is found the way Core names folders, among active and tidied-away skills", async () => {
+    const { c } = open(core({ skills: [SKILL("Weekly Report")], archived: [SKILL("Old Report")] }));
+    const skills = await region("Skills");
+    fireEvent.click(await within(skills).findByRole("button", { name: "New skill" }));
+    const name = within(skills).getByRole("textbox", { name: "Name" });
+    fireEvent.change(name, { target: { value: "weekly report!" } });
+    fireEvent.change(within(skills).getByRole("textbox", { name: "Skill" }), { target: { value: "Do it." } });
+    fireEvent.click(within(skills).getByRole("button", { name: "Create" }));
+    expect(await within(skills).findByText("There's already a skill called Weekly Report.")).toBeInTheDocument();
+    fireEvent.change(name, { target: { value: "old-report" } });
+    fireEvent.click(within(skills).getByRole("button", { name: "Create" }));
+    expect(await within(skills).findByText("There's already a skill called Old Report.")).toBeInTheDocument();
+    expect(c.seen("skills.create")).toHaveLength(0);
   });
 
   it("Tidied away lists archived skills, and Bring back restores one", async () => {

@@ -364,11 +364,49 @@ describe("Reviews in words (P08)", () => {
   });
 
   it("a skill change Core can't apply offers only Not now, and says why", async () => {
-    await open("/inbox/updates", core({ proposals: [P(8, "skill", { _method: "skills.edit", name: "standup", body: "…" })] }));
+    const { c } = await open("/inbox/updates", core({ proposals: [P(8, "skill", { _method: "skills.edit", name: "standup", body: "…" })] }));
     const rows = await list("Updates");
     const row = (await within(rows).findByText(/standup/)).closest("li") as HTMLElement;
     expect(within(row).getByText("Cindro Core can't apply changes to a skill yet.")).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "Approve" })).toBeNull();
-    expect(within(row).getByRole("button", { name: "Reject" })).toBeInTheDocument();
+    fireEvent.click(within(row).getByRole("button", { name: "Not now" }));
+    await waitFor(() => { expect(c.seen("review.reject")).toEqual([{ id: 8 }]); });
+  });
+
+  it("a new skill whose name is taken (as Core names folders) reads as a replacement, with what it was", async () => {
+    const c = core({ proposals: [P(7, "skill", { _method: "skills.create", name: "standup", description: "Writes it from my commits", body: "…" })] });
+    c.handle("skills.list", () => ({ skills: [{ name: "Standup", group: "self", description: "Writes my standup", tags: [], self_authored: true, use_count: 2, last_used_at: 0, pinned: false }] }));
+    c.handle("skills.list_archived", () => ({ skills: [] }));
+    await open("/inbox/updates", c);
+    const rows = await list("Updates");
+    const row = (await within(rows).findByText("Replace the skill standup")).closest("li") as HTMLElement;
+    expect(row).toHaveTextContent(/Was.*Writes my standup.*Now.*Writes it from my commits/);
+    expect(row).not.toHaveTextContent("New skill");
+    expect(within(row).getByText(/Wants to change a skill/)).toBeInTheDocument();
+  });
+
+  it("a forget review is headed as forgetting; while the memory is read it says so; one already gone offers only Not now", async () => {
+    const c = core({ proposals: [P(6, "memory", { _method: "memory.remove", id: "m1" })] });
+    c.handle("memory.get", () => c.defer());
+    await open("/inbox/updates", c);
+    const rows = await list("Updates");
+    const row = (await within(rows).findByText("Checking what it would forget…")).closest("li") as HTMLElement;
+    expect(within(row).getByText(/Wants to forget/)).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Approve" })).toBeNull();
+    c.handle("memory.get", () => ({ error: { code: "not_found", message: "memory not found: m1" } }));
+    act(() => { c.settle("memory.get", { error: { code: "not_found", message: "memory not found: m1" } }); });
+    expect(await within(row).findByText("That memory is already gone.")).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(within(row).getByRole("button", { name: "Not now" })).toBeInTheDocument();
+    expect(row.textContent).not.toContain("memory not found");
+  });
+
+  it("Core tells every device about a new review (notify.event): the list is read again", async () => {
+    const c = core();
+    await open("/inbox/updates", c);
+    await within(main()).findByRole("heading", { name: "Nothing new" });
+    const before = c.seen("review.list").length;
+    act(() => { c.emit("notify.event", { kind: "review", proposal_id: 9, title: "Forge wants to remember something" }); });
+    await waitFor(() => { expect(c.seen("review.list").length).toBeGreaterThan(before); });
   });
 });

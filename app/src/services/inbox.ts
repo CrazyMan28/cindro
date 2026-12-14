@@ -153,15 +153,27 @@ export function useReviews(): { rows: Proposal[]; loaded: boolean } {
 export function useReviewAct(): { gone: ReadonlySet<number>; answer: (p: Proposal, yes: boolean) => void } {
   const { link } = useServices();
   const { show } = useToasts();
+  const client = useQueryClient();
   const [gone, setGone] = useState<ReadonlySet<number>>(() => new Set());
   const answer = useCallback((p: Proposal, yes: boolean) => {
     if (!link) return;
     setGone((g) => new Set(g).add(p.id));
-    link.call(yes ? "review.approve" : "review.reject", { id: p.id }).catch((e: unknown) => {
-      setGone((g) => { const n = new Set(g); n.delete(p.id); return n; });
-      show(why(e));
-    });
-  }, [link, show]);
+    link.call(yes ? "review.approve" : "review.reject", { id: p.id }).then(
+      () => {
+        // Core sends no skill event: an applied skill proposal reads the skill lists again.
+        if (!yes) return;
+        const name = typeof p.payload.name === "string" ? p.payload.name : "";
+        if (p.kind === "skill" || String(p.payload._method).startsWith("skills.")) {
+          void client.invalidateQueries({ queryKey: qk.skills() });
+          if (name) void client.invalidateQueries({ queryKey: qk.skillPage(name) });
+        }
+      },
+      (e: unknown) => {
+        setGone((g) => { const n = new Set(g); n.delete(p.id); return n; });
+        show(why(e));
+      },
+    );
+  }, [link, show, client]);
   return { gone, answer };
 }
 

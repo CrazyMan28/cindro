@@ -40,7 +40,8 @@ export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
   "usage.chatgpt.limits": ["chatgptLimits"],
   "phone.calls.settings.changed": ["phoneSettings"],
   "phone.call.changed": ["calls"],
-  "notify.event": ["notify"],
+  // A new review reaches every device only as a notify.event (kind "review").
+  "notify.event": ["notify", "reviews"],
   "inbox.message": ["inbox"],
   "inbox.delivered": ["inbox"],
   "ui.manifest.changed": ["manifest", "commands"],

@@ -9,7 +9,7 @@ import { inbox as t, pages } from "../../copy/strings";
 import { ITEM_ACTIONS, type Notification, type ProactiveItem, type Proposal } from "../../protocol/contractA/methods/inbox";
 import { agoWords, senderName, useAckNotification, useBotName, useBotsById, useItemAct, useItems, useNotifications, useReviewAct, useReviews } from "../../services/inbox";
 import { useShownAt } from "../../services/panel";
-import { reviewCanApply } from "../../services/memory";
+import { useReview, type ReviewView } from "../../services/memory";
 import { EXEC_BOT } from "../../store/selectors/activity";
 import { EmptyState } from "../../ui/EmptyState";
 import { Filters } from "./Filters";
@@ -80,26 +80,31 @@ function ItemRow({ item, now, act, index }: { item: ProactiveItem; now: number; 
   );
 }
 
+/** What the review wants, by what it would do (a forget is not "wants to remember"). */
+const reviewHead = (kind: string, view: ReviewView["kind"]) =>
+  view === "forget" ? t.review.forget : view === "replaceSkill" || view === "skillChange" ? t.review.changeSkill : reviewLabel(kind);
+
 function ReviewRow({ p, now, answer, index }: { p: Proposal; now: number; answer: ReturnType<typeof useReviewAct>["answer"]; index: number }) {
   const bots = useBotsById();
   const nameOf = useBotName();
+  const { view, canApply } = useReview(p.payload);
   return (
     <Row
       rowKey={`review:${String(p.id)}`}
       index={index}
       bot={bots.get(p.by)}
       fallbackName={nameOf(p.by)}
-      source={t.source(nameOf(p.by), reviewLabel(p.kind))}
+      source={t.source(nameOf(p.by), reviewHead(p.kind, view.kind))}
       time={agoWords(p.created, now)}
       dot="waits"
       after={
         <div className={s.actions}>
-          {reviewCanApply(p.payload) && <button type="button" className={s.primary} onClick={() => { answer(p, true); }}>{t.approve}</button>}
-          <button type="button" className={s.chip} onClick={() => { answer(p, false); }}>{t.reject}</button>
+          {canApply && <button type="button" className={s.primary} onClick={() => { answer(p, true); }}>{t.approve}</button>}
+          <button type="button" className={s.chip} onClick={() => { answer(p, false); }}>{canApply ? t.reject : t.notNow}</button>
         </div>
       }
     >
-      <ReviewWords p={p} />
+      <ReviewWords p={p} view={view} />
     </Row>
   );
 }

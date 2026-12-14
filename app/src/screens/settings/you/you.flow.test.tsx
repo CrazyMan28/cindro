@@ -726,6 +726,20 @@ describe("What Cindro knows about you (P08)", () => {
     expect(document.body.textContent).not.toContain("/home/sam");
   });
 
+  it("Forget after: a longer time applies at once; a shorter one than now asks first", async () => {
+    const t = withMemory(core(), { retention_days: 90, never_store: [] });
+    const { panel } = await you(t.c);
+    const sec = await section(panel, "What Cindro knows about you");
+    const group = await within(sec).findByRole("radiogroup", { name: "Forget what bots learned after" });
+    await waitFor(() => { expect(within(group).getByRole("radio", { name: "90 days" })).toBeChecked(); });
+    fireEvent.click(within(group).getByRole("radio", { name: "1 year" }));
+    await waitFor(() => { expect(t.c.seen("memory.settings.set")).toEqual([{ retention_days: 365 }]); });
+    expect(within(sec).queryByText(/This will:/)).toBeNull();
+    fireEvent.click(within(group).getByRole("radio", { name: "30 days" }));
+    expect(within(sec).getByText(/This will: forget what bots learned more than 30 days ago/)).toBeInTheDocument();
+    expect(t.c.seen("memory.settings.set")).toHaveLength(1);
+  });
+
   it("Never keep: words Cindro never remembers, added and removed", async () => {
     const t = withMemory(core());
     const { panel } = await you(t.c);
