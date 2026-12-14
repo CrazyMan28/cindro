@@ -311,6 +311,76 @@ describe("the status line (S07)", () => {
     expect(c.seen("jobs.cancel")).toEqual([]);
   });
 
+  it("once the turn ends with a task still running, its Stop stops the chat (session.cancel): Stopping…, then Stopped", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { status: "Reading CI logs" });
+    ev(c, { kind: "final" });
+    const el = await card();
+    const stop = await screen.findByRole("button", { name: "Stop Forge's tasks" });
+    // The composer's Stop is for a running turn: there is none now.
+    expect(screen.getAllByRole("button", { name: "Stop" }).filter((b) => !el.contains(b))).toEqual([]);
+    fireEvent.click(stop);
+    await waitFor(() => { expect(c.seen("session.cancel")).toEqual([{ session_id: "s_forge" }]); });
+    expect(c.seen("jobs.cancel")).toEqual([]);
+    expect(stop).toHaveTextContent("Stopping…");
+    expect(stop).toBeDisabled();
+    job(c, { state: "cancelled", active: false, error: "Stopped by the user." });
+    const line = screen.getByRole("status", { name: "What Forge is doing" });
+    await waitFor(() => { expect(line).toHaveTextContent("Stopped"); });
+    expect(screen.queryByRole("button", { name: "Stop Forge's tasks" })).toBeNull();
+  });
+
+  it("while a turn runs the composer has the Stop, so the status line has none", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { status: "Reading CI logs" });
+    await card();
+    expect(screen.queryByRole("button", { name: "Stop Forge's tasks" })).toBeNull();
+  });
+
+  it("shows the bot's face, and a tap on the line jumps to the task's card", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { status: "Reading CI logs" });
+    const el = await card();
+    const bar = await screen.findByTestId("status-line");
+    await waitFor(() => { expect(within(bar).getByRole("img", { name: /Forge/ })).toBeInTheDocument(); });
+    fireEvent.click(within(bar).getByRole("button", { name: "Show the task" }));
+    await waitFor(() => { expect(document.activeElement).toBe(el); });
+  });
+
+  it("while a permission waits on a card in this chat, the line points at it", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c, "Fix CI", { agent: "codex" });
+    job(c, { agent: "codex", agent_label: "Codex", device_name: "Work laptop", device_online: true, state: "needs_input", question: "Codex wants to: run npm test", permission: { summary: "run npm test" } });
+    await card();
+    const line = screen.getByRole("status", { name: "What Forge is doing" });
+    await waitFor(() => { expect(line).toHaveTextContent("Waiting for your OK above"); });
+  });
+
+  it("after a task is stopped, the bot's follow-up turn reads Stopped, not Done", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { status: "Reading CI logs" });
+    ev(c, { kind: "final" });
+    job(c, { state: "cancelled", active: false, error: "Stopped by the user." });
+    ev(c, { kind: "turn_started" });
+    ev(c, { kind: "final" });
+    const line = screen.getByRole("status", { name: "What Forge is doing" });
+    await waitFor(() => { expect(line).toHaveTextContent("Stopped"); });
+    expect(line).not.toHaveTextContent("Done");
+  });
+
   it("is empty when the bot is idle", async () => {
     open();
     await screen.findByRole("log", { name: /Forge/ });
