@@ -78,6 +78,31 @@ test.describe("focus", () => {
   });
 });
 
+test.describe("states (P08 review M1, M2)", () => {
+  const later = 'button[data-variant="secondary"]';
+  const mark = (page: Page, attr: string) =>
+    page.evaluate(([sel, a]) => {
+      document.querySelector(sel)?.setAttribute(a, "true");
+    }, [later, attr] as const);
+
+  test("a button marked aria-disabled looks and feels off, like a disabled one", async ({ page }) => {
+    await gallery(page);
+    expect(await css(page, later, "opacity")).toBe("1");
+    await mark(page, "aria-disabled");
+    expect(await css(page, later, "opacity")).toBe("0.5");
+    expect(await css(page, later, "cursor")).toBe("not-allowed");
+  });
+
+  test("a pressed toggle or open disclosure is raised, not the same as the rest", async ({ page }) => {
+    await gallery(page);
+    const rest = await css(page, later, "background-color");
+    await mark(page, "aria-expanded");
+    // The change is animated; wait for it to land.
+    await expect.poll(() => css(page, later, "background-color")).not.toBe(rest);
+    await expect.poll(() => css(page, later, "box-shadow")).not.toBe("none");
+  });
+});
+
 test.describe("fonts", () => {
   test("Inter and Instrument Serif are preloaded from the built HTML", async ({ request }) => {
     const html = await (await request.get("/")).text();

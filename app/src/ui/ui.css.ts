@@ -22,10 +22,14 @@ const press = {
   ].join(", "),
   selectors: {
     "&:focus-visible": focusRing,
-    "&:active:not(:disabled)": { transform: `scale(${vars.pressScale})` },
-    "&:disabled": { opacity: vars.opacity.disabled, cursor: "not-allowed" },
+    '&:active:not(:disabled):not([aria-disabled="true"])': { transform: `scale(${vars.pressScale})` },
+    // aria-disabled keeps the control focusable (its reason can be read) but looks and feels off.
+    '&:disabled, &[aria-disabled="true"]': { opacity: vars.opacity.disabled, cursor: "not-allowed" },
   },
 } as const;
+
+/** Hover only on a control that can act. */
+const live = ':hover:not(:disabled):not([aria-disabled="true"])';
 
 /** A button with its footnote or effect line under it; the button keeps its own width. */
 export const stack = style({ display: "inline-flex", flexDirection: "column", alignItems: "flex-start", gap: vars.space.s1 });
@@ -60,7 +64,7 @@ export const button = styleVariants({
       background: vars.color.fg,
       color: vars.color.inkFg,
       boxShadow: vars.elevation.e1.shadow,
-      selectors: { "&:hover:not(:disabled)": { boxShadow: vars.elevation.e2.shadow } },
+      selectors: { [`&${live}`]: { boxShadow: vars.elevation.e2.shadow } },
     },
   ],
   secondary: [
@@ -68,7 +72,11 @@ export const button = styleVariants({
     {
       background: vars.color.s4,
       color: vars.color.softFg,
-      selectors: { "&:hover:not(:disabled)": { background: vars.color.s4Hover } },
+      selectors: {
+        [`&${live}`]: { background: vars.color.s4Hover },
+        // On (a pressed toggle) or open (a disclosure): the raised paper of a chosen segment.
+        '&[aria-pressed="true"], &[aria-expanded="true"]': { background: vars.color.s1, color: vars.color.fg, boxShadow: vars.elevation.e1.shadow },
+      },
     },
   ],
   quiet: [
@@ -76,7 +84,7 @@ export const button = styleVariants({
     {
       background: "transparent",
       color: vars.color.mut,
-      selectors: { "&:hover:not(:disabled)": { color: vars.color.fg, background: vars.color.s4 } },
+      selectors: { [`&${live}`]: { color: vars.color.fg, background: vars.color.s4 } },
     },
   ],
   danger: [
@@ -84,7 +92,17 @@ export const button = styleVariants({
     {
       background: vars.color.redDim,
       color: vars.color.redText,
-      selectors: { "&:hover:not(:disabled)": { borderColor: vars.color.red } },
+      selectors: { [`&${live}`]: { borderColor: vars.color.red } },
+    },
+  ],
+  /** The confirm of something that can't be undone ("Forget", "Delete for good"): solid red. */
+  dangerSolid: [
+    buttonBase,
+    {
+      background: vars.color.red,
+      color: vars.color.inkFg,
+      boxShadow: vars.elevation.e1.shadow,
+      selectors: { [`&${live}`]: { boxShadow: vars.elevation.e2.shadow } },
     },
   ],
 });
