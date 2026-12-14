@@ -730,6 +730,27 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: the Cindro sheet F09 built (`?sheet=`, from the face, not a gear; four tiles You · Connected · Safety · About per BRIEF §3, not six sections) opens each tile's panel in place, with summaries; search highlights; every panel ends with Ask Cindro instead (pre-fills the executive composer); host-only rows hidden for client and phone roles with one note; a registry test that every Settings row has a card kind and vice versa; Toggle3 needs_approval → applied.
 - Live test: e2e `@live`: `settings.set` of a security key on a host with exposed computer control → Waiting for your fingerprint → resolve via the harness → applied.
 - DoD: keyboard and focus trap in the sheet. Compact uses a full-screen push.
+- Build notes (2026-12-14, from F09's `shell/CindroFace.tsx`, F08's `Toggle3`/`AskCindro`/`HostOnlyNote` and the `security` store slice, S11's card kinds, and `daemon/src/ControlServerSecurityApproval.cpp`):
+  - **URL** (F09's model, kept as reviewed): `?sheet=you|connected|safety|about` opens that tile's panel. The four tiles stay at the top as a compact row with their live summaries, the panel opens under them in place, and picking a tile replaces the entry, so one Back closes the sheet. The face opens You. On compact the sheet grows to full screen (still from the bottom, BRIEF §3) and the panel scrolls under the tile row.
+  - **Summaries** come from what Core already said:
+    - You: the executive's name, plus how many of its "about you" steps are open.
+    - Connected: the open connections and devices steps, or "All connected".
+    - Safety: "Can use this PC" or "Can't use this PC" (`settings.get` `let_jarvis_use_computer`).
+    - About: Core's version (`status.get`).
+    Each summary shows a quiet skeleton until it loads, never a made-up value.
+  - **Registry** (`screens/settings/registry.ts`): each row has an id, a tile, a label, words to search on, the setup card kind it stands for, and `hostOnly` where its method is host-only. The test checks that every row's kind exists in S11's `kinds.ts`, and that every kind that is a setting has a row. Per-item kinds have no row: memory_edit, memory_remove, bot_update, objective and progress belong to one memory, bot or step, not to a setting.
+  - **A row** shows its label and Core's words for its state. Pressing it does one of two things:
+    - Opens its place: the Connected tile, or the same tile for pair and device.
+    - Or asks Cindro: it closes the sheet and pre-fills the executive's composer with that row's ask, because Core applies a card only from its own setup conversation.
+    P01–P09 replace rows with real controls one by one.
+  - **Safety's computer row** is a `Toggle3` on `settings.set {patch:{let_jarvis_use_computer}}`.
+    - Turning it on returns `awaiting_authorization`; F08's `security` slice holds the wait. The toggle shows "Waiting for your fingerprint" until `security.configuration_applied` lands it on, or a deny, expiry or failure lands it back off with Core's words.
+    - Turning it off applies at once.
+    - `independent_authorization_required` shows "Set a recovery PIN first" in place (X5).
+  - **Host-only rows** are hidden, not disabled, when `link.role` is client or phone. One `HostOnlyNote` ends that panel (X8).
+  - **Search** filters rows across all tiles as you type and highlights the matched words with `<mark>`. Picking a hit opens its tile with the row focused. With no hits it says so and offers Ask Cindro.
+  - **Every panel ends with Ask Cindro**: the sheet closes, the executive's composer is pre-filled with "Help me with {panel} settings", and its chat opens.
+  - **Keyboard:** F09's `useDialog` focus trap. Esc closes and returns focus to the face. `/` focuses search. Arrow keys move between tiles (they stay F09's buttons with `aria-current`; the panel is a `region` named after its tile).
 
 ### M2 Settings and libraries
 
