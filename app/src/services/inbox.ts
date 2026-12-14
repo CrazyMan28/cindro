@@ -5,7 +5,7 @@
  * Every act shows at once and comes back with Core's words if Core refuses (DESIGN §8.1).
  * Captures live in this app only (Core has no capture store): each is sent to a bot's chat.
  */
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { inbox as t } from "../copy/strings";
@@ -21,7 +21,7 @@ import { useBotRows } from "./bots";
 import { useCoreQuery } from "./coreQuery";
 import { useMinuteNow } from "./home";
 import { prepareImage } from "./images";
-import { useAppData, useServices, useToasts } from "./services";
+import { useAppData, useConnection, useServices, useToasts } from "./services";
 
 const REVIEWS_POLL_MS = 30_000;
 const NOTIFY_LIMIT = 100;
@@ -347,47 +347,104 @@ export const reviewText = (p: Proposal): string => {
 
 export interface ThreadRow {
   thread: string;
+  /** Whose face the row wears (the bot you talk with; for a team thread, who wrote last). */
   botId: string;
   name: string;
   last: InboxMessage;
   /** Messages not yet acked: what opening the thread acks. */
   unread: number[];
+  /** Who a reply goes to: the bot that really wrote (a worker, not its parent). None: no Reply. */
+  replyTo?: string;
+  /** A thread between two bots (`inbox.threads`): who wrote to whom. Read-only here. */
+  between?: { from: string; to: string };
 }
 
-/** One row per thread, newest message first. */
+/** Senders that are not bots: nothing to reply to. */
+const NOT_BOTS: ReadonlySet<string> = new Set(["", "user", "system"]);
+/** The team's threads opened for their words, newest first. */
+const TEAM_THREADS_MAX = 20;
+
+/** One row per thread: what bots sent you (`inbox.list`), then the team's own threads (`inbox.threads`). */
 export function useThreads(): ListState & { rows: ThreadRow[] } {
-  const q = useCoreQuery(qk.inbox(), (link) => link.call("inbox.list", {}));
-  const rows = useMemo(() => {
+  const { link } = useServices();
+  const { state } = useConnection();
+  const nameOf = useBotName();
+  const botRows = useBotRows();
+  const q = useCoreQuery(qk.inbox(), (l) => l.call("inbox.list", {}));
+  const on = !!link && state === "connected";
+  const call = useCallback(<T,>(fn: (l: NonNullable<typeof link>) => Promise<T>) => () => {
+    if (!link) throw new Error("no link");
+    return fn(link);
+  }, [link]);
+  const botIds = useMemo(() => (botRows ?? []).map((b) => b.id), [botRows]);
+  const lists = useQueries({ queries: botIds.map((id) => ({ queryKey: qk.inboxThreads(id), queryFn: call((l) => l.call("inbox.threads", { agent: id })), enabled: on })) });
+  const mailbox = useMemo(() => {
     const by = new Map<string, ThreadRow>();
-    for (const m of q.data?.messages ?? []) {
+    // A message you sent yourself (an escalation copy) is not a thread from a bot.
+    for (const m of (q.data?.messages ?? []).filter((x) => x.from !== "user")) {
       const key = m.thread || `m${String(m.id)}`;
       const row = by.get(key);
       const unread = m.state !== "acked" ? [m.id] : [];
       if (!row) {
-        by.set(key, { thread: m.thread, botId: m.conversation_bot_id || m.from, name: m.sender_name || m.from, last: m, unread });
+        by.set(key, { thread: m.thread, botId: m.conversation_bot_id || m.from, name: m.conversation_bot_id ? nameOf(m.conversation_bot_id) : m.sender_name || nameOf(m.from), last: m, unread, ...(NOT_BOTS.has(m.from) ? {} : { replyTo: m.from }) });
         continue;
       }
       row.unread.push(...unread);
-      if (m.created > row.last.created) row.last = m;
+      if (m.created > row.last.created) {
+        row.last = m;
+        if (NOT_BOTS.has(m.from)) delete row.replyTo;
+        else row.replyTo = m.from;
+      }
     }
-    return [...by.values()].sort((a, b) => b.last.created - a.last.created);
-  }, [q.data]);
-  return { rows, ...listState(q) };
+    return by;
+  }, [q.data, nameOf]);
+  const teamIds = useMemo(() => {
+    const best = new Map<string, number>();
+    for (const l of lists) for (const th of l.data?.threads ?? []) if (!mailbox.has(th.thread)) best.set(th.thread, Math.max(best.get(th.thread) ?? 0, th.last_id));
+    return [...best.entries()].sort((a, b) => b[1] - a[1]).slice(0, TEAM_THREADS_MAX).map(([th]) => th);
+  }, [lists, mailbox]);
+  const bodies = useQueries({ queries: teamIds.map((th) => ({ queryKey: qk.inboxThread(th), queryFn: call((l) => l.call("inbox.thread", { thread: th })), enabled: on })) });
+  const rows = useMemo(() => {
+    const team: ThreadRow[] = [];
+    for (const b of bodies) {
+      const msgs = b.data?.messages ?? [];
+      const last = msgs.reduce<InboxMessage | undefined>((a, m) => (!a || m.created >= a.created ? m : a), undefined);
+      if (!last) continue;
+      const withYou = msgs.some((m) => m.from === "user" || m.to_agent === "user");
+      if (withYou) {
+        // A thread you started that no bot has answered yet.
+        const bot = last.from === "user" ? last.to_agent : last.from;
+        team.push({ thread: last.thread, botId: bot, name: nameOf(bot), last, unread: [], ...(NOT_BOTS.has(bot) ? {} : { replyTo: bot }) });
+      } else {
+        team.push({ thread: last.thread, botId: last.from, name: nameOf(last.from), last, unread: [], between: { from: last.from, to: last.to_agent } });
+      }
+    }
+    return [...mailbox.values(), ...team].sort((a, b) => b.last.created - a.last.created);
+  }, [mailbox, bodies, nameOf]);
+  const base = listState(q);
+  return { rows, ...base, loaded: base.loaded && lists.every((l) => l.data !== undefined || l.isError) };
 }
 
 export interface ThreadView {
   loaded: boolean;
   messages: InboxMessage[];
-  reply: (body: string) => void;
+  /** Absent when the thread can't be answered here (a team thread, a system message). */
+  reply?: (body: string) => void;
 }
 
-/** An open thread: its messages (with replies sent from here shown at once), its reply, and its ack. */
+type Local = InboxMessage & { serverId?: number };
+
+/**
+ * An open thread: its messages (replies sent from here shown at once, until Core's copy with the
+ * same id arrives), its reply to whoever really wrote, and its ack. In your own threads the bots'
+ * side talk (an escalation's copy to exec, exec's answer to the bot) is left out.
+ */
 export function useThread(row: ThreadRow): ThreadView {
   const { link } = useServices();
   const { show } = useToasts();
   const client = useQueryClient();
   const q = useCoreQuery(qk.inboxThread(row.thread), (l) => l.call("inbox.thread", { thread: row.thread }), { when: row.thread !== "" });
-  const [mine, setMine] = useState<InboxMessage[]>([]);
+  const [mine, setMine] = useState<Local[]>([]);
   const [acked] = useState(() => new Set<number>());
   const unread = row.unread.join(",");
   useEffect(() => {
@@ -398,25 +455,32 @@ export function useThread(row: ThreadRow): ThreadView {
       link.call("inbox.ack", { id }).then(() => client.invalidateQueries({ queryKey: qk.inbox() }), () => { acked.delete(id); });
     }
   }, [link, unread, acked, client]);
+  const to = row.replyTo;
+  const again = useRef<(body: string) => void>(() => undefined);
   const reply = useCallback((body: string) => {
     const text = body.trim();
-    if (!link || !text) return;
-    const local: InboxMessage = { id: -Date.now(), from: "user", to_agent: row.botId, kind: "msg", body: text, state: "queued", thread: row.thread, created: Date.now(), wake: "", sender_name: "", conversation_bot_id: row.botId };
+    if (!link || !text || !to) return;
+    const local: Local = { id: -Date.now(), from: "user", to_agent: to, kind: "msg", body: text, state: "queued", thread: row.thread, created: Date.now(), wake: "", sender_name: "", conversation_bot_id: row.botId };
     setMine((m) => [...m, local]);
-    link.call("inbox.send", { to: row.botId, body: text, ...(row.thread ? { thread: row.thread } : {}) }).then(
-      () => client.invalidateQueries({ queryKey: qk.inboxThread(row.thread) }),
+    link.call("inbox.send", { to, body: text, ...(row.thread ? { thread: row.thread } : {}) }).then(
+      (r) => {
+        setMine((m) => m.map((x) => (x === local ? { ...x, serverId: r.id } : x)));
+        return client.invalidateQueries({ queryKey: qk.inboxThread(row.thread) });
+      },
       (e: unknown) => {
         setMine((m) => m.filter((x) => x !== local));
-        show(why(e));
+        show(why(e), { label: t.tryAgain, run: () => { again.current(text); } });
       },
     );
-  }, [link, row.botId, row.thread, client, show]);
+  }, [link, to, row.botId, row.thread, client, show]);
+  useEffect(() => { again.current = reply; }, [reply]);
   const messages = useMemo(() => {
-    const base = q.data?.messages ?? [row.last];
-    const seen = new Set(base.map((m) => `${m.from}\n${m.body}`));
-    return [...base, ...mine.filter((m) => !seen.has(`${m.from}\n${m.body}`))];
-  }, [q.data, mine, row.last]);
-  return { loaded: q.data !== undefined || q.isError || row.thread === "", messages, reply };
+    const all = q.data?.messages ?? [row.last];
+    const base = row.between ? all : all.filter((m) => m.to_agent === "user" || m.from === "user");
+    const ids = new Set(base.map((m) => m.id));
+    return [...base, ...mine.filter((m) => m.serverId === undefined || !ids.has(m.serverId))];
+  }, [q.data, mine, row.last, row.between]);
+  return { loaded: q.data !== undefined || q.isError || row.thread === "", messages, ...(to ? { reply } : {}) };
 }
 
 /** Recent calls, and whether a phone server is there to make them. */

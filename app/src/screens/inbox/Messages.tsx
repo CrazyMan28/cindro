@@ -4,7 +4,7 @@
  * here, each sent to a bot's chat. With no phone server, Calls leads to setting one up.
  */
 import { useNavigate } from "@tanstack/react-router";
-import { type DragEvent, useRef, useState } from "react";
+import { type DragEvent, useId, useRef, useState } from "react";
 import { inbox as t, pages } from "../../copy/strings";
 import type { RecentCall } from "../../protocol/contractA/methods/inbox";
 import { useBotRows } from "../../services/bots";
@@ -20,47 +20,67 @@ import * as s from "./inbox.css";
 
 type Pick = "all" | "messages" | "calls" | "captures";
 
-function Thread({ row }: { row: ThreadRow }) {
+function Thread({ row, id }: { row: ThreadRow; id: string }) {
   const { loaded, messages, reply } = useThread(row);
+  const nameOf = useBotName();
   const [text, setText] = useState("");
   const submit = () => {
-    if (!text.trim()) return;
+    if (!text.trim() || !reply) return;
     reply(text);
     setText("");
   };
-  if (!loaded) return null;
+  const label = row.between ? t.between(nameOf(row.between.from), nameOf(row.between.to)) : t.thread(row.name);
+  // Who wrote is said on every bubble of a team thread, and on any bubble not from the row's bot.
+  const speaker = (from: string, given: string) => (row.between || (from !== row.botId && from !== "user") ? given || nameOf(from) : "");
   return (
-    <section className={s.thread} aria-label={t.thread(row.name)}>
-      <ul className={s.bubbles}>
-        {messages.map((m) => (
-          <li key={`${String(m.id)}:${m.body}`} className={s.bubble} data-mine={m.from === "user" ? "true" : "false"}>{m.body}</li>
-        ))}
-      </ul>
-      <form className={s.replyForm} onSubmit={(e) => { e.preventDefault(); submit(); }}>
-        <input className={s.field} aria-label={t.reply(row.name)} value={text} onChange={(e) => { setText(e.target.value); }} />
-        <button type="submit" className={s.primary} disabled={!text.trim()}>{t.send}</button>
-      </form>
+    <section id={id} className={s.thread} aria-label={label} aria-busy={!loaded}>
+      {!loaded ? (
+        <Skeleton loading onRetry={() => undefined} lines={2}>{null}</Skeleton>
+      ) : (
+        <>
+          <ul className={s.bubbles}>
+            {messages.map((m) => {
+              const who = speaker(m.from, m.sender_name);
+              return (
+                <li key={`${String(m.id)}:${m.body}`} className={s.bubble} data-mine={m.from === "user" ? "true" : "false"}>
+                  {who && <span className={s.speaker}>{who}</span>}
+                  {m.body}
+                </li>
+              );
+            })}
+          </ul>
+          {reply && (
+            <form className={s.replyForm} onSubmit={(e) => { e.preventDefault(); submit(); }}>
+              <input className={s.field} aria-label={t.reply(row.name)} placeholder={t.reply(row.name)} value={text} onChange={(e) => { setText(e.target.value); }} />
+              <button type="submit" className={s.primary} disabled={!text.trim()}>{t.send}</button>
+            </form>
+          )}
+        </>
+      )}
     </section>
   );
 }
 
 function ThreadItem({ row, now, index }: { row: ThreadRow; now: number; index: number }) {
   const bots = useBotsById();
+  const nameOf = useBotName();
   const [open, setOpen] = useState(false);
+  const id = useId();
   const isNew = row.unread.length > 0;
+  const source = row.between ? t.between(nameOf(row.between.from), nameOf(row.between.to)) : t.source(row.name, t.message);
   return (
     <Row
       rowKey={`thread:${row.thread}`}
       index={index}
       bot={bots.get(row.botId)}
       fallbackName={row.name}
-      source={t.source(row.name, t.message)}
+      source={source}
       time={agoWords(row.last.created, now)}
       isNew={isNew}
       {...(isNew && !open ? { dot: "new" as const } : {})}
-      after={open ? <Thread row={row} /> : undefined}
+      after={open ? <Thread row={row} id={id} /> : undefined}
     >
-      <button type="button" className={s.title} aria-expanded={open} onClick={() => { setOpen((o) => !o); }}>{row.last.body}</button>
+      <button type="button" className={s.title} aria-expanded={open} aria-controls={open ? id : undefined} data-open={open ? "true" : "false"} onClick={() => { setOpen((o) => !o); }}>{row.last.body}</button>
     </Row>
   );
 }

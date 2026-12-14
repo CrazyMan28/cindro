@@ -141,7 +141,12 @@ export const title = style({
   cursor: "pointer",
   overflowWrap: "anywhere",
   borderRadius: vars.radius.r1,
-  selectors: { "&:hover": { textDecoration: "underline", textDecorationThickness: vars.size.hairline }, "&:focus-visible": focusRing },
+  selectors: {
+    "&:hover": { textDecoration: "underline", textDecorationThickness: vars.size.hairline },
+    "&:focus-visible": focusRing,
+    // An open thread shows its last message below: the title keeps one line.
+    '&[data-open="true"]': { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" },
+  },
 });
 export const plainTitle = style({ margin: 0, color: vars.color.fg, fontWeight: vars.weight.medium, overflowWrap: "anywhere" });
 export const body = style({ margin: 0, color: vars.color.text, fontSize: vars.type.small.size, lineHeight: vars.type.small.line, whiteSpace: "pre-wrap", overflowWrap: "anywhere" });
@@ -213,7 +218,7 @@ export const field = style({
   color: vars.color.fg,
   font: "inherit",
   fontSize: vars.type.small.size,
-  selectors: { "&:focus-visible": focusRing },
+  selectors: { "&:focus-visible": focusRing, "&::placeholder": { color: vars.color.mut } },
 });
 
 export const drop = style({

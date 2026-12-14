@@ -717,6 +717,7 @@ export const inbox = {
   decisions: { approved: "Approved", approve: "Approved", denied: "Denied", deny: "Denied", cancelled: "Withdrawn", expired: "Ran out" },
   waiting: (n: number) => `${NEEDS_YOU}, ${String(n)} waiting`,
   thread: (bot: string) => `Thread with ${bot}`,
+  between: (from: string, to: string) => `${from} → ${to}`,
   reply: (bot: string) => `Reply to ${bot}`,
   send: "Send",
   you: "You",

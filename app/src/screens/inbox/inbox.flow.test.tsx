@@ -559,7 +559,7 @@ describe("Messages & calls", () => {
     const rows = await list("Messages & calls");
     fireEvent.click(within(rows).getByRole("button", { name: /CI is green again\./ }));
     const t = await within(main()).findByRole("region", { name: "Thread with Forge" });
-    expect(within(t).getByText("Looking at CI.")).toBeInTheDocument();
+    expect(await within(t).findByText("Looking at CI.")).toBeInTheDocument();
     await waitFor(() => { expect(c.seen("inbox.thread")).toEqual([{ thread: "t1" }]); });
     await waitFor(() => { expect(c.seen("inbox.ack")).toEqual([{ id: 11 }]); });
     fireEvent.change(within(t).getByRole("textbox", { name: "Reply to Forge" }), { target: { value: "Thanks!" } });
@@ -624,7 +624,7 @@ describe("threads reply to who wrote, show who said what, and the team's own thr
     const { c } = await open("/inbox/messages", core({ messages: [msg] }));
     fireEvent.click(within(await list("Messages & calls")).getByRole("button", { name: /Found 3 failing tests/ }));
     const t = await within(main()).findByRole("region", { name: "Thread with Forge" });
-    const bubble = within(t).getByText("Found 3 failing tests.").closest("li") as HTMLElement;
+    const bubble = (await within(t).findByText("Found 3 failing tests.")).closest("li") as HTMLElement;
     expect(bubble).toHaveTextContent("Forge's helper");
     const box = within(t).getByRole("textbox", { name: "Reply to Forge" });
     expect(box).toHaveAttribute("placeholder", "Reply to Forge");
@@ -641,7 +641,7 @@ describe("threads reply to who wrote, show who said what, and the team's own thr
     expect(within(rows).queryByText("Note to self")).toBeNull();
     fireEvent.click(within(rows).getByRole("button", { name: /Backups finished/ }));
     const t = await within(main()).findByRole("region", { name: /Thread with/ });
-    expect(within(t).getByText("Backups finished.")).toBeInTheDocument();
+    expect(await within(t).findByText("Backups finished.")).toBeInTheDocument();
     expect(within(t).queryByRole("textbox")).toBeNull();
   });
 
@@ -651,7 +651,7 @@ describe("threads reply to who wrote, show who said what, and the team's own thr
     await open("/inbox/messages", core({ messages: [toUser], thread }));
     fireEvent.click(within(await list("Messages & calls")).getByRole("button", { name: /Need help with CI/ }));
     const t = await within(main()).findByRole("region", { name: "Thread with Forge" });
-    expect(within(t).getAllByText("Need help with CI.")).toHaveLength(1);
+    expect(await within(t).findAllByText("Need help with CI.")).toHaveLength(1);
     expect(within(t).queryByText("On it.")).toBeNull();
   });
 
@@ -668,7 +668,7 @@ describe("threads reply to who wrote, show who said what, and the team's own thr
     await open("/inbox/messages", c);
     fireEvent.click(within(await list("Messages & calls")).getByRole("button", { name: /CI is green again\./ }));
     const t = await within(main()).findByRole("region", { name: "Thread with Forge" });
-    const box = within(t).getByRole("textbox", { name: "Reply to Forge" });
+    const box = await within(t).findByRole("textbox", { name: "Reply to Forge" });
     fireEvent.change(box, { target: { value: "ok" } });
     fireEvent.click(within(t).getByRole("button", { name: "Send" }));
     await waitFor(() => { expect(c.seen("inbox.thread").length).toBeGreaterThan(1); });
@@ -700,7 +700,7 @@ describe("threads reply to who wrote, show who said what, and the team's own thr
     expect(within(rows).getAllByRole("listitem")).toHaveLength(1);
     fireEvent.click(within(row).getByRole("button", { name: /CI is green again/ }));
     const t = await within(main()).findByRole("region", { name: "Forge → Cindro" });
-    expect(within(t).getByText("CI is green again.").closest("li")).toHaveTextContent("Forge");
+    expect((await within(t).findByText("CI is green again.")).closest("li")).toHaveTextContent("Forge");
     expect(within(t).queryByRole("textbox")).toBeNull();
   });
 });
