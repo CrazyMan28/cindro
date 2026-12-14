@@ -361,7 +361,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - `anchorKey` / `restoreAnchor` keep the first visible item in place across a Simple/Detailed switch.
     - `historyParams(oldestSeq?)` gives the paging params.
   - **UI** (`screens/chat/`):
-    - **BotSpace** is the route for `/team/$botId` (standing chat via `bots.standing`) and `/team/$botId/s/$sessionId`. Its header holds face 32, name, ActivityLine, the ModelChip, a Simple/Detailed switch (per-screen override in `ui.prefs.screens.chat.detail`, falling back to the global `detail`) and Stop while a turn runs (also on reopen with no `final`).
+    - **BotSpace** is the route for `/team/$botId` (standing chat via `bots.standing`) and `/team/$botId/s/$sessionId`. Its header holds face 32, name, ActivityLine, the ModelChip, a Simple/Detailed switch (per-screen override in `ui.prefs.screens.chat` (Core keeps `screens{"<screen>": "simple"|"detailed"}`), falling back to the global `detail`) and Stop while a turn runs (also on reopen with no `final`).
     - **TodayStrip** shows only in the executive's chat: "N need you · next routine at T · M tasks running". It collapses, and that is remembered in localStorage.
     - **Thread** (`role="log"`) is virtualized with @tanstack/react-virtual. It has Load earlier, follows the bottom when already there, and shows the "Caught up · N new" toast after `session.replayed` (tap scrolls to the first new item).
     - **Message** shows the bubble, Copy and the cap notice.

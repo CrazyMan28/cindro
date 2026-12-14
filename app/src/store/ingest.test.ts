@@ -204,6 +204,43 @@ describe("sessions slice", () => {
   });
 });
 
+describe("sessions slice: the thread's rows (S04)", () => {
+  it("keeps every sequenced event once, in seq order, from live events and history pages", () => {
+    const s = run([
+      sessionEvent("s1", 5, { kind: "message", role: "assistant", text: "live" }, 500),
+      sessionEvent("s1", 5, { kind: "message", role: "assistant", text: "live" }, 500),
+      sessionEvent("s1", undefined, { kind: "message_delta", text: "x" }),
+      rpc("session.history", { session_id: "s1", limit: 60 }, {
+        session: { id: "s1", state: "idle" },
+        events: [
+          { seq: 3, ts: 300, ev: { kind: "message", role: "user", text: "old" } },
+          { seq: 4, ts: 400, ev: { kind: "thinking", text: "hm" } },
+          { seq: 5, ts: 500, ev: { kind: "message", role: "assistant", text: "live" } },
+        ],
+        last_seq: 5,
+      }),
+    ]);
+    expect(s.sessions.s1?.rows.map((r) => r.seq)).toEqual([3, 4, 5]);
+    expect(s.sessions.s1?.rows[1]).toEqual({ seq: 4, ts: 400, ev: { kind: "thinking", text: "hm" } });
+    expect(s.sessions.s1?.oldestSeq).toBe(3);
+  });
+
+  it("says there is more to load only when the last page came back full", () => {
+    const page = (n: number, from: number) => Array.from({ length: n }, (_, i) => ({ seq: from + i, ts: 1, ev: { kind: "message", role: "user", text: String(i) } }));
+    const full = run([rpc("session.history", { session_id: "s1", limit: 60 }, { session: { id: "s1" }, events: page(60, 100), last_seq: 159 })]);
+    expect(full.sessions.s1?.hasOlder).toBe(true);
+    const more = run([rpc("session.history", { session_id: "s1", limit: 60, before_seq: 100 }, { session: { id: "s1" }, events: page(10, 90), last_seq: 159 })], full);
+    expect(more.sessions.s1?.hasOlder).toBe(false);
+    expect(more.sessions.s1?.oldestSeq).toBe(90);
+    expect(more.sessions.s1?.rows).toHaveLength(70);
+  });
+
+  it("keeps the session's model and state from history for the model chip", () => {
+    const s = run([rpc("session.history", { session_id: "s1" }, { session: { id: "s1", model: "m-2", brain: "api", state: "idle" }, events: [] })]);
+    expect(s.sessions.s1?.model).toBe("m-2");
+  });
+});
+
 describe("jobs slice", () => {
   it("a job's work is timed from when this app heard it start, kept across status updates", () => {
     const s = run([e(ev.job_queued, 1_000), e({ event: "job.changed", data: { ...ev.job_queued.data, state: "running", status: "Calling" } }, 2_000), e({ event: "job.changed", data: { ...ev.job_queued.data, state: "running", status: "On hold" } }, 3_000)]);

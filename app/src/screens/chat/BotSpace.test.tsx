@@ -1,0 +1,303 @@
+/**
+ * S04 Chat thread (DESIGN §6.5): a bot's one chat, opened from Team. History pages in 60 at a
+ * time, the thread is virtualized, Stop shows on reopen while a turn still runs, Copy copies
+ * the full text, thinking is timed, Simple/Detailed switches without losing your place, reply
+ * chips send through the outbox, the model chip shows what really runs, the executive's chat
+ * has the Today strip, and a resume says "Caught up · N new".
+ */
+import { createMemoryHistory } from "@tanstack/react-router";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { App } from "../../app";
+import { FakeCore, FakeLink } from "../../protocol/link/FakeLink";
+import { memoryStore } from "../../protocol/outbox";
+
+type Obj = Record<string, unknown>;
+interface HistRow { seq: number; ts: number; ev: Obj }
+
+const BOTS: Obj[] = [
+  { id: "exec", name: "Cindro", kind: "executive", standing_session_id: "s_exec", face: { body: "blob", colour: "#E8EAED", state: "idle" } },
+  { id: "forge", name: "Forge", kind: "specialist", standing_session_id: "s_forge", face: { body: "orb", colour: "#7FB3FF", state: "idle" } },
+];
+
+const msg = (seq: number, role: string, text: string, extra: Obj = {}): HistRow => ({ seq, ts: 1_000 + seq * 1_000, ev: { kind: "message", role, text, ...extra } });
+
+interface CoreOpts {
+  events?: Record<string, HistRow[]>;
+  session?: Obj;
+  prefs?: Obj;
+  /** Return every row whatever the limit (for the 2,000-message thread). */
+  unpaged?: boolean;
+}
+
+function core(opts: CoreOpts = {}) {
+  const c = new FakeCore();
+  let prefs: Obj = { boot: true, pins: [], rev: 1, detail: "simple", ...opts.prefs };
+  c.handle("ping", () => ({ pong: true }));
+  c.handle("session.subscribe", (p) => ({ subscribed: p.session_ids }));
+  c.handle("events.since", () => ({ events: [], has_more: false, last_gseq: 0 }));
+  c.handle("bots.list", () => ({ bots: BOTS }));
+  c.handle("bots.standing", (p) => ({ bot_id: p.id, session_id: p.id === "exec" ? "s_exec" : `s_${String(p.id)}` }));
+  c.handle("bots.panel", (p) => ({ bot: { id: p.id }, tasks: [] }));
+  c.handle("jobs.list", () => ({ jobs: [{ id: "j1", title: "Build", state: "running", session_id: "s_forge" }] }));
+  c.handle("approval.pending", () => ({
+    approvals: [{ approval_id: "ap_1", session_id: "s_forge", question: "Delete the old build?", created_at: 1, expires_at: Date.now() + 3_600_000 }],
+  }));
+  c.handle("question.list", () => ({ questions: [] }));
+  c.handle("phone.calls.list", () => ({ live: [] }));
+  c.handle("agents.running", () => ({ agents: [] }));
+  c.handle("ui.prefs.get", () => prefs);
+  c.handle("ui.prefs.set", (p) => {
+    prefs = { ...prefs, ...p, rev: Number(prefs.rev) + 1 };
+    return prefs;
+  });
+  c.handle("session.history", (p) => {
+    const sid = String(p.session_id);
+    const all = opts.events?.[sid] ?? [];
+    const before = typeof p.before_seq === "number" ? p.before_seq : Infinity;
+    const older = all.filter((r) => r.seq < before);
+    const page = opts.unpaged ? older : older.slice(-Number(p.limit ?? 60));
+    return { events: page, session: { id: sid, model: "big-model", brain: "api", state: "idle", ...opts.session }, last_seq: all.at(-1)?.seq ?? -1 };
+  });
+  c.handle("session.cancel", () => ({ ok: true }));
+  c.handle("session.send", (p) => {
+    // Core echoes the user's message into the session.
+    queueMicrotask(() => { c.emit("session.event", { session_id: p.session_id, seq: 900, ts: 900_000, ev: { kind: "message", role: "user", text: p.text } }); });
+    return { ok: true, request_id: p.request_id };
+  });
+  c.handle("devices.overview", () => ({ devices: [] }));
+  c.handle("mode.get_active", () => ({ mode: "normal" }));
+  c.handle("schedule.list", () => ({ schedules: [{ id: "r1", name: "Morning brief", next_run: Date.now() + 3_600_000 }] }));
+  c.handle("checkin.list", () => ({ checkins: [] }));
+  c.handle("onboarding.get", () => ({ done: true, objectives: {} }));
+  return c;
+}
+
+function open(path: string, c = core()) {
+  const link = new FakeLink(c, { outbox: memoryStore() });
+  const history = createMemoryHistory({ initialEntries: [path] });
+  render(<App link={link} history={history} />);
+  return { c, link, history };
+}
+
+const thread = (name: string) => screen.findByRole("log", { name: `Chat with ${name}` });
+
+let writeText: Mock<(text: string) => Promise<void>>;
+beforeEach(() => {
+  writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+});
+afterEach(() => { vi.useRealTimers(); });
+
+describe("Chat thread (S04)", () => {
+  it("opens the bot's one chat and loads its latest 60 events, capped fields", async () => {
+    const { c } = open("/team/forge", core({ events: { s_forge: [msg(0, "user", "hi"), msg(1, "assistant", "Hello, I'm Forge")] } }));
+    const log = await thread("Forge");
+    await waitFor(() => { expect(log).toHaveTextContent("Hello, I'm Forge"); });
+    expect(c.seen("session.history")[0]).toMatchObject({ session_id: "s_forge", compact: true, limit: 60, max_field_chars: 16_000 });
+  });
+
+  it("opens a given session at /team/$botId/s/$sessionId", async () => {
+    const { c } = open("/team/forge/s/s_other", core({ events: { s_other: [msg(0, "assistant", "An older chat")] } }));
+    const log = await thread("Forge");
+    await waitFor(() => { expect(log).toHaveTextContent("An older chat"); });
+    expect(c.seen("session.history")[0]).toMatchObject({ session_id: "s_other" });
+  });
+
+  it("loads earlier messages with before_seq when the page came back full", async () => {
+    const rows = Array.from({ length: 70 }, (_, i) => msg(i, i % 2 ? "assistant" : "user", `m${String(i)}`));
+    const { c } = open("/team/forge", core({ events: { s_forge: rows } }));
+    const log = await thread("Forge");
+    const more = await within(log).findByRole("button", { name: "Load earlier" });
+    fireEvent.click(more);
+    await waitFor(() => { expect(c.seen("session.history").some((p) => p.before_seq === 10)).toBe(true); });
+    await waitFor(() => { expect(within(log).queryByRole("button", { name: "Load earlier" })).not.toBeInTheDocument(); });
+  });
+
+  it("shows Stop on reopen while Core says the turn still runs, and Stopped once it ends", async () => {
+    const { c } = open("/team/forge", core({ session: { state: "running" }, events: { s_forge: [msg(0, "user", "build it"), { seq: 1, ts: 2_000, ev: { kind: "turn_started" } }] } }));
+    const stop = await screen.findByRole("button", { name: "Stop" });
+    fireEvent.click(stop);
+    await waitFor(() => { expect(c.seen("session.cancel")[0]).toMatchObject({ session_id: "s_forge" }); });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 2, ts: 3_000, ev: { kind: "final", cancelled: true } }); });
+    const log = await thread("Forge");
+    await waitFor(() => { expect(log).toHaveTextContent("Stopped"); });
+    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+  });
+
+  it("copies a whole message, even past the 12k on-screen cap, and says it was cut", async () => {
+    const long = "y".repeat(12_500);
+    open("/team/forge", core({ events: { s_forge: [msg(0, "assistant", long)] } }));
+    const log = await thread("Forge");
+    await waitFor(() => { expect(log).toHaveTextContent("Showing the first 12,000 characters"); });
+    await act(async () => {
+      fireEvent.click(within(log).getByRole("button", { name: "Copy" }));
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith(long);
+  });
+
+  it("times thinking from Core's timestamps: Thought for 7s", async () => {
+    open("/team/forge", core({
+      events: {
+        s_forge: [
+          { seq: 0, ts: 1_000, ev: { kind: "turn_started" } },
+          { seq: 1, ts: 2_000, ev: { kind: "thinking", text: "Reading the logs" } },
+          { seq: 2, ts: 9_000, ev: { kind: "message", role: "assistant", text: "Found it" } },
+        ],
+      },
+    }));
+    const log = await thread("Forge");
+    const block = await within(log).findByRole("button", { name: /Thought for 7s/ });
+    expect(log).not.toHaveTextContent("Reading the logs");
+    fireEvent.click(block);
+    await waitFor(() => { expect(log).toHaveTextContent("Reading the logs"); });
+  });
+
+  it("counts live thinking up: Thinking… Ns", async () => {
+    const { c } = open("/team/forge");
+    const log = await thread("Forge");
+    const now = Date.now();
+    act(() => {
+      c.emit("session.event", { session_id: "s_forge", seq: 0, ts: now - 3_000, ev: { kind: "turn_started" } });
+      c.emit("session.event", { session_id: "s_forge", seq: 1, ts: now - 3_000, ev: { kind: "thinking", text: "hm" } });
+    });
+    await waitFor(() => { expect(within(log).getByRole("button", { name: /Thinking… \d+s/ })).toBeInTheDocument(); });
+  });
+
+  it("shows tool calls only in Detailed, and saves the choice for this screen", async () => {
+    const { c } = open("/team/forge", core({
+      events: {
+        s_forge: [
+          msg(0, "user", "read a.txt"),
+          { seq: 1, ts: 2_000, ev: { kind: "tool_call", call_id: "c1", name: "read_file", args: { path: "a.txt" } } },
+          { seq: 2, ts: 3_000, ev: { kind: "tool_result", call_id: "c1", ok: true, output: "hello" } },
+          msg(3, "assistant", "It says hello"),
+        ],
+      },
+    }));
+    const log = await thread("Forge");
+    await waitFor(() => { expect(log).toHaveTextContent("It says hello"); });
+    expect(log).not.toHaveTextContent("read_file");
+    const toggle = screen.getByRole("switch", { name: "Detailed" });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    await waitFor(() => { expect(log).toHaveTextContent("read_file"); });
+    expect(log).toHaveTextContent("It says hello");
+    await waitFor(() => { expect(c.seen("ui.prefs.set").at(-1)).toMatchObject({ screens: { chat: "detailed" } }); });
+  });
+
+  it("starts in Detailed when this screen was saved that way", async () => {
+    open("/team/forge", core({
+      prefs: { detail: "simple", screens: { chat: "detailed" } },
+      events: { s_forge: [{ seq: 0, ts: 1_000, ev: { kind: "tool_call", call_id: "c1", name: "read_file", args: {} } }] },
+    }));
+    const log = await thread("Forge");
+    await waitFor(() => { expect(log).toHaveTextContent("read_file"); });
+    expect(screen.getByRole("switch", { name: "Detailed" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("sends a reply chip through the outbox and shows it as your message", async () => {
+    const { c } = open("/team/forge", core({
+      events: { s_forge: [msg(0, "assistant", "Ship it now?", { via: "send_message", suggested_replies: ["Yes", "Not yet"] })] },
+    }));
+    const chips = await screen.findByRole("group", { name: "Suggested replies" });
+    fireEvent.click(within(chips).getByRole("button", { name: "Yes" }));
+    await waitFor(() => { expect(c.seen("session.send")[0]).toMatchObject({ session_id: "s_forge", text: "Yes" }); });
+    const log = await thread("Forge");
+    await waitFor(() => { expect(within(log).getAllByText("Yes").length).toBeGreaterThan(0); });
+    await waitFor(() => { expect(screen.queryByRole("group", { name: "Suggested replies" })).not.toBeInTheDocument(); });
+  });
+
+  it("shows the model that runs, and says so when it isn't the one asked for", async () => {
+    const { c } = open("/team/forge");
+    await waitFor(() => { expect(screen.getByLabelText("Model")).toHaveTextContent("big-model"); });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 0, ts: 1_000, ev: { kind: "usage", model: "small-model", input_tokens: 1 } }); });
+    await waitFor(() => { expect(screen.getByLabelText("Model")).toHaveTextContent("Running small-model instead of big-model"); });
+  });
+
+  it("shows the Today strip only in the executive's chat", async () => {
+    open("/team/exec");
+    await thread("Cindro");
+    const today = await screen.findByRole("region", { name: "Today" });
+    await waitFor(() => { expect(today).toHaveTextContent("1 needs you"); });
+    expect(today).toHaveTextContent("1 task running");
+  });
+
+  it("has no Today strip in a specialist's chat", async () => {
+    open("/team/forge");
+    await thread("Forge");
+    expect(screen.queryByRole("region", { name: "Today" })).not.toBeInTheDocument();
+  });
+
+  it("says Caught up · N new when the replay after a reconnect ends", async () => {
+    const { c, link } = open("/team/forge", core({ events: { s_forge: [msg(0, "user", "hi"), msg(1, "assistant", "hey")] } }));
+    const log = await thread("Forge");
+    await waitFor(() => { expect(log).toHaveTextContent("hey"); });
+    act(() => { c.emit("session.replayed", { session_id: "s_forge", last_seq: 1 }); });
+    expect(screen.queryByRole("button", { name: /Caught up/ })).not.toBeInTheDocument();
+    c.drop();
+    await waitFor(() => { expect(link.state).toBe("offline"); });
+    await act(async () => { await link.retryNow(); });
+    act(() => {
+      c.emit("session.event", { session_id: "s_forge", seq: 2, ts: 3_000, ev: { kind: "message", role: "assistant", text: "while you were away" } });
+      c.emit("session.event", { session_id: "s_forge", seq: 3, ts: 4_000, ev: { kind: "message", role: "assistant", text: "and this" } });
+      c.emit("session.replayed", { session_id: "s_forge", last_seq: 3 });
+    });
+    expect(await screen.findByRole("button", { name: "Caught up · 2 new" })).toBeInTheDocument();
+  });
+
+  it("shows the reply as it streams", async () => {
+    const { c } = open("/team/forge");
+    const log = await thread("Forge");
+    act(() => {
+      c.emit("session.event", { session_id: "s_forge", seq: 0, ts: 1_000, ev: { kind: "turn_started" } });
+      c.emit("session.event", { session_id: "s_forge", ev: { kind: "message_delta", text: "Work" } });
+      c.emit("session.event", { session_id: "s_forge", ev: { kind: "message_delta", text: "ing on it" } });
+    });
+    await waitFor(() => { expect(log).toHaveTextContent("Working on it"); });
+  });
+
+  it("draws only the rows in view of a 2,000-message chat", async () => {
+    const rows = Array.from({ length: 2_000 }, (_, i) => msg(i, i % 2 ? "assistant" : "user", `line ${String(i)}`));
+    open("/team/forge", core({ unpaged: true, events: { s_forge: rows } }));
+    const log = await thread("Forge");
+    await waitFor(() => { expect(log).toHaveTextContent("line 1999"); });
+    expect(within(log).getAllByRole("article").length).toBeLessThan(100);
+  });
+
+  it("shows a diff card with its path and line counts", async () => {
+    open("/team/forge", core({
+      events: { s_forge: [{ seq: 0, ts: 1_000, ev: { kind: "diff", path: "src/a.ts", diff: "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1,2 @@\n-old\n+new\n+more\n" } }] },
+    }));
+    const log = await thread("Forge");
+    const card = await within(log).findByRole("figure", { name: "src/a.ts" });
+    expect(card).toHaveTextContent("+2");
+    expect(card).toHaveTextContent("−1");
+  });
+
+  it("shows an attachment card with its name and size", async () => {
+    open("/team/forge", core({
+      events: { s_forge: [{ seq: 0, ts: 1_000, ev: { kind: "attachment", file_id: "f1", name: "report.pdf", mime: "application/pdf", size: 2_048 } }] },
+    }));
+    const log = await thread("Forge");
+    const card = await within(log).findByRole("figure", { name: "report.pdf" });
+    expect(card).toHaveTextContent("2 KB");
+  });
+
+  it("offers a file Core pushed to this chat and fetches it with file.get on Save", async () => {
+    const c = core();
+    c.handle("file.get", (p) => ({ file_id: p.file_id, name: "build.zip", mime: "application/zip", b64: "UEsDBA==" }));
+    const createObjectURL = vi.fn(() => "blob:x");
+    Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, "revokeObjectURL", { value: vi.fn(), configurable: true });
+    open("/team/forge", c);
+    const log = await thread("Forge");
+    act(() => { c.emit("file.offer", { file_id: "fl_1", name: "build.zip", size: 3_145_728, mime: "application/zip", session_id: "s_forge" }); });
+    const card = await within(log).findByRole("figure", { name: "build.zip" });
+    expect(card).toHaveTextContent("3 MB");
+    fireEvent.click(within(card).getByRole("button", { name: "Save" }));
+    await waitFor(() => { expect(c.seen("file.get")[0]).toEqual({ file_id: "fl_1", session_id: "s_forge" }); });
+    await waitFor(() => { expect(createObjectURL).toHaveBeenCalled(); });
+  });
+});
