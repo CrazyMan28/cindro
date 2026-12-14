@@ -49,6 +49,11 @@ describe("a held change lives in the store", () => {
     expect(line).toHaveAttribute("data-kind", "waiting");
   });
 
+  it("the wait is said once, by the ladder, not again in the Safety check strip", async () => {
+    const { panel } = await holdAskFirst();
+    expect(within(panel).getAllByText("Waiting for your OK")).toHaveLength(1);
+  });
+
   it("moving the ladder while it waits keeps the ask, and no second ask is sent", async () => {
     const { c, r } = await holdAskFirst();
     fireEvent.click(within(r).getByRole("radio", { name: "Just do it" }));

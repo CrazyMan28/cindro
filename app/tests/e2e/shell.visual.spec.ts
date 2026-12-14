@@ -56,14 +56,15 @@ for (const theme of ["dark", "light"] as const) {
     await expect(page).toHaveScreenshot(`shell-${theme}-expanded-sheet-connected.png`);
   });
 
-  // P06: Safety leads with Use of this PC, then eight sections that open short.
+  // P06: Safety leads with Use of this PC, then the strip, the ladder, Standing OKs, Restore
+  // points and More (no Core here, so quiet bars).
   test(`shell ${theme} expanded, Cindro sheet on Safety`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(`/home?theme=${theme}&sheet=safety`);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const sheet = page.getByRole("dialog", { name: "Cindro" });
-    await expect(sheet.getByRole("region", { name: "Activity record" })).toBeVisible();
+    await expect(sheet.getByRole("region", { name: "Restore points" })).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     await expect(page).toHaveScreenshot(`shell-${theme}-expanded-sheet-safety.png`);
   });
