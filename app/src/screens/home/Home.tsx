@@ -32,7 +32,7 @@ import { useAppData, useReadiness } from "../../services/services";
 import { useActiveMode } from "../../services/status";
 import { useWindowWidth } from "../../shell/hooks";
 import { sizeClass } from "../../shell/layout";
-import { modeLabel } from "../../shell/modeChip";
+import { modeLabel } from "../../shell/modeChipText";
 import * as shell from "../../shell/shell.css";
 import { useUrlLayer } from "../../shell/urlLayer";
 import { useReducedMotion } from "../../shell/useReducedMotion";

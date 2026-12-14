@@ -21,7 +21,7 @@ import * as s from "./chat.css";
 import { Message, PendingBubble, StreamingBubble } from "./Message";
 import { ReplyChips } from "./ReplyChips";
 import { ThinkingBlock } from "./ThinkingBlock";
-import { type AttachmentItem, type Item, restoreAnchor, type ToolItem } from "./thread";
+import { type AttachmentItem, type Item, restoreAnchor, type ToolItem } from "./threadModel";
 
 type Entry =
   | { kind: "more"; key: string }

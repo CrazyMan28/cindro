@@ -5,7 +5,7 @@ import { motion } from "../../design/motion";
 import { tokens } from "../../design/tokens";
 import { useLiveNow } from "../../services/chat";
 import * as s from "./chat.css";
-import { thinkingLabel, type ThinkingItem } from "./thread";
+import { thinkingLabel, type ThinkingItem } from "./threadModel";
 
 /**
  * "Thinking… Ns" while the bot thinks, then "Thought for Ns"; opens to what it thought. The live

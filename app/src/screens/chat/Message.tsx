@@ -7,7 +7,7 @@ import { CopyButton } from "../../ui/CopyButton";
 import * as s from "./chat.css";
 import { bubbleLayoutId, type BubbleStatus } from "../../services/bubbles";
 import type { Bubble } from "../../services/composer";
-import type { MessageItem } from "./thread";
+import type { MessageItem } from "./threadModel";
 
 /**
  * One message: the bot's words as reading text, yours in the ink bubble; Copy (always the full

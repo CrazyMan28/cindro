@@ -31,7 +31,7 @@ import * as s from "./chat.css";
 import { Composer } from "./Composer";
 import { ModelChip } from "./ModelChip";
 import { Thread } from "./Thread";
-import { heldAfter, lastUserText, runningModel, threadItems } from "./thread";
+import { heldAfter, lastUserText, runningModel, threadItems } from "./threadModel";
 import { TodayStrip } from "./TodayStrip";
 
 export function BotSpace() {

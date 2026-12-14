@@ -13,7 +13,7 @@ out. iOS stays frozen.
 | Phone server (Fastify, SQLite, WS hub, Mistral STT/TTS, optional Twilio) | `phone/server` (vendored, never hand-edited) | Works and its tests pass. Listens on `:8801` and reads `~/.config/jarvis/phone.env`. |
 | Extension registry | Phone server DB | Seeds 100 (user device) and 101 (agent). Remote agents connect over `/ws` with role `agent`. |
 | Bot extension provisioning | `daemon/src/ControlServerPhoneIdentity.cpp` | Maps exec to 101. Gives each specialist an extension in 2000–9999 through `/api/agents/onboard` with `adapter_type: "cindro"`. |
-| Proxies | `phone.mcp`, `phone.http`, `phone.config`, `phone.policy.*`, `phone.event.subscribe` | Work. The bearer stays in the daemon. |
+| Proxies | `phone.mcp`, `phone.http` (path allow-list), `phone.ws.send`, `phone.config`, `phone.policy.*`, `phone.event.subscribe` | Work. The bearer stays in the daemon. |
 | Event bridge | `ControlServer::connectPhoneWs` | Connects as ext 100 (device role) and fans out `phone.event`. |
 | Brain tools | `computer-use/.../tools_phone.py` | `call_user`, `device_sms`, … through `phone.mcp`. |
 | Phone Permissions | `core/PhonePolicyStore` | `outbound_calls`, `answer_calls`, … allow/ask/deny. |

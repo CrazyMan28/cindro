@@ -23,8 +23,10 @@ done, I start review subagents in the background:
 3. for a UI PR, a UI polish review as well (does it look and feel good, in both themes, at
    both sizes?).
 
-While they run, I start the next phase. When their reports come back, I fix what is real, then
-open the PR and merge it when green.
+While they run, I start the next phase. When their reports come back, **a fixer subagent fixes
+what is real, in that phase's worktree, while I keep building the next phase** (owner,
+2026-12-13). Then the PR is opened and merged when green. I never stop to fix review findings
+myself.
 
 **Videos and photos go to the owner when a piece is done**, not while it is being built.
 

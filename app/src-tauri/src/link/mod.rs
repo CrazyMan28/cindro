@@ -7,6 +7,7 @@ pub mod control;
 pub mod device;
 pub mod device_cmds;
 pub mod device_conn;
+pub mod frame_router;
 pub mod frames;
 pub mod handshake;
 pub mod heartbeat;

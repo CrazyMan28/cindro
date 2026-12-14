@@ -229,6 +229,8 @@ impl<R: Runtime> Host for TauriHost<R> {
         };
         match action {
             WindowAction::Present => {
+                // Mobile windows have no minimized state (and no unminimize).
+                #[cfg(desktop)]
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();

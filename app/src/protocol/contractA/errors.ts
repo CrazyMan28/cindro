@@ -25,6 +25,8 @@ export const KNOWN_CODES = [
   "forbidden", "bad_request", "unknown_method", "not_found", "unavailable", "no_session", "stale",
   "in_progress", "proof_required", "bad_proof", "bad_pin", "locked_out",
   "independent_authorization_required", "channel_not_allowed", "emergency_stop",
+  // Desktop viewing (F12, desktop.watch).
+  "no_agent_desktop", "desktop_busy", "closed",
 ] as const;
 export type KnownCode = (typeof KNOWN_CODES)[number];
 
@@ -56,6 +58,9 @@ const ACTIONS: Record<keyof typeof words, FixAction> = {
   timeout: "retry",
   offline: "retry",
   offline_secure: "retry",
+  no_agent_desktop: "retry",
+  desktop_busy: "retry",
+  closed: "retry",
   unknown: "retry",
 };
 
