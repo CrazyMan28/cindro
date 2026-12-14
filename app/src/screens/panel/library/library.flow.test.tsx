@@ -341,6 +341,20 @@ describe("Memory on the bot page", () => {
     await waitFor(() => { expect(c.seen("memory.list").length).toBeGreaterThan(lists); });
   });
 
+  it("Cindro's own page also lists what bots learned for everyone (Core keeps it with no owner)", async () => {
+    const c = core();
+    c.handle("memory.list", (p) => ({
+      memories: p.owner === "user" ? [MEM("g1", "The CI runs on Fridays", { owner: "", domain: "work", provenance: "model" })] : [MEM("e1", "Sam likes short answers", { owner: "exec" })],
+    }));
+    open(c, "/team/exec");
+    const p = await screen.findByRole("region", { name: "Cindro's panel" });
+    fireEvent.click(within(p).getByRole("tab", { name: "Library" }));
+    const mem = await within(within(p).getByRole("tabpanel")).findByRole("region", { name: "Memory" });
+    expect(await within(mem).findByText("The CI runs on Fridays")).toBeInTheDocument();
+    expect(within(mem).getByText("Sam likes short answers")).toBeInTheDocument();
+    expect(sent(c, "memory.list")).toEqual(expect.arrayContaining([{ owner: "exec", limit: 200 }, { owner: "user", limit: 200 }]));
+  });
+
   it("a memory found only by search shows Core's own share and date, not made-up ones", async () => {
     const c = core({ memories: [] });
     c.handle("memory.search", () => ({ memories: [MEM("m9", "Oat milk, kept private", { shared: false, updated: Date.now() - 3 * 3_600_000 })] }));

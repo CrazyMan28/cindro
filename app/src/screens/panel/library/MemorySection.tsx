@@ -71,10 +71,10 @@ function Versions({ id }: { id: string }) {
 
 type Mode = "view" | "edit" | "supersede" | "forget";
 
-function OpenMemory({ m, botId }: { m: MemoryRow; botId: string }) {
+function OpenMemory({ m }: { m: MemoryRow }) {
   const [mode, setMode] = useState<Mode>("view");
   const [versions, setVersions] = useState(false);
-  const flag = useMemoryFlags(botId);
+  const flag = useMemoryFlags();
   // The switch moves under the finger, and stays: on success the cache is patched to the same.
   // A refusal drops the guess, and the cache, read back from Core, shows where it really is.
   const [over, setOver] = useState<{ pinned?: boolean | undefined; shared?: boolean | undefined }>({});
@@ -198,7 +198,7 @@ export function MemorySection({ botId, name, query, onClear }: { botId: string; 
                 <AnimatePresence initial={false}>
                   {isOpen(row) && (
                     <m.div key="open" className={l.reveal} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={motion.card}>
-                      <OpenMemory m={row} botId={botId} />
+                      <OpenMemory m={row} />
                     </m.div>
                   )}
                 </AnimatePresence>

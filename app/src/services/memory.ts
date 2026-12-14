@@ -10,6 +10,7 @@ import type { MemorySettings } from "../protocol/contractA/methods/memory";
 import type { MemoryRow } from "../protocol/contractA/methods/panel";
 import { CoreError } from "../protocol/contractA/errors";
 import { qk } from "../query/keys";
+import { EXEC_BOT } from "../store/selectors/activity";
 import { useCoreQuery } from "./coreQuery";
 import { useServices, useToasts } from "./services";
 import { takenBy, useArchivedSkills, useSkills } from "./skills";
@@ -45,9 +46,23 @@ export function memoryRefusal(e: unknown): string {
 
 // ------------------------------------------------------------------ the bot page
 
+/**
+ * Core keeps what a bot learns for everyone with no owner ("general"; `memory.list {owner:"user"}`).
+ * Cindro's own page lists that pool with its own memories, so nothing a bot learned is out of reach.
+ */
+const GENERAL = "user";
+const byPinThenNew = (a: MemoryRow, b: MemoryRow) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated;
+
 /** The bot's memories, filtered by the Library search, plus Core's matches beyond the list. */
 export function useMemoryRows(botId: string, query: string): { rows: MemoryRow[]; all: number; loaded: boolean } {
-  const list = useCoreQuery(qk.botMemory(botId), (link) => link.call("memory.list", { owner: botId, limit: 200 }));
+  const isExec = botId === EXEC_BOT;
+  const mine = useCoreQuery(qk.botMemory(botId), (link) => link.call("memory.list", { owner: botId, limit: 200 }));
+  const general = useCoreQuery(qk.botMemory(GENERAL), (link) => link.call("memory.list", { owner: GENERAL, limit: 200 }), { when: isExec });
+  const list = useMemo(() => {
+    if (!mine.data) return { data: undefined };
+    if (!isExec) return { data: mine.data };
+    return { data: { memories: [...mine.data.memories, ...(general.data?.memories ?? [])].sort(byPinThenNew) } };
+  }, [mine.data, general.data, isExec]);
   const q = query.trim().toLowerCase();
   // Core is asked once typing pauses, never on every key.
   const settled = useSettled(q);
@@ -57,9 +72,9 @@ export function useMemoryRows(botId: string, query: string): { rows: MemoryRow[]
     if (!q) return own;
     const shown = own.filter((m) => m.text.toLowerCase().includes(q));
     const seen = new Set(shown.map((m) => m.id));
-    const more = (find.data?.memories ?? []).filter((m) => m.owner === botId && !seen.has(m.id));
+    const more = (find.data?.memories ?? []).filter((m) => (m.owner === botId || (isExec && m.owner === "")) && !seen.has(m.id));
     return [...shown, ...more.map((m) => ({ id: m.id, text: m.text, kind: m.kind ?? "", tags: [], owner: m.owner, shared: m.shared, pinned: m.pinned ?? false, updated: m.updated, provenance: "", domain: m.domain }))];
-  }, [list.data, find.data, q, botId]);
+  }, [list.data, find.data, q, botId, isExec]);
   return { rows, all: list.data?.memories.length ?? 0, loaded: list.data !== undefined };
 }
 
@@ -143,7 +158,7 @@ export function useForgetMemory() {
  * no event for either, so on success the app's caches are patched; on a refusal Core's own value
  * is read back (two quick refusals must end where Core is, not where the app guessed).
  */
-export function useMemoryFlags(botId: string) {
+export function useMemoryFlags() {
   const { link } = useServices();
   const client = useQueryClient();
   const { show } = useToasts();
@@ -152,16 +167,16 @@ export function useMemoryFlags(botId: string) {
     try {
       await (flag === "pinned" ? link.call("memory.pin", { id: m.id, pinned: on }) : link.call("memory.share", { id: m.id, shared: on }));
       const patch = (rows: MemoryRow[]) => rows.map((r) => (r.id === m.id ? { ...r, [flag]: on } : r));
-      client.setQueryData<{ memories: MemoryRow[] }>(qk.botMemory(botId), (d) => (d ? { ...d, memories: patch(d.memories) } : d));
+      client.setQueriesData<{ memories: MemoryRow[] }>({ queryKey: qk.botMemoryAll() }, (d) => (d ? { ...d, memories: patch(d.memories) } : d));
       client.setQueriesData<{ memories: MemoryRow[] }>({ queryKey: [...qk.memoryMore(), "find"] }, (d) => (d ? { ...d, memories: patch(d.memories) } : d));
       return true;
     } catch {
       show(t.pinFailed);
-      void client.invalidateQueries({ queryKey: qk.botMemory(botId) });
+      void client.invalidateQueries({ queryKey: qk.botMemoryAll() });
       void client.invalidateQueries({ queryKey: [...qk.memoryMore(), "find"] });
       return false;
     }
-  }, [link, client, botId, show]);
+  }, [link, client, show]);
   return set;
 }
 

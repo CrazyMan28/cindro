@@ -108,6 +108,8 @@ export const qk = {
   holds: (bot: string) => ["bots", bot, "holds"] as const,
   /** A bot's own memories (`memory.list {owner}`, S08); under `memory`. */
   botMemory: (bot: string) => ["memory", "bot", bot] as const,
+  /** Every bot's memory list (and the general pool's): a pin or a share patches them all. */
+  botMemoryAll: () => ["memory", "bot"] as const,
   /** P08: memory reads never saved to disk: searches, earlier versions, the life profile, settings. */
   memoryMore: () => ["memoryMore"] as const,
   memoryFind: (bot: string, q: string) => ["memoryMore", "find", bot, q] as const,
