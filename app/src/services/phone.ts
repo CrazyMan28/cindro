@@ -7,15 +7,24 @@
  * ever sent.
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { phoneWords as copy } from "../copy/strings";
 import { wait } from "../design/motion";
-import { CoreError } from "../protocol/contractA/errors";
-import type { CallLine, CallSettings, SetupStep } from "../protocol/contractA/methods/phone";
+import { CoreError, type LinkRole } from "../protocol/contractA/errors";
+import { type CallLine, type CallSettings, READ_HELD, type SetupStep, unheld } from "../protocol/contractA/methods/phone";
+import type { CoreLink } from "../protocol/link/CoreLink";
 import { qk } from "../query/keys";
 import { useCoreQuery } from "./coreQuery";
-import { useChange } from "./safety";
+import { type Outcome, useChange } from "./safety";
 import { useServices } from "./services";
+
+export { unheld };
+
+/**
+ * Setting up calling and the Twilio number are Core's computer's: Core refuses them to the phone,
+ * and a remote client desktop is offered them nowhere either (Core lets it, a gap).
+ */
+export const onCoreComputer = (role: LinkRole | undefined): boolean => role === undefined || role === "admin";
 
 export const SPEEDS = { slower: 0.85, normal: 1, faster: 1.15 } as const;
 export type SpeedId = keyof typeof SPEEDS;
@@ -45,6 +54,15 @@ export const needsBuild = (s: SetupStep): boolean => !s.ok && s.id === "server";
 
 /** A line's bot by name; a bot Core hasn't named yet by its line. */
 export const lineName = (b: CallLine): string => b.name || copy.who.lineOf(b.extension);
+
+const SHORT_NAME = 24;
+/** A line picker's option: the line first, a long name kept short (a native select cuts it). */
+export function lineOption(b: CallLine): string {
+  const line = copy.who.lineOf(b.extension);
+  if (!b.name) return line;
+  const name = b.name.length > SHORT_NAME ? `${b.name.slice(0, SHORT_NAME)}…` : b.name;
+  return `${line} · ${name}`;
+}
 export const sameBot = (a: CallLine | undefined, b: CallLine): boolean => a?.bot_id === b.bot_id;
 
 /** The checklist's one line: Ready, or how far it got. */
@@ -65,8 +83,18 @@ export function speedId(speed: number | null | undefined): SpeedId {
 export function phoneRefusal(e: unknown): string {
   const code = e instanceof CoreError ? e.code : "";
   switch (code) {
+    case READ_HELD:
+      return copy.refused.held;
     case "not_confirmed":
-      return copy.refused.generic;
+      return copy.refused.notConfirmed;
+    case "forbidden":
+      return copy.refused.forbidden;
+    case "too_many_pending":
+      return copy.refused.tooMany;
+    case "approval_unavailable":
+      return copy.refused.noApprovals;
+    case "independent_authorization_required":
+      return copy.refused.needsPin;
     case "mistral_key_missing":
       return copy.setup.keyFirst;
     case "phone_not_configured":
@@ -86,17 +114,39 @@ export function phoneRefusal(e: unknown): string {
   }
 }
 
-const refusalCode = (e: unknown) => (e instanceof CoreError ? e.code : "");
+export const refusalCode = (e: unknown): string => (e instanceof CoreError ? e.code : "");
+export const isHeld = (e: unknown): boolean => refusalCode(e) === READ_HELD;
+
+/** A fold's one line for a refusal: short where the body says the rest. */
+export const refusalLine = (e: unknown): string => copy.shortRefusal[refusalCode(e)] ?? phoneRefusal(e);
+
+/**
+ * A failed phone read stays failed when another fold reading it mounts: a fold's body mounting
+ * would otherwise ask again, clear the error while it asks, hide itself, and ask again for ever.
+ * Each refusal offers Try again instead.
+ */
+const KEEP_FAILED = { retryOnMount: false } as const;
 
 // ------------------------------------------------------------------ set up calling
 
-/** The checklist; while `watching`, read again every 5 s (Core sends no setup event). */
+/** The checklist, never a held answer read as data. */
+export const readSetup = (l: CoreLink) => l.call("phone.setup", { action: "status" }).then(unheld);
+
+/**
+ * The checklist. While `watching`, read again every 5 s (Core sends no setup event) until it is
+ * ready; a read Core holds for an OK is never asked again on its own.
+ */
 export function useSetupState(when = true, watching = false) {
-  return useCoreQuery(qk.phoneSetup(), (l) => l.call("phone.setup", { action: "status" }), { when, ...(watching ? { refetchInterval: wait("setupPoll") } : {}) });
+  return useCoreQuery(qk.phoneSetup(), readSetup, {
+    when,
+    ...KEEP_FAILED,
+    refetchInterval: (q) => (watching && q.state.data?.ready !== true && !isHeld(q.state.error) ? wait("setupPoll") : false),
+  });
 }
 
-export function useSetupApply() {
-  return useChange("phone.setup", [qk.phoneSetup(), qk.phoneSettings()], undefined, { words: phoneRefusal });
+/** Set up calling: on success everything calling reads is read again (texts, voices, lines). */
+export function useSetupApply(onEnd?: (o: Outcome) => void) {
+  return useChange("phone.setup", [qk.phoneSet(), qk.phoneSettings()], undefined, { words: phoneRefusal, ...(onEnd ? { onEnd } : {}) });
 }
 
 /** The Mistral key goes in the `mistral` slot: `phone.setup` reads only that one. */
@@ -114,7 +164,7 @@ export function copyText(text: string): Promise<boolean> {
 // ------------------------------------------------------------------ who answers
 
 export function useCallSettings() {
-  return useCoreQuery(qk.phoneSettings(), (l) => l.call("phone.calls.settings", { action: "get" }));
+  return useCoreQuery(qk.phoneSettings(), (l) => l.call("phone.calls.settings", { action: "get" }), KEEP_FAILED);
 }
 
 /** Whether each bot is on a call now (`phone.calls.list`'s live calls). */
@@ -135,6 +185,8 @@ export function useCallSwitch() {
   const client = useQueryClient();
   const [over, setOver] = useState<Readonly<Record<string, boolean>>>({});
   const [error, setError] = useState<string | undefined>(undefined);
+  /** Each switch's latest press: an older answer never clears a newer place. */
+  const turn = useRef<Record<string, number>>({});
   const keyOf = (f: CallFlag) => (f.kind === "answer" ? "answer" : `line:${f.botId}`);
   const value = useCallback(
     (f: CallFlag, s: CallSettings | undefined): boolean => {
@@ -149,6 +201,8 @@ export function useCallSwitch() {
     async (f: CallFlag, on: boolean) => {
       if (!link) return;
       const k = keyOf(f);
+      const mine = (turn.current[k] ?? 0) + 1;
+      turn.current[k] = mine;
       setError(undefined);
       setOver((o) => ({ ...o, [k]: on }));
       try {
@@ -158,7 +212,7 @@ export function useCallSwitch() {
       } catch (e) {
         setError(phoneRefusal(e));
       } finally {
-        setOver((o) => Object.fromEntries(Object.entries(o).filter(([key]) => key !== k)));
+        if (turn.current[k] === mine) setOver((o) => Object.fromEntries(Object.entries(o).filter(([key]) => key !== k)));
       }
     },
     [link, client],
@@ -170,19 +224,45 @@ export const hasLine = (b: CallLine) => b.extension !== "";
 
 // ------------------------------------------------------------------ the phone number
 
+/** The Twilio settings, never a held answer read as data. */
+export const readConfig = (l: CoreLink) => l.call("phone.config", { action: "get" }).then(unheld);
+
 export function usePhoneConfig(when = true) {
-  return useCoreQuery(qk.phoneConfig(), (l) => l.call("phone.config", { action: "get" }), { when });
+  return useCoreQuery(qk.phoneConfig(), readConfig, { when, ...KEEP_FAILED });
 }
 
-/** Saving Twilio: the Account SID and token go in a secure call; Ask again brings the form back. */
+/** Saving Twilio restarts the phone server: everything calling reads is read again. */
 export function useTwilioSave() {
-  return useChange("phone.config", [qk.phoneConfig(), qk.callerIds()], undefined, { secure: true, words: phoneRefusal });
+  return useChange("phone.config", [qk.phoneSet()], undefined, { secure: true, words: phoneRefusal });
 }
 
-/** A plain Twilio setting (which line answers): no secret, so Ask again works. */
-export function useTwilioSetting() {
-  return useChange("phone.config", [qk.phoneConfig()], undefined, { words: phoneRefusal });
+export interface TwilioSaved {
+  from: string;
+  address: string;
 }
+
+export interface TwilioTyped extends TwilioSaved {
+  sid: string;
+  token: string;
+}
+
+/**
+ * A Twilio save's patch: only what was typed or changed. Core takes "" as "clear this", so an
+ * untouched number or address is never sent (it could be stale, or never loaded).
+ */
+export function twilioPatch(saved: TwilioSaved, typed: TwilioTyped): Record<string, string> {
+  const patch: Record<string, string> = {};
+  if (typed.sid) patch.twilio_account_sid = typed.sid;
+  if (typed.token) patch.twilio_auth_token = typed.token;
+  const from = typed.from.trim();
+  const address = typed.address.trim();
+  if (from !== saved.from) patch.twilio_from_number = from;
+  if (address !== saved.address) patch.twilio_public_base_url = address;
+  return patch;
+}
+
+/** A number Twilio can call: 8 to 15 digits, with its country code. */
+export const dialable = (n: string): boolean => /^\+?\d{8,15}$/.test(n.replace(/[\s().-]/g, ""));
 
 export interface Tested {
   words: string;
@@ -198,7 +278,7 @@ export function useTwilioTest() {
     setBusy(true);
     setResult(undefined);
     try {
-      const r = await link.call("phone.config", { action: "test" });
+      const r = unheld(await link.call("phone.config", { action: "test" }));
       const reachable = r.reachable === true;
       const auth = r.auth_failed === true;
       const twilio = r.twilio_configured === true;
@@ -213,7 +293,7 @@ export function useTwilioTest() {
 }
 
 export function useCallerIds(when = true) {
-  return useCoreQuery(qk.callerIds(), (l) => l.call("phone.twilio_caller_ids_list", {}), { when });
+  return useCoreQuery(qk.callerIds(), (l) => l.call("phone.twilio_caller_ids_list", {}), { when, ...KEEP_FAILED });
 }
 
 export type VerifyStep = { kind: "idle" } | { kind: "busy" } | { kind: "calling"; number: string; code: string } | { kind: "verified"; number: string } | { kind: "notYet"; number: string; code: string } | { kind: "failed"; why: string; number?: string | undefined; code?: string | undefined };
@@ -259,6 +339,13 @@ export function useVerify() {
   return { step, start, check, reset };
 }
 
+/** The code Twilio asks for and the number it calls, while there is one to check. */
+export function toCheck(step: VerifyStep): { number: string; code: string } | undefined {
+  if (step.kind === "calling" || step.kind === "notYet") return { number: step.number, code: step.code };
+  if (step.kind === "failed" && step.number && step.code) return { number: step.number, code: step.code };
+  return undefined;
+}
+
 // ------------------------------------------------------------------ the phone server's own settings
 
 /** A phone server setting, read through `phone.http` (allowed paths only). */
@@ -271,13 +358,9 @@ export function usePhoneApi(path: string, when = true) {
       if (r.status < 200 || r.status >= 300) throw new CoreError("phone_unreachable", `status ${String(r.status)}`);
       return (r.data ?? {}) as Obj;
     },
-    { when },
+    { when, ...KEEP_FAILED },
   );
 }
-
-/** Words for a phone server read that failed (never Core's message). */
-export const apiRefusal = (e: unknown): string => phoneRefusal(e);
-export const isNotSetUp = (e: unknown): boolean => refusalCode(e) === "phone_not_configured";
 
 /** Changes a phone server setting (allowed paths only) and reads it again. */
 export function usePhoneWrite() {
@@ -287,7 +370,11 @@ export function usePhoneWrite() {
   const [error, setError] = useState<string | undefined>(undefined);
   const write = useCallback(
     async (method: "POST" | "PUT", path: string, body: Obj, reread: string = path): Promise<boolean> => {
-      if (!link || !phonePathAllowed(method, path)) return false;
+      if (!link) return false;
+      if (!phonePathAllowed(method, path)) {
+        setError(copy.refused.generic);
+        return false;
+      }
       setBusy(true);
       setError(undefined);
       try {
@@ -348,7 +435,7 @@ export function smsAgent(data: Obj | undefined): { enabled: boolean; extension: 
 // ------------------------------------------------------------------ phone permissions
 
 export function usePhonePolicy(when = true) {
-  return useCoreQuery(qk.phonePolicy(), (l) => l.call("phone.policy.list", {}), { when });
+  return useCoreQuery(qk.phonePolicy(), (l) => l.call("phone.policy.list", {}), { when, ...KEEP_FAILED });
 }
 
 /** A phone permission: may wait for your OK, and the phone asks for a fingerprint first. */

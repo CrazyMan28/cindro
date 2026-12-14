@@ -103,11 +103,12 @@ describe("Phone calls (P09) opens short", () => {
   });
 
   it("search finds it by \"twilio\" and focuses the section", async () => {
-    const { panel } = await openConnected(phoneCore());
+    await openConnected(phoneCore());
     const d = screen.getByRole("dialog", { name: "Cindro" });
     fireEvent.change(within(d).getByRole("searchbox", { name: "Search settings" }), { target: { value: "twilio" } });
     fireEvent.click(await within(d).findByRole("button", { name: /^Phone calls/ }));
-    const phone = await region(panel, "Phone calls");
+    const connected = await within(d).findByRole("region", { name: "Connected" });
+    const phone = await region(connected, "Phone calls");
     expect(phone).toHaveAttribute("data-row", "calls");
     await waitFor(() => { expect(phone).toHaveFocus(); });
   });
@@ -148,8 +149,7 @@ describe("Phone calls (P09) opens short", () => {
   });
 
   it("opening a fold brings it into view, so closing the one above never throws it off the page", async () => {
-    const into = vi.fn();
-    Object.defineProperty(Element.prototype, "scrollIntoView", { value: into, configurable: true, writable: true });
+    const into = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
     const { phone } = await phoneFold("Set up calling");
     into.mockClear();
     const who = await open(phone, "Who answers");
@@ -262,7 +262,7 @@ describe("Set up calling reads again every 5 s once it applies, until ready, for
     const { fold, run } = await ready(c);
     fireEvent.click(run);
     await waitFor(() => { expect(c.seen("phone.setup").some((p) => p.action === "apply")).toBe(true); });
-    expect(within(fold).getByRole("button", { name: "Set up calling" })).toHaveTextContent("Setting up…");
+    expect(within(fold).getByRole("button", { name: "Setting up…" })).toBeInTheDocument();
     const at = statusReads(c);
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     await waitFor(() => { expect(statusReads(c)).toBeGreaterThan(at); });

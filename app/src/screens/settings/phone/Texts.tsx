@@ -6,14 +6,16 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useId } from "react";
 import { phoneWords as copy } from "../../../copy/strings";
 import { qk } from "../../../query/keys";
-import { hasLine, lineName, phoneRefusal, PHONE_PATHS, smsAgent, useCallSettings, usePhoneApi, usePhoneWrite } from "../../../services/phone";
+import { hasLine, lineName, lineOption, PHONE_PATHS, refusalLine, smsAgent, useCallSettings, usePhoneApi, usePhoneWrite } from "../../../services/phone";
 import * as c from "../connected/connected.css";
 import { Fold } from "../safety/parts";
+import { Refused } from "./NextStep";
 import * as s from "./phone.css";
+import { SwitchRow } from "./SwitchRow";
 
 const w = copy.texts;
 
-export function TextsFold({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+export function TextsFold({ open, onToggle, onGoSetup }: { open: boolean; onToggle: () => void; onGoSetup?: (() => void) | undefined }) {
   const client = useQueryClient();
   const q = usePhoneApi(PHONE_PATHS.sms);
   const settings = useCallSettings();
@@ -21,38 +23,40 @@ export function TextsFold({ open, onToggle }: { open: boolean; onToggle: () => v
   const id = useId();
   const sms = smsAgent(q.data);
   const lines = settings.data?.bots.filter(hasLine) ?? [];
-  const nameOf = (ext: string) => lines.find((b) => b.extension === ext)?.name ?? copy.who.lineOf(ext);
+  const nameOf = (ext: string) => {
+    const b = lines.find((x) => x.extension === ext);
+    return b ? lineName(b) : copy.who.lineOf(ext);
+  };
+  const retry = () => { void client.invalidateQueries({ queryKey: qk.phoneApi(PHONE_PATHS.sms) }); };
   let line: string | undefined;
   if (sms) line = sms.enabled ? w.on(nameOf(sms.extension)) : w.off;
-  else if (q.error) line = phoneRefusal(q.error);
+  else if (q.error) line = refusalLine(q.error);
+  const known = sms ? lines.some((b) => b.extension === sms.extension) : false;
   return (
-    <Fold row="calls-texts" title={w.title} line={line} open={open} onToggle={onToggle} onRetry={() => { void client.invalidateQueries({ queryKey: qk.phoneApi(PHONE_PATHS.sms) }); }}>
+    <Fold variant="inner" row="calls-texts" title={w.title} line={line} open={open} onToggle={onToggle} onRetry={retry}>
       {sms ? (
         <>
-          <div className={s.toggleRow}>
-            <div className={s.toggleText}>
-              <span className={s.toggleName}>{w.answer}</span>
-              <span className={c.hint}>{w.hint}</span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={sms.enabled}
-              aria-label={w.answer}
-              aria-disabled={write.busy || undefined}
-              className={c.switchTrack}
-              onClick={() => { if (!write.busy) void write.write("POST", PHONE_PATHS.sms, { enabled: !sms.enabled }); }}
-            >
-              <span className={c.switchKnob} />
-            </button>
-          </div>
+          <SwitchRow name={w.answer} hint={w.hint} on={sms.enabled} busy={write.busy} onToggle={() => { void write.write("POST", PHONE_PATHS.sms, { enabled: !sms.enabled }); }} />
           {sms.enabled && lines.length > 0 && (
-            <div className={c.label}>
-              <label htmlFor={id}>{w.which}</label>
-              <select id={id} className={c.input} value={sms.extension} onChange={(e) => { void write.write("POST", PHONE_PATHS.sms, { extension: e.target.value }); }}>
+            <div className={s.field}>
+              <label className={s.fieldName} htmlFor={id}>
+                {w.which}
+              </label>
+              <select
+                id={id}
+                className={s.input}
+                value={known ? sms.extension : ""}
+                aria-disabled={write.busy || undefined}
+                onChange={(e) => { if (!write.busy && e.target.value) void write.write("POST", PHONE_PATHS.sms, { extension: e.target.value }); }}
+              >
+                {!known && (
+                  <option value="" disabled>
+                    {copy.number.pickLine}
+                  </option>
+                )}
                 {lines.map((b) => (
                   <option key={b.extension} value={b.extension}>
-                    {`${lineName(b)} · ${copy.who.lineOf(b.extension)}`}
+                    {lineOption(b)}
                   </option>
                 ))}
               </select>
@@ -63,9 +67,10 @@ export function TextsFold({ open, onToggle }: { open: boolean; onToggle: () => v
               {write.error}
             </p>
           )}
+          <p className={c.hint}>{w.simHint}</p>
         </>
       ) : (
-        <p className={c.hint}>{line}</p>
+        <Refused error={q.error} onGoSetup={onGoSetup} onRetry={retry} />
       )}
     </Fold>
   );

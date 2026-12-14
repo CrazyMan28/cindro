@@ -58,7 +58,7 @@ describe("P09 review fixes", () => {
     expect(() => unheld(held)).toThrow(CoreError);
     expect(() => unheld(held)).toThrow(expect.objectContaining({ code: "read_held" }) as Error);
     expect(() => unheld({ state: "awaiting_authorization" })).toThrow(expect.objectContaining({ code: "read_held" }) as Error);
-    const data = { ready: false, steps: [] };
+    const data: { ready: boolean; steps: unknown[]; needs_approval?: boolean } = { ready: false, steps: [] };
     expect(unheld(data)).toBe(data);
   });
 

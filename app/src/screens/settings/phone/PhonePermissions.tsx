@@ -1,12 +1,14 @@
 /**
  * Phone permissions (P09): what a bot may do on a call or with your phone, in Core's order and the
- * app's words. A change may wait for your OK, and the phone asks for a fingerprint first. Core
- * sends no event for these, so each change reads them again. Reset to defaults says what it does
- * first.
+ * app's words, each with its name in sight. Unknown callers (`answer_calls`) is set in Screening
+ * only. A change may wait for your OK, and the phone asks for a fingerprint first; how it went
+ * shows beside its row. Arrow keys move between choices, a press chooses. Core sends no event
+ * for these, so each change reads them again. Reset to defaults says what it does first.
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { phoneWords as copy } from "../../../copy/strings";
+import type { Capability } from "../../../protocol/contractA/methods/phone";
 import { qk } from "../../../query/keys";
 import { choiceWords, permName, phoneRefusal, usePhonePolicy, usePolicyReset, usePolicySet } from "../../../services/phone";
 import { Segmented } from "../../../ui/Segmented";
@@ -15,6 +17,8 @@ import { Fold, Said } from "../safety/parts";
 import * as s from "./phone.css";
 
 const w = copy.perms;
+/** Set in Screening, so it's never a second control here. */
+const SCREENING = "answer_calls";
 
 export function PhonePermissionsFold({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const client = useQueryClient();
@@ -22,26 +26,28 @@ export function PhonePermissionsFold({ open, onToggle }: { open: boolean; onTogg
   const set = usePolicySet();
   const reset = usePolicyReset();
   const [asking, setAsking] = useState(false);
-  const caps = policy.data?.capabilities ?? [];
+  const [changed, setChanged] = useState<string | undefined>(undefined);
+  const caps = (policy.data?.capabilities ?? []).filter((x) => x.id !== SCREENING);
   let line: string | undefined;
   if (policy.data) line = w.line(caps.length);
   else if (policy.error) line = phoneRefusal(policy.error);
   return (
-    <Fold row="calls-permissions" title={w.title} line={line} open={open} onToggle={onToggle} onRetry={() => { void client.invalidateQueries({ queryKey: qk.phonePolicy() }); }}>
+    <Fold variant="inner" row="calls-permissions" title={w.title} line={line} open={open} onToggle={onToggle} onRetry={() => { void client.invalidateQueries({ queryKey: qk.phonePolicy() }); }}>
       <p className={c.hint}>{w.hint}</p>
       <ul className={c.list} aria-label={w.title}>
         {caps.map((cap) => (
-          <li key={cap.id} className={s.perm}>
-            <Segmented<string>
-              label={permName(cap.id, cap.label)}
-              options={(cap.choiceLabels.length > 0 ? cap.choiceLabels : cap.choices.map((v) => ({ value: v, label: v }))).map((ch) => ({ id: ch.value, label: choiceWords(ch.value, ch.label) }))}
-              value={cap.value}
-              onChange={(v) => { void set.run({ id: cap.id, value: v }); }}
-            />
-          </li>
+          <Permission
+            key={cap.id}
+            cap={cap}
+            said={changed === cap.id ? <Said outcome={set.outcome} onAgain={set.again} /> : null}
+            onChange={(v) => {
+              if (set.busy) return;
+              setChanged(cap.id);
+              void set.run({ id: cap.id, value: v });
+            }}
+          />
         ))}
       </ul>
-      <Said outcome={set.outcome} onAgain={set.again} />
       {!asking ? (
         <div className={c.buttons}>
           <button type="button" className={c.quiet} onClick={() => { setAsking(true); }}>
@@ -72,5 +78,28 @@ export function PhonePermissionsFold({ open, onToggle }: { open: boolean; onTogg
       )}
       <Said outcome={reset.outcome} onAgain={reset.again} />
     </Fold>
+  );
+}
+
+function Permission({ cap, said, onChange }: { cap: Capability; said: ReactNode; onChange: (v: string) => void }) {
+  const nameId = useId();
+  const name = permName(cap.id, cap.label);
+  const choices = cap.choiceLabels.length > 0 ? cap.choiceLabels : cap.choices.map((v) => ({ value: v, label: v }));
+  return (
+    <li className={s.perm}>
+      <span id={nameId} className={s.fieldName}>
+        {name}
+      </span>
+      <Segmented<string>
+        label={name}
+        labelledBy={nameId}
+        manual
+        full
+        options={choices.map((ch) => ({ id: ch.value, label: choiceWords(ch.value, ch.label) }))}
+        value={cap.value}
+        onChange={onChange}
+      />
+      {said}
+    </li>
   );
 }

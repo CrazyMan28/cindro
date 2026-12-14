@@ -9,6 +9,7 @@
  * `phone.twilio_verify_start` answers with a one-time code.
  */
 import { z } from "zod";
+import { CoreError } from "../errors";
 import { defineMethod } from "../registry";
 
 const empty = z.object({}).loose();
@@ -18,6 +19,19 @@ const held = {
   state: z.string().optional(),
   approval_id: z.string().optional(),
 };
+
+/** The code for a read Core holds for an OK: the app's own, never Core's. */
+export const READ_HELD = "read_held";
+
+/**
+ * Core lists `phone.setup` and `phone.config` as authority mutations for every action, so once its
+ * computer was open to bots it holds even the reads (`status`, `get`, `test`) for an OK and answers
+ * `needs_approval` instead of the data (Core gap). Such an answer is its own error, never data.
+ */
+export function unheld<T extends { needs_approval?: boolean | undefined; state?: string | undefined }>(r: T): T {
+  if (r.needs_approval === true || r.state === "awaiting_authorization") throw new CoreError(READ_HELD, "Core holds this read for an OK");
+  return r;
+}
 
 // ------------------------------------------------------------------ set up calling
 
@@ -95,7 +109,6 @@ export const phoneConfigState = z
     ...held,
   });
 export type PhoneConfigState = z.infer<typeof phoneConfigState>;
-export const TWILIO_KEYS = ["twilio_account_sid", "twilio_auth_token", "twilio_from_number", "twilio_public_base_url", "twilio_inbound_extension", "twilio_screening_extension"] as const;
 export const phoneConfig = defineMethod(
   "phone.config",
   z.object({ action: z.enum(["get", "set", "test"]), patch: z.record(z.string(), z.string()).optional() }),

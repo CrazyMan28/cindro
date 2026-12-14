@@ -49,7 +49,8 @@ test("@live phone calls: Bots answer calls round trip, and the phone permissions
   await expect.poll(answers, { timeout: 15_000 }).toBe(false);
 
   // A new browser context keeps nothing from the first page (no restored query cache).
-  const fresh = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+  const base = test.info().project.use.baseURL;
+  const fresh = await browser.newContext(base ? { baseURL: base } : {});
   const again = await fresh.newPage();
   await again.setViewportSize({ width: 1280, height: 800 });
   await again.goto(`/home?sheet=connected#${frag}`);
