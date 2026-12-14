@@ -32,9 +32,109 @@ export const desktopWatch = defineMethod(
 
 export const desktopUnwatch = defineMethod("desktop.unwatch", z.object({ watch_id: z.string() }), z.object({ removed: z.boolean() }));
 
+/** One bot's computer, by bot or by session (Core takes one, never both). */
+const byBot = { bot_id: z.string().optional(), session_id: z.string().optional() };
+
+/** L01: where the computer runs. `diagnostic`, `desk_id` and Core's own size fields are stripped. */
+export const deskInfo = z.object({
+  up: z.boolean().default(false),
+  session_id: z.string().optional(),
+  bot_id: z.string().optional(),
+  width: z.number().optional(),
+  height: z.number().optional(),
+  state: z.string().default("asleep"),
+  isolated: z.boolean().default(false),
+  suspended: z.boolean().default(false),
+  location: z.enum(["cindro-core", "local"]).optional(),
+});
+export type DeskInfo = z.infer<typeof deskInfo>;
+export const agentDesktopInfo = defineMethod("agent_desktop.info", z.object({ ...byBot, viewing: z.boolean().optional() }), deskInfo);
+
+/** Who holds the controls. `location` is not kept: Core hard-codes it here (use agent_desktop.info). */
+export const takeover = z.object({
+  user_control: z.boolean().default(false),
+  held_by_you: z.boolean().default(false),
+  input_ready: z.boolean().default(false),
+  up: z.boolean().default(false),
+  suspended: z.boolean().default(false),
+  state: z.string().default("asleep"),
+  bot_name: z.string().optional(),
+});
+export type Takeover = z.infer<typeof takeover>;
+export const takeoverStatus = defineMethod("desktop.takeover.status", z.object(byBot), takeover);
+/** begin/end answer the engine's `{ok, held}`; Core's continuation fields are not kept. */
+const held = z.object({ ok: z.boolean().default(true), held: z.boolean().optional(), user_control: z.boolean().optional() });
+export const takeoverBegin = defineMethod("desktop.takeover.begin", z.object(byBot), held);
+export const takeoverEnd = defineMethod("desktop.takeover.end", z.object(byBot), held);
+
+/** What you do on the computer: points are 0..1 of the picture (Core scales to the desktop). */
+export const deskEvent = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("move"), nx: z.number(), ny: z.number() }),
+  z.object({ kind: z.literal("click"), nx: z.number(), ny: z.number(), button: z.enum(["left", "right", "middle"]) }),
+  z.object({ kind: z.literal("drag"), nx: z.number(), ny: z.number(), nx2: z.number(), ny2: z.number(), button: z.enum(["left", "right", "middle"]) }),
+  z.object({ kind: z.literal("scroll"), nx: z.number(), ny: z.number(), dx: z.number().int(), dy: z.number().int() }),
+  z.object({ kind: z.literal("key"), key: z.string().min(1).max(100) }),
+  z.object({ kind: z.literal("type"), text: z.string().min(1).max(65536) }),
+]);
+export type DeskEvent = z.infer<typeof deskEvent>;
+/** Never mutating: stale input must not be replayed, and typed text may be a password (secure). */
+export const desktopInput = defineMethod("desktop.input", z.object({ ...byBot, event: deskEvent }), z.object({ ok: z.boolean().default(true) }));
+
+/** Apps keep only id, name and words: `exec`, `path`, `argv`, `unit` and windows are host internals. */
+export const deskApp = z.object({ id: z.string(), name: z.string(), comment: z.string().default("") });
+export type DeskApp = z.infer<typeof deskApp>;
+export const desktopApps = defineMethod(
+  "desktop.apps",
+  z.object({ ...byBot, operation: z.enum(["list", "launch"]), app: z.string().min(1).max(512).optional() }),
+  z.object({ apps: z.array(deskApp).optional(), launched: z.boolean().optional() }),
+);
+
+/** The computer's limits; only a Core server on Linux enforces them. */
+export const budget = z.object({
+  cpu_percent: z.number(),
+  memory_mib: z.number(),
+  enforced: z.boolean().default(false),
+  active_cap: z.number().default(0),
+});
+export type Budget = z.infer<typeof budget>;
+export const budgetGet = defineMethod("desktop.budget.get", z.object({}), budget);
+/** May be held for your OK (needs_approval) on a local install; biometric on a phone. */
+export const budgetSet = defineMethod(
+  "desktop.budget.set",
+  z.object({ cpu_percent: z.number().int().min(25).max(100), memory_mib: z.number().int().min(512).max(4096), active_cap: z.number().int().min(1).max(3).optional() }),
+  budget.partial().loose(),
+  { mutating: true },
+);
+
+/** A viewer is looking (`desktop-bot:<id>`): keeps the bot's session from the idle sweep. Lasts 45 s. */
+export const widgetViewing = defineMethod(
+  "widget.viewing",
+  z.object({ scope: z.string(), kind: z.string().optional(), active: z.boolean().optional() }),
+  z.object({ ok: z.boolean().default(true) }),
+);
+
+/** The phone's live view (device socket only; biometric). Frames come as `mirror.frame` by session. */
+export const mirrorStart = defineMethod(
+  "mirror.start",
+  z.object({ session_id: z.string(), width: z.number().int().positive().optional(), fps: z.number().int().positive().optional() }),
+  z.object({ ok: z.boolean().default(true), session_id: z.string().optional() }),
+);
+export const mirrorStop = defineMethod("mirror.stop", z.object({ session_id: z.string() }), z.object({ ok: z.boolean().default(true) }));
+
 declare module "../registry" {
   interface Methods {
     "desktop.watch": typeof desktopWatch;
     "desktop.unwatch": typeof desktopUnwatch;
+    "agent_desktop.info": typeof agentDesktopInfo;
+    "desktop.takeover.status": typeof takeoverStatus;
+    "desktop.takeover.begin": typeof takeoverBegin;
+    "desktop.takeover.end": typeof takeoverEnd;
+    "desktop.input": typeof desktopInput;
+    "desktop.apps": typeof desktopApps;
+    "desktop.budget.get": typeof budgetGet;
+    "desktop.budget.set": typeof budgetSet;
+    "widget.viewing": typeof widgetViewing;
+    "mirror.start": typeof mirrorStart;
+    "mirror.stop": typeof mirrorStop;
   }
 }
