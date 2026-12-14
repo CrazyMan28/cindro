@@ -1,27 +1,38 @@
 /**
  * L01 the Computer view: the bot's live picture on the glass (the same canvas the peek showed),
  * what it says while it isn't live, and the controls. While you hold them the picture is an
- * application: pointer, wheel, keys and touch go to the computer (PLAN L01 Input).
+ * application: pointer, wheel, keys and touch go to the computer (PLAN L01 Input), except
+ * Ctrl+Alt+Shift, which leaves the picture for Hand back (no keyboard trap).
  */
-import { motion as m } from "motion/react";
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import { AnimatePresence, motion as m } from "motion/react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { stageWords as t } from "../../copy/strings";
-import { motion, reduced, wait } from "../../design/motion";
+import { motion, ms, reduced, wait } from "../../design/motion";
+import { CoreError } from "../../protocol/contractA/errors";
 import type { DeskInfo, Takeover } from "../../protocol/contractA/methods/desktop";
+import { STALE_MS } from "../../protocol/frames/watches";
 import type { LinkRole } from "../../protocol/link/CoreLink";
 import type { DesktopFramesState } from "../../services/desktopFrames";
 import { useDesktopFrames } from "../../services/desktopFrames";
 import {
+  controlsFor,
   deskPoint,
+  deskRatio,
+  isLeaveChord,
   keyCombo,
   liveWidth,
   pictureWords,
+  pinchZoom,
   portalKeyFor,
   typedChar,
   useControls,
   useDeskInput,
+  useDrawnBefore,
+  useHadPicture,
   useLaunchApp,
   useMirrorFrames,
+  type Zoom,
 } from "../../services/stage";
 import { useReducedMotion } from "../../shell/useReducedMotion";
 import { CanvasSlot } from "../../ui/CanvasPortal";
@@ -32,6 +43,8 @@ type Button = "left" | "right" | "middle";
 const BUTTONS: Record<number, Button> = { 0: "left", 1: "middle", 2: "right" };
 /** A press that moves no more than this (CSS px) is a click, not a drag (PLAN L01). */
 const SLOP = 6;
+const NO_ZOOM: Zoom = { scale: 1, x: 0, y: 0 };
+const MODIFIER_KEYS = new Set(["Control", "Alt", "Shift", "AltGraph", "Meta"]);
 
 interface Press {
   id: number;
@@ -44,6 +57,13 @@ interface Press {
   long: boolean;
   timer?: ReturnType<typeof setTimeout> | undefined;
 }
+
+interface Pinch {
+  ids: Map<number, { x: number; y: number }>;
+  from?: { dist: number; mid: { x: number; y: number }; zoom: Zoom } | undefined;
+}
+
+type Feed = { state: DesktopFramesState; retry: () => void };
 
 /** The view's width in CSS pixels, as the well is laid out (the window's until it is). */
 function useWellWidth(el: HTMLElement | null): number {
@@ -60,59 +80,130 @@ function useWellWidth(el: HTMLElement | null): number {
   return w;
 }
 
-function LiveFeed({ botId, width, children }: { botId: string; width: number; children: (st: DesktopFramesState) => ReactNode }) {
-  const st = useDesktopFrames(portalKeyFor(botId), { botId }, { width, mode: "live" });
-  return children(st);
+/** The desktop's live watch; says its state to the view from an effect (never during render). */
+function LiveFeed({ botId, width, onFeed }: { botId: string; width: number; onFeed: (f: Feed) => void }) {
+  const [attempt, setAttempt] = useState(0);
+  return <LiveWatch key={attempt} botId={botId} width={width} onFeed={onFeed} retry={() => { setAttempt((n) => n + 1); }} />;
 }
 
-function MirrorFeed({ botId, name, sessionId, width, children }: { botId: string; name: string; sessionId: string | undefined; width: number; children: (st: DesktopFramesState) => ReactNode }) {
-  const st = useMirrorFrames(portalKeyFor(botId), sessionId, width, t.watchReason(name));
-  return children(st);
+function LiveWatch({ botId, width, onFeed, retry }: { botId: string; width: number; onFeed: (f: Feed) => void; retry: () => void }) {
+  const state = useDesktopFrames(portalKeyFor(botId), { botId }, { width, mode: "live" });
+  const again = useRef(retry);
+  useEffect(() => { again.current = retry; }, [retry]);
+  useEffect(() => { onFeed({ state, retry: () => { again.current(); } }); }, [state, onFeed]);
+  return null;
 }
 
-export function ComputerView({ botId, name, info, takeover, role }: { botId: string; name: string; info: DeskInfo | undefined; takeover: Takeover | undefined; role: LinkRole | undefined }) {
+/** The phone's mirror (Core refuses phones a live watch). */
+function MirrorFeed({ botId, name, sessionId, width, onFeed }: { botId: string; name: string; sessionId: string | undefined; width: number; onFeed: (f: Feed) => void }) {
+  const [words] = useState(() => ({ watch: t.watchReason(name), stop: t.stopReason(name) }));
+  const { state, retry } = useMirrorFrames(portalKeyFor(botId), sessionId, width, words);
+  useEffect(() => { onFeed({ state, retry }); }, [state, retry, onFeed]);
+  return null;
+}
+
+/** Words over the picture appear only after 150 ms, so a quick wait never flashes. */
+function useShownWords(words: string | undefined): string | undefined {
+  const [ready, setReady] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (words === undefined) return;
+    const timer = setTimeout(() => { setReady(words); }, ms("skeletonDelay"));
+    return () => { clearTimeout(timer); };
+  }, [words]);
+  return words !== undefined && ready === words ? words : undefined;
+}
+
+export function ComputerView({
+  botId,
+  name,
+  info,
+  takeover,
+  takeoverError,
+  role,
+  apps,
+  onApps,
+  handBackRef,
+}: {
+  botId: string;
+  name: string;
+  info: DeskInfo | undefined;
+  takeover: Takeover | undefined;
+  takeoverError: unknown;
+  role: LinkRole | undefined;
+  apps: boolean;
+  onApps: (open: boolean) => void;
+  handBackRef: RefObject<HTMLButtonElement | null>;
+}) {
+  const navigate = useNavigate();
   const [well, setWell] = useState<HTMLDivElement | null>(null);
   const cssWidth = useWellWidth(well);
   const width = liveWidth(cssWidth, window.devicePixelRatio || 1);
-  const held = takeover?.held_by_you === true;
-  const someoneElse = takeover?.user_control === true && !held;
-  const controls = useControls(botId, held);
-  const input = useDeskInput(botId, held);
-  const { launch, said } = useLaunchApp(botId);
-  const [appsWanted, setAppsWanted] = useState(false);
-  const appsOpen = appsWanted && held;
-  const [hadPicture, setHadPicture] = useState(false);
-  const area = useRef<HTMLDivElement>(null);
-  const press = useRef<Press | undefined>(undefined);
-  const pinch = useRef<{ ids: Map<number, { x: number; y: number }>; from?: number | undefined; base: number }>({ ids: new Map(), base: 1 });
-  const [zoom, setZoom] = useState(1);
-  const reducedMotion = useReducedMotion();
+  const phone = role === "phone";
+  const hasSession = !phone || info === undefined || !!info.session_id;
+  const controls = controlsFor(takeover, takeoverError, hasSession);
+  const held = controls === "yours";
+  const portalKey = portalKeyFor(botId);
 
-  const now = useRef({ held, scroll: input.scroll });
+  const [feed, setFeed] = useState<Feed>({ state: { state: "waiting" }, retry: () => undefined });
+  const picture: DesktopFramesState = controls === "none" ? { state: "error", error: new CoreError("no_agent_desktop", "") } : feed.state;
+  const live = picture.state === "live";
+  const hadPicture = useHadPicture(picture, botId);
+  const drawnBefore = useDrawnBefore(portalKey);
+  // Over the peek's thumbnail, the first wait for the live picture says nothing (no "Waking").
+  const [quiet, setQuiet] = useState(drawnBefore);
   useEffect(() => {
-    now.current = { held, scroll: input.scroll };
-  }, [held, input.scroll]);
+    if (!quiet) return;
+    const timer = setTimeout(() => { setQuiet(false); }, STALE_MS);
+    return () => { clearTimeout(timer); };
+  }, [quiet]);
+  const words = picture.state === "waiting" && quiet && !hadPicture ? undefined : pictureWords(name, picture, hadPicture);
+  const shown = useShownWords(words);
+  const retryable = picture.state === "error" && picture.error.code !== "no_agent_desktop";
+
+  const ctl = useControls(botId, held);
+  const input = useDeskInput(botId, held, live);
+  const { launch, said } = useLaunchApp(botId, held);
+  const appsOpen = apps && held;
+  const [area, setArea] = useState<HTMLDivElement | null>(null);
+  const areaRef = useRef<HTMLDivElement | null>(null);
+  const bindArea = useCallback((el: HTMLDivElement | null) => {
+    areaRef.current = el;
+    setArea(el);
+  }, []);
+  const appsButton = useRef<HTMLButtonElement>(null);
+  const press = useRef<Press | undefined>(undefined);
+  const pinch = useRef<Pinch>({ ids: new Map() });
+  const down = useRef(new Set<string>());
+  const [zoom, setZoom] = useState<Zoom>(NO_ZOOM);
+  const [focused, setFocused] = useState(false);
+  const reducedMotion = useReducedMotion();
+  const hintId = useId();
+
+  const now = useRef({ held, live, scroll: input.scroll });
+  useEffect(() => {
+    now.current = { held, live, scroll: input.scroll };
+  }, [held, live, input.scroll]);
 
   // While you drive, keys go to the computer: the picture takes the focus.
   useEffect(() => {
-    if (held) area.current?.focus();
+    if (held) areaRef.current?.focus();
   }, [held]);
 
-  const canvas = () => area.current?.querySelector("canvas") ?? null;
+  const canvas = () => areaRef.current?.querySelector("canvas") ?? null;
   const pointAt = (x: number, y: number, clamp = false) => {
     const c = canvas();
     if (!c) return null;
     return deskPoint(c.getBoundingClientRect(), c.width, c.height, x, y, clamp);
   };
 
-  // The wheel: a native listener, so the page never scrolls under the picture while you drive.
+  // The wheel: a native listener (so the page never scrolls under the picture while you drive),
+  // bound to whichever picture element is mounted now.
   useEffect(() => {
-    const el = area.current;
-    if (!el) return;
+    if (!area) return;
     const onWheel = (e: WheelEvent) => {
       if (!now.current.held) return;
       e.preventDefault();
-      const c = el.querySelector("canvas");
+      const c = area.querySelector("canvas");
       if (!c) return;
       const box = c.getBoundingClientRect();
       // A wheel event with no position (some synthetic ones) scrolls the middle of the picture.
@@ -123,9 +214,9 @@ export function ComputerView({ botId, name, info, takeover, role }: { botId: str
       const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
       now.current.scroll(p.nx, p.ny, e.deltaX * unit, e.deltaY * unit);
     };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => { el.removeEventListener("wheel", onWheel); };
-  }, []);
+    area.addEventListener("wheel", onWheel, { passive: false });
+    return () => { area.removeEventListener("wheel", onWheel); };
+  }, [area]);
 
   useEffect(() => () => { clearTimeout(press.current?.timer); }, []);
 
@@ -134,22 +225,27 @@ export function ComputerView({ botId, name, info, takeover, role }: { botId: str
     if (touch) {
       const pz = pinch.current;
       pz.ids.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (pz.ids.size === 2) {
-        // A second finger: a pinch zooms the picture, and the first finger's press is dropped.
+      if (pz.ids.size >= 2) {
+        // A second finger: a pinch zooms and pans the picture; the first finger's press is dropped.
+        // A third finger changes nothing.
         clearTimeout(press.current?.timer);
         press.current = undefined;
-        const [a, b] = [...pz.ids.values()];
-        pz.from = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : undefined;
-        pz.base = zoom;
+        if (pz.ids.size === 2) {
+          const [a, b] = [...pz.ids.values()];
+          pz.from = a && b ? { dist: Math.hypot(a.x - b.x, a.y - b.y), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, zoom } : undefined;
+        }
         return;
       }
     }
     if (!held) return;
+    e.currentTarget.focus();
+    const button = BUTTONS[e.button];
+    if (!button) return;
     const at = pointAt(e.clientX, e.clientY);
     if (!at) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    const p: Press = { id: e.pointerId, touch, button: BUTTONS[e.button] ?? "left", at, x: e.clientX, y: e.clientY, moved: false, long: false };
+    const p: Press = { id: e.pointerId, touch, button, at, x: e.clientX, y: e.clientY, moved: false, long: false };
     if (touch) p.timer = setTimeout(() => { p.long = true; }, wait("longPress"));
     press.current = p;
   };
@@ -158,9 +254,14 @@ export function ComputerView({ botId, name, info, takeover, role }: { botId: str
     const pz = pinch.current;
     if (e.pointerType === "touch" && pz.ids.has(e.pointerId)) {
       pz.ids.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (pz.ids.size === 2 && pz.from) {
+      if (pz.ids.size >= 2 && pz.from) {
         const [a, b] = [...pz.ids.values()];
-        if (a && b) setZoom(Math.min(3, Math.max(1, (pz.base * Math.hypot(a.x - b.x, a.y - b.y)) / pz.from)));
+        const box = areaRef.current?.getBoundingClientRect();
+        if (a && b && box && pz.from.dist > 0) {
+          const mid = { x: (a.x + b.x) / 2 - box.left, y: (a.y + b.y) / 2 - box.top };
+          const from = { x: pz.from.mid.x - box.left, y: pz.from.mid.y - box.top };
+          setZoom(pinchZoom(pz.from.zoom, from, mid, Math.hypot(a.x - b.x, a.y - b.y) / pz.from.dist, { width: box.width, height: box.height }));
+        }
         return;
       }
     }
@@ -173,7 +274,9 @@ export function ComputerView({ botId, name, info, takeover, role }: { botId: str
   };
 
   const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
-    pinch.current.ids.delete(e.pointerId);
+    const pz = pinch.current;
+    pz.ids.delete(e.pointerId);
+    if (pz.ids.size < 2) pz.from = undefined;
     const p = press.current;
     if (!p || p.id !== e.pointerId) return;
     press.current = undefined;
@@ -189,7 +292,9 @@ export function ComputerView({ botId, name, info, takeover, role }: { botId: str
   };
 
   const onPointerCancel = (e: PointerEvent<HTMLDivElement>) => {
-    pinch.current.ids.delete(e.pointerId);
+    const pz = pinch.current;
+    pz.ids.delete(e.pointerId);
+    if (pz.ids.size < 2) pz.from = undefined;
     if (press.current?.id === e.pointerId) {
       clearTimeout(press.current.timer);
       press.current = undefined;
@@ -198,9 +303,18 @@ export function ComputerView({ botId, name, info, takeover, role }: { botId: str
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!held) return;
-    // Every key goes to the computer while you drive, Esc included (Close is a click away).
+    if (MODIFIER_KEYS.has(e.key)) down.current.add(e.key);
+    // Every key goes to the computer while you drive, Esc and Tab included; Ctrl+Alt+Shift
+    // leaves the picture for Hand back.
     e.stopPropagation();
-    const ch = typedChar(e);
+    if (isLeaveChord(down.current, e)) {
+      e.preventDefault();
+      down.current.clear();
+      handBackRef.current?.focus();
+      return;
+    }
+    if (e.nativeEvent.isComposing) return;
+    const ch = typedChar({ key: e.key, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey, altGraph: e.getModifierState("AltGraph") });
     if (ch) {
       e.preventDefault();
       input.type(ch);
@@ -213,90 +327,148 @@ export function ComputerView({ botId, name, info, takeover, role }: { botId: str
     }
   };
 
-  const picture = (st: DesktopFramesState) => {
-    if (st.state === "live" && !hadPicture) setHadPicture(true);
-    const words = pictureWords(name, st, hadPicture || st.state === "live");
-    return (
-      <div
-        ref={area}
-        className={s.picture}
-        data-picture={st.state}
-        data-driving={held}
-        {...(held ? { role: "application", "aria-label": t.driving(name), tabIndex: 0 } : {})}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerCancel}
-        onKeyDown={onKeyDown}
-        onContextMenu={(e) => { e.preventDefault(); }}
-      >
-        <div className={s.zoom} style={{ transform: `scale(${String(zoom)})` }}>
-          <CanvasSlot portalKey={portalKeyFor(botId)} label={t.screen(name)} className={s.slot} />
-        </div>
-        {words && (
-          <m.div className={s.veil} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={reduced(motion.fade, reducedMotion)}>
-            {st.state === "waiting" && <span className={s.veilDot} aria-hidden="true" />}
-            <p role="status">{words}</p>
-          </m.div>
-        )}
-      </div>
-    );
+  const onKeyUp = (e: KeyboardEvent<HTMLDivElement>) => {
+    down.current.delete(e.key);
   };
 
-  const phone = role === "phone";
-  let status: ReactNode = null;
-  const problem = controls.error ?? input.error;
-  if (problem) status = <p className={s.statusError} role="alert">{problem}</p>;
-  else if (controls.busy) status = <p className={s.statusWait} role="status">{t.controls[controls.busy]}</p>;
-  else if (held) status = <p className={s.statusYours} role="status">{said ?? t.controls.yours(name)}</p>;
-  else if (someoneElse) status = <p className={s.statusWait} role="status">{t.controls.other}</p>;
+  let tone: "error" | "wait" | "yours" | undefined;
+  let status = "";
+  const problem = ctl.error ?? input.error ?? (said?.problem ? said.words : undefined);
+  if (problem) {
+    tone = "error";
+    status = problem;
+  } else if (ctl.busy) {
+    tone = "wait";
+    status = t.controls[ctl.busy];
+  } else if (held) {
+    tone = "yours";
+    status = said?.words ?? t.controls.yours(name);
+  } else if (controls === "other") {
+    tone = "wait";
+    status = t.controls.other;
+  } else if (controls === "stranded") {
+    tone = "wait";
+    status = t.controls.stranded(name);
+  }
+
+  const take = (
+    <button
+      type="button"
+      className={s.primary}
+      aria-disabled={ctl.busy !== undefined}
+      aria-busy={ctl.busy !== undefined && ctl.busy !== "giving"}
+      onClick={() => {
+        if (ctl.busy) return;
+        void ctl.take();
+      }}
+    >
+      {t.controls.take}
+    </button>
+  );
+  const handBack = (primary: boolean) => (
+    <button
+      ref={handBackRef}
+      type="button"
+      className={primary ? s.primary : s.quiet}
+      aria-busy={ctl.busy === "giving"}
+      onClick={() => { void ctl.handBack(); }}
+    >
+      {t.controls.handBack}
+    </button>
+  );
 
   return (
     <>
-      <m.div ref={setWell} layoutId={`desk:${botId}`} className={s.well} data-driving={held} transition={reduced(motion.card, reducedMotion)}>
-        {phone ? (
-          <MirrorFeed botId={botId} name={name} sessionId={info?.session_id} width={width}>{picture}</MirrorFeed>
-        ) : (
-          <LiveFeed botId={botId} width={width}>{picture}</LiveFeed>
-        )}
+      <div className={s.wellBox}>
+        <m.div
+          ref={setWell}
+          layoutId={`desk:${botId}`}
+          className={s.well}
+          style={{ [s.ratio.slice(4, -1)]: String(deskRatio(info)) }}
+          data-driving={held}
+          transition={reduced(motion.big, reducedMotion)}
+        >
+          {phone ? (
+            <MirrorFeed botId={botId} name={name} sessionId={info?.session_id || undefined} width={width} onFeed={setFeed} />
+          ) : (
+            <LiveFeed botId={botId} width={width} onFeed={setFeed} />
+          )}
+          <div
+            ref={bindArea}
+            className={s.picture}
+            data-picture={picture.state}
+            data-driving={held}
+            data-dim={shown !== undefined}
+            {...(held ? { role: "application", "aria-label": t.driving(name), "aria-describedby": hintId, tabIndex: 0 } : {})}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerCancel}
+            onKeyDown={onKeyDown}
+            onKeyUp={onKeyUp}
+            onFocus={() => { setFocused(true); }}
+            onBlur={() => {
+              setFocused(false);
+              down.current.clear();
+            }}
+            onContextMenu={(e) => { e.preventDefault(); }}
+          >
+            <div className={s.zoom} style={{ transform: `translate(${String(zoom.x)}px, ${String(zoom.y)}px) scale(${String(zoom.scale)})` }}>
+              <CanvasSlot portalKey={portalKey} label={t.screen(name)} className={s.slot} />
+            </div>
+          </div>
+          <div className={s.veil}>
+            {shown !== undefined && picture.state === "waiting" && <span className={s.veilDot} aria-hidden="true" />}
+            <p role="status" className={shown !== undefined ? s.veilWords : s.veilQuiet}>{shown ?? ""}</p>
+            {shown !== undefined && retryable && (
+              <button type="button" className={s.veilButton} onClick={() => { feed.retry(); }}>
+                {t.picture.tryAgain}
+              </button>
+            )}
+          </div>
+        </m.div>
+      </div>
+      <AnimatePresence>
         {appsOpen && (
           <AppsDrawer
+            key="apps"
             botId={botId}
+            anchor={appsButton}
             onLaunch={(app) => {
-              setAppsWanted(false);
+              onApps(false);
               void launch(app);
-              area.current?.focus();
+              areaRef.current?.focus();
             }}
-            onClose={() => { setAppsWanted(false); }}
+            onClose={(how) => {
+              onApps(false);
+              if (how === "key") areaRef.current?.focus();
+            }}
           />
         )}
-      </m.div>
+      </AnimatePresence>
       <div className={s.foot}>
-        {status}
+        {/* One live region that stays; only its words change. A new problem nudges (MOTION §3.11). */}
+        <p role="status" className={s.status} data-tone={tone ?? "none"}>
+          <span key={tone === "error" ? status : "status"} className={s.statusWords}>
+            {status}
+          </span>
+        </p>
+        {held && focused && <span className={s.hint}>{t.controls.leave}</span>}
+        <span id={hintId} className={s.srOnly}>{held ? t.controls.leave : ""}</span>
         <span className={s.spacer} />
+        {controls === "none" && (
+          <button type="button" className={s.primary} onClick={() => { void navigate({ to: "/team/$botId", params: { botId } }); }}>
+            {t.controls.giveTask(name)}
+          </button>
+        )}
         {held && (
-          <button type="button" className={s.quiet} aria-expanded={appsOpen} onClick={() => { setAppsWanted((o) => !o); }}>
+          <button ref={appsButton} type="button" className={s.toggle} aria-expanded={appsOpen} onClick={() => { onApps(!appsOpen); }}>
             {t.apps.button}
           </button>
         )}
-        {held ? (
-          <button type="button" className={s.quiet} aria-busy={controls.busy === "giving"} onClick={() => { void controls.handBack(); }}>
-            {t.controls.handBack}
-          </button>
-        ) : (
-          <button
-            type="button"
-            className={s.primary}
-            aria-disabled={someoneElse || controls.busy !== undefined}
-            aria-busy={controls.busy !== undefined}
-            onClick={() => {
-              if (someoneElse || controls.busy) return;
-              void controls.take();
-            }}
-          >
-            {t.controls.take}
-          </button>
-        )}
+        {held && handBack(true)}
+        {controls === "stranded" && handBack(false)}
+        {(controls === "free" || controls === "unknown" || controls === "stranded") && take}
       </div>
     </>
   );

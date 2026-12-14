@@ -2147,29 +2147,37 @@ export const stageWords = {
   close: "Close",
   more: "More",
   open: (bot: string) => `Open ${bot}'s computer`,
-  /** What the phone's fingerprint prompt says before the live view. */
+  /** What the phone's fingerprint prompts say for the live view (Core makes start and stop biometric). */
   watchReason: (bot: string) => `Watch ${bot}'s computer`,
+  stopReason: (bot: string) => `Stop watching ${bot}'s computer`,
   where: {
     server: (bot: string) => `${bot}'s server desktop`,
     laptop: "Isolated desktop on your laptop",
-    here: "Desktop on this computer",
+    here: "Desktop on your laptop",
   },
   picture: {
     waking: (bot: string) => `Waking ${bot}'s computer…`,
-    reconnecting: "Reconnecting video",
+    reconnecting: "Reconnecting video…",
     none: (bot: string) => `${bot} has no computer yet`,
-    busy: "Too many views are open",
-    forbidden: "This device can't watch it",
-    failed: "The picture didn't come",
+    busy: "Too many people are watching. Try again in a moment.",
+    forbidden: (bot: string) => `This device can't watch ${bot}'s computer`,
+    failed: "Can't show the screen right now",
+    stopped: "The picture stopped",
+    unconfirmed: "Watching needs your fingerprint",
+    tryAgain: "Try again",
   },
   controls: {
     take: "Take the controls",
     handBack: "Hand back",
     yours: (bot: string) => `${bot} waits while you drive`,
     other: "Someone else has the controls",
+    stranded: (bot: string) => `${bot} is paused for a window that closed`,
     waking: "Waking the computer…",
     taking: "Taking the controls…",
     giving: "Handing back…",
+    /** The way out of the picture while you drive (every other key goes to the computer). */
+    leave: "Press Ctrl, Alt and Shift together to leave the screen.",
+    giveTask: (bot: string) => `Give ${bot} a task`,
   },
   refused: {
     emergency_stop: "Everything is stopped right now.",
@@ -2180,13 +2188,16 @@ export const stageWords = {
     in_progress: "The computer is busy. Try again in a moment.",
     no_agent_desktop: "This bot has no computer yet.",
     offline: "Not connected.",
+    offline_secure: "Not connected.",
+    closed: "Not connected.",
     other: "That didn't work. Try again.",
   } as Record<string, string>,
   apps: {
     button: "Apps",
     title: "Apps",
     empty: "No apps found on this computer.",
-    loading: "Finding apps…",
+    failed: "Can't read the apps right now.",
+    tryAgain: "Try again",
     opening: (app: string) => `Opening ${app}…`,
   },
   limits: {
@@ -2196,7 +2207,12 @@ export const stageWords = {
     memory: "Memory",
     awake: "Awake at once",
     notEnforced: "Limits work when Cindro Core runs as a server.",
-    loading: "Reading the limits…",
+    percent: (n: number) => `${String(n)}%`,
     gb: (mib: number) => `${String(mib / 1024)} GB`,
+    /** The limits as words, where they can't be changed. */
+    summary: (cpu: number, mib: number, cap: number) =>
+      `${String(cpu)}% processor · ${String(mib / 1024)} GB · ${cap >= 1 ? `${String(cap)} awake at once` : "not capped"}`,
+    /** What a phone's fingerprint prompt says for a change. */
+    reason: "Change the computer limits",
   },
 } as const;
