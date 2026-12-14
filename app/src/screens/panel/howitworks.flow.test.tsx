@@ -373,6 +373,8 @@ describe("Daily limit (P07)", () => {
     const { c } = open();
     const limit = part(await how(), "Daily limit");
     expect(await within(limit).findByText("No limit")).toBeInTheDocument();
+    // It swaps itself for the editor, so it never claims to stay folded.
+    expect(within(limit).getByRole("button", { name: "Change daily limit" })).not.toHaveAttribute("aria-expanded");
     fireEvent.click(within(limit).getByRole("button", { name: "Change daily limit" }));
     fireEvent.change(within(limit).getByRole("spinbutton", { name: "Tokens a day" }), { target: { value: "50000" } });
     fireEvent.click(within(limit).getByRole("button", { name: "Save limit" }));

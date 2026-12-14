@@ -2,7 +2,7 @@
  * A Core for the Vault (Safety) and About flow tests (P07), shaped like a live jarvisd's answers
  * (PLAN P07 build notes): two keys saved, ChatGPT signed in, one local and one Vaultwarden
  * password, no recovery PIN yet, a browser profile, a day of usage, default capacity, an update
- * ready and one hook. A test overrides the methods it is about.
+ * ready, one hook and one finished task. A test overrides the methods it is about.
  */
 import { createMemoryHistory } from "@tanstack/react-router";
 import { createElement } from "react";
@@ -36,6 +36,9 @@ export const USAGE_BY_TASK = {
   rows: [{ task: "T-42", in_tokens: 3_000, out_tokens: 600, cost_est: 0, turns: 3, reported: 3, estimated: 0, unavailable: 0 }],
   rate_limits: {},
 };
+
+/** The task Usage › By task names its row after (Core's usage rows carry only the task's id). */
+export const TASK = { id: "T-42", title: "Tidy the shared notes", status: "done", owner_agent: "scout" };
 
 export const CAPACITY = { provider_caps: { server_claude: 2, claude: 2, codex: 3, chatgpt: 3 }, reserved_interactive: 1, agent_budgets: {} };
 
@@ -79,6 +82,7 @@ export function vaultCore(): FakeCore {
   c.handle("recovery_pin.status", () => ({ set: false, locked_until: 0, usable: true, approval_phones: [] }));
   c.handle("recovery_pin.set", () => ({ ok: true }));
   c.handle("usage.summary", (p) => (p.by === "task" ? USAGE_BY_TASK : USAGE_BY_BOT));
+  c.handle("task.list", () => ({ tasks: [TASK] }));
   c.handle("capacity.get", () => CAPACITY);
   c.handle("capacity.set", (p) => ({ ...CAPACITY, ...p }));
   c.handle("update.check", () => ({ current: "a1b2c3d", latest: "e4f5a6b", behind: true, version: "1.4.2", ok: true }));

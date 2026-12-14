@@ -1,17 +1,21 @@
 /**
  * P07 live: Vault and About against a real jarvisd through the app's own schemas (WsLink.call
  * parses every answer). A fresh Core has no keys, no passwords, no recovery PIN and default
- * capacity; with a PIN set, exposing its computer is held for an OK (then PIN changes are too). Set JARVISD.
+ * capacity; with a PIN set, exposing its computer is held for an OK, and once that is OK'd (with
+ * the recovery PIN: a fresh Core has no phone) a PIN change is held too. Set JARVISD.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import "../../src/protocol/contractA/methods";
 import { WsLink } from "../../src/protocol/link/WsLink";
 import { trackFailures } from "./harness/failures";
 import { startJarvisd, type Jarvisd } from "./harness/jarvisd";
+import { untilEvent } from "./harness/session";
 
 const failed = trackFailures();
 let d: Jarvisd | undefined;
 let admin: WsLink | undefined;
+/** The ask for exposing the computer, OK'd by the test after it. */
+let exposure = "";
 
 beforeAll(async () => {
   d = await startJarvisd({});
@@ -79,5 +83,18 @@ describe("P07 methods against a live jarvisd", () => {
     expect(await link().call("recovery_pin.set", { pin: "555555", current_pin: "482916" })).toMatchObject({ ok: true });
     const r = await link().call("settings.set", { patch: { let_jarvis_use_computer: true } });
     expect(r).toMatchObject({ needs_approval: true, state: "awaiting_authorization" });
+    exposure = String(r.approval_id);
+  });
+
+  it("once the exposure is OK'd with the recovery PIN (no phone has keys), a PIN change waits for an OK too", async () => {
+    expect(exposure).not.toBe("");
+    const applied = untilEvent(link(), "security.configuration_applied", (e) => e.approval_id === exposure, 20_000);
+    await link().call("approval.respond", { session_id: "", approval_id: exposure, decision: "allow", recovery_pin: "555555" });
+    expect(await applied).toMatchObject({ ok: true });
+    expect(await link().call("settings.get", {})).toMatchObject({ let_jarvis_use_computer: true });
+    const change = await link().call("recovery_pin.set", { pin: "777777", current_pin: "555555" }, { secure: true });
+    expect(change).toMatchObject({ needs_approval: true, state: "awaiting_authorization" });
+    // Held: the PIN is still set and nothing else moved.
+    expect(await link().call("recovery_pin.status", {})).toMatchObject({ set: true });
   });
 });

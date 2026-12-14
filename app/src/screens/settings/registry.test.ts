@@ -29,7 +29,7 @@ describe("the Settings registry", () => {
   });
 
   it("a row with no card says why: Core has no card for it (P01)", () => {
-    expect(Object.keys(NO_CARD).sort()).toEqual(["capacity", "coding", "hooks", "houseRules", "lock", "look", "machines", "notifications", "offSwitches", "quiet", "record", "restorePoints", "reviewer", "safetyCheck", "standingOks", "tools", "updates", "usage", "vault", "vms"]);
+    expect(Object.keys(NO_CARD).sort()).toEqual(["advanced", "capacity", "coding", "hooks", "houseRules", "lock", "look", "machines", "notifications", "offSwitches", "quiet", "record", "restorePoints", "reviewer", "safetyCheck", "standingOks", "tools", "updates", "usage", "vault", "vms"]);
     for (const [id, why] of Object.entries(NO_CARD)) {
       expect(SETTINGS_ROWS.find((r) => r.id === id)?.card, id).toBeNull();
       expect(why.length, id).toBeGreaterThan(10);
@@ -38,6 +38,17 @@ describe("the Settings registry", () => {
 
   it("You, Connected and Safety have rows; About shows Core's facts until P-phases add its rows", () => {
     for (const t of ["you", "connected", "safety"] as const) expect(SETTINGS_ROWS.some((r) => r.tile === t), t).toBe(true);
+  });
+
+  it("About's expert rows live under Advanced (DESIGN §6.12): search opens Advanced", () => {
+    for (const id of ["capacity", "hooks"]) expect(SETTINGS_ROWS.find((r) => r.id === id)?.in, id).toBe("advanced");
+    expect(SETTINGS_ROWS.find((r) => r.id === "advanced")).toMatchObject({ tile: "about", section: true });
+  });
+
+  it("the host-only note counts only rows that are Core's own computer's: Updates isn't one", () => {
+    expect(visibleRows("about", "phone").hidden).toBe(1);
+    expect(visibleRows("about", "phone").rows.some((r) => r.id === "updates")).toBe(false);
+    expect(visibleRows("about", "client").hidden).toBe(1);
   });
 
   it("host-only rows are hidden on a client or a phone, and say so once", () => {
