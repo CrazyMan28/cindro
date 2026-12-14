@@ -260,7 +260,7 @@ All primitives wrap Radix where a11y behaviour matters (Dialog, Popover, Tabs, S
 | `<Face size state botId>` | SVG from face-spec. `role="img"` with a label like "Atlas, working: Reading CI logs". |
 | `<ActivityLine botId>` | Text from `selectActivity(botId)` plus a timer driven by the shared clock. |
 | `<StatusLine sessionId>` | Above the composer: face 20 · line · tabular timer · **Stop**. Tap opens the task (Detailed) or jumps to the card. |
-| `<CardRegistry>` | Maps (event kind, card_type, setup kind) to a component. Each card is a **pure function of (event, store slice)**, so Replay and Detailed come for free. Unknown kinds render `<NoticeCard>` ("Atlas sent something this app can't show yet", with Copy details in Detailed). |
+| `<CardRegistry>` | Maps (event kind, card_type, setup kind) to a component. Each card is a **pure function of (event, store slice)**, so Replay and Detailed come for free. Unknown kinds render `<NoticeCard>` ("Atlas sent something this app can't show yet", with Copy details in Detailed). *S11:* setup cards (`setup_review` / `specialist_review` rows) resolve through `SetupCardSlot`, which reads Core's onboarding state, so the same card is live in any chat; their kinds are listed in `cards/SetupCard/kinds.ts` (`CORE_KINDS`, with a spec test), and an unknown setup kind renders `<NoticeCard>`. |
 | `<NextLane steps>` | A checklist strip on multi-step cards (pair, sign-in, calls setup, laptop check): ✓ done, ● current, an empty ring (CSS) for next, each with an in-place fix. |
 | `<SecureField>` | Masked input. The value is held only in a ref (never React state, never the store), sent straight to Core, then zeroed. `FLAG_SECURE` is set while it is focused on Android. Excluded from `--log-ui`, telemetry and the redaction-checked logger. |
 | `<CopyButton>` | On every message, tool output and code block. Copies the full text even when the screen caps at 12k characters. |
@@ -324,7 +324,7 @@ Each screen lists its anatomy, data, states and motion. Every empty or error sta
 
 - **Header (56):** face (32, shared element), name, ActivityLine, model chip (the real running model; tapping it explains fallbacks), the speaker toggle (speak replies) and a `⋯` menu (Replay, folder for this chat, switch Brain, goals, delete chat, Detail level for this screen).
 - **TodayStrip** (executive chat only, collapsible, remembered): a one-line summary "2 need you · brief at 7:30 · 3 tasks running". It expands to the Home summary. It is not a substitute for Home.
-- **SetupProgress** (during onboarding): dots for You · Brain · Phone · Laptop · Connections. The current one is a 24 px pill; finished ones are green.
+- **SetupProgress** (during onboarding): dots for You · Brain · Phone · Laptop · Connections. The current one is a 24 px pill; finished ones are green. *S11:* built as the setup chat's "Set up so far" glance over Core v2's objectives (done pills and an "N to go" list; dots and the count on a phone). The proof-backed version (Brain, Accounts, Devices, Phone, Bots) waits on Core `setup.state` (setup phase S5).
 - **Thread** (`role="log"`): messages (bubble radius 18, `thread` 18 gap). `<ThinkingBlock>`, inline cards from the registry, `<JobCard>`s, `<ReplyChips>`, attachments, diffs (Stage, Revert, Commit, Open PR on host). The `<TodoCard>` is pinned at the top while active. "Load earlier" pages 60 at a time. Messages show at most 12k characters on screen, with Copy for the full text.
 - **Simple vs Detailed:** Simple shows messages, approvals, errors, the status line and chips. Detailed adds tool calls (args and results), steps, `aside` text, policy decisions, routing, timings, model/provider, token usage and evidence links. Switching keeps the scroll anchor on the same message (lossless; nothing is re-fetched).
 - **Status line + composer:**
@@ -588,6 +588,8 @@ The lint fails the build when a banned internal term or a dead end appears in us
 
 ### 10.1 First run (desktop)
 
+> **S11 note (2026-12-14):** steps 4–6 are built on Core onboarding v2 (PLAN S11 build notes and Outcome). Brain: one tile per brain Core lists, ready first, with every API brain in one "API key" tile; ChatGPT's device code and the vault card sit on the Wake page under the picker. Claude's URL plus code works only on a server Core and is owned by P07; a desktop Core offers "Pick another brain". Cards come from the executive's `team__setup_card` tool; Core enforces the per-turn limit. The coach tour is owned by setup phase S6.
+
 1. **Wake** (§6.1).
 2. **Connect** (§6.2): skipped for a local Linux daemon; on Windows, pick a mode, then find the server, enter the code and choose what bots may use.
 3. **Stage mode:** the nav (Spine, tabs, side slot) stays hidden. The face glides into the executive's first chat (`onboarding.get` → `onboarding.start`).
@@ -599,6 +601,8 @@ The lint fails the build when a banned internal term or a dead end appears in us
 6. **You're set:** a summary card lists what is on and what was skipped (each skipped item has **Do it now**), with chips **Show me around** / **Start a task**. The nav fades in (rise 550, stagger 40). Show me around runs a 4-stop coach tour (Home, Now, Bot panel, STOP), which can be skipped.
 
 ### 10.2 Onboarding stage table
+
+> **Superseded 2026-12-14 by Core onboarding v2 (PLAN S11 build notes):** setup is a conversation in which the executive puts cards up with `team__setup_card`; `onboarding.answer` is retired (`upgrade_required`); brain keys go through a secure `settings.set{api_keys}`. The table stays only as a catalogue of card kinds; the RPC column is out of date.
 
 The card registry uses the verb declared in the card payload when Core provides one; otherwise it uses the RPC below. Unit S11 verifies each row against `daemon/src/ControlServerOnboarding.cpp` and the `executive-onboarding` skill before building.
 
