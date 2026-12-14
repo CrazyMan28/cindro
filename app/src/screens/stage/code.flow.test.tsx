@@ -7,10 +7,12 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cliJob, cliSteps, codeCore } from "../../../tests/unit/harness/codeCore";
 import { openStage } from "../../../tests/unit/harness/stageCore";
+import { stateLabel } from "../../face/faceState";
+import { withBrowser } from "../../../tests/unit/harness/codeCore";
 
 const term = vi.hoisted(() => {
   const opts: Record<string, unknown> = {};
-  return { written: [] as string[], opts };
+  return { written: [] as string[], opts, resets: 0, el: undefined as HTMLElement | undefined };
 });
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
@@ -18,10 +20,10 @@ vi.mock("@xterm/xterm", () => ({
     constructor(opts: Record<string, unknown> = {}) { term.opts = opts; this.options = { ...opts }; }
     cols = 80;
     rows = 24;
-    open() { /* drawn by xterm in a browser */ }
+    open(el: HTMLElement) { term.el = el; }
     write(s: string) { term.written.push(s); }
     writeln(s: string) { term.written.push(`${s}\r\n`); }
-    reset() { term.written.length = 0; }
+    reset() { term.written.length = 0; term.resets += 1; }
     clear() { /* nothing to clear */ }
     loadAddon() { /* the fit addon */ }
     dispose() { /* nothing held */ }
@@ -36,6 +38,7 @@ const terminal = async () => within(await code()).findByRole("log", { name: "Cla
 afterEach(() => {
   vi.useRealTimers();
   term.written.length = 0;
+  term.resets = 0;
 });
 
 describe("the Stage's tabs", () => {
@@ -300,6 +303,136 @@ describe("the Code stage", () => {
     expect(await within(s).findByText("Finished")).toBeInTheDocument();
     expect(within(s).queryByRole("textbox", { name: "Tell Claude Code something…" })).toBeNull();
     expect(within(s).queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+});
+
+describe("the Code stage by keyboard and in its edge states", () => {
+  it("Tab never gets stuck in the terminal: xterm's box is inert, so Tab reaches the message box", async () => {
+    openStage("/team/forge/task/code", codeCore());
+    await waitFor(() => { expect(term.el).toBeDefined(); });
+    expect(term.el).toHaveAttribute("inert");
+  });
+
+  it("arrow keys move focus along the coding tasks, and Home and End go to the ends", async () => {
+    const c = codeCore({
+      jobs: [cliJob(), cliJob({ id: "j2", title: "Write docs", agent_label: "Codex", created: 3000 }), cliJob({ id: "j3", title: "Tidy", agent_label: "Cursor", created: 2000 })],
+      steps: { j1: cliSteps("j1"), j2: [], j3: [] },
+    });
+    const { history } = openStage("/team/forge/task/code", c);
+    const sessions = await within(await code()).findByRole("tablist", { name: "Coding tasks" });
+    const first = within(sessions).getByRole("tab", { name: "Codex · Write docs" });
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowRight" });
+    await waitFor(() => { expect(document.activeElement).toHaveAccessibleName("Cursor · Tidy"); });
+    expect(history.location.search).toContain("job=j3");
+    fireEvent.keyDown(document.activeElement ?? first, { key: "End" });
+    await waitFor(() => { expect(document.activeElement).toHaveAccessibleName("Claude Code · Fix CI"); });
+    fireEvent.keyDown(document.activeElement ?? first, { key: "Home" });
+    await waitFor(() => { expect(document.activeElement).toHaveAccessibleName("Codex · Write docs"); });
+  });
+
+  it("Enter while an input method is composing sends nothing", async () => {
+    const c = codeCore();
+    openStage("/team/forge/task/code", c);
+    const box = await within(await code()).findByRole("textbox", { name: "Tell Claude Code something…" });
+    fireEvent.change(box, { target: { value: "日本" } });
+    fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(box, { key: "Process" });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(c.seen("jobs.message")).toEqual([]);
+  });
+
+  it("the message box takes at most what Core takes (8000 characters)", async () => {
+    openStage("/team/forge/task/code", codeCore());
+    const box = await within(await code()).findByRole("textbox", { name: "Tell Claude Code something…" });
+    expect(box).toHaveAttribute("maxlength", "8000");
+  });
+
+  it("Esc in the message box with words in it keeps them and the Stage; empty, it closes the Stage", async () => {
+    const { history } = openStage("/team/forge/task/code", codeCore());
+    const box = await within(await code()).findByRole("textbox", { name: "Tell Claude Code something…" });
+    fireEvent.change(box, { target: { value: "half a thought" } });
+    fireEvent.keyDown(box, { key: "Escape" });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(history.location.pathname).toBe("/team/forge/task/code");
+    expect(box).toHaveValue("half a thought");
+    fireEvent.change(box, { target: { value: "" } });
+    fireEvent.keyDown(box, { key: "Escape" });
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/forge"); });
+  });
+
+  it("a task that didn't finish says why", async () => {
+    openStage("/team/forge/task/code", codeCore({ jobs: [cliJob({ state: "failed", active: false, error: "The tests\u009b2J would not run" })] }));
+    expect(await within(await code()).findByText("The tests2J would not run")).toBeInTheDocument();
+  });
+
+  it("a task with no steps says there's no output yet", async () => {
+    openStage("/team/forge/task/code", codeCore({ jobs: [cliJob({ state: "done", active: false })], steps: { j1: [] } }));
+    expect(await within(await code()).findByText("No output yet")).toBeInTheDocument();
+  });
+
+  it("no coding tasks offers to ask the bot to code something, in its chat", async () => {
+    const { history } = openStage("/team/forge/task/code", codeCore({ jobs: [] }));
+    fireEvent.click(await within(await code()).findByRole("button", { name: "Ask Forge to code something" }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/forge"); });
+    expect(await screen.findByRole("textbox", { name: "Message Forge" })).toHaveValue("Code something on my laptop: ");
+  });
+
+  it("\"may not have got that\" offers to send it again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const c = codeCore();
+    openStage("/team/forge/task/code", c);
+    const s = await code();
+    const box = await within(s).findByRole("textbox", { name: "Tell Claude Code something…" });
+    fireEvent.change(box, { target: { value: "use pnpm" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => { expect(c.seen("jobs.message")).toHaveLength(1); });
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    fireEvent.click(await within(s).findByRole("button", { name: "Send again" }));
+    await waitFor(() => { expect(c.seen("jobs.message")).toHaveLength(2); });
+    expect(c.seen("jobs.message")[1]).toMatchObject({ id: "j1", text: "use pnpm" });
+  });
+
+  it("Allow answers once and turns into a Sent receipt at once", async () => {
+    const c = codeCore({ jobs: [cliJob({ state: "needs_input", permission: { summary: "Run npm install" } })] });
+    openStage("/team/forge/task/code", c);
+    const s = await code();
+    const allow = await within(s).findByRole("button", { name: "Allow" });
+    fireEvent.click(allow);
+    fireEvent.click(allow);
+    expect(await within(s).findByText("Sent · Allow")).toBeInTheDocument();
+    expect(within(s).queryByRole("button", { name: "Deny" })).toBeNull();
+    expect(c.seen("jobs.respond")).toHaveLength(1);
+  });
+
+  it("while a task waits on you, the bot's face says it needs your OK", async () => {
+    openStage("/team/forge/task/code", codeCore({ jobs: [cliJob({ state: "needs_input", permission: { summary: "Run npm install" } })] }));
+    expect(await screen.findByRole("img", { name: new RegExp(`^Forge, ${stateLabel("approval")}`) })).toBeInTheDocument();
+  });
+
+  it("the controls you hold stay in sight on the Code tab, with Hand back", async () => {
+    const c = withBrowser(codeCore());
+    openStage("/team/forge/task/browser", c);
+    const b = await screen.findByRole("region", { name: "Forge's browser" });
+    fireEvent.click(await within(b).findByRole("button", { name: "Take the controls" }));
+    await within(b).findByRole("button", { name: "Hand back" });
+    fireEvent.click(within(await screen.findByRole("tablist", { name: "Forge's stage" })).getByRole("tab", { name: "Code" }));
+    await code();
+    fireEvent.click(await screen.findByRole("button", { name: "Hand back" }));
+    await waitFor(() => { expect(c.seen("desktop.takeover.end").length).toBeGreaterThan(0); });
+  });
+
+  it("once 200 steps slide, a new step is appended, never a full redraw", async () => {
+    const many = Array.from({ length: 200 }, (_, i) => ({ job_id: "j1", seq: i + 1, call_id: `m${String(i)}`, tool: "message", status: `line ${String(i + 1)}`, args: {}, output: `line ${String(i + 1)}` }));
+    const steps = { j1: many };
+    const c = codeCore({ jobs: [cliJob({ step_count: 200 })], steps });
+    openStage("/team/forge/task/code", c);
+    await waitFor(() => { expect(term.written.join("")).toContain("line 200"); });
+    const resets = term.resets;
+    steps.j1 = [...many, { job_id: "j1", seq: 201, call_id: "m200", tool: "message", status: "line 201", args: {}, output: "line 201" }];
+    act(() => { c.emit("job.changed", cliJob({ step_count: 201 })); });
+    await waitFor(() => { expect(term.written.join("")).toContain("line 201"); });
+    expect(term.resets).toBe(resets);
   });
 });
 
