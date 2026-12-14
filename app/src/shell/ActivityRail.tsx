@@ -3,12 +3,18 @@
  * one line, S07, then the live work), Coming up (the next three) and Devices (each paired device,
  * online or not). Each part says plainly when it has nothing, but only once Core has spoken (X9):
  * before that the column is empty. The Now sheet (S07) shows the same parts on smaller windows.
+ * Folded (the Now pill or ]), the column is a 56 px strip of busy bots' faces under a control
+ * that unfolds it, so it stays reachable after the pill goes away.
  */
 import { Link } from "@tanstack/react-router";
+import { AnimatePresence, motion as m } from "motion/react";
 import { pages, shell as copy } from "../copy/strings";
+import { motion } from "../design/motion";
+import { tokens } from "../design/tokens";
+import { Face } from "../face/Face";
 import { countdown, happeningItems } from "../screens/home/model";
 import * as h from "../screens/home/home.css";
-import { useActivityLine, useBusyBots } from "../services/bots";
+import { useActivityLine, useBotRows, useBusyBots } from "../services/bots";
 import { useComingUp, useMinuteNow } from "../services/home";
 import { useAppData, useReadiness } from "../services/services";
 import { elapsed, EXEC_BOT } from "../store/selectors/activity";
@@ -17,6 +23,7 @@ import { sharedClock } from "../store/clock";
 import { useDeviceDots } from "../services/status";
 import { ActivityLine } from "../ui/ActivityLine";
 import * as s from "./shell.css";
+import { useSide } from "./side";
 
 const WHEN = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 const RAIL_COMING = 3;
@@ -28,6 +35,63 @@ export function ActivityRail() {
     <div className={s.sidePanel}>
       <RailParts />
     </div>
+  );
+}
+
+/**
+ * The side column's contents. They keep the column's full width and slide in from where the
+ * column goes (it is never tweened in width, MOTION §2); the folded strip fades in.
+ */
+export function SideSlot({ open, width }: { open: boolean; width: number }) {
+  return (
+    <AnimatePresence initial={false}>
+      {open ? (
+        <m.div key="rail" className={s.sideInner} style={{ width }} initial={{ opacity: 0, x: "100%" }} animate={{ opacity: 1, x: 0 }} transition={motion.big}>
+          <ActivityRail />
+        </m.div>
+      ) : (
+        <m.div key="strip" className={s.sideInner} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={motion.fade}>
+          <SideStrip />
+        </m.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+/** The folded column: a control that unfolds it, then each busy bot's face (amber ring: needs you). */
+function SideStrip() {
+  const { toggle } = useSide();
+  const { ids, needs } = useBusyBots();
+  const rows = useBotRows();
+  const names = useAppData((d) => d.botNames);
+  return (
+    <div className={s.sideStrip}>
+      <button type="button" className={s.stripExpand} aria-label={copy.side.show} aria-expanded={false} onClick={toggle}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M15 6l-6 6 6 6" />
+        </svg>
+      </button>
+      {ids.length > 0 && (
+        <ul className={s.stripFaces} aria-label={copy.side.bots}>
+          {ids.map((b) => {
+            const row = rows?.find((r) => r.id === b);
+            const name = names[b] || row?.name || (b === EXEC_BOT ? copy.cindro : copy.aBot);
+            return <StripFace key={b} id={b} name={name} needs={needs.includes(b)} body={row?.body} color={row?.color} />;
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function StripFace({ id, name, needs, body, color }: { id: string; name: string; needs: boolean; body: string | undefined; color: string | undefined }) {
+  const { line } = useActivityLine(id);
+  return (
+    <li>
+      <Link to="/team/$botId" params={{ botId: id }} className={s.stripFace} data-needs={needs ? "true" : undefined}>
+        <Face name={name} {...(body ? { body } : {})} color={color || tokens.botPalette[0]} state={needs ? "approval" : "working"} activity={line} size={tokens.size.faceRow} botId={id} />
+      </Link>
+    </li>
   );
 }
 

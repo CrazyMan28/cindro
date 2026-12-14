@@ -5,10 +5,11 @@
 import { Outlet } from "@tanstack/react-router";
 import { ApprovalSheet } from "../screens/overlays/ApprovalSheet";
 import { useMemo, useRef, useState } from "react";
-import { ActivityRail } from "./ActivityRail";
+import { useSideOpen } from "../services/home";
+import { SideSlot } from "./ActivityRail";
 import { AskBar } from "./AskBar";
 import { BottomBar, CompactStrip } from "./BottomBar";
-import { useGoKeys, useScreen, useWindowWidth } from "./hooks";
+import { useGoKeys, useScreen, useSideKey, useWindowWidth } from "./hooks";
 import { LayerHostContext } from "./layerStack";
 import { NowSheet } from "./NowSheet";
 import { SideContext } from "./side";
@@ -16,17 +17,21 @@ import { layout, SIZES } from "./layout";
 import * as s from "./shell.css";
 import { Toaster } from "./Toaster";
 import { TopBar } from "./TopBar";
+import { useUrlLayer } from "./urlLayer";
 
 export function Shell() {
   const width = useWindowWidth();
   const screen = useScreen();
-  const [sideOpen, setSideOpen] = useState(true);
+  const [sideOpen, toggleSide] = useSideOpen();
   const l = layout(width, { screen, sideOpen });
+  const full = l.cls === "large" ? SIZES.sideLarge : SIZES.sideExpanded;
   const compact = l.bar === "bottom";
+  const nowSheet = useUrlLayer("now");
   useGoKeys();
+  useSideKey(l.side, toggleSide, () => { nowSheet.open(true); });
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const pill = useRef<HTMLButtonElement>(null);
-  const side = useMemo(() => ({ kind: l.side, open: sideOpen, toggle: () => { setSideOpen((o) => !o); }, pill }), [l.side, sideOpen]);
+  const side = useMemo(() => ({ kind: l.side, open: sideOpen, toggle: toggleSide, pill }), [l.side, sideOpen, toggleSide]);
 
   return (
     <LayerHostContext.Provider value={host}>
@@ -42,7 +47,7 @@ export function Shell() {
                 </main>
               ) : (
                 <aside key={c.name} className={s.column[c.name]} style={{ width: c.width }} data-region={c.name === "side" ? "side" : "chat-list"}>
-                  {c.name === "side" && c.width > SIZES.sideCollapsed && <ActivityRail />}
+                  {c.name === "side" && <SideSlot open={c.width > SIZES.sideCollapsed} width={full} />}
                 </aside>
               ),
             )}

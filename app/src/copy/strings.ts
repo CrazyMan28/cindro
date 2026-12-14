@@ -148,7 +148,7 @@ export const shell = {
   connect: "Connect",
   stopped: "Stopped everything",
   stopFailed: "Couldn't stop. Try again.",
-  side: { title: "Now", empty: "Live work and what each bot is doing show up here.", bots: "What each bot is doing", other: "Other work", tasks: (bot: string) => `${bot}'s other tasks` },
+  side: { title: "Now", empty: "Live work and what each bot is doing show up here.", bots: "What each bot is doing", other: "Other work", tasks: (bot: string) => `${bot}'s other tasks`, show: "Show the side column" },
   /** A bot Core has no name for (never its id). */
   aBot: "A bot",
   working: (n: number) => (n === 1 ? "1 task running" : `${String(n)} tasks running`),

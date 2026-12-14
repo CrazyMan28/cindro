@@ -39,11 +39,8 @@ const wide = `${at("expanded")}, ${at("large")}`;
 export const column = styleVariants({
   chatList: { flex: "none", borderRight: `${vars.size.hairline} solid ${vars.color.line}`, overflow: "auto" },
   center: { flex: "none", minWidth: 0, overflow: "auto", display: "flex", justifyContent: "center" },
-  side: {
-    flex: "none",
-    overflow: "auto",
-    transition: `width ${vars.duration.card} ${vars.curve.soft}`,
-  },
+  // Never tweened in width (MOTION §2): its contents keep their width and slide (SideSlot).
+  side: { flex: "none", overflow: "hidden", position: "relative" },
 });
 
 export const page = style({
@@ -660,6 +657,38 @@ export const tileTitle = style({
 });
 
 export const tileHint = style({ fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
+
+/** The side column's contents: full height, scrolling on their own, never reflowed by the fold. */
+export const sideInner = style({ height: "100%", overflowX: "hidden", overflowY: "auto" });
+
+/** The folded column: the unfold control, then the busy bots' faces. */
+export const sideStrip = style({ display: "flex", flexDirection: "column", alignItems: "center", gap: vars.space.s4, paddingBlock: vars.space.s5 });
+
+export const stripExpand = style({
+  display: "inline-grid",
+  placeItems: "center",
+  width: vars.size.chip,
+  height: vars.size.chip,
+  borderRadius: vars.radius.pill,
+  border: "none",
+  background: vars.color.s4,
+  color: vars.color.fg,
+  cursor: "pointer",
+  selectors: { "&:hover": { background: vars.color.s4Hover }, "&:focus-visible": focusRing },
+});
+
+export const stripFaces = style({ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", alignItems: "center", gap: vars.space.s3 });
+
+export const stripFace = style({
+  display: "grid",
+  placeItems: "center",
+  padding: vars.space.s1,
+  borderRadius: vars.radius.pill,
+  selectors: {
+    '&[data-needs="true"]': { boxShadow: `0 0 0 ${vars.size.underline} ${vars.color.amber}` },
+    "&:focus-visible": focusRing,
+  },
+});
 
 /** The side column: one quiet placeholder card until live work fills it. */
 export const sidePanel = style({ display: "flex", flexDirection: "column", gap: vars.space.s7, padding: vars.space.s7 });

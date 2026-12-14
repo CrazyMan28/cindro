@@ -3,7 +3,7 @@
  * and a per-minute clock for the countdowns. Queries sit under `proactive` and `onboarding`, so
  * Core's `proactive.changed` and `onboarding.changed` refetch them, and they are saved for offline.
  */
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import type { ScheduleRow } from "../protocol/contractA/methods/home";
 import { qk } from "../query/keys";
 import { comingUp, setupLeft, type Upcoming } from "../screens/home/model";
@@ -40,4 +40,21 @@ export function useComingUp(now: number): ComingUp {
 export function useSetupLeft(): number | null {
   const q = useCoreQuery(qk.onboarding(), (link) => link.call("onboarding.get", {}));
   return setupLeft(q.data);
+}
+
+const FOLD_KEY = "cindro.side.folded";
+const readFolded = () => {
+  try { return localStorage.getItem(FOLD_KEY) === "1"; } catch { return false; }
+};
+
+/** Whether the side column is full width (not folded to its face strip); remembered on this device. */
+export function useSideOpen(): [boolean, () => void] {
+  const [open, setOpen] = useState(() => !readFolded());
+  const toggle = useCallback(() => {
+    setOpen((o) => {
+      try { localStorage.setItem(FOLD_KEY, o ? "1" : "0"); } catch { /* storage refused: not remembered */ }
+      return !o;
+    });
+  }, []);
+  return [open, toggle];
 }
