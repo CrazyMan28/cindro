@@ -68,6 +68,7 @@ function core(opts: Opts = {}) {
   c.handle("inbox.thread", () => ({ messages: opts.thread ?? opts.messages ?? [] }));
   c.handle("inbox.send", () => ({ id: 99, thread: "t1", wake: "normal" }));
   c.handle("inbox.ack", () => ({ ok: true }));
+  c.handle("inbox.threads", () => ({ threads: [] }));
   c.handle("phone.calls.list", () => opts.calls ?? { bots: [], live: [], reachable: false, recent: [] });
   return c;
 }
@@ -614,6 +615,93 @@ describe("Messages & calls", () => {
     expect(send.mock.calls[0]?.[0]).toMatchObject({ session_id: "s_forge" });
     const rows = await list("Captures");
     expect(within(rows).getByText("receipt.txt").closest("li")).toHaveTextContent(/Forge/);
+  });
+});
+
+describe("threads reply to who wrote, show who said what, and the team's own threads (S09 fixes)", () => {
+  it("a worker's message is answered to the worker, not its parent, and its bubbles say who wrote", async () => {
+    const msg = { id: 21, from: "w1", to_agent: "user", kind: "msg", body: "Found 3 failing tests.", state: "queued", thread: "t3", created: 3, sender_name: "Forge's helper", conversation_bot_id: "forge" };
+    const { c } = await open("/inbox/messages", core({ messages: [msg] }));
+    fireEvent.click(within(await list("Messages & calls")).getByRole("button", { name: /Found 3 failing tests/ }));
+    const t = await within(main()).findByRole("region", { name: "Thread with Forge" });
+    const bubble = within(t).getByText("Found 3 failing tests.").closest("li") as HTMLElement;
+    expect(bubble).toHaveTextContent("Forge's helper");
+    const box = within(t).getByRole("textbox", { name: "Reply to Forge" });
+    expect(box).toHaveAttribute("placeholder", "Reply to Forge");
+    fireEvent.change(box, { target: { value: "Which ones?" } });
+    fireEvent.click(within(t).getByRole("button", { name: "Send" }));
+    await waitFor(() => { expect(c.seen("inbox.send")).toEqual([{ to: "w1", body: "Which ones?", thread: "t3", request_id: RID }]); });
+  });
+
+  it("a message from the system has no Reply; one you sent yourself is not a thread from a bot", async () => {
+    const sys = { id: 22, from: "system", to_agent: "user", kind: "msg", body: "Backups finished.", state: "acked", thread: "t4", created: 3, sender_name: "", conversation_bot_id: "" };
+    const self = { id: 23, from: "user", to_agent: "user", kind: "escalation", body: "Note to self", state: "queued", thread: "t5", created: 4, sender_name: "", conversation_bot_id: "" };
+    await open("/inbox/messages", core({ messages: [sys, self], thread: [sys] }));
+    const rows = await list("Messages & calls");
+    expect(within(rows).queryByText("Note to self")).toBeNull();
+    fireEvent.click(within(rows).getByRole("button", { name: /Backups finished/ }));
+    const t = await within(main()).findByRole("region", { name: /Thread with/ });
+    expect(within(t).getByText("Backups finished.")).toBeInTheDocument();
+    expect(within(t).queryByRole("textbox")).toBeNull();
+  });
+
+  it("an escalation thread shows what was said to you, not the bots' side talk", async () => {
+    const toUser = { id: 31, from: "forge", to_agent: "user", kind: "escalation", body: "Need help with CI.", state: "queued", thread: "t6", created: 2, sender_name: "Forge", conversation_bot_id: "forge" };
+    const thread = [{ ...toUser, id: 30, to_agent: "exec" }, toUser, { ...toUser, id: 32, from: "exec", to_agent: "forge", body: "On it." }];
+    await open("/inbox/messages", core({ messages: [toUser], thread }));
+    fireEvent.click(within(await list("Messages & calls")).getByRole("button", { name: /Need help with CI/ }));
+    const t = await within(main()).findByRole("region", { name: "Thread with Forge" });
+    expect(within(t).getAllByText("Need help with CI.")).toHaveLength(1);
+    expect(within(t).queryByText("On it.")).toBeNull();
+  });
+
+  it("the same reply twice shows twice; Core's copy replaces the one shown at once", async () => {
+    const c = core({ messages: MSGS, thread: MSGS.slice(0, 1) });
+    let next = 99;
+    const sent: Obj[] = [];
+    c.handle("inbox.send", (p) => {
+      const id = next++;
+      sent.push({ id, from: "user", to_agent: "forge", kind: "msg", body: p.body, state: "queued", thread: "t1", created: 10 + id, sender_name: "", conversation_bot_id: "" });
+      return { id, thread: "t1", wake: "normal" };
+    });
+    c.handle("inbox.thread", () => ({ messages: [...MSGS.slice(0, 1), ...sent.slice(0, 1)] }));
+    await open("/inbox/messages", c);
+    fireEvent.click(within(await list("Messages & calls")).getByRole("button", { name: /CI is green again\./ }));
+    const t = await within(main()).findByRole("region", { name: "Thread with Forge" });
+    const box = within(t).getByRole("textbox", { name: "Reply to Forge" });
+    fireEvent.change(box, { target: { value: "ok" } });
+    fireEvent.click(within(t).getByRole("button", { name: "Send" }));
+    await waitFor(() => { expect(c.seen("inbox.thread").length).toBeGreaterThan(1); });
+    await waitFor(() => { expect(within(t).getAllByText("ok")).toHaveLength(1); });
+    fireEvent.change(box, { target: { value: "ok" } });
+    fireEvent.click(within(t).getByRole("button", { name: "Send" }));
+    await waitFor(() => { expect(within(t).getAllByText("ok")).toHaveLength(2); });
+  });
+
+  it("a thread still loading says so", async () => {
+    const c = core({ messages: MSGS });
+    c.handle("inbox.thread", () => c.defer());
+    await open("/inbox/messages", c);
+    const btn = within(await list("Messages & calls")).getByRole("button", { name: /CI is green again\./ });
+    fireEvent.click(btn);
+    const t = await within(main()).findByRole("region", { name: "Thread with Forge" });
+    expect(t).toHaveAttribute("aria-busy", "true");
+    expect(btn).toHaveAttribute("aria-controls", t.id);
+  });
+
+  it("threads between bots (inbox.threads) show under Messages, read-only", async () => {
+    const c = core();
+    c.handle("inbox.threads", (p) => ({ threads: p.agent === "exec" || p.agent === "forge" ? [{ thread: "t-x", last_id: 5, messages: 1, queued: 0 }] : [] }));
+    c.handle("inbox.thread", (p) => ({ messages: p.thread === "t-x" ? [{ id: 5, from: "forge", to_agent: "exec", kind: "msg", body: "CI is green again.", state: "delivered", thread: "t-x", created: 9 }] : [] }));
+    await open("/inbox/messages", c);
+    const rows = await list("Messages & calls");
+    const row = (await within(rows).findByText("CI is green again.")).closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("Forge → Cindro");
+    expect(within(rows).getAllByRole("listitem")).toHaveLength(1);
+    fireEvent.click(within(row).getByRole("button", { name: /CI is green again/ }));
+    const t = await within(main()).findByRole("region", { name: "Forge → Cindro" });
+    expect(within(t).getByText("CI is green again.").closest("li")).toHaveTextContent("Forge");
+    expect(within(t).queryByRole("textbox")).toBeNull();
   });
 });
 
