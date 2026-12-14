@@ -2,6 +2,7 @@
 import { keyframes, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
 import { Z } from "../../shell/layout";
+import { app } from "../../shell/shell.css";
 
 const focus = { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap };
 const press = { transition: `background-color ${vars.duration.tap} ${vars.curve.out}, transform ${vars.duration.tap} ${vars.curve.out}` };
@@ -125,6 +126,8 @@ export const scroller = style({
   overflowY: "auto",
   overscrollBehavior: "contain",
   scrollbarGutter: "stable",
+  // On a phone the items (a job card's edge most of all) never touch the screen's edge.
+  selectors: { [`${app}[data-size='compact'] &`]: { paddingInline: vars.space.s4 } },
 });
 
 export const rows = style({ position: "relative", width: "100%" });
