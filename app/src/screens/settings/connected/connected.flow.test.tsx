@@ -659,6 +659,18 @@ describe("Tool connections", () => {
     expect(within(list).getByRole("button", { name: "Test Search again" })).toBeInTheDocument();
   });
 
+  it("a test that didn't answer offers Ask Cindro, with the words ready to send", async () => {
+    const { history, panel } = await connected();
+    const t = await tools(panel);
+    const list = within(t).getByRole("list", { name: "Tool connections" });
+    moreFor(list, "Search");
+    fireEvent.click(within(list).getByRole("button", { name: "Test Search" }));
+    fireEvent.click(await within(list).findByRole("button", { name: "Ask Cindro about Search" }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
+    const box = await screen.findByRole("combobox", { name: /Message/ });
+    await waitFor(() => { expect(box).toHaveValue("Help me fix the tool connection Search: it didn't answer when tested."); });
+  });
+
   it("in Detailed, a failed Test also shows Core's words, in plain words", async () => {
     const { panel } = await connected(core({ detail: "detailed" }));
     const t = await tools(panel);
@@ -701,6 +713,11 @@ describe("Tool connections", () => {
     fireEvent.click(within(list).getByRole("button", { name: "Remove Search" }));
     expect(within(t).getByText("This will: delete Search. Its key is not kept.")).toBeInTheDocument();
     expect(c.seen("mcp.remove")).toEqual([]);
+    // The confirm takes the focus (its Cancel), and gives it back to Remove.
+    expect(within(t).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    fireEvent.click(within(t).getByRole("button", { name: "Cancel" }));
+    expect(within(list).getByRole("button", { name: "Remove Search" })).toHaveFocus();
+    fireEvent.click(within(list).getByRole("button", { name: "Remove Search" }));
     fireEvent.click(within(t).getByRole("button", { name: "Remove" }));
     await waitFor(() => { expect(sent(c, "mcp.remove")).toEqual([{ id: "search" }]); });
   });
@@ -929,6 +946,10 @@ describe("More under Tools & add-ons", () => {
     fireEvent.click(within(old).getByRole("button", { name: "Remove the old Gmail link" }));
     expect(within(old).getByText("This will: delete the old Gmail sign-in Cindro kept. It can't be undone.")).toBeInTheDocument();
     expect(c.seen("connectors.remove")).toEqual([]);
+    expect(within(old).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    fireEvent.click(within(old).getByRole("button", { name: "Cancel" }));
+    expect(within(old).getByRole("button", { name: "Remove the old Gmail link" })).toHaveFocus();
+    fireEvent.click(within(old).getByRole("button", { name: "Remove the old Gmail link" }));
     fireEvent.click(within(old).getByRole("button", { name: "Remove" }));
     await waitFor(() => { expect(sent(c, "connectors.remove")).toEqual([{ service: "gmail" }]); });
   });
