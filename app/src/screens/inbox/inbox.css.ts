@@ -5,6 +5,7 @@
  */
 import { keyframes, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
+import { tokens } from "../../design/tokens";
 import * as ui from "../../ui/ui.css";
 
 const focusRing = { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } as const;
@@ -98,7 +99,13 @@ export const row = style({
   },
 });
 export const main = style({ minWidth: 0, display: "flex", flexDirection: "column", gap: vars.space.s1 });
-export const source = style({ color: vars.color.mut, fontSize: vars.type.chip.size, fontWeight: vars.type.chip.weight, letterSpacing: vars.type.chip.tracking });
+export const source = style({
+  color: vars.color.mut,
+  fontSize: vars.type.chip.size,
+  fontWeight: vars.type.chip.weight,
+  letterSpacing: vars.type.chip.tracking,
+  selectors: { [`${row}[data-tone="urgent"] &`]: { color: vars.color.terraText } },
+});
 export const title = style({
   padding: 0,
   border: "none",
@@ -119,7 +126,29 @@ export const body = style({ margin: 0, color: vars.color.text, fontSize: vars.ty
 export const meta = style({ display: "flex", alignItems: "center", gap: vars.space.s2, color: vars.color.mut, fontSize: vars.type.chip.size, fontVariantNumeric: vars.type.timer.numeric, whiteSpace: "nowrap" });
 export const dot = style({ width: vars.size.dot, height: vars.size.dot, borderRadius: vars.radius.pill, background: vars.color.amber, flex: "none" });
 export const actions = style({ gridColumn: "2 / -1", display: "flex", flexWrap: "wrap", gap: vars.space.s2 });
-export const chip = style([ui.button.secondary]);
+/** A real chip (DESIGN §4.3): quiet and small, with a full 44 px target from its ::before. */
+export const chip = style({
+  position: "relative",
+  display: "inline-flex",
+  alignItems: "center",
+  height: vars.size.chip,
+  padding: `0 ${vars.space.s3}`,
+  borderRadius: vars.radius.pill,
+  border: `${vars.size.hairline} solid ${vars.color.line}`,
+  background: "transparent",
+  color: vars.color.text,
+  font: "inherit",
+  fontSize: vars.type.chip.size,
+  fontWeight: vars.type.chip.weight,
+  cursor: "pointer",
+  transition: `background-color ${vars.duration.tap} ${vars.curve.out}, transform ${vars.duration.tap} ${vars.curve.out}`,
+  selectors: {
+    "&::before": { content: '""', position: "absolute", inset: `calc((${vars.size.chip} - ${vars.size.control}) / 2) 0` },
+    "&:hover": { background: vars.color.s2 },
+    "&:active": { transform: `scale(${String(tokens.motion.pressScale)})` },
+    "&:focus-visible": focusRing,
+  },
+});
 export const primary = style([ui.button.primary]);
 
 export const thread = style({

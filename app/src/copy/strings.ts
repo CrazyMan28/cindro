@@ -687,6 +687,18 @@ export const inbox = {
   alwaysTell: (who: string) => `I'll always tell you about ${who}.`,
   muted: (who: string) => `Muted ${who}.`,
   later: "I'll bring it back later.",
+  markedDone: "Marked done.",
+  notImportant: "Got it. Not important.",
+  willRemember: "I'll remember that.",
+  willLearn: "I'll learn that skill.",
+  wontKeep: "I won't keep it.",
+  undo: "Undo",
+  more: "More",
+  checking: "Checking…",
+  /** Where an item came from, in plain words (Core's `source`); anything else is an Update. */
+  sources: { email: "Email", gmail: "Email", github: "GitHub", calendar: "Calendar", slack: "Slack", sms: "Text message", phone: "Phone" },
+  /** What kind of item it is (Core's `kind`), when no sender names it; anything else says nothing. */
+  kinds: { "github.check.failed": "Build failed", "github.issue.assigned": "Assigned to you", "github.pr.review_requested": "Review requested", "github.pr.merged": "Merged", event: "Event" },
   failed: "That didn't go through. Try again.",
   tryAgain: "Try again",
   done: "Done",

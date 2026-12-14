@@ -6,11 +6,12 @@
  * Captures live in this app only (Core has no capture store): each is sent to a bot's chat.
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useSearch } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { inbox as t } from "../copy/strings";
 import type { InboxMessage, ItemAction, Notification, ProactiveItem, Proposal, RecentCall } from "../protocol/contractA/methods/inbox";
 import { CoreError } from "../protocol/contractA/errors";
+import { ms } from "../design/motion";
 import { qk } from "../query/keys";
 import type { AppSearch } from "../routes/search";
 import type { BotRow } from "../screens/bots/model";
@@ -163,35 +164,64 @@ export const senderName = (sender: string): string => {
 
 const KEEPS: ReadonlySet<ItemAction> = new Set(["important_sender"]);
 
-/** An item's chip: the item goes at once (but "Always tell me" keeps it), and comes back if Core refuses. */
-export function useItemAct(notes: readonly Notification[] = []): { gone: ReadonlySet<number>; act: (item: ProactiveItem, action: ItemAction) => void } {
+/** A set of ids that hide rows (gone) or mark one coming back (rollback), with add and remove. */
+function useIdSet(): [ReadonlySet<number>, (id: number) => void, (id: number) => void] {
+  const [ids, setIds] = useState<ReadonlySet<number>>(() => new Set());
+  const add = useCallback((id: number) => { setIds((g) => new Set(g).add(id)); }, []);
+  const remove = useCallback((id: number) => { setIds((g) => { if (!g.has(id)) return g; const n = new Set(g); n.delete(id); return n; }); }, []);
+  return [ids, add, remove];
+}
+
+/** What a chip's toast says while its Undo runs. */
+const actWords = (action: ItemAction, who: string): string =>
+  action === "important_sender" ? t.alwaysTell(who) : action === "mute_sender" ? t.muted(who) : action === "later" ? t.later : action === "done" ? t.markedDone : t.notImportant;
+
+export interface RowActs<T> {
+  /** Rows hidden while their act runs. */
+  gone: ReadonlySet<number>;
+  /** Rows that just came back after Core refused: they nudge once (DESIGN §7.3). */
+  rollback: ReadonlySet<number>;
+  act: T;
+}
+
+/**
+ * An item's chip (BRIEF §4 Undo): the item goes at once ("Always tell me" keeps it), a toast says
+ * so with Undo, and Core hears of it when the Undo time is over. A refusal brings it back with
+ * Core's words and Try again.
+ */
+export function useItemAct(notes: readonly Notification[] = []): RowActs<(item: ProactiveItem, action: ItemAction) => void> {
   const { link } = useServices();
   const { show } = useToasts();
   const client = useQueryClient();
   const ack = useAckNotification();
-  const [gone, setGone] = useState<ReadonlySet<number>>(() => new Set());
-  const unhide = useCallback((id: number) => { setGone((g) => { const n = new Set(g); n.delete(id); return n; }); }, []);
+  const [gone, hide, unhide] = useIdSet();
+  const [rollback, back, settle] = useIdSet();
+  const self = useRef<(item: ProactiveItem, action: ItemAction) => void>(() => undefined);
   const act = useCallback((item: ProactiveItem, action: ItemAction) => {
     if (!link) return;
     const leaves = !KEEPS.has(action);
-    if (leaves) setGone((g) => new Set(g).add(item.id));
+    settle(item.id);
+    if (leaves) hide(item.id);
     const who = senderName(item.sender) || item.source;
-    link.call("proactive.items.act", { id: item.id, action }).then(
-      () => {
-        if (action === "important_sender") show(t.alwaysTell(who));
-        else if (action === "mute_sender") show(t.muted(who));
-        else if (action === "later") show(t.later);
-        // The alert that told you about it is handled too.
-        for (const n of notes) if (aboutIds(n).items.includes(item.id)) ack(n);
-        void client.invalidateQueries({ queryKey: qk.items() }).then(() => { unhide(item.id); });
-      },
-      (e: unknown) => {
-        if (leaves) unhide(item.id);
-        show(why(e));
-      },
-    );
-  }, [link, show, client, notes, ack, unhide]);
-  return { gone, act };
+    const commit = () => {
+      link.call("proactive.items.act", { id: item.id, action }).then(
+        () => {
+          // The alert that told you about it is handled too.
+          for (const n of notes) if (aboutIds(n).items.includes(item.id)) ack(n);
+          void client.invalidateQueries({ queryKey: qk.items() }).then(() => { unhide(item.id); });
+        },
+        (e: unknown) => {
+          unhide(item.id);
+          back(item.id);
+          show(why(e), { label: t.tryAgain, run: () => { self.current(item, action); } });
+        },
+      );
+    };
+    const timer = setTimeout(commit, ms("undoHold"));
+    show(actWords(action, who), { label: t.undo, run: () => { clearTimeout(timer); unhide(item.id); } });
+  }, [link, show, client, notes, ack, hide, unhide, back, settle]);
+  useEffect(() => { self.current = act; }, [act]);
+  return { gone, rollback, act };
 }
 
 /** What bots want to keep, waiting for your OK: read on open, on `proactive.changed` and while shown. */
@@ -201,29 +231,57 @@ export function useReviews(): ListState & { rows: Proposal[] } {
   return { rows, ...listState(q) };
 }
 
-/** A review's Approve or Reject: the row goes at once and comes back if Core refuses. */
-export function useReviewAct(): { gone: ReadonlySet<number>; answer: (p: Proposal, yes: boolean) => void } {
+const answerWords = (p: Proposal, yes: boolean): string => (!yes ? t.wontKeep : p.kind === "memory" ? t.willRemember : p.kind === "skill" ? t.willLearn : t.markedDone);
+
+/**
+ * A review's Approve or Reject. A memory or a skill leaves at once with Undo and is sent when the
+ * Undo time is over. A calendar Approve starts a real write, so it is never optimistic (DESIGN
+ * §8.2): it is sent at once, the row waits, and a write that needs your OK leads to it.
+ */
+export function useReviewAct(): RowActs<(p: Proposal, yes: boolean) => void> & { waiting: ReadonlySet<number> } {
   const { link } = useServices();
   const { show } = useToasts();
   const client = useQueryClient();
-  const [gone, setGone] = useState<ReadonlySet<number>>(() => new Set());
+  const navigate = useNavigate();
+  const [gone, hide, unhide] = useIdSet();
+  const [rollback, back, settle] = useIdSet();
+  const [waiting, wait, done] = useIdSet();
+  const self = useRef<(p: Proposal, yes: boolean) => void>(() => undefined);
   const answer = useCallback((p: Proposal, yes: boolean) => {
     if (!link) return;
-    setGone((g) => new Set(g).add(p.id));
-    link.call(yes ? "review.approve" : "review.reject", { id: p.id }).then(
-      () => client.invalidateQueries({ queryKey: qk.reviews() }),
-      (e: unknown) => {
-        setGone((g) => { const n = new Set(g); n.delete(p.id); return n; });
-        show(why(e));
-      },
-    );
-  }, [link, show, client]);
-  return { gone, answer };
+    settle(p.id);
+    const refused = (e: unknown) => {
+      unhide(p.id);
+      done(p.id);
+      back(p.id);
+      show(why(e), { label: t.tryAgain, run: () => { self.current(p, yes); } });
+    };
+    if (yes && p.kind === "calendar") {
+      wait(p.id);
+      link.call("review.approve", { id: p.id }).then(
+        (r) => {
+          done(p.id);
+          void client.invalidateQueries({ queryKey: qk.reviews() });
+          if (r.state === "needs_approval" && r.approval_id) void navigate({ to: "/inbox/$segment", params: { segment: "needs-you" }, search: { row: `approval:${r.approval_id}` } });
+        },
+        refused,
+      );
+      return;
+    }
+    hide(p.id);
+    const timer = setTimeout(() => {
+      link.call(yes ? "review.approve" : "review.reject", { id: p.id }).then(() => client.invalidateQueries({ queryKey: qk.reviews() }), refused);
+    }, ms("undoHold"));
+    show(answerWords(p, yes), { label: t.undo, run: () => { clearTimeout(timer); unhide(p.id); } });
+  }, [link, show, client, navigate, hide, unhide, back, settle, wait, done]);
+  useEffect(() => { self.current = answer; }, [answer]);
+  return { gone, rollback, waiting, act: answer };
 }
 
 /** The words a review shows: the memory's text, the skill's name, the event's title. */
 export const reviewText = (p: Proposal): string => {
   const pl = p.payload as Record<string, unknown>;
+  if (p.kind === "skill" && typeof pl.name === "string" && typeof pl.description === "string" && pl.name && pl.description.trim()) return `${pl.name}: ${pl.description}`;
   for (const k of ["text", "content", "name", "title", "summary"]) {
     const v = pl[k];
     if (typeof v === "string" && v.trim()) return v;

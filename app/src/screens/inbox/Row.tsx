@@ -16,6 +16,9 @@ import { useReducedMotion } from "../../shell/useReducedMotion";
 import type { BotRow } from "../bots/model";
 import * as s from "./inbox.css";
 
+/** A refused change shakes back (DESIGN §7.3, MOTION §3.11). */
+const NUDGE = tokens.motion.nudge * 2;
+
 export interface RowProps {
   rowKey: string;
   /** Its place in the list: rows ease in with the stagger on first show. */
@@ -27,11 +30,15 @@ export interface RowProps {
   time: string;
   dot?: "waits" | "new";
   isNew?: boolean;
+  /** An urgent alert: its source line is in the needs-you colour. */
+  tone?: "urgent";
+  /** It just came back after Core refused: it nudges once (DESIGN §7.3). */
+  rollback?: boolean;
   children: ReactNode;
   after?: ReactNode;
 }
 
-export function Row({ rowKey, index = 0, bot, fallbackName, source, time, dot, isNew, children, after }: RowProps) {
+export function Row({ rowKey, index = 0, bot, fallbackName, source, time, dot, isNew, tone, rollback = false, children, after }: RowProps) {
   const { pulse, ref } = useRowPulse(rowKey);
   const { state } = useConnection();
   const name = bot?.name ?? fallbackName ?? "";
@@ -39,9 +46,16 @@ export function Row({ rowKey, index = 0, bot, fallbackName, source, time, dot, i
   return (
     <m.li
       initial={{ opacity: 0, y: still ? 0 : tokens.space.s3 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ ...reduced(motion.card, still), delay: stagger(index) }}
-      ref={ref} className={s.row} data-row={rowKey} data-pulse={pulse ? "true" : "false"} {...(isNew !== undefined ? { "data-new": isNew ? "true" : "false" } : {})}>
+      animate={rollback && !still ? { opacity: 1, y: 0, x: [0, NUDGE, -NUDGE, NUDGE, 0] } : { opacity: 1, y: 0, x: 0 }}
+      transition={{ ...reduced(motion.card, still), delay: stagger(index), x: motion.tap }}
+      ref={ref}
+      className={s.row}
+      data-row={rowKey}
+      data-pulse={pulse ? "true" : "false"}
+      {...(tone ? { "data-tone": tone } : {})}
+      {...(rollback ? { "data-rollback": "true" } : {})}
+      {...(isNew !== undefined ? { "data-new": isNew ? "true" : "false" } : {})}
+    >
       <Face name={name} body={bot?.body ?? "blob"} color={bot?.color || tokens.color.mut} state={clientFaceState(bot?.faceState ?? "idle", { offline: state !== "connected" })} size={tokens.size.faceRow} {...(bot ? { botId: bot.id } : {})} />
       <div className={s.main}>
         <span className={s.source}>{source}</span>
