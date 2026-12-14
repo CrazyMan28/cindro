@@ -1,0 +1,298 @@
+/**
+ * S07 job cards, the status line and Now through the real app and a FakeCore shaped like a live
+ * jarvisd (PLAN S07 build notes): a `start_job` call is a ghost card that becomes the real job in
+ * place; Stop on a card stops that job (`jobs.cancel`), the composer's Stop stops the turn
+ * (`session.cancel`) and the status line above it reads the bot's line; the coding variant shows its agent, laptop, tail and permission.
+ */
+import { createMemoryHistory } from "@tanstack/react-router";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../app";
+import { FakeCore, FakeLink } from "../protocol/link/FakeLink";
+import { memoryStore } from "../protocol/outbox";
+
+type Obj = Record<string, unknown>;
+
+const BOTS: Obj[] = [
+  { id: "exec", name: "Cindro", kind: "executive", standing_session_id: "s_exec", face: { body: "blob", colour: "#E8EAED", state: "idle" } },
+  { id: "forge", name: "Forge", kind: "specialist", standing_session_id: "s_forge", face: { body: "orb", colour: "#7FB3FF", state: "idle" } },
+];
+
+interface Opts {
+  detail?: string;
+  jobs?: Obj[];
+  steps?: Obj[];
+}
+
+function core(opts: Opts = {}) {
+  const c = new FakeCore();
+  c.handle("ping", () => ({ pong: true }));
+  c.handle("session.subscribe", (p) => ({ subscribed: p.session_ids }));
+  c.handle("events.since", () => ({ events: [], has_more: false, last_gseq: 0 }));
+  c.handle("bots.list", () => ({ bots: BOTS }));
+  c.handle("bots.standing", (p) => ({ bot_id: p.id, session_id: p.id === "exec" ? "s_exec" : `s_${String(p.id)}` }));
+  c.handle("bots.panel", (p) => ({ bot: { id: p.id }, tasks: [] }));
+  c.handle("jobs.list", () => ({ jobs: opts.jobs ?? [] }));
+  c.handle("approval.pending", () => ({ approvals: [] }));
+  c.handle("question.list", () => ({ questions: [] }));
+  c.handle("phone.calls.list", () => ({ live: [] }));
+  c.handle("agents.running", () => ({ agents: [] }));
+  c.handle("ui.prefs.get", () => ({ boot: true, pins: [], rev: 1, detail: opts.detail ?? "simple" }));
+  c.handle("ui.prefs.set", (p) => ({ ...p, rev: 2 }));
+  c.handle("session.history", (p) => ({ events: [], session: { id: p.session_id, model: "big-model", brain: "api", state: "idle" }, last_seq: -1 }));
+  c.handle("devices.overview", () => ({ devices: [] }));
+  c.handle("mode.get_active", () => ({ mode: "normal" }));
+  c.handle("schedule.list", () => ({ schedules: [] }));
+  c.handle("checkin.list", () => ({ checkins: [] }));
+  c.handle("onboarding.get", () => ({ done: true, objectives: {} }));
+  c.handle("ui.manifest.get", () => ({ commands: [] }));
+  c.handle("command.list", () => ({ commands: [] }));
+  c.handle("skills.list", () => ({ skills: [] }));
+  c.handle("plan.status", () => ({ active: false }));
+  c.handle("recovery_pin.status", () => ({ set: false, locked_until: 0, usable: true, approval_phones: [] }));
+  c.handle("session.cancel", () => ({}));
+  c.handle("jobs.cancel", (p) => ({ cancelled: true, id: p.id, state: "cancelled" }));
+  c.handle("jobs.respond", () => ({ ok: true }));
+  c.handle("jobs.get", (p) => ({ job: { id: p.id, session_id: "s_forge", title: "Fix CI", state: "running", steps: opts.steps ?? [] } }));
+  return c;
+}
+
+function setWidth(w: number) {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: w });
+  window.dispatchEvent(new Event("resize"));
+}
+
+function open(path = "/team/forge", c = core(), width = 1280) {
+  setWidth(width);
+  const link = new FakeLink(c, { outbox: memoryStore() });
+  const history = createMemoryHistory({ initialEntries: [path] });
+  render(<App link={link} history={history} />);
+  return { c, link, history };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  setWidth(1024);
+});
+
+let seq = 0;
+const ev = (c: FakeCore, e: Obj, sid = "s_forge") => {
+  act(() => { c.emit("session.event", { session_id: sid, seq: seq++, ts: Date.now(), ev: e }); });
+};
+const startJob = (c: FakeCore, title = "Fix CI", extra: Obj = {}) => {
+  ev(c, { kind: "turn_started" });
+  ev(c, { kind: "tool_call", name: "start_job", call_id: "c1", args: { title, prompt: "go", ...extra } });
+};
+const job = (c: FakeCore, j: Obj) => {
+  act(() => { c.emit("job.changed", { id: "j1", session_id: "s_forge", title: "Fix CI", state: "running", status: "", active: true, ...j }); });
+};
+const card = (name = "Fix CI") => screen.findByRole("article", { name });
+
+describe("the job card (S07)", () => {
+  it("a start_job call is a ghost card that becomes the real job in place", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    const ghost = await card();
+    expect(ghost).toHaveAttribute("aria-busy", "true");
+    expect(ghost).toHaveTextContent("Starting");
+    job(c, { status: "Reading CI logs" });
+    await waitFor(() => { expect(ghost).toHaveTextContent("Reading CI logs"); });
+    expect(await card()).toBe(ghost);
+    expect(ghost).toHaveAttribute("aria-busy", "false");
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    expect(await card()).toBe(ghost);
+  });
+
+  it("Stop on the card stops that job only; the cancelled job says so", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { status: "Reading CI logs" });
+    const el = await card();
+    fireEvent.click(within(el).getByRole("button", { name: "Stop" }));
+    await waitFor(() => { expect(c.seen("jobs.cancel")).toEqual([{ id: "j1" }]); });
+    expect(c.seen("session.cancel")).toEqual([]);
+    job(c, { state: "cancelled", active: false, error: "Stopped by the user." });
+    await waitFor(() => { expect(el).toHaveTextContent("The task was stopped."); });
+    expect(within(el).queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("a ghost with no job after 20 s says it didn't start", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 5_000_000 });
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    const el = await card();
+    expect(el).toHaveTextContent("Starting");
+    vi.setSystemTime(5_000_000 + 19_000);
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(el).not.toHaveTextContent("Didn't start");
+    vi.setSystemTime(5_000_000 + 20_500);
+    await waitFor(() => { expect(el).toHaveTextContent("Didn't start"); });
+    expect(el).toHaveAttribute("aria-busy", "false");
+  });
+
+  it("a call that failed, or answered without a job, didn't start and says why", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c, "Fix CI", { agent: "codex" });
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: "No laptop with coding agents is online and shared with this bot." });
+    const el = await card();
+    await waitFor(() => { expect(el).toHaveTextContent("Didn't start"); });
+    expect(el).toHaveTextContent("No laptop with coding agents is online");
+  });
+
+  it("a finished job shows its result; a failed one its error", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { state: "done", active: false, result: "CI is green again." });
+    const el = await card();
+    await waitFor(() => { expect(el).toHaveTextContent("CI is green again."); });
+    job(c, { state: "failed", active: false, error: "The build server is down." });
+    await waitFor(() => { expect(el).toHaveTextContent("The build server is down."); });
+  });
+
+  it("Detailed shows the job's steps from jobs.get; Simple doesn't ask for them", async () => {
+    const steps = [
+      { job_id: "j1", seq: 1, call_id: "x1", tool: "shell", status: "Listed the files", args: {}, output: "", started: 1, ended: 2, ok: true },
+      { job_id: "j1", seq: 2, call_id: "x2", tool: "web_fetch", status: "", args: {}, output: "", started: 2, ended: 0 },
+    ];
+    const simple = core({ steps });
+    const one = open("/team/forge", simple);
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(one.c);
+    ev(one.c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(one.c, { status: "Working" });
+    await card();
+    expect(simple.seen("jobs.get")).toEqual([]);
+  });
+
+  it("Detailed lists each step (its words, else the tool)", async () => {
+    const steps = [
+      { job_id: "j1", seq: 1, call_id: "x1", tool: "shell", status: "Listed the files", args: {}, output: "", started: 1, ended: 2, ok: true },
+      { job_id: "j1", seq: 2, call_id: "x2", tool: "web_fetch", status: "", args: {}, output: "", started: 2, ended: 0 },
+    ];
+    const c = core({ steps, detail: "detailed" });
+    open("/team/forge", c);
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c);
+    ev(c, { kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j1", state: "running" } });
+    job(c, { status: "Working", step_count: 2 });
+    const el = await card();
+    const list = await within(el).findByRole("list", { name: "Steps" });
+    await waitFor(() => { expect(within(list).getAllByRole("listitem")).toHaveLength(2); });
+    expect(list).toHaveTextContent("Listed the files");
+    expect(list).toHaveTextContent("web_fetch");
+    expect(c.seen("jobs.get")[0]).toMatchObject({ id: "j1" });
+  });
+});
+
+describe("the coding job card (S07)", () => {
+  const coding: Obj = { agent: "codex", agent_label: "Codex", device_name: "Work laptop", device_online: true, repo: "cindro", tail: ["one", "two", "three", "four"] };
+
+  it("shows the agent, the laptop, Live and only the last three lines", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c, "Fix CI", { agent: "codex" });
+    job(c, { ...coding, status: "Editing files" });
+    const el = await card();
+    await waitFor(() => { expect(el).toHaveTextContent("Codex"); });
+    expect(el).toHaveTextContent("Work laptop");
+    expect(el).toHaveTextContent("Live");
+    const tail = within(el).getByRole("log", { name: "Latest output" });
+    expect(tail).toHaveTextContent("two");
+    expect(tail).toHaveTextContent("four");
+    expect(tail).not.toHaveTextContent("one");
+  });
+
+  it("says when the laptop is offline", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c, "Fix CI", { agent: "codex" });
+    job(c, { ...coding, device_online: false, status: "Laptop offline: waiting for it to come back" });
+    const el = await card();
+    await waitFor(() => { expect(el).toHaveTextContent("Laptop offline"); });
+    expect(el).not.toHaveTextContent("Live");
+  });
+
+  it("a permission is answered with Allow or Deny through jobs.respond", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    startJob(c, "Fix CI", { agent: "codex" });
+    const waiting = { ...coding, state: "needs_input", question: "Codex wants to: run npm test", options: ["Allow", "Deny"], permission: { summary: "run npm test" } };
+    job(c, waiting);
+    const el = await card();
+    await waitFor(() => { expect(el).toHaveTextContent("Codex wants to: run npm test"); });
+    fireEvent.click(within(el).getByRole("button", { name: "Allow" }));
+    await waitFor(() => { expect(c.seen("jobs.respond")).toEqual([{ id: "j1", allow: true }]); });
+    fireEvent.click(within(el).getByRole("button", { name: "Deny" }));
+    await waitFor(() => { expect(c.seen("jobs.respond")[1]).toEqual({ id: "j1", allow: false }); });
+    // The permission is the job card's, not a second question card.
+    expect(screen.getAllByText("Codex wants to: run npm test")).toHaveLength(1);
+  });
+});
+
+describe("the status line (S07)", () => {
+  it("shows the bot's line above the composer; the composer's Stop stops the turn, not a job", async () => {
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    ev(c, { kind: "turn_started" });
+    ev(c, { kind: "thinking", text: "hm" });
+    const line = await screen.findByRole("status", { name: "What Forge is doing" });
+    await waitFor(() => { expect(line).toHaveTextContent("Thinking"); });
+    // DESIGN 6.5: the turn's Stop sits beside Send; the line itself has no second Stop.
+    expect(within(line).queryByRole("button")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() => { expect(c.seen("session.cancel")).toEqual([{ session_id: "s_forge" }]); });
+    expect(c.seen("jobs.cancel")).toEqual([]);
+  });
+
+  it("is empty when the bot is idle", async () => {
+    open();
+    await screen.findByRole("log", { name: /Forge/ });
+    const line = await screen.findByRole("status", { name: "What Forge is doing" });
+    expect(line.textContent).toBe("");
+  });
+
+  it("times work from the shared clock and holds Done for 6 s", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 9_000_000 });
+    const { c } = open();
+    await screen.findByRole("log", { name: /Forge/ });
+    job(c, { status: "Reading CI logs" });
+    const line = await screen.findByRole("status", { name: "What Forge is doing" });
+    await waitFor(() => { expect(line).toHaveTextContent("Reading CI logs · 0:00"); });
+    vi.setSystemTime(9_000_000 + 12_000);
+    await waitFor(() => { expect(line).toHaveTextContent("Reading CI logs · 0:12"); });
+    job(c, { state: "done", active: false });
+    ev(c, { kind: "turn_started" });
+    ev(c, { kind: "final" });
+    await waitFor(() => { expect(line).toHaveTextContent("Done"); });
+    vi.setSystemTime(9_000_000 + 12_000 + 5_000);
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(line).toHaveTextContent("Done");
+    vi.setSystemTime(9_000_000 + 12_000 + 6_500);
+    await waitFor(() => { expect(line).not.toHaveTextContent("Done"); });
+  });
+});
+
+describe("one activity line everywhere (S07 DoD)", () => {
+  it("the header, the Team row, the rail and the Now pill show the same words", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 7_000_000 });
+    const c = core({ jobs: [{ id: "j1", session_id: "s_forge", title: "Fix CI", state: "running", status: "Reading CI logs", active: true }] });
+    const { history } = open("/team", c, 1600);
+    const want = "Reading CI logs · 0:00";
+    const side = await waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
+    await waitFor(() => { expect(within(side).getByText(want)).toBeInTheDocument(); });
+    const row = await screen.findByRole("listitem", { name: "Forge" });
+    expect(within(row).getByText(want)).toBeInTheDocument();
+    const pill = screen.getByRole("button", { name: /^Now/ });
+    expect(pill).toHaveTextContent(want);
+    act(() => { void history.push("/team/forge"); });
+    const header = (await screen.findByRole("heading", { level: 1, name: "Forge" })).closest("header") as HTMLElement;
+    await waitFor(() => { expect(header).toHaveTextContent(want); });
+  });
+});

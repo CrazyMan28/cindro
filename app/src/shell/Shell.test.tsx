@@ -308,6 +308,62 @@ describe("the frame on compact (Android and the Dock)", () => {
   });
 });
 
+describe("the Now pill and sheet (S07)", () => {
+  const busy = (c: FakeCore) => {
+    act(() => { c.emit("job.changed", { id: "j1", session_id: "s_exec", title: "Fix CI", state: "running", status: "Reading CI logs", active: true }); });
+  };
+
+  it("shows the one busy bot's line, and turns amber when a bot needs an OK", async () => {
+    const { c } = renderApp();
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    busy(c);
+    const pill = await screen.findByRole("button", { name: /^Now/ });
+    await waitFor(() => { expect(pill).toHaveTextContent(/^Reading CI logs · \d+:\d\d$/); });
+    expect(pill).not.toHaveAttribute("data-needs", "true");
+    act(() => { c.emit("approval.requested", { approval_id: "ap_1", session_id: "s_exec", question: "Delete the build folder?" }); });
+    await waitFor(() => { expect(pill).toHaveAttribute("data-needs", "true"); });
+    expect(pill).toHaveTextContent("Delete the build folder?");
+  });
+
+  it("on a medium window it opens the Now sheet (?now=1) with what's running; Back closes it", async () => {
+    const { c, history } = renderApp("/home", 900);
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    busy(c);
+    fireEvent.click(await screen.findByRole("button", { name: /^Now/ }));
+    const sheet = await screen.findByRole("dialog", { name: "Now" });
+    expect(history.location.search).toContain("now=1");
+    await waitFor(() => { expect(sheet).toHaveTextContent("Fix CI"); });
+    expect(within(sheet).getByRole("heading", { name: "Coming up" })).toBeInTheDocument();
+    act(() => { history.back(); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Now" })).toBeNull(); });
+  });
+
+  it("on a large window it folds the side column to 56 px and back", async () => {
+    const { c } = renderApp("/home", 1600);
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    busy(c);
+    const side = await waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
+    await waitFor(() => { expect(within(side).getByRole("heading", { name: "Now" })).toBeInTheDocument(); });
+    const pill = screen.getByRole("button", { name: /^Now/ });
+    expect(pill).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(pill);
+    await waitFor(() => { expect(side.style.width).toBe("56px"); });
+    expect(within(side).queryByRole("heading", { name: "Now" })).toBeNull();
+    expect(pill).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(pill);
+    await waitFor(() => { expect(within(side).getByRole("heading", { name: "Now" })).toBeInTheDocument(); });
+  });
+
+  it("the rail's Now lists each busy bot's line", async () => {
+    const { c } = renderApp("/home", 1600);
+    await waitFor(() => { expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connected"); });
+    busy(c);
+    const side = await waitFor(() => document.querySelector<HTMLElement>('[data-region="side"]') ?? Promise.reject(new Error("no side")));
+    await waitFor(() => { expect(within(side).getByText(/^Reading CI logs · \d+:\d\d$/)).toBeInTheDocument(); });
+    expect(side).toHaveTextContent("Cindro");
+  });
+});
+
 describe("setup hides the bars", () => {
   it("/setup has no navigation", async () => {
     renderApp("/setup");

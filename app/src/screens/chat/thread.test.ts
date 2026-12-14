@@ -129,3 +129,44 @@ describe("the scroll anchor across Simple and Detailed", () => {
     expect(restoreAnchor(detailed, "s0")).toBe(0);
   });
 });
+
+describe("start_job becomes a job card (S07)", () => {
+  const start = (extra: Record<string, unknown> = {}) => row({ kind: "tool_call", name: "start_job", call_id: "c1", args: { title: "Fix CI", prompt: "go" }, ...extra });
+
+  it("shows in Simple and Detailed as one job item, and never as a raw tool row", () => {
+    reset();
+    const rows = [start()];
+    for (const detail of ["simple", "detailed"] as const) {
+      const items = threadItems(rows, { detail });
+      expect(items.map((i) => i.type)).toEqual(["job"]);
+      const [j] = items;
+      if (j?.type !== "job") return;
+      expect(j).toMatchObject({ callId: "c1", title: "Fix CI", jobId: undefined, failed: false });
+    }
+  });
+
+  it("learns the job id from the result's output", () => {
+    reset();
+    const [j] = threadItems([start(), row({ kind: "tool_result", call_id: "c1", ok: true, output: { job_id: "j9", state: "running" } })], { detail: "simple" });
+    expect(j).toMatchObject({ type: "job", jobId: "j9", failed: false });
+  });
+
+  it("reads a JSON text output too", () => {
+    reset();
+    const [j] = threadItems([start(), row({ kind: "tool_result", call_id: "c1", ok: true, output: JSON.stringify({ job_id: "j7", state: "running" }) })], { detail: "simple" });
+    expect(j).toMatchObject({ type: "job", jobId: "j7" });
+  });
+
+  it("a failed call is a job that did not start", () => {
+    reset();
+    const [j] = threadItems([start(), row({ kind: "tool_result", call_id: "c1", ok: false, output: "no worker" })], { detail: "simple" });
+    expect(j).toMatchObject({ type: "job", jobId: undefined, failed: true });
+  });
+
+  it("other tools stay Detailed-only tool rows", () => {
+    reset();
+    const rows = [row({ kind: "tool_call", name: "shell", call_id: "c2", args: {} })];
+    expect(threadItems(rows, { detail: "simple" })).toEqual([]);
+    expect(threadItems(rows, { detail: "detailed" }).map((i) => i.type)).toEqual(["tool"]);
+  });
+});
