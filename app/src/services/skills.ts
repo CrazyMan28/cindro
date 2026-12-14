@@ -1,8 +1,8 @@
 /**
  * P08: skills and / commands on a bot's page (PLAN P08 build notes). `skills.create` is Core's
  * only save and it overwrites, so a save always sends the skill's own group, description and tags,
- * and a new skill whose name is taken is refused here. Core keeps no skill history, so the app's
- * stand-in is an Undo that saves the previous body back. No skill or command event exists: every
+ * and a new skill whose name is taken (by Core's folder slug) is refused here. Core keeps no skill
+ * history, so the app's stand-in is an Undo that saves the previous skill back. No skill or command event exists: every
  * change reads the lists again.
  */
 import { useQueryClient } from "@tanstack/react-query";
@@ -11,6 +11,7 @@ import { memoryWords as t } from "../copy/strings";
 import type { CommandRow, SkillRow } from "../protocol/contractA/methods/composer";
 import type { SkillPage } from "../protocol/contractA/methods/memory";
 import { CoreError } from "../protocol/contractA/errors";
+import { skillSlug } from "../protocol/contractA/skillSlug";
 import { qk } from "../query/keys";
 import { useCoreQuery } from "./coreQuery";
 import { useServices, useToasts } from "./services";
@@ -56,21 +57,7 @@ export function lineDiff(before: string, after: string): DiffLine[] {
   return out;
 }
 
-/**
- * The folder Core writes a skill to (SkillStore::slug over FrontmatterUtil's slugComponent):
- * letters and digits lower-cased, `-` and `_` kept, spaces and `/` as `-`, the rest dropped, runs
- * of `-` collapsed; nothing usable is "skill". Two names with one slug are one skill to Core.
- */
-export function skillSlug(name: string): string {
-  let out = "";
-  for (const ch of name) {
-    if (/[\p{L}\p{N}]/u.test(ch)) out += ch.toLowerCase();
-    else if (ch === "-" || ch === "_") out += ch;
-    else if (/\s/u.test(ch) || ch === "/") out += "-";
-  }
-  out = out.replace(/-{2,}/g, "-");
-  return out || "skill";
-}
+export { skillSlug };
 
 /** The existing skill Core would overwrite with a skill named `name`, if any. */
 export function takenBy(name: string, names: readonly string[]): string | undefined {
@@ -90,8 +77,12 @@ export function useArchivedSkills(open: boolean): { rows: SkillRow[]; loaded: bo
   return { rows: q.data?.skills ?? [], loaded: q.data !== undefined };
 }
 
-export function useSkillPage(name: string, open: boolean): SkillPage | undefined {
-  return useCoreQuery(qk.skillPage(name), (link) => link.call("skills.get", { name }), { when: open }).data;
+/** A skill's page: read, still reading, or refused (said in the app's words, with a retry). */
+export function useSkillPage(name: string, open: boolean): { page: SkillPage | undefined; error: string | undefined; retry: () => void } {
+  const q = useCoreQuery(qk.skillPage(name), (link) => link.call("skills.get", { name }), { when: open });
+  const { refetch } = q;
+  const retry = useCallback(() => { void refetch(); }, [refetch]);
+  return { page: q.data, error: q.isError && !q.isFetching ? skillRefusal(q.error) : undefined, retry };
 }
 
 export interface SkillDraft {
@@ -131,13 +122,13 @@ export function useSkillActions() {
     if (!link) return Promise.reject(new Error("no link"));
     return link.call("skills.create", { name: d.name, group: d.group, description: d.description, tags: d.tags, body: d.body });
   }, [link]);
-  /** Saves an edit; Undo writes `before` back. */
-  const save = useCallback(async (d: SkillDraft, before: string): Promise<boolean> => {
+  /** Saves an edit; Undo writes the whole skill as it was (`before`) back. */
+  const save = useCallback(async (d: SkillDraft, before: SkillDraft): Promise<boolean> => {
     const ok = await run(() => write(d), d.name);
     if (ok) {
       show(t.skillSaved, {
         label: t.undo,
-        run: () => { void write({ ...d, body: before }).then(() => { reread(d.name); }, () => { show(t.skillFailed); }); },
+        run: () => { void write(before).then(() => { reread(before.name); }, () => { show(t.skillFailed); }); },
       });
     }
     return ok;
@@ -164,8 +155,8 @@ export function useSkillActions() {
 }
 
 /**
- * Use now: Core turns the skill into a message for the chat. It names where the skill lives on
- * Core's computer, which the bot needs and the chat already shows as the person's own words (S05).
+ * Use now: Core turns the skill into a message for the chat. The bot needs all of it (it names the
+ * skill's folder on Core's computer); the chat shows it only as "Used the skill …" (thread.ts).
  */
 export function useSkillNow(send: (text: string) => void): (name: string) => void {
   const { link } = useServices();

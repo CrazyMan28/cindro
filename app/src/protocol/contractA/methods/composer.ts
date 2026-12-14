@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 import { defineMethod } from "../registry";
+import { isCliSkillPath } from "../skillSlug";
 
 const none = z.object({}).loose();
 const named = z.object({ name: z.string(), description: z.string().optional() }).loose();
@@ -31,17 +32,23 @@ export const commandInvoke = defineMethod(
   z.object({ name: z.string(), args: z.string().optional() }).loose(),
   z.object({ prompt: z.string() }).loose(),
 );
-/** A skill without its path on Core's computer: never shown, never saved (P08). */
-export const skillRow = z.object({
-  name: z.string(),
-  group: z.string().default("self"),
-  description: z.string().default(""),
-  tags: z.array(z.string()).default([]),
-  self_authored: z.boolean().default(false),
-  use_count: z.number().default(0),
-  last_used_at: z.number().default(0),
-  pinned: z.boolean().default(false),
-});
+/**
+ * A skill without its path on Core's computer: never shown, never saved (P08). Only whether it is
+ * kept with a CLI's own skills (`cli`: Core can't pin or edit those) is read from the path.
+ */
+export const skillRow = z
+  .object({
+    name: z.string(),
+    group: z.string().default("self"),
+    description: z.string().default(""),
+    tags: z.array(z.string()).default([]),
+    self_authored: z.boolean().default(false),
+    use_count: z.number().default(0),
+    last_used_at: z.number().default(0),
+    pinned: z.boolean().default(false),
+    path: z.string().default(""),
+  })
+  .transform(({ path, ...row }) => ({ ...row, cli: isCliSkillPath(path) }));
 export type SkillRow = z.infer<typeof skillRow>;
 export const skillsList = defineMethod("skills.list", none, z.object({ skills: z.array(skillRow).default([]) }));
 export const skillsListArchived = defineMethod("skills.list_archived", none, z.object({ skills: z.array(skillRow).default([]) }));

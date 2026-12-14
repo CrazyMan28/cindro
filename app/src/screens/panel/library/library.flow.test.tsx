@@ -27,6 +27,12 @@ const SKILL = (name: string, more: Obj = {}): Obj => ({
   use_count: 0, last_used_at: 0, pinned: false, ...more,
 });
 
+/** Core's skills.invoke message (SkillStore::invocationMessage): it names the skill's folder. */
+const invokeMessage = (name: string, args = "") =>
+  `[SKILL INVOKED] The user ran the "${name}" skill. Read it IN FULL below and FOLLOW / APPLY it now as your instructions for this task — actually do what it says (don't just acknowledge it)${args ? ` with args: ${args}` : ""}.\n` +
+  `Purpose: Plans a project\nSkill directory (you may read/run files in it): /home/sam/.local/share/jarvis/skills/builtin/${name}\n\n` +
+  `───── BEGIN SKILL: ${name} ─────\n# Plan\n───── END SKILL ─────`;
+
 interface Opts {
   memories?: Obj[];
   skills?: Obj[];
@@ -115,7 +121,7 @@ function core(opts: Opts = {}) {
   c.handle("skills.pin", (p) => ({ ok: true, pinned: p.pinned }));
   c.handle("skills.unarchive", () => ({ ok: true }));
   c.handle("skills.remove", () => ({ ok: true }));
-  c.handle("skills.invoke", (p) => ({ message: `[SKILL INVOKED] ${String(p.name)} at /home/sam/skills` }));
+  c.handle("skills.invoke", (p) => ({ message: invokeMessage(String(p.name)) }));
   // commands
   c.handle("command.list", () => ({ commands: opts.commands ?? [] }));
   c.handle("command.create", () => ({ ok: true }));
@@ -330,7 +336,7 @@ describe("Skills on the bot page", () => {
     expect(c.seen("skills.get")).toEqual([{ name: "planning" }]);
   });
 
-  it("Edit shows the changes, then saves with its group, description and tags; Undo saves the old body back", async () => {
+  it("Edit shows the changes, then saves with its group, description and tags; Undo saves the old skill back", async () => {
     const { c } = open(core({ skills: [SKILL("planning", { group: "builtin" })] }));
     const skills = await region("Skills");
     fireEvent.click(await within(skills).findByRole("button", { name: /planning/ }));
@@ -338,16 +344,20 @@ describe("Skills on the bot page", () => {
     fireEvent.click(within(skills).getByRole("button", { name: "Edit" }));
     const box = within(skills).getByRole("textbox", { name: "Skill" });
     fireEvent.change(box, { target: { value: "# Plan\n\nThink first.\n\n- step one\n- step three" } });
+    fireEvent.change(within(skills).getByRole("textbox", { name: "What it does" }), { target: { value: "Plans a project in three steps" } });
     fireEvent.click(within(skills).getByRole("button", { name: "See changes" }));
     const changes = within(skills).getByRole("list", { name: "Changes" });
     expect(within(changes).getByText("- step two").closest("li")).toHaveAttribute("data-change", "del");
     expect(within(changes).getByText("- step three").closest("li")).toHaveAttribute("data-change", "add");
     fireEvent.click(within(skills).getByRole("button", { name: "Save" }));
     await waitFor(() => {
-      expect(c.seen("skills.create")).toEqual([{ name: "planning", group: "builtin", description: "Plans a project", tags: ["work"], body: "# Plan\n\nThink first.\n\n- step one\n- step three" }]);
+      expect(c.seen("skills.create")).toEqual([{ name: "planning", group: "builtin", description: "Plans a project in three steps", tags: ["work"], body: "# Plan\n\nThink first.\n\n- step one\n- step three" }]);
     });
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
-    await waitFor(() => { expect(c.seen("skills.create").at(-1)).toMatchObject({ name: "planning", group: "builtin", body: "# Plan\n\nThink first.\n\n- step one\n- step two" }); });
+    // Undo puts the whole skill back: its words and what it does.
+    await waitFor(() => {
+      expect(c.seen("skills.create").at(-1)).toEqual({ name: "planning", group: "builtin", description: "Plans a project", tags: ["work"], body: "# Plan\n\nThink first.\n\n- step one\n- step two" });
+    });
   });
 
   it("Keep pins a skill so Cindro never tidies it away (skills.pin)", async () => {
@@ -358,13 +368,54 @@ describe("Skills on the bot page", () => {
     await waitFor(() => { expect(c.seen("skills.pin")).toEqual([{ name: "planning", pinned: true }]); });
   });
 
-  it("Use now runs it in this bot's chat", async () => {
+  it("Use now runs it in this bot's chat, which shows it as the skill used, never its folder", async () => {
     const { c } = open(core({ skills: [SKILL("planning")] }));
+    c.handle("session.send", () => c.defer());
     const skills = await region("Skills");
     fireEvent.click(await within(skills).findByRole("button", { name: /planning/ }));
     fireEvent.click(await within(skills).findByRole("button", { name: "Use now" }));
     await waitFor(() => { expect(c.seen("skills.invoke")).toEqual([{ name: "planning" }]); });
-    await waitFor(() => { expect(c.seen("session.send").at(-1)).toMatchObject({ session_id: "s_forge" }); });
+    await waitFor(() => { expect(c.seen("session.send").at(-1)).toMatchObject({ session_id: "s_forge", text: invokeMessage("planning") }); });
+    const log = await screen.findByRole("log", { name: /Forge/ });
+    expect(await within(log).findByText("Used the skill planning")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("/home/");
+    expect(document.body.textContent).not.toContain("SKILL INVOKED");
+    act(() => { c.settle("session.send", { ok: true }); });
+    act(() => { c.emit("session.event", { session_id: "s_forge", seq: 900, ts: 900_000, ev: { kind: "message", role: "user", text: invokeMessage("planning", "the launch") } }); });
+    expect(await within(log).findByText("Used the skill planning: the launch")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("/home/");
+  });
+
+  it("a skill that can't be read says so, with Try again", async () => {
+    const c = core({ skills: [SKILL("planning")] });
+    c.handle("skills.get", () => ({ error: { code: "no_skill", message: "no skill at /home/sam/x" } }));
+    open(c);
+    const skills = await region("Skills");
+    fireEvent.click(await within(skills).findByRole("button", { name: /planning/ }));
+    expect(await within(skills).findByText("That skill isn't there any more.")).toBeInTheDocument();
+    c.handle("skills.get", () => ({ frontmatter: { name: "planning", description: "", tags: [], group: "self", self_authored: true }, body: "# Plan" }));
+    fireEvent.click(within(skills).getByRole("button", { name: "Try again" }));
+    expect(await within(skills).findByRole("article", { name: "planning" })).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("/home/sam");
+  });
+
+  it("Edit warns when a save can't keep the skill as it is (settings Cindro can't edit, or a skill kept elsewhere)", async () => {
+    const c = core({ skills: [SKILL("review", { path: "/home/sam/.claude/skills/review/SKILL.md", self_authored: false })] });
+    c.handle("skills.get", () => ({
+      frontmatter: { name: "review", description: "Reviews code", tags: [], group: "self", self_authored: false, "allowed-tools": "Bash" },
+      body: "# Review",
+      path: "/home/sam/.claude/skills/review/SKILL.md",
+    }));
+    open(c);
+    const skills = await region("Skills");
+    fireEvent.click(await within(skills).findByRole("button", { name: /review/ }));
+    await within(skills).findByRole("article", { name: "review" });
+    // Core can't pin a skill kept with another app's skills.
+    expect(within(skills).queryByRole("switch", { name: "Keep" })).toBeNull();
+    fireEvent.click(within(skills).getByRole("button", { name: "Edit" }));
+    expect(within(skills).getByText("Saving here drops some of its settings that Cindro can't edit.")).toBeInTheDocument();
+    expect(within(skills).getByText("This skill is kept outside Cindro's own skills. Saving makes Cindro's own copy; the original stays as it is.")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(".claude");
   });
 
   it("Delete confirms, then removes it for good", async () => {

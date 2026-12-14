@@ -3,7 +3,7 @@ import { pages } from "../../copy/strings";
 import { CopyButton } from "../../ui/CopyButton";
 import * as s from "./chat.css";
 import type { Bubble } from "../../services/composer";
-import type { MessageItem } from "./thread";
+import { usedSkillWords, type MessageItem } from "./thread";
 
 /** One message: the bubble, Copy (always the full text) and the cap notice past 12k. */
 export function Message({ item, botName }: { item: MessageItem; botName: string }) {
@@ -36,7 +36,7 @@ export function PendingBubble({ bubble }: { bubble: Bubble }) {
   const note = bubble.status === "failed" ? t.failed(bubble.why ?? "") : bubble.status === "waiting" ? t.waiting : bubble.status === "queued" ? t.queued : t.sending;
   return (
     <article className={s.msg} data-role="user" data-status={bubble.status} aria-label={pages.chat.you} aria-busy={bubble.status !== "failed"}>
-      <m.div layoutId={`reply:${bubble.text}`} className={s.bubble} data-pending={bubble.status}>{bubble.text}</m.div>
+      <m.div layoutId={`reply:${bubble.text}`} className={s.bubble} data-pending={bubble.status}>{usedSkillWords(bubble.text) ?? bubble.text}</m.div>
       <div className={s.msgFoot}>
         <span className={bubble.status === "failed" ? s.noteBad : s.note} role={bubble.status === "failed" ? "alert" : undefined}>{note}</span>
         {bubble.status === "failed" && (

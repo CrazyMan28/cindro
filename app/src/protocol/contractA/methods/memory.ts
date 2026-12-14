@@ -9,6 +9,7 @@
  */
 import { z } from "zod";
 import { defineMethod } from "../registry";
+import { saveMakesCopy } from "../skillSlug";
 import { memoryRow } from "./panel";
 
 const none = z.object({}).loose();
@@ -112,10 +113,27 @@ export const memoryTimeline = defineMethod(
 
 // ------------------------------------------------------------------ skills
 
-export const skillPage = z.object({
-  frontmatter: z.object({ description: z.string().default(""), tags: z.array(z.string()).default([]), group: z.string().default("self") }),
-  body: z.string().default(""),
-});
+/** The frontmatter keys `skills.create` can write back; any other key is lost on a save (Core gap). */
+const SAVED_KEYS = new Set(["name", "description", "tags", "group", "self_authored"]);
+/**
+ * A skill's page without its path. What a save would lose is read here and kept as two flags:
+ * `extra` (frontmatter keys `skills.create` drops) and `copies` (a save writes elsewhere: a CLI
+ * skill, or folders that aren't the skill's slug, so it makes a second skill).
+ */
+export const skillPage = z
+  .object({
+    frontmatter: z
+      .object({ name: z.string().default(""), description: z.string().default(""), tags: z.array(z.string()).default([]), group: z.string().default("self") })
+      .loose(),
+    body: z.string().default(""),
+    path: z.string().default(""),
+  })
+  .transform(({ frontmatter, body, path }) => ({
+    frontmatter: { description: frontmatter.description, tags: frontmatter.tags, group: frontmatter.group },
+    body,
+    extra: Object.keys(frontmatter).some((k) => !SAVED_KEYS.has(k)),
+    copies: saveMakesCopy(path, frontmatter.name, frontmatter.group),
+  }));
 export type SkillPage = z.infer<typeof skillPage>;
 export const skillsGet = defineMethod("skills.get", z.object({ name: z.string() }), skillPage);
 /** The only save: it overwrites, so a save sends the skill's group, description and tags. Never `scripts`. */

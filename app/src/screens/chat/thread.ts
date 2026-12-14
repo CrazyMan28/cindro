@@ -10,6 +10,19 @@ export type { Row };
 
 /** Characters a message shows on screen; Copy still copies all of it (P.copy-button). */
 export const MAX_SHOWN = 12_000;
+
+const SKILL_INVOKED = /^\[SKILL INVOKED\] The user ran the "([^"\n]*)" skill\./;
+/**
+ * Core's `skills.invoke` message, sent as the person's words (Use now, /skill). It holds the
+ * skill's folder on Core's computer and its whole text, so the chat shows only which skill ran.
+ */
+export function usedSkillWords(text: string): string | undefined {
+  const m = SKILL_INVOKED.exec(text);
+  if (!m) return undefined;
+  const first = text.split("\n", 1)[0] ?? "";
+  const args = / with args: (.*)\.$/.exec(first)?.[1]?.trim() ?? "";
+  return pages.chat.usedSkill(m[1] ?? "", args);
+}
 /** Rows per history page, and the cap on each long field Core sends in a compact page. */
 export const PAGE = 60;
 export const MAX_FIELD_CHARS = 16_000;
@@ -172,7 +185,8 @@ export function allItems(rows: readonly Row[]): Item[] {
       case "message": {
         const role = str(ev.role) ?? "";
         if (role !== "user" && role !== "assistant") break;
-        const full = role === "assistant" ? stripCardLines(str(ev.text) ?? "") : (str(ev.text) ?? "");
+        const said = str(ev.text) ?? "";
+        const full = role === "assistant" ? stripCardLines(said) : (usedSkillWords(said) ?? said);
         if (role === "assistant" && !full && str(ev.text)) break;
         items.push({
           type: "message", key, seq: r.seq, role, full, ts: r.ts,

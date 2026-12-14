@@ -16,6 +16,16 @@ describe("threadItems", () => {
     expect(items.map((i) => (i.type === "message" ? `${i.role}:${i.text}` : i.type))).toEqual(["user:hi", "assistant:hello"]);
   });
 
+  it("a skill run (Core's [SKILL INVOKED] message) shows only which skill ran, on screen and for Copy", () => {
+    reset();
+    const said = '[SKILL INVOKED] The user ran the "standup" skill. Read it IN FULL below and FOLLOW / APPLY it now (don\'t just acknowledge it) with args: for Monday.\nSkill directory (you may read/run files in it): /home/sam/skills/self/standup\n\n───── BEGIN SKILL: standup ─────\nx\n───── END SKILL ─────';
+    const [m] = threadItems([row({ kind: "message", role: "user", text: said })], { detail: "detailed" });
+    expect(m?.type === "message" && [m.text, m.full]).toEqual(["Used the skill standup: for Monday", "Used the skill standup: for Monday"]);
+    // A bot quoting those words is left as it is.
+    const [b] = threadItems([row({ kind: "message", role: "assistant", text: "[SKILL INVOKED] The user ran the \"x\" skill." })], { detail: "simple" });
+    expect(b?.type === "message" && b.text).toContain("[SKILL INVOKED]");
+  });
+
   it("hides aside text in Simple and shows it in Detailed", () => {
     reset();
     const rows = [row({ kind: "message", role: "assistant", text: "note to self", aside: true }), row({ kind: "message", role: "assistant", text: "Done." })];

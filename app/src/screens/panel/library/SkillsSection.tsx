@@ -10,6 +10,7 @@ import { useId, useState } from "react";
 import { memoryWords as w, panel as p } from "../../../copy/strings";
 import { motion } from "../../../design/motion";
 import type { SkillRow } from "../../../protocol/contractA/methods/composer";
+import type { SkillPage } from "../../../protocol/contractA/methods/memory";
 import { useChatSession } from "../../../services/chat";
 import { setDraft, useSendMessage } from "../../../services/composer";
 import { lineDiff, useArchivedSkills, useSkillActions, useSkillNow, useSkillPage, useSkills } from "../../../services/skills";
@@ -34,7 +35,8 @@ function Changes({ before, after }: { before: string; after: string }) {
   );
 }
 
-function EditSkill({ skill, body, description, tags, group, onDone }: { skill: string; body: string; description: string; tags: string[]; group: string; onDone: () => void }) {
+function EditSkill({ skill, page, onDone }: { skill: string; page: SkillPage; onDone: () => void }) {
+  const { body, frontmatter: { description, tags, group } } = page;
   const [text, setText] = useState(body);
   const [what, setWhat] = useState(description);
   const [showing, setShowing] = useState(false);
@@ -45,9 +47,12 @@ function EditSkill({ skill, body, description, tags, group, onDone }: { skill: s
       onSubmit={(e) => {
         e.preventDefault();
         if (act.busy) return;
-        void act.save({ name: skill, group, description: what, tags, body: text }, body).then((ok) => { if (ok) onDone(); });
+        const before = { name: skill, group, description, tags, body };
+        void act.save({ ...before, description: what, body: text }, before).then((ok) => { if (ok) onDone(); });
       }}
     >
+      {page.extra && <p className={l.warn}>{w.dropsSettings}</p>}
+      {page.copies && <p className={l.warn}>{w.makesCopy}</p>}
       <input className={s.field} aria-label={w.whatItDoes} placeholder={w.whatItDoes} value={what} onChange={(e) => { setWhat(e.target.value); }} />
       <textarea className={`${s.area} ${l.mono}`} aria-label={w.skillField} rows={8} value={text} onChange={(e) => { setText(e.target.value); setShowing(false); }} />
       {showing && <Changes before={body} after={text} />}
@@ -62,20 +67,29 @@ function EditSkill({ skill, body, description, tags, group, onDone }: { skill: s
 }
 
 function OpenSkill({ k, botId }: { k: SkillRow; botId: string }) {
-  const page = useSkillPage(k.name, true);
+  const { page, error, retry } = useSkillPage(k.name, true);
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const act = useSkillActions();
   const sid = useChatSession(botId, undefined);
   const send = useSendMessage(sid, -1, false);
   const runNow = useSkillNow(send);
   const keepId = useId();
-  if (!page) return <div className={l.openCard}><p className={l.meta}>{w.loading}</p></div>;
-  if (mode === "edit") {
-    return <EditSkill skill={k.name} body={page.body} description={page.frontmatter.description} tags={page.frontmatter.tags} group={page.frontmatter.group} onDone={() => { setMode("view"); }} />;
+  if (error) {
+    return (
+      <div className={l.openCard}>
+        <p className={l.refusal} role="alert">{error}</p>
+        <div className={l.actions}>
+          <button type="button" className={s.small} onClick={retry}>{w.tryAgain}</button>
+        </div>
+      </div>
+    );
   }
+  if (!page) return <div className={l.openCard}><p className={l.meta}>{w.loading}</p></div>;
+  if (mode === "edit") return <EditSkill skill={k.name} page={page} onDone={() => { setMode("view"); }} />;
   return (
     <div className={l.openCard}>
       <Markdown source={page.body} className={l.page} label={k.name} />
+      {!k.cli && (<>
       <span className={ui.toggleRow}>
         <button
           type="button"
@@ -90,6 +104,7 @@ function OpenSkill({ k, botId }: { k: SkillRow; botId: string }) {
         <span id={keepId} className={ui.toggleLabel}>{w.keep}</span>
       </span>
       <p id={`${keepId}-hint`} className={l.hint}>{w.keepHint}</p>
+      </>)}
       <div className={l.actions}>
         <button type="button" className={s.primary} onClick={() => { runNow(k.name); }}>{w.useNow}</button>
         <button type="button" className={s.small} onClick={() => { setMode("edit"); }}>{w.edit}</button>

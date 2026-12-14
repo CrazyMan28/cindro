@@ -47,6 +47,8 @@ export const danger = style({
   fontWeight: vars.type.chip.weight,
   cursor: "pointer",
 });
+/** What a save can't keep: said before saving, never as an error. */
+export const warn = style({ margin: 0, color: vars.color.amberText, fontSize: vars.type.small.size });
 export const refusal = style({ margin: 0, color: vars.color.redText, fontSize: vars.type.small.size });
 export const hint = style({ margin: 0, color: vars.color.mut, fontSize: vars.type.chip.size });
 export const versions = style({ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: vars.space.s2 });

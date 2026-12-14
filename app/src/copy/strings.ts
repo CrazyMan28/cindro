@@ -223,6 +223,8 @@ export const pages = {
     sendFailed: "Couldn't send that. It's waiting to go.",
     saveFailed: "Couldn't get that file.",
     cut: "Showing the first 12,000 characters. Copy gets all of it.",
+    /** A skill run in the chat (Use now or /skill): Core's message names its folder, so it is never shown. */
+    usedSkill: (name: string, args: string) => (args ? `Used the skill ${name}: ${args}` : `Used the skill ${name}`),
     you: "You",
     detailed: "Detailed",
     replies: "Suggested replies",
@@ -1906,6 +1908,9 @@ export const memoryWords = {
   } as Readonly<Record<string, string>>,
   skillFailed: "Cindro Core couldn't do that. Try again.",
   loading: "Getting it…",
+  tryAgain: "Try again",
+  dropsSettings: "Saving here drops some of its settings that Cindro can't edit.",
+  makesCopy: "This skill is kept outside Cindro's own skills. Saving makes Cindro's own copy; the original stays as it is.",
   // / commands
   commands: "/ commands",
   commandsEmpty: "No / commands of your own yet",
