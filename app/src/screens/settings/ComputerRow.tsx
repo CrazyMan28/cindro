@@ -7,7 +7,7 @@
 import { useState } from "react";
 import { cards, settings as copy, ui } from "../../copy/strings";
 import { useServices } from "../../services/services";
-import { type ComputerNote, useComputerToggle } from "../../services/settings";
+import { type ComputerNote, useComputerToggle, useNoCore } from "../../services/settings";
 import { Button } from "../../ui/Button";
 import { usePinPair } from "../../ui/pinPair";
 import { SecureField } from "../../ui/SecureField";
@@ -53,12 +53,19 @@ export function ComputerRow() {
   const t = useComputerToggle();
   const { link } = useServices();
   const [pinOpen, setPinOpen] = useState(false);
+  const noCore = useNoCore();
   const note = t.note;
   const tone = note?.kind === "refused" ? note.tone : note ? TONE[note.kind] : undefined;
   return (
     <li className={`${s.rowItem} ${s.toggleItem}`} data-row="computer">
       {t.value ? (
         <Toggle3 label={copy.computerToggle} value={t.value} busy={t.busy} waiting={link?.role === "phone" ? ui.waitingForFingerprint : ui.waitingForPhone} onChange={t.set} />
+      ) : noCore ? (
+        // Core never said: no switch to press, and no skeleton promising it will.
+        <span className={s.rowText}>
+          <span>{copy.computerToggle}</span>
+          <span className={s.rowLine}>{copy.notConnected}</span>
+        </span>
       ) : (
         <span className={s.switchWait} aria-hidden="true">
           <span className={s.switchWaitTrack} />

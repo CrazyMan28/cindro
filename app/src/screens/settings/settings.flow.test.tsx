@@ -132,6 +132,22 @@ describe("the four tiles", () => {
   });
 });
 
+describe("with no Core at all", () => {
+  // U-M12: no link is not loading; the sheet says so and offers Connect, never a forever skeleton.
+  it("the tiles say Not connected, the panel offers Connect, and the switch is not a skeleton", async () => {
+    setWidth(1280);
+    const history = createMemoryHistory({ initialEntries: ["/home?sheet=safety"] });
+    render(<App link={null} history={history} />);
+    const d = await sheet();
+    await waitFor(() => { expect(within(d).getByRole("button", { name: /^Safety/ })).toHaveAccessibleName(/Not connected/); });
+    const safety = await within(d).findByRole("region", { name: "Safety" });
+    expect(within(safety).getByText("cindro-core isn't reachable")).toBeInTheDocument();
+    expect(within(safety).getByText("Not connected")).toBeInTheDocument();
+    fireEvent.click(within(safety).getByRole("button", { name: "Connect" }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/connect"); });
+  });
+});
+
 describe("rows", () => {
   // BRIEF §5: a row is not a bare word. It names itself, says Core's state or what it is, and says
   // where pressing it goes.

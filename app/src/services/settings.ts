@@ -57,7 +57,7 @@ export function useTileSummaries(): Record<Sheet, Summary | undefined> {
   const onboarding = useOnboarding();
   const computer = useComputerToggle().value;
   const version = useCoreVersion().version;
-  const offline = useReadiness() === "offline";
+  const offline = useNoCore();
   const objectives = onboarding?.objectives;
   const youOpen = openSteps(objectives, "you");
   const connectedOpen = openSteps(objectives, "connected");
@@ -76,6 +76,12 @@ export function useTileSummaries(): Record<Sheet, Summary | undefined> {
     safety: safety ?? (offline ? OFFLINE : undefined),
     about: about ?? (offline ? OFFLINE : undefined),
   };
+}
+
+/** Whether Core can't be reached: no link at all, or one that is down. */
+export function useNoCore(): boolean {
+  const readiness = useReadiness();
+  return readiness === "none" || readiness === "offline";
 }
 
 /** Whether a row's onboarding step is still open (Core's objectives); undefined until Core says. */

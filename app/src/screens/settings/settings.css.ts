@@ -113,6 +113,28 @@ export const rows = style({
   overflow: "hidden",
 });
 
+/**
+ * Connected's items as small tiles (BRIEF §3): each its own paper, terracotta-edged while its
+ * setup step is open.
+ */
+export const rowTiles = style({
+  listStyle: "none",
+  margin: 0,
+  padding: 0,
+  display: "grid",
+  gridTemplateColumns: "1fr 1fr",
+  gap: vars.space.s3,
+});
+
+export const rowTileItem = style({
+  display: "flex",
+  borderRadius: vars.radius.tile,
+  border: `${vars.size.hairline} solid ${vars.elevation.e1.border}`,
+  background: vars.elevation.e1.bg,
+  overflow: "hidden",
+  selectors: { "&:has([data-tone='needs'])": { borderColor: vars.color.terra } },
+});
+
 export const rowItem = style({
   selectors: { "& + &": { borderTop: `${vars.size.hairline} solid ${vars.color.line}` } },
 });
