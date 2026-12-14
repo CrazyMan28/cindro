@@ -39,7 +39,7 @@ describe("P02 review fixes against a live jarvisd", () => {
 
   it("an order edited with its whole stored body keeps label, mode, agent, trusted logins and runs a day", async () => {
     const made = await link().call("proactive.orders.put", { title: "Fix ready", kind: "ready_issue", repo: "me/app", instructions: "Fix it.", every_min: 60, label: "agent-ready", mode: "plan", agent: "claude_code", trusted_logins: ["alice"], max_per_day: 1 });
-    const id = String(made.id);
+    const id = made.id;
     const stored = (await link().call("proactive.orders.list", {})).orders.find((o) => o.id === id);
     if (!stored) throw new Error("order not listed");
     await link().call("proactive.orders.put", { ...keptOrder(stored), id, title: "Fix ready issues" });

@@ -200,6 +200,7 @@ export const tokens = {
   "wakeGlow": 320,
   "facePin": 56,
   "facePanel": 80,
+  "faceStudio": 120,
   "computerThumb": 320,
   "facePinDock": 44,
   "faceRow": 32,
@@ -388,6 +389,7 @@ export const tokens = {
   "doneHold": 6000,
   "undoHold": 6000,
   "copied": 1500,
+  "seeIt": 2000,
   "shimmer": 1600,
   "pressScale": 0.97,
   "approveSquish": 0.96,
@@ -420,6 +422,7 @@ export const tokens = {
   "doneHold",
   "undoHold",
   "copied",
+  "seeIt",
   "shimmer"
  ],
  "springs": {

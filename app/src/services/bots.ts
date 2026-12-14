@@ -26,6 +26,22 @@ export function useBotRows(): BotRow[] | undefined {
   return useMemo(() => (q.data ? botRows(q.data.bots) : undefined), [q.data]);
 }
 
+/** Names seen on this connection's cache: a bot that just left keeps its name on screen, never its id. */
+const seenNames = new WeakMap<object, Map<string, string>>();
+
+/** A bot's name; "" until Core has said (a header waits for it rather than show the id). */
+export function useBotName(botId: string): string {
+  const client = useQueryClient();
+  const name = useBotRows()?.find((r) => r.id === botId)?.name;
+  useEffect(() => {
+    if (!name) return;
+    const seen = seenNames.get(client) ?? new Map<string, string>();
+    seen.set(botId, name);
+    seenNames.set(client, seen);
+  }, [client, botId, name]);
+  return name ?? seenNames.get(client)?.get(botId) ?? "";
+}
+
 /** The pinned bot ids, in order (`ui.prefs.pins`). */
 export function usePins(): string[] {
   const q = useCoreQuery(qk.prefs(), (link) => link.call("ui.prefs.get", {}));

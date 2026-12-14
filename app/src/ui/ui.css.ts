@@ -188,6 +188,12 @@ export const toggle = style({
       boxShadow: `inset 0 0 0 ${vars.size.hairline} ${vars.semantic.needsYou}`,
       cursor: "progress",
     },
+    // A 44 px hit row round the 28 px track (WCAG 2.5.5 / DESIGN targets).
+    "&::before": {
+      content: "",
+      position: "absolute",
+      inset: `calc((${vars.size.control} - ${vars.size.toggleH}) / -2) 0`,
+    },
     "&::after": {
       content: "",
       position: "absolute",

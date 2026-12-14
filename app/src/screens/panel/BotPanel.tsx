@@ -11,7 +11,7 @@ import { growFrom as GROW, motion } from "../../design/motion";
 import { tokens } from "../../design/tokens";
 import { Face, type FaceHandle } from "../../face/Face";
 import { clientFaceState } from "../../face/faceState";
-import { useActivityLine, useBotRows, usePinSaver, usePins } from "../../services/bots";
+import { useActivityLine, useBotName, useBotRows, usePinSaver, usePins } from "../../services/bots";
 import { useChatSession, useSession } from "../../services/chat";
 import { usePanel } from "../../services/panel";
 import { useConnection, useToasts } from "../../services/services";
@@ -120,7 +120,7 @@ export function PanelTabs({ botId, name, kept }: { botId: string; name: string; 
 
 /** The side slot on a bot's page. */
 export function BotPanel({ botId, kept }: { botId: string; kept?: Map<string, Tab> }) {
-  const name = useBotRows()?.find((r) => r.id === botId)?.name ?? botId;
+  const name = useBotName(botId);
   return (
     <section className={s.panel} aria-label={t.label(name)}>
       <Head botId={botId} name={name} />
@@ -142,7 +142,7 @@ function Sheet({ botId, compact, onClose }: { botId: string; compact: boolean; o
   const ref = useRef<HTMLDivElement>(null);
   const from = useRef<HTMLElement>(null);
   const [full, setFull] = useState(false);
-  const name = useBotRows()?.find((r) => r.id === botId)?.name ?? botId;
+  const name = useBotName(botId);
   const onKeyDown = useDialog({ ref, from, onClose, initial: () => ref.current?.querySelector<HTMLElement>("[role='tab'][aria-selected='true']") ?? null });
   return (
     <>

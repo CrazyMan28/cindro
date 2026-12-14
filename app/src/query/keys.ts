@@ -20,6 +20,8 @@ export const qk = {
   brains: () => ["models", "list"] as const,
   /** What each model can do (`models.capabilities`): the "can't see images" hint (S05). */
   capabilities: () => ["models", "capabilities"] as const,
+  /** One brain's models (`model.list {brain}`), for a Brain's model list (P02); under `models`. */
+  modelsFor: (brain: string) => ["models", "list", brain] as const,
   /** Custom commands (`command.list`) for the / menu (S05). */
   commands: () => ["commands"] as const,
   /** Skills (`skills.list`) for the / menu (S05). */

@@ -1,175 +1,210 @@
 /**
  * Brain (P02): what the bot thinks with. Core has one Brain per bot (`agent:<id>`), and Work and
- * Phone are shared by every bot, so the tabs say so. Save, Use default and Test show Core's words;
- * a change Core holds waits for your OK.
+ * Phone are shared by every bot, so the tabs say so. Save keeps the rest of the profile (its
+ * fallback, limits and sign-in), says what it changed with Undo, and a change Core holds waits
+ * for your OK. Each tab keeps its half-made change while you look at another.
  */
-import { useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, useId, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { howItWorks as copy } from "../../../copy/strings";
 import type { BrainProfile } from "../../../protocol/contractA/methods/howitworks";
-import { qk } from "../../../query/keys";
-import { type BotFacts, type Brains, isHeld, useBrainLine, useBrains, useBrainTest, useCaller } from "../../../services/howitworks";
+import { type BotFacts, type Brains, serviceWords, useBrainLine, useBrains, useBrainTest, useModels, useRefetchBrains, useSaveBrain } from "../../../services/howitworks";
 import { Skeleton } from "../../../ui/Skeleton";
 import * as p from "../panel.css";
 import * as s from "./howitworks.css";
-import { Part } from "./Part";
+import { escCloses, useFold } from "./fold";
+import { HeldNote, Part, Refusal, Unfold } from "./Part";
 
 const ROLES = ["chat", "work", "phone"] as const;
 type Role = (typeof ROLES)[number];
 
-const service = (id: string) => copy.brain.services[id] ?? id;
-
 export function BrainPart({ bot }: { bot: BotFacts }) {
-  const [open, setOpen] = useState(false);
+  const fold = useFold();
   const line = useBrainLine(bot.id);
   return (
     <Part title={copy.parts.brain}>
-      <p className={s.summary}>{line.own ? copy.brain.own(line.model, service(line.provider)) : copy.brain.byDefault(line.model)}</p>
-      {open ? (
-        <Editor bot={bot} line={line} onDone={() => { setOpen(false); }} />
-      ) : (
-        <div className={s.buttons}>
-          <button type="button" className={p.small} aria-expanded={false} onClick={() => { setOpen(true); }}>
-            {copy.brain.change}
-          </button>
-        </div>
-      )}
+      <p className={s.summary}>{line.own ? copy.brain.own(line.model, serviceWords(line.provider)) : copy.brain.byDefault(line.model)}</p>
+      <div className={s.buttons}>
+        <button id={fold.id} type="button" className={p.small} aria-expanded={fold.open} onClick={fold.toggle}>
+          {copy.brain.change}
+        </button>
+      </div>
+      {fold.open && <Editor bot={bot} line={line} onDone={fold.close} />}
     </Part>
   );
 }
 
 function Editor({ bot, line, onDone }: { bot: BotFacts; line: ReturnType<typeof useBrainLine>; onDone: () => void }) {
   const brains = useBrains();
-  const client = useQueryClient();
+  const refetch = useRefetchBrains();
   const [role, setRole] = useState<Role>("chat");
   const id = useId();
   const refs = useRef(new Map<Role, HTMLButtonElement>());
+  // Opening moves the focus to the chosen tab.
+  useEffect(() => { refs.current.get("chat")?.focus(); }, []);
   const onKey = (e: KeyboardEvent) => {
     const i = ROLES.indexOf(role);
-    const next = e.key === "ArrowRight" ? ROLES[(i + 1) % ROLES.length] : e.key === "ArrowLeft" ? ROLES[(i + ROLES.length - 1) % ROLES.length] : undefined;
+    const next =
+      e.key === "ArrowRight" ? ROLES[(i + 1) % ROLES.length] : e.key === "ArrowLeft" ? ROLES[(i + ROLES.length - 1) % ROLES.length] : e.key === "Home" ? ROLES[0] : e.key === "End" ? ROLES[ROLES.length - 1] : undefined;
     if (!next) return;
     e.preventDefault();
     setRole(next);
     refs.current.get(next)?.focus();
   };
-  const key = role === "chat" ? `agent:${bot.id}` : role === "work" ? "worker.default" : "phone";
-  const own = brains?.profiles.find((x) => x.role_key === key);
-  // Chat starts from what the bot thinks with now; Work and Phone from their shared Brain.
-  const start: BrainProfile = own ?? { role_key: key, provider: role === "chat" ? line.provider : (brains?.providers[0] ?? ""), model: role === "chat" ? line.model : "", effort: "", fallback: [] };
+  const keyOf = (r: Role) => (r === "chat" ? `agent:${bot.id}` : r === "work" ? "worker.default" : "phone");
   return (
-    <div className={s.editor}>
-      <div role="tablist" aria-label={copy.brain.tabs(bot.name)} className={p.tabs} onKeyDown={onKey}>
-        {ROLES.map((r) => (
-          <button
-            key={r}
-            ref={(el) => { if (el) refs.current.set(r, el); else refs.current.delete(r); }}
-            type="button"
-            role="tab"
-            id={`${id}-${r}`}
-            aria-selected={role === r}
-            aria-controls={`${id}-panel`}
-            tabIndex={role === r ? 0 : -1}
-            className={p.tab}
-            onClick={() => { setRole(r); }}
-          >
-            {copy.brain.roles[r]}
+    <Unfold>
+      <div className={s.editor} onKeyDown={escCloses(onDone)}>
+        <div role="tablist" aria-label={copy.brain.tabs(bot.name)} className={p.tabs} onKeyDown={onKey}>
+          {ROLES.map((r) => (
+            <button
+              key={r}
+              ref={(el) => { if (el) refs.current.set(r, el); else refs.current.delete(r); }}
+              type="button"
+              role="tab"
+              id={`${id}-${r}`}
+              aria-selected={role === r}
+              aria-controls={`${id}-${r}-panel`}
+              tabIndex={role === r ? 0 : -1}
+              className={p.tab}
+              onClick={() => { setRole(r); }}
+            >
+              {copy.brain.roles[r]}
+            </button>
+          ))}
+        </div>
+        {ROLES.map((r) => {
+          const key = keyOf(r);
+          const own = brains?.profiles.find((x) => x.role_key === key);
+          // Chat starts from what the bot thinks with now; Work and Phone from their shared Brain,
+          // or from nothing: Core's own default isn't a service the app can name.
+          const startProvider = r === "chat" && brains?.providers.includes(line.provider) ? line.provider : "";
+          const start = own ?? { role_key: key, provider: startProvider, model: r === "chat" ? line.model : "", effort: "", fallback: [] };
+          return (
+            <div key={r} role="tabpanel" id={`${id}-${r}-panel`} aria-labelledby={`${id}-${r}`} hidden={role !== r} className={s.editor}>
+              <p className={s.hint}>{copy.brain.roleHint[r]}</p>
+              {r !== "chat" && <p className={s.note}>{copy.brain.shared}</p>}
+              {brains ? (
+                <RoleForm brains={brains} start={start} own={own} roleName={copy.brain.roles[r]} />
+              ) : (
+                <Skeleton loading onRetry={refetch}>
+                  {null}
+                </Skeleton>
+              )}
+            </div>
+          );
+        })}
+        <div className={s.buttons}>
+          <button type="button" className={p.small} onClick={onDone}>
+            {copy.close}
           </button>
-        ))}
+        </div>
       </div>
-      <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${role}`} className={s.editor}>
-        <p className={s.hint}>{copy.brain.roleHint[role]}</p>
-        {role !== "chat" && <p className={s.note}>{copy.brain.shared}</p>}
-        {brains ? <RoleForm key={`${key}:${own?.provider ?? ""}:${own?.model ?? ""}`} brains={brains} start={start} hasOwn={own !== undefined} roleName={copy.brain.roles[role]} /> : <Skeleton loading onRetry={() => { void client.invalidateQueries({ queryKey: qk.profileList() }); }}>{null}</Skeleton>}
-      </div>
-      <div className={s.buttons}>
-        <button type="button" className={p.small} onClick={onDone}>
-          {copy.brain.close}
-        </button>
-      </div>
-    </div>
+    </Unfold>
   );
 }
 
-function RoleForm({ brains, start, hasOwn, roleName }: { brains: Brains; start: BrainProfile; hasOwn: boolean; roleName: string }) {
-  const [provider, setProvider] = useState(start.provider);
-  const [model, setModel] = useState(start.model);
-  const [effort, setEffort] = useState(start.effort);
-  const [saved, setSaved] = useState(false);
-  const call = useCaller();
-  const client = useQueryClient();
+type Edit = { provider?: string; model?: string; effort?: string };
+
+function RoleForm({ brains, start, own, roleName }: { brains: Brains; start: BrainProfile; own: BrainProfile | undefined; roleName: string }) {
+  // Only what you changed is held here: the rest follows Core, so a change elsewhere shows.
+  const [edits, setEdits] = useState<Edit>({});
+  const brain = useSaveBrain(roleName);
   const tester = useBrainTest();
+  const listId = useId();
+  const provider = edits.provider ?? start.provider;
+  const model = edits.model ?? start.model;
+  const effort = edits.effort ?? start.effort;
+  const models = useModels(provider);
   const efforts = brains.efforts[provider] ?? [];
-  const pickProvider = (next: string) => {
-    setProvider(next);
-    if (!(brains.efforts[next] ?? []).includes(effort)) setEffort("");
+  const change = (next: Edit) => {
+    setEdits((e) => ({ ...e, ...next }));
+    tester.reset();
+    brain.clear();
   };
-  const reason = copy.brain.reason(roleName);
+  const pickProvider = (next: string) => { change({ provider: next, ...((brains.efforts[next] ?? []).includes(effort) ? {} : { effort: "" }) }); };
   const save = async (force: boolean) => {
-    setSaved(false);
-    const profile = { role_key: start.role_key, provider, model: model.trim(), effort };
-    const r = await call.run("profile.set", force ? { profile, force: true } : { profile }, { reason });
-    if (!r) return;
-    void client.invalidateQueries({ queryKey: qk.profile() });
-    if (!isHeld(r)) setSaved(true);
+    if (await brain.save(start.role_key, { provider, model: model.trim(), effort }, own, force)) setEdits({});
   };
   const toDefault = async () => {
-    setSaved(false);
-    const r = await call.run("profile.remove", { role_key: start.role_key }, { reason });
-    if (!r) return;
-    void client.invalidateQueries({ queryKey: qk.profile() });
-    if (!isHeld(r)) setSaved(true);
+    if (own && (await brain.toDefault(own))) setEdits({});
   };
+  const fallback = (own?.fallback ?? [])
+    .map((k) => {
+      const f = brains.profiles.find((x) => x.role_key === k);
+      return f ? copy.brain.own(f.model, serviceWords(f.provider)) : k;
+    })
+    .join(", ");
+  const unsupported = brain.code === "unsupported";
   return (
     <>
       <div className={s.pair}>
         <label className={s.label}>
           {copy.brain.service}
           <select className={p.field} value={provider} onChange={(e) => { pickProvider(e.target.value); }}>
-            {!brains.providers.includes(provider) && <option value={provider}>{service(provider)}</option>}
-            {brains.providers.map((id) => (
-              <option key={id} value={id}>
-                {service(id)}
+            {!provider && <option value="">{copy.brain.pickService}</option>}
+            {provider && !brains.providers.includes(provider) && <option value={provider}>{serviceWords(provider)}</option>}
+            {brains.providers.map((x) => (
+              <option key={x} value={x}>
+                {serviceWords(x)}
               </option>
             ))}
           </select>
         </label>
         <label className={s.label}>
           {copy.brain.model}
-          <input className={p.field} value={model} placeholder={copy.brain.modelHint} onChange={(e) => { setModel(e.target.value); }} />
+          <input className={p.field} list={listId} value={model} placeholder={copy.brain.modelHint} onChange={(e) => { change({ model: e.target.value }); }} />
+          <datalist id={listId}>
+            {models.map((x) => (
+              <option key={x} value={x} />
+            ))}
+          </datalist>
         </label>
         {efforts.length > 0 && (
           <label className={s.label}>
             {copy.brain.effort}
-            <select className={p.field} value={effort} onChange={(e) => { setEffort(e.target.value); }}>
+            <select className={p.field} value={effort} onChange={(e) => { change({ effort: e.target.value }); }}>
               <option value="">{copy.brain.effortDefault}</option>
               {efforts.map((x) => (
                 <option key={x} value={x}>
-                  {x}
+                  {copy.brain.efforts[x] ?? x}
                 </option>
               ))}
             </select>
           </label>
         )}
       </div>
-      {call.error && <p className={s.error} role="alert">{call.error}</p>}
-      {call.held && <p className={s.note} role="status">{copy.waiting}</p>}
-      {saved && <p className={s.note} role="status">{copy.saved}</p>}
-      {tester.testing && <p className={s.hint} role="status">{copy.brain.testing}</p>}
-      {tester.result && <p className={tester.result.ok ? s.note : s.error} role="status">{tester.result.detail}</p>}
+      {fallback && <p className={s.hint}>{copy.brain.fallback(fallback)}</p>}
+      {unsupported ? (
+        <div className={s.editor}>
+          <p className={s.note} role="alert">
+            {copy.brain.unsupported(serviceWords(provider), model.trim())}
+          </p>
+          <div className={s.buttons}>
+            <button type="button" className={p.small} disabled={brain.busy} onClick={() => { void save(true); }}>
+              {copy.brain.anyway}
+            </button>
+            <button type="button" className={p.small} onClick={() => { brain.clear(); }}>
+              {copy.brain.pickAnother}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <Refusal error={brain.error} />
+      )}
+      <HeldNote held={brain.held} onCancel={brain.cancelAsk} />
+      <div aria-live="polite">
+        {tester.testing && <p className={s.hint}>{copy.brain.testing}</p>}
+        {tester.result && <p className={tester.result.ok ? s.note : s.error}>{tester.result.detail}</p>}
+      </div>
       <div className={s.buttons}>
-        <button type="button" className={p.primary} disabled={call.busy || !provider} onClick={() => { void save(false); }}>
+        <button type="button" className={p.primary} disabled={brain.busy || !provider} onClick={() => { void save(false); }}>
           {copy.brain.save}
         </button>
-        {call.code === "unsupported" && (
-          <button type="button" className={p.small} disabled={call.busy} onClick={() => { void save(true); }}>
-            {copy.brain.anyway}
-          </button>
-        )}
         <button type="button" className={p.small} disabled={tester.testing || !provider} onClick={() => { tester.test(provider, model.trim()); }}>
           {copy.brain.test}
         </button>
-        {hasOwn && (
-          <button type="button" className={p.small} disabled={call.busy} onClick={() => { void toDefault(); }}>
+        {own && (
+          <button type="button" className={p.small} disabled={brain.busy} onClick={() => { void toDefault(); }}>
             {copy.brain.useDefault}
           </button>
         )}

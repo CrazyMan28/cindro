@@ -1,65 +1,63 @@
 /**
- * More (P02): the rarely-changed things, folded. How the bot answers (talker hands longer work
- * to tasks; classic does it all in one turn) and Archive, with Undo. Cindro can't be archived.
+ * More (P02): a quiet fold at the end of the tab, not a card. How the bot answers (quick replies
+ * that hand longer work to tasks, or all in one go), changed only on Enter or a click, with Undo;
+ * and Archive, which takes you back to the team, where Undo brings the bot back. Cindro can't be
+ * archived.
  */
-import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useId } from "react";
 import { howItWorks as copy } from "../../../copy/strings";
-import { ARCHITECTURES, type Architecture } from "../../../protocol/contractA/methods/howitworks";
-import { qk } from "../../../query/keys";
-import { type BotFacts, useArchitecture, useCaller, useRefetchBots, useUndoToast } from "../../../services/howitworks";
+import { ARCHITECTURES } from "../../../protocol/contractA/methods/howitworks";
+import { type BotFacts, useArchitecture, useMoreActions } from "../../../services/howitworks";
 import { Segmented } from "../../../ui/Segmented";
 import * as p from "../panel.css";
 import * as s from "./howitworks.css";
-import { Part } from "./Part";
+import { escCloses, useFold } from "./fold";
+import { Refusal, Unfold } from "./Part";
 
 export function MorePart({ bot }: { bot: BotFacts }) {
-  const [open, setOpen] = useState(false);
+  const fold = useFold();
+  const id = useId();
   return (
-    <Part
-      title={copy.parts.more}
-      action={
-        <button type="button" className={p.small} aria-expanded={open} aria-label={copy.moreFor(bot.name)} onClick={() => { setOpen((o) => !o); }}>
-          {open ? copy.brain.close : copy.parts.more}
-        </button>
-      }
-    >
-      {open && <MoreBody bot={bot} />}
-    </Part>
+    <div className={s.fold}>
+      <button id={fold.id} type="button" className={s.foldButton} aria-label={copy.more.toggle(bot.name)} aria-expanded={fold.open} aria-controls={fold.open ? id : undefined} onClick={fold.toggle}>
+        {copy.more.label}
+        <svg className={s.chevron} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      {fold.open && (
+        <Unfold>
+          <div id={id} className={s.editor} onKeyDown={escCloses(fold.close)}>
+            <MoreBody bot={bot} />
+          </div>
+        </Unfold>
+      )}
+    </div>
   );
 }
 
 function MoreBody({ bot }: { bot: BotFacts }) {
   const architecture = useArchitecture(bot.id, true);
-  const client = useQueryClient();
-  const call = useCaller();
-  const refetch = useRefetchBots();
-  const undoToast = useUndoToast();
-  const choose = async (a: Architecture) => {
-    if (await call.run("bots.architecture.set", { id: bot.id, architecture: a })) void client.invalidateQueries({ queryKey: qk.architecture(bot.id) });
-  };
-  const archive = async () => {
-    if (!(await call.run("bots.archive", { id: bot.id }))) return;
-    refetch();
-    undoToast(copy.more.archived(bot.name), { method: "bots.restore", params: { id: bot.id } }, refetch);
-  };
+  const more = useMoreActions(bot);
+  const now = ARCHITECTURES.find((a) => a === architecture);
   return (
     <>
       <Segmented
+        manual
         label={copy.more.answers(bot.name)}
-        options={ARCHITECTURES.map((id) => ({ id, label: copy.more[id] }))}
-        value={ARCHITECTURES.find((a) => a === architecture)}
-        onChange={(a) => { void choose(a); }}
+        options={ARCHITECTURES.map((a) => ({ id: a, label: copy.more[a] }))}
+        value={now}
+        disabled={more.busy}
+        onChange={(a) => { void more.answer(a, now); }}
       />
-      <p className={s.hint}>{copy.more.hint}</p>
       {!bot.exec && (
         <div className={s.buttons}>
-          <button type="button" className={p.small} disabled={call.busy} onClick={() => { void archive(); }}>
+          <button type="button" className={p.small} disabled={more.busy} onClick={() => { void more.archive(); }}>
             {copy.more.archive(bot.name)}
           </button>
         </div>
       )}
-      {call.error && <p className={s.error} role="alert">{call.error}</p>}
+      <Refusal error={more.error} />
     </>
   );
 }

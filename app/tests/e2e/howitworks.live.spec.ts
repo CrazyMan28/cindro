@@ -76,7 +76,7 @@ test("@live Bots: a routine made on Cindro's page shows in Coming up", async ({ 
   const form = routines.getByRole("group", { name: "New routine" });
   await form.getByRole("textbox", { name: "Name" }).fill("Live routine");
   await form.getByRole("radio", { name: "Every day" }).click();
-  await form.getByLabel("At").fill("09:00");
+  await form.getByLabel("At", { exact: true }).fill("09:00");
   await form.getByRole("textbox", { name: "What to do" }).fill("Say hello");
   await form.getByRole("button", { name: "Add routine" }).click();
   await expect(routines.getByRole("list", { name: "Cindro's routines" }).getByText("Live routine")).toBeVisible({ timeout: 15_000 });

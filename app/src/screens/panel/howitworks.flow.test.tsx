@@ -923,7 +923,7 @@ describe("Routines", () => {
   });
 
   it("an empty secret is not copied and not called copied", async () => {
-    const write = vi.fn((items: { items: Record<string, Promise<Blob>> }[]) => Promise.all(items.map((i) => i.items["text/plain"])).then(() => undefined));
+    const write = vi.fn((items: { items: Record<string, Promise<Blob>> }[]) => Promise.all(items.map((i) => i.items["text/plain"] ?? Promise.resolve(new Blob()))).then(() => undefined));
     vi.stubGlobal("ClipboardItem", class {
       constructor(readonly items: Record<string, Promise<Blob>>) {}
     });
@@ -1164,7 +1164,8 @@ describe("Chief of staff (Cindro's page)", () => {
     c.handle("proactive.orders.remove", () => ({ ok: false }));
     fireEvent.click(within(menuOf(orders, "Daily digest")).getByRole("menuitem", { name: "Remove" }));
     expect(await within(orders).findByText("That order was already gone.")).toBeInTheDocument();
-    expect(screen.queryAllByRole("status", { name: /Removed Daily digest/ })).toHaveLength(1);
+    // Undo took the first toast away; the second Remove raised none.
+    expect(screen.queryAllByRole("status", { name: /Removed Daily digest/ })).toHaveLength(0);
   });
 
   it("an active order: Run now in the row; Pause in its menu", async () => {

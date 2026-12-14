@@ -129,6 +129,7 @@
   --size-wake-glow: 320px;
   --size-face-pin: 56px;
   --size-face-panel: 80px;
+  --size-face-studio: 120px;
   --size-computer-thumb: 320px;
   --size-face-pin-dock: 44px;
   --size-face-row: 32px;
@@ -291,6 +292,7 @@
   --dur-done-hold: 6000ms;
   --dur-undo-hold: 6000ms;
   --dur-copied: 1500ms;
+  --dur-see-it: 2000ms;
   --dur-shimmer: 1600ms;
   --press-scale: 0.97;
   --tint-scrim: 0.55;
