@@ -7,7 +7,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { inbox as t, pages } from "../../copy/strings";
 import { type ItemAction, type Notification, type ProactiveItem, type Proposal } from "../../protocol/contractA/methods/inbox";
-import { aboutIds, agoWords, allLists, reviewText, senderName, useAckNotification, useBotName, useBotsById, useItemAct, useItems, useNotifications, useReviewAct, useReviews } from "../../services/inbox";
+import { aboutIds, agoWords, allLists, type HandledRow, useHandled, reviewText, senderName, useAckNotification, useBotName, useBotsById, useItemAct, useItems, useNotifications, useReviewAct, useReviews } from "../../services/inbox";
 import { useShownAt } from "../../services/panel";
 import { EXEC_BOT } from "../../store/selectors/activity";
 import { EmptyState } from "../../ui/EmptyState";
@@ -17,8 +17,9 @@ import { Filters } from "./Filters";
 import { Row } from "./Row";
 import * as s from "./inbox.css";
 
-type Kind = "briefs" | "alerts" | "reviews";
+type Kind = "briefs" | "alerts" | "reviews" | "handled";
 type Entry =
+  | { key: string; at: number; kind: Kind; h: HandledRow; type: "handled" }
   | { key: string; at: number; kind: Kind; n: Notification; type: "notify" }
   | { key: string; at: number; kind: Kind; item: ProactiveItem; type: "item" }
   | { key: string; at: number; kind: Kind; p: Proposal; type: "review" };
@@ -133,6 +134,17 @@ function ReviewRow({ p, now, answer, rollback, waiting, index }: { p: Proposal; 
   );
 }
 
+/** What waited on you and is over today (DESIGN §2 handled receipts): no action, just how it ended. */
+function HandledItem({ h, now, index }: { h: HandledRow; now: number; index: number }) {
+  const bots = useBotsById();
+  const nameOf = useBotName();
+  return (
+    <Row rowKey={h.key} index={index} bot={bots.get(h.botId)} fallbackName={nameOf(h.botId)} source={t.source(nameOf(h.botId), h.how)} time={agoWords(h.at, now)}>
+      <p className={s.plainTitle}>{h.text}</p>
+    </Row>
+  );
+}
+
 export function Updates() {
   const notes = useNotifications();
   const items = useItems();
@@ -147,6 +159,7 @@ export function Updates() {
 }
 
 function UpdatesList({ notes, items, known, reviews }: { notes: Notification[]; items: ProactiveItem[]; known: ReadonlySet<number>; reviews: Proposal[] }) {
+  const handled = useHandled();
   const { gone: itemsGone, rollback: itemsBack, act } = useItemAct(notes);
   const { gone: reviewsGone, rollback: reviewsBack, waiting, act: answer } = useReviewAct();
   const now = useShownAt();
@@ -161,6 +174,7 @@ function UpdatesList({ notes, items, known, reviews }: { notes: Notification[]; 
     ...own.map((n): Entry => ({ key: `notify:${String(n.id)}`, at: n.sent_at || n.created, kind: BRIEFY.test(n.kind) ? "briefs" : "alerts", n, type: "notify" })),
     ...items.filter((i) => !itemsGone.has(i.id)).map((item): Entry => ({ key: `item:${String(item.id)}`, at: item.told_at || item.created, kind: "alerts", item, type: "item" })),
     ...reviews.filter((p) => !reviewsGone.has(p.id)).map((p): Entry => ({ key: `review:${String(p.id)}`, at: p.created, kind: "reviews", p, type: "review" })),
+    ...handled.map((h): Entry => ({ key: h.key, at: h.at, kind: "handled", h, type: "handled" })),
   ].sort((a, b) => b.at - a.at);
   if (entries.length === 0) {
     return <EmptyState title={pages.inbox.empty.updates} action={{ label: pages.actions.backToToday, onClick: () => { void navigate({ to: "/home" }); } }} />;
@@ -171,6 +185,7 @@ function UpdatesList({ notes, items, known, reviews }: { notes: Notification[]; 
     { id: "briefs", label: t.filters.briefs },
     { id: "alerts", label: t.filters.alerts },
     { id: "reviews", label: t.filters.reviews },
+    ...(handled.length > 0 ? [{ id: "handled", label: t.filters.handled }] : []),
   ];
   return (
     <>
@@ -180,7 +195,7 @@ function UpdatesList({ notes, items, known, reviews }: { notes: Notification[]; 
       ) : (
         <ul className={s.list} aria-label={t.segment.updates}>
           {shown.map((e, i) =>
-            e.type === "notify" ? <NotifyRow key={e.key} n={e.n} now={now} index={i} /> : e.type === "item" ? <ItemRow key={e.key} item={e.item} now={now} act={act} rollback={itemsBack.has(e.item.id)} index={i} /> : <ReviewRow key={e.key} p={e.p} now={now} answer={answer} rollback={reviewsBack.has(e.p.id)} waiting={waiting.has(e.p.id)} index={i} />,
+            e.type === "handled" ? <HandledItem key={e.key} h={e.h} now={now} index={i} /> : e.type === "notify" ? <NotifyRow key={e.key} n={e.n} now={now} index={i} /> : e.type === "item" ? <ItemRow key={e.key} item={e.item} now={now} act={act} rollback={itemsBack.has(e.item.id)} index={i} /> : <ReviewRow key={e.key} p={e.p} now={now} answer={answer} rollback={reviewsBack.has(e.p.id)} waiting={waiting.has(e.p.id)} index={i} />,
           )}
         </ul>
       )}

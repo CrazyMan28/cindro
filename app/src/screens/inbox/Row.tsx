@@ -32,13 +32,15 @@ export interface RowProps {
   isNew?: boolean;
   /** An urgent alert: its source line is in the needs-you colour. */
   tone?: "urgent";
+  /** The bot waits on you: a glow behind its face; only the newest one breathes (BRIEF §1). */
+  glow?: "still" | "breathe";
   /** It just came back after Core refused: it nudges once (DESIGN §7.3). */
   rollback?: boolean;
   children: ReactNode;
   after?: ReactNode;
 }
 
-export function Row({ rowKey, index = 0, bot, fallbackName, source, time, dot, isNew, tone, rollback = false, children, after }: RowProps) {
+export function Row({ rowKey, index = 0, bot, fallbackName, source, time, dot, isNew, tone, glow, rollback = false, children, after }: RowProps) {
   const { pulse, ref } = useRowPulse(rowKey);
   const { state } = useConnection();
   const name = bot?.name ?? fallbackName ?? "";
@@ -56,7 +58,9 @@ export function Row({ rowKey, index = 0, bot, fallbackName, source, time, dot, i
       {...(rollback ? { "data-rollback": "true" } : {})}
       {...(isNew !== undefined ? { "data-new": isNew ? "true" : "false" } : {})}
     >
-      <Face name={name} body={bot?.body ?? "blob"} color={bot?.color || tokens.color.mut} state={clientFaceState(bot?.faceState ?? "idle", { offline: state !== "connected" })} size={tokens.size.faceRow} {...(bot ? { botId: bot.id } : {})} />
+      <span className={s.faceGlow} {...(glow ? { "data-glow": glow } : {})}>
+        <Face name={name} body={bot?.body ?? "blob"} color={bot?.color || tokens.color.mut} state={clientFaceState(bot?.faceState ?? "idle", { offline: state !== "connected" })} size={tokens.size.faceRow} {...(bot ? { botId: bot.id } : {})} />
+      </span>
       <div className={s.main}>
         <span className={s.source}>{source}</span>
         {children}

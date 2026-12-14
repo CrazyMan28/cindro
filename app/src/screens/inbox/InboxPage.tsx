@@ -19,9 +19,9 @@ function Segments() {
   return (
     <nav aria-label={t.nav} className={s.segments}>
       {INBOX_SEGMENTS.map((seg) => (
-        <Link key={seg} to="/inbox/$segment" params={{ segment: seg }} search={{}} className={s.segment}>
+        <Link key={seg} to="/inbox/$segment" params={{ segment: seg }} search={{}} className={s.segment} {...(seg === "needs-you" && waiting > 0 ? { "aria-label": t.waiting(waiting) } : {})}>
           {t.segment[seg]}
-          {seg === "needs-you" && waiting > 0 && <span className={s.count}>{String(waiting)}</span>}
+          {seg === "needs-you" && waiting > 0 && <span className={s.count} aria-hidden="true">{String(waiting)}</span>}
         </Link>
       ))}
     </nav>

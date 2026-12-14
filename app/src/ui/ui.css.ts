@@ -5,6 +5,7 @@
  */
 import { keyframes, style, styleVariants } from "@vanilla-extract/css";
 import { vars } from "../design/theme.css";
+import { tokens } from "../design/tokens";
 
 /** Keyboard focus: a real outline, so it survives forced colours and never paints a halo. */
 const focusRing = {
@@ -384,4 +385,31 @@ export const activityLine = style({
   fontVariantNumeric: vars.type.timer.numeric,
   color: vars.color.mut,
   selectors: { '&[data-needs="true"]': { color: vars.color.amberText } },
+});
+
+/**
+ * The #10 mark (DESIGN §7.4): a solid amber ring drawn by ::after, two beats of opacity and a
+ * small scale, never a glow (BRIEF §1). Reduced motion holds it still instead (MOTION §2).
+ */
+const pulseBeat = keyframes({
+  "0%": { opacity: 0, transform: `scale(${String(tokens.motion.pressScale)})` },
+  "50%": { opacity: 1, transform: "scale(1)" },
+  "100%": { opacity: 0, transform: "scale(1)" },
+});
+export const pulseRing = style({
+  position: "relative",
+  borderRadius: vars.radius.card,
+  selectors: {
+    "&::after": {
+      content: '""',
+      position: "absolute",
+      inset: `calc(-1 * ${vars.space.s1})`,
+      borderRadius: "inherit",
+      border: `${vars.size.focus} solid ${vars.color.amber}`,
+      opacity: 0,
+      pointerEvents: "none",
+    },
+    '&[data-pulse="true"]::after': { animation: `${pulseBeat} ${vars.duration.pulse} ${vars.curve.out} 2` },
+    '&[data-pulse="still"]::after': { opacity: 1, animation: "none" },
+  },
 });

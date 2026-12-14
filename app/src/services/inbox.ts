@@ -84,9 +84,14 @@ export interface WaitRow {
   kind: "approval" | "question";
   id: string;
   botId: string;
+  /** The chat it came from ("" for an ask with no chat). */
+  sessionId: string;
   text: string;
   at: number;
 }
+
+/** When Core says it was asked (ms), else when this app first saw it. */
+const askedAt = (created: unknown, seenAt: number): number => (typeof created === "number" && created > 0 ? created : seenAt);
 
 /** Live approvals and questions, newest first; an ask with no chat belongs to the executive. */
 export function useWaiting(): WaitRow[] {
@@ -99,13 +104,62 @@ export function useWaiting(): WaitRow[] {
     const rows: WaitRow[] = [];
     for (const a of Object.values(approvals)) {
       if (!approvalLive(a, now)) continue;
-      rows.push({ key: `approval:${a.approval_id}`, kind: "approval", id: a.approval_id, botId: bot(a.session_id, a.bot_id), text: a.question, at: a.seenAt });
+      rows.push({ key: `approval:${a.approval_id}`, kind: "approval", id: a.approval_id, botId: bot(a.session_id, a.bot_id), sessionId: a.session_id, text: a.question, at: askedAt(a.created_at, a.seenAt) });
     }
     for (const q of Object.values(questions)) {
-      rows.push({ key: `question:${q.question_id}`, kind: "question", id: q.question_id, botId: bot(q.session_id, q.bot_id), text: q.question, at: q.seenAt });
+      rows.push({ key: `question:${q.question_id}`, kind: "question", id: q.question_id, botId: bot(q.session_id, q.bot_id), sessionId: q.session_id, text: q.question, at: askedAt(q.created_at, q.seenAt) });
     }
     return rows.sort((x, y) => y.at - x.at);
   }, [approvals, questions, sessionBots, now]);
+}
+
+/** A question row goes to the chat it came from, its card marked there (#10). */
+export function useOpenAsk(): (r: WaitRow) => void {
+  const navigate = useNavigate();
+  const bots = useBotsById();
+  return useCallback((r: WaitRow) => {
+    const search = { row: r.key };
+    const standing = !r.sessionId || bots.get(r.botId)?.sessionId === r.sessionId;
+    if (standing) void navigate({ to: "/team/$botId", params: { botId: r.botId }, search });
+    else void navigate({ to: "/team/$botId/s/$sessionId", params: { botId: r.botId, sessionId: r.sessionId }, search });
+  }, [navigate, bots]);
+}
+
+export interface HandledRow {
+  key: string;
+  botId: string;
+  text: string;
+  /** How it ended: "Approved", "Answered", … */
+  how: string;
+  at: number;
+}
+
+const startOfToday = (now: number): number => {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+};
+
+/** What was handled today: approvals and questions that waited on you and are over (DESIGN §2 receipts). */
+export function useHandled(): HandledRow[] {
+  const resolved = useAppData((d) => d.resolved);
+  const answered = useAppData((d) => d.answered);
+  const sessionBots = useAppData((d) => d.sessionBots);
+  const now = useMinuteNow();
+  return useMemo(() => {
+    const from = startOfToday(now);
+    const bot = (sid: string) => sessionBots[sid] ?? EXEC_BOT;
+    const rows: HandledRow[] = [];
+    for (const r of Object.values(resolved)) {
+      if (r.at < from || !r.question) continue;
+      rows.push({ key: `handled:approval:${r.approval_id}`, botId: bot(r.session_id), text: r.question, how: (t.decisions as Record<string, string>)[r.decision] ?? t.handledWord, at: r.at });
+    }
+    for (const q of Object.values(answered)) {
+      if (q.at < from || !q.question) continue;
+      rows.push({ key: `handled:question:${q.question_id}`, botId: bot(q.session_id), text: q.question, how: q.reason === "answered" || q.reason === "" ? t.answered : t.handledWord, at: q.at });
+    }
+    return rows.sort((a, b) => b.at - a.at);
+  }, [resolved, answered, sessionBots, now]);
 }
 
 // ------------------------------------------------------------------ Updates

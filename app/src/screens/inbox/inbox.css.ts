@@ -45,7 +45,8 @@ export const count = style({
   height: vars.size.badge,
   padding: `0 ${vars.space.s1}`,
   borderRadius: vars.radius.pill,
-  background: vars.color.amber,
+  // Terracotta is "needs you" (BRIEF §1), the same as the top bar's count.
+  background: vars.color.terraText,
   color: vars.color.inkFg,
   fontSize: vars.type.tiny.size,
   fontWeight: vars.weight.semibold,
@@ -98,6 +99,27 @@ export const row = style({
     '&[data-pulse="true"]': { animation: `${pulse} ${vars.duration.big} ${vars.curve.out} 2` },
   },
 });
+const breathe = keyframes({ "0%": { opacity: 0.45 }, "50%": { opacity: 1 }, "100%": { opacity: 0.45 } });
+
+/** BRIEF §1: the one glow, behind the face of a bot that waits on you. */
+export const faceGlow = style({
+  position: "relative",
+  display: "inline-grid",
+  borderRadius: vars.radius.pill,
+  selectors: {
+    "&[data-glow]::before": {
+      content: '""',
+      position: "absolute",
+      inset: `calc(-1 * ${vars.space.s1})`,
+      borderRadius: vars.radius.pill,
+      background: vars.color.terraDim,
+      boxShadow: `0 0 ${vars.space.s3} ${vars.space.s1} ${vars.color.terraDim}`,
+      pointerEvents: "none",
+    },
+    '&[data-glow="breathe"]::before': { animation: `${breathe} ${vars.duration.breathe} ${vars.curve.soft} infinite` },
+  },
+});
+export const inPlace = style({ gridColumn: "1 / -1" });
 export const main = style({ minWidth: 0, display: "flex", flexDirection: "column", gap: vars.space.s1 });
 export const source = style({
   color: vars.color.mut,

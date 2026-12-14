@@ -286,6 +286,7 @@
   --dur-undo-hold: 6000ms;
   --dur-copied: 1500ms;
   --dur-shimmer: 1600ms;
+  --dur-pulse: 600ms;
   --press-scale: 0.97;
   --tint-scrim: 0.55;
   --tint-blur: 14px;

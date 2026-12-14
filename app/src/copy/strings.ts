@@ -655,16 +655,19 @@ export const panel = {
   },
 } as const;
 
+const NEEDS_YOU = "Needs you";
+
 /** The Inbox (S09, DESIGN §6.8): three segments, each with its filters; rows act in place. */
 export const inbox = {
   nav: "Inbox",
-  segment: { "needs-you": "Needs you", updates: "Updates", messages: "Messages & calls" },
+  segment: { "needs-you": NEEDS_YOU, updates: "Updates", messages: "Messages & calls" },
   filter: "Filter",
   all: "All",
   filters: {
     briefs: "Briefs",
     alerts: "Alerts",
     reviews: "Reviews",
+    handled: "Handled",
     messages: "Messages",
     calls: "Calls",
     captures: "Captures",
@@ -708,6 +711,11 @@ export const inbox = {
   messagesFailed: "Couldn't load your messages",
   callsFailed: "Couldn't load your calls",
   handled: "See what was handled",
+  handledToday: (n: number) => `${String(n)} handled today`,
+  handledWord: "Handled",
+  answered: "Answered",
+  decisions: { approved: "Approved", approve: "Approved", denied: "Denied", deny: "Denied", cancelled: "Withdrawn", expired: "Ran out" },
+  waiting: (n: number) => `${NEEDS_YOU}, ${String(n)} waiting`,
   thread: (bot: string) => `Thread with ${bot}`,
   reply: (bot: string) => `Reply to ${bot}`,
   send: "Send",
