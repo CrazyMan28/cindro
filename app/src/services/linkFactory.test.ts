@@ -3,9 +3,10 @@
  * a WsLink only in a VITE_DEV_LINK build, from the URL fragment, which is then wiped.
  */
 import { describe, expect, it, vi } from "vitest";
+import { TauriDeviceLink } from "../protocol/link/TauriDeviceLink";
 import { TauriLink } from "../protocol/link/TauriLink";
 import { WsLink } from "../protocol/link/WsLink";
-import { createLink, readDevLink, wakeOnStart, wipeKeyFragments } from "./linkFactory";
+import { createLink, OUTBOX_KEY, readDevLink, startLink, wakeOnStart, wipeKeyFragments } from "./linkFactory";
 
 describe("readDevLink", () => {
   it("reads #core and #key and nothing else", () => {
@@ -98,5 +99,50 @@ describe("wakeOnStart (S01: who sees the wake)", () => {
   it("plays in a browser build only when asked with ?wake", () => {
     expect(wakeOnStart({ tauri: false, pathname: "/home", search: "", windowLabel: undefined })).toBe(false);
     expect(wakeOnStart({ tauri: false, pathname: "/home", search: "?wake", windowLabel: undefined })).toBe(true);
+  });
+});
+
+describe("startLink (S01: the app starts on the Core it is paired with)", () => {
+  const ipc = (saved: unknown) => ({
+    invoke: vi.fn((cmd: string) => (cmd === "device_saved" ? Promise.resolve(saved) : Promise.resolve(null))),
+    listen: () => Promise.resolve(() => undefined),
+  });
+
+  it("a paired desktop starts on its device link to the paired Core", async () => {
+    const l = await startLink({ tauri: true, devLink: false, hash: "", clearHash: vi.fn() }, ipc({ host: "core:8796", deviceId: "d" }), "linux");
+    expect(l).toBeInstanceOf(TauriDeviceLink);
+    expect(l?.role).toBe("client");
+  });
+
+  it("an unpaired one starts on this computer's Core (the admin link)", async () => {
+    const l = await startLink({ tauri: true, devLink: false, hash: "", clearHash: vi.fn() }, ipc(null), "windows");
+    expect(l).toBeInstanceOf(TauriLink);
+  });
+
+  it("an Android phone is always a paired device", async () => {
+    const l = await startLink({ tauri: true, devLink: false, hash: "", clearHash: vi.fn() }, ipc({ host: "core:8796", deviceId: "d" }), "android");
+    expect(l?.role).toBe("phone");
+  });
+
+  it("a saved pairing that can't be read starts local, never blank", async () => {
+    const broken = { invoke: () => Promise.reject(new Error("io")), listen: () => Promise.resolve(() => undefined) };
+    const l = await startLink({ tauri: true, devLink: false, hash: "", clearHash: vi.fn() }, broken, "linux");
+    expect(l).toBeInstanceOf(TauriLink);
+  });
+
+  it("a browser build is as before", async () => {
+    await expect(startLink({ tauri: false, devLink: false, hash: "", clearHash: vi.fn() }, ipc(null), "linux")).resolves.toBeNull();
+  });
+});
+
+describe("the dev link keeps its outbox in the browser (F06 Outcome, wired by S01)", () => {
+  it("a dev-link WsLink saves its outbox under its own key in localStorage", async () => {
+    localStorage.removeItem(OUTBOX_KEY);
+    const l = createLink({ tauri: false, devLink: true, hash: "#core=ws%3A%2F%2F127.0.0.1%3A1%2Fws&key=k", clearHash: vi.fn() });
+    expect(l).toBeInstanceOf(WsLink);
+    await l?.send({ session_id: "s", text: "hi" }).catch(() => undefined);
+    await vi.waitFor(() => { expect(localStorage.getItem(OUTBOX_KEY)).toContain("hi"); });
+    l?.close();
+    localStorage.removeItem(OUTBOX_KEY);
   });
 });
