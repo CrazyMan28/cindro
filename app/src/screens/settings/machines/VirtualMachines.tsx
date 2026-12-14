@@ -26,7 +26,7 @@ export function VirtualMachines({ machine, name }: { machine: string; name: stri
     if (loaded) head.current?.focus();
   }, [loaded]);
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       {!on && (
         <div className={c.buttons}>
           <button type="button" className={c.small} aria-label={copy.checkOn(name)} onClick={() => { setOn(true); }}>
@@ -94,7 +94,7 @@ function VmItem({ machine, machineName, vm, alone }: { machine: string; machineN
             <span className={s.vmState} data-state={vm.status}>{copy.state[vm.status] ?? vm.status}</span>
             {use && <span className={s.vmUse}>{use}</span>}
             {leftAlone && <span className={c.badge}>{copy.leftAlone}</span>}
-            {vm.pending_restart && <span className={c.badgeWait}>{copy.restartPending}</span>}
+            {vm.pending_restart && <span className={c.badgeWarn}>{copy.restartPending}</span>}
           </span>
         </div>
         <div className={c.buttons}>
@@ -104,7 +104,7 @@ function VmItem({ machine, machineName, vm, alone }: { machine: string; machineN
         </div>
       </div>
       {more && (
-        <div className={c.fold}>
+        <div className={c.foldSoft}>
           <div className={s.switchRow}>
             <button
               type="button"
@@ -155,7 +155,7 @@ function VmItem({ machine, machineName, vm, alone }: { machine: string; machineN
           )}
         </div>
       )}
-      {sent && <p className={c.live} role="status">{copy.restartSent(label)}</p>}
+      {sent && <p className={c.progress} role="status">{copy.restartSent(label)}</p>}
       {restart.error && <p className={c.error} role="alert">{restart.error}</p>}
     </li>
   );
@@ -166,9 +166,9 @@ function Questions({ machine, name }: { machine: string; name: string }) {
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const [sent, setSent] = useState(false);
   const open = questions.filter((q) => !answered.has(q.qid));
-  if (open.length === 0) return sent ? <p className={c.live} role="status">{copy.sent}</p> : null;
+  if (open.length === 0) return sent ? <p className={c.progress} role="status">{copy.sent}</p> : null;
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       <span className={c.subhead}>{copy.questions(name)}</span>
       {open.map((q) => (
         <Question
@@ -182,7 +182,7 @@ function Questions({ machine, name }: { machine: string; name: string }) {
           }}
         />
       ))}
-      {sent && <p className={c.live} role="status">{copy.sent}</p>}
+      {sent && <p className={c.progress} role="status">{copy.sent}</p>}
     </div>
   );
 }
@@ -234,14 +234,14 @@ function Question({ machine, name, q, onSent }: { machine: string; name: string;
 function MoreVms({ machine, name }: { machine: string; name: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       <div className={c.buttons}>
         <button type="button" className={c.quiet} aria-expanded={open} aria-label={copy.more(name)} onClick={() => { setOpen((o) => !o); }}>
           {common.more}
         </button>
       </div>
       {open && (
-        <div className={c.fold}>
+        <div className={c.foldSoft}>
           <Scout machine={machine} name={name} />
           <Alerts machine={machine} name={name} />
           <Tell machine={machine} name={name} />
@@ -255,7 +255,7 @@ function Scout({ machine, name }: { machine: string; name: string }) {
   const scout = useScout(machine, name);
   const v = scout.view;
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       <div className={c.buttons}>
         <Press className={c.small} busy={scout.busy} busyLabel={copy.lookingOver} onPress={scout.start}>
           {copy.lookOver}
@@ -263,7 +263,7 @@ function Scout({ machine, name }: { machine: string; name: string }) {
       </div>
       {v.phase === "starting" && <Slow text={copy.starting} />}
       {v.phase === "running" && (
-        <p className={c.live} role="status">
+        <p className={c.progress} role="status">
           {copy.lookedAt(v.state.done ?? 0, v.state.total ?? 0, v.state.current_name ?? "")}
         </p>
       )}
@@ -291,7 +291,7 @@ function Alerts({ machine, name }: { machine: string; name: string }) {
   const { rules, error, retry } = usePinged(machine, name, true);
   const [adding, setAdding] = useState(false);
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       <span className={c.subhead}>{copy.alerts}</span>
       <p className={c.hint}>{copy.alertsHint(name)}</p>
       {error && (
@@ -424,7 +424,7 @@ function Tell({ machine, name }: { machine: string; name: string }) {
   const [text, setText] = useState("");
   const [sent, setSent] = useState(false);
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       <div className={s.answerRow}>
         <label className={c.label}>
           {copy.tell(name)}
@@ -447,7 +447,7 @@ function Tell({ machine, name }: { machine: string; name: string }) {
         </Press>
       </div>
       {tell.busy && <Slow text={copy.sending} />}
-      {sent && <p className={c.live} role="status">{copy.sent}</p>}
+      {sent && <p className={c.progress} role="status">{copy.sent}</p>}
       {tell.error && <p className={c.error} role="alert">{tell.error}</p>}
     </div>
   );

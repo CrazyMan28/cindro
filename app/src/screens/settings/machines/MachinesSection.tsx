@@ -24,11 +24,10 @@ import {
   useRun,
   useScreen,
 } from "../../../services/machines";
-import { useAskCindro } from "../../../services/settings";
+import { useAskCindroAbout } from "../../../services/settings";
 import { CopyButton } from "../../../ui/CopyButton";
 import { ReceiptPill } from "../../../ui/ReceiptPill";
 import { Segmented } from "../../../ui/Segmented";
-import { Skeleton } from "../../../ui/Skeleton";
 import * as c from "../connected/connected.css";
 import { Press, Slow } from "../connected/Pending";
 import * as d from "../devices/devices.css";
@@ -38,16 +37,18 @@ import { VirtualMachines } from "./VirtualMachines";
 
 export function MachinesSection() {
   const role = useRole();
+  const phone = role === "phone";
+  // The section's own read (P01's Section): outlines until outpost-mcp answers or refuses, "Not connected" with no Core.
+  const machines = useMachineList(!phone);
   return (
-    <Section row="machines" title={copy.title}>
-      {role === "phone" ? <p className={c.hint}>{copy.phone}</p> : <Machines />}
+    <Section row="machines" title={copy.title} loading={!phone && !machines.list && !machines.problem} onRetry={machines.retry} lines={1}>
+      {phone ? <p className={c.hint}>{copy.phone}</p> : <Machines {...machines} />}
     </Section>
   );
 }
 
-function Machines() {
-  const { list, problem, retry, host } = useMachineList(true);
-  const ask = useAskCindro();
+function Machines({ list, problem, retry, host }: ReturnType<typeof useMachineList>) {
+  const ask = useAskCindroAbout();
   const pair = useMachineCode(host);
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -60,7 +61,7 @@ function Machines() {
   }, [mint]);
   if (problem) {
     return (
-      <div className={c.fold}>
+      <div className={c.foldSoft}>
         <p className={d.summaryText} role="status">{problem.text}</p>
         <div className={c.buttons}>
           {problem.fix === "setUp" && (
@@ -84,30 +85,28 @@ function Machines() {
   const empty = list?.length === 0;
   return (
     <>
-      <Skeleton loading={!list} onRetry={retry} lines={1}>
-        <div className={d.summary}>
-          <p className={d.summaryText}>{list && list.length > 0 ? copy.summary(list.length, online) : copy.none}</p>
-          {empty ? (
-            !adding && (
-              <button type="button" className={c.primary} onClick={startAdding}>
-                {copy.add}
-              </button>
-            )
-          ) : (
-            <button
-              type="button"
-              className={c.small}
-              aria-expanded={open}
-              aria-label={open ? common.closeThing(copy.title) : common.openThing(copy.title)}
-              onClick={() => { setOpen((o) => !o); }}
-            >
-              {open ? common.close : common.open}
+      <div className={d.summary}>
+        <p className={d.summaryText}>{list && list.length > 0 ? copy.summary(list.length, online) : copy.none}</p>
+        {empty ? (
+          !adding && (
+            <button type="button" className={c.primary} onClick={startAdding}>
+              {copy.add}
             </button>
-          )}
-        </div>
-      </Skeleton>
+          )
+        ) : (
+          <button
+            type="button"
+            className={c.small}
+            aria-expanded={open}
+            aria-label={open ? common.closeThing(copy.title) : common.openThing(copy.title)}
+            onClick={() => { setOpen((o) => !o); }}
+          >
+            {open ? common.close : common.open}
+          </button>
+        )}
+      </div>
       {(open || (empty && adding)) && list && (
-        <div className={c.fold}>
+        <div className={c.foldSoft}>
           {forgotten && <ReceiptPill tone="done" parts={[copy.forgotten(forgotten)]} />}
           {list.length > 0 && (
             <ul className={c.list} aria-label={copy.title}>
@@ -155,7 +154,7 @@ function MachineItem({ machine, landed, onForgotten }: { machine: RemoteMachine;
   }, [landed]);
   return (
     <li className={c.item}>
-      <div role={open ? "group" : undefined} aria-label={open ? name : undefined} className={c.fold}>
+      <div role={open ? "group" : undefined} aria-label={open ? name : undefined} className={c.foldSoft}>
         <div className={c.itemHead}>
           <div className={c.itemText}>
             <h5 className={`${c.itemName} ${s.name}`} title={name}>{name}</h5>
@@ -175,7 +174,7 @@ function MachineItem({ machine, landed, onForgotten }: { machine: RemoteMachine;
         </div>
         {open &&
           (online ? (
-            <div className={c.fold}>
+            <div className={c.foldSoft}>
               <Run machine={machine.id} name={name} />
               <Screen machine={machine.id} name={name} />
               {machine.os.toLowerCase() === "linux" && <VirtualMachines machine={machine.id} name={name} />}
@@ -184,7 +183,7 @@ function MachineItem({ machine, landed, onForgotten }: { machine: RemoteMachine;
             <p className={c.hint}>{copy.offlineHint(name)}</p>
           ))}
         {more && (
-          <div className={c.fold}>
+          <div className={c.foldSoft}>
             <p className={c.line}>{copy.forgetWill(name)}</p>
             <div className={c.buttons}>
               <Press
@@ -222,9 +221,9 @@ function MachineItem({ machine, landed, onForgotten }: { machine: RemoteMachine;
 
 /** A refusal in plain words, with Ask Cindro when there's something to fix. */
 function Refusal({ failure }: { failure: Failure }) {
-  const ask = useAskCindro();
+  const ask = useAskCindroAbout();
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       <p className={c.error} role="alert">{failure.text}</p>
       <div className={c.buttons}>
         <button type="button" className={c.quiet} onClick={() => { ask(copy.fixAsk(failure.text)); }}>
@@ -300,7 +299,7 @@ function Screen({ machine, name }: { machine: string; name: string }) {
   const screen = useScreen(machine, name);
   const shot = screen.shot;
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       <div className={c.buttons}>
         <Press className={c.small} busy={screen.busy} busyLabel={copy.gettingScreen(name)} label={shot ? undefined : copy.seeScreenOf(name)} onPress={screen.get}>
           {shot ? copy.takeAnother : copy.seeScreen}
@@ -309,7 +308,7 @@ function Screen({ machine, name }: { machine: string; name: string }) {
       {screen.busy && <Slow text={copy.gettingScreen(name)} />}
       {screen.failure && <p className={c.error} role="alert">{screen.failure.text}</p>}
       {shot && (
-        <figure className={c.fold}>
+        <figure className={c.foldSoft}>
           <img className={s.screen} src={shot.image} alt={copy.screenOf(name)} />
           <figcaption className={c.itemSub}>{copy.shotWhen(name, copy.when(minutesSince(shot.at)))}</figcaption>
         </figure>
@@ -330,7 +329,7 @@ function AddMachine({ list, host, pair, adding, hideButton, onToggle, focusToken
   focusToken: string | undefined;
   onPaired: (id: string) => void;
 }) {
-  const ask = useAskCindro();
+  const ask = useAskCindroAbout();
   const [paired, setPaired] = useState<string | undefined>(undefined);
   const addRef = useRef<HTMLButtonElement>(null);
   const landed = useCallback(
@@ -346,7 +345,7 @@ function AddMachine({ list, host, pair, adding, hideButton, onToggle, focusToken
   }, [focusToken]);
   const pairedName = paired === undefined || adding ? undefined : (list.find((m) => m.id === paired)?.name ?? "");
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       {!hideButton && (
         <div className={c.buttons}>
           <button
@@ -456,7 +455,7 @@ function Code({ code, end, onNew }: { code: MachineCode; end: ReturnType<typeof 
         <span>{copy.codeLine(spaced(code.code))}</span>
         <span className={d.timer} role="timer" aria-label={copy.codeLeft(clock(left))}>{clock(left)}</span>
       </div>
-      <p className={c.live} role="status">{copy.waitingPair}</p>
+      <p className={c.progress} role="status">{copy.waitingPair}</p>
     </>
   );
 }

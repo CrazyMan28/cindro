@@ -1,5 +1,5 @@
 /** Each Settings row's glyph (BRIEF §5: a row shows what it is at a glance, not a bare word). */
-import { AudioLines, Bell, Brain, Code, Folder, Globe, KeyRound, Laptop, Lock, type LucideIcon, Monitor, MoonStar, Palette, Phone, Plug, Repeat, ShieldCheck, Smartphone, Sunrise, UserRound, UsersRound, Wrench } from "lucide-react";
+import { AudioLines, Bell, Brain, Code, Folder, Globe, KeyRound, Laptop, Lock, type LucideIcon, Monitor, MoonStar, Palette, Phone, Plug, Repeat, Server, ServerCog, ShieldCheck, Smartphone, Sunrise, UserRound, UsersRound, Wrench } from "lucide-react";
 import type { RowId } from "./registry";
 
 export const ROW_ICONS: Readonly<Record<RowId, LucideIcon>> = {
@@ -20,6 +20,8 @@ export const ROW_ICONS: Readonly<Record<RowId, LucideIcon>> = {
   coding: Code,
   calls: Phone,
   folders: Folder,
+  machines: Server,
+  vms: ServerCog,
   computer: Monitor,
   lock: Lock,
   botPermissions: ShieldCheck,

@@ -37,11 +37,10 @@ import {
   useRemoved,
   useSync,
 } from "../../../services/folders";
-import { useAskCindro } from "../../../services/settings";
+import { useAskCindroAbout } from "../../../services/settings";
 import { CopyButton } from "../../../ui/CopyButton";
 import { ReceiptPill } from "../../../ui/ReceiptPill";
 import { Segmented } from "../../../ui/Segmented";
-import { Skeleton } from "../../../ui/Skeleton";
 import { srOnly } from "../../../ui/ui.css";
 import * as c from "../connected/connected.css";
 import { Press, Slow } from "../connected/Pending";
@@ -51,41 +50,41 @@ import * as s from "./folders.css";
 
 export function FoldersSection() {
   const role = useRole();
+  const phone = role === "phone";
+  // The section's own read (P01's Section): outlines until Core answers, "Not connected" with no Core.
+  const list = useFolderList(!phone);
+  const refetch = useRefetchFolders();
   return (
-    <Section row="folders" title={copy.title}>
-      {role === "phone" ? <p className={c.hint}>{copy.phone}</p> : <Folders />}
+    <Section row="folders" title={copy.title} loading={!phone && !list} onRetry={refetch} lines={1}>
+      {phone ? <p className={c.hint}>{copy.phone}</p> : list && <Folders list={list} />}
     </Section>
   );
 }
 
-function Folders() {
-  const list = useFolderList(true);
-  const refetch = useRefetchFolders();
+function Folders({ list }: { list: FolderRoot[] }) {
   const bots = useFolderBots();
   const health = useFolderHealth(list);
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Skeleton loading={!list} onRetry={refetch} lines={1}>
-        <div className={d.summary}>
-          <div className={s.summaryChips}>
-            <p className={d.summaryText}>{list && list.length > 0 ? copy.summary(list.length) : copy.none}</p>
-            {health.notSyncing > 0 && <span className={c.attention} data-tone="bad">{copy.notSyncing(health.notSyncing)}</span>}
-            {health.toCompare > 0 && <span className={c.attention}>{copy.toCompare(health.toCompare)}</span>}
-          </div>
-          <button
-            type="button"
-            className={c.small}
-            aria-expanded={open}
-            aria-label={open ? common.closeThing(copy.title) : common.openThing(copy.title)}
-            onClick={() => { setOpen((o) => !o); }}
-          >
-            {open ? common.close : common.open}
-          </button>
+      <div className={d.summary}>
+        <div className={s.summaryChips}>
+          <p className={d.summaryText}>{list.length > 0 ? copy.summary(list.length) : copy.none}</p>
+          {health.notSyncing > 0 && <span className={c.attention} data-tone="bad">{copy.notSyncing(health.notSyncing)}</span>}
+          {health.toCompare > 0 && <span className={c.attention}>{copy.toCompare(health.toCompare)}</span>}
         </div>
-      </Skeleton>
-      {open && list && (
-        <div className={c.fold}>
+        <button
+          type="button"
+          className={c.small}
+          aria-expanded={open}
+          aria-label={open ? common.closeThing(copy.title) : common.openThing(copy.title)}
+          onClick={() => { setOpen((o) => !o); }}
+        >
+          {open ? common.close : common.open}
+        </button>
+      </div>
+      {open && (
+        <div className={c.foldSoft}>
           {list.length > 0 && (
             <ul className={c.list} aria-label={copy.title}>
               {list.map((root) => (
@@ -106,11 +105,11 @@ function FolderItem({ root, bots, sync, copies }: { root: FolderRoot; bots: Bot[
   const state = sync ? syncState(sync) : undefined;
   return (
     <li className={c.item}>
-      <div role={open ? "group" : undefined} aria-label={open ? name : undefined} className={c.fold}>
+      <div role={open ? "group" : undefined} aria-label={open ? name : undefined} className={c.foldSoft}>
         <div className={c.itemHead}>
           <div className={c.itemText}>
             <h5 className={c.itemName}>{name}</h5>
-            <span className={c.itemSubOne}>{ownerLine(root, bots)}</span>
+            <span className={c.clip}>{ownerLine(root, bots)}</span>
             {(copies > 0 || state) && (
               <span className={s.states}>
                 {copies > 0 && <span className={c.state}>{copy.copiesLine(copies)}</span>}
@@ -132,7 +131,7 @@ function FolderItem({ root, bots, sync, copies }: { root: FolderRoot; bots: Bot[
 
 function Inside({ root, name, bots }: { root: FolderRoot; name: string; bots: Bot[] }) {
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       <NeedsLook root={root} />
       <Who root={root} name={name} bots={bots} />
       <Where root={root} name={name} />
@@ -143,7 +142,7 @@ function Inside({ root, name, bots }: { root: FolderRoot; name: string; bots: Bo
 }
 
 function Who({ root, name, bots }: { root: FolderRoot; name: string; bots: Bot[] }) {
-  const ask = useAskCindro();
+  const ask = useAskCindroAbout();
   const [sharing, setSharing] = useState(false);
   const botName = (id: string) => bots.find((b) => b.id === id)?.name ?? id;
   return (
@@ -174,7 +173,7 @@ function Who({ root, name, bots }: { root: FolderRoot; name: string; bots: Bot[]
 
 function Where({ root, name }: { root: FolderRoot; name: string }) {
   const places = usePlaces();
-  const ask = useAskCindro();
+  const ask = useAskCindroAbout();
   const rows: { key: string; place: string; path: string }[] = [];
   if (root.server_path) rows.push({ key: "core", place: places.core, path: root.server_path });
   for (const [key, path] of Object.entries(root.device_paths)) rows.push({ key, place: placeName(key, places.devices), path });
@@ -219,7 +218,7 @@ function PathText({ path }: { path: string }) {
 
 function HowSyncs({ root, name }: { root: FolderRoot; name: string }) {
   const { sync, retry } = useSync(root.id);
-  const ask = useAskCindro();
+  const ask = useAskCindroAbout();
   if (!sync) return null;
   const line = syncLine(sync);
   return (
@@ -307,9 +306,9 @@ function ConflictItem({ rootId, item, canMerge, onDone, onStart }: { rootId: str
         </Press>
       </div>
       {cmp.inspecting && !seen && <Slow text={copy.comparingLine} />}
-      {cmp.note && <p className={c.live} role="status">{cmp.note}</p>}
+      {cmp.note && <p className={c.progress} role="status">{cmp.note}</p>}
       {seen && (
-        <div className={c.fold}>
+        <div className={c.foldSoft}>
           <Diff seen={seen} path={seen.path || item.path} />
           {merging ? (
             <Merge
@@ -417,7 +416,7 @@ function Merge({ start, path, busy, onSave, onCancel }: { start: string; path: s
 
 function Removed({ root, name }: { root: FolderRoot; name: string }) {
   const removed = useRemoved(root.id);
-  const ask = useAskCindro();
+  const ask = useAskCindroAbout();
   if (!removed || removed.entries.length === 0) return null;
   const title = copy.removed(removed.retention_days);
   return (
@@ -499,7 +498,7 @@ function AddFolder({ bots }: { bots: Bot[] }) {
   const owner = bot ?? bots[0]?.id;
   const showForm = open && !asked.ended?.ok;
   return (
-    <div className={c.fold}>
+    <div className={c.foldSoft}>
       <div className={c.buttons}>
         <button
           type="button"

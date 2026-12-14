@@ -7,7 +7,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { connected as connectedCopy, settings as copy, errors } from "../copy/strings";
+import { connected as connectedCopy, settings as copy, errors, ui } from "../copy/strings";
 import { CoreError } from "../protocol/contractA/errors";
 import { qk } from "../query/keys";
 import { sharedClock } from "../store/clock";
@@ -133,6 +133,12 @@ export function useAskCindro(): (text: string) => void {
     },
     [navigate, sid],
   );
+}
+
+/** Asks Cindro about something ("Help me with {what}: "), for the P05 sections' fragment asks. */
+export function useAskCindroAbout(): (what: string) => void {
+  const ask = useAskCindro();
+  return useCallback((what: string) => { ask(ui.askCindroPrefill(what)); }, [ask]);
 }
 
 /**

@@ -349,7 +349,8 @@ describe("search keys and focus", () => {
     fireEvent.click(await within(d).findByRole("button", { name: /^Folders · / }));
     expect(d.contains(document.activeElement)).toBe(true);
     const connected = await within(d).findByRole("region", { name: "Connected" });
-    await waitFor(() => { expect(within(connected).getByRole("button", { name: /^Folders/ })).toHaveFocus(); });
+    // P05: Folders is a section now, so the hit lands on its region.
+    await waitFor(() => { expect(within(connected).getByRole("region", { name: "Folders" })).toHaveFocus(); });
   });
 
   it("a hit found by a row's words shows the word that matched", async () => {

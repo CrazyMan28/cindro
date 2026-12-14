@@ -26,7 +26,7 @@ export type Bot = Pick<BotRow, "id" | "name">;
 
 /** The bots a folder may belong to or be shared with: never a worker or an archived bot (Core refuses them). */
 export function useFolderBots(): Bot[] {
-  return useBotRows() ?? [];
+  return useBotRows().rows ?? [];
 }
 
 /** Core's computer and each paired device, by id (the `devices.overview` read Devices shows). */

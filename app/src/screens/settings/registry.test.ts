@@ -51,6 +51,8 @@ describe("the Settings registry", () => {
       coding: null,
       calls: "calls",
       folders: "workspace",
+      machines: null,
+      vms: null,
       computer: "permissions",
       lock: null,
       botPermissions: "bot_permission",

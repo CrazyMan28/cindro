@@ -10,7 +10,7 @@ import { useLiveNow } from "../../../services/chat";
 import { clock } from "../../../services/devices";
 import * as c from "./connected.css";
 
-export function Slow({ text, className = c.live }: { text: string; className?: string }) {
+export function Slow({ text, className = c.progress }: { text: string; className?: string }) {
   const [since] = useState(() => Date.now());
   const now = useLiveNow(true);
   const secs = Math.max(0, Math.floor((Math.max(now, since) - since) / 1000));
