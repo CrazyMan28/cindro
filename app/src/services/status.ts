@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { shell } from "../copy/strings";
 import { wait } from "../design/motion";
 import { qk } from "../query/keys";
-import { modeLabel } from "../shell/modeChip";
+import { modeLabel } from "../shell/modeChipText";
 import { useConnection, useServices } from "./services";
 
 export interface DeviceDot {
