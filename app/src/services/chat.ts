@@ -14,6 +14,7 @@ import { sharedClock } from "../store/clock";
 import type { Row, SessionView } from "../store/ingest";
 import type { DetailLevel } from "../store/view";
 import { useCoreQuery } from "./coreQuery";
+import { downloadBlob } from "./download";
 import { useAppData, useConnection, useServices, useToasts } from "./services";
 
 type Prefs = Record<string, unknown> & { detail?: unknown; screens?: unknown };
@@ -186,12 +187,7 @@ export function useSaveFile(sid: string | undefined): (fileId: string, name: str
     const params = sid ? { file_id: fileId, session_id: sid } : { file_id: fileId };
     link.call("file.get", params).then(
       (r) => {
-        const url = URL.createObjectURL(new Blob([b64Bytes(r.b64)], { type: r.mime ?? "application/octet-stream" }));
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = r.name ?? name;
-        a.click();
-        URL.revokeObjectURL(url);
+        downloadBlob(new Blob([b64Bytes(r.b64)], { type: r.mime ?? "application/octet-stream" }), r.name ?? name);
       },
       () => { show(pages.chat.saveFailed); },
     );

@@ -90,7 +90,7 @@ describe("Safety check: the app's words for Core's problems", () => {
     const { panel } = await openSafety(c0);
     const r = await open(panel, "Safety check");
     await within(r).findByText("The Safety reviewer isn't on");
-    const leads = within(r).getAllByRole("button").filter((b) => b.classList.contains(c.primary));
+    const leads = within(r).getAllByRole("button").filter((b) => c.primary.split(" ").every((k) => b.classList.contains(k)));
     expect(leads.map((b) => b.textContent)).toEqual(["Set up the Safety reviewer"]);
   });
 
@@ -529,7 +529,7 @@ describe("House rules: Undo, which rule clashes, and who changed them", () => {
     const c0 = rulesCore();
     c0.handle("constitution.preview", (p) => ({
       rule: p.rule,
-      conflicts: [{ rule_ids: [String((p.rule as { id: string }).id), "r1"], reason: "These rules may overlap; Never allow wins." }],
+      conflicts: [{ rule_ids: [(p.rule as { id: string }).id, "r1"], reason: "These rules may overlap; Never allow wins." }],
       precedence: "",
     }));
     const { panel } = await openSafety(c0);

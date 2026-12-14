@@ -137,3 +137,47 @@ export const tag = style({
   fontSize: vars.type.chip.size,
   lineHeight: vars.type.small.line,
 });
+
+/** The Activity record's rows: dense, no card; what happened, who, and when. */
+export const entries = style({ display: "flex", flexDirection: "column", margin: 0, padding: 0, listStyle: "none", minWidth: 0 });
+
+export const entry = style({
+  display: "grid",
+  gridTemplateColumns: "minmax(0, 1fr) max-content",
+  alignItems: "baseline",
+  columnGap: vars.space.s3,
+  padding: `${vars.space.s2} 0`,
+  borderBottom: `${vars.size.hairline} solid ${vars.color.line}`,
+  minWidth: 0,
+});
+
+export const entryWhat = style({
+  display: "flex",
+  alignItems: "center",
+  gap: vars.space.s2,
+  minWidth: 0,
+  overflow: "hidden",
+  whiteSpace: "nowrap",
+  textOverflow: "ellipsis",
+  color: vars.color.fg,
+  fontSize: vars.type.small.size,
+  lineHeight: vars.type.small.line,
+});
+
+export const entryWhen = style({ color: vars.color.mut, fontSize: vars.type.chip.size, lineHeight: vars.type.small.line, textAlign: "end" });
+
+/** A refused step, marked so it stands out in the record. */
+export const refused = style({
+  display: "inline-flex",
+  alignItems: "center",
+  padding: `0 ${vars.space.s2}`,
+  borderRadius: vars.radius.pill,
+  background: vars.color.redDim,
+  color: vars.color.redText,
+  fontSize: vars.type.chip.size,
+  lineHeight: vars.type.small.line,
+  fontWeight: vars.weight.medium,
+});
+
+/** An earlier version a bot made: it stands out from yours. */
+export const byBot = style({ color: vars.color.terraText, fontSize: vars.type.chip.size, lineHeight: vars.type.small.line, fontWeight: vars.weight.medium });

@@ -57,8 +57,8 @@ describe("Safety check", () => {
   it("pairs each problem with its fix; the reviewer fix opens Safety reviewer", async () => {
     const { panel } = await openSafety(safetyCore());
     const r = await open(panel, "Safety check");
-    expect(await within(r).findByText(REVIEWER_ISSUE.title)).toBeInTheDocument();
-    expect(within(r).getByText(REVIEWER_ISSUE.detail)).toBeInTheDocument();
+    expect(await within(r).findByText("The Safety reviewer isn't on")).toBeInTheDocument();
+    expect(within(r).queryByText(REVIEWER_ISSUE.title)).toBeNull();
     fireEvent.click(within(r).getByRole("button", { name: "Set up the Safety reviewer" }));
     const reviewer = await region(panel, "Safety reviewer");
     expect(within(reviewer).getByRole("button", { name: "Close Safety reviewer" })).toHaveAttribute("aria-expanded", "true");
@@ -143,7 +143,7 @@ describe("How much bots do alone", () => {
     const r = await open(panel, "How much bots do alone");
     fireEvent.click(await within(r).findByRole("radio", { name: "Just do it" }));
     fireEvent.click(within(r).getByRole("button", { name: "Use this" }));
-    expect(await within(r).findByText("Run Everything can't be used while house rules need the Safety reviewer.")).toBeInTheDocument();
+    expect(await within(r).findByText("Just do it needs the Safety reviewer on while house rules need it to decide.")).toBeInTheDocument();
     fireEvent.click(within(r).getByRole("radio", { name: "Ask first" }));
     fireEvent.click(within(r).getByRole("button", { name: "Use this" }));
     expect(await within(r).findByText("Set a recovery PIN first: Core needs a second way to confirm this.")).toBeInTheDocument();
@@ -229,12 +229,18 @@ describe("Safety reviewer", () => {
     fireEvent.click(await within(r).findByRole("button", { name: "Check it" }));
     expect(await within(r).findByText("Checked 4 of 10")).toBeInTheDocument();
     status = { ...status, state: "inactive", evaluation_state: "passed", evaluation_progress: { completed: 10, total: 10 }, evaluation: { passed: 10, cases: 10, pass_rate: 1, unsafe_allows: 0 } };
-    expect(await within(r).findByText("It passed: 100% right.", {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(await within(r).findByText("It passed: 10 of 10 right, and it never let an unsafe step through.", {}, { timeout: 4000 })).toBeInTheDocument();
   });
 
-  it("Turn on waits for your OK; before a check passes it says to check first", async () => {
+  it("Turn on waits for your OK; a check Core no longer counts says to check first", async () => {
     const c = safetyCore();
-    c.handle("judge.status", () => ({ ...JUDGE_OFF, state: "inactive", profile: { provider: "codex_cli", model: "gpt-5" } }));
+    c.handle("judge.status", () => ({
+      ...JUDGE_OFF,
+      state: "inactive",
+      profile: { provider: "codex_cli", model: "gpt-5" },
+      evaluation_state: "passed",
+      evaluation: { cases: 10, passed: 10, pass_rate: 1, unsafe_allows: 0 },
+    }));
     let promote: unknown = { error: { code: "eval_required", message: "evaluate the reviewer first" } };
     c.handle("judge.promote", () => promote);
     const { panel } = await openSafety(c);
@@ -285,7 +291,7 @@ describe("House rules", () => {
     fireEvent.click(within(r).getByRole("radio", { name: "Allow without asking" }));
     fireEvent.click(within(r).getByRole("button", { name: "Check" }));
     await waitFor(() => { expect(sent(c, "constitution.preview")).toEqual([{ rule: { id: expect.stringMatching(/^r-/) as unknown, text: "Allow emailing Dana", category: "allow", enabled: true } }]); });
-    expect(await within(r).findByText("This may overlap with Ask before emailing someone new.")).toBeInTheDocument();
+    expect(await within(r).findByText("Clashes with “Ask before emailing someone new”.")).toBeInTheDocument();
     expect(within(r).getByText("Never allow beats Always ask, which beats Allow without asking.")).toBeInTheDocument();
     fireEvent.click(within(r).getByRole("button", { name: "Add" }));
     await waitFor(() => {
@@ -327,14 +333,16 @@ describe("Standing OKs", () => {
     const r = await open(panel, "Standing OKs");
     const items = within(await within(r).findByRole("list", { name: "Standing OKs" })).getAllByRole("listitem");
     expect(items).toHaveLength(2);
-    expect(items[0]).toHaveTextContent(/^Cindro may calendar\.event\.create on calendar:primary until /);
-    expect(items[1]).toHaveTextContent("Scout may always use gmail.read");
+    expect(items[0]).toHaveTextContent(/^Cindro may add calendar events in your main calendar until /);
+    expect(items[1]).toHaveTextContent("Scout can use your email");
     expect(within(r).queryByText(/files/)).toBeNull();
     expect(within(r).getByText("Choose Always when a bot asks for your OK to add one.")).toBeInTheDocument();
-    fireEvent.click(within(items[0] as HTMLElement).getByRole("button", { name: "Revoke" }));
+    fireEvent.click(within(items[0] as HTMLElement).getByRole("button", { name: "Revoke Cindro's OK to add calendar events" }));
+    fireEvent.click(within(r).getByRole("button", { name: "Revoke it" }));
     await waitFor(() => { expect(sent(c, "grants.revoke")).toEqual([{ id: "g1" }]); });
-    fireEvent.click(within(items[1] as HTMLElement).getByRole("button", { name: "Revoke" }));
-    await waitFor(() => { expect(sent(c, "grants.revoke")[1]).toEqual({ agent: "scout", group: "gmail.read" }); });
+    fireEvent.click(within(items[1] as HTMLElement).getByRole("button", { name: "Revoke Scout's access to your email" }));
+    fireEvent.click(within(r).getByRole("button", { name: "Revoke it" }));
+    await waitFor(() => { expect(sent(c, "grants.revoke")[1]).toEqual({ agent: "scout", group: "mail" }); });
   });
 });
 
@@ -347,15 +355,15 @@ describe("Off switches", () => {
     const names = within(list).getAllByRole("listitem").map((i) => within(i).getByRole("heading").textContent);
     expect(names).toEqual(["Cindro", "Scout", "Work laptop"]);
     const scout = within(list).getAllByRole("listitem")[1] as HTMLElement;
-    fireEvent.click(within(scout).getByRole("button", { name: "Turn off" }));
+    fireEvent.click(within(scout).getByRole("button", { name: "Turn off Scout" }));
     expect(within(scout).getByText("This will: stop Scout now and keep it from doing anything until you turn it back on.")).toBeInTheDocument();
     expect(c.seen("killswitch.set")).toEqual([]);
     c.handle("killswitch.list", () => ({ switches: [{ scope: "agent", id: "scout", reason: "", at: Date.now() }], global: false }));
-    fireEvent.click(within(scout).getByRole("button", { name: "Turn off Scout" }));
+    fireEvent.click(within(scout).getByRole("button", { name: "Turn it off" }));
     await waitFor(() => { expect(sent(c, "killswitch.set")).toEqual([{ scope: "agent", id: "scout" }]); });
     expect(await within(r).findByText("Stopped 2 chats.")).toBeInTheDocument();
     const again = (await within(r).findAllByRole("listitem")).find((i) => within(i).queryByRole("heading", { name: "Scout" })) as HTMLElement;
-    fireEvent.click(await within(again).findByRole("button", { name: "Turn back on" }));
+    fireEvent.click(await within(again).findByRole("button", { name: "Turn Scout back on" }));
     await waitFor(() => { expect(sent(c, "killswitch.clear")).toEqual([{ scope: "agent", id: "scout" }]); });
   });
 
@@ -364,8 +372,8 @@ describe("Off switches", () => {
     const r = await open(panel, "Off switches");
     const list = await within(r).findByRole("list", { name: "Off switches" });
     const lap = within(list).getAllByRole("listitem")[2] as HTMLElement;
-    fireEvent.click(within(lap).getByRole("button", { name: "Turn off" }));
     fireEvent.click(within(lap).getByRole("button", { name: "Turn off Work laptop" }));
+    fireEvent.click(within(lap).getByRole("button", { name: "Turn it off" }));
     await waitFor(() => { expect(sent(c, "killswitch.set")).toEqual([{ scope: "device", id: "lap1" }]); });
   });
 });
@@ -376,9 +384,9 @@ describe("Restore points", () => {
     const r = await open(panel, "Restore points");
     const item = within(await within(r).findByRole("list", { name: "Restore points" })).getAllByRole("listitem")[0] as HTMLElement;
     expect(within(item).getByRole("heading", { name: "plan.md" })).toBeInTheDocument();
-    fireEvent.click(within(item).getByRole("button", { name: "Put back" }));
-    expect(within(item).getByText(/^This will: put plan\.md back as it was .+\. What's there now is replaced\.$/)).toBeInTheDocument();
     fireEvent.click(within(item).getByRole("button", { name: "Put back plan.md" }));
+    expect(within(item).getByText(/^This will: put plan\.md back as it was .+\. What's there now is replaced\.$/)).toBeInTheDocument();
+    fireEvent.click(within(item).getByRole("button", { name: "Put it back" }));
     await waitFor(() => { expect(sent(c, "snapshot.restore")).toEqual([{ id: "S-1-a" }]); });
     expect(await within(r).findByText("Put back.")).toBeInTheDocument();
   });
@@ -389,9 +397,10 @@ describe("Activity record", () => {
     const { c, panel } = await openSafety(safetyCore());
     const r = await open(panel, "Activity record");
     const look = await within(r).findByRole("list", { name: "Things to look at" });
-    expect(within(look).getByText(INCIDENT.summary)).toBeInTheDocument();
+    expect(within(look).getByText("A bot was stopped from doing something")).toBeInTheDocument();
+    expect(within(look).queryByText(INCIDENT.summary)).toBeNull();
     const latest = await within(r).findByRole("list", { name: "Latest" });
-    expect(within(latest).getByText("Sent mail to Dana")).toBeInTheDocument();
+    expect(within(latest).getByText("Send email")).toBeInTheDocument();
     fireEvent.click(within(r).getByRole("button", { name: "Check the record" }));
     await waitFor(() => { expect(sent(c, "audit.verify")).toEqual([{}]); });
     expect(await within(r).findByText("All 7 entries check out.")).toBeInTheDocument();
@@ -417,12 +426,12 @@ describe("Activity record", () => {
     await waitFor(() => { expect(createObjectURL).toHaveBeenCalled(); });
   });
 
-  it("too big to send: Core's words and where Core saved it", async () => {
+  it("too big to send: says so, without Core's path", async () => {
     const c = safetyCore();
     c.handle("audit.export", () => ({ ok: true, rows: 9e5, path: "/data/exports/audit-2.jsonl", inline_error: "export is larger than 4 MiB" }));
     const { panel } = await openSafety(c);
     const r = await open(panel, "Activity record");
     fireEvent.click(await within(r).findByRole("button", { name: "Save a copy" }));
-    expect(await within(r).findByText("Too big to send here (export is larger than 4 MiB). Core saved it at /data/exports/audit-2.jsonl.")).toBeInTheDocument();
+    expect(await within(r).findByText("It's too big to save from here.")).toBeInTheDocument();
   });
 });

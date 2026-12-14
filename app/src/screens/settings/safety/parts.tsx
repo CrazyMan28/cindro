@@ -138,7 +138,7 @@ export function Chips<T extends string>({ label, chips, value, onChange, disable
 const QUIET: ReadonlySet<Outcome["kind"]> = new Set(["saving", "waiting"]);
 
 /** How the last change went; Ask again after a withdrawn or expired ask. */
-export function Said({ outcome, onAgain, savedWords }: { outcome: Outcome; onAgain: () => void; savedWords?: string }) {
+export function Said({ outcome, onAgain, savedWords }: { outcome: Outcome; onAgain: () => void; savedWords?: string | undefined }) {
   const words = outcome.kind === "saved" && savedWords ? savedWords : outcomeWords(outcome);
   if (!words) return null;
   let cls = c.error;

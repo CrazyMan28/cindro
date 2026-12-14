@@ -27,7 +27,7 @@ export function SafetyPanel() {
   return (
     <div ref={ref} className={y.sections}>
       <CheckSection open={open === "safetyCheck"} onToggle={toggle("safetyCheck")} goTo={goTo} />
-      <ModesSection open={open === "botPermissions"} onToggle={toggle("botPermissions")} />
+      <ModesSection open={open === "botPermissions"} onToggle={toggle("botPermissions")} goTo={goTo} />
       <ReviewerSection open={open === "reviewer"} onToggle={toggle("reviewer")} />
       <RulesSection open={open === "houseRules"} onToggle={toggle("houseRules")} />
       <OksSection open={open === "standingOks"} onToggle={toggle("standingOks")} />

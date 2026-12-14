@@ -10,10 +10,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { safety as copy, settings as settingsCopy } from "../copy/strings";
 import { CoreError } from "../protocol/contractA/errors";
-import { type HouseRule, type JudgeStatus, RULE_OUTPUT_ONLY, type RuleIn, type RuleKind } from "../protocol/contractA/methods/safety";
+import { type HouseRule, type JudgeStatus, RULE_OUTPUT_ONLY, type RuleIn, type RuleKind, type SecurityIssue } from "../protocol/contractA/methods/safety";
 import type { MethodName, ParamsOf, ResultOf } from "../protocol/contractA/registry";
 import { qk } from "../query/keys";
 import { useCoreQuery } from "./coreQuery";
+import { downloadBlob } from "./download";
 import { refusal } from "./howitworks";
 import type { AppState, SecurityChange } from "../store/ingest";
 import { useAppData, useServices } from "./services";
@@ -54,9 +55,76 @@ export function useIncidents() {
   return useCoreQuery(qk.incidents(), (l) => l.call("incidents.list", {})).data;
 }
 
-/** The latest entries of the activity record (Core has no paging: newest first). */
-export function useRecord(on: boolean) {
-  return useCoreQuery(qk.record(), (l) => l.call("audit.list", { limit: 50 }), { when: on }).data;
+/** The latest entries of the activity record (Core has no paging: newest first), with its loading and error. */
+export function useRecord() {
+  const q = useCoreQuery(qk.record(), (l) => l.call("audit.list", { limit: 50 }));
+  return { data: q.data, failed: q.isError, retry: () => { void q.refetch(); } };
+}
+
+/** The phones that OK held changes, by device id. */
+export function useApprovers(): ReadonlySet<string> {
+  const data = useCoreQuery(qk.approvers(), (l) => l.call("recovery_pin.status", {})).data;
+  return new Set((data?.approval_phones ?? []).map((p) => (typeof p === "string" ? p : p.device_id)).filter(Boolean));
+}
+
+// ------------------------------------------------------------------ the app's words for Core's
+
+/** Core's tool group for a tool id (PolicyEngine::toolGroup), plus Gmail's tools. */
+export function toolGroup(tool: string): string {
+  const starts = (...xs: string[]) => xs.some((x) => tool.startsWith(x));
+  if (starts("workspace.")) return "workspace";
+  if (starts("fs.", "file.", "files.")) return "files";
+  if (starts("desktop.", "screen.", "window.", "app.", "mouse.", "key.", "type.", "click.", "clipboard.", "ui.", "input.")) return "desktop";
+  if (starts("outpost", "vm.", "service")) return "outpost";
+  if (starts("github")) return "github";
+  if (starts("mail", "gmail", "invoice")) return "mail";
+  if (starts("calendar")) return "calendar";
+  if (starts("browser")) return "browser";
+  if (starts("shell", "terminal", "bg.") || tool === "exec") return "terminal";
+  if (starts("claude", "coding.")) return "claude";
+  if (starts("phone")) return "phone";
+  if (starts("proxmox")) return "proxmox";
+  return "";
+}
+
+/** What a tool does, in plain words ("send email"); never the tool's id. */
+export const doingWords = (tool: string): string => copy.doing.tools[tool] ?? copy.doing.groups[toolGroup(tool)] ?? copy.doing.other;
+
+/** "Send email" for a row's heading. */
+export const capital = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1);
+
+/** "adds calendar events" from "add calendar events": the first word as he or she does it. */
+export function third(words: string): string {
+  const [first = "", ...rest] = words.split(" ");
+  let verb = `${first}s`;
+  if (first === "do") verb = "does";
+  else if (/(s|sh|ch|x|z|o)$/.test(first)) verb = `${first}es`;
+  else if (/[^aeiou]y$/.test(first)) verb = `${first.slice(0, -1)}ies`;
+  return [verb, ...rest].join(" ");
+}
+
+/** What a resource group lets a bot use ("your email"). */
+export const thingWords = (group: string): string => copy.doing.things[group] ?? copy.doing.things[group.split(".")[0] ?? ""] ?? copy.doing.something;
+
+/** Where a standing OK applies, when Core names a known place; else nothing. */
+export const targetWords = (target: string): string => copy.doing.targets[target] ?? "";
+
+/** One of Core's problems in the app's words, by its code; one the app doesn't know asks Cindro. */
+export function issueWords(issue: SecurityIssue, nameOf: (id: string) => string): { title: string; detail: string; known: boolean } {
+  const words = copy.check.issues[issue.code];
+  if (!words) return { ...copy.check.unknown, known: false };
+  const bot = issue.bot_id ? nameOf(issue.bot_id) : copy.check.aBot;
+  return { title: words.title(bot), detail: words.detail, known: true };
+}
+
+/** Who did a thing in the record: a bot's name, You, a device's name, or Cindro Core. */
+export function actorName(actor: string, bots: readonly { id: string; name: string }[], devices: readonly { id: string; name: string }[]): string {
+  const bot = bots.find((b) => b.id === actor);
+  if (bot) return bot.name;
+  if (["admin", "control", "user", "desktop", "client"].includes(actor)) return copy.record.you;
+  if (actor.startsWith("device:")) return devices.find((d) => d.id === actor.slice(7))?.name ?? copy.record.aDevice;
+  if (["", "engine", "daemon", "core", "system", "scheduler"].includes(actor)) return copy.record.core;
+  return copy.record.someone;
 }
 
 const checking = (j: JudgeStatus | undefined): boolean => j?.state === "evaluating" || j?.evaluation_state === "running";
@@ -70,31 +138,51 @@ export interface StandingOk {
   key: string;
   bot: string;
   line: string;
+  /** The Revoke button's name ("Revoke Scout's access to your email"). */
+  label: string;
+  /** What Revoke will do, said before it does. */
+  effect: string;
+  /** What Revoke did. */
+  done: string;
   revoke: { id: string } | { agent: string; group: string };
 }
 
 /**
- * Live Standing OKs: one-off ones (`standing`) and each bot's group OKs that are not revoked.
+ * Your Standing OKs: one-off ones (`standing`), and the groups you let a bot use (`y` that you
+ * chose). A group that asks first (`a`) is a limit, not an OK, and PC sharing's own grants
+ * (`sharing_default`) aren't yours to revoke here (review fix: revoking either would break it).
  * A group revoke only adds `bot:group` to `revoked`; the grant row itself stays (Core gap).
  */
 export function useStandingOks(names: (id: string) => string, when: (ms: number) => string): StandingOk[] | undefined {
   const data = useCoreQuery(qk.standingOks(), (l) => l.call("grants.list", {})).data;
   if (!data) return undefined;
-  const out: StandingOk[] = data.standing.map((g) => ({
-    key: `id:${g.id}`,
-    bot: g.actor,
-    line: copy.oks.one(names(g.actor), g.tool, g.target, g.until ? when(g.until) : ""),
-    revoke: { id: g.id },
-  }));
+  const out: StandingOk[] = data.standing.map((g) => {
+    const bot = g.actor ? names(g.actor) : copy.oks.anyBot;
+    const what = doingWords(g.tool);
+    return {
+      key: `id:${g.id}`,
+      bot: g.actor,
+      line: copy.oks.one(bot, what, targetWords(g.target), g.until ? when(g.until) : ""),
+      label: copy.oks.revokeOne(bot, what),
+      effect: copy.oks.effectOne(bot, third(what)),
+      done: copy.oks.revokedOne(bot),
+      revoke: { id: g.id },
+    };
+  });
   const revoked = new Set(data.revoked);
-  for (const [bot, groups] of Object.entries(data.grants)) {
+  for (const [id, groups] of Object.entries(data.grants)) {
     for (const [group, mode] of Object.entries(groups)) {
-      if (revoked.has(`${bot}:${group}`) || (mode !== "y" && mode !== "a")) continue;
+      if (revoked.has(`${id}:${group}`) || mode !== "y" || data.grant_origins[id]?.[group] !== "user") continue;
+      const bot = names(id);
+      const thing = thingWords(group);
       out.push({
-        key: `group:${bot}:${group}`,
-        bot,
-        line: mode === "y" ? copy.oks.always(names(bot), group) : copy.oks.asks(names(bot), group),
-        revoke: { agent: bot, group },
+        key: `group:${id}:${group}`,
+        bot: id,
+        line: copy.oks.access(bot, thing),
+        label: copy.oks.revokeAccess(bot, thing),
+        effect: copy.oks.effectAccess(bot, thing),
+        done: copy.oks.revokedAccess(bot, thing),
+        revoke: { agent: id, group },
       });
     }
   }
@@ -153,6 +241,9 @@ export interface Change<M extends MethodName> {
   /** The params of the change waiting for your OK (or how it ended), so the screen can show what was asked. */
   pending: ParamsOf<M> | undefined;
 }
+
+/** Core's refusals that have the app's own words (Core's name the modes and the reviewer its way). */
+const REFUSALS: Readonly<Record<string, string>> = { rules_require_reviewer: copy.modes.rulesNeedReviewer, eval_required: copy.reviewer.checkFirst };
 
 /** The newest held change of `method` the person hasn't seen end: one wait per kind of change. */
 function latestWait(st: AppState, method: string): SecurityChange | undefined {
@@ -267,7 +358,8 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
         readAgain();
         return r;
       } catch (e) {
-        setLocal({ kind: "failed", why: refusal(e), code: e instanceof CoreError ? e.code : "" });
+        const code = e instanceof CoreError ? e.code : "";
+        setLocal({ kind: "failed", why: REFUSALS[code] ?? refusal(e), code });
         return undefined;
       }
     },
@@ -336,26 +428,26 @@ export function useRecordCheck() {
   return { state, check };
 }
 
-/** Saves the record as a file. Core writes its own copy on its disk; the app asks for it inline. */
+export type RecordSave = { kind: "saving" } | { kind: "saved"; bad?: string } | { kind: "tooBig" } | { kind: "error"; why: string };
+
+/**
+ * Saves the record as a file. Core writes its own copy on its disk; the app asks for it inline, and
+ * a record too big to send has no way here (Core's path is on Core's disk, not this device's).
+ */
 export function useRecordExport() {
   const { link } = useServices();
-  const [state, setState] = useState<{ kind: "saving" } | { kind: "saved" } | { kind: "error"; why: string } | undefined>(undefined);
+  const [state, setState] = useState<RecordSave | undefined>(undefined);
   const save = useCallback(async () => {
     if (!link) return;
     setState({ kind: "saving" });
     try {
       const r = await link.call("audit.export", { inline: true });
       if (typeof r.jsonl !== "string") {
-        setState({ kind: "error", why: copy.record.tooBig(r.inline_error ?? "", r.path ?? "") });
+        setState({ kind: "tooBig" });
         return;
       }
-      const url = URL.createObjectURL(new Blob([r.jsonl], { type: "application/x-ndjson" }));
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `cindro-activity-${new Date().toISOString().slice(0, 10)}.jsonl`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setState({ kind: "saved" });
+      downloadBlob(new Blob([r.jsonl], { type: "application/x-ndjson" }), `cindro-activity-${new Date().toISOString().slice(0, 10)}.jsonl`);
+      setState(r.ok ? { kind: "saved" } : { kind: "saved", bad: String(r.first_bad_id ?? "?") });
     } catch (e) {
       setState({ kind: "error", why: refusal(e) });
     }
@@ -379,21 +471,18 @@ export function size(bytes: number): string {
 
 // ------------------------------------------------------------------ House rules
 
-export interface RulePreview {
-  conflicts: string[];
-}
-
-/** Checks a new rule against the others (`constitution.preview`): nothing is saved. */
+/** Checks a new rule against the others (`constitution.preview`): nothing is saved. `clashes` are the other rules' ids. */
 export function useRulePreview() {
   const { link } = useServices();
-  const [state, setState] = useState<{ kind: "checking" } | { kind: "done"; conflicts: string[] } | { kind: "error"; why: string } | undefined>(undefined);
+  const [state, setState] = useState<{ kind: "checking" } | { kind: "done"; clashes: string[] } | { kind: "error"; why: string } | undefined>(undefined);
   const check = useCallback(
     async (rule: RuleIn) => {
       if (!link) return;
       setState({ kind: "checking" });
       try {
         const r = await link.call("constitution.preview", { rule });
-        setState({ kind: "done", conflicts: r.conflicts.map((x) => x.reason).filter(Boolean) });
+        // Core's reason is one sentence for every pair: the other rule is what says why.
+        setState({ kind: "done", clashes: [...new Set(r.conflicts.flatMap((x) => x.rule_ids).filter((x) => x !== rule.id))] });
       } catch (e) {
         setState({ kind: "error", why: refusal(e) });
       }
@@ -405,6 +494,12 @@ export function useRulePreview() {
   }, []);
   return { state, check, reset };
 }
+
+/** Core held the change for your OK (it hasn't applied yet). */
+export const isHeldReply = (r: unknown): boolean => {
+  const o = (r ?? {}) as Obj;
+  return o.needs_approval === true || o.state === "needs_approval" || o.state === "awaiting_authorization";
+};
 
 /** A new rule's id: Core keeps whatever id it is given (≤128 characters). */
 export const newRuleId = (): string => `r-${Date.now().toString(36)}`;

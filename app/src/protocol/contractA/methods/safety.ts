@@ -69,7 +69,7 @@ export const securityOverview = defineMethod(
 
 // ------------------------------------------------------------------ Safety reviewer
 
-export const verdict = z.object({ verdict: z.string().default(""), reason: z.string().default(""), valid: z.boolean().optional() }).loose();
+export const verdict = z.object({ verdict: z.string().default(""), reason: z.string().default(""), valid: z.boolean().optional(), failure: z.string().optional() }).loose();
 
 export const judgeStatus = z
   .object({
@@ -188,6 +188,8 @@ export const grantsList = defineMethod(
     .object({
       standing: z.array(standingGrant).default([]),
       grants: z.record(z.string(), z.record(z.string(), z.string())).default({}),
+      /** Who chose each group grant: `user`, or `sharing_default` (PC sharing made it); absent on an old one. */
+      grant_origins: z.record(z.string(), z.record(z.string(), z.string())).default({}),
       revoked: z.array(z.string()).default([]),
     })
     .loose(),
@@ -235,7 +237,7 @@ export const snapshotRestore = defineMethod("snapshot.restore", z.object({ id: z
 
 // ------------------------------------------------------------------ Activity record
 
-export const incident = z.object({ kind: z.string().default(""), at: z.number().default(0), summary: z.string().default("") }).loose();
+export const incident = z.object({ kind: z.string().default(""), at: z.number().default(0), summary: z.string().default(""), actor: z.string().default("") }).loose();
 export type Incident = z.infer<typeof incident>;
 export const incidentsList = defineMethod(
   "incidents.list",

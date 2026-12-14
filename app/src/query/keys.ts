@@ -34,6 +34,8 @@ export const qk = {
   restorePoints: () => ["safety", "restore"] as const,
   incidents: () => ["safety", "incidents"] as const,
   record: () => ["safety", "record"] as const,
+  /** The phones that OK held changes (`recovery_pin.status`), for the Off switches' warning. */
+  approvers: () => ["safety", "approvers"] as const,
   models: () => ["models"] as const,
   /** The default brain's models (`model.list`) for the / menu's Brains (S05). */
   brains: () => ["models", "list"] as const,

@@ -19,7 +19,7 @@ const ORDER = ["Read-only", "Ask", "Auto", "Run Everything"] as const;
 const STEPS: readonly Step<string>[] = ORDER.map((id) => ({ id, label: copy.modes.words[id] ?? id }));
 const REREAD = [qk.policyMode(), qk.safety()] as const;
 
-export function ModesSection({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+export function ModesSection({ open, onToggle, goTo }: { open: boolean; onToggle: () => void; goTo: (row: string) => void }) {
   const data = usePolicyMode();
   const client = useQueryClient();
   const line = data ? (copy.modes.words[data.mode] ?? data.mode) : undefined;
@@ -32,12 +32,12 @@ export function ModesSection({ open, onToggle }: { open: boolean; onToggle: () =
       onToggle={onToggle}
       onRetry={() => { void client.invalidateQueries({ queryKey: qk.policyMode() }); }}
     >
-      {data && <Modes mode={data.mode} bots={data.bots} />}
+      {data && <Modes mode={data.mode} bots={data.bots} goTo={goTo} />}
     </Fold>
   );
 }
 
-function Modes({ mode, bots }: { mode: string; bots: PolicyBot[] }) {
+function Modes({ mode, bots, goTo }: { mode: string; bots: PolicyBot[]; goTo: (row: string) => void }) {
   const [picked, setPicked] = useState<string | undefined>(undefined);
   const [each, setEach] = useState(false);
   const change = useChange("policy.mode.set", REREAD);
@@ -68,6 +68,13 @@ function Modes({ mode, bots }: { mode: string; bots: PolicyBot[] }) {
         </button>
       </div>
       <Said outcome={change.outcome} onAgain={change.again} />
+      {change.outcome.kind === "failed" && change.outcome.code === "rules_require_reviewer" && (
+        <div className={c.buttons}>
+          <button type="button" className={c.small} onClick={() => { goTo("houseRules"); }}>
+            {copy.modes.lookAtRules}
+          </button>
+        </div>
+      )}
       {each && <EachBot bots={bots} />}
     </>
   );

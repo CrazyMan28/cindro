@@ -20,12 +20,14 @@ const REREAD = [qk.judge(), qk.safety()] as const;
 
 const STATE: Readonly<Record<string, string>> = copy.reviewer.state;
 
+/** One line in the app's words: Core's detail names things its own way and points to its own screens. */
 function lineOf(j: JudgeStatus): string {
   const state: string = j.state;
   if (state === "inactive") return (j.evaluation_state === "passed" ? STATE.ready : STATE.inactive) ?? state;
-  const detail: string = j.detail;
-  return STATE[state] ?? (detail || state);
+  return STATE[state] ?? copy.check.unknown.title;
 }
+
+const broken = (j: JudgeStatus): boolean => j.state === "degraded" || j.state === "misconfigured";
 
 export function ReviewerSection({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const j = useReviewer();
@@ -50,7 +52,8 @@ function Reviewer({ j }: { j: JudgeStatus }) {
   return (
     <>
       <p className={c.hint}>{copy.reviewer.why}</p>
-      {(j.state === "misconfigured" || j.state === "degraded") && j.detail && <p className={c.error}>{j.detail}</p>}
+      {j.state === "degraded" && <p className={c.error}>{copy.reviewer.notAnswering}</p>}
+      {j.state === "misconfigured" && <p className={c.error}>{copy.reviewer.needsSetUp}</p>}
       {brains && <Brain j={j} brains={brains} />}
       {set && <Actions j={j} />}
     </>
@@ -137,45 +140,73 @@ function SetUp({ brains, start }: { brains: Brains; start: { provider: string; m
   );
 }
 
+/** One lead at a time: Check it until a check passed, then Turn on; Test it again while it isn't answering. */
 function Actions({ j }: { j: JudgeStatus }) {
   const test = useReviewerTest();
   const check = useReviewerCheck();
   const on = useChange("judge.promote", REREAD, PROMOTE_MS);
   const off = useChange("judge.demote", REREAD);
   const running = j.state === "evaluating" || j.evaluation_state === "running";
-  const pct = Math.round((j.evaluation.pass_rate ?? 0) * 100);
-  const v = test.result?.verdict;
+  const passed = j.evaluation_state === "passed";
+  const active = j.state === "active";
+  const down = broken(j);
+  const e = j.evaluation;
+  const cases = e.cases ?? j.evaluation_progress.total;
+  const right = e.passed ?? Math.round((e.pass_rate ?? 0) * cases);
+  const unsafe = e.unsafe_allows ?? 0;
   let checkLine: string | undefined;
   if (running) checkLine = j.evaluation_progress.total > 0 ? copy.reviewer.progress(j.evaluation_progress.completed, j.evaluation_progress.total) : copy.reviewer.checking;
-  else if (j.evaluation_state === "passed") checkLine = copy.reviewer.passed(pct);
-  else if (j.evaluation_state === "failed") checkLine = copy.reviewer.failed(pct);
-  const onFailed = on.outcome.kind === "failed" && on.outcome.code === "eval_required";
+  else if (j.evaluation_progress.error) checkLine = copy.reviewer.stopped;
+  else if (passed) checkLine = copy.reviewer.passed(right, cases, unsafe);
+  else if (j.evaluation_state === "failed") checkLine = copy.reviewer.failed(right, cases, unsafe);
+  const answer = testAnswer(test.result);
+  const runTest = () => {
+    if (test.busy) return;
+    on.clear();
+    void test.run({});
+  };
+  const runCheck = () => {
+    if (running || check.busy) return;
+    on.clear();
+    void check.start();
+  };
   return (
     <>
       <div className={c.buttons}>
-        <button type="button" className={c.small} aria-disabled={test.busy || undefined} onClick={() => { if (!test.busy) void test.run({}); }}>
-          {copy.reviewer.test}
-        </button>
-        <button type="button" className={c.small} aria-disabled={running || check.busy || undefined} onClick={() => { if (!running && !check.busy) void check.start(); }}>
-          {copy.reviewer.checkIt}
-        </button>
-        {j.state === "active" ? (
-          <button type="button" className={c.small} aria-disabled={off.busy || undefined} onClick={() => { if (!off.busy) void off.run({}); }}>
-            {copy.reviewer.turnOff}
-          </button>
-        ) : (
+        {!active && !down && passed && (
           <button type="button" className={c.primary} aria-disabled={on.busy || undefined} onClick={() => { if (!on.busy) void on.run({ mode: "evaluated" }); }}>
             {copy.reviewer.turnOn}
           </button>
         )}
+        <button type="button" className={!active && !down && !passed ? c.primary : c.small} aria-disabled={running || check.busy || undefined} onClick={runCheck}>
+          {copy.reviewer.checkIt}
+        </button>
+        {active && (
+          <button type="button" className={c.small} aria-disabled={off.busy || undefined} onClick={() => { if (!off.busy) void off.run({}); }}>
+            {copy.reviewer.turnOff}
+          </button>
+        )}
+        <button type="button" className={down ? c.primary : c.quiet} aria-disabled={test.busy || undefined} onClick={runTest}>
+          {down ? copy.reviewer.testAgain : copy.reviewer.test}
+        </button>
       </div>
       {test.busy && <p className={s.progress} role="status">{copy.reviewer.testing}</p>}
       {test.outcome.kind === "failed" && <p className={c.error} role="status">{test.outcome.why}</p>}
-      {v && <p className={v.verdict === "allow" ? c.good : c.line} role="status">{copy.reviewer.verdict(copy.reviewer.verdicts[v.verdict] ?? v.verdict, v.reason)}</p>}
-      {checkLine && <p className={running ? s.progress : j.evaluation_state === "passed" ? c.good : c.error} role="status">{checkLine}</p>}
+      {answer && <p className={answer.good ? c.good : answer.bad ? c.error : c.line} role="status">{answer.words}</p>}
+      {checkLine && <p className={running ? s.progress : passed && !j.evaluation_progress.error ? c.good : c.error} role="status">{checkLine}</p>}
       {check.error && <p className={c.error} role="status">{check.error.why}</p>}
-      {onFailed ? <p className={c.error} role="status">{copy.reviewer.checkFirst}</p> : <Said outcome={on.outcome} onAgain={on.again} />}
+      <Said outcome={on.outcome} onAgain={on.again} />
       <Said outcome={off.outcome} onAgain={off.again} savedWords={copy.reviewer.turnedOff} />
     </>
   );
+}
+
+/** What Test heard: its verdict, that it didn't answer, or that its answer couldn't be read. */
+function testAnswer(r: JudgeStatus | undefined): { words: string; good?: true; bad?: true } | undefined {
+  if (!r) return undefined;
+  const v = r.verdict;
+  if (!v || (!v.verdict && v.valid !== false)) return { words: copy.reviewer.noAnswer, bad: true };
+  if (v.valid === false) return { words: copy.reviewer.unreadable, bad: true };
+  const words = copy.reviewer.verdict(copy.reviewer.verdicts[v.verdict] ?? copy.reviewer.verdicts.ask ?? "", v.reason);
+  return v.verdict === "allow" ? { words, good: true } : { words };
 }

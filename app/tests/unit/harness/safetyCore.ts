@@ -53,11 +53,12 @@ export const JUDGE_OFF: Obj = {
   health: { state: "unconfigured", reason: "" },
 };
 
+/** Core's own words (probe: fresh.security.overview); the app shows its own by the code. */
 export const REVIEWER_ISSUE = {
   code: "reviewer_inactive",
   severity: "error",
-  title: "Nobody reviews grey-area steps",
-  detail: "Auto asks you for every grey-area step until a Safety reviewer is on.",
+  title: "Auto-review needs attention",
+  detail: "The reviewer is inactive. Configure it, test the connection, run the safety evaluation and activate it.",
   recovery: "reviewer",
 };
 
@@ -72,7 +73,7 @@ export const SNAPSHOT = { id: "S-1-a", path: "/home/sam/notes/plan.md", size: 20
 
 export const ENTRY = { id: 7, ts: NOW - HOUR, tool: "gmail.send", ok: true, risk: "low", summary: "Sent mail to Dana", actor: "exec", remote: false, prev_hash: "a", hash: "b" };
 
-export const INCIDENT = { kind: "denied_action", at: NOW - HOUR, summary: "Scout tried to delete a folder and was refused" };
+export const INCIDENT = { kind: "denied_action", at: NOW - HOUR, summary: "policy.decide denied files.delete for scout", actor: "scout" };
 
 export function safetyCore(): FakeCore {
   const c = connectedCore();
@@ -100,8 +101,8 @@ export function safetyCore(): FakeCore {
     rev: 3,
     rules: [],
     standing: [STANDING],
-    grants: { scout: { "gmail.read": "y", files: "a" } },
-    grant_origins: {},
+    grants: { scout: { mail: "y", files: "a" } },
+    grant_origins: { scout: { mail: "user", files: "user" } },
     revoked: ["scout:files"],
   }));
   c.handle("grants.revoke", () => ({ rev: 4 }));

@@ -13,6 +13,7 @@ import { CoreError } from "../protocol/contractA/errors";
 import { qk } from "../query/keys";
 import type { Job } from "../store/ingest";
 import { useCoreQuery } from "./coreQuery";
+import { downloadBlob } from "./download";
 import { useAppData, useServices, useToasts } from "./services";
 
 const MiB = 1024 * 1024;
@@ -334,12 +335,7 @@ export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string>
 }
 
 function saveBytes(bytes: Uint8Array<ArrayBuffer>, name: string) {
-  const url = URL.createObjectURL(new Blob([bytes]));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadBlob(new Blob([bytes]), name);
 }
 
 const readFile = (file: File): Promise<Uint8Array<ArrayBuffer>> =>
