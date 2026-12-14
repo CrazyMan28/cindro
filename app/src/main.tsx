@@ -30,6 +30,11 @@ const Gallery =
     ? lazy(() => import("./gallery/Gallery").then((m) => ({ default: m.Gallery })))
     : null;
 
+// The F12 decode-speed check's probe, likewise only in the test bundle (tests/e2e/frames.spec.ts).
+if (import.meta.env.VITE_GALLERY === "1" && params.has("frames-probe")) {
+  void import("./gallery/framesProbe").then((m) => { m.installFramesProbe(window); });
+}
+
 createRoot(container).render(
   <StrictMode>
     {Gallery ? (

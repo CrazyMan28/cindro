@@ -240,6 +240,7 @@ export class WsLink extends BaseLink {
       this.failOpening = fail;
 
       const ws = new WebSocket(url);
+      ws.binaryType = "arraybuffer";
       let opened = false;
       let ready = false;
       let poll: ReturnType<typeof setInterval> | undefined;
@@ -309,7 +310,10 @@ export class WsLink extends BaseLink {
           grace = setTimeout(() => { end(POLICY_VIOLATION); }, CLOSE_GRACE_MS);
         }, POLL_MS);
       };
-      ws.onmessage = (m: MessageEvent) => { this.receive(typeof m.data === "string" ? m.data : ""); };
+      ws.onmessage = (m: MessageEvent) => {
+        if (m.data instanceof ArrayBuffer) this.emitFrame(m.data);
+        else this.receive(typeof m.data === "string" ? m.data : "");
+      };
       ws.onclose = (ev: CloseEvent) => { end(ev.code); };
       // Some runtimes (Node's undici) fire only `error` when the connection is refused.
       ws.onerror = () => {
@@ -359,6 +363,7 @@ export class WsLink extends BaseLink {
       this.failOpening = fail;
 
       const ws = new WebSocket(this.opts.url);
+      ws.binaryType = "arraybuffer";
       const nonce = crypto.getRandomValues(new Uint8Array(32));
       let opened = false;
       let authed = false;
@@ -476,6 +481,10 @@ export class WsLink extends BaseLink {
         handshake = setTimeout(offline, HANDSHAKE_MS);
       };
       ws.onmessage = (m: MessageEvent) => {
+        if (m.data instanceof ArrayBuffer) {
+          if (authed) this.emitFrame(m.data);
+          return;
+        }
         const text = typeof m.data === "string" ? m.data : "";
         if (authed) { this.receive(text); return; }
         steps = steps.then(() => step(text)).catch(() => { offline(); });

@@ -453,7 +453,8 @@ export const tokens = {
   "prefetchHover": 120,
   "agentsPoll": 5000,
   "setupPoll": 5000,
-  "setupWatch": 60000
+  "setupWatch": 60000,
+  "canvasFree": 5000
  },
  "tint": {
   "scrim": 0.55,

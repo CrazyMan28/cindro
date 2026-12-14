@@ -922,7 +922,13 @@ mod keychain {
             "org.freedesktop.DBus.Error.ServiceUnknown".into(),
         ));
         let err = KeychainStore::from_entry(entry).load().unwrap_err();
-        assert!(err.contains("GNOME Keyring or KWallet"), "{err}");
+        // Each platform names its own keychain.
+        let words = if cfg!(windows) {
+            "Windows Credential Manager"
+        } else {
+            "GNOME Keyring or KWallet"
+        };
+        assert!(err.contains(words), "{err}");
     }
 
     /// keyring silently falls back to its mock store when a platform feature is missing.
