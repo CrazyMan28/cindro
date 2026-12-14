@@ -18,8 +18,13 @@ async function openInbox(page: Page, path: string, theme: "dark" | "light", widt
 
 async function shoot(page: Page, name: string) {
   await page.evaluate(() => document.fonts.ready);
-  // The ping round trip ("71 ms") differs every run.
-  await expect(page).toHaveScreenshot(name, { fullPage: true, mask: [page.getByText(/^\d+ ms$/)] });
+  // No hover lift on whatever was clicked last.
+  await page.mouse.move(0, 0);
+  // The ping round trip ("8 ms", "71 ms") differs every run, and its width moves the top bar:
+  // take it out of the picture.
+  // (The top bar has it on wide windows only.)
+  await page.getByText(/^\d+ ms$/).evaluateAll((els) => { for (const el of els) el.style.display = "none"; });
+  await expect(page).toHaveScreenshot(name, { fullPage: true });
 }
 
 for (const theme of ["dark", "light"] as const) {
