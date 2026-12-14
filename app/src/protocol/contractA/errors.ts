@@ -10,7 +10,8 @@ export type FixAction =
   | "recovery_pin.set"
   | "emergency.resume"
   | "go_back"
-  | "open_settings";
+  | "open_settings"
+  | "pair_again";
 
 /** What happened, why, and the one fix (DESIGN §5; `ErrorState` takes these). */
 export interface ErrorCopy {
@@ -45,6 +46,11 @@ const ACTIONS: Record<keyof typeof words, FixAction> = {
   bad_proof: "confirm",
   bad_pin: "confirm",
   not_confirmed: "confirm",
+  fp_mismatch: "pair_again",
+  bad_server_sig: "pair_again",
+  no_server_proof: "pair_again",
+  not_paired: "pair_again",
+  bad_signature: "pair_again",
   independent_authorization_required: "recovery_pin.set",
   emergency_stop: "emergency.resume",
   timeout: "retry",
@@ -54,13 +60,17 @@ const ACTIONS: Record<keyof typeof words, FixAction> = {
 
 const isWord = (code: string): code is keyof typeof words => Object.hasOwn(words, code);
 
+/** Who a link speaks as: the admin app (Contract A) or a paired device (Contract C). */
+export type LinkRole = "admin" | "client" | "phone";
+
 export interface CopyOpts {
   /** Who is asking: `forbidden` means a missing admin key only for the admin app. */
-  role?: "admin" | "client";
+  role?: LinkRole;
 }
 
 export function errorCopy(code: string, opts: CopyOpts = {}): ErrorCopy {
-  const named = code === "forbidden" && opts.role === "client" ? "forbidden_client" : code;
+  const remote = opts.role === "client" || opts.role === "phone";
+  const named = code === "forbidden" && remote ? "forbidden_client" : code;
   const key = isWord(named) ? named : "unknown";
   const w: { what: string; why: string; fix: string } = words[key];
   return { what: w.what, why: w.why, fix: { label: w.fix, action: ACTIONS[key] } };
@@ -73,14 +83,15 @@ export class CoreError extends Error {
   constructor(
     readonly code: string,
     message: string,
+    opts: CopyOpts = {},
   ) {
     super(message);
-    this.copy = errorCopy(code);
+    this.copy = errorCopy(code, opts);
   }
 }
 
-export function toCoreError(e: { code: string; message: string }): CoreError {
-  return new CoreError(e.code, e.message);
+export function toCoreError(e: { code: string; message: string }, opts: CopyOpts = {}): CoreError {
+  return new CoreError(e.code, e.message, opts);
 }
 
 /** Core did not answer in time. A late answer still reaches the diagnostics log. */

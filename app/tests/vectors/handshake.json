@@ -61,5 +61,146 @@
    "r": 1.0,
    "ms": 18000.0
   }
+ ],
+ "pair_payloads_comment": "The QR text devices.pair_start returns as `payload` (core/src/PairingManager.cpp: jarvis://pair?host=<host:port>&code=<code>&fp=<fp>). The QR fp is the trust anchor at pairing.",
+ "pair_payloads": [
+  {
+   "raw": "jarvis://pair?host=100.101.102.103:8796&code=482913&fp=bbc3f7d0c18ed599",
+   "want": {
+    "host": "100.101.102.103:8796",
+    "code": "482913",
+    "fp": "bbc3f7d0c18ed599"
+   }
+  },
+  {
+   "raw": "  JARVIS://pair?host=cindro-core.tail1234.ts.net:8796&code=000123&fp=bbc3f7d0c18ed599\n",
+   "want": {
+    "host": "cindro-core.tail1234.ts.net:8796",
+    "code": "000123",
+    "fp": "bbc3f7d0c18ed599"
+   }
+  },
+  {
+   "raw": "jarvis://pair?host=127.0.0.1:8796&code=123456",
+   "want": {
+    "host": "127.0.0.1:8796",
+    "code": "123456",
+    "fp": null
+   }
+  },
+  {
+   "raw": "jarvis://pair?host=127.0.0.1:8796&code=123456&fp=",
+   "want": {
+    "host": "127.0.0.1:8796",
+    "code": "123456",
+    "fp": null
+   }
+  },
+  {
+   "raw": "jarvis://pair?code=123456&fp=bbc3f7d0c18ed599",
+   "want": null
+  },
+  {
+   "raw": "jarvis://pair?host=127.0.0.1:8796&fp=bbc3f7d0c18ed599",
+   "want": null
+  },
+  {
+   "raw": "https://example.com/pair?host=127.0.0.1:8796&code=123456",
+   "want": null
+  },
+  {
+   "raw": "123456",
+   "want": null
+  }
+ ],
+ "closes_comment": "Device close reasons (DeviceServer closes device sockets with 1008 for every reason) and id-0 handshake errors. A kill switch wipes launcher previews but is not terminal: the device stays paired and Android retries with backoff. 'the same machine came online as another OS' is terminal so two apps on one machine with different identities never kick each other in a loop.",
+ "closes": [
+  {
+   "reason": "device revoked",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "reason": "not paired",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "reason": "bad signature",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "reason": "device stopped by a kill switch",
+   "terminal": false,
+   "wipe_previews": true
+  },
+  {
+   "reason": "the same machine came online as another OS",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "reason": "bad pair code",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "reason": "bad pubkey",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "reason": "provider protocol required",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "reason": "missed heartbeats",
+   "terminal": false,
+   "wipe_previews": false
+  },
+  {
+   "reason": "unauthorized",
+   "terminal": false,
+   "wipe_previews": false
+  },
+  {
+   "reason": "",
+   "terminal": false,
+   "wipe_previews": false
+  }
+ ],
+ "handshake_errors": [
+  {
+   "code": "not_paired",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "code": "bad_signature",
+   "terminal": true,
+   "wipe_previews": true
+  },
+  {
+   "code": "bad_pair_code",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "code": "bad_pubkey",
+   "terminal": true,
+   "wipe_previews": false
+  },
+  {
+   "code": "no_challenge",
+   "terminal": false,
+   "wipe_previews": false
+  },
+  {
+   "code": "unauthorized",
+   "terminal": false,
+   "wipe_previews": false
+  }
  ]
 }

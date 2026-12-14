@@ -315,6 +315,10 @@ add_executable(api_brain_tools_test tests/api_brain_tools_test.cpp)
 target_link_libraries(api_brain_tools_test PRIVATE jarvis-core Qt6::Core)
 add_test(NAME api_brain_tools_test COMMAND api_brain_tools_test)
 
+add_executable(api_base_url_hook_test tests/api_base_url_hook_test.cpp)
+target_link_libraries(api_base_url_hook_test PRIVATE jarvis-core Qt6::Core)
+add_test(NAME api_base_url_hook_test COMMAND api_base_url_hook_test)
+
 # GitOps: the diff.* verb engine — stage/revert/commit roundtrip in a real
 # temp git repo + path-containment guards (network-free; openPr fails at push).
 add_executable(git_ops_test tests/git_ops_test.cpp)

@@ -61,6 +61,17 @@ impl StatePayload {
     }
 }
 
+/// The state the control link shows after its socket closed. On the control socket any 1008
+/// means Core refused the key ("unauthorized", or "loopback only"), so the user must act; the
+/// device layer instead classifies 1008 reasons (`handshake::classify_close_reason`). Anything
+/// else is offline and reconnects.
+pub fn state_after_close(reason: &CloseReason) -> LinkState {
+    match reason {
+        CloseReason::Unauthorized | CloseReason::Policy(_) => LinkState::NoToken,
+        CloseReason::Open | CloseReason::Lost => LinkState::Offline,
+    }
+}
+
 /// What a command rejects with: `{code, message, state?}`. `state` is the link state the
 /// failure leaves behind, so TauriLink can show it without guessing.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -313,8 +324,8 @@ impl Link {
             // Any reply, even an error, proves Core accepted the key.
             Ok(_) | Err(CallError::Core { .. }) => {}
             Err(CallError::Closed) => {
-                return Err(match conn.closed().await {
-                    CloseReason::Unauthorized => LinkErr::refused(),
+                return Err(match state_after_close(&conn.closed().await) {
+                    LinkState::NoToken => LinkErr::refused(),
                     _ => LinkErr::offline("Cindro Core closed the connection"),
                 });
             }
@@ -359,7 +370,7 @@ impl Link {
             }
             s.conn = None;
         }
-        if reason == CloseReason::Unauthorized {
+        if state_after_close(&reason) == LinkState::NoToken {
             self.emit(LinkState::NoToken);
             return;
         }

@@ -150,7 +150,7 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 - [ ] **C.capability-tiers: read / action / biometric gating** · A · Units F05 A02 · Surface BG `TierGate`
   - The server's capability map is the source of truth, and the server never enforces it, so the client must. A biometric prompt comes before biometric-tier calls. Stop actions (`emergency.stop`, `estop.trigger`, `killswitch.set`) are never gated.
 - [ ] **C.heartbeat-liveness: heartbeat, caps, lend** · A W L · Units F05 A08 · Surface BG, SH.Title device dots
-  - RPC: `device.heartbeat{caps?,resources?}` → `next_heartbeat_ms` (30 s default; 3 misses mean offline), `device.capabilities`, `devices.overview`, `devices.status`, `devices.lend.get/set` · Events: `devices.changed`.
+  - RPC: `device.heartbeat{caps?,resources?}` → `next_heartbeat_ms` (30 s default; 3 misses mean offline). `caps` and `resources` are objects (e.g. `caps:{claude_version, claude_models[], claude_auth{ok, account_fingerprint, detail}}`), omitted when unknown; Core keeps the last caps and `devices.list` shows them. Also `device.capabilities`, `devices.overview`, `devices.status`, `devices.lend.get/set` · Events: `devices.changed`.
   - Native: battery and network readers.
 - [ ] **C.chat-sessions: chats on the device channel** · A W L · Units S04 S05 · Same as A.chat-sessions, plus:
   - `session.send{session_id,text,images[{mime,b64}],request_id,client_message_id,time_zone,replace_task_scope?}`, `session.history{limit:80,compact,before_seq}`, and `session.opened` focusing that chat. Sends fail with `emergency_stop` while STOP is engaged.

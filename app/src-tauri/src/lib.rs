@@ -166,22 +166,27 @@ pub fn run() {
         .expect("error while running the Cindro app");
 }
 
-/// The app-wide Contract A link (F04). `Builder::setup` replaces any earlier setup, so every
-/// entry point calls this from its one setup closure.
+/// The app-wide Contract A link (F04) and the Contract C device link (F05). `Builder::setup`
+/// replaces any earlier setup, so every entry point calls this from its one setup closure.
 fn manage_link(app: &mut tauri::App<tauri::Wry>) {
     let emitter = Arc::new(link::tauri_cmds::TauriEmitter(app.handle().clone()));
     app.manage(link::manager::Link::new(
         emitter,
         link::manager::LinkOpts::local(),
     ));
+    app.manage(Arc::new(link::device_cmds::DeviceLink::default()));
 }
 
 /// The app's own commands. Each one is also in `generate_handler!` below, in build.rs's
 /// AppManifest and granted in capabilities/main.json (tests/capabilities.rs keeps them in step).
-pub const APP_COMMANDS: [&str; 5] = [
+pub const APP_COMMANDS: [&str; 9] = [
     "link_connect",
     "link_call",
     "link_close",
+    "device_pair",
+    "device_connect",
+    "device_call",
+    "device_close",
     "launch_flags",
     "instance_ready",
 ];
@@ -197,6 +202,10 @@ fn builder(
             link::tauri_cmds::link_connect,
             link::tauri_cmds::link_call,
             link::tauri_cmds::link_close,
+            link::device_cmds::device_pair,
+            link::device_cmds::device_connect,
+            link::device_cmds::device_call,
+            link::device_cmds::device_close,
             desktop::launch_flags,
             desktop::instance_ready
         ])
