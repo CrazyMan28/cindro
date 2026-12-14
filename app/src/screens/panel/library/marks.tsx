@@ -1,5 +1,24 @@
-/** Small marks the Library's rows and cards share. Decorative: the words beside them carry the meaning. */
+/**
+ * Small marks and moves the Library's rows and cards share. The marks are decorative: the words
+ * beside them carry the meaning.
+ */
+import { AnimatePresence, motion as mo } from "motion/react";
+import type { ReactNode } from "react";
+import { motion } from "../../../design/motion";
 import * as l from "./library.css";
+
+/** An add form opening where its button was: a height reveal (reduced motion: MotionConfig). */
+export function Unfold({ open, children }: { open: boolean; children: ReactNode }) {
+  return (
+    <AnimatePresence initial={false}>
+      {open && (
+        <mo.div key="unfold" className={l.unfold} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={motion.card}>
+          {children}
+        </mo.div>
+      )}
+    </AnimatePresence>
+  );
+}
 
 /** Points right; turns down when its disclosure is open (library.css `chevron`). */
 export function Chevron() {

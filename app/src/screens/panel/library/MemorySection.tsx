@@ -14,7 +14,7 @@ import { motion } from "../../../design/motion";
 import * as ui from "../../../ui/ui.css";
 import * as s from "../panel.css";
 import * as l from "./library.css";
-import { Chevron, Pin } from "./marks";
+import { Chevron, Pin, Unfold } from "./marks";
 
 function Reword({ m, kind, onDone }: { m: MemoryRow; kind: "edit" | "supersede"; onDone: () => void }) {
   const [text, setText] = useState(kind === "edit" ? m.text : "");
@@ -217,7 +217,8 @@ export function MemorySection({ botId, name, query, m: list }: { botId: string; 
               </li>
             ))}
           </ul>
-          {adding ? form : loaded && <div className={l.actions}>{add}</div>}
+          <Unfold open={adding}>{form}</Unfold>
+          {!adding && loaded && <div className={l.actions}>{add}</div>}
         </>
       )}
     </section>

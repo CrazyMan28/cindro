@@ -20,7 +20,7 @@ import * as ui from "../../../ui/ui.css";
 import { matches } from "../libraryQuery";
 import * as s from "../panel.css";
 import * as l from "./library.css";
-import { Chevron } from "./marks";
+import { Chevron, Unfold } from "./marks";
 
 /** A page longer than this many lines opens folded, with Show all. */
 const FOLD_LINES = 16;
@@ -280,7 +280,8 @@ export function SkillsSection({ botId, query }: { botId: string; query: string }
           ))}
         </ul>
       )}
-      {adding ? <NewSkill active={rows} onDone={() => { setAdding(false); }} /> : loaded && rows.length > 0 && <div className={l.actions}>{newButton}</div>}
+      <Unfold open={adding}><NewSkill active={rows} onDone={() => { setAdding(false); }} /></Unfold>
+      {!adding && loaded && rows.length > 0 && <div className={l.actions}>{newButton}</div>}
       {loaded && <Tidied />}
     </section>
   );

@@ -9,6 +9,7 @@ import { useCommandActions, useCommands } from "../../../services/skills";
 import { matches } from "../libraryQuery";
 import * as s from "../panel.css";
 import * as l from "./library.css";
+import { Unfold } from "./marks";
 
 function AddCommand({ onDone }: { onDone: () => void }) {
   const [name, setName] = useState("");
@@ -88,7 +89,8 @@ export function CommandsSection({ query }: { query: string }) {
           ))}
         </ul>
       )}
-      {adding ? <AddCommand onDone={() => { setAdding(false); }} /> : loaded && rows.length > 0 && <div className={l.actions}>{addButton}</div>}
+      <Unfold open={adding}><AddCommand onDone={() => { setAdding(false); }} /></Unfold>
+      {!adding && loaded && rows.length > 0 && <div className={l.actions}>{addButton}</div>}
     </section>
   );
 }

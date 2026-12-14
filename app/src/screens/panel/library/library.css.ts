@@ -35,6 +35,8 @@ export const row = style([
 globalStyle(`${row} > button:focus-visible`, { outline: "none" });
 
 export const reveal = style({ overflow: "hidden" });
+/** An add form's reveal: like `reveal`, but its card keeps all its corners. */
+export const unfold = style({ overflow: "hidden" });
 
 export const openCard = style({
   display: "flex",
