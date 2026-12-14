@@ -4,94 +4,9 @@
  * the vault card, the setup chat with its cards, Later, I'm done, You're set, and the same cards
  * in any chat.
  */
-import { createMemoryHistory } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App } from "../../app";
-import { FakeCore, FakeLink } from "../../protocol/link/FakeLink";
-import { memoryStore } from "../../protocol/outbox";
-
-type Obj = Record<string, unknown>;
-
-const BOTS: Obj[] = [
-  { id: "exec", name: "Cindro", kind: "executive", standing_session_id: "s_exec", face: { body: "blob", colour: "#E8EAED", state: "idle" } },
-];
-
-const PROVIDERS: Obj[] = [
-  { id: "codex", label: "ChatGPT", status: "Sign in with ChatGPT to use Codex.", available: false, models: [] },
-  { id: "api:openai", label: "OpenAI API", status: "Add an OpenAI API key.", available: false, models: [] },
-  { id: "api:anthropic", label: "Anthropic API", status: "Ready", available: true, models: [{ id: "claude-x", label: "Claude X", efforts: [] }] },
-];
-
-const OBJECTIVES = { identity: "addressed", preferences: "open", routines: "open", goals: "open", connections: "open", devices: "open", team: "skipped", memory: "open", proactivity: "open" };
-
-function state(over: Obj = {}): Obj {
-  return {
-    version: 2,
-    rev: 1,
-    phase: "appearance",
-    done: false,
-    objectives: OBJECTIVES,
-    executive: { name: "Cindro", face: { body: "blob", colour: "#e07a4f", state: "idle" }, personality: "", voice_id: "" },
-    providers: PROVIDERS,
-    selection: { provider: "", model: "", effort: "" },
-    busy: false,
-    session_state: "",
-    cards: {},
-    card_order: [],
-    ...over,
-  };
-}
-
-const IDENTITY: Obj = { id: "c1", kind: "identity", name: "Nova", user_name: "Sam", status: "pending", revision: 1 };
-const CHAT: Obj[] = [
-  { seq: 0, ts: 1, ev: { kind: "message", role: "assistant", text: "Hi! I'm here.\nCINDRO_CARD {\"kind\":\"pair\"}" } },
-  { seq: 1, ts: 2, ev: { kind: "chat_card", card_id: "c1", card_type: "setup_review", card: { kind: "identity", name: "Nova" } } },
-];
-
-function core(initial: Obj = state(), history: Obj[] = []) {
-  let st = initial;
-  const c = new FakeCore();
-  const set = (next: Obj) => { st = next; return st; };
-  c.handle("ping", () => ({ pong: true }));
-  c.handle("session.subscribe", (p) => ({ subscribed: p.session_ids }));
-  c.handle("events.since", () => ({ events: [], has_more: false, last_gseq: 0 }));
-  c.handle("bots.list", () => ({ bots: BOTS }));
-  c.handle("bots.standing", (p) => ({ bot_id: p.id, session_id: `s_${String(p.id)}` }));
-  c.handle("jobs.list", () => ({ jobs: [] }));
-  c.handle("approval.pending", () => ({ approvals: [] }));
-  c.handle("question.list", () => ({ questions: [] }));
-  c.handle("agents.running", () => ({ agents: [] }));
-  c.handle("ui.prefs.get", () => ({ boot: false, pins: [], rev: 1, detail: "simple" }));
-  c.handle("devices.overview", () => ({ devices: [] }));
-  c.handle("mode.get_active", () => ({ mode: "normal" }));
-  c.handle("schedule.list", () => ({ schedules: [] }));
-  c.handle("checkin.list", () => ({ checkins: [] }));
-  c.handle("command.list", () => ({ commands: [] }));
-  c.handle("plan.status", () => ({ active: false }));
-  c.handle("recovery_pin.status", () => ({ set: false, locked_until: 0, usable: true, approval_phones: [] }));
-  c.handle("session.history", (p) => ({ events: p.session_id === "s_setup" || p.session_id === "s_exec" ? history : [], session: { id: p.session_id, model: "m", brain: "api", state: "idle" }, last_seq: history.length - 1 }));
-  c.handle("session.send", () => ({ accepted: true }));
-  c.handle("ui.manifest.get", () => ({ commands: [], pages: [] }));
-  c.handle("settings.get", () => ({ api_keys_set: { openai: false } }));
-  c.handle("onboarding.get", () => st);
-  c.handle("onboarding.start", (p) => set(state({ phase: "active", session_id: "s_setup", selection: { provider: p.provider, model: p.model, effort: "" } })));
-  c.handle("onboarding.suspend", () => set({ ...st, phase: "suspended" }));
-  c.handle("onboarding.reset", () => set({ ...st, phase: "active" }));
-  c.handle("onboarding.finish", () => set({ ...st, phase: "completed", done: true }));
-  c.handle("onboarding.objective", () => st);
-  return { c, set, get: () => st };
-}
-
-function open(path: string, c: FakeCore) {
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
-  window.dispatchEvent(new Event("resize"));
-  const outbox = memoryStore();
-  const link = new FakeLink(c, { outbox });
-  const history = createMemoryHistory({ initialEntries: [path] });
-  render(<App link={link} history={history} />);
-  return { link, history, outbox };
-}
+import { active, CHAT, core, IDENTITY, open, state } from "../../../tests/fakes/setupCore";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -138,12 +53,12 @@ describe("the look and the brain", () => {
     const wake = screen.getByRole("button", { name: "Wake Cindro" });
     expect(wake).toBeDisabled();
     const brains = screen.getByRole("radiogroup", { name: "Brain" });
-    expect(within(brains).getByText("Sign in with ChatGPT to use Codex.")).toBeInTheDocument();
-    fireEvent.click(within(brains).getByRole("radio", { name: /Anthropic API/ }));
+    expect(within(brains).getByRole("radio", { name: "ChatGPT" })).toHaveAccessibleDescription("Not signed in");
+    fireEvent.click(within(brains).getByRole("radio", { name: "API key" }));
     expect(wake).toBeEnabled();
     fireEvent.click(wake);
     await waitFor(() => {
-      expect(c.seen("onboarding.start")[0]).toEqual({ body: "drop", colour: "#5b8def", personality: "Calm and direct", provider: "api:anthropic", model: "claude-x" });
+      expect(c.seen("onboarding.start")[0]).toEqual({ body: "drop", colour: "#5b8def", personality: "Calm and direct", provider: "api:anthropic", model: "model-a" });
     });
   });
 
@@ -151,7 +66,7 @@ describe("the look and the brain", () => {
     const { c } = core();
     c.handle("onboarding.start", () => ({ error: { code: "provider_unavailable", message: "Anthropic said the key was revoked." } }));
     open("/setup", c);
-    fireEvent.click(await screen.findByRole("radio", { name: /Anthropic API/ }));
+    fireEvent.click(await screen.findByRole("radio", { name: "API key" }));
     fireEvent.click(screen.getByRole("button", { name: "Wake Cindro" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Anthropic said the key was revoked.");
   });
@@ -185,7 +100,7 @@ describe("the look and the brain", () => {
     await within(card).findByText("WXYZ-0000");
     act(() => { c.emit("auth.chatgpt.login", { success: false, loginId: "L1", error: "Device code sign-in is turned off for this account." }); });
     expect(await within(card).findByRole("alert")).toHaveTextContent("Device code sign-in is turned off for this account.");
-    fireEvent.click(within(card).getByRole("button", { name: "Try again" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Get a new code" }));
     await waitFor(() => { expect(c.seen("auth.chatgpt.login")).toHaveLength(2); });
   });
 
@@ -196,7 +111,7 @@ describe("the look and the brain", () => {
     open("/setup", c);
     fireEvent.click(await screen.findByRole("radio", { name: /ChatGPT/ }));
     await screen.findByText("ABCD-1234");
-    fireEvent.click(screen.getByRole("radio", { name: /Anthropic API/ }));
+    fireEvent.click(screen.getByRole("radio", { name: "API key" }));
     await waitFor(() => { expect(c.seen("auth.chatgpt.cancel")[0]).toEqual({ login_id: "L1" }); });
   });
 
@@ -206,7 +121,8 @@ describe("the look and the brain", () => {
     const logs = (["log", "info", "warn", "error", "debug"] as const).map((k) => vi.spyOn(console, k));
     const { link, outbox } = open("/setup", c);
     const call = vi.spyOn(link, "call");
-    fireEvent.click(await screen.findByRole("radio", { name: /OpenAI API/ }));
+    fireEvent.click(await screen.findByRole("radio", { name: "API key" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "OpenAI" }));
     const card = await screen.findByRole("region", { name: "Add your OpenAI API key" });
     expect(card).toHaveTextContent("Goes straight to Cindro's vault. I never see it.");
     const field = within(card).getByLabelText("OpenAI API key");
@@ -226,15 +142,15 @@ describe("the look and the brain", () => {
 });
 
 describe("the setup chat", () => {
-  const active = (over: Obj = {}) => state({ phase: "active", session_id: "s_setup", selection: { provider: "api:anthropic", model: "claude-x" }, cards: { c1: IDENTITY }, card_order: ["c1"], ...over });
-
   it("shows Cindro, what's set up so far, and each setup card in the chat", async () => {
     const { c } = core(active(), CHAT);
     open("/setup", c);
-    await screen.findByRole("heading", { name: "Cindro" });
-    const glance = screen.getByRole("list", { name: "Set up so far" });
-    expect(within(glance).getByText("About you")).toBeInTheDocument();
-    expect(within(glance).getAllByRole("listitem")).toHaveLength(9);
+    await screen.findByRole("heading", { name: "Setting up Cindro" });
+    const glance = screen.getByRole("navigation", { name: "Set up so far" });
+    fireEvent.click(within(glance).getByRole("button", { name: "8 to go" }));
+    const all = within(glance).getByRole("list", { name: "Everything to set up" });
+    expect(within(all).getByText("About you")).toBeInTheDocument();
+    expect(within(all).getAllByRole("listitem")).toHaveLength(9);
     const card = await screen.findByRole("region", { name: "Who we are" });
     expect(within(card).getByRole("textbox", { name: "My name" })).toHaveValue("Nova");
     expect(within(card).getByRole("textbox", { name: "Your name" })).toHaveValue("Sam");
@@ -257,7 +173,7 @@ describe("the setup chat", () => {
     await waitFor(() => {
       expect(t.c.seen("onboarding.card")[0]).toEqual({ card_id: "c1", action: "apply", changes: { user_name: "Samuel" }, card_revision: 1 });
     });
-    expect(await screen.findByRole("status", { name: "Done · Who we are" })).toBeInTheDocument();
+    expect(await screen.findByRole("status", { name: "Done · Who we are · Nova · Samuel" })).toBeInTheDocument();
   });
 
   it("a card that needs your OK says it is waiting", async () => {
@@ -269,12 +185,12 @@ describe("the setup chat", () => {
     expect(await within(card).findByText("Waiting for your OK")).toBeInTheDocument();
   });
 
-  it("Later on a card skips it and grants nothing", async () => {
+  it("Skip on a card skips it and grants nothing", async () => {
     const t = core(active(), CHAT);
     t.c.handle("onboarding.card", () => t.set(active({ cards: { c1: { ...IDENTITY, status: "dismissed", revision: 2 } } })));
     open("/setup", t.c);
     const card = await screen.findByRole("region", { name: "Who we are" });
-    fireEvent.click(within(card).getByRole("button", { name: "Later" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Skip" }));
     await waitFor(() => {
       expect(t.c.seen("onboarding.card")[0]).toEqual({ card_id: "c1", action: "dismiss", changes: {}, card_revision: 1 });
     });
@@ -287,7 +203,7 @@ describe("the setup chat", () => {
   it("Later on the page pauses setup and frees the app", async () => {
     const t = core(active(), CHAT);
     const { history } = open("/setup", t.c);
-    await screen.findByRole("heading", { name: "Cindro" });
+    await screen.findByRole("heading", { name: "Setting up Cindro" });
     fireEvent.click(screen.getByRole("button", { name: "Finish later" }));
     await waitFor(() => { expect(history.location.pathname).toBe("/home"); });
     expect(t.c.seen("onboarding.suspend")).toHaveLength(1);
@@ -296,16 +212,16 @@ describe("the setup chat", () => {
   it("I'm done finishes and shows You're set: skipped items offer Do it now", async () => {
     const t = core(active(), CHAT);
     const { history } = open("/setup", t.c);
-    await screen.findByRole("heading", { name: "Cindro" });
+    await screen.findByRole("heading", { name: "Setting up Cindro" });
     fireEvent.click(screen.getByRole("button", { name: "I'm done" }));
     await screen.findByRole("heading", { name: "You're set" });
     expect(t.c.seen("onboarding.finish")).toHaveLength(1);
     const list = screen.getByRole("list", { name: "What's set up" });
     const team = within(list).getByText("Your team").closest("li");
     expect(team).not.toBeNull();
-    fireEvent.click(within(team as HTMLElement).getByRole("button", { name: "Do it now" }));
+    fireEvent.click(within(team as HTMLElement).getByRole("button", { name: "Do it now: Your team" }));
     await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
-    await waitFor(() => { expect(screen.getByRole("combobox", { name: /Message/ })).toHaveValue("Help me set up your team"); });
+    await waitFor(() => { expect(screen.getByRole("combobox", { name: /Message/ })).toHaveValue("Help me set up my team"); });
   });
 
   it("You're set offers Show me around and Start a task", async () => {
@@ -321,16 +237,16 @@ describe("the setup chat", () => {
     open("/setup", t.c);
     fireEvent.click(await screen.findByRole("button", { name: "Resume setup" }));
     await waitFor(() => { expect(t.c.seen("onboarding.reset")).toHaveLength(1); });
-    await screen.findByRole("heading", { name: "Cindro" });
+    await screen.findByRole("heading", { name: "Setting up Cindro" });
   });
 });
 
 describe("setup cards in any chat", () => {
-  it("a setup card row in Cindro's chat renders the live card", async () => {
+  it("a setup card row in Cindro's chat after setup is a read-only line (Core refuses its buttons)", async () => {
     const t = core(state({ phase: "completed", done: true, session_id: "s_setup", cards: { c1: IDENTITY }, card_order: ["c1"] }), CHAT);
     open("/team/exec", t.c);
-    const card = await screen.findByRole("region", { name: "Who we are" });
-    expect(within(card).getByRole("button", { name: "Use this" })).toBeInTheDocument();
+    expect(await screen.findByText(/Who we are · left from setup/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Use this" })).toBeNull();
   });
 
   it("\"set up my phone\" in a chat brings the pair card into that chat", async () => {
@@ -341,6 +257,8 @@ describe("setup cards in any chat", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Show the pair card/ }));
     const card = await screen.findByRole("region", { name: "Pair your phone" });
     expect(history.location.pathname).toBe("/team/exec");
+    expect(box).toHaveValue("");
+    expect(screen.queryByRole("button", { name: /Show the pair card/ })).toBeNull();
     fireEvent.click(within(card).getByRole("button", { name: "Open phone setup" }));
     await waitFor(() => { expect(history.location.search).toMatch(/sheet=connected/); });
   });

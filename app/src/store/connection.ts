@@ -8,6 +8,8 @@ import type { CoreLink, LinkState, OutboxItem } from "../protocol/link/CoreLink"
 
 export interface ConnectionState {
   state: LinkState;
+  /** Why a device link is blocked (`fp_mismatch`, `revoked`, …): the pill opens Connect with it. */
+  blockedReason: string | undefined;
   attempt: number;
   nextRetryAt: number | undefined;
   outbox: readonly OutboxItem[];
@@ -34,6 +36,7 @@ export function createConnectionStore(link: CoreLink): StoreApi<ConnectionState>
   const offs: (() => void)[] = [];
   const store = createStore<ConnectionState>()(() => ({
     state: link.state,
+    blockedReason: link.blockedReason,
     attempt: link.attempt,
     nextRetryAt: link.nextRetryAt,
     ...counts(link.outbox()),
@@ -46,7 +49,7 @@ export function createConnectionStore(link: CoreLink): StoreApi<ConnectionState>
   offs.push(
     link.onState((state) => {
       const reset = state === "connected" ? { replayedCount: 0, caughtUp: undefined } : {};
-      store.setState({ state, attempt: link.attempt, nextRetryAt: link.nextRetryAt, ...reset });
+      store.setState({ state, blockedReason: link.blockedReason, attempt: link.attempt, nextRetryAt: link.nextRetryAt, ...reset });
     }),
     link.onOutbox((items) => { store.setState(counts(items)); }),
     link.onEvent((e) => {

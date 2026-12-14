@@ -57,3 +57,15 @@ describe("tauri.conf.json security", () => {
     expect(sources.filter((s) => s.startsWith("ws://"))).toEqual([]);
   });
 });
+
+describe("code that the strict style-src would break", () => {
+  it("never uses AnimatePresence's popLayout: it positions the leaving child with an inline <style>, which style-src 'self' blocks, and the child then never leaves", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.join(import.meta.dirname, "../../../src");
+    const files = fs.readdirSync(root, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".tsx") && !f.endsWith(".test.tsx"));
+    expect(files.length).toBeGreaterThan(0);
+    const using = files.filter((f) => fs.readFileSync(path.join(root, f), "utf8").includes("popLayout"));
+    expect(using).toEqual([]);
+  });
+});

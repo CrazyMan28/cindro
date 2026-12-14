@@ -42,6 +42,10 @@ export interface FaceProps {
   /** The svg element. */
   ref?: Ref<SVGSVGElement>;
   handle?: Ref<FaceHandle>;
+  /** The state's decor (orbit, dots, waves, Zs, badge). Off for the wake's waking face (S01). */
+  decor?: boolean;
+  /** The ground shadow under the body. Off where the face floats (the wake, S01). */
+  shadow?: boolean;
 }
 
 const REDUCE = "(prefers-reduced-motion: reduce)";
@@ -292,7 +296,7 @@ function shapeOf(shape: Body, attrs: (i: number) => Record<string, unknown> = ()
   return shape.circles.map(([cx, cy, r], i) => <circle key={`${String(cx)}-${String(cy)}`} cx={cx} cy={cy} r={r + grow} {...attrs(i)} />);
 }
 
-export function Face({ name, body = "blob", color, personality, state, activity, size = 64, botId, className, ref, handle }: FaceProps) {
+export function Face({ name, body = "blob", color, personality, state, activity, size = 64, botId, className, ref, handle, decor = true, shadow: withShadow = true }: FaceProps) {
   const p = personalityOf(personality);
   const reduced = useReduced();
   const still = reduced || size < T.minLiveSizePx || state === "offline";
@@ -416,6 +420,7 @@ export function Face({ name, body = "blob", color, personality, state, activity,
       height={size}
       data-bot-id={botId}
       data-state={state}
+      data-body={body}
       data-expr={expr}
       data-motion={still ? "still" : "live"}
       style={{ [s.tempo.slice(4, -1)]: String(p.tempo) }}
@@ -424,7 +429,7 @@ export function Face({ name, body = "blob", color, personality, state, activity,
       <defs aria-hidden="true">
         <clipPath id={clipId}>{shapeOf(shape)}</clipPath>
       </defs>
-      <ellipse aria-hidden="true" className={s.shadow} cx={shadow.cx} cy={shadow.cy} rx={shadow.rx} ry={shadow.ry} opacity={shadow.opacity} />
+      {withShadow && <ellipse aria-hidden="true" className={s.shadow} cx={shadow.cx} cy={shadow.cy} rx={shadow.rx} ry={shadow.ry} opacity={shadow.opacity} />}
       <g aria-hidden="true" ref={reactRef} className={s.layer} data-layer="react">
         <g ref={stateRef} className={s.layer} data-layer="state">
           <g className={s.squash}>
@@ -490,7 +495,7 @@ export function Face({ name, body = "blob", color, personality, state, activity,
       </g>
       {state !== "offline" && (
         <g aria-hidden="true">
-          <Decor state={state} color={color} size={size} />
+          {decor && <Decor state={state} color={color} size={size} />}
         </g>
       )}
     </svg>

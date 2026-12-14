@@ -41,6 +41,7 @@ export const botsSuggestionHide = defineMethod(
   "bots.suggestion.hide",
   z.object({ id: z.string(), suggestion_id: z.string() }),
   z.object({ ok: z.boolean().optional() }).loose(),
+  { mutating: true },
 );
 
 // ------------------------------------------------------------------ notes (one shared list)
@@ -59,8 +60,9 @@ export const notesPut = defineMethod(
   "notes.put",
   z.object({ id: z.string().optional(), title: z.string(), body: z.string() }),
   z.object({ id: z.string() }).loose(),
+  { mutating: true },
 );
-export const notesRemove = defineMethod("notes.remove", z.object({ id: z.string() }), z.object({ removed: z.boolean().optional() }).loose());
+export const notesRemove = defineMethod("notes.remove", z.object({ id: z.string() }), z.object({ removed: z.boolean().optional() }).loose(), { mutating: true });
 
 // ------------------------------------------------------------------ files
 
@@ -76,20 +78,30 @@ export const manifestFile = z
   .object({ path: z.string(), size: z.number().default(0), mtime: z.number().default(0), sha256: z.string().default("") })
   .loose();
 export type ManifestFile = z.infer<typeof manifestFile>;
+/**
+ * The whole tree, up to 5000 files (`truncated` past that). A paired client device that is a
+ * Syncthing peer gets `{root, transport: "syncthing", truncated: true}` and no files.
+ */
 export const workspaceManifest = defineMethod(
   "workspace.manifest",
   z.object({ bot: z.string(), root_id: z.string().optional() }).loose(),
-  z.object({ files: z.array(manifestFile).default([]), truncated: z.boolean().default(false) }).loose(),
+  z
+    .object({ files: z.array(manifestFile).default([]), truncated: z.boolean().default(false), transport: z.string().optional(), skipped: z.array(z.unknown()).default([]) })
+    .loose(),
 );
+/** A file moves whole (up to 16 MiB as base64): no family timeout, a slow uplink still finishes. */
+const TRANSFER = { timeoutMs: null } as const;
 export const workspaceRead = defineMethod(
   "workspace.read",
   z.object({ bot: z.string(), path: z.string(), root_id: z.string().optional() }).loose(),
   z.object({ data_b64: z.string(), sha256: z.string() }).loose(),
+  TRANSFER,
 );
 export const workspaceWrite = defineMethod(
   "workspace.write",
   z.object({ bot: z.string(), path: z.string(), data_b64: z.string(), base_sha: z.string().optional(), root_id: z.string().optional() }).loose(),
   z.object({ path: z.string().optional(), sha256: z.string().optional() }).loose(),
+  { ...TRANSFER, mutating: true },
 );
 
 export const mobileRoot = z
@@ -106,11 +118,14 @@ export const mobileRead = defineMethod(
   "workspace.mobile.read",
   z.object({ root_id: z.string(), path: z.string() }),
   z.object({ data_b64: z.string(), sha256: z.string() }).loose(),
+  TRANSFER,
 );
 export const mobileUpload = defineMethod(
   "workspace.mobile.upload",
   z.object({ root_id: z.string(), directory: z.string(), name: z.string(), data_b64: z.string() }),
   z.object({ sha256: z.string().optional() }).loose(),
+  // Create-only, and exempt from request_id (FEATURES X4): a retry is Core's `conflict`.
+  TRANSFER,
 );
 
 // ------------------------------------------------------------------ action history
@@ -141,6 +156,7 @@ export const actionCancel = defineMethod(
   "action.cancel",
   z.object({ action_id: z.string() }),
   z.object({ action: actionRow.optional() }).loose(),
+  { mutating: true },
 );
 
 // ------------------------------------------------------------------ tasks and holds
@@ -161,16 +177,29 @@ export type TaskRow = z.infer<typeof taskRow>;
 export const taskCreate = defineMethod(
   "task.create",
   z
-    .object({ title: z.string(), prompt: z.string(), owner_agent: z.string().optional(), spec: z.object({ not_before: z.number().optional() }).loose().optional() })
+    .object({
+      title: z.string(),
+      prompt: z.string(),
+      owner_agent: z.string().optional(),
+      spec: z.object({ not_before: z.number().optional() }).loose().optional(),
+      /** One per give: a retry of the same give is the same task (Core scopes it to the caller). */
+      idempotency_key: z.string().optional(),
+    })
     .loose(),
   z.object({ id: z.string(), existed: z.boolean().optional(), task: taskRow }).loose(),
+  { mutating: true },
 );
 export const taskList = defineMethod(
   "task.list",
   z.object({ status: z.string().optional(), limit: z.number().optional() }).loose(),
   z.object({ tasks: z.array(taskRow).default([]) }).loose(),
 );
-export const taskCancel = defineMethod("task.cancel", z.object({ id: z.string() }), z.object({ task: z.object({ id: z.string(), status: z.string() }).loose() }).loose());
+export const taskCancel = defineMethod(
+  "task.cancel",
+  z.object({ id: z.string() }),
+  z.object({ task: z.object({ id: z.string(), status: z.string() }).loose() }).loose(),
+  { mutating: true },
+);
 
 export const holdRow = z
   .object({ id: z.union([z.number(), z.string()]), reason: z.string().default(""), until: z.number().default(0) })

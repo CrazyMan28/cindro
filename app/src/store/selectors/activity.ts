@@ -48,6 +48,12 @@ function working(kind: ActivityKind, text: string, heardAt: number, since: numbe
 
 const TIMED: ReadonlySet<ActivityKind> = new Set(["starting", "step", "coding"]);
 
+/** "<words> · m:ss" split at its timer (the words may be cut, the timer never is). */
+export function splitTimed(text: string): { words: string; time: string | undefined } {
+  const m = /^([\s\S]*) (· \d+:\d\d)$/.exec(text);
+  return m ? { words: m[1] ?? "", time: m[2] } : { words: text, time: undefined };
+}
+
 /** The line as shown: a timed rung gets " · m:ss" since its work started (DESIGN 10.5). */
 export function formatActivity(a: Activity, now: number): string {
   return a.since !== undefined && TIMED.has(a.kind) ? copy.timed(a.text, elapsed(now - a.since)) : a.text;
@@ -62,7 +68,12 @@ export function selectActivity(st: AppState, botId: string, now: number): Activi
   // A job's worker runs in its own session; what it asks belongs to the job's chat's bot.
   const workerChat = new Map<string, string>();
   for (const j of Object.values(st.jobs)) if (typeof j.worker_session_id === "string" && j.worker_session_id) workerChat.set(j.worker_session_id, j.session_id);
-  const asksMine = (sid: string) => (sid === "" ? botId === EXEC_BOT : mine(sid) || mine(workerChat.get(sid) ?? ""));
+  // A session with no worker job is checked as itself only: "" (no chat) maps to the executive.
+  const asksMine = (sid: string) => {
+    if (sid === "") return botId === EXEC_BOT;
+    const chat = workerChat.get(sid);
+    return mine(sid) || (chat !== undefined && mine(chat));
+  };
 
   // 1. Something needs the user's OK.
   const approval = Object.values(st.approvals).filter((a) => asksMine(a.session_id) && approvalLive(a, now)).sort(byTime)[0];
@@ -96,6 +107,9 @@ export function selectActivity(st: AppState, botId: string, now: number): Activi
     const heard = turn.lastEventAt ?? now;
     return working("thinking", copy.thinking, heard, turn.turnStartedAt ?? heard, now);
   }
+  // A task the user stopped holds Stopped, even past the bot's own turn that follows (never "Done").
+  const stoppedJob = Object.values(st.jobs).filter((j) => j.state === "cancelled" && mine(j.session_id)).reduce((at, j) => Math.max(at, j.since), -Infinity);
+  if (now - stoppedJob < ms("doneHold")) return STOPPED;
   let ended: { at: number; out: Activity } | undefined;
   for (const s of sessions) {
     if (s.finishedAt !== undefined && (ended === undefined || s.finishedAt > ended.at)) ended = { at: s.finishedAt, out: DONE };

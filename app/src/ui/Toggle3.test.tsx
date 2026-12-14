@@ -33,6 +33,13 @@ describe("Toggle3", () => {
     expect(fn).not.toHaveBeenCalled();
   });
 
+  it("its words are part of the target: clicking them flips it (P01 review)", () => {
+    const fn = vi.fn();
+    render(<Toggle3 label="Show notifications on this device" value="off" onChange={fn} />);
+    fireEvent.click(screen.getByText("Show notifications on this device"));
+    expect(fn).toHaveBeenCalledWith(true);
+  });
+
   // S12 review: BRIEF §4 says a computer waits for "your phone"; the caller names who it waits for.
   it("names who it waits for", () => {
     render(<Toggle3 label="Use my real screen" value="pending" waiting="Waiting for your phone" onChange={vi.fn()} />);

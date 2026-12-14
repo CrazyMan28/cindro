@@ -1,0 +1,306 @@
+{
+ "version": 1,
+ "name": "app-job-running",
+ "frames": [
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":1,\"method\":\"ping\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":1,\"ok\":true,\"result\":{\"pong\":true,\"ts\":1797242456694},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":2,\"method\":\"bots.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":3,\"method\":\"jobs.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":4,\"method\":\"approval.pending\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":5,\"method\":\"question.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":6,\"method\":\"phone.calls.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":7,\"method\":\"session.subscribe\",\"params\":{\"session_ids\":[],\"mode\":\"replace\",\"since_seq\":{}}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":2,\"ok\":true,\"result\":{\"bots\":[{\"archived\":false,\"created\":1797242456196,\"face\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"state\":\"working\"},\"id\":\"exec\",\"identity\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"name\":\"Cindro\",\"personality\":\"Calm, direct chief of staff who keeps the whole picture\"},\"kind\":\"executive\",\"memory_scope\":\"bot:exec\",\"name\":\"Cindro\",\"parent_id\":\"\",\"profile_ref\":\"\",\"slug\":\"\",\"stage\":\"trusted\",\"stage_source\":\"global\",\"standing_session_id\":\"sess_75b845c2c40b0152de2ce266d353d713\",\"trust_domain\":\"personal\",\"updated\":1797242456196,\"voice_id\":\"\",\"workspace_root\":\"\"}]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":3,\"ok\":true,\"result\":{\"jobs\":[{\"active\":true,\"created\":1797242456340,\"device_hint\":\"\",\"ended\":0,\"error\":\"\",\"id\":\"job_e358ee996455a4ff\",\"latest_output\":\"\",\"origin\":\"user\",\"result\":\"\",\"session_id\":\"sess_75b845c2c40b0152de2ce266d353d713\",\"started\":1797242456351,\"state\":\"running\",\"status\":\"\",\"status_at\":0,\"step_count\":0,\"title\":\"Tidy the downloads\",\"waited_ms\":0,\"worker_session_id\":\"sess_5cfcbfaa0ba064d4baf9edd3e2c5f65f\"}]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":4,\"ok\":true,\"result\":{\"approvals\":[],\"daemon_fp\":\"bb1f689cc043d006\"},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":5,\"ok\":true,\"result\":{\"questions\":[]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":6,\"ok\":true,\"result\":{\"bots\":[],\"live\":[],\"reachable\":false,\"recent\":[]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":7,\"ok\":true,\"result\":{\"subscribed\":[]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":8,\"method\":\"mode.get_active\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":9,\"method\":\"devices.overview\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":10,\"method\":\"ping\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":8,\"ok\":true,\"result\":{\"label\":\"Normal\",\"mode\":\"normal\",\"next_mode\":\"\",\"next_transition\":0,\"reason\":\"\",\"rule_id\":\"\",\"source\":\"default\",\"until\":0},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":11,\"method\":\"ui.manifest.get\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":12,\"method\":\"command.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":13,\"method\":\"skills.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":14,\"method\":\"agents.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":15,\"method\":\"model.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":16,\"method\":\"bots.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":17,\"method\":\"models.capabilities\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":18,\"method\":\"bots.standing\",\"params\":{\"id\":\"exec\"}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":19,\"method\":\"ui.prefs.get\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":20,\"method\":\"bots.panel\",\"params\":{\"id\":\"exec\"}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":9,\"ok\":true,\"result\":{\"devices\":[],\"machines\":[],\"server\":{\"emergency_stop\":false,\"face_state\":\"working\",\"id\":\"server\",\"kind\":\"server\",\"name\":\"vm\",\"online\":true,\"tasks_running\":0},\"work_waiting\":0},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":10,\"ok\":true,\"result\":{\"pong\":true,\"ts\":1797242456723},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":11,\"ok\":true,\"result\":{\"commands\":[{\"description\":\"start a fresh chat session\",\"kind\":\"session\",\"name\":\"new\"},{\"alias_of\":\"new\",\"description\":\"start a fresh chat session\",\"kind\":\"session\",\"name\":\"clear\"},{\"description\":\"cancel the in-flight turn\",\"kind\":\"session\",\"name\":\"stop\"},{\"description\":\"set a persistent session goal\",\"kind\":\"session\",\"name\":\"goal\"},{\"aliases\":[\"yes\"],\"description\":\"approve the pending action\",\"kind\":\"session\",\"name\":\"y\"},{\"aliases\":[\"no\"],\"description\":\"deny the pending action\",\"kind\":\"session\",\"name\":\"n\"},{\"description\":\"jump to Chat\",\"kind\":\"navigate\",\"name\":\"chat\",\"target\":\"chat\"},{\"description\":\"jump to Home\",\"kind\":\"navigate\",\"name\":\"home\",\"target\":\"home\"},{\"description\":\"jump to Canvas\",\"kind\":\"navigate\",\"name\":\"canvas\",\"target\":\"canvas\"},{\"description\":\"jump to Widgets\",\"kind\":\"navigate\",\"name\":\"widgets\",\"target\":\"widgets\"},{\"description\":\"jump to Phone\",\"kind\":\"navigate\",\"name\":\"phone\",\"target\":\"phone\"},{\"description\":\"jump to Computer\",\"kind\":\"navigate\",\"name\":\"computer\",\"target\":\"computer\"},{\"description\":\"jump to Browser\",\"kind\":\"navigate\",\"name\":\"browser\",\"target\":\"browser\"},{\"description\":\"jump to Replay\",\"kind\":\"navigate\",\"name\":\"replay\",\"target\":\"replay\"},{\"description\":\"jump to Settings\",\"kind\":\"navigate\",\"name\":\"settings\",\"target\":\"settings\"},{\"aliases\":[\"resume\"],\"description\":\"browse sessions\",\"kind\":\"page\",\"name\":\"sessions\",\"target\":\"sessions\"},{\"description\":\"browse memories\",\"kind\":\"page\",\"name\":\"memory\",\"target\":\"memory\"},{\"description\":\"knowledge graph\",\"kind\":\"page\",\"name\":\"memorygraph\",\"target\":\"memorygraph\"},{\"description\":\"browse skills\",\"kind\":\"page\",\"name\":\"skills\",\"target\":\"skills\"},{\"description\":\"browse agents\",\"kind\":\"page\",\"name\":\"agents\",\"target\":\"agents\"},{\"description\":\"work queue\",\"kind\":\"page\",\"name\":\"queue\",\"target\":\"queue\"},{\"description\":\"audit trail\",\"kind\":\"page\",\"name\":\"activity\",\"target\":\"activity\"},{\"description\":\"MCP servers\",\"kind\":\"page\",\"name\":\"mcp\",\"target\":\"mcp\"},{\"description\":\"plugin marketplace\",\"kind\":\"page\",\"name\":\"plugins\",\"target\":\"plugins\"},{\"description\":\"remote machines\",\"kind\":\"page\",\"name\":\"outpost\",\"target\":\"outpost\"},{\"description\":\"pair a new Outpost machine\",\"kind\":\"verb\",\"name\":\"pair\",\"verb\":\"outpost.pair_start\"},{\"description\":\"scheduled jobs\",\"kind\":\"page\",\"name\":\"schedules\",\"target\":\"schedules\"},{\"description\":\"voice mode\",\"kind\":\"navigate\",\"name\":\"voice\",\"target\":\"voice\"},{\"description\":\"pick the default model\",\"kind\":\"picker\",\"name\":\"model\",\"target\":\"model\"},{\"aliases\":[\"brain\"],\"description\":\"pick the default brain\",\"kind\":\"picker\",\"name\":\"provider\",\"target\":\"brain\"},{\"description\":\"dispatch a task to an agent\",\"kind\":\"verb\",\"name\":\"dispatch\",\"verb\":\"agents.dispatch\"},{\"description\":\"ask Cindro to build a custom page\",\"kind\":\"send_chat\",\"name\":\"tui\"},{\"description\":\"git add a reviewed file\",\"kind\":\"verb\",\"name\":\"stage\",\"verb\":\"diff.stage\"},{\"description\":\"commit staged changes\",\"kind\":\"verb\",\"name\":\"commit\",\"verb\":\"diff.commit\"},{\"confirm\":true,\"description\":\"discard local changes to a file\",\"kind\":\"verb\",\"name\":\"revert\",\"verb\":\"diff.revert\"},{\"description\":\"push + open a pull request\",\"kind\":\"verb\",\"name\":\"openpr\",\"verb\":\"diff.open_pr\"},{\"description\":\"list commands + keys\",\"kind\":\"help\",\"name\":\"help\"},{\"description\":\"Interactive wizard to configure the video backend/model and verify ffmpeg/whisper are ready.\",\"kind\":\"prompt\",\"name\":\"setup-video-vision\",\"source\":\"custom\"},{\"description\":\"Watch a video file or YouTube URL and answer a question about it (or give a structured summary).\",\"kind\":\"prompt\",\"name\":\"watch-video\",\"source\":\"custom\"}],\"pages\":[{\"id\":\"home\",\"kind\":\"bespoke\",\"section\":\"workspace\",\"title\":\"Home\"},{\"id\":\"chat\",\"kind\":\"bespoke\",\"section\":\"workspace\",\"title\":\"Chat\"},{\"id\":\"voice\",\"kind\":\"bespoke\",\"section\":\"workspace\",\"title\":\"Voice\"},{\"gated_by\":\"agent_desktop\",\"id\":\"computer\",\"kind\":\"bespoke\",\"section\":\"workspace\",\"title\":\"Computer\"},{\"id\":\"browser\",\"kind\":\"bespoke\",\"section\":\"workspace\",\"title\":\"Browser\"},{\"id\":\"canvas\",\"kind\":\"bespoke\",\"section\":\"workspace\",\"title\":\"Canvas\"},{\"id\":\"widgets\",\"kind\":\"bespoke\",\"section\":\"workspace\",\"title\":\"Widgets\"},{\"id\":\"phone\",\"kind\":\"bespoke\",\"section\":\"workspace\",\"title\":\"Phone\"},{\"columns\":[{\"key\":\"title\",\"label\":\"Title\"},{\"key\":\"brain\",\"label\":\"Brain\"},{\"key\":\"model\",\"label\":\"Model\"},{\"key\":\"state\",\"label\":\"State\"},{\"format\":\"reltime\",\"key\":\"updated\",\"label\":\"Updated\"}],\"data\":{\"list\":{\"result_key\":\"sessions\",\"verb\":\"session.list\"}},\"id\":\"sessions\",\"kind\":\"table\",\"page_actions\":[{\"id\":\"new\",\"kind\":\"navigate\",\"label\":\"New chat\",\"target\":\"chat\"}],\"refresh_events\":[\"session.opened\"],\"row_actions\":[{\"id\":\"open\",\"kind\":\"navigate\",\"label\":\"Open\",\"target\":\"chat\"},{\"id\":\"replay\",\"kind\":\"navigate\",\"label\":\"Replay\",\"target\":\"replay\"},{\"confirm\":true,\"id\":\"delete\",\"kind\":\"verb\",\"label\":\"Delete\",\"params\":{\"session_id\":\"$id\"},\"verb\":\"session.delete\"}],\"section\":\"workspace\",\"title\":\"Sessions\"},{\"columns\":[{\"key\":\"text\",\"label\":\"Memory\"},{\"format\":\"chips\",\"key\":\"tags\",\"label\":\"Tags\"},{\"format\":\"reltime\",\"key\":\"created\",\"label\":\"When\"}],\"data\":{\"list\":{\"result_key\":\"memories\",\"verb\":\"memory.list\"},\"search\":{\"params\":{\"include_agent_scoped\":true},\"query_param\":\"q\",\"result_key\":\"memories\",\"verb\":\"memory.search\"}},\"id\":\"memory\",\"input_actions\":[{\"id\":\"remember\",\"kind\":\"verb\",\"params\":{\"text\":\"$input\"},\"placeholder\":\"Remember this… #tag\",\"verb\":\"memory.add\"}],\"kind\":\"table\",\"row_actions\":[{\"confirm\":true,\"id\":\"forget\",\"kind\":\"verb\",\"label\":\"Forget\",\"params\":{\"id\":\"$id\"},\"verb\":\"memory.remove\"}],\"section\":\"mind\",\"title\":\"Memory\"},{\"id\":\"memorygraph\",\"kind\":\"bespoke\",\"section\":\"mind\",\"title\":\"Memory Graph\"},{\"columns\":[{\"key\":\"name\",\"label\":\"Skill\"},{\"key\":\"group\",\"label\":\"Group\"},{\"key\":\"description\",\"label\":\"Description\"},{\"format\":\"flag\",\"key\":\"pinned\",\"label\":\"Pinned\"},{\"key\":\"use_count\",\"label\":\"Uses\"}],\"data\":{\"archived\":{\"result_key\":\"skills\",\"verb\":\"skills.list_archived\"},\"list\":{\"result_key\":\"skills\",\"verb\":\"skills.list\"}},\"id\":\"skills\",\"kind\":\"table\",\"row_actions\":[{\"id\":\"view\",\"kind\":\"verb\",\"label\":\"View\",\"params\":{\"name\":\"$name\"},\"show\":\"detail\",\"verb\":\"skills.get\"},{\"id\":\"pin\",\"kind\":\"verb\",\"label\":\"Pin\",\"params\":{\"name\":\"$name\"},\"verb\":\"skills.pin\"},{\"id\":\"run\",\"kind\":\"send_chat\",\"label\":\"Run\",\"text\":\"/$name\"},{\"id\":\"unarchive\",\"kind\":\"verb\",\"label\":\"Restore\",\"params\":{\"name\":\"$name\"},\"verb\":\"skills.unarchive\",\"when\":\"archived\"},{\"confirm\":true,\"id\":\"remove\",\"kind\":\"verb\",\"label\":\"Remove\",\"params\":{\"name\":\"$name\"},\"verb\":\"skills.remove\"}],\"section\":\"mind\",\"title\":\"Skills\"},{\"columns\":[{\"key\":\"name\",\"label\":\"Agent\"},{\"key\":\"brain\",\"label\":\"Brain\"},{\"key\":\"model\",\"label\":\"Model\"},{\"key\":\"profile\",\"label\":\"Profile\"},{\"key\":\"description\",\"label\":\"Description\"}],\"data\":{\"list\":{\"result_key\":\"agents\",\"verb\":\"agents.list\"},\"running\":{\"result_key\":\"agents\",\"verb\":\"agents.running\"}},\"id\":\"agents\",\"kind\":\"table\",\"row_actions\":[{\"id\":\"view\",\"kind\":\"verb\",\"label\":\"View\",\"params\":{\"name\":\"$name\"},\"show\":\"detail\",\"verb\":\"agents.get\"},{\"id\":\"dispatch\",\"input\":\"task\",\"kind\":\"verb\",\"label\":\"Dispatch\",\"params\":{\"name\":\"$name\",\"task\":\"$input\"},\"verb\":\"agents.dispatch\"},{\"confirm\":true,\"id\":\"remove\",\"kind\":\"verb\",\"label\":\"Remove\",\"params\":{\"name\":\"$name\"},\"verb\":\"agents.remove\"}],\"section\":\"mind\",\"title\":\"Agents\"},{\"columns\":[{\"key\":\"title\",\"label\":\"Task\"},{\"key\":\"status\",\"label\":\"State\"},{\"key\":\"priority\",\"label\":\"Priority\"}],\"data\":{\"list\":{\"result_key\":\"items\",\"verb\":\"queue.list\"}},\"id\":\"queue\",\"input_actions\":[{\"id\":\"add\",\"kind\":\"verb\",\"params\":{\"prompt\":\"$input\",\"title\":\"$input\"},\"placeholder\":\"Queue a task…\",\"verb\":\"queue.add\"}],\"kind\":\"table\",\"row_actions\":[{\"confirm\":true,\"id\":\"cancel\",\"kind\":\"verb\",\"label\":\"Cancel\",\"params\":{\"id\":\"$id\"},\"verb\":\"queue.cancel\"}],\"section\":\"mind\",\"title\":\"Queue\"},{\"columns\":[{\"key\":\"name\",\"label\":\"Job\"},{\"key\":\"cron\",\"label\":\"When\"},{\"format\":\"reltime\",\"key\":\"next_run\",\"label\":\"Next\"},{\"format\":\"reltime\",\"key\":\"last_run\",\"label\":\"Last\"},{\"format\":\"flag\",\"key\":\"enabled\",\"label\":\"On\"}],\"data\":{\"list\":{\"result_key\":\"schedules\",\"verb\":\"schedule.list\"}},\"id\":\"schedules\",\"kind\":\"table\",\"row_actions\":[{\"id\":\"run_now\",\"kind\":\"verb\",\"label\":\"Run now\",\"params\":{\"id\":\"$id\"},\"verb\":\"schedule.run_now\"},{\"id\":\"toggle\",\"kind\":\"verb\",\"label\":\"Enable/disable\",\"params\":{\"enabled\":\"$toggle\",\"id\":\"$id\"},\"verb\":\"schedule.set_enabled\"},{\"confirm\":true,\"id\":\"remove\",\"kind\":\"verb\",\"label\":\"Remove\",\"params\":{\"id\":\"$id\"},\"verb\":\"schedule.remove\"}],\"section\":\"mind\",\"title\":\"Schedules\"},{\"columns\":[{\"format\":\"time\",\"key\":\"ts\",\"label\":\"Time\"},{\"key\":\"tool\",\"label\":\"Tool\"},{\"format\":\"risk\",\"key\":\"risk\",\"label\":\"Risk\"},{\"format\":\"flag\",\"key\":\"ok\",\"label\":\"OK\"},{\"key\":\"summary\",\"label\":\"Summary\"}],\"data\":{\"list\":{\"params\":{\"limit\":100},\"result_key\":\"entries\",\"verb\":\"audit.list\"}},\"id\":\"activity\",\"kind\":\"table\",\"section\":\"system\",\"title\":\"Activity\"},{\"columns\":[{\"key\":\"name\",\"label\":\"Server\"},{\"key\":\"transport\",\"label\":\"Transport\"},{\"key\":\"endpoint\",\"label\":\"Endpoint\"},{\"format\":\"flag\",\"key\":\"enabled\",\"label\":\"On\"},{\"format\":\"risk\",\"key\":\"risk\",\"label\":\"Risk\"}],\"data\":{\"list\":{\"result_key\":\"servers\",\"verb\":\"mcp.list\"}},\"id\":\"mcp\",\"kind\":\"table\",\"refresh_events\":[],\"row_actions\":[{\"id\":\"toggle\",\"kind\":\"verb\",\"label\":\"Enable/disable\",\"params\":{\"enabled\":\"$toggle\",\"id\":\"$id\"},\"verb\":\"mcp.set_enabled\"},{\"id\":\"test\",\"kind\":\"verb\",\"label\":\"Test\",\"params\":{\"id\":\"$id\"},\"verb\":\"mcp.test\"},{\"confirm\":true,\"id\":\"remove\",\"kind\":\"verb\",\"label\":\"Remove\",\"params\":{\"id\":\"$id\"},\"verb\":\"mcp.remove\",\"when\":\"!builtin\"}],\"section\":\"system\",\"title\":\"MCP\"},{\"columns\":[{\"key\":\"name\",\"label\":\"Plugin\"},{\"key\":\"version\",\"label\":\"Version\"},{\"key\":\"kind\",\"label\":\"Kind\"},{\"format\":\"flag\",\"key\":\"enabled\",\"label\":\"On\"}],\"data\":{\"list\":{\"result_key\":\"plugins\",\"verb\":\"plugins.catalog\"}},\"id\":\"plugins\",\"kind\":\"table\",\"row_actions\":[{\"id\":\"install\",\"kind\":\"verb\",\"label\":\"Install\",\"params\":{\"name\":\"$name\"},\"verb\":\"plugins.install\",\"when\":\"!installed\"},{\"id\":\"toggle\",\"kind\":\"verb\",\"label\":\"Enable/disable\",\"params\":{\"enabled\":\"$toggle\",\"name\":\"$name\"},\"verb\":\"plugins.set_enabled\"},{\"confirm\":true,\"id\":\"remove\",\"kind\":\"verb\",\"label\":\"Remove\",\"params\":{\"name\":\"$name\"},\"verb\":\"plugins.remove\"}],\"section\":\"system\",\"title\":\"Plugins\"},{\"columns\":[{\"key\":\"name\",\"label\":\"Machine\"},{\"key\":\"os\",\"label\":\"OS\"},{\"key\":\"status\",\"label\":\"Status\"},{\"format\":\"reltime\",\"key\":\"last_seen\",\"label\":\"Last seen\"}],\"data\":{\"list\":{\"result_key\":\"machines\",\"verb\":\"outpost.list\"}},\"id\":\"outpost\",\"kind\":\"table\",\"row_actions\":[{\"id\":\"exec\",\"input\":\"command\",\"kind\":\"verb\",\"label\":\"Run command\",\"params\":{\"cmd\":\"$input\",\"machine\":\"$name\"},\"show\":\"detail\",\"verb\":\"outpost.exec\"},{\"id\":\"screenshot\",\"kind\":\"verb\",\"label\":\"Screenshot\",\"params\":{\"machine\":\"$name\"},\"show\":\"detail\",\"verb\":\"outpost.screenshot\"},{\"confirm\":true,\"id\":\"revoke\",\"kind\":\"verb\",\"label\":\"Revoke\",\"params\":{\"machine\":\"$name\"},\"verb\":\"outpost.revoke\"}],\"section\":\"system\",\"title\":\"Outpost\"},{\"id\":\"replay\",\"kind\":\"bespoke\",\"section\":\"system\",\"title\":\"Replay\"},{\"id\":\"settings\",\"kind\":\"bespoke\",\"section\":\"system\",\"title\":\"Settings\"}],\"settings_sections\":[{\"id\":\"autonomy\",\"knobs\":[{\"choices\":[\"coworker\",\"plan\",\"build\"],\"id\":\"agent_mode\",\"label\":\"Agent mode\",\"type\":\"enum\"},{\"choices\":[\"cautious\",\"balanced\",\"autonomous\"],\"id\":\"permission_level\",\"label\":\"Permissions\",\"type\":\"enum\"},{\"id\":\"self_improve\",\"label\":\"Self-improve\",\"type\":\"toggle\"},{\"choices\":[\"off\",\"capped\",\"on\"],\"id\":\"auto_continue\",\"label\":\"Auto-continue\",\"type\":\"enum\"},{\"choices\":[\"silent\",\"ping\",\"always\"],\"id\":\"wake_notify\",\"label\":\"Wake notify\",\"type\":\"enum\"},{\"choices\":[\"0\",\"14\",\"30\",\"90\"],\"id\":\"skill_archive_days\",\"label\":\"Skill archive after\",\"type\":\"enum\"},{\"choices\":[\"0\",\"50000\",\"100000\"],\"id\":\"api_context_max_tokens\",\"label\":\"API context compression\",\"type\":\"enum\"}],\"title\":\"Mode & autonomy\"},{\"id\":\"updates\",\"knobs\":[{\"id\":\"auto_update\",\"label\":\"Auto-update\",\"type\":\"toggle\"},{\"id\":\"auto_update_apply\",\"label\":\"Auto-install updates\",\"type\":\"toggle\"}],\"title\":\"Updates\"}],\"status_segments\":[{\"id\":\"link\",\"kind\":\"connection\",\"label\":\"LINK\"},{\"id\":\"version\",\"kind\":\"value\",\"label\":\"\",\"source\":\"version\"},{\"id\":\"brain\",\"kind\":\"value\",\"label\":\"\",\"source\":\"default_brain\"},{\"id\":\"mode\",\"kind\":\"setting\",\"label\":\"MODE\",\"source\":\"agent_mode\"},{\"id\":\"mcp\",\"kind\":\"value\",\"label\":\"MCP\",\"source\":\"mcp.enabled\"},{\"id\":\"agents\",\"kind\":\"value\",\"label\":\"AGENTS\",\"source\":\"agents_running\"}],\"v\":1},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":12,\"ok\":true,\"result\":{\"commands\":[{\"action_kind\":\"prompt\",\"action_target\":\"\",\"description\":\"Interactive wizard to configure the video backend/model and verify ffmpeg/whisper are ready.\",\"name\":\"setup-video-vision\",\"self_authored\":true},{\"action_kind\":\"prompt\",\"action_target\":\"\",\"description\":\"Watch a video file or YouTube URL and answer a question about it (or give a structured summary).\",\"name\":\"watch-video\",\"self_authored\":true}]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":13,\"ok\":true,\"result\":{\"skills\":[{\"description\":\"Hold an open-ended conversation with the user to learn their needs and configure their executive.\",\"group\":\"builtin\",\"last_used_at\":0,\"name\":\"executive-onboarding\",\"path\":\"/tmp/model-1/s/020845903211/scratchpad/tmp/cindro-contract-v2DTaO/.local/share/jarvis/skills/builtin/executive-onboarding/SKILL.md\",\"pinned\":false,\"self_authored\":true,\"tags\":[\"executive\",\"setup\"],\"use_count\":0},{\"description\":\"Cindro's own feature/capability catalog — load this when asked what you can do or when unsure.\",\"group\":\"builtin\",\"last_used_at\":0,\"name\":\"internal_docs\",\"path\":\"/tmp/model-1/s/020845903211/scratchpad/tmp/cindro-contract-v2DTaO/.local/share/jarvis/skills/builtin/internal_docs/SKILL.md\",\"pinned\":false,\"self_authored\":true,\"tags\":[],\"use_count\":0},{\"description\":\"Call & text the user, and answer when they call/text in — the phone subsystem playbook (~56 tools).\",\"group\":\"builtin\",\"last_used_at\":0,\"name\":\"phone\",\"path\":\"/tmp/model-1/s/020845903211/scratchpad/tmp/cindro-contract-v2DTaO/.local/share/jarvis/skills/builtin/phone/SKILL.md\",\"pinned\":false,\"self_authored\":true,\"tags\":[],\"use_count\":0},{\"description\":\"Plan Mode methodology — research first, fan out via subagents, present a real plan with present_plan.\",\"group\":\"builtin\",\"last_used_at\":0,\"name\":\"planning\",\"path\":\"/tmp/model-1/s/020845903211/scratchpad/tmp/cindro-contract-v2DTaO/.local/share/jarvis/skills/builtin/planning/SKILL.md\",\"pinned\":false,\"self_authored\":true,\"tags\":[],\"use_count\":0},{\"description\":\"Use when the user pastes a YouTube URL or a video file path (.mp4/.mov/.avi/.mkv/.webm), or asks to watch, analyze, review, or summarize a video.\",\"group\":\"builtin\",\"last_used_at\":0,\"name\":\"video\",\"path\":\"/tmp/model-1/s/020845903211/scratchpad/tmp/cindro-contract-v2DTaO/.local/share/jarvis/skills/builtin/video/SKILL.md\",\"pinned\":false,\"self_authored\":true,\"tags\":[\"video\"],\"use_count\":0}]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":14,\"ok\":true,\"result\":{\"agents\":[]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":21,\"method\":\"onboarding.get\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":15,\"ok\":true,\"result\":{\"brain\":\"api\",\"models\":[\"model-2\",\"model-3\",\"model-4\",\"model-5\",\"model-6\",\"model-7\",\"model-8\",\"model-9\",\"model-10\"]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":16,\"ok\":true,\"result\":{\"bots\":[{\"archived\":false,\"created\":1797242456196,\"face\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"state\":\"working\"},\"id\":\"exec\",\"identity\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"name\":\"Cindro\",\"personality\":\"Calm, direct chief of staff who keeps the whole picture\"},\"kind\":\"executive\",\"memory_scope\":\"bot:exec\",\"name\":\"Cindro\",\"parent_id\":\"\",\"profile_ref\":\"\",\"slug\":\"\",\"stage\":\"trusted\",\"stage_source\":\"global\",\"standing_session_id\":\"sess_75b845c2c40b0152de2ce266d353d713\",\"trust_domain\":\"personal\",\"updated\":1797242456196,\"voice_id\":\"\",\"workspace_root\":\"\"}]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":17,\"ok\":true,\"result\":{\"models\":[{\"efforts\":[],\"fetched_at\":1797242456200,\"id\":\"model-6\",\"note\":\"\",\"provider\":\"api:anthropic\",\"source\":\"static\",\"status\":\"unverified\",\"tools\":true,\"vision\":false},{\"efforts\":[],\"fetched_at\":1797242456200,\"id\":\"model-9\",\"note\":\"\",\"provider\":\"api:deepseek\",\"source\":\"static\",\"status\":\"unverified\",\"tools\":true,\"vision\":false},{\"efforts\":[],\"fetched_at\":1797242456200,\"id\":\"model-7\",\"note\":\"\",\"provider\":\"api:gemini\",\"source\":\"static\",\"status\":\"unverified\",\"tools\":false,\"vision\":false},{\"efforts\":[],\"fetched_at\":1797242456200,\"id\":\"model-2\",\"note\":\"\",\"provider\":\"api:mistral\",\"source\":\"static\",\"status\":\"unverified\",\"tools\":true,\"vision\":false},{\"efforts\":[],\"fetched_at\":1797242456200,\"id\":\"model-3\",\"note\":\"\",\"provider\":\"api:mistral\",\"source\":\"static\",\"status\":\"unverified\",\"tools\":true,\"vision\":false},{\"efforts\":[],\"fetched_at\":1797242456200,\"id\":\"model-10\",\"note\":\"\",\"provider\":\"api:ollama\",\"source\":\"static\",\"status\":\"unverified\",\"tools\":true,\"vision\":false},{\"efforts\":[\"minimal\",\"low\",\"medium\",\"high\"],\"fetched_at\":1797242456200,\"id\":\"model-4\",\"note\":\"\",\"provider\":\"api:openai\",\"source\":\"static\",\"status\":\"unverified\",\"tools\":true,\"vision\":false},{\"efforts\":[\"minimal\",\"low\",\"medium\",\"high\"],\"fetched_at\":1797242456200,\"id\":\"model-5\",\"note\":\"\",\"provider\":\"api:openai\",\"source\":\"static\",\"status\":\"unverified\",\"tools\":true,\"vision\":false},{\"efforts\":[],\"fetched_at\":1797242456200,\"id\":\"model-8\",\"note\":\"\",\"provider\":\"api:xai\",\"source\":\"static\",\"status\":\"unverified\",\"tools\":true,\"vision\":false},{\"efforts\":[\"none\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\",\"ultra\"],\"fetched_at\":1797242456200,\"id\":\"model-11\",\"note\":\"\",\"provider\":\"chatgpt\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"none\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\",\"ultra\"],\"fetched_at\":1797242456200,\"id\":\"model-4\",\"note\":\"\",\"provider\":\"chatgpt\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"none\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\",\"ultra\"],\"fetched_at\":1797242456200,\"id\":\"model-12\",\"note\":\"\",\"provider\":\"chatgpt\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"none\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\",\"ultra\"],\"fetched_at\":1797242456200,\"id\":\"model-5\",\"note\":\"\",\"provider\":\"chatgpt\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-13\",\"note\":\"\",\"provider\":\"claude\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-14\",\"note\":\"\",\"provider\":\"claude\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-15\",\"note\":\"\",\"provider\":\"claude\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-16\",\"note\":\"\",\"provider\":\"claude\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-6\",\"note\":\"\",\"provider\":\"claude\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-17\",\"note\":\"\",\"provider\":\"claude\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-18\",\"note\":\"\",\"provider\":\"claude\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-19\",\"note\":\"\",\"provider\":\"claude\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-20\",\"note\":\"\",\"provider\":\"claude\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-21\",\"note\":\"\",\"provider\":\"claude\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-22\",\"note\":\"\",\"provider\":\"claude\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"none\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\",\"ultra\"],\"fetched_at\":1797242456200,\"id\":\"model-11\",\"note\":\"\",\"provider\":\"codex\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"none\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\",\"ultra\"],\"fetched_at\":1797242456200,\"id\":\"model-4\",\"note\":\"\",\"provider\":\"codex\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"none\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\",\"ultra\"],\"fetched_at\":1797242456200,\"id\":\"model-12\",\"note\":\"\",\"provider\":\"codex\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"none\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\",\"ultra\"],\"fetched_at\":1797242456200,\"id\":\"model-5\",\"note\":\"\",\"provider\":\"codex\",\"source\":\"bundled\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-13\",\"note\":\"an exact model; Test connection confirms the pinned CLI can use it\",\"provider\":\"server_claude\",\"source\":\"pinned-2.1.112\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-14\",\"note\":\"an exact model; Test connection confirms the pinned CLI can use it\",\"provider\":\"server_claude\",\"source\":\"pinned-2.1.112\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-15\",\"note\":\"an exact model; Test connection confirms the pinned CLI can use it\",\"provider\":\"server_claude\",\"source\":\"pinned-2.1.112\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-16\",\"note\":\"an exact model; Test connection confirms the pinned CLI can use it\",\"provider\":\"server_claude\",\"source\":\"pinned-2.1.112\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-6\",\"note\":\"an exact model; Test connection confirms the pinned CLI can use it\",\"provider\":\"server_claude\",\"source\":\"pinned-2.1.112\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-17\",\"note\":\"an exact model; Test connection confirms the pinned CLI can use it\",\"provider\":\"server_claude\",\"source\":\"pinned-2.1.112\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-18\",\"note\":\"an exact model; Test connection confirms the pinned CLI can use it\",\"provider\":\"server_claude\",\"source\":\"pinned-2.1.112\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-19\",\"note\":\"an exact model; Test connection confirms the pinned CLI can use it\",\"provider\":\"server_claude\",\"source\":\"pinned-2.1.112\",\"status\":\"unverified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-20\",\"note\":\"an alias the pinned CLI resolves itself\",\"provider\":\"server_claude\",\"source\":\"pinned-2.1.112\",\"status\":\"verified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-21\",\"note\":\"an alias the pinned CLI resolves itself\",\"provider\":\"server_claude\",\"source\":\"pinned-2.1.112\",\"status\":\"verified\",\"tools\":true,\"vision\":true},{\"efforts\":[\"low\",\"medium\",\"high\",\"xhigh\"],\"fetched_at\":1797242456200,\"id\":\"model-22\",\"note\":\"an alias the pinned CLI resolves itself\",\"provider\":\"server_claude\",\"source\":\"pinned-2.1.112\",\"status\":\"verified\",\"tools\":true,\"vision\":true}]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":18,\"ok\":true,\"result\":{\"bot\":{\"archived\":false,\"created\":1797242456196,\"face\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"state\":\"working\"},\"id\":\"exec\",\"identity\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"name\":\"Cindro\",\"personality\":\"Calm, direct chief of staff who keeps the whole picture\"},\"kind\":\"executive\",\"memory_scope\":\"bot:exec\",\"name\":\"Cindro\",\"parent_id\":\"\",\"profile_ref\":\"\",\"slug\":\"\",\"stage\":\"trusted\",\"stage_source\":\"global\",\"trust_domain\":\"personal\",\"updated\":1797242456196,\"voice_id\":\"\",\"workspace_root\":\"\"},\"bot_id\":\"exec\",\"session_id\":\"sess_75b845c2c40b0152de2ce266d353d713\"},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":19,\"ok\":true,\"result\":{\"accent\":\"\",\"ambient\":false,\"animation_intensity\":100,\"boot\":true,\"chat_scale\":100,\"density\":\"comfortable\",\"detail\":\"simple\",\"motion\":\"full\",\"pins\":[],\"rev\":0,\"screens\":{},\"theme\":\"dark\",\"track\":true},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":20,\"ok\":true,\"result\":{\"activity\":{\"label\":\"Idle\"},\"bot\":{\"archived\":false,\"created\":1797242456196,\"id\":\"exec\",\"identity\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"name\":\"Cindro\",\"personality\":\"Calm, direct chief of staff who keeps the whole picture\"},\"kind\":\"executive\",\"memory_scope\":\"bot:exec\",\"name\":\"Cindro\",\"parent_id\":\"\",\"profile_ref\":\"\",\"slug\":\"\",\"stage\":\"trusted\",\"stage_source\":\"global\",\"trust_domain\":\"personal\",\"updated\":1797242456196,\"voice_id\":\"\",\"workspace_root\":\"\"},\"computer\":{\"state\":\"none\"},\"face\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"state\":\"working\"},\"library\":{\"files\":[],\"memories\":0,\"root\":\"\",\"skills\":[\"executive-onboarding\",\"internal_docs\",\"phone\",\"planning\",\"video\"]},\"standing_session_id\":\"sess_75b845c2c40b0152de2ce266d353d713\",\"suggestions\":[],\"tasks\":[],\"voice_brain\":{\"brain\":\"api\",\"model\":\"mock-model\",\"profile_ref\":\"\",\"provider\":\"api:openai\",\"voice\":\"\"}},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":21,\"ok\":true,\"result\":{\"done\":true,\"executive\":{\"face\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"state\":\"working\"},\"name\":\"Cindro\",\"personality\":\"Calm, direct chief of staff who keeps the whole picture\",\"voice_id\":\"\"},\"native_phone\":{\"bot_extensions\":{},\"reachable\":false,\"user_extension\":\"\"},\"objectives\":{\"connections\":\"open\",\"devices\":\"open\",\"goals\":\"open\",\"identity\":\"open\",\"memory\":\"open\",\"preferences\":\"open\",\"proactivity\":\"open\",\"routines\":\"open\",\"team\":\"open\"},\"phase\":\"completed\",\"providers\":[{\"available\":false,\"id\":\"chatgpt\",\"label\":\"Codex\",\"models\":[],\"status\":\"Checking Codex sign-in and models…\"},{\"available\":false,\"id\":\"claude\",\"label\":\"Claude Code\",\"models\":[],\"status\":\"Claude Code sign-in has not been verified.\"},{\"available\":false,\"id\":\"api:anthropic\",\"label\":\"anthropic\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:openai\",\"label\":\"openai\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:gemini\",\"label\":\"gemini\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:mistral\",\"label\":\"mistral\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:ollama\",\"label\":\"ollama\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:xai\",\"label\":\"xai\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:deepseek\",\"label\":\"deepseek\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"}],\"rev\":0,\"version\":2},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"data\":{\"done\":true,\"executive\":{\"face\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"state\":\"working\"},\"name\":\"Cindro\",\"personality\":\"Calm, direct chief of staff who keeps the whole picture\",\"voice_id\":\"\"},\"native_phone\":{\"bot_extensions\":{},\"reachable\":false,\"user_extension\":\"\"},\"objectives\":{\"connections\":\"open\",\"devices\":\"open\",\"goals\":\"open\",\"identity\":\"open\",\"memory\":\"open\",\"preferences\":\"open\",\"proactivity\":\"open\",\"routines\":\"open\",\"team\":\"open\"},\"phase\":\"completed\",\"providers\":[{\"available\":false,\"id\":\"chatgpt\",\"label\":\"Codex\",\"models\":[],\"status\":\"Codex app-server exited\"},{\"available\":false,\"id\":\"claude\",\"label\":\"Claude Code\",\"models\":[],\"status\":\"Claude Code sign-in has not been verified.\"},{\"available\":false,\"id\":\"api:anthropic\",\"label\":\"anthropic\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:openai\",\"label\":\"openai\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:gemini\",\"label\":\"gemini\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:mistral\",\"label\":\"mistral\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:ollama\",\"label\":\"ollama\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:xai\",\"label\":\"xai\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:deepseek\",\"label\":\"deepseek\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"}],\"rev\":0,\"version\":2},\"event\":\"onboarding.changed\",\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":22,\"method\":\"schedule.list\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":22,\"ok\":true,\"result\":{\"schedules\":[{\"bot_id\":\"exec\",\"catchup\":\"within:90\",\"created\":1797242456245,\"cron\":\"07:00\",\"enabled\":true,\"id\":\"sched_4e5be252eac21afc\",\"kind\":\"briefing\",\"last_run\":0,\"name\":\"Morning briefing\",\"next_run\":1797318000000,\"next_run_display\":\"Tue, Dec 15 at 7:00 AM UTC\",\"next_run_local\":\"2026-12-15T07:00:00.000+00:00\",\"next_run_utc\":\"2026-12-15T07:00:00.000Z\",\"prompt\":\"(built-in briefing)\",\"tz\":\"Etc/UTC\"},{\"bot_id\":\"exec\",\"catchup\":\"within:90\",\"created\":1797242456246,\"cron\":\"18:30\",\"enabled\":false,\"id\":\"sched_b92b160242f5153f\",\"kind\":\"recap\",\"last_run\":0,\"name\":\"Evening recap\",\"next_run\":0,\"prompt\":\"(built-in recap)\",\"tz\":\"Etc/UTC\"},{\"bot_id\":\"exec\",\"catchup\":\"within:90\",\"created\":1797242456247,\"cron\":\"21:30\",\"enabled\":false,\"id\":\"sched_0969b211788ad836\",\"kind\":\"prep\",\"last_run\":0,\"name\":\"Tomorrow prep\",\"next_run\":0,\"prompt\":\"(built-in prep)\",\"tz\":\"Etc/UTC\"}]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":23,\"method\":\"events.since\",\"params\":{\"gseq\":0,\"limit\":1}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":23,\"ok\":true,\"result\":{\"events\":[{\"data\":{\"kind\":\"message\"},\"gseq\":1,\"seq\":0,\"session_id\":\"sess_75b845c2c40b0152de2ce266d353d713\",\"topic\":\"session.event\",\"ts\":1797242456309}],\"has_more\":true,\"last_gseq\":8},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":24,\"method\":\"plan.status\",\"params\":{\"session_id\":\"sess_75b845c2c40b0152de2ce266d353d713\"}}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":25,\"method\":\"session.history\",\"params\":{\"session_id\":\"sess_75b845c2c40b0152de2ce266d353d713\",\"compact\":true,\"limit\":60,\"max_field_chars\":16000}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":24,\"ok\":true,\"result\":{\"restricted\":false,\"source\":\"\"},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":25,\"ok\":true,\"result\":{\"compact\":true,\"events\":[{\"ev\":{\"kind\":\"message\",\"role\":\"user\",\"text\":\"JOB_CASSETTE: tidy my downloads\"},\"seq\":0,\"ts\":1797242456308},{\"ev\":{\"kind\":\"turn_started\"},\"seq\":1,\"ts\":1797242456321},{\"ev\":{\"args\":{\"instructions\":\"Sort files in Downloads by type.\",\"title\":\"Tidy the downloads\"},\"call_id\":\"call_mock_1\",\"kind\":\"tool_call\",\"label\":\"Starting a job\",\"name\":\"start_job\",\"server\":\"computer-use\",\"status\":\"Starting a job\"},\"seq\":3,\"ts\":1797242456333},{\"ev\":{\"args\":{\"instructions\":\"Sort files in Downloads by type.\",\"status\":\"Starting a job\",\"title\":\"Tidy the downloads\"},\"call_id\":\"call_mock_1\",\"detail\":{\"duration_ms\":27,\"evidence\":[\"event:sess_75b845c2c40b0152de2ce266d353d713/call_mock_1\"],\"model\":\"mock-model\",\"policy\":{\"layer\":\"brain\",\"note\":\"decided inside the brain's own tool loop\"},\"provider\":\"api\",\"route\":{\"brain\":\"api\",\"reason\":\"session default\"},\"tokens\":{}},\"kind\":\"tool_result\",\"label\":\"start_job\",\"name\":\"start_job\",\"ok\":true,\"output\":\"{\\\"job_id\\\":\\\"job_e358ee996455a4ff\\\",\\\"state\\\":\\\"running\\\"}\",\"server\":\"computer-use\"},\"seq\":4,\"ts\":1797242456361},{\"ev\":{\"kind\":\"final\"},\"seq\":5,\"ts\":1797242456368}],\"has_more\":false,\"last_seq\":5,\"oldest_seq\":0,\"session\":{\"agent\":\"\",\"brain\":\"api\",\"continuation_count\":0,\"created\":1797242456302,\"goals\":\"\",\"id\":\"sess_75b845c2c40b0152de2ce266d353d713\",\"model\":\"mock-model\",\"parent_session_id\":\"\",\"profile\":\"coder\",\"standing_bot_id\":\"exec\",\"state\":\"idle\",\"target_ref\":\"\",\"thread_id\":\"api_c7ba7f63874e59b0\",\"title\":\"Cindro\",\"updated\":1797242456369}},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":26,\"method\":\"action.list\",\"params\":{\"session_id\":\"sess_75b845c2c40b0152de2ce266d353d713\",\"limit\":30}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":26,\"ok\":true,\"result\":{\"actions\":[],\"metrics\":{\"automatic_actions\":0,\"automatically_resolved_actions\":0,\"continuation_delivery_attempts\":0,\"human_reviews_requested\":0,\"managed_actions\":0,\"terminal_actions\":0}},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":27,\"method\":\"onboarding.get\",\"params\":{}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":27,\"ok\":true,\"result\":{\"done\":true,\"executive\":{\"face\":{\"body\":\"blob\",\"colour\":\"#E8EAED\",\"state\":\"working\"},\"name\":\"Cindro\",\"personality\":\"Calm, direct chief of staff who keeps the whole picture\",\"voice_id\":\"\"},\"native_phone\":{\"bot_extensions\":{},\"reachable\":false,\"user_extension\":\"\"},\"objectives\":{\"connections\":\"open\",\"devices\":\"open\",\"goals\":\"open\",\"identity\":\"open\",\"memory\":\"open\",\"preferences\":\"open\",\"proactivity\":\"open\",\"routines\":\"open\",\"team\":\"open\"},\"phase\":\"completed\",\"providers\":[{\"available\":false,\"id\":\"chatgpt\",\"label\":\"Codex\",\"models\":[],\"status\":\"Codex app-server exited\"},{\"available\":false,\"id\":\"claude\",\"label\":\"Claude Code\",\"models\":[],\"status\":\"Claude Code sign-in has not been verified.\"},{\"available\":false,\"id\":\"api:anthropic\",\"label\":\"anthropic\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:openai\",\"label\":\"openai\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:gemini\",\"label\":\"gemini\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:mistral\",\"label\":\"mistral\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:ollama\",\"label\":\"ollama\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:xai\",\"label\":\"xai\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"},{\"available\":false,\"id\":\"api:deepseek\",\"label\":\"deepseek\",\"models\":[],\"status\":\"Configure the API key in provider settings.\"}],\"rev\":0,\"version\":2},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":28,\"method\":\"session.subscribe\",\"params\":{\"session_ids\":[\"sess_75b845c2c40b0152de2ce266d353d713\"],\"mode\":\"replace\",\"since_seq\":{}}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":28,\"ok\":true,\"result\":{\"subscribed\":[\"sess_75b845c2c40b0152de2ce266d353d713\"]},\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "send",
+   "text": "{\"v\":1,\"id\":29,\"method\":\"session.subscribe\",\"params\":{\"session_ids\":[\"sess_75b845c2c40b0152de2ce266d353d713\"],\"mode\":\"replace\",\"since_seq\":{\"sess_75b845c2c40b0152de2ce266d353d713\":5}}}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"data\":{\"last_seq\":5,\"session_id\":\"sess_75b845c2c40b0152de2ce266d353d713\"},\"event\":\"session.replayed\",\"v\":1}",
+   "conn": 0
+  },
+  {
+   "dir": "recv",
+   "text": "{\"id\":29,\"ok\":true,\"result\":{\"replaying\":{\"sess_75b845c2c40b0152de2ce266d353d713\":5},\"subscribed\":[\"sess_75b845c2c40b0152de2ce266d353d713\"]},\"v\":1}",
+   "conn": 0
+  }
+ ]
+}

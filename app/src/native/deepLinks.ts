@@ -7,7 +7,7 @@
  * a nonce it put in its own PendingIntents. With no proven origin (null or "") a link may still
  * navigate, but `unlock` and `voice` carry `confirm`, so their owners ask for an in-app OK.
  */
-import { isId } from "../routes/search";
+import { INBOX_SEGMENTS, isId, type InboxSegment } from "../routes/search";
 
 export const OWN_PACKAGE = "com.cindro.app";
 const CHALLENGE = /^[A-Za-z0-9_-]{1,512}$/;
@@ -26,7 +26,11 @@ export interface DeepLinkCtx {
 export type DeepTarget =
   | { to: "/team/$botId"; params: { botId: string } }
   | { to: "/team/$botId/s/$sessionId"; params: { botId: string; sessionId: string } }
-  | { to: "/home"; search: { unlock: string; confirm?: true } | { voice: true; confirm?: true } | { preview: string } };
+  | { to: "/home"; search: { unlock: string; confirm?: true } | { voice: true; confirm?: true } | { preview: string } }
+  /** S09: an Inbox segment; a notification's link also names its row, which then pulses (#10). */
+  | { to: "/inbox/$segment"; params: { segment: InboxSegment }; search?: { row: string } };
+
+const isSegment = (v: string): v is InboxSegment => (INBOX_SEGMENTS as readonly string[]).includes(v);
 
 type Origin = "own" | "other" | "unknown";
 
@@ -63,6 +67,12 @@ export function mapDeepLink(url: string, ctx: DeepLinkCtx): DeepTarget | null {
       return arg === undefined ? { to: "/home", search: { voice: true, ...confirm } } : null;
     case "preview":
       return arg !== undefined && isId(arg) ? { to: "/home", search: { preview: arg } } : null;
+    case "notify":
+      return arg !== undefined && isId(arg)
+        ? { to: "/inbox/$segment", params: { segment: "updates" }, search: { row: `notify:${arg}` } }
+        : null;
+    case "inbox":
+      return arg !== undefined && isSegment(arg) ? { to: "/inbox/$segment", params: { segment: arg } } : null;
     default:
       return null;
   }

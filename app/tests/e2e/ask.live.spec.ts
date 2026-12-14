@@ -7,7 +7,7 @@ import { RawCore } from "./rawCore";
 
 /**
  * S10 live (@live): Ask against a real jarvisd. A chat line and a memory seeded over RPC are both
- * found; Enter on the chat opens it.
+ * found; Enter on the chat opens it. Core's 21 built-in pages never show as pages.
  */
 let d: Jarvisd | undefined;
 let brain: MockBrain | undefined;
@@ -43,9 +43,19 @@ test("@live Ask finds a seeded chat and memory; Enter opens the chat", async ({ 
   const chat = list.getByRole("group", { name: "Chats" }).getByRole("option", { name: /Remember the zebra plan/ });
   await expect(chat).toBeVisible({ timeout: 15_000 });
   await expect(list.getByRole("group", { name: "Memories" }).getByRole("option", { name: /The zebra plan is due Friday/ })).toBeVisible({ timeout: 15_000 });
-  await expect(dialog).toContainText("Searching chats, memories, skills, tasks and notes");
-  await input.press("ArrowDown");
+  await expect(dialog).toContainText(/Searched chats, memories, bots, skills, tasks, notes, commands and places/, { timeout: 15_000 });
+  await chat.hover();
+  await expect(chat).toHaveAttribute("aria-selected", "true");
   await input.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/team/exec/s/${sid}`), { timeout: 10_000 });
   await expect(dialog).toBeHidden();
+
+  // A fresh jarvisd's manifest holds the old desktop page set; only custom pages are listed.
+  await page.keyboard.press("Control+K");
+  await dialog.getByRole("combobox", { name: "Ask" }).fill("home");
+  const pages = dialog.getByRole("listbox", { name: "Results" }).getByRole("group", { name: "Pages" });
+  await expect(pages.getByRole("option")).toHaveCount(1);
+  await expect(pages.getByRole("option")).toHaveText("Home");
+  await dialog.getByRole("combobox", { name: "Ask" }).fill("mcp");
+  await expect(dialog.getByRole("group", { name: "Pages" })).toHaveCount(0);
 });

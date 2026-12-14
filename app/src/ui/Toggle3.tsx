@@ -18,6 +18,7 @@ export interface Toggle3Props {
 export function Toggle3({ label, value, onChange, waiting = ui.waitingForFingerprint, busy = false }: Toggle3Props) {
   const labelId = useId();
   const pendingId = useId();
+  const switchId = useId();
   const pending = value === "pending";
   const held = pending || busy;
   const press = () => {
@@ -26,6 +27,7 @@ export function Toggle3({ label, value, onChange, waiting = ui.waitingForFingerp
   return (
     <span className={s.toggleRow}>
       <button
+        id={switchId}
         type="button"
         role="switch"
         className={s.toggle}
@@ -37,10 +39,10 @@ export function Toggle3({ label, value, onChange, waiting = ui.waitingForFingerp
         data-state={value}
         onClick={press}
       />
-      {/* The label is part of the hit area (44 px row); the switch itself takes the keyboard. */}
-      <span id={labelId} className={s.toggleLabel} data-held={held || undefined} onClick={press}>
+      {/* The words are part of the 44 px target: a click on them clicks the switch, which takes the keyboard. */}
+      <label id={labelId} htmlFor={switchId} className={s.toggleLabel} data-held={held || undefined}>
         {label}
-      </span>
+      </label>
       {pending && (
         <span id={pendingId} className={s.pendingText}>
           <span className={s.pendingDot} aria-hidden="true" />
