@@ -36,6 +36,7 @@ base64 = "0.22"
 getrandom = "0.3"
 # Seed copies are wiped on drop.
 zeroize = "1"
+
 # F11: the app config dir before Tauri is up (hotkey.json), as Tauri's app_config_dir() finds it.
 dirs = "7"
 

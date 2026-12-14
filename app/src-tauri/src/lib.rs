@@ -166,8 +166,8 @@ pub fn run() {
         .expect("error while running the Cindro app");
 }
 
-/// The app-wide Contract A link (F04). `Builder::setup` replaces any earlier setup, so every
-/// entry point calls this from its one setup closure.
+/// The app-wide Contract A link (F04), the Contract C device link (F05) and the frame channels (F12). `Builder::setup`
+/// replaces any earlier setup, so every entry point calls this from its one setup closure.
 fn manage_link(app: &mut tauri::App<tauri::Wry>) {
     let emitter = Arc::new(link::tauri_cmds::TauriEmitter(app.handle().clone()));
     // The outbox outlives the app: it is kept in the app's data dir (ARCHITECTURE 4.4).
@@ -181,11 +181,13 @@ fn manage_link(app: &mut tauri::App<tauri::Wry>) {
         outbox,
     ));
     app.manage(Arc::new(link::device_cmds::DeviceLink::default()));
+    // F12: the binary frame channels, one per window.
+    app.manage(Arc::new(link::tauri_cmds::FrameChannels::default()));
 }
 
 /// The app's own commands. Each one is also in `generate_handler!` below, in build.rs's
 /// AppManifest and granted in capabilities/main.json (tests/capabilities.rs keeps them in step).
-pub const APP_COMMANDS: [&str; 16] = [
+pub const APP_COMMANDS: [&str; 18] = [
     "link_connect",
     "link_call",
     "link_close",
@@ -194,6 +196,8 @@ pub const APP_COMMANDS: [&str; 16] = [
     "link_outbox",
     "link_outbox_retry",
     "link_outbox_discard",
+    "link_frames",
+    "link_frames_ack",
     "device_pair",
     "device_connect",
     "device_call",
@@ -211,6 +215,16 @@ fn builder(
     tauri::Builder::default()
         .manage(flags)
         .manage(hub)
+        // F12: a window that goes away lets go of the link (and its desktop watches at Core).
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let app = window.app_handle().clone();
+                let label = window.label().to_string();
+                tauri::async_runtime::spawn(async move {
+                    link::tauri_cmds::window_closed(&app, &label).await;
+                });
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             link::tauri_cmds::link_connect,
             link::tauri_cmds::link_call,
@@ -220,6 +234,8 @@ fn builder(
             link::tauri_cmds::link_outbox,
             link::tauri_cmds::link_outbox_retry,
             link::tauri_cmds::link_outbox_discard,
+            link::tauri_cmds::link_frames,
+            link::tauri_cmds::link_frames_ack,
             link::device_cmds::device_pair,
             link::device_cmds::device_connect,
             link::device_cmds::device_call,
