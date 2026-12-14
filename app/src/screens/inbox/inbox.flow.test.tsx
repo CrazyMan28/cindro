@@ -4,7 +4,7 @@
  * act at once and come back with Core's words when Core refuses; a deep link that pulses its row.
  */
 import { createMemoryHistory } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../app";
 import { FakeCore, FakeLink } from "../../protocol/link/FakeLink";
@@ -83,9 +83,13 @@ async function open(path: string, c = core(), width = 1280) {
   return { c, link, history };
 }
 
+const scrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  if (scrollIntoView) Object.defineProperty(Element.prototype, "scrollIntoView", scrollIntoView);
+  else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 const main = () => screen.getByRole("main");
@@ -791,13 +795,61 @@ describe("deep link (#10)", () => {
     await waitFor(() => { expect(document.querySelector('[data-row="question:q_1"]')).toHaveAttribute("data-pulse", "true"); }, { timeout: 4_000 });
   });
 
-  it("?row= scrolls to that row and pulses it", async () => {
+  it("?row= scrolls that very row into view, then rings it; no other row rings", async () => {
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;
     await open("/inbox/updates?row=notify:1", core({ notifications: NOTES }));
     const rows = await list("Updates");
     const row = within(rows).getByText("Build broke").closest("li") as HTMLElement;
     await waitFor(() => { expect(row).toHaveAttribute("data-pulse", "true"); });
-    expect(scroll).toHaveBeenCalled();
+    expect(scroll.mock.contexts[0]).toBe(row);
+    expect(scroll.mock.calls[0]?.[0]).toMatchObject({ behavior: "smooth" });
+    expect(within(rows).getByText("Morning brief").closest("li")).toHaveAttribute("data-pulse", "false");
+  });
+
+  it.each([
+    ["item:7", "/inbox/updates", "Lunch on Friday?"],
+    ["review:3", "/inbox/updates", "Likes oat milk"],
+    ["approval:ap_1", "/inbox/needs-you", "Delete the old build folder?"],
+  ])("?row=%s rings its row", async (key, path, text) => {
+    Element.prototype.scrollIntoView = vi.fn();
+    await open(`${path}?row=${key}`, core({ items: [ITEM], proposals: [REVIEW], approvals: [APPROVAL] }));
+    const row = (await within(main()).findByText(text)).closest("li") as HTMLElement;
+    await waitFor(() => { expect(row).toHaveAttribute("data-pulse", "true"); });
+  });
+
+  it("rings once: the row leaves the URL after it played, so a filter change doesn't ring it again", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    const { history } = await open("/inbox/updates?row=notify:1", core({ notifications: NOTES }));
+    const row = (await within(main()).findByText("Build broke")).closest("li") as HTMLElement;
+    await waitFor(() => { expect(row).toHaveAttribute("data-pulse", "true"); });
+    await waitFor(() => { expect(history.location.search).not.toMatch(/row=/); }, { timeout: 4_000 });
+    expect(history.location.pathname).toBe("/inbox/updates");
+  });
+
+  it("under reduced motion it jumps there and holds a still ring", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    document.documentElement.setAttribute("data-motion", "reduced");
+    try {
+      await open("/inbox/updates?row=notify:1", core({ notifications: NOTES }));
+      const row = (await within(main()).findByText("Build broke")).closest("li") as HTMLElement;
+      await waitFor(() => { expect(row).toHaveAttribute("data-pulse", "still"); });
+      expect(scroll.mock.calls[0]?.[0]).toMatchObject({ behavior: "auto" });
+    } finally {
+      document.documentElement.removeAttribute("data-motion");
+    }
+  });
+
+  it("a capture's link opens Captures with its row", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    await open("/inbox/messages");
+    fireEvent.click(within(await within(main()).findByRole("group", { name: "Filter" })).getByRole("button", { name: "Captures" }));
+    const drop = await within(main()).findByRole("region", { name: "Captures" });
+    fireEvent.change(within(drop).getByLabelText("Add a capture"), { target: { files: [new File(["x"], "linked.txt", { type: "text/plain" })] } });
+    const id = ((await within(drop).findByText("linked.txt")).closest("li") as HTMLElement).getAttribute("data-row") ?? "";
+    cleanup();
+    await open(`/inbox/messages?row=${id}`);
+    expect(within(await within(main()).findByRole("group", { name: "Filter" })).getByRole("button", { name: "Captures" })).toHaveAttribute("aria-pressed", "true");
   });
 });

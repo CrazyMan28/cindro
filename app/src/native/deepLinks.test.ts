@@ -18,6 +18,10 @@ describe("deep link mapping", () => {
     ["cindro://unlock/ch-abc_123", { to: "/home", search: { unlock: "ch-abc_123" } }],
     ["cindro://voice", { to: "/home", search: { voice: true } }],
     ["cindro://preview/p.9", { to: "/home", search: { preview: "p.9" } }],
+    // S09: a notification lands on its row in Updates, which pulses (#10).
+    ["cindro://notify/12", { to: "/inbox/$segment", params: { segment: "updates" }, search: { row: "notify:12" } }],
+    ["cindro://inbox/messages", { to: "/inbox/$segment", params: { segment: "messages" } }],
+    ["cindro://inbox/needs-you", { to: "/inbox/$segment", params: { segment: "needs-you" } }],
   ] as const)("%s", (url, want) => {
     expect(mapDeepLink(url, ctx)).toEqual(want);
   });
@@ -34,6 +38,10 @@ describe("deep link mapping", () => {
     "cindro://bot/" + "x".repeat(129),
     "cindro://settings",
     "cindro://voice/now",
+    "cindro://notify/",
+    "cindro://notify/a b",
+    "cindro://inbox/bogus",
+    "cindro://inbox",
     "CINDRO://bot/forge",
     "",
     "not a url",
