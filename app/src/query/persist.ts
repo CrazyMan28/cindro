@@ -54,6 +54,11 @@ const DECIDED: Record<Root, boolean> = {
   plan: false,
   // One job (S07): its state and steps must be what Core says now.
   job: false,
+  // The bot panel (S08): an action's or a task's state, and whether it can be cancelled, must be
+  // what Core says now.
+  actions: false,
+  tasks: false,
+  "fresh-tasks": false,
 };
 const roots = (keep: boolean) => new Set(Object.entries(DECIDED).filter(([, v]) => v === keep).map(([k]) => k));
 /** The query key roots that are saved. Anything else stays in memory. */

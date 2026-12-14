@@ -20,16 +20,29 @@ import { useConnection, useServices, useToasts } from "./services";
 // ------------------------------------------------------------------ drafts
 
 const drafts = new Map<string, string>();
+const draftListeners = new Set<() => void>();
+
+/**
+ * Puts text in a chat's composer from elsewhere (S08: the panel's "Tell Forge something"), and
+ * focuses that composer if it is on screen.
+ */
+export function setDraft(sid: string, text: string): void {
+  if (text) drafts.set(sid, text);
+  else drafts.delete(sid);
+  for (const l of draftListeners) l();
+}
 
 /** This chat's draft, kept in memory while the app runs (leaving and coming back keeps it). */
 export function useDraft(sid: string | undefined): [string, (text: string) => void] {
   const key = sid ?? "";
-  const [text, setText] = useState(() => drafts.get(key) ?? "");
-  const set = useCallback((next: string) => {
-    if (next) drafts.set(key, next);
-    else drafts.delete(key);
-    setText(next);
-  }, [key]);
+  const text = useSyncExternalStore(
+    useCallback((on: () => void) => {
+      draftListeners.add(on);
+      return () => { draftListeners.delete(on); };
+    }, []),
+    () => drafts.get(key) ?? "",
+  );
+  const set = useCallback((next: string) => { setDraft(key, next); }, [key]);
   return [text, set];
 }
 

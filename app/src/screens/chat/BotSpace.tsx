@@ -6,7 +6,7 @@
  */
 import { useParams } from "@tanstack/react-router";
 import { useMemo } from "react";
-import { pages } from "../../copy/strings";
+import { pages, panel as panelWords } from "../../copy/strings";
 import { tokens } from "../../design/tokens";
 import { Face } from "../../face/Face";
 import { clientFaceState } from "../../face/faceState";
@@ -25,6 +25,7 @@ import {
 } from "../../services/chat";
 import { useBubbles, useSendMessage } from "../../services/composer";
 import { useConnection, useReadiness } from "../../services/services";
+import { useSide } from "../../shell/side";
 import { useUrlLayer } from "../../shell/urlLayer";
 import * as s from "./chat.css";
 import { Composer } from "./Composer";
@@ -73,10 +74,17 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
   const approvalSheet = useUrlLayer("approval");
   const yesNo = useYesNo(chatCards, approvalSheet.open);
   const t = pages.chat;
+  const side = useSide();
+  const panelSheet = useUrlLayer("panel");
+  const face = <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state={faceState} activity={activity.text} size={tokens.size.faceRow} botId={botId} />;
   return (
     <div className={s.space}>
       <header className={s.head}>
-        <Face name={name} {...(row?.body ? { body: row.body } : {})} color={row?.color ?? tokens.color.mut} state={faceState} activity={activity.text} size={tokens.size.faceRow} botId={botId} />
+        {side.kind === "sheet" ? (
+          <button type="button" className={s.faceOpen} aria-label={panelWords.open(name)} onClick={() => { panelSheet.open(botId); }}>
+            {face}
+          </button>
+        ) : face}
         <div className={s.who}>
           <h1 className={s.name}>{name}</h1>
           <span className={s.line}>{activity.text || t.lede}</span>

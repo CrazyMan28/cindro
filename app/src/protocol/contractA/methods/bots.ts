@@ -1,5 +1,5 @@
 /**
- * What Team reads and writes (S03): the bots, a bot's standing chat and panel, the running
+ * What Team reads and writes (S03): the bots, a bot's standing chat (the panel is S08's, `panel.ts`), the running
  * subagents and the pins. Daemon: ControlServerTeam (bots.*), ControlServer handleAgentsDispatch
  * and agents.running, ControlServerUi (ui.prefs.set). `ui.prefs.set` takes the whole pin list, so
  * a repeat is harmless and it needs no request_id.
@@ -16,12 +16,6 @@ export const botsStanding = defineMethod(
   "bots.standing",
   z.object({ id: z.string() }),
   z.object({ bot_id: z.string().optional(), session_id: z.string() }).loose(),
-);
-
-export const botsPanel = defineMethod(
-  "bots.panel",
-  z.object({ id: z.string() }),
-  z.object({ standing_session_id: z.string().optional() }).loose(),
 );
 
 /** A live subagent (SessionStore row plus `running`). */
@@ -62,7 +56,6 @@ declare module "../registry" {
   interface Methods {
     "bots.list": typeof botsList;
     "bots.standing": typeof botsStanding;
-    "bots.panel": typeof botsPanel;
     "agents.running": typeof agentsRunning;
     "agents.dispatch": typeof agentsDispatch;
     "session.history": typeof sessionHistory;

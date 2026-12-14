@@ -39,6 +39,23 @@ export const qk = {
   checkins: () => ["proactive", "checkins"] as const,
   briefings: () => ["proactive", "briefings"] as const,
   workspace: () => ["workspace"] as const,
+  /** A bot's folders and their files on the desktop (S08); under `workspace`, so `workspace.changed` reads them again. */
+  workspaceRoots: (bot: string) => ["workspace", bot, "roots"] as const,
+  workspaceManifest: (bot: string) => ["workspace", bot, "manifest"] as const,
+  /** The phone's folders and one folder's pages (S08). */
+  mobileRoots: () => ["workspace", "mobile", "roots"] as const,
+  mobileEntries: (root: string, dir: string) => ["workspace", "mobile", root, dir] as const,
+  /** A chat's action history (`action.list`, S08); `action.updated` reads it again. */
+  actions: () => ["actions"] as const,
+  actionList: (sid: string) => ["actions", sid] as const,
+  /** The task fabric (`task.list`, S08); Core sends no event, so it is read again while shown. */
+  tasks: () => ["tasks"] as const,
+  /** Tasks given here that Core's list has not shown yet (S08): kept beside it, never fetched. */
+  freshTasks: () => ["fresh-tasks"] as const,
+  /** A bot's holds (`ledger.list`, S08). */
+  holds: (bot: string) => ["bots", bot, "holds"] as const,
+  /** A bot's own memories (`memory.list {owner}`, S08); under `memory`. */
+  botMemory: (bot: string) => ["memory", "bot", bot] as const,
   jobs: () => ["jobs"] as const,
   /** One job as `jobs.get` gives it (S07): a job the store no longer holds, and its steps. */
   job: (id: string) => ["job", id] as const,

@@ -33,6 +33,20 @@ export const head = style({
   borderBottom: `${vars.size.hairline} solid ${vars.color.line}`,
 });
 
+/** On medium and compact the header face opens the bot's panel (S08). */
+export const faceOpen = style({
+  flex: "none",
+  padding: 0,
+  border: "none",
+  background: "transparent",
+  borderRadius: vars.radius.pill,
+  cursor: "pointer",
+  selectors: {
+    "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap },
+    "&:active": { transform: `scale(${vars.pressScale})` },
+  },
+});
+
 export const who = style({ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 });
 
 export const name = style({ margin: 0, fontSize: vars.type.h2.size, lineHeight: vars.type.h2.line, fontWeight: vars.weight.semibold, color: vars.color.fg });

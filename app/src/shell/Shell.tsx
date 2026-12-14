@@ -4,6 +4,8 @@
  */
 import { Outlet } from "@tanstack/react-router";
 import { ApprovalSheet } from "../screens/overlays/ApprovalSheet";
+import { BotPanelSheet, SideSlot } from "../screens/panel/BotPanel";
+import { TeamColumn } from "../screens/panel/TeamColumn";
 import { useMemo, useState } from "react";
 import { ActivityRail } from "./ActivityRail";
 import { AskBar } from "./AskBar";
@@ -41,7 +43,8 @@ export function Shell() {
                 </main>
               ) : (
                 <aside key={c.name} className={s.column[c.name]} style={{ width: c.width }} data-region={c.name === "side" ? "side" : "chat-list"}>
-                  {c.name === "side" && c.width > SIZES.sideCollapsed && <ActivityRail />}
+                  {c.name === "side" && c.width > SIZES.sideCollapsed && <SideSlot fallback={<ActivityRail />} />}
+                  {c.name === "chatList" && <TeamColumn />}
                 </aside>
               ),
             )}
@@ -51,6 +54,7 @@ export function Shell() {
           <Toaster />
           <ApprovalSheet compact={compact} />
           <NowSheet compact={compact} sheet={l.side === "sheet"} />
+          <BotPanelSheet compact={compact} sheet={l.side === "sheet"} />
           {/* Open sheets and dialogs render here, after every bar, so they sit above them all. */}
           <div ref={setHost} data-region="layers" />
         </div>

@@ -574,6 +574,16 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - **Files:** folders and files from the root down, a breadcrumb, Download (read, then the sha256 is checked before the file is saved; a mismatch is an error, never a file) and Upload (one file; too big is said before sending; create-only, so a name clash is Core's `conflict`). The phone pages with `after` ("Show more").
   - **Notes:** add, edit and remove are optimistic; a refusal puts the list back and says Core's words; a remove has a 6-second Undo.
   - **Not in S08, with owners:** the live computer stream and "You have control" (L01); "Its app" with Open big (L units, Stage App); Call me (L units, comms); objectives with progress (P02, with routines); memory edit and forget (P08); skills management (P08); folder sync status and laptop mapping (P05).
+- **Outcome (2026-12-14):**
+  - **Built:** the panel is the side slot on a bot's page (`SideSlot` in the frame, keyed by bot). On medium and compact it is a `?panel` sheet opened from the header face; on compact it has 50% and 92% detents (the grab handle is the "Make taller"/"Make shorter" button). On large, the chat-list column is `TeamColumn` ("Your team", the current bot `aria-current`). The tab is kept per bot while the app runs.
+  - **Files:** `src/screens/panel/{BotPanel,ActivityTab,TasksTab,LibraryTab,FilesSection,NotesSection,TeamColumn}.tsx` and `panel.css.ts`; the data is in `src/services/panel.ts`; the schemas are in `src/protocol/contractA/methods/panel.ts` (`bots.panel` moved there from `bots.ts`). The plan's `FilesBrowser`/`NotesList`/`ActionHistory` are `FilesSection`, `NotesSection` and the Activity tab's history.
+  - **Ported from S04:** toasts with an action (`show(text, {label, run})`), for the notes Undo.
+  - **Tasks:** `task.create` with `owner_agent` on both channels (not `task.queue`, which is the phone's only). A task given here is kept beside Core's list (`["fresh-tasks"]`) until the list shows it, because a list read racing the create would otherwise hide it. The tab polls every 5 s while shown.
+  - **Hide is instant:** a suggestion is hidden in the same render through local state, as well as in the cache, since the query cache notifies in a later tick.
+  - **Uploads:** "too big" is checked before anything else, even while the folder is still loading.
+  - **Drafts:** they are now an external store (`setDraft`). "Tell <bot> something" and "Ask Cindro for one" put text in the right composer.
+  - **Cassette:** `app-chat-turn.json` was re-recorded, because the panel adds connect calls.
+  - **New tokens:** `size.facePanel` (80) and `size.computerThumb` (320).
 
 **S09 Inbox**
 - Features: P.inbox-capture, A.proactive (Updates), C.routed-notifications (in-app list), P.proactive-chief (chips), A.skills-commands-review (Reviews), M.phone-inbox-messages (UI), A.bots-team (inbox threads).

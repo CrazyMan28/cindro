@@ -528,6 +528,23 @@ export const toast = style({
   fontSize: vars.type.small.size,
   fontWeight: vars.weight.medium,
   boxShadow: vars.elevation.e3.shadow,
+  display: "flex",
+  alignItems: "center",
+  gap: vars.space.s5,
+});
+
+/** A toast's one action (Undo, or a failure's Try again): a quiet link in the toast's own ink. */
+export const toastAction = style({
+  border: "none",
+  background: "transparent",
+  padding: 0,
+  color: "inherit",
+  font: "inherit",
+  fontWeight: vars.weight.semibold,
+  textDecoration: "underline",
+  textUnderlineOffset: vars.size.underline,
+  cursor: "pointer",
+  selectors: { "&:focus-visible": focusRing },
 });
 
 export const section = style({
