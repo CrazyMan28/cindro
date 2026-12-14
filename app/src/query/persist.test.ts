@@ -16,6 +16,10 @@ describe("shouldPersist", () => {
     expect(shouldPersist(["phone", "settings"])).toBe(true);
     for (const k of [["vault"], ["secrets", "x"], ["auth"], ["activity"], ["vault", "items"]]) expect(shouldPersist(k)).toBe(false);
   });
+
+  it("never saves a bot's file listings (paths of private files) — S08", () => {
+    for (const k of [qk.workspaceRoots("forge"), qk.workspaceManifest("forge"), qk.mobileRoots(), qk.mobileEntries("r1", "notes")]) expect(shouldPersist(k)).toBe(false);
+  });
 });
 
 describe("persist and restore", () => {

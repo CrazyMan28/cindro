@@ -17,7 +17,10 @@ describe("event → query keys", () => {
     ["memory.changed", [qk.memory()]],
     ["bots.changed", [qk.bots()]],
     ["ui.prefs.changed", [qk.prefs()]],
-    ["workspace.roots.changed", [qk.workspace()]],
+    // The bot panel's Files read under their own root, so a changed tree refetches them too (S08).
+    ["workspace.roots.changed", [qk.workspace(), qk.files()]],
+    ["workspace.folders.changed", [qk.workspace(), qk.files()]],
+    ["workspace.changed", [qk.workspace(), qk.files()]],
     ["ui.manifest.changed", [qk.manifest()]],
     ["tui.layout.changed", [qk.tuiLayout()]],
   ] as const)("%s", (event, keys) => {

@@ -23,6 +23,8 @@ function rawValues(src: string): string[] {
   }
   for (const m of code.matchAll(/-?\d*\.?\d+px\b/g)) found.push(m[0]);
   for (const m of code.matchAll(/"(uppercase|tabular-nums)"/g)) found.push(m[0]);
+  // Viewport lengths (88dvh, 12vh) are tokens too; only the whole screen (100) is not a size.
+  for (const m of code.matchAll(/\b(\d*\.?\d+)d?v[hw]\b/g)) if (m[1] !== "100") found.push(m[0]);
   return found;
 }
 
@@ -36,6 +38,7 @@ describe("style files use size, opacity, weight and type tokens, never raw value
       '"uppercase"',
     ]);
     expect(rawValues("style({ width: vars.size.knob }) // 22px")).toEqual([]);
+    expect(rawValues('style({ maxHeight: "88dvh", top: "12vh", height: "100dvh", width: "100vw" })')).toEqual(["88dvh", "12vh"]);
   });
 
   for (const f of styleFiles()) {
