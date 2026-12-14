@@ -130,8 +130,13 @@
   --size-face-row: 32px;
   --size-face-sub: 20px;
   --size-thread-row: 88px;
+  --size-thumb: 28px;
+  --size-bubble-image: 120px;
+  --size-slash-menu: 420px;
+  --size-mode-touch: 40px;
   --opacity-disabled: 0.5;
   --opacity-track: 0.22;
+  --opacity-pending: 0.72;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;

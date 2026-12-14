@@ -20,7 +20,6 @@ import {
   useSwitchBrain,
   useDraft,
 } from "../../services/composer";
-import { haptic } from "../../services/haptics";
 import { MAX_IMAGES, prepareImage, type PreparedImage } from "../../services/images";
 import { useToasts } from "../../services/services";
 import { IntentChip } from "../../ui/IntentChip";
@@ -37,8 +36,6 @@ interface Props {
   working: boolean;
   /** The running model, for the "can't see images" hint. */
   model: string | undefined;
-  /** The chat's last seq: a send's echo is a user message after it. */
-  lastSeq: number;
   stop: () => void;
 }
 
@@ -47,7 +44,7 @@ interface Menu { only?: "brains" }
 
 const SLASH_WORD = /^\/(\S*)$/;
 
-export function Composer({ sid, botId, name, working, model, lastSeq, stop }: Props) {
+export function Composer({ sid, botId, name, working, model, stop }: Props) {
   const t = pages.chat.composer;
   const navigate = useNavigate();
   const { show } = useToasts();
@@ -61,11 +58,9 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop }: Pr
   const menuId = useId();
 
   const sources = useSlashSources();
-  const sendMessage = useSendMessage(sid, lastSeq, working);
-  const stopTurn = () => {
-    haptic("stop");
-    stop();
-  };
+  const sendMessage = useSendMessage(sid);
+  // A chat's Stop buzzes nothing: the one heavy tick is STOP everything's (DESIGN §8.4).
+  const stopTurn = stop;
   const runSlash = useRunSlash(sid, (prompt) => { sendMessage(prompt); }, stopTurn);
   const switchBrain = useSwitchBrain(sid);
   const plan = usePlanMode(sid);

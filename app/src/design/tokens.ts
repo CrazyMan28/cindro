@@ -200,11 +200,16 @@ export const tokens = {
   "facePinDock": 44,
   "faceRow": 32,
   "faceSub": 20,
-  "threadRow": 88
+  "threadRow": 88,
+  "thumb": 28,
+  "bubbleImage": 120,
+  "slashMenu": 420,
+  "modeTouch": 40
  },
  "opacity": {
   "disabled": 0.5,
-  "track": 0.22
+  "track": 0.22,
+  "pending": 0.72
  },
  "weight": {
   "regular": 400,

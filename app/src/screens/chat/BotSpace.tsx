@@ -58,10 +58,9 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
   const model = runningModel(rows, session?.model);
 
   const working = session?.working === true;
-  const lastSeq = rows.at(-1)?.seq ?? -1;
   // What you sent (a reply chip or the composer) shows as your bubble until Core echoes it back.
-  const pending = useBubbles(sid, rows);
-  const reply = useSendMessage(sid, lastSeq, working);
+  const pending = useBubbles(sid);
+  const reply = useSendMessage(sid);
   const faceState = clientFaceState(working ? "working" : (row?.faceState ?? "idle"), { offline: state !== "connected" });
   const isExec = row?.kind === "executive";
   const t = pages.chat;
@@ -100,11 +99,11 @@ function Space({ botId, sessionId }: { botId: string; sessionId: string | undefi
         hasOlder={session?.hasOlder === true}
         loadingOlder={feed.loadingOlder}
         onLoadOlder={feed.loadOlder}
-        onReply={(text) => { reply(text); }}
+        onReply={(text) => { reply(text, [], { fromChip: true }); }}
         onSave={(o) => { save(o.file_id, o.name); }}
         caughtUp={caughtUp}
       />
-      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} lastSeq={lastSeq} stop={stop} />
+      <Composer sid={sid} botId={botId} name={name} working={working} model={model.model} stop={stop} />
     </div>
   );
 }

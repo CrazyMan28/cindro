@@ -1,5 +1,5 @@
 /** The chat (S04): header, Today strip, the virtualized thread, bubbles, thinking, chips, cards. */
-import { keyframes, style } from "@vanilla-extract/css";
+import { globalStyle, keyframes, style } from "@vanilla-extract/css";
 import { vars } from "../../design/theme.css";
 import { Z } from "../../shell/layout";
 
@@ -310,8 +310,18 @@ export const threadWrap = style({ position: "relative", flex: 1, minHeight: 0, d
 /* ── S05: the pending-send note on a bubble ─────────────────────────── */
 
 /** "Sending…", "Waiting to send …", "Will send after this step": under the user's bubble. */
-export const note = style({ display: "flex", alignItems: "center", gap: vars.space.s3, color: vars.color.mut, fontSize: vars.type.tiny.size });
-export const noteBad = style({ color: vars.color.redText });
+export const note = style({ display: "flex", alignItems: "center", gap: vars.space.s1, color: vars.color.mut, fontSize: vars.type.tiny.size });
+export const noteBad = style([note, { color: vars.color.redText }]);
+export const noteIcon = style({ flex: "none" });
+
+/** A bubble on its way reads lighter; one waiting offline is dashed; a refused or stopped one has a red edge. */
+globalStyle(`${bubble}[data-pending="sending"], ${bubble}[data-pending="queued"], ${bubble}[data-pending="waiting"]`, { opacity: vars.opacity.pending });
+globalStyle(`${bubble}[data-pending="waiting"]`, { borderStyle: "dashed", borderColor: vars.color.line2 });
+globalStyle(`${bubble}[data-pending="failed"], ${bubble}[data-pending="stopped"]`, { borderColor: vars.color.red });
+
+/** A pending bubble's pictures, above its words. */
+export const bubbleImages = style({ display: "flex", flexWrap: "wrap", gap: vars.space.s2, marginBottom: vars.space.s2 });
+export const bubbleImage = style({ display: "block", maxHeight: vars.size.bubbleImage, maxWidth: "100%", borderRadius: vars.radius.r1 });
 
 /** Retry / Delete on a failed send: text buttons, 44 px tall to tap. */
 export const linkButton = style([
@@ -326,6 +336,25 @@ export const linkButton = style([
     textDecoration: "underline",
     textUnderlineOffset: vars.size.underline,
     selectors: { "&:hover": { color: vars.color.terraText }, "&:focus-visible": focus },
+  },
+]);
+
+/** Retry on a refused or stopped send: the main action there, a soft pill (44 px to tap on touch). */
+export const retryButton = style([
+  press,
+  {
+    ...quiet,
+    display: "inline-flex",
+    alignItems: "center",
+    minHeight: vars.size.pillAction,
+    padding: `0 ${vars.space.s4}`,
+    borderRadius: vars.radius.pill,
+    background: vars.color.s3,
+    color: vars.color.fg,
+    fontSize: vars.type.small.size,
+    fontWeight: vars.weight.semibold,
+    selectors: { "&:hover": { background: vars.color.s4Hover }, "&:focus-visible": focus },
+    "@media": { "(pointer: coarse)": { minHeight: vars.size.control } },
   },
 ]);
 

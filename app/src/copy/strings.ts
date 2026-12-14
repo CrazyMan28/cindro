@@ -262,11 +262,16 @@ export const pages = {
     },
     bubble: {
       sending: "Sending…",
+      sent: "Sent",
       queued: "Will send after this step",
       waiting: "Waiting to send · will send when cindro-core is back",
       failed: (why: string) => `Didn't send · ${why}`,
+      stopped: "Not sent · you stopped this turn",
+      onlyOne: "Only one message can wait while a turn runs. Retry after it.",
       retry: "Retry",
       delete: "Delete",
+      hide: "Hide",
+      image: "Image",
     },
     slash: {
       label: "Commands",

@@ -4,18 +4,16 @@
  * `/word` runs, plan mode, a co-worker session, and whether the running brain sees images.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { pages } from "../copy/strings";
 import { platformOf } from "../native/connect";
-import type { OutboxItem } from "../protocol/outbox";
 import { qk } from "../query/keys";
 import type { SlashAction, SlashSources } from "../screens/chat/slash";
-import type { Row } from "../store/ingest";
 import { useBotRows } from "./bots";
 import { useCoreQuery } from "./coreQuery";
-import { haptic } from "./haptics";
-import type { PreparedImage } from "./images";
-import { useConnection, useServices, useToasts } from "./services";
+import { type BubbleImage, type BubbleStatus, ONE_QUEUED, statusOf } from "./bubbles";
+import { type Sender, senderFor, type SenderSnapshot } from "./sender";
+import { useAppData, useConnection, useServices, useToasts } from "./services";
 
 // ------------------------------------------------------------------ drafts
 
@@ -35,107 +33,66 @@ export function useDraft(sid: string | undefined): [string, (text: string) => vo
 
 // ------------------------------------------------------------------ sends and their bubbles
 
-interface Pending {
-  /** The outbox request_id (= client_message_id). */
-  id: string;
-  sid: string;
-  text: string;
-  /** The session's last seq when it was sent: the echo is a user message after it. */
-  after: number;
-  /** Sent while a turn ran: "Will send after this step". */
-  queued: boolean;
-}
-
-let pending: readonly Pending[] = [];
-const listeners = new Set<() => void>();
-const setPending = (next: readonly Pending[]) => {
-  pending = next;
-  for (const fn of listeners) fn();
-};
-const subscribePending = (fn: () => void) => {
-  listeners.add(fn);
-  return () => { listeners.delete(fn); };
-};
-const readPending = () => pending;
-
-export type BubbleStatus = "sending" | "queued" | "waiting" | "failed";
+export type { BubbleStatus };
 export interface Bubble {
   key: string;
   text: string;
+  images: readonly BubbleImage[];
   status: BubbleStatus;
   why?: string;
+  /** A reply chip sent it (the chip morphs into the bubble). */
+  fromChip: boolean;
   retry: () => void;
   remove: () => void;
 }
 
-function useOutboxItems(): readonly OutboxItem[] {
-  const { link } = useServices();
-  // Each update is tagged with its link, so a new link reads its own outbox until it reports.
-  const [seen, setSeen] = useState<{ link: typeof link; items: readonly OutboxItem[] }>(() => ({ link, items: link ? link.outbox() : [] }));
-  useEffect(() => (link ? link.onOutbox((items) => { setSeen({ link, items }); }) : undefined), [link]);
-  return seen.link === link ? seen.items : (link ? link.outbox() : []);
+const NO_SNAPSHOT: SenderSnapshot = { entries: [], items: [] };
+const noSubscribe = () => () => undefined;
+const noSnapshot = () => NO_SNAPSHOT;
+
+function useSender(): Sender | undefined {
+  const { link, app } = useServices();
+  return link ? senderFor(link, app) : undefined;
 }
 
-/** The ids of sends Core has echoed: each user message after a send's seq, matched in order by text. */
-function echoedIds(list: readonly Pending[], rows: readonly Row[]): Set<string> {
-  const used = new Set<number>();
-  const out = new Set<string>();
-  for (const p of list) {
-    const hit = rows.find((r) => r.seq > p.after && !used.has(r.seq) && r.ev.kind === "message" && r.ev.role === "user" && r.ev.text === p.text);
-    if (hit) {
-      used.add(hit.seq);
-      out.add(p.id);
-    }
-  }
-  return out;
-}
+/** Core's reason for a refusal, in plain words where the app knows it. */
+const whyNot = (f: { code: string; message: string }) => (f.message === ONE_QUEUED ? pages.chat.bubble.onlyOne : f.message || f.code);
 
-/** This chat's bubbles for what you sent and Core hasn't echoed yet. */
-export function useBubbles(sid: string | undefined, rows: readonly Row[]): Bubble[] {
-  const { link } = useServices();
+/** This chat's bubbles: what you sent that Core hasn't echoed yet, in the order you sent it. */
+export function useBubbles(sid: string | undefined): Bubble[] {
+  const sender = useSender();
+  const snap = useSyncExternalStore(sender?.subscribe ?? noSubscribe, sender?.snapshot ?? noSnapshot);
   const { state } = useConnection();
-  const all = useSyncExternalStore(subscribePending, readPending);
-  const items = useOutboxItems();
-  const mine = useMemo(() => all.filter((p) => p.sid === sid), [all, sid]);
-  const echoed = useMemo(() => echoedIds(mine, rows), [mine, rows]);
-  useEffect(() => {
-    if (echoed.size > 0) setPending(readPending().filter((p) => !echoed.has(p.id)));
-  }, [echoed]);
-  return mine.filter((p) => !echoed.has(p.id)).map((p) => {
-    const item = items.find((i) => i.request_id === p.id);
-    const status: BubbleStatus = item?.failed ? "failed" : state !== "connected" ? "waiting" : p.queued ? "queued" : "sending";
-    return {
-      key: p.id,
-      text: p.text,
-      status,
-      ...(item?.failed ? { why: item.failed.message || item.failed.code } : {}),
-      retry: () => { void link?.retrySend(p.id); },
-      remove: () => {
-        link?.discardSend(p.id);
-        setPending(readPending().filter((x) => x.id !== p.id));
-      },
-    };
-  });
+  const working = useAppData((d) => (sid ? d.sessions[sid]?.working === true : false));
+  return useMemo(() => {
+    if (!sid || !sender) return [];
+    const connected = state === "connected";
+    return snap.entries
+      .filter((e) => e.sid === sid)
+      .sort((a, b) => a.order - b.order)
+      .map((e): Bubble => {
+        const failed = e.phase === "outbox" ? snap.items.find((i) => i.request_id === e.id)?.failed : undefined;
+        return {
+          key: e.id,
+          text: e.text,
+          images: e.images,
+          status: statusOf(e, { failed: failed !== undefined, connected, working }),
+          ...(failed ? { why: whyNot(failed) } : {}),
+          fromChip: e.fromChip,
+          retry: () => { sender.retry(e.id); },
+          remove: () => { sender.remove(e.id); },
+        };
+      });
+  }, [sid, sender, snap, state, working]);
 }
 
-/** Sends a message (and images) through the outbox; its bubble shows until Core echoes it. */
-export function useSendMessage(sid: string | undefined, lastSeq: number, working: boolean): (text: string, images?: readonly PreparedImage[]) => void {
-  const { link } = useServices();
-  const { show } = useToasts();
-  return useCallback((text: string, images?: readonly PreparedImage[]) => {
-    if (!link || !sid) return;
-    const id = crypto.randomUUID();
-    setPending([...readPending(), { id, sid, text, after: lastSeq, queued: working }]);
-    haptic("send");
-    const msg = { session_id: sid, text, client_message_id: id, ...(images && images.length > 0 ? { images: images.map((i) => ({ mime: i.mime, b64: i.b64 })) } : {}) };
-    link.send(msg).catch(() => {
-      // A refusal stays in the outbox and its bubble says why; anything else is a toast.
-      if (!link.outbox().some((i) => i.request_id === id)) {
-        setPending(readPending().filter((p) => p.id !== id));
-        show(pages.chat.sendFailed);
-      }
-    });
-  }, [link, sid, lastSeq, working, show]);
+/** Sends a message (and images) to this chat; its bubble shows until Core echoes it. */
+export function useSendMessage(sid: string | undefined): (text: string, images?: readonly BubbleImage[], opts?: { fromChip?: boolean }) => void {
+  const sender = useSender();
+  return useCallback((text: string, images?: readonly BubbleImage[], opts?: { fromChip?: boolean }) => {
+    if (!sender || !sid) return;
+    sender.send(sid, text, images ?? [], opts?.fromChip === true);
+  }, [sender, sid]);
 }
 
 // ------------------------------------------------------------------ the / menu
