@@ -56,6 +56,8 @@ export const column = styleVariants({
       // The chat scrolls its own thread and keeps that room under its last row itself (S04
       // chat.css endSpace), so the column adds none there: the thread runs to the screen's foot.
       [`${app}[data-size='compact'][data-screen='bot'] &`]: { paddingBottom: 0, scrollPaddingBottom: 0 },
+      // Setup has no bars at all (S11): nothing floats over its foot.
+      [`${app}[data-size='compact'][data-screen='setup'] &`]: { paddingBottom: 0, scrollPaddingBottom: 0 },
       // Scrolled content slides under the top bar through a short fade (S02 UI 22).
       "&[data-scrolled='true']": {
         maskImage: `linear-gradient(to bottom, transparent, black ${vars.space.s5})`,

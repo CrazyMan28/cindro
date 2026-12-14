@@ -12,6 +12,9 @@ const focus = { outline: `${vars.size.focus} solid ${vars.color.focus}`, outline
 export const stage = style({
   flex: 1,
   minHeight: 0,
+  // The frame's centre column lets a page grow with its content (S02); setup fills the height and
+  // scrolls itself, so Paused centres and the setup chat's composer sits at the foot.
+  alignSelf: "stretch",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
@@ -132,7 +135,7 @@ export const note = style({ margin: 0, color: vars.color.mut, fontSize: vars.typ
 // ── the setup chat ─────────────────────────────────────────────────────────
 // minWidth 0 everywhere a flex child holds the chat: without it the chat's own min-content width
 // pushes the page wider than the window below ~985px and on a phone (UI B1).
-export const chatPage = style({ flex: 1, minHeight: 0, minWidth: 0, width: "100%", display: "flex", flexDirection: "column" });
+export const chatPage = style({ flex: 1, alignSelf: "stretch", minHeight: 0, minWidth: 0, width: "100%", display: "flex", flexDirection: "column" });
 /** The chat under the bar: its own inline margin, so bubbles and cards never touch the window's edge. */
 export const chatBody = style({ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", paddingInline: vars.space.s4 });
 export const bar = style({
