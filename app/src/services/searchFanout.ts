@@ -8,9 +8,11 @@
 import type { HistoryState } from "@tanstack/history";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ask as t, pages, shell } from "../copy/strings";
+import { ask as t, pages, settings as settingsCopy, shell } from "../copy/strings";
 import { tokens } from "../design/tokens";
+import type { LinkRole } from "../protocol/contractA/errors";
 import { qk } from "../query/keys";
+import { hiddenHere, rowLabel, SETTINGS_ROWS } from "../screens/settings/registry";
 import { EXEC_BOT } from "../store/selectors/activity";
 import { useBotRows } from "./bots";
 import { useChatSession } from "./chat";
@@ -31,7 +33,7 @@ export type Pick =
   | { kind: "place"; to: "/home" | "/team" }
   | { kind: "place"; to: "/inbox/$segment"; segment: string }
   | { kind: "draft"; text: string }
-  | { kind: "sheet"; tile: Tile }
+  | { kind: "sheet"; tile: Tile; row?: string }
   | { kind: "ask"; text: string };
 
 export interface Hit {
@@ -54,6 +56,8 @@ export interface Sources {
   notes: readonly { id: string; title: string; body?: string | undefined }[];
   commands: readonly { name: string; kind: string; description?: string | undefined; target?: string | undefined; alias_of?: string | undefined }[];
   pages: readonly { id: string; title: string }[];
+  /** This device's role: host-only Settings rows are not offered where Core refuses them (X8). */
+  role?: LinkRole;
 }
 
 export interface Remote {
@@ -150,6 +154,14 @@ export function buildGroups(query: string, src: Sources, remote: Remote): Group[
       TILES,
       (k) => [shell.sheetTiles[k].title, shell.sheetTiles[k].hint],
       (k) => ({ id: `tile:${k}`, title: shell.sheetTiles[k].title, detail: shell.sheetTiles[k].hint, pick: { kind: "sheet", tile: k } }),
+    ).concat(
+      // The sheet's rows after its tiles (S12): a pick opens the row's tile with the row focused.
+      ranked(
+        q,
+        SETTINGS_ROWS.filter((r) => !src.role || !hiddenHere(r, src.role)),
+        (r) => [rowLabel(r), settingsCopy.rows[r.id].words],
+        (r) => ({ id: `row:${r.id}`, title: rowLabel(r), detail: shell.sheetTiles[r.tile].title, pick: { kind: "sheet", tile: r.tile, row: r.id } }),
+      ),
     ),
   };
   return GROUP_ORDER.map((key) => ({ key, hits: all[key].slice(0, PER_GROUP) })).filter((g) => g.hits.length > 0);
@@ -183,6 +195,8 @@ export function useAskSearch(query: string): { groups: Group[]; coverage: string
   const notes = useCoreQuery(qk.notes(), (l) => l.call("notes.list", {}));
   const manifest = useCoreQuery(qk.manifest(), (l) => l.call("ui.manifest.get", {}));
   const bots = useBotRows();
+  const { link } = useServices();
+  const role = link?.role;
   const hits = useCoreQuery(qk.searchChats(settled), (l) => l.call("session.search", { q: settled, limit: 20 }), { when: remoteOn });
   const memories = useCoreQuery(qk.searchMemories(settled), (l) => l.call("memory.search", { q: settled, limit: PER_GROUP }), { when: remoteOn });
 
@@ -195,8 +209,9 @@ export function useAskSearch(query: string): { groups: Group[]; coverage: string
       notes: notes.data?.notes ?? NONE,
       commands: manifest.data?.commands ?? NONE,
       pages: manifest.data?.pages ?? NONE,
+      ...(role ? { role } : {}),
     }),
-    [bots, sessions.data, skills.data, tasks.data, notes.data, manifest.data],
+    [bots, sessions.data, skills.data, tasks.data, notes.data, manifest.data, role],
   );
   const showRemote = q.length >= MIN_REMOTE;
   const hitRows = showRemote && remoteOn ? hits.data?.hits : undefined;
@@ -239,7 +254,7 @@ export function useAskPick(): (pick: Pick) => void {
             to: ".",
             search: (prev) => ({ ...Object.fromEntries(Object.entries(prev).filter(([k]) => k !== "ask")), sheet: pick.tile }),
             replace,
-            state: (prev) => ({ ...prev, layer: "sheet" }),
+            state: (prev) => ({ ...prev, layer: "sheet", row: pick.row }),
           });
           break;
         case "draft":

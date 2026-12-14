@@ -12,6 +12,7 @@ import { App } from "../../app";
 import type { LinkRole } from "../../protocol/contractA/errors";
 import { FakeCore, FakeLink } from "../../protocol/link/FakeLink";
 import { memoryStore } from "../../protocol/outbox";
+import { setDraft } from "../../services/composer";
 
 type Obj = Record<string, unknown>;
 
@@ -63,6 +64,9 @@ const sheet = () => screen.findByRole("dialog", { name: "Cindro" });
 afterEach(() => {
   setWidth(1024);
   vi.useRealTimers();
+  // Drafts live as long as the app does; each test starts with Cindro's composer empty.
+  setDraft("s_exec", "");
+  setDraft("bot:exec", "");
 });
 
 describe("the four tiles", () => {

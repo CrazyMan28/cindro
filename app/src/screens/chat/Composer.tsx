@@ -18,7 +18,9 @@ import {
   useSlashSources,
   useStartCoworker,
   useSwitchBrain,
+  focusTaken,
   useChatDraft,
+  useFocusRequest,
 } from "../../services/composer";
 import type { YesNo } from "../../services/approvals";
 import { haptic } from "../../services/haptics";
@@ -62,6 +64,13 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesN
   const [dismissed, setDismissed] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
+  // Asked to from elsewhere (S12: Ask Cindro from the sheet): take focus once, on screen.
+  const wantsFocus = useFocusRequest(`bot:${botId}`);
+  useEffect(() => {
+    if (!wantsFocus) return;
+    fieldRef.current?.focus();
+    focusTaken(`bot:${botId}`);
+  }, [wantsFocus, botId]);
   const fileRef = useRef<HTMLInputElement>(null);
   const menuId = useId();
 

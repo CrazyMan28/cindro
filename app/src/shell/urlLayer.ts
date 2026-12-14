@@ -13,6 +13,8 @@ declare module "@tanstack/history" {
   interface HistoryState {
     /** The URL layer this entry was pushed for. */
     layer?: string | undefined;
+    /** A Settings row to focus when the Cindro sheet opens on this entry (Ask's pick, S12). */
+    row?: string | undefined;
   }
 }
 
@@ -42,7 +44,8 @@ export function useUrlLayer<K extends LayerKey>(key: K): UrlLayer<K> {
         const rest = Object.fromEntries(Object.entries(prev).filter(([k]) => k !== key));
         return next === undefined ? rest : { ...rest, [key]: next };
       },
-      state: (prev) => (push ? { ...prev, layer: key } : next === undefined ? { ...prev, layer: undefined } : prev),
+      // A row to focus belongs to the pick that set it; this layer's own moves drop it.
+      state: (prev) => (push ? { ...prev, layer: key, row: undefined } : next === undefined ? { ...prev, layer: undefined, row: undefined } : prev),
     });
   };
 

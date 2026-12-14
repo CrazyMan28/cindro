@@ -60,7 +60,8 @@ export function useNeedsYou(): number {
 
 const GO = { h: "/home", t: "/team", i: "/inbox" } as const;
 
-const typing = (t: EventTarget | null) =>
+/** Whether a key goes into a field (single-key shortcuts leave it alone). */
+export const typing = (t: EventTarget | null): boolean =>
   t instanceof HTMLElement && (t.isContentEditable || t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT");
 
 /** G then H, T or I jumps to Home, Team or Inbox (MOTION §4); never while typing. */

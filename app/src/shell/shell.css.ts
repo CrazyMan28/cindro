@@ -500,8 +500,14 @@ export const sheetBottom = style({
   },
 });
 
-/** Compact (S12): the sheet takes the whole screen, still rising from the bottom. */
-export const sheetFull = style({ top: 0, maxHeight: "none", borderRadius: 0, paddingTop: `max(${vars.space.s5}, env(safe-area-inset-top))` });
+/** Compact (S12): the sheet takes the whole screen, still rising from the bottom; no grab handle. */
+export const sheetFull = style({
+  top: 0,
+  maxHeight: "none",
+  borderRadius: 0,
+  paddingTop: `max(${vars.space.s5}, env(safe-area-inset-top))`,
+  selectors: { "&::before": { display: "none" } },
+});
 
 export const sheetHead = style({ display: "flex", alignItems: "center", gap: vars.space.s5 });
 
@@ -520,6 +526,17 @@ export const iconButton = style({
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
   selectors: { "&:hover": { background: vars.color.s4Hover }, "&:focus-visible": focusRing, "&:active": { transform: `scale(${vars.pressScale})` } },
 });
+
+/** The Cindro sheet's close: a 44 px target around the same 36 px circle (MOTION §4 targets). */
+export const closeButton = style([
+  iconButton,
+  {
+    width: vars.size.control,
+    height: vars.size.control,
+    padding: `calc((${vars.size.control} - ${vars.size.chip}) / 2)`,
+    backgroundClip: "content-box",
+  },
+]);
 
 // ── face, pill, stop ─────────────────────────────────────────────────────────
 
@@ -719,39 +736,6 @@ export const sheetTitle = style({
   letterSpacing: vars.type.h1.tracking,
   color: vars.color.fg,
 });
-
-export const sheetTiles = style({ display: "grid", gridTemplateColumns: "1fr 1fr", gap: vars.space.s4 });
-
-export const tile = style({
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "flex-start",
-  gap: vars.space.s2,
-  padding: `${vars.space.s6} ${vars.space.s6} ${vars.space.s5}`,
-  borderRadius: vars.radius.tile,
-  border: `${vars.size.hairline} solid ${vars.color.line}`,
-  background: vars.color.s2,
-  color: vars.color.fg,
-  textAlign: "left",
-  cursor: "pointer",
-  transition: `background-color ${vars.duration.tap} ${vars.curve.out}, transform ${vars.duration.tap} ${vars.curve.out}, box-shadow ${vars.duration.tap} ${vars.curve.out}`,
-  selectors: {
-    "&:hover": { background: vars.color.s4 },
-    "&:active": { transform: `scale(${vars.pressScale})` },
-    "&:focus-visible": focusRing,
-    "&[aria-current='true']": { borderColor: vars.color.controlLine, background: vars.color.s1, boxShadow: vars.elevation.e1.shadow },
-  },
-});
-
-export const tileTitle = style({
-  fontFamily: vars.type.title.family,
-  fontSize: vars.type.title.size,
-  fontWeight: vars.type.title.weight,
-  lineHeight: vars.type.title.line,
-  letterSpacing: vars.type.title.tracking,
-});
-
-export const tileHint = style({ fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
 
 /** The side column: one quiet placeholder card until live work fills it. */
 export const sidePanel = style({ display: "flex", flexDirection: "column", gap: vars.space.s7, padding: vars.space.s7 });

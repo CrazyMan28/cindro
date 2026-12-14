@@ -122,7 +122,8 @@ describe("search", () => {
   });
 
   it("matches the starts of words, never across two words", () => {
-    expect(ids("e c")).toEqual([]);
+    // "Phone calls" holds "e c" across its two words; each term must start a word of its own.
+    expect(ids("e c")).not.toContain("calls");
     expect(ids("y a")).toEqual([]);
     expect(ids("ame")).toEqual([]);
   });

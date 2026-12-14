@@ -56,7 +56,7 @@ export function ComputerRow() {
   const note = t.note;
   const tone = note?.kind === "refused" ? note.tone : note ? TONE[note.kind] : undefined;
   return (
-    <li className={s.toggleItem} data-row="computer">
+    <li className={`${s.rowItem} ${s.toggleItem}`} data-row="computer">
       {t.value ? (
         <Toggle3 label={copy.computerToggle} value={t.value} busy={t.busy} waiting={link?.role === "phone" ? ui.waitingForFingerprint : ui.waitingForPhone} onChange={t.set} />
       ) : (

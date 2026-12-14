@@ -4,10 +4,10 @@
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { settings as copy, errors, ui } from "../copy/strings";
+import { settings as copy, errors } from "../copy/strings";
 import { CoreError } from "../protocol/contractA/errors";
 import { qk } from "../query/keys";
 import { sharedClock } from "../store/clock";
@@ -16,10 +16,10 @@ import type { Sheet } from "../routes/search";
 import type { Toggle3Value } from "../ui/Toggle3";
 import { useBotRows } from "./bots";
 import { useChatSession } from "./chat";
-import { setDraft } from "./composer";
+import { askInDraft } from "./composer";
 import { useCoreQuery } from "./coreQuery";
 import { useOnboarding } from "./onboarding";
-import { useAppData, useServices } from "./services";
+import { useAppData, useReadiness, useServices } from "./services";
 
 const EXEC = "exec";
 
@@ -46,15 +46,18 @@ function openSteps(objectives: Readonly<Record<string, string>> | undefined, til
 /** A tile's summary: Core's words, and whether they need you or wait on you. */
 export interface Summary {
   text: string;
-  tone?: "needs" | "wait";
+  tone?: "needs" | "wait" | "off";
 }
 
-/** Each tile's summary from what Core said; undefined while it hasn't said. */
+const OFFLINE: Summary = { text: copy.notConnected, tone: "off" };
+
+/** Each tile's summary from what Core said; undefined while it hasn't said; "Not connected" offline. */
 export function useTileSummaries(): Record<Sheet, Summary | undefined> {
   const name = useBotRows()?.find((r) => r.id === EXEC)?.name;
   const onboarding = useOnboarding();
   const computer = useComputerToggle().value;
-  const status = useCoreStatus().data;
+  const version = useCoreVersion().version;
+  const offline = useReadiness() === "offline";
   const objectives = onboarding?.objectives;
   const youOpen = openSteps(objectives, "you");
   const connectedOpen = openSteps(objectives, "connected");
@@ -65,30 +68,67 @@ export function useTileSummaries(): Record<Sheet, Summary | undefined> {
   let safety: Summary | undefined;
   if (computer === "pending") safety = { text: copy.waitingOk, tone: "wait" };
   else if (computer) safety = { text: computer === "on" ? copy.canUsePc : copy.cantUsePc };
+  const about: Summary | undefined = version ? { text: copy.coreVersion(version) } : undefined;
+  // What Core said before the link went stays; what it never said reads "Not connected".
   return {
-    you,
-    connected,
-    safety,
-    about: status ? { text: copy.coreVersion(status.version) } : undefined,
+    you: you ?? (offline ? OFFLINE : undefined),
+    connected: connected ?? (offline ? OFFLINE : undefined),
+    safety: safety ?? (offline ? OFFLINE : undefined),
+    about: about ?? (offline ? OFFLINE : undefined),
   };
 }
 
-export function useCoreVersion(): string | undefined {
-  return useCoreStatus().data?.version;
+/** Whether a row's onboarding step is still open (Core's objectives); undefined until Core says. */
+export function useOpenObjectives(): ReadonlySet<string> | undefined {
+  const objectives = useOnboarding()?.objectives;
+  return useMemo(() => (objectives ? new Set(Object.keys(objectives).filter((k) => objectives[k] === "open")) : undefined), [objectives]);
 }
 
-/** Closes the sheet and pre-fills Cindro's composer with "Help me with {what}: ". */
-export function useAskCindro(): (what: string) => void {
+export interface CoreVersion {
+  version: string | undefined;
+  /** Neither `status.get` nor `settings.get` gave one. */
+  failed: boolean;
+  retry: () => void;
+}
+
+/**
+ * Core's version: `status.get`, or `settings.get` where that is refused (DeviceServer allows a
+ * client or a phone only the second).
+ */
+export function useCoreVersion(): CoreVersion {
+  const status = useCoreStatus();
+  const settings = useCoreSettings();
+  const version = status.data?.version ?? settings.data?.version;
+  const { refetch: again } = status;
+  const { refetch: againSettings } = settings;
+  const retry = useCallback(() => {
+    void again();
+    void againSettings();
+  }, [again, againSettings]);
+  return { version, failed: !version && status.isError && (settings.isError || settings.isSuccess), retry };
+}
+
+/**
+ * Closes the sheet and asks Cindro in its chat: the words go under anything already typed there
+ * (on a new line), and the composer takes focus.
+ */
+export function useAskCindro(): (text: string) => void {
   const navigate = useNavigate();
   const sid = useChatSession(EXEC, undefined);
   return useCallback(
-    (what: string) => {
+    (text: string) => {
       // Before the session is known, the words wait under the chat's early key (S11 adoptDraft).
-      setDraft(sid ?? `bot:${EXEC}`, ui.askCindroPrefill(what));
+      askInDraft(sid, `bot:${EXEC}`, text);
       void navigate({ to: "/team/$botId", params: { botId: EXEC }, replace: true });
     },
     [navigate, sid],
   );
+}
+
+/** Closes the sheet and opens a place (BRIEF §3: bots are hired on Team). */
+export function useOpenPlace(): (to: "/team") => void {
+  const navigate = useNavigate();
+  return useCallback((to: "/team") => { void navigate({ to, replace: true }); }, [navigate]);
 }
 
 /**

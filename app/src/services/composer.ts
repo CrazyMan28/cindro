@@ -32,6 +32,35 @@ export function setDraft(sid: string, text: string): void {
   for (const l of draftListeners) l();
 }
 
+/** The chat (by its early key, `bot:<id>`) whose composer should take focus once it is on screen. */
+let focusFor: string | undefined;
+
+/**
+ * Asks something in a bot's chat from elsewhere (S12: Ask Cindro from the sheet). The words go
+ * under what is already typed there, on a new line, so a half-written message is never lost; the
+ * chat's composer takes focus when it shows. Before the session is known they wait under `early`.
+ */
+export function askInDraft(sid: string | undefined, early: string, text: string): void {
+  const prior = (sid ? drafts.get(sid) : undefined) || drafts.get(early) || "";
+  const next = prior.trim() ? `${prior.trimEnd()}\n${text}` : text;
+  if (sid) drafts.delete(early);
+  drafts.set(sid ?? early, next);
+  focusFor = early;
+  for (const l of draftListeners) l();
+}
+
+/** Whether the chat with this early key should take focus now (see askInDraft). */
+export function useFocusRequest(early: string): boolean {
+  return useSyncExternalStore(subscribeDrafts, () => focusFor === early);
+}
+
+/** The composer took the focus it was asked to. */
+export function focusTaken(early: string): void {
+  if (focusFor !== early) return;
+  focusFor = undefined;
+  for (const l of draftListeners) l();
+}
+
 /**
  * What was typed before a chat's session was known (kept under `pending`) moves to the session
  * once it is. They win over an older draft there: they are the words on screen (S11: typing early
