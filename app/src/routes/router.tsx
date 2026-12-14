@@ -7,7 +7,8 @@
 import { createRootRoute, createRoute, createRouter, Navigate, redirect, type RouterHistory } from "@tanstack/react-router";
 import { Shell } from "../shell/Shell";
 import { Connect } from "../screens/connect/Connect";
-import { BotPage, ChatPage, HomePage, InboxPage, SetupPage, TaskPage, TeamPage } from "./pages";
+import { Home } from "../screens/home/Home";
+import { BotPage, ChatPage, InboxPage, SetupPage, TaskPage, TeamPage } from "./pages";
 import { inboxSegment, INBOX_SEGMENTS, parseSearch, taskKind } from "./search";
 
 const rootRoute = createRootRoute({
@@ -24,7 +25,7 @@ const indexRoute = createRoute({
   },
 });
 
-const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: "/home", component: HomePage });
+const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: "/home", component: Home });
 const teamRoute = createRoute({ getParentRoute: () => rootRoute, path: "/team", component: TeamPage });
 const botRoute = createRoute({ getParentRoute: () => rootRoute, path: "/team/$botId", component: BotPage });
 const chatRoute = createRoute({ getParentRoute: () => rootRoute, path: "/team/$botId/s/$sessionId", component: ChatPage });

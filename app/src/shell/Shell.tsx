@@ -4,7 +4,7 @@
  */
 import { Outlet } from "@tanstack/react-router";
 import { useState } from "react";
-import { shell } from "../copy/strings";
+import { ActivityRail } from "./ActivityRail";
 import { AskBar } from "./AskBar";
 import { BottomBar, CompactStrip } from "./BottomBar";
 import { useGoKeys, useScreen, useWindowWidth } from "./hooks";
@@ -35,12 +35,7 @@ export function Shell() {
               </main>
             ) : (
               <aside key={c.name} className={s.column[c.name]} style={{ width: c.width }} data-region={c.name === "side" ? "side" : "chat-list"}>
-                {c.name === "side" && c.width > SIZES.sideCollapsed && (
-                  <div className={s.sidePanel}>
-                    <h2 className={s.sectionTitle}>{shell.side.title}</h2>
-                    <p className={s.sidePlaceholder}>{shell.side.empty}</p>
-                  </div>
-                )}
+                {c.name === "side" && c.width > SIZES.sideCollapsed && <ActivityRail />}
               </aside>
             ),
           )}

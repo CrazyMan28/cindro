@@ -105,6 +105,7 @@ export const shell = {
   modeChip: (text: string) => `Mode: ${text}`,
   modeEndNow: "End now",
   devices: "Devices",
+  noDevices: "No other devices paired yet.",
   deviceDot: (name: string, online: boolean) => `${name} · ${online ? "online" : "offline"}`,
   latencyUnder1: "<1 ms",
   latencyMs: (n: number) => `${String(n)} ms`,
@@ -166,6 +167,15 @@ export const pages = {
     needsYou: { title: "Needs you", empty: "Nothing needs you right now." },
     happening: { title: "Happening now", empty: "No work running." },
     comingUp: { title: "Coming up", empty: "Routines, reminders and briefings show here." },
+    /** Countdowns (S02). */
+    soon: "in under a minute",
+    inMin: (n: number) => `in ${String(n)} min`,
+    inHours: (h: number, m: number) => (m > 0 ? `in ${String(h)} h ${String(m)} min` : `in ${String(h)} h`),
+    setupLeft: (n: number) => `Finish setting up · ${String(n)} left`,
+    open: "Open",
+    approvalKind: "Needs your OK",
+    questionKind: "Asks you",
+    waitingFor: "Waiting for you",
     waiting: (n: number) => (n === 1 ? "1 thing needs you" : `${String(n)} things need you`),
   },
   team: {

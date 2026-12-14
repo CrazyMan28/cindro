@@ -59,7 +59,7 @@ function renderApp(path = "/home", c = core(), width = 1280) {
 }
 
 const main = () => screen.getByRole("main");
-const region = (name: string) => within(main()).findByRole("region", { name });
+const region = async (name: string) => within(await screen.findByRole("main")).findByRole("region", { name });
 
 afterEach(() => { setWidth(1024); });
 
@@ -102,7 +102,7 @@ describe("Home", () => {
 
   it("says how much setup is left and opens it", async () => {
     const { history } = renderApp();
-    const tray = await within(main()).findByRole("button", { name: "Finish setting up · 3 left" });
+    const tray = await within(await screen.findByRole("main")).findByRole("button", { name: "Finish setting up · 3 left" });
     fireEvent.click(tray);
     await waitFor(() => { expect(history.location.pathname).toBe("/setup"); });
   });

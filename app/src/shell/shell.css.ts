@@ -632,7 +632,7 @@ export const tileTitle = style({
 export const tileHint = style({ fontSize: vars.type.small.size, lineHeight: vars.type.small.line, color: vars.color.mut });
 
 /** The side column: one quiet placeholder card until live work fills it. */
-export const sidePanel = style({ display: "flex", flexDirection: "column", gap: vars.space.s4, padding: vars.space.s7 });
+export const sidePanel = style({ display: "flex", flexDirection: "column", gap: vars.space.s7, padding: vars.space.s7 });
 
 export const sidePlaceholder = style({
   display: "flex",
