@@ -9,6 +9,8 @@ export const ui = {
   /** STOP's count while held under reduced motion, in the word's place. */
   holdSeconds: (seconds: string) => `${seconds} s`,
   waitingForFingerprint: "Waiting for your fingerprint",
+  /** BRIEF §4: a security change on a computer waits for the phone (or the recovery PIN). */
+  waitingForPhone: "Waiting for your phone",
   loading: "Loading",
   stillLoading: "Still loading · cindro-core is slow",
   retry: "Retry",
