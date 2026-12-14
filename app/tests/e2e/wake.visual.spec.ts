@@ -8,7 +8,10 @@ const SIZES = [["desktop", 1280, 800], ["phone", 412, 915]] as const;
 for (const theme of ["dark", "light"] as const) {
   for (const [size, width, height] of SIZES) {
     test(`wake ${theme} ${size}`, async ({ page }) => {
+      // Held, not just installed: an installed clock still runs with real time, so the wake would
+      // play on (and end) while the screenshot waits for two matching frames.
       await page.clock.install({ time: new Date("2026-12-14T09:00:00Z") });
+      await page.clock.pauseAt(new Date("2026-12-14T09:00:01Z"));
       await page.setViewportSize({ width, height });
       await page.goto(`/home?wake&theme=${theme}`);
       await expect(page.getByTestId("wake")).toBeVisible();

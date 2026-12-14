@@ -718,3 +718,6 @@ export const modePopover = style({
   boxShadow: vars.elevation.e2.shadow,
   whiteSpace: "nowrap",
 });
+
+/** The Cindro face's own box, exactly the face: the wake's face lands on it (S01). */
+export const faceLanding = style({ display: "inline-flex", lineHeight: 0 });

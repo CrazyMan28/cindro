@@ -125,3 +125,35 @@ export function createConnectNative(
       )
     : browserConnect(platform);
 }
+
+/** Search params a deep link or another window opens the app with (routes/search.ts, native/deepLinks.ts). */
+const PLACE_PARAMS = ["unlock", "voice", "preview", "sheet", "ask", "card", "panel", "confirm"];
+
+export interface StartEnv {
+  tauri: boolean;
+  pathname: string;
+  search: string;
+  /** The Tauri window's label (`main` for the app's window); undefined in a browser. */
+  windowLabel: string | undefined;
+}
+
+/**
+ * Whether this start plays the wake (S01, PLAN S01 build notes): once per app start, in the
+ * app's main window, on a plain start. A window a deep link opened (a place in the path or in
+ * the search), a pop-out or summon window, and `?nowake` skip it. A browser build (dev, e2e)
+ * plays it only when asked with `?wake`, so specs land straight on their page.
+ */
+export function wakeOnStart(env: StartEnv): boolean {
+  const q = new URLSearchParams(env.search);
+  if (!env.tauri) return q.has("wake");
+  if (q.has("nowake") || env.windowLabel !== "main") return false;
+  if (env.pathname !== "/" && env.pathname !== "/home") return false;
+  return !PLACE_PARAMS.some((p) => q.has(p));
+}
+
+/** The Tauri window this page runs in (Tauri puts it in the page's internals), if any. */
+export function tauriWindowLabel(): string | undefined {
+  const meta = (window as { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: unknown } } } }).__TAURI_INTERNALS__?.metadata;
+  const label = meta?.currentWindow?.label;
+  return typeof label === "string" ? label : undefined;
+}

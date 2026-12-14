@@ -37,7 +37,7 @@ export function App({ link, history, wake = false, connectNative }: AppProps) {
       <ConnectNativeContext value={native}>
         <LayerProvider>
           <MotionRoot>
-            <WakeGate enabled={wake}>
+            <WakeGate enabled={wake} onNeedsConnect={() => { void router.navigate({ to: "/connect", replace: true }); }}>
               <RouterProvider router={router} />
             </WakeGate>
           </MotionRoot>

@@ -83,6 +83,9 @@ export const wake = {
   devicesOnline: (n: number) => `${String(n)} ${n === 1 ? "device" : "devices"} online`,
   needsYou: (n: number) => (n === 1 ? "1 thing needs you" : `${String(n)} things need you`),
   skipHint: "Press any key to skip",
+  skipHintTouch: "Tap to skip",
+  noCore: "No Cindro Core on this computer yet",
+  label: "Cindro is waking up",
 } as const;
 
 /** The bot's one-line activity (FEATURES P.activity-status-line). */

@@ -189,10 +189,8 @@ describe("Wake: what it says and how it skips", () => {
       onchange: null,
       addEventListener: () => undefined,
       removeEventListener: () => undefined,
-      addListener: () => undefined,
-      removeListener: () => undefined,
       dispatchEvent: () => false,
-    }));
+    }) as unknown as MediaQueryList);
     render(<Wake link={null} onDone={() => undefined} />);
     expect(screen.getByTestId("wake-hint")).toHaveTextContent("Tap to skip");
     mm.mockRestore();
@@ -289,7 +287,8 @@ describe("the wake hands over to the frame", () => {
     await advance(200);
     fireEvent.pointerDown(screen.getByTestId("wake"));
     await advance(0);
-    const face = await screen.findByRole("button", { name: "Cindro" });
+    // getBy, not findBy: RTL's async wrapper waits on a setTimeout that fake timers never run.
+    const face = screen.getByRole("button", { name: "Cindro" });
     fireEvent.click(face);
     expect(history.location.search).not.toContain("sheet");
     // The next, real click works.
