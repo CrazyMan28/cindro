@@ -256,7 +256,7 @@ describe("layers live in the URL and behave like places (review A5, A13, B7)", (
     act(() => { fireEvent.keyDown(window, { key: "k", ctrlKey: true }); });
     const dialog = await screen.findByRole("dialog", { name: "Ask" });
     await waitFor(() => { expect(history.location.search).toContain("ask="); });
-    await waitFor(() => { expect(within(dialog).getByRole("textbox")).toHaveFocus(); });
+    await waitFor(() => { expect(within(dialog).getByRole("combobox", { name: "Ask" })).toHaveFocus(); });
     act(() => { history.back(); });
     await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Ask" })).toBeNull(); });
     expect(history.location.search).not.toContain("ask");
@@ -266,7 +266,7 @@ describe("layers live in the URL and behave like places (review A5, A13, B7)", (
   it("?ask= from a link opens Ask with its text", async () => {
     renderApp("/home?ask=find%20my%20notes");
     const dialog = await screen.findByRole("dialog", { name: "Ask" });
-    expect(within(dialog).getByRole("textbox")).toHaveValue("find my notes");
+    expect(within(dialog).getByRole("combobox", { name: "Ask" })).toHaveValue("find my notes");
   });
 });
 
