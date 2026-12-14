@@ -26,6 +26,25 @@ export function useBotRows(): BotRow[] | undefined {
   return useMemo(() => (q.data ? botRows(q.data.bots) : undefined), [q.data]);
 }
 
+/**
+ * Every bot by id and name, helpers included (P07: usage and browser profiles name them all);
+ * undefined until Core has said.
+ */
+export function useAllBots(): { id: string; name: string }[] | undefined {
+  const q = useCoreQuery(qk.bots(), (link) => link.call("bots.list", {}));
+  return useMemo(() => {
+    if (!q.data) return undefined;
+    const out: { id: string; name: string }[] = [];
+    for (const b of q.data.bots as readonly unknown[]) {
+      if (!b || typeof b !== "object") continue;
+      const o = b as { id?: unknown; name?: unknown; archived?: unknown };
+      if (typeof o.id !== "string" || !o.id || o.archived === true) continue;
+      out.push({ id: o.id, name: typeof o.name === "string" && o.name ? o.name : o.id });
+    }
+    return out;
+  }, [q.data]);
+}
+
 /** The pinned bot ids, in order (`ui.prefs.pins`). */
 export function usePins(): string[] {
   const q = useCoreQuery(qk.prefs(), (link) => link.call("ui.prefs.get", {}));

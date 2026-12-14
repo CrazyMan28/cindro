@@ -12,6 +12,7 @@ import { AskCindro } from "../../ui/AskCindro";
 import { HostOnlyNote } from "../../ui/HostOnlyNote";
 import { Toggle3 } from "../../ui/Toggle3";
 import { rowLabel, SETTINGS_ROWS, visibleRows, type SettingsRow } from "./registry";
+import { AboutPanel } from "./about/AboutPanel";
 import { ConnectedPanel } from "./connected/ConnectedPanel";
 import { SafetyPanel } from "./safety/SafetyPanel";
 import { YouPanel } from "./you/YouPanel";
@@ -65,12 +66,14 @@ export function PanelFrame({ tile, focusRow }: { tile: Sheet; focusRow?: string 
   return (
     <section ref={panelRef} className={s.panel} aria-labelledby={titleId}>
       <h3 id={titleId} className={s.panelTitle}>{title}</h3>
-      {tile === "about" && version && <p className={s.note}>{copy.aboutCore(version)}</p>}
+      {/* About's Updates line carries the version (P07); the phone has no Updates, so it says it here. */}
+      {tile === "about" && version && link?.role === "phone" && <p className={s.note}>{copy.aboutCore(version)}</p>}
       {tile === "you" && <YouPanel />}
       {tile === "connected" && <ConnectedPanel />}
       {rowList}
       {/* Safety leads with Use of this PC, then its sections (P06). */}
       {tile === "safety" && <SafetyPanel />}
+      {tile === "about" && <AboutPanel />}
       {hidden > 0 && <HostOnlyNote />}
       <div className={s.foot}>
         <AskCindro panel={title} onAsk={() => { ask(title); }} />

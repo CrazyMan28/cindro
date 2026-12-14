@@ -1082,7 +1082,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 
 **P07 Settings › Vault and Usage & updates**
 - Features: A.vault-browser-profiles, A.models-signin (sign-ins, usage, capacity), A.updates, P.usage-backups, A.settings-prefs (hooks, host-only), N.auto-update (UI), C.models-auth-usage, C.approval-key-enrolment (recovery PIN UI).
-- Files: `src/screens/settings/{vault,about}/*`, `src/services/{vault,about}.ts`, `src/protocol/contractA/methods/vault.ts`, `src/screens/panel/howitworks/BrainPart.tsx` (a bot's daily limit).
+- Files: `src/screens/settings/{vault,about}/*`, `src/services/{vault,about}.ts`, `src/protocol/contractA/methods/vault.ts`, `src/screens/panel/howitworks/LimitPart.tsx` (a bot's daily limit).
 - Deps: S12 S11.
 - Tests first: keys list (masked, never values); sign-ins status, logout, limits; passwords via Vaultwarden configure/sync and per-site login style; recovery PIN set/status; browser profiles under More; usage by bot and task, reported vs estimated; capacity; backups; `update.check` and `update.apply` (host only); hooks hidden on clients.
 - Live test: e2e `@live`: `recovery_pin.set` → status shows set; `update.check` renders current vs latest.
@@ -1133,6 +1133,30 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
   - Bot page: Daily limit → `capacity.set {agent_budgets:{<bot>: n}, merge:true}`.
   - Secrets: the DOM, the store and the query cache never hold a typed secret.
 - Live test: e2e `@live` against a fresh Core: Recovery PIN → set 6 digits → the line says Set; Updates → Check now renders Core's version and the latest (or Core's reason). The contract test covers `settings.get` `api_keys_set`, `vault.list`, `browser.profile.list`, `recovery_pin.status/set`, `usage.summary`, `capacity.get`, `update.check`, `hooks.list`, `auth.health`.
+- **Outcome (2026-12-14, green).** Red 78a95683 (46 failing flow tests; contract and live specs).
+  - **Files.**
+    - `screens/settings/vault/{VaultSection,Keys,SignIns,Passwords,Pin,More}.tsx`, rendered by Safety as its second section.
+    - `screens/settings/about/{AboutPanel,Usage,Capacity,Updates,Hooks}.tsx`, rendered by `PanelFrame` for the About tile.
+    - `services/{vault,about}.ts` and `protocol/contractA/methods/vault.ts` (28 methods; `vault.recovery.export` is not `mutating`).
+    - The daily limit is a new `screens/panel/howitworks/LimitPart.tsx` (its own part, after On its own), not a line in `BrainPart.tsx` as the Files line said.
+    - `registry.ts`: rows vault, usage, capacity, updates (`notOnPhone`) and hooks (`hostOnly`), each `section: true`.
+  - **Shared changes.**
+    - `useChange(method, reread, holdMs?, {secure})`: a secure change goes in a `secure` call. It is never kept for Ask again, and the store records only its answer.
+    - `Said` gains `canAgain` (false for a secret change).
+    - `useAllBots()` in `services/bots.ts`: every bot, helpers included. `useBotRows` leaves out workers, but usage rows and browser profiles name them too.
+  - **Core facts the live run corrected.**
+    - `update.check`'s `behind` is a boolean, not a count; the schema takes both.
+    - With a recovery PIN set, `settings.set {let_jarvis_use_computer:true}` is itself held: exposing the computer waits for an OK. Only after that are PIN changes held. The contract test now checks this; the flow tests keep FakeCore's held PIN change.
+    - On a host without Codex, `auth.chatgpt.status` fails ("Codex app-server exited"). So the Vault line depends only on the keys.
+    - `auth.health` answers `{ok:true, unknown:true}` when Core can't tell; the app treats that as unknown, not signed in.
+  - **Copy.**
+    - Claude off a Core server says "Claude signs in on Cindro Core's own computer, not from here." with **Ask Cindro to help**. Core's "in a terminal" was a dead end (glossary rule 4).
+    - The panel's "Cindro Core {version}" note now shows only on the phone, because About's Updates line carries the version everywhere else.
+  - **Also fixed.** S06's `approvals.flow.test.tsx` lock test built its lock time as today at 11:12, so it failed every day after 11:12. It now locks 30 minutes ahead and checks the time's shape.
+  - **Gates.** lint, `tokens:check` and `tsc -b` are clean apart from P05's `services/machines.ts`, which the P05 fixer rewrote and the stack merge brings in. Unit and component: 2105 of 2105. Contract (m-f13 jarvisd): `vault.contract` 6 of 6. Live: `vault.live` 1 of 1.
+  - **Known open.**
+    - The hold on a PIN change can't be reached on a fresh Core without an OK, so it is covered by FakeCore only.
+    - The Vaultwarden status/disconnect call and backups stay Core follow-ups.
 
 **P08 Memory, Skills and Reviews libraries**
 - Features: A.memory, P.memory-ui, A.skills-commands-review, P.skill-studio, C.memory-skills-agents-notes.

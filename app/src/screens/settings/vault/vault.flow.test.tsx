@@ -71,7 +71,7 @@ describe("Keys", () => {
     const items = within(list).getAllByRole("listitem").map((li) => li.textContent);
     expect(items[0]).toMatch(/OpenAI.*Saved/);
     expect(items[1]).toMatch(/Anthropic.*Saved/);
-    expect(items.some((t) => /Gemini.*Not saved/.test(t ?? ""))).toBe(true);
+    expect(items.some((t) => /Gemini.*Not saved/.test(t))).toBe(true);
     expect(within(list).getByRole("button", { name: "Replace OpenAI key" })).toBeInTheDocument();
     expect(within(list).getByRole("button", { name: "Add Gemini key" })).toBeInTheDocument();
   });
@@ -102,7 +102,7 @@ describe("Keys", () => {
     const form = within(fold).getByRole("group", { name: "Replace OpenAI key" });
     fireEvent.change(within(form).getByLabelText("OpenAI key"), { target: { value: "sk-NEW" } });
     fireEvent.click(within(form).getByRole("button", { name: "Save" }));
-    expect(await within(fold).findByRole("status")).toHaveTextContent("Waiting for your OK");
+    await waitFor(() => { expect(within(fold).getByRole("status")).toHaveTextContent("Waiting for your OK"); });
     act(() => { c.emit("security.configuration_applied", { approval_id: "a-key", method: "settings.set", ok: true, error: "" }); });
     await waitFor(() => { expect(within(fold).getByRole("status")).toHaveTextContent("Saved"); });
   });
@@ -144,7 +144,8 @@ describe("Sign-ins", () => {
     const { fold } = await vaultFold("Sign-ins", c);
     expect(await within(fold).findByText("Claude needs signing in again.")).toBeInTheDocument();
     fireEvent.click(within(fold).getByRole("button", { name: "Sign in to Claude" }));
-    expect(await within(fold).findByText("Claude signs in on Cindro Core's own computer: run claude there in a terminal.")).toBeInTheDocument();
+    expect(await within(fold).findByText("Claude signs in on Cindro Core's own computer, not from here.")).toBeInTheDocument();
+    expect(within(fold).getByRole("button", { name: "Ask Cindro to help" })).toBeInTheDocument();
   });
 
   it("Claude on a Core server: the link, then the code from a secret field", async () => {
@@ -339,7 +340,7 @@ describe("More", () => {
   });
 
   it("Save a key backup goes straight to a file: never shown, never sent with a request id", async () => {
-    const createObjectURL = vi.fn((_b: Blob) => "blob:x");
+    const createObjectURL = vi.fn((b: Blob) => (b.size >= 0 ? "blob:x" : ""));
     Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
     Object.defineProperty(URL, "revokeObjectURL", { value: vi.fn(), configurable: true });
     const c = vaultCore();

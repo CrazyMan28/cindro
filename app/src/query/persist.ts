@@ -50,6 +50,14 @@ const DECIDED: Record<Root, boolean> = {
   // Safety (P06): Off switches, the Safety check and the activity record must be what Core says
   // now; a saved "Everything is on" could hide a switch that is off.
   safety: false,
+  // The Vault (P07): which passwords and browser profiles exist and whether a PIN is set are
+  // what Core says now; nothing in it is saved, secret or not.
+  vault: false,
+  // About (P07): usage and Core's update check are only true now; a hook's command may hold a
+  // secret the person typed, so hooks are never written down.
+  usage: false,
+  update: false,
+  hooks: false,
   // Live subagents: a saved list would claim work Core hasn't confirmed (X9).
   agents: false,
   // Chat pages (S04): a page holds up to 60 rows of 16k characters each, too big for the

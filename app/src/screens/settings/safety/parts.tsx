@@ -94,7 +94,8 @@ export function Steps<T extends string>({ label, steps, value, onChange }: { lab
 const QUIET: ReadonlySet<Outcome["kind"]> = new Set(["saving", "waiting"]);
 
 /** How the last change went; Ask again after a withdrawn or expired ask. */
-export function Said({ outcome, onAgain, savedWords }: { outcome: Outcome; onAgain: () => void; savedWords?: string }) {
+/** `canAgain` is false for a secure change: its secret is gone, so it can't be asked again. */
+export function Said({ outcome, onAgain, savedWords, canAgain = true }: { outcome: Outcome; onAgain: () => void; savedWords?: string; canAgain?: boolean }) {
   const words = outcome.kind === "saved" && savedWords ? savedWords : outcomeWords(outcome);
   if (!words) return null;
   let cls = c.error;
@@ -105,7 +106,7 @@ export function Said({ outcome, onAgain, savedWords }: { outcome: Outcome; onAga
       <p className={cls} role="status">
         {words}
       </p>
-      {(outcome.kind === "withdrawn" || outcome.kind === "ranOut") && (
+      {canAgain && (outcome.kind === "withdrawn" || outcome.kind === "ranOut") && (
         <button type="button" className={c.small} onClick={onAgain}>
           {copy.askAgain}
         </button>

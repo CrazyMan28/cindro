@@ -159,7 +159,8 @@ describe("approval cards in the chat (S06)", () => {
 
   it("a wrong PIN says Wrong PIN; the third locks with the time from recovery_pin.status", async () => {
     let n = 0;
-    const until = new Date(2026, 11, 14, 11, 12).getTime();
+    // Always in the future: a fixed clock time goes stale once the day passes it.
+    const until = Date.now() + 30 * 60_000;
     const c = core({
       pin: { set: true },
       respond: (p) => {
@@ -182,7 +183,7 @@ describe("approval cards in the chat (S06)", () => {
     await waitFor(() => { expect(within(sheet).getByRole("button", { name: "Approve" })).toBeEnabled(); });
     c.handle("recovery_pin.status", () => ({ set: true, locked_until: until, usable: true, approval_phones: [] }));
     send("333333");
-    expect(await within(sheet).findByText(/^Locked until 11:12/)).toBeInTheDocument();
+    expect(await within(sheet).findByText(/^Locked until .*\d{1,2}:\d{2}/)).toBeInTheDocument();
     expect(within(sheet).getByRole("button", { name: "Approve" })).toBeDisabled();
   });
 

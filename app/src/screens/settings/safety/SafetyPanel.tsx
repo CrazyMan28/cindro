@@ -12,6 +12,7 @@ import { RestoreSection } from "./RestoreSection";
 import { ReviewerSection } from "./ReviewerSection";
 import { RulesSection } from "./RulesSection";
 import { SwitchesSection } from "./SwitchesSection";
+import { VaultSection } from "../vault/VaultSection";
 
 export function SafetyPanel() {
   const [open, setOpen] = useState<string | undefined>(undefined);
@@ -27,6 +28,7 @@ export function SafetyPanel() {
   return (
     <div ref={ref} className={y.sections}>
       <CheckSection open={open === "safetyCheck"} onToggle={toggle("safetyCheck")} goTo={goTo} />
+      <VaultSection open={open === "vault"} onToggle={toggle("vault")} />
       <ModesSection open={open === "botPermissions"} onToggle={toggle("botPermissions")} />
       <ReviewerSection open={open === "reviewer"} onToggle={toggle("reviewer")} />
       <RulesSection open={open === "houseRules"} onToggle={toggle("houseRules")} />

@@ -63,7 +63,7 @@ describe("Usage & limits", () => {
     const { panel } = await openTile("about", vaultCore());
     const r = await open(panel, "Usage & limits");
     const list = await within(r).findByRole("list", { name: "By bot" });
-    const rows = within(list).getAllByRole("listitem").map((li) => li.textContent ?? "");
+    const rows = within(list).getAllByRole("listitem").map((li) => li.textContent);
     expect(rows[0]).toMatch(/Cindro.*15,400 tokens · 9 turns/);
     expect(rows[0]).not.toMatch(/estimated/);
     expect(rows[1]).toMatch(/Scout.*4,800 tokens · 5 turns.*2 measured · 3 estimated.*\$0\.12/);
@@ -147,7 +147,7 @@ describe("Updates", () => {
 
   it("up to date says so, and Core's failure to check reads in plain words", async () => {
     const c = vaultCore();
-    c.handle("update.check", () => ({ current: "1.4.2", latest: "1.4.2", behind: 0, version: "1.4.2", ok: true }));
+    c.handle("update.check", () => ({ current: "1.4.2", latest: "1.4.2", behind: false, version: "1.4.2", ok: true }));
     const { panel } = await openTile("about", c);
     const r = await open(panel, "Updates");
     fireEvent.click(await within(r).findByRole("button", { name: "Check now" }));

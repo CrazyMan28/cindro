@@ -10,7 +10,6 @@ import { render, screen, within } from "@testing-library/react";
 import { App } from "../../../src/app";
 import { type FakeCore, FakeLink } from "../../../src/protocol/link/FakeLink";
 import { memoryStore } from "../../../src/protocol/outbox";
-import type { Obj } from "./connectedCore";
 import { safetyCore } from "./safetyCore";
 
 const HOUR = 3_600_000;
@@ -81,8 +80,8 @@ export function vaultCore(): FakeCore {
   c.handle("recovery_pin.set", () => ({ ok: true }));
   c.handle("usage.summary", (p) => (p.by === "task" ? USAGE_BY_TASK : USAGE_BY_BOT));
   c.handle("capacity.get", () => CAPACITY);
-  c.handle("capacity.set", (p) => ({ ...CAPACITY, ...(p as Obj) }));
-  c.handle("update.check", () => ({ current: "a1b2c3d", latest: "e4f5a6b", behind: 3, version: "1.4.2", ok: true }));
+  c.handle("capacity.set", (p) => ({ ...CAPACITY, ...p }));
+  c.handle("update.check", () => ({ current: "a1b2c3d", latest: "e4f5a6b", behind: true, version: "1.4.2", ok: true }));
   c.handle("update.apply", () => ({ updated: true, to: "e4f5a6b", restart: "jarvisd" }));
   c.handle("hooks.list", () => HOOKS);
   c.handle("hooks.add", () => ({ ok: true }));

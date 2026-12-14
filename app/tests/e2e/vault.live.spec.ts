@@ -34,5 +34,5 @@ test("@live Vault recovery PIN and About updates on a fresh Core", async ({ page
   const updates = about.getByRole("region", { name: "Updates" });
   await updates.getByRole("button", { name: "Open Updates" }).click({ timeout: 20_000 });
   await updates.getByRole("button", { name: "Check now" }).click();
-  await expect(updates.getByText(/^(Up to date\.|A newer version is ready\.|Cindro Core can't .+)$/)).toBeVisible({ timeout: 60_000 });
+  await expect(updates.getByText(/^(Up to date\.|A newer version is ready\.|Cindro Core can't .+|Cindro Core couldn't .+)$/)).toBeVisible({ timeout: 60_000 });
 });

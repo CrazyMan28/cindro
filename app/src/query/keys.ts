@@ -120,6 +120,22 @@ export const qk = {
   /** Core's status (`status.get`, S12): its version for About. */
   coreStatus: () => ["status"] as const,
   auth: () => ["auth"] as const,
+  /** Sign-ins (P07): under `auth`, never saved; `auth.health` and the sign-in events read them again. */
+  chatgpt: () => ["auth", "chatgpt"] as const,
+  chatgptLimits: () => ["auth", "limits"] as const,
+  claude: () => ["auth", "claude"] as const,
+  health: () => ["auth", "health"] as const,
+  /** The Vault (P07): passwords, browser profiles and the recovery PIN; never saved. */
+  vault: () => ["vault"] as const,
+  passwords: () => ["vault", "passwords"] as const,
+  browserProfiles: () => ["vault", "browser"] as const,
+  recoveryPin: () => ["vault", "pin"] as const,
+  /** About (P07): usage (no event: read every 30 s while open), Core's update check and hooks. */
+  usageAll: () => ["usage"] as const,
+  usage: (by: string, hours: number) => ["usage", by, hours] as const,
+  capacity: () => ["models", "capacity"] as const,
+  update: () => ["update"] as const,
+  hooks: () => ["hooks"] as const,
   phoneSettings: () => ["phone", "settings"] as const,
   /** Recent calls (`phone.calls.list`, S09); `phone.call.changed` reads them again. */
   calls: () => ["phone", "calls"] as const,

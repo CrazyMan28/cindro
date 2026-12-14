@@ -22,6 +22,8 @@ export interface SettingsRow {
   in?: RowId;
   /** A switch in the row itself (X5) instead of asking Cindro. */
   toggle?: "computer";
+  /** Core answers its methods only to computers (P07): hidden on a phone with the same note. */
+  notOnPhone?: true;
 }
 
 export const SETTINGS_ROWS: readonly SettingsRow[] = [
@@ -56,7 +58,12 @@ export const SETTINGS_ROWS: readonly SettingsRow[] = [
   { id: "offSwitches", tile: "safety", card: null, section: true },
   { id: "restorePoints", tile: "safety", card: null, section: true },
   { id: "record", tile: "safety", card: null, section: true },
+  { id: "vault", tile: "safety", card: null, section: true },
   { id: "accountAccess", tile: "safety", card: "connector_access" },
+  { id: "usage", tile: "about", card: null, section: true },
+  { id: "capacity", tile: "about", card: null, section: true },
+  { id: "updates", tile: "about", card: null, section: true, notOnPhone: true },
+  { id: "hooks", tile: "about", card: null, section: true, hostOnly: true },
 ];
 
 /**
@@ -78,6 +85,11 @@ export const NO_CARD: Readonly<Record<string, string>> = {
   offSwitches: "Off switches act at once (P06): a card would add a step to stopping something.",
   restorePoints: "Core takes restore points itself before a write; putting one back is made here (P06).",
   record: "The activity record is read-only (P06): checking and saving a copy need no card.",
+  vault: "Secrets never go through a chat card's words (P07): keys, passwords and the PIN are typed here, or in a vault card Core shows.",
+  usage: "Usage is read-only (P07): Core has no card for it.",
+  capacity: "Core has no setup card for how much runs at once (P07); it is a held change made here.",
+  updates: "Updating is Core's own job (P07): checking and updating need no card.",
+  hooks: "Hooks run your own commands on Core's computer (P07): a held change made only here, never from a chat.",
   vms: "Core has no setup card for virtual machines (P05): they live inside a remote machine that runs Proxmox, set here.",
 };
 
@@ -91,7 +103,7 @@ const isHost = (role: LinkRole) => role === "admin";
 /** A tile's rows on this device, and how many host-only rows it hides here. */
 export function visibleRows(tile: Sheet, role: LinkRole): { rows: SettingsRow[]; hidden: number } {
   const all = SETTINGS_ROWS.filter((r) => r.tile === tile);
-  const rows = all.filter((r) => isHost(role) || !r.hostOnly);
+  const rows = all.filter((r) => (isHost(role) || !r.hostOnly) && !(role === "phone" && r.notOnPhone));
   return { rows, hidden: all.length - rows.length };
 }
 

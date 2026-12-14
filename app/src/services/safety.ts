@@ -144,6 +144,11 @@ export function outcomeWords(o: Outcome): string | undefined {
   }
 }
 
+export interface ChangeOpts {
+  /** The params hold a secret (P07): sent as a secure call and never kept for Ask again. */
+  secure?: boolean;
+}
+
 export interface Change<M extends MethodName> {
   outcome: Outcome;
   /** Saving or waiting for your OK: the button says so instead of freezing. */
@@ -168,7 +173,8 @@ const heldId = (method: MethodName, r: unknown): string | undefined => {
  * One security change: says Saving…, then Saved, or waits for your OK and says how the ask ended.
  * `reread` are the queries read again once it applies. `holdMs` is how long Core keeps the ask.
  */
-export function useChange<M extends MethodName>(method: M, reread: readonly Key[], holdMs = HOLD_MS): Change<M> {
+export function useChange<M extends MethodName>(method: M, reread: readonly Key[], holdMs = HOLD_MS, opts: ChangeOpts = {}): Change<M> {
+  const secure = opts.secure === true;
   const { link, app } = useServices();
   const client = useQueryClient();
   const [outcome, setOutcome] = useState<Outcome>({ kind: "idle" });
@@ -225,12 +231,14 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
   const run = useCallback(
     async (params: ParamsOf<M>): Promise<ResultOf<M> | undefined> => {
       if (!link) return undefined;
-      last.current = params;
+      // A secret is sent once and never kept: Ask again brings the form back instead.
+      last.current = secure ? undefined : params;
       setOutcome({ kind: "saving" });
       setResult(undefined);
       try {
-        const r = await link.call(method, params);
-        app.getState().applyResult(method, params, r);
+        const r = secure ? await link.call(method, params, { secure: true }) : await link.call(method, params);
+        // The store never sees a secret: a secure change is recorded by its answer only.
+        app.getState().applyResult(method, secure ? {} : params, r);
         const id = heldId(method, r);
         if (id) {
           startedAt.current = Date.now();
@@ -246,7 +254,7 @@ export function useChange<M extends MethodName>(method: M, reread: readonly Key[
         return undefined;
       }
     },
-    [link, app, method, readAgain],
+    [link, app, method, readAgain, secure],
   );
   const again = useCallback(() => {
     if (last.current !== undefined) void run(last.current);

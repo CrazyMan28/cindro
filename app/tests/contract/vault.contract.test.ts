@@ -1,7 +1,7 @@
 /**
  * P07 live: Vault and About against a real jarvisd through the app's own schemas (WsLink.call
  * parses every answer). A fresh Core has no keys, no passwords, no recovery PIN and default
- * capacity; once its computer has been exposed, changing the PIN is held for an OK. Set JARVISD.
+ * capacity; with a PIN set, exposing its computer is held for an OK (then PIN changes are too). Set JARVISD.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import "../../src/protocol/contractA/methods";
@@ -72,12 +72,12 @@ describe("P07 methods against a live jarvisd", () => {
     else expect(typeof u.reason).toBe("string");
   }, 60_000);
 
-  it("the recovery PIN: set on a fresh Core, then held once the computer was exposed", async () => {
+  it("the recovery PIN: set and changed at once on a fresh Core; with it set, exposing the computer waits for an OK", async () => {
     expect(await link().call("recovery_pin.status", {})).toMatchObject({ set: false, usable: true, approval_phones: [] });
     await link().call("recovery_pin.set", { pin: "482916" });
     expect(await link().call("recovery_pin.status", {})).toMatchObject({ set: true });
-    await link().call("settings.set", { patch: { let_jarvis_use_computer: true } });
-    const r = await link().call("recovery_pin.set", { pin: "555555", current_pin: "482916" });
+    expect(await link().call("recovery_pin.set", { pin: "555555", current_pin: "482916" })).toMatchObject({ ok: true });
+    const r = await link().call("settings.set", { patch: { let_jarvis_use_computer: true } });
     expect(r).toMatchObject({ needs_approval: true, state: "awaiting_authorization" });
   });
 });
