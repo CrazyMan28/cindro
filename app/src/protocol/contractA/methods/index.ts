@@ -4,3 +4,4 @@ import "./desktop";
 import "./phone";
 import "./status";
 import "./home";
+import "./bots";

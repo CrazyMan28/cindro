@@ -10,7 +10,9 @@ const empty = z.object({}).loose();
 export const uiPrefsGet = defineMethod(
   "ui.prefs.get",
   empty,
-  z.object({ boot: z.boolean().optional(), theme: z.string().optional(), motion: z.string().optional(), rev: z.number().optional() }).loose(),
+  z
+    .object({ boot: z.boolean().optional(), theme: z.string().optional(), motion: z.string().optional(), pins: z.array(z.string()).optional(), rev: z.number().optional() })
+    .loose(),
 );
 
 const device = z

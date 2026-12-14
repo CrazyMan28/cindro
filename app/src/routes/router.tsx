@@ -8,7 +8,8 @@ import { createRootRoute, createRoute, createRouter, Navigate, redirect, type Ro
 import { Shell } from "../shell/Shell";
 import { Connect } from "../screens/connect/Connect";
 import { Home } from "../screens/home/Home";
-import { BotPage, ChatPage, InboxPage, SetupPage, TaskPage, TeamPage } from "./pages";
+import { BotPage, ChatPage, InboxPage, SetupPage, TaskPage } from "./pages";
+import { BotsIndex } from "../screens/bots/BotsIndex";
 import { inboxSegment, INBOX_SEGMENTS, parseSearch, taskKind } from "./search";
 
 const rootRoute = createRootRoute({
@@ -26,7 +27,7 @@ const indexRoute = createRoute({
 });
 
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: "/home", component: Home });
-const teamRoute = createRoute({ getParentRoute: () => rootRoute, path: "/team", component: TeamPage });
+const teamRoute = createRoute({ getParentRoute: () => rootRoute, path: "/team", component: BotsIndex });
 const botRoute = createRoute({ getParentRoute: () => rootRoute, path: "/team/$botId", component: BotPage });
 const chatRoute = createRoute({ getParentRoute: () => rootRoute, path: "/team/$botId/s/$sessionId", component: ChatPage });
 const taskRoute = createRoute({

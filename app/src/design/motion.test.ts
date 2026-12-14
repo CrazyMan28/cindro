@@ -17,6 +17,11 @@ describe("motion (MOTION.md §2: one set of values, everywhere)", () => {
     expect(motion.land).toEqual(springs.land);
   });
 
+  it("exits fade only, in 150 ms on soft (DESIGN §7.3); the needs-you glow settles out in 400 ms", () => {
+    expect(motion.exit).toEqual({ duration: 0.15, ease: tokens.motion.soft });
+    expect(motion.settle).toEqual({ duration: 0.4, ease: tokens.motion.soft });
+  });
+
   it("staggers 40 ms per item, at most 8 items, then all at once", () => {
     expect(stagger(0)).toBe(0);
     expect(stagger(1)).toBeCloseTo(0.04);
@@ -55,8 +60,10 @@ describe("motion (MOTION.md §2: one set of values, everywhere)", () => {
 describe("timing (non-motion timers: debounces, pushes, the hidden clock)", () => {
   it("has its own token family in app/design/tokens.json, apart from motion", () => {
     const timing = (tokens as unknown as { timing?: Record<string, number> }).timing;
-    // ARCHITECTURE §5.1: the debounced native push (1 s), the hidden-window clock (1 s), "Still working" after 30 s.
-    // F12 (§4.5): a portal canvas nobody claims or holds is freed after 5 s.
+    // ARCHITECTURE §5.1: the debounced native push (1 s), the hidden-window clock (1 s), "Still working" after 30 s;
+    // F12 (§4.5): a portal canvas nobody claims or holds is freed after 5 s;
+    // DESIGN §6.4: prefetch after a 120 ms hover; the subagent list re-read every 5 s while shown (S03);
+    // on touch, a pinned face drags only after a 350 ms long-press, so a swipe scrolls the row (S03).
     // S02: schedules refetch every 5 min and settle 5 s after a change. S01: the start waits at most 1.5 s for the look prefs, the top bar pings every 10 s, and
     // Connect gives this computer's Core 4 s to answer before it says none is here.
     expect(timing).toEqual({
@@ -65,6 +72,9 @@ describe("timing (non-motion timers: debounces, pushes, the hidden clock)", () =
       clockHidden: 1000,
       stillWorking: 30000,
       canvasFree: 5000,
+      prefetchHover: 120,
+      agentsPoll: 5000,
+      dragPress: 350,
       schedulesRefetch: 300000,
       scheduleSettle: 5000,
       prefsWait: 1500,

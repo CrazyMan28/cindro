@@ -13,6 +13,7 @@ import { ms } from "../design/motion";
 import type { CoreLink } from "../protocol/link/CoreLink";
 import { createQueryClient } from "../query/client";
 import { attachInvalidation } from "../query/invalidation";
+import { qk } from "../query/keys";
 import { persistQueryCache, type PersistStore, restoreQueryCache } from "../query/persist";
 import { createConnectionStore, type ConnectionState } from "../store/connection";
 import { type AppState, type AppStore, createAppStore } from "../store/ingest";
@@ -114,7 +115,7 @@ export function createServices(link: CoreLink | null, opts: { persist?: PersistS
         if (seeding) return;
         seeding = true;
         const gen = generation;
-        void seed(link, app).then(() => {
+        void seed(link, app, query).then(() => {
           if (gen === generation) seeded.setState({ seeded: true });
         });
       };
@@ -150,12 +151,16 @@ export function createServices(link: CoreLink | null, opts: { persist?: PersistS
   };
 }
 
-export async function seed(link: CoreLink, app: StoreApi<AppStore>): Promise<void> {
+/** Seeds the stores; `bots.list` also starts Team's bots query, so a connect reads it once. */
+export async function seed(link: CoreLink, app: StoreApi<AppStore>, query?: QueryClient): Promise<void> {
   await Promise.all(
     SEED_CALLS.map(async ([method, params]) => {
       try {
         const result = await link.callRaw(method, { ...params });
         app.getState().applyResult(method, params, result);
+        if (query && method === "bots.list" && typeof result === "object" && result !== null && Array.isArray((result as { bots?: unknown }).bots)) {
+          query.setQueryData(qk.bots(), result);
+        }
       } catch {
         // A missing or refused list leaves its slice as it was; the next connect tries again.
       }
@@ -228,7 +233,7 @@ export function useStopEverything(): () => Promise<void> {
   };
 }
 
-export function useToasts(): { toasts: Toast[]; show(text: string, action?: ToastAction): void; dismiss(id: number): void } {
+export function useToasts(): { toasts: Toast[]; show: (text: string, action?: ToastAction) => void; dismiss: (id: number) => void } {
   const { toasts } = useServices();
   return useStore(toasts);
 }

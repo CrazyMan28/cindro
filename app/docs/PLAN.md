@@ -149,9 +149,10 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - DoD: 60 fps idle loop for 10 faces (Playwright: at least 110 frames in 2 s and at most 2 frames over 20 ms). No per-frame React renders (loops and tricks are Web Animations; pointer tracking writes a style in a frame callback).
 - Not in F03 (built once, by these units, as layers around `Face`, never inside it):
   - **The wake** (a point of light swells into the face, particles, glow settles): S01 (`src/screens/wake/*`, P.boot-sequence), on the one canvas layer of MOTION.md §2. The setup chat (SETUP-CHAT §5 step 1) reuses S01's wake; it does not rebuild it.
-  - **The needs-you glow**: the same canvas layer, not F03. It is first needed by the units that show a waiting bot (S03 faces row, S07 Now). Whichever comes first builds it once; the rest reuse it.
+  - **The needs-you glow**: the same canvas layer, not F03. It is first needed by the units that show a waiting bot (S03 faces row, S07 Now). Whichever comes first builds it once; the rest reuse it. Built in S03 as `src/ui/NeedsYouGlow.tsx`: a layer behind the face that fades in, breathes (`breathe`, transform and opacity only) and settles out over `glowSettle`, a still terracotta ring under reduced motion. It is a motion + CSS layer, not the canvas: one glow per waiting face needs no particle loop. S07 reuses it.
   - **Bots are born** (faces form one by one with a burst, then fly into the Team rail): the setup chat's first run (SETUP-CHAT §5 step 9, its §8 step 3), on top of S11's onboarding.
   - F03 gives these units `FaceHandle.play(trick)` and `FaceHandle.blink()`, plus `data-bot-id` on the svg for shared-element moves.
+- Follow-up from S03 (review): in light, the floor shadow under faces smaller than 40 px (Team's 32 px row faces) reads as a smudge; hide the floor below 40 px.
 
 **F04 Contract A link core (TS + Rust ControlConn)**
 - Features: X1–X4, A.connection-status (protocol part), N.daemon-connect-local (protocol part).
@@ -341,6 +342,60 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: one row per bot (dedupe); pins persisted to `ui.prefs.pins` and reordered optimistically with rollback; the subagent tree from `parent_session_id` (orphans become roots; `✦ n` badge; finished ones drop out); prefetch on 120 ms hover or pointerdown; Hire a bot opens the executive's chat with the proposal intent.
 - Live test: e2e `@live`: `agents.dispatch{parent_session_id}` → child nested with a badge; pin syncs to a second connected client (two WsLinks).
 - DoD: the faces row is keyboard-roving and screen-reader labelled.
+- **Build notes (2026-12-14, before the red commit):**
+  - **Data (checked live)**:
+    - `bots.list` → `{bots:[{id, name, kind (executive|specialist|worker), archived, face{body, colour, state}, identity{name, personality}, parent_id, standing_session_id}]}`. `standing_session_id` stays empty until the bot's chat exists.
+    - `bots.standing{id}` → `{bot_id, session_id}` makes that chat when it's missing.
+    - `agents.running` → `{agents:[{id, title, agent, parent_session_id, running, live, state, created, standing_bot_id}]}`. Corrected after review: it lists every session ever run as an agent, finished ones included, and a specialist's own standing chat too (its `agent` is the bot's slug and `standing_bot_id` is set). `running` is true only for `running`/`starting`; a live subagent waiting on the user has `live: true` and another state. `title` is the dispatch label (often just "subagent"); the task text isn't in the row (Core gap).
+    - `agents.dispatch{parent_session_id, task, system_prompt}` → `{session_id, parent_session_id}`.
+    - `ui.prefs.get` / `ui.prefs.set{pins}` → the whole prefs object with `rev`, and `pins: string[]`. `ui.prefs.changed` fires to every client.
+    - `bots.panel{id}` and the first windowed page of `session.history` (`{session_id, compact: true, limit: 60, max_field_chars: 16000}`, the page S04 opens with) are what prefetch warms; never the unwindowed log.
+    - Query keys: `["bots"]` (exists, seeded from the connect seed so `bots.list` is read once), `["agents"]` (new), `["prefs"]` (exists), `["panel", id]` (not persisted: live task state) and `["history", sid]`.
+    - Found live: Core sends no event when a subagent starts or ends. `session.opened` skips child sessions on purpose (ControlServer.cpp, "TOP-LEVEL sessions only"), and it goes only to admin clients. So `["agents"]` is re-read every `agentsPoll` (5 s) while Team is shown; react-query pauses this while the window is hidden. This poll is the one documented exception to F08's "no polling" rule, until Core closes the gap. **Core gap:** an `agents.changed` admin event on dispatch and on end (or `agents.running{live_only}`) would replace the poll (FEATURES Core gaps). Whether a Tauri window hidden to the tray reports `hidden` (so the poll pauses) is checked in N01/N02.
+  - **Model** (`screens/bots/model.ts`, pure):
+    - `botRows(bots)`: one row per bot id (dedupe; the last copy wins). Archived bots and workers drop out. The executive comes first, then the rest by name.
+    - `pinnedFaces(rows, pins)`: pins in pin order. Unknown or archived ids are skipped.
+    - `sortRows(rows, needsYou)`: the executive, then the bots that need you, then the rest by name (stable).
+    - `togglePin(pins, id)` (refuses a 25th pin: Core keeps 24, `PIN_CAP`), `moveBy(order, id, ±1)` (within the shown order; an edge move changes nothing) and `samePins` return new arrays or compare.
+    - `subagentTree(agents, rows, sessions, sessionBots)`: each live subagent (`running`, or `live` and not ended, so one waiting on the user stays) nests under the bot whose chat is its `parent_session_id` (any chat the store knows is that bot's, not only the standing one), or under another subagent. A bot's own chat (`standing_bot_id`, or a known bot chat) is never a subagent. Orphans become roots in their own "Other helpers" group. Unknown parents are returned so the service re-reads `bots.list` once. A subagent whose chat the store saw end drops out. Each bot row's `✦ n` counts all its descendants.
+    - `ago(at, now)`: the row's time ("now", "12 min", "3 h", "2 d").
+  - **Services** (`services/bots.ts`):
+    - `useBotRows()` (rows, failed, retry, updatedAt), `useTeamDetail()` (`screens.team`, else `detail`), `usePins(known)`, `useWatchBots(rows)` (watches every bot's chat and loads its first page, so lines are live and rows show the last reply and time), `useBotActivity()` (on the shared clock, through `formatActivity`) and `useSubagentTree()`.
+    - `usePins()` is optimistic with an honest rollback: the query cache holds only what Core said, and the changes being saved sit on top as operations. One `ui.prefs.set` at a time; what changes meanwhile goes next as one list (the latest intent wins). A refusal drops only the unsaved operations, so the pins fall back to Core's latest (another device's change included) and the rest of the prefs are never touched. Nothing is sent before `ui.prefs.get` has answered. A change that changes nothing isn't sent. Try again redoes the refused operations on top of the pins as they are now.
+    - `usePrefetchBot(row)`: a 120 ms hover timer, pointerdown or keyboard focus prefetches the panel and the first history page, only while connected. Leaving before 120 ms cancels it.
+    - `useHireBot(execName)`: one `bots.standing{id:"exec"}` at a time, then re-reads `bots.list` (Core sends no `bots.changed` when it makes the chat) and navigates to `/team/exec/s/<sid>?intent=hire`. `intent` is a new search param (`hire` only). A failure says "Couldn't open {executive}'s chat. Press Hire a bot to try again."
+  - **UI** (`screens/bots/BotsIndex.tsx`) replaces F09's `TeamPage` behind the same Ready gate:
+    - **The faces row** is a `toolbar` (divs, no list items) of pinned faces, 56 px at every size (DESIGN §6.4's 44 px is the Dock's). Each face button is named "Open {name}" with its activity as the description, and carries `aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"`. Roving tabindex (one tab stop): arrows, Home and End move focus; Alt+Arrow moves the pin and a polite live region says "Forge moved to 2 of 3". A mouse drag starts after 4 px (`dragSlop`), a touch drag only after a 350 ms long-press (`dragPress`), so a swipe scrolls the row (`touch-action: pan-x`, `layoutScroll`); the order is kept locally while dragging and saved once on release, only if it changed, and the click that ends a drag never opens the bot. The row fades at an edge with more to scroll to and a vertical wheel scrolls it sideways. Faces show Core's real state (working on a turn, offline grey) and the needs-you glow.
+    - **The chat list** has one row per bot: face 32 (with the glow when it waits), name, ActivityLine (else the bot's last reply), its time (`ago`), a terracotta dot when it needs you, a pin toggle (Lucide `pin`, `aria-pressed`, shown on hover on desktop unless pinned) and the helpers badge (a drawn sparkle and the count, "2 helpers working" for screen readers). The bot that needs you sits right under the executive. In Detailed, subagents nest under their bot as links to `/team/$botId/s/$sessionId` with their elapsed time; Simple keeps only the badge (P.one-chat-per-bot). Orphans get their own "Other helpers" group after the bots. Rows fade in with a stagger on first appearance, move by position only (no squash) and fade out over `exit` (150 ms); only a fade under reduced motion. Up and Down arrows move between rows. Hire a bot is the last row, with a ghost face and "Cindro will suggest one", and moves with the list.
+    - **A refused pin change** is said next to the control it came from (the faces row or that bot's row), in the error colour (not terracotta), with Core's reason and Try again; the control nudges 2 px (MOTION §3.11, which wins over DESIGN §7.3's toast and shake) and keeps focus. Try again puts focus back.
+    - **Empty** (only the executive): the EmptyState card "Only your executive so far" with Hire a bot, under Cindro's row. With two or more bots and no pins, a dashed pin slot holds the hint.
+    - **Errors**: `bots.list` refused → ErrorState with Try again; while loading, a skeleton. Offline with a list already loaded, the list stays (pins disabled) under "Offline · From N min ago · Retry" (the Ready gate's `kept`).
+    - A row opens `/team/$botId`.
+  - **Not in S03** (each with its owner, written into that unit's entry):
+    - The Detailed-only "Pages" list of manifest pages: L08 (M.manifest-custom-pages).
+    - The chat itself, the subagent breadcrumb ("Cindro › Read the logs") on the child route, the shared-element move from a Team face or row to the bot page (MOTION §3.2, DESIGN §7.4 #2 and #3; Team already marks faces with the bot id and rows with `data-row-sid`), and a Detail toggle reachable from Team (the ⋯ menu): S04.
+    - `intent=hire` starting the `bots.propose` card: S06.
+    - `agents.result` for a finished subagent, and the bot page's chat-list column at large widths (F09's deferral): S07.
+    - The 400 ms face peek and the long-press / right-click quick menu on a bot (MOTION §4): S08.
+    - Ctrl 1–5 for the pinned bots (DESIGN §3.5): S10.
+    - Dropping files on a bot face (MOTION §4): N06 (and A07 on Android).
+    - `facePinDock` (44 px) and the Dock's faces row: N01 (Linux) and N02 (Windows "Dock to edge").
+    - The light-mode floor shadow under 32 px row faces (reads as a smudge): F03 follow-up (hide the floor below 40 px).
+    - Rejected: a brain or agent label on subagent rows ("Codex · 2:14"). Core's `agent` is the dispatch label, not the brain, so the row shows only the task title and elapsed time.
+- **Outcome (2026-12-14):**
+  - **Built:**
+    - `screens/bots/{model,BotsIndex,bots.css}.ts(x)` and `services/bots.ts`.
+    - `services/coreQuery.ts`, the shared Core query hook that Home now uses too.
+    - Methods: `bots.list`, `bots.standing`, `bots.panel`, `agents.running`, `agents.dispatch`, `session.history` and `ui.prefs.set`; `ui.prefs.get` now carries `pins`.
+    - The `intent=hire` search param.
+    - Timing tokens `prefetchHover` (120) and `agentsPoll` (5000), and size tokens `facePin`, `facePinDock`, `faceRow` and `faceSub`.
+    - `tests/e2e/rawCore.ts`, shared by the live specs.
+  - **Tests:** model 13, component 16, contract 4 (live jarvisd) and `@live` 1. In the `@live` test, two windows see a subagent dispatched with `brain:"api"` nest under Cindro with `✦ 1`, and a pin made in one window shows in the other through `ui.prefs.changed`. Live run: 5 passed (bots, home and three shell tests).
+  - **Owed:** `facePinDock` (44 px) waits for the Dock layout (N01/N02). Hire's `intent=hire` is read by S06's `bots.propose` card.
+  - **S03 review fixes (2026-12-14):** three reviews (code, plan, UI) found 1 blocker, 35 major and 41 minor issues; all are fixed or deferred to a named unit.
+    - **Fixed:** the hover prefetch reads only the first windowed history page (was the whole log); a specialist's own chat is never shown as a subagent; subagents started from any of a bot's chats nest under it (unknown parents re-read `bots.list`); a waiting subagent stays in the tree; pins rebuilt as server truth plus pending operations (serialized saves, latest intent wins, nothing sent before `ui.prefs.get`, rollback of pins only, Try again redoes the operations, 24-pin cap with a hint, unknown ids pruned); drag keeps its order locally, saves once only if changed, rolls back on refusal and never opens the bot; touch drags only after a long-press, swipes scroll; faces show Core's real state; the needs-you glow (breathing, a still ring under reduced motion) on pinned and row faces; Team watches every bot's chat so lines are live, with the last reply and a time; rows sorted with the bot that needs you under the executive; Simple hides helper lists; subagent rows are links with elapsed time; orphans in their own group; the toolbar is divs with one tab stop, key shortcuts and a live announcement; badge and lists named "helpers"; Team re-renders only for what it shows (memo rows, shallow selectors); `bots.list` errors and loading have states; offline keeps the loaded list; `bots.list` read once (seeded); bot panels not persisted; Hire guarded against double clicks, names the executive, re-reads bots; prefetch on focus and only while connected; motion without squash (`layout="position"`), 150 ms exits, Hire moves with the list, pinned faces animate in and out, a first-appearance stagger; refused pins nudge, say why next to the control and keep focus; hover and press read in both themes; the page sizes to its content so the phone's last row (Hire a bot) clears the floating bars (`shell.css.ts`); invalidation keys typed to zero-argument roots.
+    - **Tests:** model 24, Team component 35, e2e `team.spec.ts` 8 (mouse drag, refused drag, no-op drag, touch swipe, long-press drag, Hire clearance, reduced-motion fade, no squash), visual `team.visual.spec.ts` 10 (dark and light, 412×915 and 1280×800, data, only the executive, a refused pin), contract 4 → 6 (held turns on the mock brain, nesting asserted unconditionally, a specialist's chat; plus a paired-phone case in `device.contract.test.ts`), `@live` 1 → 2 (Detailed, the helpers badge, a specialist case). Tests for the `intent` parser and timing tokens landed in the green commit before; this round's model and Team tests landed red first, the e2e and contract specs with the fixes they check.
+    - **Deferred:** see "Not in S03" above (S04, S06, S07, S08, S10, N06/A07, N01/N02, L08, F03).
 
 **S04 Chat thread**
 - Features: A.chat-sessions (thread), C.chat-sessions, N.chat-sessions, P.one-chat-per-bot, P.copy-button, P.thinking-indicator, P.chat-history-windowed, P.reply-chips, P.simple-detailed (thread), N.clipboard-copy, C.file-offers (card), A.files-workspaces (diff cards).
@@ -349,6 +404,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: rendering for every `ev.kind`; `aside` hidden in Simple; the 12k cap with full Copy; "Thinking… Ns" → "Thought for Ns" from timestamps; history paging (`limit:60`, `before_seq`, `max_field_chars`); Stop shown on reopen with no `final`; `final{cancelled}` → "Stopped"; lossless Simple/Detailed switch keeps the anchor; reply chip → bubble morph sends text; the model chip shows the running model and fallback reason; the TodayStrip only in the executive chat; "Caught up · N new" toast.
 - Live test: e2e `@live`: send → stream → final with the mock brain; reopen a long chat (500 seeded events) under 100 ms from cache; cancel → "Stopped".
 - DoD: virtualized thread, no frame over 16 ms at 2,000 messages. Wire F07's cassette daemon into the Playwright `e2e` layer with a cassette of the app's own connect and one turn (F07 Outcome).
+- From S03 (review): the subagent breadcrumb on the child route `/team/$botId/s/$sessionId` ("Cindro › Read the logs", M.subagent-tree); the shared-element move from a Team face (`face:<botId>`) or row (`row:<sid>`, Team rows carry `data-row-sid`) into the bot page header, with the reduced-motion cross-fade (MOTION §3.2, DESIGN §7.4 #2–#3); the Detail toggle in the ⋯ menu also reachable from Team (`ui.prefs.screens.team`). Each with a test. M.subagent-tree joins this entry's Features for the breadcrumb.
 
 **S05 Composer**
 - Features: A.chat-sessions (send, cancel), P.talk-while-working, P.job-cards-stop (Stop next to Send), A.plan-mode (mode pill), N.coworker-session (mode pill), N.clipboard-image-paste, M.slash-palette-quick-switcher (slash menu), A.skills-commands-review (commands), C.chat-sessions (images, haptics hook).
@@ -365,6 +421,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: registry fallback to NoticeCard; plain-words rendering (no ids or JSON in Simple); scope choices limited to the card's offered scopes; the "If you approve…" preview; Approve → "Waiting for your phone" pill on desktop (`forwarded_to_phone`); recovery PIN (3 tries → locked-until time; `bad_pin`, `locked_out`); `independent_authorization_required` → Set a recovery PIN in place; Deny with note (8000 characters or fewer); stale or answered-elsewhere collapse; `approval.withdrawn`; ghost approval from `action.updated` checking_permissions; ghost question from job `needs_input`; question replay on connect; the first answer wins (`stale`).
 - Live test: e2e `@live`: the mock brain triggers an approval → card → respond with a recovery PIN set via `recovery_pin.set` in the harness → resolved on two clients; a question answered on one client closes on the other.
 - DoD: approvals are never optimistic (a test asserts no state change before `approval.resolved`).
+- From S03 (review): Team's Hire a bot lands on `/team/exec/s/<sid>?intent=hire`; this unit reads `intent=hire` and starts the `bots.propose` card in that chat (A.bots-team), with a test.
 
 **S07 Jobs, status line and Now**
 - Features: A.jobs-workers (cards), P.job-cards-stop, P.activity-status-line (UI), P.coding-workers (card), A.coding-agents (card), C.jobs-questions-coding (jobs), A.schedules-checkins (Coming up).
@@ -373,6 +430,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: the ghost JobCard from a `start_job` tool_call shares the layoutId and becomes real on `job.changed`, with "Didn't start" after 20 s; steps in Detailed; Stop on the card (`jobs.cancel`) vs the status line (`session.cancel`); coding variant (tail ≤3, live / laptop offline chip, permission Allow/Deny via `jobs.respond`); the Now pill amber when needs-you; the ActivityLine timer from the shared clock; the 6 s Done hold.
 - Live test: e2e `@live`: the mock brain's `start_job` → ghost → real job → cancel → "The task was stopped."
 - DoD: the same `selectActivity` output appears in the header, row, rail and pill (one test asserts all four).
+- From S03 (review): `agents.result` for a finished subagent (M.subagent-tree: the child's summary where its row was), and, from F09 via S03, the bot page's chat-list column at large widths (DESIGN §3.1, 280 px). Each with a test.
 
 **S08 Bot panel**
 - Features: P.bot-panel, A.notes, C.action-history, C.mobile-workspace (Files UI), A.files-workspaces (library), A.memory (per-bot list), C.tasks-queue-schedules (Tasks tab), A.bots-team (holds, suggestions), C.memory-skills-agents-notes (library part).
@@ -381,6 +439,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: tabs and the head; suggestions hide (`bots.suggestion.hide`); the computer thumbnail placeholder state (stream in L01); action history states and cancel; the files browser (workspace and mobile roots; paging `after`; upload limits; sha256 verify); notes CRUD optimistic with rollback; queue a task now or later (`task.queue`); a sheet on compact.
 - Live test: e2e `@live`: `notes.put` → `notes.changed` → list updates on a second client; workspace write/read round trip.
 - DoD: every Library list has search and an empty state with an action.
+- From S03 (review): the 400 ms face peek and the long-press / right-click quick menu on a bot face or row (MOTION §4).
 
 **S09 Inbox**
 - Features: P.inbox-capture, A.proactive (Updates), C.routed-notifications (in-app list), P.proactive-chief (chips), A.skills-commands-review (Reviews), M.phone-inbox-messages (UI), A.bots-team (inbox threads).
@@ -397,6 +456,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: the fan-out over `session.search`, `memory.search`, `skills.list`, `task.list`, `notes.list`, manifest pages and settings rows; the honest coverage line; keyboard navigation; `?` shortcut list.
 - Live test: e2e `@live`: seed a chat and a memory → both found.
 - DoD: results appear within 150 ms for local sources, with remote groups streaming in.
+- From S03 (review): Ctrl 1–5 open the first five pinned bots (DESIGN §3.5; pins are `ui.prefs.pins`, Team's `usePins`).
 
 **S11 Onboarding (Stage mode) and setup cards**
 - Features: A.onboarding, P.first-chat-setup, P.setup-card-kinds, P.pick-brain-signin, P.secure-key-cards, P.connector-cards (cards), A.models-signin (sign-in), A.vault-browser-profiles (secure card), A.connectors (cards), N.google-oauth-loopback (UI).
@@ -553,6 +613,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: `ui.manifest.get` page rendering (table, markdown, list, log); invoking only declared verbs (an undeclared verb is refused); refetch on `ui.manifest.changed` and `tui.layout.changed`; custom page add/edit/reorder/remove.
 - Live test: e2e `@live`: `tui.layout.add` → page appears → remove.
 - DoD: unknown page kinds render a NoticeCard with an action.
+- From S03 (review): the Detailed-only "Pages" list of manifest pages on Team (M.manifest-custom-pages).
 
 ### M4 Desktop natives (Rust)
 
@@ -562,6 +623,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: the window-mode state machine (toggle table); reduced-motion parsers (kdeglobals, gsettings output); notify-send argv construction (no shell); XDG autostart file content; reminders: a `notify.event` reminder passes F08's `ReminderDedupe` (128 ids per server fingerprint, persisted), shows one notification, then sends `notify.ack{id}`, and a repeated id shows nothing.
 - Live test: on a wlroots compositor (Sway headless in CI), the Dock creates a layer surface with exclusive zone 540 (checked via `swaymsg -t get_tree`); `--toggle` cycles hidden → docked → hidden; a notification is delivered to a test notification daemon.
 - DoD: X11 or non-wlroots falls back to a normal right-edge window, with a test for the fallback.
+- From S03 (review): the Dock's pinned faces row at `facePinDock` (44 px); check that a window hidden to the tray reports `document.visibilityState = hidden`, so Team's 5 s `agents.running` poll pauses.
 
 **N02 Windows shell integration**
 - Features: N.window-modes-windows, N.single-instance-windows (full), N.global-hotkey (Windows), N.tray-icon, N.desktop-notifications (Windows), N.reduced-motion (Windows), N.autostart-and-launcher (Windows), N.scheduled-reminders (balloons).
@@ -569,6 +631,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: combo parsing and validation (a bare key is refused); the placement persistence debounce; pipe command table; AUMID set at start; tray click mapping; reminders: a `notify.event` reminder passes F08's `ReminderDedupe`, shows one balloon, then sends `notify.ack{id}`, and a repeated id shows nothing.
 - Live test: Windows runner: Win+Space opens Summon (or the fallback when taken); a second launch presents; the toast shows under "Cindro"; the tray tooltip equals `selectActivity`.
 - DoD: `jarvis-launch.vbs` works unchanged (`--present-if-running` exits 1 when not running).
+- From S03 (review): "Dock to edge" shows the pinned faces at `facePinDock` (44 px); the React layout tells the Dock apart from Android compact. Check the hidden-window visibility state as in N01 (WebView2).
 
 **N03 Remote Core client natives**
 - Features: N.remote-core-pairing, N.tailnet-discovery, N.remote-presence-heartbeat, N.local-judge-runner, C.remote-desktop-client-role (native).
@@ -598,6 +661,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: the three-way merge truth table (create/edit/delete on each side, conflicts → `(laptop)` copy, the first sync never deletes, skip rules); path traversal rejection; the OAuth listener (state check, 5-minute expiry, single use); the pem size cap.
 - Live test: `scripts/folder_sync_smoke.py`-style against jarvisd: two-way sync of a temp folder with a conflict; `--sync-once`.
 - DoD: the red team signs off on path handling.
+- From S03 (review): dropping files on a bot face (Team faces row, Dock) hands them to that bot's chat (MOTION §4).
 
 **N07 Helpers: coding provider, stats, clipboard, browser launch**
 - Features: N.coding-provider-local, N.system-stats, N.clipboard-image-paste (native), N.clipboard-copy, N.chrome-extension-guide (native).
@@ -676,6 +740,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: name sanitization; 12 MiB inline vs `file.get`; SAF upload limits (11 MiB); sha256 verify; share intent parsing (text, URL, image, PDF).
 - Live test: emulator: `file.push{name,b64}` from the harness → offer → open; share a URL into Cindro → appears in Captures → sent to the chosen bot.
 - DoD: FileProvider paths are scoped to cache/downloads only.
+- From S03 (review): dropping or sharing files onto a bot face on Android, as N06 does on the desktop.
 
 **A08 Phone setup, phone tools, unlock and identity banner**
 - Features: P.phone-pair-setup (stepper), P.phone-tools, C.desktop-unlock-2fa, C.heartbeat-liveness (caps), C.reconnect-auth (banner), C.config-tools-devices (unpair self), A.desktop-lock (phone side).

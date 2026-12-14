@@ -36,9 +36,12 @@ export const app = style({
 const at = (cls: string) => `${app}[data-size='${cls}'] &`;
 const wide = `${at("expanded")}, ${at("large")}`;
 
+/** Compact: what floats over the page's foot (the Now pill over the ask bar, with their padding). */
+const floatClearance = `calc(${vars.space.s7} + ${vars.size.chip} + ${vars.space.s3} + ${vars.size.control} + ${vars.space.s5} + env(safe-area-inset-bottom))`;
+
 export const column = styleVariants({
   chatList: { flex: "none", borderRight: `${vars.size.hairline} solid ${vars.color.line}`, overflow: "auto" },
-  // flex-start: the page grows with its content, so its bottom padding adds scroll room (S02 UI 5).
+  // flex-start: the page grows with its content and the column scrolls it (S02 UI 5).
   center: {
     flex: "none",
     minWidth: 0,
@@ -47,6 +50,9 @@ export const column = styleVariants({
     justifyContent: "center",
     alignItems: "flex-start",
     selectors: {
+      // The page's last row (Team's Hire a bot) can always scroll clear of the floating bars, and
+      // a focused row is never left under them.
+      [at("compact")]: { paddingBottom: floatClearance, scrollPaddingBottom: floatClearance },
       // Scrolled content slides under the top bar through a short fade (S02 UI 22).
       "&[data-scrolled='true']": {
         maskImage: `linear-gradient(to bottom, transparent, black ${vars.space.s5})`,
@@ -67,14 +73,15 @@ export const page = style({
   width: "100%",
   maxWidth: vars.size.page,
   padding: `${vars.space.s7} ${vars.space.s8} ${vars.space.s9}`,
+  // As tall as what it holds (not stretched to the column), so the column's scroll reaches
+  // past its last row and the bottom padding.
+  alignSelf: "flex-start",
   display: "flex",
   flexDirection: "column",
   gap: vars.space.s3,
   selectors: {
-    // Room under the last section for both floating layers, the Now pill and the ask bar (compact).
-    [at("compact")]: {
-      padding: `${vars.space.s5} ${vars.space.s6} calc(${vars.size.control} + ${vars.size.chip} + ${vars.space.s3} + ${vars.space.s7} + ${vars.space.s5} * 2 + env(safe-area-inset-bottom))`,
-    },
+    // Compact: the room for the floating ask bar is the scroll column's (column.center).
+    [at("compact")]: { padding: `${vars.space.s5} ${vars.space.s6}` },
     // Large windows: a wider page, so the gap to the rail matches the outer margins (S02 UI 20).
     [at("large")]: { maxWidth: vars.size.pageWide },
   },
@@ -106,6 +113,20 @@ export const lede = style({
   fontSize: vars.type.body.size,
   lineHeight: vars.type.body.line,
   textWrap: "pretty",
+});
+
+/** Offline over a kept view: its age and Retry, quiet (Ready `kept`). */
+export const staleNote = style({ display: "flex", alignItems: "center", gap: vars.space.s4, margin: 0, fontSize: vars.type.small.size, color: vars.color.mut });
+
+export const staleRetry = style({
+  border: "none",
+  padding: 0,
+  background: "transparent",
+  color: vars.color.fg,
+  font: "inherit",
+  textDecoration: "underline",
+  cursor: "pointer",
+  selectors: { "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap } },
 });
 
 /** The page's sections, a clear step below the heading. */

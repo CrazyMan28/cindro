@@ -271,7 +271,7 @@ function BotFace({ look, botId, state }: { look: BotLook | undefined; botId: str
         {...(look.body ? { body: look.body } : {})}
         color={look.color ?? tokens.botPalette[0]}
         state={state}
-        size={tokens.size.faceRow}
+        size={tokens.size.faceHomeRow}
         {...(botId ? { botId } : {})}
       />
     </span>

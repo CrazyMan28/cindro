@@ -94,7 +94,7 @@ export const action = style([
   },
 ]);
 
-export const faceSlot = style({ display: "inline-flex", width: vars.size.faceRow, height: vars.size.faceRow });
+export const faceSlot = style({ display: "inline-flex", width: vars.size.faceHomeRow, height: vars.size.faceHomeRow });
 
 export const words = style({ display: "flex", flexDirection: "column", gap: vars.space.s1, minWidth: 0 });
 

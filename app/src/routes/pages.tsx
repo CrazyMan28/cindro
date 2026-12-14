@@ -6,8 +6,10 @@
  */
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { errors, pages, shell } from "../copy/strings";
+import { errors, freshness, pages, shell, ui } from "../copy/strings";
+import { useMinuteNow } from "../services/home";
 import { useReadiness, useRetry } from "../services/services";
+import { fromAgo } from "../query/persist";
 import { useNeedsYou } from "../shell/hooks";
 import * as s from "../shell/shell.css";
 import { useUrlLayer } from "../shell/urlLayer";
@@ -15,7 +17,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { ErrorState } from "../ui/ErrorState";
 import { Skeleton } from "../ui/Skeleton";
 
-function Page({ title, lede, children }: { title: string; lede: string; children?: ReactNode }) {
+export function Page({ title, lede, children }: { title: string; lede: string; children?: ReactNode }) {
   return (
     <div className={s.page}>
       <h1 className={s.h1}>{title}</h1>
@@ -25,14 +27,36 @@ function Page({ title, lede, children }: { title: string; lede: string; children
   );
 }
 
+/** Offline over a view loaded before: kept, with how old it is and Retry (MOTION §5). */
+function OfflineNote({ updatedAt, retry }: { updatedAt: number; retry: () => void }) {
+  const now = useMinuteNow();
+  return (
+    <p className={s.staleNote} role="status">
+      <span>{freshness.offline(fromAgo(updatedAt, now))}</span>
+      <button type="button" className={s.staleRetry} onClick={retry}>{ui.retry}</button>
+    </p>
+  );
+}
+
 /**
- * What Core said, or why there's nothing to say yet (X9). `offline` shows under the alert while
- * Core is away: only what was saved from Core, labelled with its age (Home's Coming up).
+ * What Core said, or why there's nothing to say yet. A page that already holds what Core said
+ * (`kept`) keeps showing it while offline or reconnecting, marked with its age, instead of
+ * throwing it away; its controls that change Core check readiness themselves. `offline` shows
+ * under the alert while Core is away: only what was saved from Core, labelled with its age
+ * (Home's Coming up).
  */
-export function Ready({ children, offline }: { children: ReactNode; offline?: ReactNode }) {
+export function Ready({ children, kept, offline }: { children: ReactNode; kept?: { updatedAt: number } | undefined; offline?: ReactNode }) {
   const readiness = useReadiness();
   const retry = useRetry();
   const navigate = useNavigate();
+  if (kept && (readiness === "offline" || readiness === "loading")) {
+    return (
+      <>
+        {readiness === "offline" && <OfflineNote updatedAt={kept.updatedAt} retry={retry} />}
+        {children}
+      </>
+    );
+  }
   if (readiness === "none") {
     return (
       <ErrorState
@@ -65,20 +89,6 @@ function useBackToToday() {
 function useAskAction(label: string = pages.actions.ask) {
   const ask = useUrlLayer("ask");
   return { label, onClick: () => { ask.open(ask.value ?? ""); } };
-}
-
-function TeamEmpty() {
-  return <EmptyState title={pages.team.empty.title} body={pages.team.empty.body} action={useAskAction()} />;
-}
-
-export function TeamPage() {
-  return (
-    <Page title={pages.team.title} lede={pages.team.lede}>
-      <Ready>
-        <TeamEmpty />
-      </Ready>
-    </Page>
-  );
 }
 
 export function BotPage() {

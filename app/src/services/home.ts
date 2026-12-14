@@ -35,10 +35,14 @@ import { useAppData } from "./services";
 const MAX_DELAY = 2 ** 31 - 1;
 
 const subscribeMinute = (changed: () => void) => sharedMinuteClock().subscribe(changed);
+const subscribeNever = () => () => undefined;
 
-/** Now, re-rendering once a minute on the minute (no animation frames). */
-export function useMinuteNow(): number {
-  const minute = useSyncExternalStore(subscribeMinute, () => Math.floor(sharedMinuteClock().now() / MINUTE_MS), () => 0);
+/**
+ * Now, re-rendering once a minute on the minute (no animation frames). `active` false holds it
+ * (S03: a bot row with no "said N min ago" doesn't tick).
+ */
+export function useMinuteNow(active = true): number {
+  const minute = useSyncExternalStore(active ? subscribeMinute : subscribeNever, () => Math.floor(sharedMinuteClock().now() / MINUTE_MS), () => 0);
   return Math.max(sharedMinuteClock().now(), minute * MINUTE_MS);
 }
 

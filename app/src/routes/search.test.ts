@@ -19,6 +19,11 @@ describe("search params", () => {
     expect(parseSearch({ unlock: "ch_abc", confirm: "1" })).toEqual({ unlock: "ch_abc", confirm: true });
     expect(parseSearch({ confirm: "yes" })).toEqual({});
   });
+
+  it("keeps a known chat intent (S03 Hire a bot) and drops any other", () => {
+    expect(parseSearch({ intent: "hire" })).toEqual({ intent: "hire" });
+    expect(parseSearch({ intent: "delete-everything" })).toEqual({});
+  });
   it("caps the ask text", () => {
     expect(parseSearch({ ask: "x".repeat(5000) }).ask).toHaveLength(500);
   });
