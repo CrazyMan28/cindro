@@ -126,3 +126,53 @@ export function useWaited(since: number, ms: number, waiting: boolean): boolean 
 export function useGhostExpired(since: number, waiting: boolean): boolean {
   return useWaited(since, GHOST_WAIT_MS, waiting);
 }
+
+const ACTIVE_STATES: ReadonlySet<string> = new Set(["queued", "running", "needs_input"]);
+
+/** How many of this chat's jobs are still going. */
+export function useActiveJobs(sid: string | undefined): number {
+  return useAppData((d) => (sid === undefined ? 0 : Object.values(d.jobs).filter((j) => j.session_id === sid && ACTIVE_STATES.has(j.state)).length));
+}
+
+/**
+ * The status line's Stop (S07, DESIGN 10.5.5): `session.cancel` stops the turn and every job of
+ * the chat. It reads "Stopping…" from the press until none of the chat's jobs is left, or Core
+ * refuses (a toast, and Stop again).
+ */
+export function useChatStop(sid: string | undefined): { stop: () => void; stopping: boolean; active: number } {
+  const active = useActiveJobs(sid);
+  const { link } = useServices();
+  const { show } = useToasts();
+  const [pressed, setPressed] = useState(false);
+  if (pressed && active === 0) setPressed(false);
+  const stop = useCallback(() => {
+    if (!link || sid === undefined) return;
+    setPressed(true);
+    link.call("session.cancel", { session_id: sid }).catch(() => {
+      setPressed(false);
+      show(cards.job.stopFailed);
+    });
+  }, [link, sid, show]);
+  return { stop, stopping: pressed, active };
+}
+
+/**
+ * The status line's jump (S07, DESIGN §5): the newest card in the thread whose job is still going,
+ * and whether one of them waits on a permission.
+ */
+export function useLiveCards(items: readonly Item[], bound: ReadonlyMap<string, string>): { newest: string | undefined; waiting: boolean } {
+  const jobs = useAppData((d) => d.jobs);
+  return useMemo(() => {
+    let newest: string | undefined;
+    let waiting = false;
+    for (const i of items) {
+      if (i.type !== "job") continue;
+      const id = bound.get(i.key);
+      const j = id === undefined ? undefined : jobs[id];
+      if (!j || !ACTIVE_STATES.has(j.state)) continue;
+      newest = i.key;
+      if (j.state === "needs_input" && j.permission !== undefined) waiting = true;
+    }
+    return { newest, waiting };
+  }, [items, bound, jobs]);
+}

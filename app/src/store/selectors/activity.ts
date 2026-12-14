@@ -96,6 +96,9 @@ export function selectActivity(st: AppState, botId: string, now: number): Activi
     const heard = turn.lastEventAt ?? now;
     return working("thinking", copy.thinking, heard, turn.turnStartedAt ?? heard, now);
   }
+  // A task the user stopped holds Stopped, even past the bot's own turn that follows (never "Done").
+  const stoppedJob = Object.values(st.jobs).filter((j) => j.state === "cancelled" && mine(j.session_id)).reduce((at, j) => Math.max(at, j.since), -Infinity);
+  if (now - stoppedJob < ms("doneHold")) return STOPPED;
   let ended: { at: number; out: Activity } | undefined;
   for (const s of sessions) {
     if (s.finishedAt !== undefined && (ended === undefined || s.finishedAt > ended.at)) ended = { at: s.finishedAt, out: DONE };

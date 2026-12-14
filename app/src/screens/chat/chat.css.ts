@@ -523,11 +523,50 @@ export const slashDesc = style({ minWidth: 0, overflow: "hidden", textOverflow: 
 export const slashEmpty = style({ margin: 0, padding: vars.space.s4, color: vars.color.mut, fontSize: vars.type.small.size });
 
 /** S07: the status line above the composer; it keeps its height when idle, so nothing jumps. */
-export const statusLine = style({
+export const statusBar = style({
   display: "flex",
   alignItems: "center",
+  gap: vars.space.s3,
   minWidth: 0,
   minHeight: `calc(${vars.type.status.size} * ${vars.type.status.line})`,
   marginBottom: `calc(${vars.space.s4} * -1)`,
   paddingInline: vars.space.s6,
 });
+export const statusLine = style({ display: "flex", alignItems: "center", flex: 1, minWidth: 0 });
+/** The line as a tap target: it goes to the task's card. */
+export const statusJump = style({
+  display: "flex",
+  minWidth: 0,
+  maxWidth: "100%",
+  padding: 0,
+  border: "none",
+  background: "none",
+  color: "inherit",
+  font: "inherit",
+  textAlign: "start",
+  cursor: "pointer",
+  borderRadius: vars.radius.r1,
+  selectors: { "&:hover": { color: vars.color.text }, "&:focus-visible": focus },
+});
+/** Stop for the whole chat, once the turn has ended with tasks still going. */
+export const statusStop = style([
+  press,
+  {
+    flex: "none",
+    minHeight: vars.size.control,
+    padding: `0 ${vars.space.s4}`,
+    border: `${vars.size.hairline} solid ${vars.color.redDim}`,
+    borderRadius: vars.radius.pill,
+    background: "none",
+    color: vars.color.redText,
+    font: "inherit",
+    fontSize: vars.type.button.size,
+    fontWeight: vars.type.button.weight,
+    cursor: "pointer",
+    selectors: {
+      "&:hover": { background: vars.color.redDim },
+      "&:focus-visible": focus,
+      "&:disabled": { opacity: vars.opacity.disabled, cursor: "default" },
+    },
+  },
+]);

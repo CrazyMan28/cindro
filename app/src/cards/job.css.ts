@@ -21,6 +21,9 @@ export const job = style({
     '&[aria-busy="true"]': { borderStyle: "dashed", borderColor: vars.color.line2, boxShadow: "none" },
     '&[data-state="running"], &[data-state="queued"]': { borderColor: vars.color.blueDim },
     '&[data-state="needs_input"]': { borderColor: vars.color.amber },
+    // The status line's jump focuses the card: a ring only for keyboard users.
+    "&:focus": { outline: "none" },
+    "&:focus-visible": { outline: `${vars.size.focus} solid ${vars.color.focus}`, outlineOffset: vars.size.focusGap },
   },
 });
 

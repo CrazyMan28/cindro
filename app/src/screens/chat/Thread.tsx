@@ -45,6 +45,8 @@ export interface ThreadProps {
   onReply: (text: string) => void;
   onSave: (offer: FileOffer) => void;
   caughtUp: { count: number; firstSeq: number | undefined; dismiss: () => void };
+  /** Scroll to this item and focus it (the status line's tap on a task, S07); `n` repeats it. */
+  jumpTo?: { key: string; n: number } | undefined;
 }
 
 /** Within this many pixels of the end counts as "at the bottom" (the thread follows new rows). */
@@ -107,6 +109,25 @@ export function Thread(p: ThreadProps) {
     if (atEnd.current || key === undefined || p.items.length === 0) return;
     v.scrollToIndex(restoreAnchor(p.items, key), { align: "start" });
   }, [firstKey, p.detail, p.items, v]);
+
+  // The status line's tap: bring the task's card into view and give it focus, once per tap.
+  const jump = p.jumpTo;
+  const jumped = useRef(0);
+  useEffect(() => {
+    if (!jump || jump.n === jumped.current) return;
+    jumped.current = jump.n;
+    const at = entries.findIndex((e) => e.key === jump.key);
+    if (at < 0) return;
+    v.scrollToIndex(at, { align: "center" });
+    const focus = () => {
+      const el = scroller.current?.querySelector<HTMLElement>(`[data-item-key="${jump.key}"]`);
+      el?.focus();
+      return el !== null && el !== undefined;
+    };
+    if (focus()) return;
+    const raf = requestAnimationFrame(() => { focus(); });
+    return () => { cancelAnimationFrame(raf); };
+  }, [jump, entries, v]);
 
   const jumpToNew = () => {
     const at = p.items.findIndex((i) => p.caughtUp.firstSeq !== undefined && i.seq >= p.caughtUp.firstSeq);

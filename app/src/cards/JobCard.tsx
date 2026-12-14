@@ -52,6 +52,8 @@ export function JobCard({ item, jobId, detail }: Props) {
     <m.article
       layoutId={`job:${item.key}`}
       className={s.job}
+      data-item-key={item.key}
+      tabIndex={-1}
       aria-label={title || t.task}
       aria-busy={ghost && !didntStart}
       data-state={known ?? (didntStart ? "failed" : "starting")}

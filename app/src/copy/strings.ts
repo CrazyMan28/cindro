@@ -89,6 +89,12 @@ export const wake = {
 export const activity = {
   /** The status line above the composer (S07). */
   statusLine: (bot: string) => `What ${bot} is doing`,
+  /** The status line's Stop: the whole chat's work (`session.cancel`). */
+  stopTasks: (bot: string) => `Stop ${bot}'s tasks`,
+  stop: "Stop",
+  stopping: "Stopping…",
+  /** A tap on the line goes to the task's card. */
+  showTask: "Show the task",
   thinking: "Thinking",
   starting: "Starting",
   /** A working line with the time since the work started: "Reading CI logs · 0:12". */
@@ -552,6 +558,8 @@ export const cards = {
     allow: "Allow",
     deny: "Deny",
     answerFailed: "Couldn't send that answer. Try again.",
+    /** The status line while a permission waits on a card in this chat. */
+    waitingOnCard: "Waiting for your OK above",
   },
   failed: "Couldn't send that. Try again.",
 } as const;
