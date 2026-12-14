@@ -187,7 +187,7 @@ fn manage_link(app: &mut tauri::App<tauri::Wry>) {
 
 /// The app's own commands. Each one is also in `generate_handler!` below, in build.rs's
 /// AppManifest and granted in capabilities/main.json (tests/capabilities.rs keeps them in step).
-pub const APP_COMMANDS: [&str; 16] = [
+pub const APP_COMMANDS: [&str; 18] = [
     "link_connect",
     "link_call",
     "link_close",
