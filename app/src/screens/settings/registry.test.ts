@@ -40,6 +40,11 @@ describe("the Settings registry", () => {
     for (const t of ["you", "connected", "safety"] as const) expect(SETTINGS_ROWS.some((r) => r.tile === t), t).toBe(true);
   });
 
+  it("the rows set on Cindro's page say where they open (P02)", () => {
+    const opens = Object.fromEntries(SETTINGS_ROWS.flatMap((r) => ("opens" in r ? [[r.id, r.opens]] : [])));
+    expect(opens).toEqual({ brain: "brain", team: "team", briefing: "chief", routines: "routines" });
+  });
+
   it("host-only rows are hidden on a client or a phone, and say so once", () => {
     const host = visibleRows("connected", "admin");
     const phone = visibleRows("connected", "phone");

@@ -147,10 +147,52 @@ describe("Ask Cindro instead", () => {
     const { c } = core();
     const { history } = open("/home?sheet=you", c);
     const you = await within(await sheet()).findByRole("region", { name: "You" });
-    fireEvent.click(within(you).getByRole("button", { name: /^Morning briefing/ }));
+    fireEvent.click(within(you).getByRole("button", { name: /^Look over memories/ }));
     await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
     const box = await screen.findByRole("combobox", { name: /Message/ });
-    await waitFor(() => { expect(box).toHaveValue("Help me with Morning briefing: "); });
+    await waitFor(() => { expect(box).toHaveValue("Help me with Look over memories: "); });
+  });
+});
+
+describe("rows that live on Cindro's page (P02)", () => {
+  // Brain, Routines and the briefing are set on Cindro's How it works tab; their rows go there.
+  it.each([
+    ["Brain", "setup:brain", "Brain"],
+    ["Routines", "setup:routines", "Routines"],
+    ["Morning briefing", "setup:chief", "Chief of staff"],
+  ])("%s opens Cindro's How it works with its part focused", async (label, row, part) => {
+    const { c } = core();
+    const { history } = open("/home?sheet=you", c);
+    const you = await within(await sheet()).findByRole("region", { name: "You" });
+    fireEvent.click(within(you).getByRole("button", { name: new RegExp(`^${label}`) }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
+    expect(new URLSearchParams(history.location.search).get("row")).toBe(row);
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
+    expect(await screen.findByRole("tab", { name: "How it works" })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => { expect(screen.getByRole("region", { name: part })).toHaveFocus(); });
+  });
+
+  it("search reaches them too: a hit opens You with the row focused, and the row goes there", async () => {
+    const { c } = core();
+    const { history } = open("/home?sheet=safety", c);
+    const d = await sheet();
+    fireEvent.change(within(d).getByRole("searchbox", { name: "Search settings" }), { target: { value: "routine" } });
+    fireEvent.click(await within(d).findByRole("button", { name: /^Routines/ }));
+    const you = await within(d).findByRole("region", { name: "You" });
+    const rowButton = within(you).getByRole("button", { name: /^Routines/ });
+    await waitFor(() => { expect(rowButton).toHaveFocus(); });
+    fireEvent.click(rowButton);
+    await waitFor(() => { expect(screen.getByRole("region", { name: "Routines" })).toHaveFocus(); });
+    expect(history.location.pathname).toBe("/team/exec");
+  });
+
+  it("Team opens the team page", async () => {
+    const { c } = core();
+    const { history } = open("/home?sheet=you", c);
+    const you = await within(await sheet()).findByRole("region", { name: "You" });
+    fireEvent.click(within(you).getByRole("button", { name: /^Team/ }));
+    await waitFor(() => { expect(history.location.pathname).toBe("/team"); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Cindro" })).toBeNull(); });
   });
 });
 
