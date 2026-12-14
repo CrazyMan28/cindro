@@ -6,6 +6,9 @@
  * checks, events and diagnostics. A transport only moves one request and its reply.
  */
 import { CoreError, OfflineError, ShapeError, TimeoutError, toCoreError, type CopyOpts, type LinkRole } from "../contractA/errors";
+import { memoryStore, type OutboxItem, type OutboxMessage, type OutboxStore } from "../outbox";
+import type { SeqMap } from "../resume";
+import { LocalResume, offlineSecure, type SendOutcome } from "./localResume";
 import type { Capabilities } from "../contractC/capabilities";
 import type { TierGate } from "../contractC/tierGate";
 import "../contractA/methods";
@@ -13,7 +16,7 @@ import { methodDef, methodMeta, type MethodName, type ParamsOf, type ResultOf } 
 import { newRequestId } from "../requestId";
 import { timeoutFor } from "../timeouts";
 
-export type { LinkRole };
+export type { LinkRole, OutboxItem, OutboxMessage, OutboxStore, SendOutcome };
 
 export type LinkState = "idle" | "connecting" | "connected" | "offline" | "no_token" | "blocked";
 export const LINK_STATES: readonly LinkState[] = ["idle", "connecting", "connected", "offline", "no_token", "blocked"];
@@ -21,6 +24,8 @@ export const LINK_STATES: readonly LinkState[] = ["idle", "connecting", "connect
 export interface CoreEvent {
   event: string;
   data: unknown;
+  /** Set on events re-emitted from events.since (the global event log's position). */
+  gseq?: number;
 }
 
 export type Diagnostic =
@@ -71,6 +76,26 @@ export interface CoreLink {
   onDiagnostic(fn: (d: Diagnostic) => void): () => void;
   /** Delays between in_progress retries; one more attempt than delays. */
   setRetryDelays(ms: readonly number[]): void;
+  /**
+   * F06 (ARCHITECTURE 4.4): one caller's share of the watched sessions. Core is subscribed to
+   * the union of every share; `seen` seeds the resume cursor from a loaded session.history.
+   */
+  watchSessions(ids: readonly string[], seen?: SeqMap): () => void;
+  /**
+   * session.send through the outbox: `sent` when Core took it, `queued` when it waits for the
+   * next connect. Rejects with Core's CoreError when Core refuses it for good; the item then
+   * waits as failed until retrySend or discardSend. `secure` is never queued (offline_secure).
+   */
+  send(msg: OutboxMessage, opts?: { secure?: boolean }): Promise<SendOutcome>;
+  outbox(): readonly OutboxItem[];
+  onOutbox(fn: (items: readonly OutboxItem[]) => void): () => void;
+  retrySend(requestId: string): Promise<void>;
+  discardSend(requestId: string): void;
+}
+
+export interface LinkOpts {
+  /** Where the outbox and resume cursor are kept. Defaults to memory. */
+  outbox?: OutboxStore;
 }
 
 /** 250 ms doubling to 2 s: five attempts in all (FEATURES X4). */
@@ -117,6 +142,21 @@ export abstract class BaseLink implements CoreLink {
   private retryDelays: readonly number[] = IN_PROGRESS_DELAYS;
   private retryAt: number | undefined;
   private attempts = 0;
+  private watchers = 0;
+  /** The TS outbox and resume steps; null where they run elsewhere (TauriLink: in Rust). */
+  protected readonly local: LocalResume | null;
+
+  constructor(opts: LinkOpts | null = {}) {
+    this.local =
+      opts === null
+        ? null
+        : new LocalResume(opts.outbox ?? memoryStore(), {
+            call: (method, params, o) => this.callRaw(method, params, o),
+            emit: (e) => { this.eventFns.emit(e); },
+            connected: () => this.current === "connected",
+            role: () => this.role,
+          });
+  }
 
   get state(): LinkState {
     return this.current;
@@ -156,11 +196,17 @@ export abstract class BaseLink implements CoreLink {
 
   protected setState(s: LinkState) {
     if (s === this.current) return;
+    const was = this.current;
     this.current = s;
+    if (was === "connected") this.local?.disconnected();
+    if (s === "idle") this.local?.stop();
     this.states.emit(s);
+    if (s === "connected" && this.current === "connected") this.local?.connected();
   }
+  /** An event from Core; with the TS resume steps a duplicate session.event is dropped here. */
   protected emitEvent(e: CoreEvent) {
-    this.eventFns.emit(e);
+    const out = this.local ? this.local.incoming(e) : e;
+    if (out) this.eventFns.emit(out);
   }
   protected diagnose(d: Diagnostic) {
     this.diagFns.emit(d);
@@ -177,6 +223,32 @@ export abstract class BaseLink implements CoreLink {
   }
   setRetryDelays(ms: readonly number[]) {
     this.retryDelays = [...ms];
+  }
+
+  watchSessions(ids: readonly string[], seen?: SeqMap): () => void {
+    const local = this.needLocal();
+    const holder = `watch-${String(++this.watchers)}`;
+    local.watch(holder, ids, seen);
+    return () => { local.drop(holder); };
+  }
+  send(msg: OutboxMessage, opts: { secure?: boolean } = {}): Promise<SendOutcome> {
+    return this.needLocal().send(msg, opts.secure === true);
+  }
+  outbox(): readonly OutboxItem[] {
+    return this.needLocal().box.items();
+  }
+  onOutbox(fn: (items: readonly OutboxItem[]) => void): () => void {
+    return this.needLocal().box.onChange(fn);
+  }
+  retrySend(requestId: string): Promise<void> {
+    return this.needLocal().retry(requestId);
+  }
+  discardSend(requestId: string): void {
+    this.needLocal().discard(requestId);
+  }
+  private needLocal(): LocalResume {
+    if (!this.local) throw new Error("this link keeps its outbox elsewhere and must override the F06 methods");
+    return this.local;
   }
 
   events(): AsyncIterable<CoreEvent> {
@@ -232,6 +304,8 @@ export abstract class BaseLink implements CoreLink {
     if (opts.requestId !== undefined && opts.requestId.length > REQUEST_ID_MAX) {
       throw new CoreError("bad_request", `request_id is longer than ${String(REQUEST_ID_MAX)} characters`);
     }
+    // A secure call is never queued or held for later (ARCHITECTURE 4.4).
+    if (opts.secure && this.current !== "connected") throw offlineSecure(this.role);
     const gate = this.role === "admin" ? null : this.gate;
     if (gate) {
       // Never ask for a fingerprint for a call that cannot be sent.

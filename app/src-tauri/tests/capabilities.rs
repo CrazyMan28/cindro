@@ -10,10 +10,15 @@ use std::path::Path;
 use cindro_sidebar_lib::APP_COMMANDS;
 use serde_json::Value;
 
-const COMMANDS: [&str; 9] = [
+const COMMANDS: [&str; 14] = [
     "link_connect",
     "link_call",
     "link_close",
+    "link_send",
+    "link_watch",
+    "link_outbox",
+    "link_outbox_retry",
+    "link_outbox_discard",
     "device_pair",
     "device_connect",
     "device_call",
@@ -102,7 +107,8 @@ fn every_list_of_app_commands_agrees() {
 }
 
 /// Every command `generate_handler!` registers is declared in build.rs and granted to the main
-/// window, and nothing else is: the three lists cannot drift apart (F05 adds device commands).
+/// window, and nothing else is: the three lists cannot drift apart (F05 adds device commands, F06
+/// the outbox ones).
 #[test]
 fn handler_build_manifest_and_capability_list_the_same_commands() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -145,6 +151,9 @@ fn handler_build_manifest_and_capability_list_the_same_commands() {
 
     assert_eq!(handled, declared, "generate_handler! vs build.rs");
     assert_eq!(declared, granted, "build.rs vs capabilities/main.json");
+    let mut consts: Vec<String> = APP_COMMANDS.iter().map(|s| s.to_string()).collect();
+    consts.sort();
+    assert_eq!(consts, handled, "the COMMANDS consts");
     for c in cindro_sidebar_lib::link::tauri_cmds::COMMANDS
         .iter()
         .chain(cindro_sidebar_lib::link::device_cmds::COMMANDS.iter())
@@ -156,6 +165,12 @@ fn handler_build_manifest_and_capability_list_the_same_commands() {
         "device_connect",
         "device_call",
         "device_close",
+        // F06: the outbox and the window's watched sessions.
+        "link_send",
+        "link_watch",
+        "link_outbox",
+        "link_outbox_retry",
+        "link_outbox_discard",
     ] {
         assert!(handled.iter().any(|h| h == c), "{c} is registered");
     }

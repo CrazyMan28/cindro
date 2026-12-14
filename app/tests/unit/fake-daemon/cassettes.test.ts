@@ -186,7 +186,7 @@ describe("recorder secrets", () => {
 });
 
 describe("cassette daemon", () => {
-  it("replays a cassette byte-for-byte to WsLink", async () => {
+  it("replays a cassette to WsLink: Core's frames as recorded, replies re-addressed to the client's ids", async () => {
     const core = await fakeCore();
     const rec = keep(await startRecorder({ upstream: core.url, token: REAL }));
     const live = await session(rec.url);
@@ -281,6 +281,23 @@ describe("cassette daemon", () => {
     ws.send(JSON.stringify({ v: 1, id: 1, method: "session.delete", params: {} }));
     expect(await closed).toBe(1011);
     expect(replay.mismatches()[0]).toMatch(/session\.delete/);
+  });
+});
+
+describe("cassette daemon stalls", () => {
+  it("fails loudly when a reply waits on a request that never comes: the blocking frame is reported and the socket closed with 1011", async () => {
+    const req = (id: number, method: string) => ({ dir: "send" as const, text: JSON.stringify({ v: 1, id, method, params: {} }) });
+    const res = (id: number) => ({ dir: "recv" as const, text: JSON.stringify({ v: 1, id, ok: true, result: {} }) });
+    const cassette: Cassette = { version: 1, name: "stall", frames: [req(1, "ping"), res(1), req(2, "ui.prefs.get"), res(2), req(3, "approval.list"), res(3)] };
+    const replay = keep(await startCassetteDaemon(cassette, { stallMs: 100 }));
+    const ws = new WebSocket(`${replay.url}?token=x`);
+    await new Promise((r) => ws.once("open", r));
+    const closed = new Promise<number>((r) => ws.once("close", (code) => { r(code); }));
+    // approval.list is in the cassette, but its reply waits behind ui.prefs.get, which never comes.
+    ws.send(JSON.stringify({ v: 1, id: 7, method: "ping", params: {} }));
+    ws.send(JSON.stringify({ v: 1, id: 8, method: "approval.list", params: {} }));
+    expect(await closed).toBe(1011);
+    expect(replay.mismatches().join("\n")).toMatch(/stalled.*ui\.prefs\.get/);
   });
 });
 

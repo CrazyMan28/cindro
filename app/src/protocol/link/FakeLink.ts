@@ -5,7 +5,7 @@
  */
 import { controlBackoff } from "../backoff";
 import { CoreError, OfflineError, toCoreError } from "../contractA/errors";
-import { BaseLink, type CoreEvent, type Params } from "./CoreLink";
+import { BaseLink, type CoreEvent, type LinkOpts, type Params } from "./CoreLink";
 
 export type Reply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
 type Answer = unknown;
@@ -91,8 +91,11 @@ export class FakeLink extends BaseLink {
   private readonly pending = new Set<(e: Error) => void>();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly core: FakeCore) {
-    super();
+  constructor(
+    private readonly core: FakeCore,
+    opts: LinkOpts = {},
+  ) {
+    super(opts);
   }
 
   connect(): Promise<void> {

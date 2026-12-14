@@ -4,10 +4,14 @@
  * Each connection starts over: the k-th connection plays the k-th recorded one (the last one
  * again once they run out). A frame the client sends is matched by its method and params,
  * ignoring its `id` and `params.request_id`, against the recorded calls not yet played (one
- * queue per method and params, so calls may come in any order). Core's frames that followed
- * the recorded call are sent back, with a reply's id set to the client's own; a client that
- * sends the same frames as the recording gets them byte for byte. A frame the cassette has no
- * call left for is closed with 1011 and reported, never answered with made-up data.
+ * queue per method and params, so calls may come in another order: F06's resume runs beside
+ * the caller's calls). Core's frames go out in recorded order, each once the call it belongs to
+ * has come, a reply with its id set to the client's own; a client that sends the same frames as
+ * the recording gets them byte for byte. Calls recorded before the client's first are not
+ * waited for. A recorded call the client skips between calls it made is a gap: Core's frames
+ * wait for it, and if it does not come within `stallMs` the connection is reported and closed
+ * with 1011 (F06). So is a frame the cassette has no call left for: it is never answered with
+ * made-up data.
  *
  * CLI (for e2e and manual runs): bun tests/fake-daemon/server.ts --cassette <name.json> [--port N]
  */
@@ -20,6 +24,12 @@ export interface CassetteDaemon {
   url: string;
   mismatches(): string[];
   close(): Promise<void>;
+}
+
+export interface CassetteDaemonOpts {
+  port?: number;
+  /** How long Core's next recorded frame may wait on a call that has not come. */
+  stallMs?: number;
 }
 
 type Parsed = Record<string, unknown> & { id?: unknown; method?: unknown; params?: unknown };
@@ -45,46 +55,59 @@ function keyOf(text: string): string {
 /** A reply (not an event): it carries the id of the call it answers. */
 const replyId = (f: Parsed | undefined) => (f && f.method === undefined && f.id !== undefined && f.id !== null ? JSON.stringify(f.id) : undefined);
 
-interface Call {
-  /** The recorded call's id, as JSON. */
-  id: string;
-  /** Core's frames that followed it, up to the next call. */
-  after: Frame[];
+/** One frame of a recorded connection. */
+interface Step {
+  frame: Frame;
+  /** A call: its key (what has to match). */
+  key?: string;
+  /**
+   * Core's frame: the index of the call it belongs to (a reply: the call it answers; an event:
+   * the call before it), or -1 for what Core sent before any call.
+   */
+  trigger: number;
+  /** Core's frame: a reply (re-addressed to the client's id). */
+  reply: boolean;
 }
 
 interface Script {
-  /** Core's frames before the first call (sent on connect). */
-  greeting: Frame[];
-  calls: Map<string, Call[]>;
+  steps: Step[];
+  /** By key: the indexes of the recorded calls of that shape, in order. */
+  calls: Map<string, number[]>;
 }
 
 function scripts(cassette: Cassette): Script[] {
   const byConn = new Map<number, Frame[]>();
   for (const f of cassette.frames) byConn.set(f.conn ?? 0, [...(byConn.get(f.conn ?? 0) ?? []), f]);
   return [...byConn.keys()].sort((a, b) => a - b).map((conn) => {
-    const greeting: Frame[] = [];
-    const calls = new Map<string, Call[]>();
-    let current: Call | undefined;
-    for (const f of byConn.get(conn) ?? []) {
-      if (f.dir === "send") {
-        current = { id: JSON.stringify(parse(f.text)?.id ?? null), after: [] };
-        const k = keyOf(f.text);
-        calls.set(k, [...(calls.get(k) ?? []), current]);
-      } else if (current) {
-        current.after.push(f);
-      } else {
-        greeting.push(f);
+    const steps: Step[] = [];
+    const calls = new Map<string, number[]>();
+    /** Recorded call id (as JSON) → the index of its latest call. */
+    const byId = new Map<string, number>();
+    let last = -1;
+    (byConn.get(conn) ?? []).forEach((frame, index) => {
+      const parsed = parse(frame.text);
+      if (frame.dir === "send") {
+        const key = keyOf(frame.text);
+        calls.set(key, [...(calls.get(key) ?? []), index]);
+        byId.set(JSON.stringify(parsed?.id ?? null), index);
+        last = index;
+        steps.push({ frame, key, trigger: index, reply: false });
+        return;
       }
-    }
-    return { greeting, calls };
+      const rid = replyId(parsed);
+      const answers = rid === undefined ? undefined : byId.get(rid);
+      steps.push({ frame, trigger: answers ?? last, reply: answers !== undefined });
+    });
+    return { steps, calls };
   });
 }
 
-export async function startCassetteDaemon(cassette: Cassette, opts: { port?: number } = {}): Promise<CassetteDaemon> {
+export async function startCassetteDaemon(cassette: Cassette, opts: CassetteDaemonOpts = {}): Promise<CassetteDaemon> {
   const mismatches: string[] = [];
   const wss = new WebSocketServer({ host: "127.0.0.1", port: opts.port ?? 0 });
   await new Promise<void>((r) => wss.once("listening", () => { r(); }));
   const recorded = scripts(cassette);
+  const stallMs = opts.stallMs ?? 2000;
   let conns = 0;
 
   wss.on("connection", (ws, req) => {
@@ -93,44 +116,74 @@ export async function startCassetteDaemon(cassette: Cassette, opts: { port?: num
       return;
     }
     const conn = conns++;
-    const script = recorded[Math.min(conn, recorded.length - 1)] ?? { greeting: [], calls: new Map<string, Call[]>() };
+    const script = recorded[Math.min(conn, recorded.length - 1)] ?? { steps: [], calls: new Map<string, number[]>() };
+    const { steps } = script;
     const queues = new Map([...script.calls].map(([k, v]) => [k, [...v]]));
-    /** Recorded call id → the client's id for it. */
-    const ids = new Map<string, unknown>();
-    /** Replies to calls the client has not made yet (calls that came in another order). */
-    const held = new Map<string, Frame[]>();
+    /** Recorded call index → the client's frame for it. */
+    const made = new Map<number, Parsed | undefined>();
+    /** Core's frames already sent (by index). */
+    const sent = new Set<number>();
     const redactor = new Redactor();
 
-    const send = (f: Frame) => {
+    const send = (s: Step) => {
       if (ws.readyState !== WebSocket.OPEN) return;
-      const parsed = parse(f.text);
-      const rid = replyId(parsed);
-      if (rid === undefined || !parsed) {
-        ws.send(f.text);
+      const parsed = s.reply ? parse(s.frame.text) : undefined;
+      if (!parsed) {
+        ws.send(s.frame.text);
         return;
       }
-      if (!ids.has(rid)) {
-        held.set(rid, [...(held.get(rid) ?? []), f]);
-        return;
-      }
-      const theirs = ids.get(rid);
-      ws.send(JSON.stringify(theirs) === rid ? f.text : JSON.stringify({ ...parsed, id: theirs }));
+      const theirs = made.get(s.trigger)?.id ?? null;
+      ws.send(JSON.stringify(theirs) === JSON.stringify(parsed.id) ? s.frame.text : JSON.stringify({ ...parsed, id: theirs }));
     };
-    for (const f of script.greeting) send(f);
+
+    let stall: ReturnType<typeof setTimeout> | undefined;
+    ws.on("close", () => { clearTimeout(stall); });
+
+    /**
+     * Sends Core's frames in recorded order, each once the call it belongs to has come. A frame
+     * whose call was recorded before the client's first one is not waited for (the client skips
+     * it); one whose call has not come yet holds back the frames after it. When that call lies
+     * between calls the client has made (a gap) and does not come within stallMs, it is reported.
+     */
+    const play = () => {
+      const indexes = [...made.keys()];
+      const lo = Math.min(...indexes);
+      const hi = Math.max(...indexes);
+      let blocker: number | undefined;
+      for (let n = 0; n < steps.length; n++) {
+        const s = steps[n];
+        if (!s || s.frame.dir === "send" || sent.has(n)) continue;
+        if (s.trigger === -1 || made.has(s.trigger)) {
+          sent.add(n);
+          send(s);
+          continue;
+        }
+        if (s.trigger < lo) continue;
+        blocker = s.trigger;
+        break;
+      }
+      clearTimeout(stall);
+      stall = undefined;
+      if (blocker === undefined || blocker > hi) return;
+      const gap = blocker;
+      stall = setTimeout(() => {
+        if (made.has(gap) || ws.readyState !== WebSocket.OPEN) return;
+        mismatches.push(`connection ${String(conn)}: stalled at frame ${String(gap)}: waiting for ${(steps[gap]?.frame.text ?? "").slice(0, 200)}`);
+        ws.close(1011, "cassette stalled");
+      }, stallMs);
+    };
+    play();
 
     ws.on("message", (raw) => {
       const got = rawText(raw);
-      const k = keyOf(redactor.frame(got, conn));
-      const call = queues.get(k)?.shift();
-      if (!call) {
+      const at = queues.get(keyOf(redactor.frame(got, conn)))?.shift();
+      if (at === undefined) {
         mismatches.push(`connection ${String(conn)}: no recorded call left for ${got.slice(0, 200)}`);
         ws.close(1011, "not in the cassette");
         return;
       }
-      ids.set(call.id, parse(got)?.id ?? null);
-      for (const f of held.get(call.id) ?? []) send(f);
-      held.delete(call.id);
-      for (const f of call.after) send(f);
+      made.set(at, parse(got));
+      play();
     });
   });
 

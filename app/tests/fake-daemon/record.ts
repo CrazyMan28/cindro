@@ -5,8 +5,10 @@
  *   JARVISD=…/build/daemon/jarvisd bun tests/fake-daemon/record.ts [name] [--out <dir>]
  *
  * A raw socket, not WsLink, so the frames are exactly what Contract A carries and the script
- * runs under plain bun. Nothing is written unless the whole turn was recorded: an error reply,
- * a call with no answer (CINDRO_RECORD_CALL_MS, default 15 s) or a turn that never reaches
+ * runs under plain bun. It makes the calls WsLink makes on connect (F06's resume), in its order,
+ * and watches the chat's session as the app does.
+ * Nothing is written unless the whole turn was recorded: an error reply (but to the resume's
+ * session.subscribe or events.since, which the link also lets fail), a call with no answer (CINDRO_RECORD_CALL_MS, default 15 s) or a turn that never reaches
  * `final` (CINDRO_RECORD_FINAL_MS, default 30 s) fails the recording and exits 1.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -84,9 +86,18 @@ export async function recordApiChatTurn(name: string): Promise<Cassette> {
     rec = await startRecorder({ upstream: d.url, token: d.adminToken });
     const { ws, call } = await client(rec.url, callMs);
     await call("ping");
-    const standing = await call("bots.standing", { id: "exec" });
+    // What every link does on connect (F06, ARCHITECTURE 4.4), in WsLink's order: subscribe at
+    // once, the caller's first call right behind it, events.since when the subscribe answers.
+    // Like the link, a Core without them (an error reply) still gets the rest of the turn.
+    const resume = call("session.subscribe", { session_ids: [], mode: "replace", since_seq: {} })
+      .catch(() => undefined)
+      .then(() => call("events.since", { gseq: 0, limit: 1 }).catch(() => undefined));
+    const [standing] = await Promise.all([call("bots.standing", { id: "exec" }), resume]);
     const sid = standing.session_id;
     if (typeof sid !== "string" || !sid) throw new Error(`bots.standing gave no session_id: ${JSON.stringify(standing)}`);
+    // The chat watches its session (CoreLink.watchSessions), so Core streams the turn's
+    // session.events to this connection (F06: only watched sessions' events are pushed).
+    await call("session.subscribe", { session_ids: [sid], mode: "replace", since_seq: {} }).catch(() => undefined);
     await call("session.switch_brain", { session_id: sid, brain: "api", model: MOCK_MODEL });
     await call("session.send", { session_id: sid, text: "CASSETTE_HELLO, say hi" });
     const end = Date.now() + finalMs;

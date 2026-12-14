@@ -155,3 +155,18 @@ describe("mock brain", () => {
     }
   });
 });
+
+describe("mock brain pacing (F06)", () => {
+  it("a step with delayMs spreads its chunks out, so a test can cut a turn mid-stream", async () => {
+    const { startMockBrain } = await import("../../contract/harness/mockBrain");
+    const brain = await startMockBrain([{ say: "one two three four five six", delayMs: 40 }]);
+    try {
+      const t0 = Date.now();
+      const res = await fetch(`${brain.baseUrl}/chat/completions`, { method: "POST", body: JSON.stringify({ messages: [] }) });
+      await res.text();
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(4 * 40);
+    } finally {
+      await brain.close();
+    }
+  });
+});

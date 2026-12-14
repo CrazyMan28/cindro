@@ -55,6 +55,7 @@ const ACTIONS: Record<keyof typeof words, FixAction> = {
   emergency_stop: "emergency.resume",
   timeout: "retry",
   offline: "retry",
+  offline_secure: "retry",
   unknown: "retry",
 };
 

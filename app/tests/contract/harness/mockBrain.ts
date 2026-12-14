@@ -39,6 +39,8 @@ export interface MockStep {
   say?: string;
   /** Tool calls to stream (after the words). */
   call?: ToolCall[];
+  /** Waits this long before each streamed piece, so a test can cut a turn mid-stream (F06). */
+  delayMs?: number;
 }
 
 export interface MockBrain {
@@ -94,10 +96,19 @@ const chunk = (delta: Record<string, unknown>, finish: string | null) =>
 /** The tool calls of a step, each with an id unique within its brain. */
 const withIds = (calls: ToolCall[], nextId: () => string) => calls.map((c) => ({ ...c, id: nextId(), args: JSON.stringify(c.args) }));
 
-function stream(res: ServerResponse, step: MockStep | undefined, nextId: () => string) {
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function stream(res: ServerResponse, step: MockStep | undefined, nextId: () => string) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
   const say = step?.say ?? "";
-  if (say) for (const p of pieces(say, 6)) res.write(chunk({ role: "assistant", content: p }, null));
+  const delay = step?.delayMs ?? 0;
+  if (say) {
+    for (const p of pieces(say, 6)) {
+      if (delay > 0) await pause(delay);
+      if (res.destroyed) return;
+      res.write(chunk({ role: "assistant", content: p }, null));
+    }
+  }
   const calls = withIds(step?.call ?? [], nextId);
   calls.forEach((c, index) => {
     const half = Math.ceil(c.args.length / 2);
@@ -164,7 +175,8 @@ export async function startMockBrain(steps: MockStep[]): Promise<MockBrain> {
         errors.push(e instanceof Error ? e : new Error(String(e)));
       }
       const play = matches ? script.shift() : undefined;
-      (body.stream === false ? whole : stream)(res, play, nextId);
+      if (body.stream === false) whole(res, play, nextId);
+      else await stream(res, play, nextId);
       if (!script.length || errors.length) wake();
     })().catch((e: unknown) => {
       errors.push(e instanceof Error ? e : new Error(String(e)));

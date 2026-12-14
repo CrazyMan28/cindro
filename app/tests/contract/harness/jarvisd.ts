@@ -106,8 +106,20 @@ export interface Jarvisd {
   adminToken: string;
   engineToken: string;
   home: string;
-  pid: number;
+  /** The running daemon's pid (a new one after restart()). */
+  readonly pid: number;
   log(): string;
+  /**
+   * Kills Core and its process group at once (as a crash would) and keeps its HOME, ports and
+   * keys (F06). Resolves once it has exited and its control port is free.
+   */
+  kill(): Promise<void>;
+  /**
+   * Starts the same Core again (same binary, env, inert PATH, HOME, ports and keys) in a new
+   * process group, once it listens and answers our ping. A restart that fails throws with the
+   * log and keeps HOME for the post-mortem; stop() still removes it.
+   */
+  restart(): Promise<void>;
   /**
    * Ends the daemon and its children and removes HOME. With `failed`, first prints the log's
    * tail and keeps a copy in `logDir` (CI uploads app/test-results); returns the copy's path.
@@ -196,9 +208,9 @@ function hookRunnerExit() {
   }
 }
 
-/** The spawned daemon: its process group, exit state and log. */
-function spawnDaemon(bin: string, env: NodeJS.ProcessEnv, logPath: string) {
-  const out = openSync(logPath, "w");
+/** The spawned daemon: its process group, exit state and log ("a" appends, so a restart keeps both runs). */
+function spawnDaemon(bin: string, env: NodeJS.ProcessEnv, logPath: string, flags: "w" | "a" = "w") {
+  const out = openSync(logPath, flags);
   let proc: ChildProcess;
   try {
     // detached: its own process group, so stop() can end Core and every child it started.
@@ -290,7 +302,8 @@ async function startOnce(bin: string, opts: JarvisdOpts): Promise<Jarvisd> {
   const readLog = () => (existsSync(logPath) ? readFileSync(logPath, "utf8") : "");
   const removeHome = () => { rmSync(home, { recursive: true, force: true, maxRetries: 5 }); };
   hookRunnerExit();
-  const d = spawnDaemon(bin, env, logPath);
+  /** The current run; restart() replaces it. */
+  let d = spawnDaemon(bin, env, logPath);
   const entry: LiveDaemon = {
     killNow: () => {
       d.signal("SIGKILL");
@@ -323,16 +336,40 @@ async function startOnce(bin: string, opts: JarvisdOpts): Promise<Jarvisd> {
   }
   if (!existsSync(adminPath) || !existsSync(enginePath)) await fail(`jarvisd did not write its control keys within ${limit}`);
   const adminToken = readFileSync(adminPath, "utf8").trim();
-  // The keys are written before the control socket listens.
-  for (let i = 0; i < polls && !(await listening(controlPort)); i++) {
-    if (d.exited()) await died();
-    await sleep(HARNESS.poll_ms);
-  }
-  if (!(await listening(controlPort))) await fail(`jarvisd did not listen on ${String(controlPort)} within ${limit}`);
-  if (!(await answersOurPing(url, adminToken, HARNESS.startup_limit_ms / 4))) {
-    if (d.exited()) await died();
-    await fail(`the listener on ${String(controlPort)} is not the jarvisd we started (it did not answer our ping)`, true);
-  }
+  /** The keys are written before the control socket listens; then it must answer our ping. */
+  const untilServing = async (failWith: (why: string, portTaken?: boolean) => Promise<never>, dead: () => Promise<never>) => {
+    for (let i = 0; i < polls && !(await listening(controlPort)); i++) {
+      if (d.exited()) await dead();
+      await sleep(HARNESS.poll_ms);
+    }
+    if (!(await listening(controlPort))) await failWith(`jarvisd did not listen on ${String(controlPort)} within ${limit}`);
+    if (!(await answersOurPing(url, adminToken, HARNESS.startup_limit_ms / 4))) {
+      if (d.exited()) await dead();
+      await failWith(`the listener on ${String(controlPort)} is not the jarvisd we started (it did not answer our ping)`, true);
+    }
+  };
+  await untilServing(fail, died);
+
+  const kill = async () => {
+    d.signal("SIGKILL");
+    await d.waitExit(HARNESS.startup_limit_ms);
+    if (!d.exited()) throw new Error(`jarvisd (pid ${String(d.pid)}) did not exit after SIGKILL`);
+    // Until the port is free, a restart could not bind it.
+    for (let i = 0; i < polls && (await listening(controlPort)); i++) await sleep(HARNESS.poll_ms);
+  };
+  /** A failed restart: ends what it started, throws with the log, keeps HOME (and the live entry, so stop() cleans up). */
+  const failRestart = async (why: string): Promise<never> => {
+    await d.end();
+    throw new Error(`jarvisd did not come back: ${why}:\n${readLog().slice(-4000)}`);
+  };
+  const restart = async () => {
+    await kill();
+    d = spawnDaemon(bin, env, logPath, "a");
+    await untilServing(failRestart, async () => {
+      await sleep(HARNESS.poll_ms); // let its last output reach the log
+      return failRestart(d.why());
+    });
+  };
   const logDir = opts.logDir ?? DEFAULT_LOG_DIR;
   const stop = async (o: { failed?: boolean } = {}) => {
     await d.end();
@@ -354,8 +391,12 @@ async function startOnce(bin: string, opts: JarvisdOpts): Promise<Jarvisd> {
     adminToken,
     engineToken: readFileSync(enginePath, "utf8").trim(),
     home,
-    pid: d.pid,
+    get pid() {
+      return d.pid;
+    },
     log: readLog,
+    kill,
+    restart,
     stop,
   };
 }

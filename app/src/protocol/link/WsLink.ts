@@ -29,7 +29,7 @@ import {
 import { LauncherGrant } from "../contractC/launcherGrant";
 import { TierGate } from "../contractC/tierGate";
 import { redact } from "../redact";
-import { BaseLink, type LinkRole, type Params } from "./CoreLink";
+import { BaseLink, type LinkRole, type OutboxStore, type Params } from "./CoreLink";
 
 /** Core closes a socket with a bad token using 1008 "unauthorized" (ControlServer::onNewConnection). */
 const POLICY_VIOLATION = 1008;
@@ -62,6 +62,8 @@ interface CommonOpts {
   random?: (() => number) | undefined;
   /** Runs `fn` after `ms`; returns a cancel. Tests capture the reconnect delays here. */
   schedule?: ((fn: () => void, ms: number) => () => void) | undefined;
+  /** Where the outbox and resume cursor live (F06): browserStore in the web build, memory by default. */
+  outbox?: OutboxStore | undefined;
 }
 
 export type WsLinkOpts = CommonOpts & ({ token: string; device?: undefined } | { device: DeviceLinkOpts; token?: undefined });
@@ -129,7 +131,7 @@ export class WsLink extends BaseLink {
   readonly launcherGrant = new LauncherGrant();
 
   constructor(private readonly opts: WsLinkOpts) {
-    super();
+    super(opts.outbox ? { outbox: opts.outbox } : {});
     this.random = opts.random ?? Math.random;
     this.schedule = opts.schedule ?? defaultSchedule;
     this.device = opts.device;

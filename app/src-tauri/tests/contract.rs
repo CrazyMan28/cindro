@@ -363,6 +363,7 @@ async fn a_wrong_key_is_unauthorized_promptly() {
             url: Arc::new(move || Ok(url.clone())),
             delay: Arc::new(|_| Duration::from_secs(60)),
             handshake: CALL,
+            call_timeout: CALL,
         },
     );
     let started = Instant::now();
@@ -375,104 +376,6 @@ async fn a_wrong_key_is_unauthorized_promptly() {
     let states: Vec<LinkState> = rec.0.lock().unwrap().iter().map(|p| p.state).collect();
     assert_eq!(states.last(), Some(&LinkState::NoToken));
     assert!(!states.contains(&LinkState::Connected));
-}
-
-/// A stand-in jarvisd (POSIX sh) that reports its env and what `claude` resolves to into
-/// `report`, then dies at start the way a broken config would.
-#[cfg(unix)]
-fn dying_daemon(name: &str) -> (PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("cindro-rs-fake-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let bin = dir.join("jarvisd");
-    std::fs::write(
-        &bin,
-        format!(
-            "#!/bin/sh\nenv > '{r}/env'\ncommand -v claude > '{r}/claude' 2>&1\n\
-             echo 'boom: config is broken' >&2\nexit 3\n",
-            r = dir.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    (dir, bin)
-}
-
-#[cfg(unix)]
-#[test]
-fn a_daemon_that_dies_at_start_fails_fast_with_its_exit_code_and_log() {
-    let (dir, bin) = dying_daemon("dies");
-    let started = Instant::now();
-    let err = match try_start(bin.to_str().unwrap()) {
-        Err(e) => e,
-        Ok(_) => panic!("a dying daemon started"),
-    };
-    let took = started.elapsed();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(took < Duration::from_secs(10), "took {took:?}: {err}");
-    assert!(err.contains("exit") && err.contains('3'), "{err}");
-    assert!(err.contains("boom: config is broken"), "{err}");
-}
-
-#[cfg(unix)]
-#[test]
-fn the_daemon_gets_the_shared_harness_env() {
-    let (dir, bin) = dying_daemon("env");
-    let _ = try_start(bin.to_str().unwrap());
-    let env: HashMap<String, String> = std::fs::read_to_string(dir.join("env"))
-        .unwrap()
-        .lines()
-        .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    let claude = std::fs::read_to_string(dir.join("claude")).unwrap_or_default();
-    let _ = std::fs::remove_dir_all(&dir);
-    let v = vectors();
-    let home = PathBuf::from(&env["HOME"]);
-    let get = |k: &str| env.get(k).map(String::as_str).unwrap_or("");
-    assert_eq!(
-        get("JARVIS_DEVICE_HEARTBEAT_MS"),
-        v.heartbeat_ms.to_string()
-    );
-    assert_eq!(
-        get("JARVIS_CONFIG_DIR"),
-        home.join(".config/jarvis").to_string_lossy()
-    );
-    assert_eq!(get("XDG_RUNTIME_DIR"), home.join("run").to_string_lossy());
-    for (k, x) in &v.env_set {
-        assert_eq!(get(k), x, "{k}");
-    }
-    // Every variable is one the harness sets, an allowlisted one, or the shell's own.
-    let set: Vec<&str> = [
-        "HOME",
-        "XDG_RUNTIME_DIR",
-        "JARVIS_CONFIG_DIR",
-        "JARVIS_DEVICE_HEARTBEAT_MS",
-        "PWD",
-        "SHLVL",
-        "_",
-        "OLDPWD",
-    ]
-    .into_iter()
-    .chain(v.env_set.iter().map(|(k, _)| k.as_str()))
-    .collect();
-    for k in env.keys() {
-        let up = k.to_uppercase();
-        let allowed = set.contains(&k.as_str())
-            || v.env_keep.contains(&up)
-            || v.env_keep_prefixes
-                .iter()
-                .any(|p| up.starts_with(p.as_str()));
-        assert!(allowed, "{k} reached jarvisd");
-    }
-    // A job worker gets the inert stub, never the runner's model CLI.
-    assert!(
-        claude
-            .trim()
-            .starts_with(&*home.join("inert-bin").to_string_lossy()),
-        "claude resolves to {claude:?}"
-    );
 }
 
 // ---- F05: Contract C device link ----
@@ -936,6 +839,104 @@ async fn live_server_proof_grants_bad_signatures_and_the_kill_switch() {
         .expect("authenticates");
     assert!(back.launcher_preview_sig.is_some(), "granted again");
     back.conn.close().await;
+}
+
+/// A stand-in jarvisd (POSIX sh) that reports its env and what `claude` resolves to into
+/// `report`, then dies at start the way a broken config would.
+#[cfg(unix)]
+fn dying_daemon(name: &str) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("cindro-rs-fake-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = dir.join("jarvisd");
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\nenv > '{r}/env'\ncommand -v claude > '{r}/claude' 2>&1\n\
+             echo 'boom: config is broken' >&2\nexit 3\n",
+            r = dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (dir, bin)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_daemon_that_dies_at_start_fails_fast_with_its_exit_code_and_log() {
+    let (dir, bin) = dying_daemon("dies");
+    let started = Instant::now();
+    let err = match try_start(bin.to_str().unwrap()) {
+        Err(e) => e,
+        Ok(_) => panic!("a dying daemon started"),
+    };
+    let took = started.elapsed();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(took < Duration::from_secs(10), "took {took:?}: {err}");
+    assert!(err.contains("exit") && err.contains('3'), "{err}");
+    assert!(err.contains("boom: config is broken"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_daemon_gets_the_shared_harness_env() {
+    let (dir, bin) = dying_daemon("env");
+    let _ = try_start(bin.to_str().unwrap());
+    let env: HashMap<String, String> = std::fs::read_to_string(dir.join("env"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let claude = std::fs::read_to_string(dir.join("claude")).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    let v = vectors();
+    let home = PathBuf::from(&env["HOME"]);
+    let get = |k: &str| env.get(k).map(String::as_str).unwrap_or("");
+    assert_eq!(
+        get("JARVIS_DEVICE_HEARTBEAT_MS"),
+        v.heartbeat_ms.to_string()
+    );
+    assert_eq!(
+        get("JARVIS_CONFIG_DIR"),
+        home.join(".config/jarvis").to_string_lossy()
+    );
+    assert_eq!(get("XDG_RUNTIME_DIR"), home.join("run").to_string_lossy());
+    for (k, x) in &v.env_set {
+        assert_eq!(get(k), x, "{k}");
+    }
+    // Every variable is one the harness sets, an allowlisted one, or the shell's own.
+    let set: Vec<&str> = [
+        "HOME",
+        "XDG_RUNTIME_DIR",
+        "JARVIS_CONFIG_DIR",
+        "JARVIS_DEVICE_HEARTBEAT_MS",
+        "PWD",
+        "SHLVL",
+        "_",
+        "OLDPWD",
+    ]
+    .into_iter()
+    .chain(v.env_set.iter().map(|(k, _)| k.as_str()))
+    .collect();
+    for k in env.keys() {
+        let up = k.to_uppercase();
+        let allowed = set.contains(&k.as_str())
+            || v.env_keep.contains(&up)
+            || v.env_keep_prefixes
+                .iter()
+                .any(|p| up.starts_with(p.as_str()));
+        assert!(allowed, "{k} reached jarvisd");
+    }
+    // A job worker gets the inert stub, never the runner's model CLI.
+    assert!(
+        claude
+            .trim()
+            .starts_with(&*home.join("inert-bin").to_string_lossy()),
+        "claude resolves to {claude:?}"
+    );
 }
 
 /// N.daemon-connect-local: the built binary's `--selftest` reaches the harness jarvisd

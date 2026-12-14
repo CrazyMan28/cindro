@@ -22,6 +22,8 @@ describe("WsLink against a cassette", () => {
     const standing = (await link.callRaw("bots.standing", { id: "exec" })) as { session_id: string };
     expect(standing.session_id).toMatch(/^sess_/);
     const sid = standing.session_id;
+    // The chat watches its session, as the app does and as the recording did (F06).
+    link.watchSessions([sid]);
     await expect(link.callRaw("session.switch_brain", { session_id: sid, brain: "api", model: "mock-model" }))
       .resolves.toMatchObject({ brain: "api" });
     await link.callRaw("session.send", { session_id: sid, text: "CASSETTE_HELLO, say hi" });
