@@ -44,7 +44,10 @@ const log = (page: Page) => page.getByRole("log", { name: "Chat with Cindro" });
 
 test("@live a turn streams into the thread and finishes", async ({ page }) => {
   test.setTimeout(120_000);
-  brain = await startMockBrain([{ when: (r) => r.lastUserText().includes("LIVE_HI"), say: "Hello from the live thread.", delayMs: 150 }]);
+  // The executive speaks through send_message; its plain text is an aside (Detailed only).
+  brain = await startMockBrain([
+    { when: (r) => r.lastUserText().includes("LIVE_HI"), say: "Thinking it over", delayMs: 150, call: [{ name: "send_message", args: { text: "Hello from the live thread.", status: "Replying" } }] },
+  ]);
   d = await startJarvisd({ mockBrain: brain });
   admin = await RawCore.open(d.url, d.adminToken);
   const sid = await execChat(admin);
@@ -54,13 +57,18 @@ test("@live a turn streams into the thread and finishes", async ({ page }) => {
   await expect(log(page)).toContainText("LIVE_HI, say hello", { timeout: 20_000 });
   await expect(log(page)).toContainText("Hello from the live thread.", { timeout: 20_000 });
   await finals(admin, sid, 1);
-  await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
 });
 
 test("@live a long chat reopens from cache in under 100 ms", async ({ page }) => {
   test.setTimeout(240_000);
   const turns = 100;
-  brain = await startMockBrain(Array.from({ length: turns }, (_, i) => ({ when: (r) => r.lastUserText().includes(`TURN_${String(i)}:`), say: `Answer ${String(i)}.` })));
+  brain = await startMockBrain(
+    Array.from({ length: turns }, (_, i) => ({
+      when: (r: { lastUserText(): string }) => r.lastUserText().includes(`TURN_${String(i)}:`),
+      call: [{ name: "send_message", args: { text: `Answer ${String(i)}.` } }],
+    })),
+  );
   d = await startJarvisd({ mockBrain: brain });
   admin = await RawCore.open(d.url, d.adminToken);
   const sid = await execChat(admin);
@@ -72,8 +80,10 @@ test("@live a long chat reopens from cache in under 100 ms", async ({ page }) =>
   expect(h.events?.length ?? 0).toBeGreaterThanOrEqual(500);
 
   await page.goto(`/team/exec#${frag(d)}`);
-  await expect(log(page)).toContainText(`Answer ${String(turns - 1)}.`, { timeout: 20_000 });
-  await page.getByRole("link", { name: "Today" }).first().click();
+  // Opens at the newest message, drawing a screenful, not every row.
+  await expect(log(page).getByText(`Answer ${String(turns - 1)}.`)).toBeInViewport({ timeout: 20_000 });
+  expect(await log(page).getByRole("article").count()).toBeLessThan(100);
+  await page.getByRole("link", { name: "Home" }).click();
   await expect(log(page)).toHaveCount(0);
   const took = await page.evaluate(async () => {
     const t0 = performance.now();
@@ -95,7 +105,7 @@ test("@live Stop ends a running turn and the thread says Stopped", async ({ page
   const sid = await execChat(admin);
   await admin.callRaw("session.send", { session_id: sid, text: "SLOW_TURN please" });
   await page.goto(`/team/exec#${frag(d)}`);
-  const stop = page.getByRole("button", { name: "Stop" });
+  const stop = page.getByRole("button", { name: "Stop", exact: true });
   await expect(stop).toBeVisible({ timeout: 20_000 });
   await stop.click();
   await expect(log(page)).toContainText("Stopped", { timeout: 20_000 });

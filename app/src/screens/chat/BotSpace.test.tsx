@@ -97,6 +97,14 @@ describe("Chat thread (S04)", () => {
     expect(c.seen("session.history")[0]).toMatchObject({ session_id: "s_forge", compact: true, limit: 60, max_field_chars: 16_000 });
   });
 
+  it("watches an empty chat from before its first event once the page is in, so nothing sent meanwhile is lost", async () => {
+    const { c } = open("/team/forge");
+    await thread("Forge");
+    await waitFor(() => {
+      expect(c.seen("session.subscribe").some((p) => (p.since_seq as Obj | undefined)?.s_forge === -1)).toBe(true);
+    });
+  });
+
   it("opens a given session at /team/$botId/s/$sessionId", async () => {
     const { c } = open("/team/forge/s/s_other", core({ events: { s_other: [msg(0, "assistant", "An older chat")] } }));
     const log = await thread("Forge");
@@ -258,11 +266,13 @@ describe("Chat thread (S04)", () => {
     await waitFor(() => { expect(log).toHaveTextContent("Working on it"); });
   });
 
-  it("draws only the rows in view of a 2,000-message chat", async () => {
+  // happy-dom has no layout (nothing scrolls), so opening at the newest row is checked in a real
+  // browser: tests/e2e/chat.live.spec.ts "a long chat reopens from cache".
+  it("draws only a screenful of a 2,000-message chat", async () => {
     const rows = Array.from({ length: 2_000 }, (_, i) => msg(i, i % 2 ? "assistant" : "user", `line ${String(i)}`));
     open("/team/forge", core({ unpaged: true, events: { s_forge: rows } }));
     const log = await thread("Forge");
-    await waitFor(() => { expect(log).toHaveTextContent("line 1999"); });
+    await waitFor(() => { expect(within(log).getAllByRole("article").length).toBeGreaterThan(0); });
     expect(within(log).getAllByRole("article").length).toBeLessThan(100);
   });
 

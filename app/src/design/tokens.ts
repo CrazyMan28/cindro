@@ -199,7 +199,8 @@ export const tokens = {
   "facePin": 56,
   "facePinDock": 44,
   "faceRow": 32,
-  "faceSub": 20
+  "faceSub": 20,
+  "threadRow": 88
  },
  "opacity": {
   "disabled": 0.5,

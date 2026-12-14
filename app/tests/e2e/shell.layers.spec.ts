@@ -78,6 +78,8 @@ for (const [theme, colors] of [["dark", tokens.color], ["light", tokens.light]] 
   test(`${theme}: the Ask card's ring is the terra token, not the blue focus ring`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`/home?theme=${theme}`);
+    // The shortcut is bound once the app is up: wait for the shell before pressing it.
+    await expect(page.getByRole("button", { name: /Ask/ })).toBeVisible();
     await page.keyboard.press("Control+k");
     const dialog = page.getByRole("dialog", { name: "Ask" });
     await settled(dialog);

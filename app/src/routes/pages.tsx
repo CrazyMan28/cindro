@@ -59,14 +59,6 @@ function useAskAction(label: string = pages.actions.ask) {
   return { label, onClick: () => { ask.open(ask.value ?? ""); } };
 }
 
-export function BotPage() {
-  return <Page title={pages.bot.title} lede={pages.bot.lede} />;
-}
-
-export function ChatPage() {
-  return <Page title={pages.chat.title} lede={pages.chat.lede} />;
-}
-
 export function TaskPage() {
   return <Page title={pages.task.title} lede={pages.task.lede} />;
 }

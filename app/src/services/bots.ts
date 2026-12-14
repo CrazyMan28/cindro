@@ -134,11 +134,16 @@ export function useHireBot(): () => void {
   const { link } = useServices();
   const navigate = useNavigate();
   const { show } = useToasts();
+  const client = useQueryClient();
   return useCallback(() => {
     if (!link) return;
     link.call("bots.standing", { id: EXEC_BOT }).then(
-      (r) => { void navigate({ to: "/team/$botId/s/$sessionId", params: { botId: EXEC_BOT, sessionId: r.session_id }, search: { intent: "hire" } }); },
+      (r) => {
+        // The chat it opens reads the same answer (S04 useChatSession), so it isn't asked twice.
+        client.setQueryData(qk.standing(EXEC_BOT), r);
+        void navigate({ to: "/team/$botId/s/$sessionId", params: { botId: EXEC_BOT, sessionId: r.session_id }, search: { intent: "hire" } });
+      },
       () => { show(pages.team.hireFailed); },
     );
-  }, [link, navigate, show]);
+  }, [link, navigate, show, client]);
 }

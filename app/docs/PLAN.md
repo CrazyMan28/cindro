@@ -375,6 +375,31 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
     - Approval, question and the other chat cards are S06.
     - Diff actions are S08 and P05.
   - **Cassette e2e**: `tests/e2e/chat.cassette.spec.ts` replays a recorded cassette (the app's connect plus one mock-brain turn) through F07's fake daemon in the Playwright `e2e` project.
+- **Outcome (2026-12-14):**
+  - **Built as noted**, with these changes found while building:
+    - **Per-screen detail** is `ui.prefs.screens.chat` = `"simple"|"detailed"` (Core's ControlServerUi merges `screens` per key), not `screens.chat.detail`. The switch saves `{screens:{chat:…}}` at once and rolls back if Core refuses.
+    - **Caught up · N new** uses F06's replay count (`session.replayed{count}`, resume.ts ReplayCounter): the newest `count` rows came from the replay, and N is the messages among them. The chat watches its session again with the seq its first page reached, so a reconnect resumes from there.
+    - **The chat stays mounted through a reconnect.** It is gated by `Ready` only when no Core is set up. Under `Ready`, the reconnect's re-seed unmounted it, which dropped the watch and the resume count. Offline it shows what was already seen and claims nothing new.
+    - **Virtualization** is `services/virtualList.ts`, react-virtual's own small hook over `@tanstack/virtual-core` (now a direct dependency, pinned to the lockfile's 3.20.0), because the `react-hooks/incompatible-library` rule flags `useVirtualizer`. Rows taller than the estimate are measured; a 0-high scroller or row falls back to the window height or `size.threadRow`.
+    - **Load earlier** is a sticky pill at the top of the thread (inside `role="log"`), not a row.
+    - **The executive's plain text is an aside.** The talker speaks through `send_message`, so its plain text shows only in Detailed. The live and cassette turns reply with `send_message`, as a real talker does.
+    - **Hire seeds the chat's `bots.standing` answer** (`qk.standing`), so the chat it opens doesn't ask again.
+    - **No gap between the first page and the watch.** The page loads history, then subscribes, so an event that lands in between was lost (the live run missed the user's own line). Once the first page is in, the chat watches again with `since_seq` = its last seq, `-1` for an empty chat, and Core replays the gap. The link's cursor drops what was already seen.
+    - **Stop** sends `session.cancel`; Core ends the turn with `final{cancelled:true}`, shown as "Stopped". Live tests find it with `exact: true`, because the top bar's STOP (hold to confirm) also matches "Stop".
+  - **Decided:** history pages are not saved to disk (`persist.ts`: `history:false`, `attachment:false`): a page can hold 60 × 16k characters. Reopening is instant from memory and the store keeps every row seen.
+  - **Cassette e2e is wired** (F07 Outcome). `tests/fake-daemon/cassettes/app-chat-turn.json` holds the app's own connect for the executive's chat with one turn in its history. It is recorded by the new Playwright `record` project (`JARVISD=… bun run cassettes:record-app`, `tests/e2e/chat.record.spec.ts`; never in CI) and replayed by `tests/e2e/chat.cassette.spec.ts` in the `e2e` project. Re-record it when the app's connect calls change.
+  - **Test notes:** happy-dom has no layout, so the component test checks that a 2,000-message chat draws only a screenful. Opening at the newest row, with fewer than 100 rows drawn, is checked live (`chat.live.spec.ts`, 100 turns, >500 events, reopened from cache in under 100 ms). The 16 ms frame budget at 2,000 messages is owed to V03 (performance baselines), which measures in a real browser.
+  - **Core gaps:**
+    - The model chip says "Running X instead of Y" but Core sends no reason for a fallback.
+    - `file.offer` goes only to the device channel (Contract C, phones). A desktop on the admin channel never gets one, so the FileOfferCard shows on Android only until Core also announces offers on the control channel.
+  - **Deferred, with owners:**
+    - `?intent=hire` (the `bots.propose` card in the executive's chat) → S06 (cards).
+    - Approval, question and other chat cards → S06.
+    - The composer and sending typed text → S05.
+    - Diff Stage/Revert/Commit/Open PR → S08 and P05.
+    - Native save and share for offered files → A07 (Android) and N06 (desktop pickers).
+    - The bot page's chat-list column → S08 (bot panel).
+    - SetupProgress → S11.
 
 **S05 Composer**
 - Features: A.chat-sessions (send, cancel), P.talk-while-working, P.job-cards-stop (Stop next to Send), A.plan-mode (mode pill), N.coworker-session (mode pill), N.clipboard-image-paste, M.slash-palette-quick-switcher (slash menu), A.skills-commands-review (commands), C.chat-sessions (images, haptics hook).

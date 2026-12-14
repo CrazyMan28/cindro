@@ -28,8 +28,32 @@ export interface ToolNow {
   title?: string;
 }
 
+/** One sequenced session event as Core stored it (session.event / session.history rows). */
+export interface Row {
+  seq: number;
+  ts: number;
+  ev: Obj;
+}
+
+/** A file Core pushed to the session (Contract C `file.offer`; the bytes are fetched on Save). */
+export interface FileOffer {
+  file_id: string;
+  name: string;
+  size?: number;
+  mime?: string;
+}
+
 export interface SessionView {
   messages: Message[];
+  /** Every sequenced event, once each, in seq order: what the thread is drawn from (S04). */
+  rows: Row[];
+  /** The lowest seq loaded, for the next history page's before_seq. */
+  oldestSeq?: number;
+  /** Whether Core may hold older rows: the last history page came back full. */
+  hasOlder?: boolean;
+  /** The model the session asked for (session.history `session.model`). */
+  model?: string;
+  offers?: FileOffer[];
   /** The highest seq seen; -1 before any (Core's seqs start at 0). */
   lastSeq: number;
   // Liveness times are this app's receipt times (`Input.at`), never Core's ts: one clock, so a
@@ -155,7 +179,23 @@ const slice = <K extends keyof AppState>(s: AppState, key: K, next: AppState[K])
 // ── sessions ─────────────────────────────────────────────────────────────────
 
 /** Core numbers a session's events from 0, so "nothing seen" is -1. */
-const emptySession = (): SessionView => ({ messages: [], lastSeq: -1, working: false, thinking: false, streaming: "" });
+const emptySession = (): SessionView => ({ messages: [], rows: [], lastSeq: -1, working: false, thinking: false, streaming: "" });
+
+/** `rows` with `add` merged in by seq; a row already held wins. Linear when `add` is all newer. */
+function mergeRows(rows: readonly Row[], add: readonly Row[]): Row[] {
+  if (add.length === 0) return rows as Row[];
+  const last = rows.at(-1)?.seq ?? -Infinity;
+  const sorted = [...add].sort((a, b) => a.seq - b.seq);
+  if ((sorted[0]?.seq ?? 0) > last) {
+    const out = [...rows];
+    for (const r of sorted) if (r.seq > (out.at(-1)?.seq ?? -Infinity)) out.push(r);
+    return out;
+  }
+  const bySeq = new Map<number, Row>();
+  for (const r of sorted) bySeq.set(r.seq, r);
+  for (const r of rows) bySeq.set(r.seq, r);
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
 
 function toMessage(ev: Obj, seq: number | undefined, ts: number | undefined): Message | undefined {
   const role = str(ev.role);
@@ -248,6 +288,8 @@ function endTurn(next: SessionView): void {
 function sessionStep(s: SessionView, ev: Obj, seq: number | undefined, ts: number | undefined, at: number): SessionView {
   if (seq !== undefined && seq <= s.lastSeq) return s;
   const next: SessionView = { ...s };
+  if (seq !== undefined) next.rows = mergeRows(s.rows, [{ seq, ts: ts ?? at, ev }]);
+  if (next.oldestSeq === undefined && seq !== undefined) next.oldestSeq = seq;
   return applyEvent(next, ev, seq, ts, at, false) ? next : s;
 }
 
@@ -294,6 +336,21 @@ function sessionHistory(st: AppState, params: unknown, result: unknown, at: numb
     if (m) older.push(m);
   }
   const next: SessionView = { ...live, messages: mergeBySeq(live.messages, older) };
+  const sequenced: Row[] = [];
+  for (const r of rows) if (r.seq !== undefined) sequenced.push({ seq: r.seq, ts: r.ts ?? 0, ev: r.ev });
+  next.rows = mergeRows(live.rows, sequenced);
+  const pageOldest = sequenced.reduce<number | undefined>((m, r) => (m === undefined || r.seq < m ? r.seq : m), undefined);
+  // A page that reaches further back than what is held says whether there is more before it.
+  if (pageOldest !== undefined && (live.oldestSeq === undefined || pageOldest <= live.oldestSeq)) {
+    const limit = isObj(params) ? num(params.limit) : undefined;
+    next.hasOlder = limit !== undefined && rows.length >= limit;
+  } else if (sequenced.length === 0 && isObj(params) && params.before_seq !== undefined) {
+    next.hasOlder = false;
+  }
+  const first = next.rows[0]?.seq;
+  if (first !== undefined) next.oldestSeq = first;
+  const model = str(sess.model);
+  if (model) next.model = model;
 
   // Newer rows: replayed on top of the live turn.
   let histLast = num(result.last_seq) ?? -1;
@@ -326,6 +383,21 @@ function mergeBySeq(live: readonly Message[], older: readonly Message[]): Messag
   }
   while (i < add.length) out.push(add[i++] as Message);
   return out;
+}
+
+function fileOffer(st: AppState, d: Obj): AppState {
+  const sid = str(d.session_id);
+  const file_id = str(d.file_id);
+  if (!sid || !file_id) return st;
+  const cur = st.sessions[sid] ?? emptySession();
+  if (cur.offers?.some((o) => o.file_id === file_id)) return st;
+  // The inline bytes (b64) are not kept: Save fetches them with file.get.
+  const offer: FileOffer = { file_id, name: str(d.name) ?? file_id };
+  const size = num(d.size);
+  if (size !== undefined) offer.size = size;
+  const mime = str(d.mime);
+  if (mime) offer.mime = mime;
+  return slice(st, "sessions", put(st.sessions, sid, { ...cur, offers: [...(cur.offers ?? []), offer] }));
 }
 
 function botsList(st: AppState, result: unknown): AppState {
@@ -554,6 +626,8 @@ function onEvent(st: AppState, e: CoreEvent, at: number): AppState {
     }
     case "security.configuration_applied":
       return securityApplied(st, d, at);
+    case "file.offer":
+      return fileOffer(st, d);
     default:
       return st;
   }
