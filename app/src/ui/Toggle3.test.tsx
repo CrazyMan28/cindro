@@ -32,4 +32,28 @@ describe("Toggle3", () => {
     fireEvent.click(s);
     expect(fn).not.toHaveBeenCalled();
   });
+
+  // S12 review: BRIEF §4 says a computer waits for "your phone"; the caller names who it waits for.
+  it("names who it waits for", () => {
+    render(<Toggle3 label="Use my real screen" value="pending" waiting="Waiting for your phone" onChange={vi.fn()} />);
+    expect(screen.getByRole("switch", { name: "Use my real screen" })).toHaveAccessibleDescription("Waiting for your phone");
+  });
+
+  it("busy: a change is on its way, so presses wait for it, with no waiting words", () => {
+    const fn = vi.fn();
+    render(<Toggle3 label="Use my real screen" value="off" busy onChange={fn} />);
+    const s = screen.getByRole("switch", { name: "Use my real screen" });
+    expect(s).toHaveAttribute("aria-busy", "true");
+    expect(s).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(s);
+    expect(fn).not.toHaveBeenCalled();
+    expect(screen.queryByText("Waiting for your fingerprint")).toBeNull();
+  });
+
+  it("its label is part of the hit area", () => {
+    const fn = vi.fn();
+    render(<Toggle3 label="Use my real screen" value="off" onChange={fn} />);
+    fireEvent.click(screen.getByText("Use my real screen"));
+    expect(fn).toHaveBeenCalledWith(true);
+  });
 });
