@@ -3,6 +3,7 @@
  * a sent `/word …` does. Pure, so the menu and the send path agree.
  */
 import { pages } from "../../copy/strings";
+import { domId } from "../../ui/keys";
 
 export interface ManifestCommand { name: string; kind: string; description?: string | undefined; target?: string | undefined; alias_of?: string | undefined }
 export interface Named { name: string; description?: string | undefined }
@@ -28,19 +29,27 @@ export type SlashAction =
   | { kind: "command" | "skill" | "agent"; name: string; args: string };
 
 /** Session commands this app runs: one chat per bot (no new/clear), `/y` and `/n` come from the chat, not the manifest (S06). */
-const SESSION_COMMANDS: ReadonlySet<string> = new Set(["stop", "goal"]);
+export const SESSION_COMMANDS: ReadonlySet<string> = new Set(["stop", "goal"]);
 /** Manifest navigate targets that are pages in this app. */
-const PLACES: Readonly<Record<string, string>> = { home: "/home", chat: "/team/exec", team: "/team", bots: "/team", inbox: "/inbox" };
+export const PLACES: Readonly<Record<string, string>> = { home: "/home", chat: "/team/exec", team: "/team", bots: "/team", inbox: "/inbox" };
 
 /**
- * An Enter that belongs to an IME (it picks a candidate, it doesn't send): composing now, or the
- * key event WebKit and Android keyboards send as code 229 right after composition ends. keyCode is
- * deprecated but it is the only signal for that last case, so it is read by name.
+ * What a manifest command does in this app, or undefined when the app doesn't run it: a session
+ * command it runs goes in the composer, a navigate command to one of its places goes there.
+ * Pages, pickers, verbs, help and the rest are later units'. The / menu and Ask (S10) both use it.
  */
-export const isImeEnter = (e: KeyboardEvent): boolean => e.isComposing || e.key === "Process" || Reflect.get(e, "keyCode") === 229;
+export function manifestAction(c: ManifestCommand): { kind: "insert" } | { kind: "navigate"; to: string } | undefined {
+  if (c.alias_of) return undefined;
+  if (c.kind === "session" && SESSION_COMMANDS.has(c.name)) return { kind: "insert" };
+  if (c.kind === "navigate") {
+    const to = PLACES[c.target ?? c.name];
+    return to ? { kind: "navigate", to } : undefined;
+  }
+  return undefined;
+}
 
 /** The DOM id of a menu option, for the field's aria-activedescendant. */
-export const slashOptionId = (menuId: string, key: string) => `${menuId}-${key.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+export const slashOptionId = (menuId: string, key: string) => domId(menuId, key);
 
 const has = (s: string, f: string) => s.toLowerCase().includes(f);
 const insert = (name: string): SlashPick => ({ kind: "insert", text: `/${name} ` });
@@ -62,13 +71,9 @@ export function slashGroups(src: SlashSources, filter: string, approving = false
     if (ok("n")) commands.push({ key: "n", label: "/n", about: words.no, pick: insert("n") });
   }
   for (const c of src.manifest) {
-    if (c.alias_of || !ok(c.name)) continue;
-    if (c.kind === "session" && SESSION_COMMANDS.has(c.name)) {
-      commands.push({ key: `m:${c.name}`, label: `/${c.name}`, about: c.description ?? "", pick: insert(c.name) });
-    } else if (c.kind === "navigate") {
-      const to = PLACES[c.target ?? c.name];
-      if (to) commands.push({ key: `m:${c.name}`, label: `/${c.name}`, about: c.description ?? "", pick: { kind: "navigate", to } });
-    }
+    const does = ok(c.name) ? manifestAction(c) : undefined;
+    if (!does) continue;
+    commands.push({ key: `m:${c.name}`, label: `/${c.name}`, about: c.description ?? "", pick: does.kind === "insert" ? insert(c.name) : does });
   }
   for (const c of src.commands) if (ok(c.name)) commands.push({ key: `c:${c.name}`, label: `/${c.name}`, about: c.description ?? "", pick: insert(c.name) });
   const groups: SlashGroup[] = [

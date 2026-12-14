@@ -58,7 +58,7 @@ for (const theme of ["dark", "light"] as const) {
       await page.getByRole("button", { name: /Ask/ }).click();
       const dialog = page.getByRole("dialog", { name: "Ask" });
       await dialog.getByRole("combobox", { name: "Ask" }).fill("in");
-      await expect(dialog.getByRole("option", { name: /Inbox/ })).toHaveAttribute("aria-selected", "true");
+      await expect(dialog.getByRole("option", { name: "Inbox", exact: true })).toHaveAttribute("aria-selected", "true");
       await page.evaluate(() => document.fonts.ready);
       await expect(page).toHaveScreenshot(`shell-${theme}-${size}-ask-results.png`);
     });

@@ -13,11 +13,14 @@ import type { CoreEvent, LinkState } from "../protocol/link/CoreLink";
 import { qk, type QueryKeyName } from "./keys";
 
 export const INVALIDATION: Readonly<Record<string, readonly QueryKeyName[]>> = {
-  "bots.changed": ["bots"],
+  // S10: Core makes a bot's standing chat with it; Ask's chat list routes chats by it.
+  "bots.changed": ["bots", "sessions"],
+  // ControlServer::broadcastSessionOpened: a new chat is in Ask's chat list at once.
+  "session.opened": ["sessions"],
   "devices.changed": ["devices"],
   "policy.changed": ["policy"],
   "models.changed": ["models"],
-  "memory.changed": ["memory"],
+  "memory.changed": ["memory", "search"],
   "notes.changed": ["notes"],
   "ui.prefs.changed": ["prefs"],
   "profile.changed": ["profile"],

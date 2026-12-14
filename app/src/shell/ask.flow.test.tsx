@@ -99,6 +99,8 @@ async function open(path = "/home", c = core(), width = 1280) {
 afterEach(() => {
   vi.restoreAllMocks();
   setWidth(1024);
+  // Drafts live in memory for the app's life: one test's draft must not reach the next.
+  setDraft("s_exec", "");
 });
 
 const results = (dialog: HTMLElement) => within(dialog).findByRole("listbox", { name: "Results" });
@@ -312,7 +314,6 @@ describe("the Ask dialog (S10)", () => {
     await waitFor(() => { expect(history.location.pathname).toBe("/team/exec"); });
     const field = await within(screen.getByRole("main")).findByDisplayValue("/video half written");
     await waitFor(() => { expect(field).toHaveFocus(); });
-    setDraft("s_exec", "");
   });
 
   it("opens the Cindro sheet's tile for a setting", async () => {

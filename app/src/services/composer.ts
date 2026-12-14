@@ -7,6 +7,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { pages } from "../copy/strings";
 import { platformOf } from "../native/connect";
+import type { CoreLink } from "../protocol/link/CoreLink";
 import type { OutboxItem } from "../protocol/outbox";
 import { qk } from "../query/keys";
 import type { SlashAction, SlashSources } from "../screens/chat/slash";
@@ -21,15 +22,53 @@ import { useConnection, useServices, useToasts } from "./services";
 
 const drafts = new Map<string, string>();
 const draftListeners = new Set<() => void>();
+/** Chats whose composer should take focus once it is on screen (S10: a pick in Ask). */
+const focusWanted = new Set<string>();
 
 /**
- * Puts text in a chat's composer from elsewhere (S08: the panel's "Tell Forge something"), and
- * focuses that composer if it is on screen.
+ * Puts text in a chat's composer from elsewhere (S08: the panel's "Tell Forge something"; S10:
+ * an Ask pick). With `focus`, that composer takes focus once it is on screen (useDraftFocus).
  */
-export function setDraft(sid: string, text: string): void {
+export function setDraft(sid: string, text: string, { focus = false }: { focus?: boolean } = {}): void {
   if (text) drafts.set(sid, text);
   else drafts.delete(sid);
+  if (focus) focusWanted.add(sid);
   for (const l of draftListeners) l();
+}
+
+/** Focuses that chat's composer once it is on screen (S10: after Ask sends to it). */
+export function focusComposer(sid: string): void {
+  focusWanted.add(sid);
+  for (const l of draftListeners) l();
+}
+
+/** The chat's draft now (for adding to it rather than replacing it). */
+export const draftOf = (sid: string): string => drafts.get(sid) ?? "";
+
+/**
+ * Adds `text` to what is half written in a chat's composer, never losing it: a `/word ` goes in
+ * front (it is what runs), anything else goes on a new line after it.
+ */
+export const mergeDraft = (existing: string, text: string): string => {
+  const had = existing.trim();
+  if (!had) return text;
+  return text.startsWith("/") ? `${text.trimEnd()} ${had}` : `${had}\n${text}`;
+};
+
+/** Focuses the composer field `ref` when a pick asked for it (setDraft `focus`), now or later. */
+export function useDraftFocus(sid: string | undefined, ref: { readonly current: HTMLElement | null }): void {
+  useEffect(() => {
+    if (!sid) return;
+    const take = () => {
+      const el = ref.current;
+      if (!focusWanted.has(sid) || !el) return;
+      focusWanted.delete(sid);
+      el.focus();
+    };
+    take();
+    draftListeners.add(take);
+    return () => { draftListeners.delete(take); };
+  }, [sid, ref]);
 }
 
 /** This chat's draft, kept in memory while the app runs (leaving and coming back keeps it). */
@@ -131,23 +170,41 @@ export function useBubbles(sid: string | undefined, rows: readonly Row[]): Bubbl
   });
 }
 
+export interface QueuedSend {
+  sid: string;
+  text: string;
+  /** The session's last seq now: the echo is a user message after it. */
+  lastSeq: number;
+  /** A turn is running ("Will send after this step"). */
+  working: boolean;
+  images?: readonly PreparedImage[] | undefined;
+}
+
+/**
+ * Sends a message through the outbox with a bubble that follows it until Core echoes it: the
+ * composer's send, and Ask's "Ask Cindro" (S10), which is not in a chat when it sends. A refusal
+ * stays in the outbox and its bubble says why; anything else calls `lost`.
+ */
+export function queueSend(link: CoreLink, m: QueuedSend, lost: () => void): void {
+  const id = crypto.randomUUID();
+  setPending([...readPending(), { id, sid: m.sid, text: m.text, after: m.lastSeq, queued: m.working }]);
+  haptic("send");
+  const msg = { session_id: m.sid, text: m.text, client_message_id: id, ...(m.images && m.images.length > 0 ? { images: m.images.map((i) => ({ mime: i.mime, b64: i.b64 })) } : {}) };
+  link.send(msg).catch(() => {
+    if (!link.outbox().some((i) => i.request_id === id)) {
+      setPending(readPending().filter((p) => p.id !== id));
+      lost();
+    }
+  });
+}
+
 /** Sends a message (and images) through the outbox; its bubble shows until Core echoes it. */
 export function useSendMessage(sid: string | undefined, lastSeq: number, working: boolean): (text: string, images?: readonly PreparedImage[]) => void {
   const { link } = useServices();
   const { show } = useToasts();
   return useCallback((text: string, images?: readonly PreparedImage[]) => {
     if (!link || !sid) return;
-    const id = crypto.randomUUID();
-    setPending([...readPending(), { id, sid, text, after: lastSeq, queued: working }]);
-    haptic("send");
-    const msg = { session_id: sid, text, client_message_id: id, ...(images && images.length > 0 ? { images: images.map((i) => ({ mime: i.mime, b64: i.b64 })) } : {}) };
-    link.send(msg).catch(() => {
-      // A refusal stays in the outbox and its bubble says why; anything else is a toast.
-      if (!link.outbox().some((i) => i.request_id === id)) {
-        setPending(readPending().filter((p) => p.id !== id));
-        show(pages.chat.sendFailed);
-      }
-    });
+    queueSend(link, { sid, text, lastSeq, working, images }, () => { show(pages.chat.sendFailed); });
   }, [link, sid, lastSeq, working, show]);
 }
 

@@ -323,7 +323,7 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 - [ ] **M.slash-palette-quick-switcher** · W L A · Units S05 S10 · `/` menu built from `ui.manifest.get` `commands[]`, `command.list/invoke`, `skills.list/invoke`, `agents.list/dispatch`, `session.switch_brain`, `model.list`, `session.list`. Ctrl K opens the Ask dialog (F09's `AskBar`; S10 fills it).
 - [ ] **M.live-todo-plan-card** · W L A · Units L04 · Built from `tool_call`/`tool_result` for `todo_write/add/done/edit/del/clear/read` and `present_plan`, and `ev:chat_card`. `plan.status/approve/exit`, `approval.respond`.
 - [ ] **M.workflows** · W L A · Units P02 · Schedule rows with target, report_thread or a webhook trigger. The webhook URL and token are shown once with Copy (host-only).
-- [ ] **M.manifest-custom-pages** · W L A · Units L08 · `ui.manifest.get{pages,commands,settings_sections,status_segments}` and `tui.layout.*`. Refetch on `ui.manifest.changed` / `tui.layout.changed`. The app invokes only verbs the manifest declares.
+- [ ] **M.manifest-custom-pages** · W L A · Units S10 (listing) L08 · `ui.manifest.get{pages,commands,settings_sections,status_segments}` and `tui.layout.*`. Refetch on `ui.manifest.changed` / `tui.layout.changed`. The app invokes only verbs the manifest declares.
 
 ---
 
@@ -333,6 +333,7 @@ Totals: A 31 · C 35 · N 51 · P 48 · M 13 = **178 items**.
 |---|---|---|
 | `bot.activity` event | P.activity-status-line | Derive from `job.changed`, `session.event`, `question.asked`/`resolved`, `approval.requested`/`resolved`, `phone.call.changed`, re-seeded by `approval.pending`, `question.list`, `jobs.list`, `phone.calls.list` |
 | `search.*` | P.global-search | Fan out over the existing search and list RPCs; show coverage honestly |
+| `ui.manifest.get` on the device channel (DeviceServer) | M.manifest-custom-pages, M.slash-palette-quick-switcher (Android) | Ask and the `/` menu list the custom commands (`command.list`) and the app's places; manifest commands and custom pages show once the phone's channel answers |
 | `phone.capabilities` | P.phone-tools | `devices.lend.get/set` map |
 | `plugins.list` (desktop legacy name) | N.rpc-settings-and-catalog | Use `plugins.catalog` |
 | Capture processing state | P.inbox-capture | Show "Sent to <bot>" plus the chat's job state |

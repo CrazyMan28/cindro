@@ -13,7 +13,7 @@ import { Face, type FaceHandle } from "../../face/Face";
 import { clientFaceState } from "../../face/faceState";
 import { useActivityLine, useBotRows, usePinSaver, usePins } from "../../services/bots";
 import { useChatSession, useSession } from "../../services/chat";
-import { usePanel } from "../../services/panel";
+import { PANEL_TABS, type PanelTab, usePanel, usePanelTabRequest } from "../../services/panel";
 import { useConnection, useToasts } from "../../services/services";
 import { useDialog } from "../../shell/dialog";
 import { LayerPortal } from "../../shell/LayerPortal";
@@ -24,8 +24,8 @@ import { LibraryTab } from "./LibraryTab";
 import * as s from "./panel.css";
 import { TasksTab } from "./TasksTab";
 
-const TABS = ["activity", "tasks", "library"] as const;
-type Tab = (typeof TABS)[number];
+const TABS = PANEL_TABS;
+type Tab = PanelTab;
 
 function Head({ botId, name }: { botId: string; name: string }) {
   const row = useBotRows()?.find((r) => r.id === botId);
@@ -72,6 +72,8 @@ export function PanelTabs({ botId, name, kept }: { botId: string; name: string; 
     kept?.set(botId, k);
     choose(k);
   };
+  // S10: Ask opens a memory or note in Library and a task in Tasks.
+  usePanelTabRequest(botId, setTab);
   const [focusTask, setFocusTask] = useState(0);
   const id = useId();
   const refs = useRef(new Map<Tab, HTMLButtonElement>());

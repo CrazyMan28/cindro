@@ -19,6 +19,7 @@ import {
   useStartCoworker,
   useSwitchBrain,
   useDraft,
+  useDraftFocus,
 } from "../../services/composer";
 import type { YesNo } from "../../services/approvals";
 import { haptic } from "../../services/haptics";
@@ -27,7 +28,8 @@ import { useToasts } from "../../services/services";
 import { IntentChip } from "../../ui/IntentChip";
 import { AttachmentChips } from "./AttachmentChips";
 import * as s from "./chat.css";
-import { isImeEnter, parseSlash, slashGroups, slashOptionId, yesNoWord, type SlashItem } from "./slash";
+import { isImeEnter } from "../../ui/keys";
+import { parseSlash, slashGroups, slashOptionId, yesNoWord, type SlashItem } from "./slash";
 import { SlashMenu } from "./SlashMenu";
 
 interface Props {
@@ -61,6 +63,7 @@ export function Composer({ sid, botId, name, working, model, lastSeq, stop, yesN
   const [activeIndex, setActiveIndex] = useState(0);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  useDraftFocus(sid, fieldRef);
   const menuId = useId();
 
   const sources = useSlashSources();

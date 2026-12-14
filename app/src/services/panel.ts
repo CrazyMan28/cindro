@@ -26,6 +26,36 @@ const coreWords = (e: unknown, fallback: string) =>
 
 // ------------------------------------------------------------------ the panel
 
+export const PANEL_TABS = ["activity", "tasks", "library"] as const;
+export type PanelTab = (typeof PANEL_TABS)[number];
+
+/** Tabs asked for from elsewhere (S10: an Ask pick opens a memory in Library, a task in Tasks). */
+const tabWanted = new Map<string, PanelTab>();
+const tabListeners = new Set<() => void>();
+
+/** Asks `botId`'s panel to show `tab`, now if it is on screen, else when it next is. */
+export function openPanelTab(botId: string, tab: PanelTab): void {
+  tabWanted.set(botId, tab);
+  for (const l of [...tabListeners]) l();
+}
+
+/** Calls `show` with the tab asked for this bot (openPanelTab), once per ask. */
+export function usePanelTabRequest(botId: string, show: (tab: PanelTab) => void): void {
+  const latest = useRef(show);
+  useEffect(() => { latest.current = show; });
+  useEffect(() => {
+    const take = () => {
+      const tab = tabWanted.get(botId);
+      if (!tab) return;
+      tabWanted.delete(botId);
+      latest.current(tab);
+    };
+    take();
+    tabListeners.add(take);
+    return () => { tabListeners.delete(take); };
+  }, [botId]);
+}
+
 export function usePanel(botId: string) {
   return useCoreQuery(qk.botPanel(botId), (link) => link.call("bots.panel", { id: botId }));
 }

@@ -717,13 +717,30 @@ export const inbox = {
 } as const;
 
 /** The Ask dialog's results (S10, DESIGN §6.9). */
-const SEARCHED = ["chats", "memories", "skills", "tasks", "notes"] as const;
 const listOf = (words: readonly string[], join: string) =>
   words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} ${join} ${words.at(-1) ?? ""}`;
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** What Ask looks in, in the order the coverage line names them. */
+export const ASK_SOURCES = ["chats", "memories", "bots", "skills", "tasks", "notes", "commands", "places"] as const;
+export type AskSource = (typeof ASK_SOURCES)[number];
+/** How a source fared: searched, still coming, failed, waiting for two letters, or offline. */
+export type AskCoverage = Partial<Record<AskSource, "searched" | "pending" | "failed" | "short" | "offline">>;
+
+/** One key in the `?` table: its keycaps, pressed together, or one after the other with `then`. */
+export interface AskKey {
+  caps: readonly string[];
+  then?: boolean;
+  does: string;
+  /** Needs Ctrl, so it isn't shown on a phone. */
+  ctrl?: boolean;
+}
 
 export const ask = {
   results: "Results",
   groups: {
+    recent: "Recent",
+    goTo: "Go to",
     chats: "Chats",
     bots: "Bots",
     memories: "Memories",
@@ -735,6 +752,9 @@ export const ask = {
     settings: "Settings",
   },
   askCindro: "Ask Cindro",
+  /** The words Ask Cindro will send, quoted. */
+  quoted: (words: string) => `“${words}”`,
+  notReady: "Cindro's chat isn't ready yet. Your words are still here.",
   places: {
     home: "Home",
     team: "Team",
@@ -744,35 +764,57 @@ export const ask = {
     messages: "Messages, calls and captures",
   },
   showPage: (title: string) => `Show me the ${title} page`,
-  /** Which sources this search covers, honestly (the `search.*` Core gap). */
-  coverage: (failed: readonly string[]) => {
-    const ok = SEARCHED.filter((k) => !failed.includes(k));
-    const bad = SEARCHED.filter((k) => failed.includes(k));
+  /** Which sources this search covered, honestly (the `search.*` Core gap). */
+  coverage: (c: AskCoverage) => {
+    const of = (state: string) => ASK_SOURCES.filter((k) => c[k] === state);
+    const searched = of("searched");
+    const pending = of("pending");
+    const short = of("short");
+    const offline = of("offline");
+    const failed = of("failed");
     return [
-      ok.length > 0 ? `Searching ${listOf(ok, "and")}.` : "",
-      bad.length > 0 ? `Couldn't search ${listOf(bad, "or")}.` : "",
-      "Not searched yet: inbox and files.",
+      searched.length > 0 ? `Searched ${listOf(searched, "and")}.` : "",
+      pending.length > 0 ? `Still looking in ${listOf(pending, "and")}…` : "",
+      short.length > 0 ? `${capital(listOf(short, "and"))} weren't searched: type two letters.` : "",
+      offline.length > 0 ? `Offline: ${listOf(offline, "and")} weren't searched.` : "",
+      failed.length > 0 ? `Couldn't search ${listOf(failed, "or")}.` : "",
+      "Inbox and files aren't searchable yet.",
     ]
       .filter(Boolean)
       .join(" ");
   },
   hint: "Arrow keys to move, Enter to open, ? for keys",
+  /** Shown on the active row: Enter opens it. */
+  enterKey: "↵",
   keysTitle: "Keys",
-  keyHead: "Key",
-  actionHead: "Does",
-  /** DESIGN §3.5. */
+  then: "then",
+  /** DESIGN §3.5, only the keys the app has. The rest have owners in PLAN (S10 Outcome). */
   keys: [
-    ["Ctrl K", "Opens Ask"],
-    ["G then H, T or I", "Home, Team or Inbox (not while typing)"],
-    ["Ctrl N", "A new message to Cindro"],
-    ["Ctrl 1 to 5", "Your pinned bots"],
-    ["Ctrl .", "Stops the current reply"],
-    ["Hold Ctrl Shift .", "STOP everything"],
-    ["Esc", "Closes the top layer. Never stops a turn."],
-    ["Hold Ctrl Shift M", "Push to talk"],
-    ["/", "The slash menu, in a message"],
-    ["Tab", "Opens a suggested card"],
-    ["]", "Folds or opens the side"],
-    ["?", "These keys, in Ask"],
-  ] as const,
+    {
+      title: "Anywhere",
+      keys: [
+        { caps: ["Ctrl", "K"], does: "Opens Ask", ctrl: true },
+        { caps: ["G", "H"], then: true, does: "Home (not while typing)" },
+        { caps: ["G", "T"], then: true, does: "Team" },
+        { caps: ["G", "I"], then: true, does: "Inbox" },
+        { caps: ["Esc"], does: "Closes the top layer. Never stops a turn." },
+      ],
+    },
+    {
+      title: "In a chat",
+      keys: [
+        { caps: ["/"], does: "The slash menu, in a message" },
+        { caps: ["Tab"], does: "Opens a suggested card" },
+        { caps: ["Ctrl", "."], does: "Stops the current reply", ctrl: true },
+      ],
+    },
+    {
+      title: "In Ask",
+      keys: [
+        { caps: ["↑", "↓"], does: "Moves between rows" },
+        { caps: ["↵"], does: "Opens the row" },
+        { caps: ["?"], does: "These keys" },
+      ],
+    },
+  ] as readonly { title: string; keys: readonly AskKey[] }[],
 } as const;

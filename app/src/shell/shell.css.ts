@@ -334,21 +334,27 @@ export const askDialog = style({
   right: 0,
   marginInline: "auto",
   width: `min(${vars.size.askDialog}, calc(100vw - ${vars.space.s6} * 2))`,
+  display: "flex",
+  flexDirection: "column",
   border: `${vars.size.hairline} solid ${vars.color.line}`,
   borderRadius: vars.radius.modal,
   padding: `${vars.space.s6} ${vars.space.s7} ${vars.space.s7}`,
   zIndex: Z.overlay,
   selectors: {
-    // B+: the open Ask card wears a terra ring (the prototype's ring on a live card), not the
-    // blue keyboard-focus ring, which stays on controls reached with Tab.
-    "&:focus-within": { boxShadow: `0 0 0 ${vars.size.focus} ${vars.color.terra}, ${vars.elevation.e4.shadow}` },
+    // A quiet paper line, not terra: terra means "needs you" (BRIEF §1), and the blue focus ring
+    // stays on controls reached with Tab. The active row carries the accent (S10 review).
+    "&:focus-within": { boxShadow: `0 0 0 ${vars.size.hairline} ${vars.color.line2}, ${vars.elevation.e4.shadow}` },
   },
 });
 
-/** Compact: Ask rises from the floating ask bar, so it sits at the bottom. */
+/**
+ * Compact: Ask rises from the floating ask bar, so it sits at the bottom, with the field at the
+ * bottom near the thumb and the keyboard, and the results above it (S10 review).
+ */
 export const askDialogBottom = style({
   top: "auto",
   bottom: `calc(${px(SIZES.bottomBar)} + ${vars.space.s5} + env(safe-area-inset-bottom))`,
+  flexDirection: "column-reverse",
 });
 
 export const askInput = style({
@@ -367,17 +373,12 @@ export const askInput = style({
   },
 });
 
-/** S10: the coverage line under the input, quiet and honest. */
-export const askCoverage = style({
-  margin: `${vars.space.s2} 0 0`,
-  color: vars.color.mut,
-  fontSize: vars.type.small.size,
-});
+const resultsHeight = `min(${vars.size.askResults}, 50dvh)`;
 
 /** S10: one scrolling listbox of groups under the input. */
 export const askResults = style({
   marginTop: vars.space.s4,
-  maxHeight: `min(${vars.size.askResults}, 50vh)`,
+  maxHeight: resultsHeight,
   overflowY: "auto",
   position: "relative",
   display: "flex",
@@ -385,37 +386,106 @@ export const askResults = style({
   gap: vars.space.s3,
 });
 
+/** With results, the box keeps one height, so the card doesn't snap with each keystroke. */
+export const askResultsFull = style({ height: resultsHeight });
+
+/** Compact: above the field, best hits nearest it, scrolled from the bottom. */
+export const askResultsBottom = style({
+  marginTop: 0,
+  marginBottom: vars.space.s4,
+  flexDirection: "column-reverse",
+});
+
+/** A group's title stays on top while its rows scroll under it. */
 export const askGroupTitle = style({
-  padding: `0 ${vars.space.s3}`,
-  marginBottom: vars.space.s1,
+  position: "sticky",
+  top: 0,
+  zIndex: 1,
+  padding: `${vars.space.s1} ${vars.space.s3}`,
+  background: vars.color.s1,
   color: vars.color.faint,
+  fontFamily: vars.type.label.family,
   fontSize: vars.type.label.size,
-  fontWeight: vars.weight.medium,
+  fontWeight: vars.type.label.weight,
   letterSpacing: vars.type.label.tracking,
+  textTransform: vars.type.label.transform,
 });
 
 export const askOption = style({
+  position: "relative",
   display: "flex",
-  alignItems: "baseline",
+  alignItems: "center",
   gap: vars.space.s3,
   minHeight: vars.size.control,
   padding: `${vars.space.s2} ${vars.space.s3}`,
   borderRadius: vars.radius.r1,
-  color: vars.color.fg,
+  color: vars.color.text,
   cursor: "pointer",
+  WebkitTapHighlightColor: "transparent",
+  // Kept in view clear of the sticky group title and Ask Cindro.
+  scrollMarginBlock: vars.size.control,
   transition: `background-color ${vars.duration.tap} ${vars.curve.out}`,
   selectors: {
-    '&[aria-selected="true"]': { background: vars.color.s2, boxShadow: `inset ${vars.size.focus} 0 0 ${vars.color.terra}` },
+    "&:active": { background: vars.color.s4Hover },
+    // The active row: a raised fill and a straight bar in the text colour (not terra, which
+    // means "needs you").
+    '&[aria-selected="true"]': { background: vars.color.s4 },
+    '&[aria-selected="true"]::before': {
+      content: '""',
+      position: "absolute",
+      left: 0,
+      top: vars.space.s2,
+      bottom: vars.space.s2,
+      width: vars.size.focus,
+      borderRadius: vars.radius.pill,
+      background: vars.color.fg,
+    },
   },
+});
+
+/** Desktop: denser rows (a pointer, not a thumb), and the ↵ keycap on the active row. */
+export const askOptionWide = style({
+  minHeight: vars.size.chip,
+  selectors: {
+    '&[aria-selected="true"]::after': {
+      content: "attr(data-enter)",
+      flex: "none",
+      marginLeft: "auto",
+      fontFamily: vars.font.mono,
+      fontSize: vars.type.tiny.size,
+      color: vars.color.mut,
+      border: `${vars.size.hairline} solid ${vars.color.line2}`,
+      borderRadius: vars.radius.r1,
+      padding: `0 ${vars.space.s2}`,
+    },
+  },
+});
+
+/** A row's kind: a small stroke icon, or the bot's face. */
+export const askOptionIcon = style({
+  flex: "none",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: vars.size.faceSub,
+  height: vars.size.faceSub,
+  color: vars.color.mut,
 });
 
 export const askOptionTitle = style({
   flexShrink: 0,
   maxWidth: "60%",
-  selectors: { "&:only-child": { flexShrink: 1, maxWidth: "100%" } },
+  selectors: { "&:last-child": { flexShrink: 1, maxWidth: "100%" } },
   overflow: "hidden",
   textOverflow: "ellipsis",
   whiteSpace: "nowrap",
+});
+
+/** The words that matched, in a title. */
+export const askMatch = style({
+  background: "transparent",
+  color: vars.color.fg,
+  fontWeight: vars.weight.semibold,
 });
 
 export const askOptionDetail = style({
@@ -427,32 +497,113 @@ export const askOptionDetail = style({
   fontSize: vars.type.small.size,
 });
 
-/** The last row, always there: hand the words to Cindro. */
-export const askCindro = style([askOption, { fontFamily: vars.type.ask.family, fontStyle: "italic" }]);
+/** The last row, always there and always in view: hand the words to Cindro. */
+export const askCindro = style([
+  askOption,
+  {
+    position: "sticky",
+    bottom: 0,
+    zIndex: 1,
+    flex: "none",
+    // At the box's far end even when the rows don't fill it, so it never moves.
+    marginTop: "auto",
+    background: vars.color.s1,
+    borderTop: `${vars.size.hairline} solid ${vars.color.line}`,
+    borderRadius: 0,
+    fontFamily: vars.type.ask.family,
+    fontStyle: "italic",
+  },
+]);
 
-export const askHint = style({
+/** Compact: the results run upward, so Ask Cindro is pinned at their top. */
+export const askCindroTop = style({
+  top: 0,
+  bottom: "auto",
+  marginTop: 0,
+  marginBottom: "auto",
+  borderTop: "none",
+  borderBottom: `${vars.size.hairline} solid ${vars.color.line}`,
+});
+
+/** Under the results: the coverage line (quiet, honest) and, on desktop, the keys hint. */
+export const askFooter = style({
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "baseline",
+  gap: vars.space.s4,
   marginTop: vars.space.s4,
   color: vars.color.faint,
   fontSize: vars.type.tiny.size,
+  lineHeight: vars.type.tiny.line,
 });
 
-/** S10: `?` shows the keys (DESIGN §3.5). */
+export const askFooterBottom = style({ marginTop: 0, marginBottom: vars.space.s3 });
+
+export const askCoverage = style({ margin: 0 });
+
+export const askHint = style({ flex: "none", margin: 0, marginLeft: "auto" });
+
+/**
+ * S10: `?` shows the keys (DESIGN §3.5), as keycaps in one two-column grid: every group's rows
+ * share the columns (subgrid), so the keys line up from group to group.
+ */
 export const askKeys = style({
   marginTop: vars.space.s4,
-  width: "100%",
-  borderCollapse: "collapse",
+  display: "grid",
+  gridTemplateColumns: "max-content 1fr",
+  columnGap: vars.space.s6,
+  rowGap: vars.space.s5,
   fontSize: vars.type.small.size,
 });
 
-export const askKeyCell = style({
-  padding: `${vars.space.s2} ${vars.space.s3}`,
-  borderTop: `${vars.size.hairline} solid ${vars.color.line}`,
-  textAlign: "left",
-  verticalAlign: "top",
-  color: vars.color.mut,
+export const askKeysBottom = style({ marginTop: 0, marginBottom: vars.space.s4 });
+
+export const askKeyGroup = style({
+  display: "grid",
+  gridColumn: "1 / -1",
+  gridTemplateColumns: "subgrid",
+  rowGap: vars.space.s2,
 });
 
-export const askKeyName = style([askKeyCell, { color: vars.color.fg, whiteSpace: "nowrap", fontFamily: vars.font.mono }]);
+export const askKeyGroupTitle = style({
+  gridColumn: "1 / -1",
+  margin: 0,
+  color: vars.color.faint,
+  fontFamily: vars.type.label.family,
+  fontSize: vars.type.label.size,
+  fontWeight: vars.type.label.weight,
+  letterSpacing: vars.type.label.tracking,
+  textTransform: vars.type.label.transform,
+});
+
+export const askKeyGrid = style({
+  display: "grid",
+  gridColumn: "1 / -1",
+  gridTemplateColumns: "subgrid",
+  rowGap: vars.space.s3,
+  margin: 0,
+  alignItems: "center",
+});
+
+/** One key and what it does: the grid's two cells. */
+export const askKeyRow = style({ display: "contents" });
+
+export const askKeyCaps = style({ display: "flex", alignItems: "center", gap: vars.space.s1, margin: 0 });
+
+export const askCap = style({
+  minWidth: vars.size.badge,
+  textAlign: "center",
+  fontFamily: vars.font.mono,
+  fontSize: vars.type.tiny.size,
+  color: vars.color.fg,
+  border: `${vars.size.hairline} solid ${vars.color.line2}`,
+  borderRadius: vars.radius.r1,
+  padding: `0 ${vars.space.s2}`,
+});
+
+export const askKeyThen = style({ color: vars.color.faint, fontSize: vars.type.tiny.size });
+
+export const askKeyDoes = style({ margin: 0, color: vars.color.mut });
 
 export const sheet = style({
   ...paperCard,

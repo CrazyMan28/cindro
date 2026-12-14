@@ -79,7 +79,8 @@ export const qk = {
   manifest: () => ["manifest"] as const,
   /** Every chat with its title and standing bot (`session.list`, S10 Ask). */
   sessions: () => ["sessions"] as const,
-  /** Ask's remote searches (S10), one entry per settled query. */
+  /** Ask's remote searches (S10), one entry per settled query; `memory.changed` reads them again. */
+  search: () => ["search"] as const,
   searchChats: (q: string) => ["search", "chats", q] as const,
   searchMemories: (q: string) => ["search", "memories", q] as const,
   tuiLayout: () => ["tui", "layout"] as const,
