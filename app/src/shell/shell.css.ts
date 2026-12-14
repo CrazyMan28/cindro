@@ -429,7 +429,8 @@ export const askInput = style({
   },
 });
 
-const resultsHeight = `min(${vars.size.askResults}, 50dvh)`;
+/** Ask's results: their own cap, and never more than half the visible screen (S10). */
+const resultsHeight = `min(${vars.size.askResults}, ${vars.viewport.askResults})`;
 
 /** S10: one scrolling listbox of groups under the input. */
 export const askResults = style({

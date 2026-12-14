@@ -627,7 +627,8 @@ export const tokens = {
   "detentFull": 92,
   "detentDrop": 42,
   "slashMenu": 60,
-  "slashMenuCompact": 55
+  "slashMenuCompact": 55,
+  "askResults": 50
  }
 } as const;
 

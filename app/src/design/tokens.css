@@ -189,6 +189,7 @@
   --viewport-detent-drop: 42dvh;
   --viewport-slash-menu: 60dvh;
   --viewport-slash-menu-compact: 55dvh;
+  --viewport-ask-results: 50dvh;
   --opacity-disabled: 0.5;
   --opacity-track: 0.22;
   --opacity-waiting: 0.72;
