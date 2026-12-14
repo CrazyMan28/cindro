@@ -34,7 +34,8 @@ export const INVALIDATION: Readonly<Record<string, readonly RootKeyName[]>> = {
   "onboarding.changed": ["onboarding"],
   "auth.health": ["auth"],
   "phone.calls.settings.changed": ["phoneSettings"],
-  "ui.manifest.changed": ["manifest"],
+  // Custom commands are part of the manifest (ControlServer command.create/remove).
+  "ui.manifest.changed": ["manifest", "commands"],
   "tui.layout.changed": ["tuiLayout"],
 };
 

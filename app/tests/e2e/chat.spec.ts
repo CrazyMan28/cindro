@@ -122,7 +122,8 @@ test("opening the thinking at the bottom follows it, so its text is in view", as
   await expect.poll(() => log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThanOrEqual(2);
 });
 
-test("on the phone, the last reply chips stay clear of the floating ask bar", async ({ page }) => {
+// S05: in a bot's chat the composer takes the floating ask bar's place, so the chips clear its well.
+test("on the phone, the last reply chips stay clear of the composer (in the floating ask bar's place)", async ({ page }) => {
   await page.setViewportSize({ width: 412, height: 915 });
   core = await startChatCore({
     events: { s_forge: [...lines(30), msg(30, "assistant", "Open the PR now?", { via: "send_message", suggested_replies: ["Open it now", "Fix logout first", "Not today"] })] },
@@ -131,10 +132,10 @@ test("on the phone, the last reply chips stay clear of the floating ask bar", as
   const chip = page.getByRole("button", { name: "Open it now" });
   await expect(chip).toBeVisible({ timeout: 15_000 });
   await page.waitForTimeout(400);
-  const ask = page.locator('[data-region="ask"]').getByRole("button").last();
+  const well = page.locator('[data-part="well"]');
   const chipBox = await chip.boundingBox();
-  const askBox = await ask.boundingBox();
-  expect(chipBox && askBox && chipBox.y + chipBox.height <= askBox.y).toBe(true);
+  const wellBox = await well.boundingBox();
+  expect(chipBox && wellBox && chipBox.y + chipBox.height <= wellBox.y).toBe(true);
 });
 
 test("on a 390 px phone with a turn running, the header keeps the bot's name whole and nothing spills", async ({ page }) => {

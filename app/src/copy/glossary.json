@@ -26,6 +26,12 @@
   ],
   "allow": [
     {
+      "phrase": "Co-worker",
+      "pattern": "co-workers?",
+      "examples": ["Co-worker", "co-workers"],
+      "why": "The chat mode where a bot works on its own desktop (DESIGN §6.5 mode pill); not the banned 'worker'."
+    },
+    {
       "phrase": "Safety reviewer",
       "pattern": "safety[\\s-]+reviewers?",
       "examples": ["Safety reviewer", "safety reviewers"],

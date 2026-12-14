@@ -6,6 +6,7 @@
 import { render, screen } from "@testing-library/react";
 import { createElement, forwardRef, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Bubble } from "../../services/composer";
 
 const reduced = vi.hoisted(() => ({ on: false }));
 
@@ -28,11 +29,14 @@ const { PendingBubble } = await import("./Message");
 
 afterEach(() => { reduced.on = false; });
 
+/** A reply chip's bubble on its way (S05: PendingBubble takes the outbox's Bubble). */
+const chipBubble = (text: string): Bubble => ({ key: "k1", text, images: [], status: "sending", fromChip: true, note: true, retry: () => undefined, remove: () => undefined });
+
 describe("reply chip → your bubble", () => {
   it("the chip and the pending bubble share one layoutId", () => {
     render(<ReplyChips chips={["Yes", "Not yet"]} shown onPick={() => undefined} />);
     expect(screen.getByRole("button", { name: "Yes" })).toHaveAttribute("data-layout-id", "reply:Yes");
-    render(<PendingBubble text="Yes" />);
+    render(<PendingBubble bubble={chipBubble("Yes")} />);
     const bubble = screen.getByText("Yes", { selector: "[data-layout-id]:not(button)" });
     expect(bubble).toHaveAttribute("data-layout-id", "reply:Yes");
     expect(screen.getByText("Sending…")).toBeInTheDocument();
@@ -40,7 +44,7 @@ describe("reply chip → your bubble", () => {
 
   it("under reduced motion the bubble fades in, with no shared move", () => {
     reduced.on = true;
-    render(<PendingBubble text="Yes" />);
+    render(<PendingBubble bubble={chipBubble("Yes")} />);
     expect(screen.getByText("Yes")).not.toHaveAttribute("data-layout-id");
   });
 });

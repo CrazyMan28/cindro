@@ -1,13 +1,14 @@
 import { measureElement, observeElementRect } from "@tanstack/virtual-core";
 import { ArrowDown } from "lucide-react";
 import { AnimatePresence, motion as m } from "motion/react";
-import { type ReactNode, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AttachmentCard } from "../../cards/AttachmentCard";
 import { DiffCard } from "../../cards/DiffCard";
 import { FileOfferCard } from "../../cards/FileOfferCard";
 import { pages, ui } from "../../copy/strings";
 import { motion } from "../../design/motion";
 import { tokens } from "../../design/tokens";
+import type { Bubble } from "../../services/composer";
 import { useAttachmentImage } from "../../services/chat";
 import { useVirtualList } from "../../services/virtualList";
 import type { FileOffer } from "../../store/ingest";
@@ -26,7 +27,7 @@ type Entry =
   | { kind: "more"; key: string }
   | { kind: "item"; key: string; item: Item; retry: string | undefined }
   | { kind: "offer"; key: string; offer: FileOffer }
-  | { kind: "pending"; key: string; text: string }
+  | { kind: "pending"; key: string; bubble: Bubble }
   | { kind: "streaming"; key: string; text: string }
   | { kind: "stopping"; key: string };
 
@@ -41,11 +42,14 @@ export interface ThreadProps {
   /** Not connected: with no page on hand, the thread says it can't load, not that it's empty. */
   offline: boolean;
   working: boolean;
-  /** Core took Stop; the turn freezes until its final lands. */
+  /** Stop was pressed (or Core took it): the turn freezes until its final lands. */
   stopping: boolean;
   streaming: string;
   offers: readonly FileOffer[];
-  pending: string | undefined;
+  /** What you sent that Core hasn't echoed yet (S05: from the outbox). */
+  pending: readonly Bubble[];
+  /** The running turn's start: your rows after it wait for the next turn (thread.ts `heldAfter`). */
+  heldAfter?: number | undefined;
   hasOlder: boolean;
   loadingOlder: boolean;
   onLoadOlder: () => void;
@@ -96,7 +100,7 @@ export function Thread(p: ThreadProps) {
       out.push({ kind: "item", key: item.key, item, retry: item.type === "error" ? lastUser : undefined });
     }
     for (const offer of p.offers) out.push({ kind: "offer", key: `o${offer.file_id}`, offer });
-    if (p.pending !== undefined) out.push({ kind: "pending", key: "pending", text: p.pending });
+    for (const b of p.pending) out.push({ kind: "pending", key: `pending:${b.key}`, bubble: b });
     if (p.streaming) out.push({ kind: "streaming", key: "streaming", text: p.streaming });
     else if (p.stopping) out.push({ kind: "stopping", key: "stopping" });
     return out;
@@ -158,6 +162,20 @@ export function Thread(p: ThreadProps) {
     if (atEnd.current && count > 0) v.scrollToIndex(count - 1, { align: "end" });
   }, [count, total, v, p.streaming]);
 
+  // The thread got shorter (the composer grew, a chip or Stop appeared): stay at the end if you were there.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    let last = el.clientHeight;
+    const ro = new ResizeObserver(() => {
+      const h = el.clientHeight;
+      if (h < last && atEnd.current) el.scrollTop = el.scrollHeight;
+      last = h;
+    });
+    ro.observe(el);
+    return () => { ro.disconnect(); };
+  }, []);
+
   // Only a prepended page, Load earlier going away or a Simple/Detailed switch moves rows above
   // you: then put the row you were reading back where it was. Any other change (a live row)
   // leaves the view alone.
@@ -196,6 +214,13 @@ export function Thread(p: ThreadProps) {
     p.caughtUp.dismiss();
   };
 
+  // Your messages Core holds for the next turn say so once, under the last of them, unless a
+  // message still on its way after them says it already.
+  const held = p.heldAfter;
+  const heldNote = held === undefined || p.pending.some((b) => b.status === "queued")
+    ? undefined
+    : p.items.findLast((i) => i.type === "message" && i.role === "user" && i.seq > held)?.seq;
+
   const loadOlder = () => {
     capture();
     p.onLoadOlder();
@@ -214,13 +239,13 @@ export function Thread(p: ThreadProps) {
       case "offer":
         return <FileOfferCard name={e.offer.name} size={e.offer.size} onSave={() => { p.onSave(e.offer); }} />;
       case "pending":
-        return <PendingBubble text={e.text} />;
+        return <PendingBubble bubble={e.bubble} />;
       case "streaming":
         return <StreamingBubble text={e.text} botName={p.botName} stopping={p.stopping} />;
       case "stopping":
         return <p className={s.stopped} role="status">{pages.chat.stopping}</p>;
       case "item":
-        return <ItemView item={e.item} retry={e.retry} {...p} />;
+        return <ItemView item={e.item} retry={e.retry} {...p} heldNote={heldNote} />;
     }
   };
 
@@ -293,13 +318,13 @@ export function Thread(p: ThreadProps) {
   );
 }
 
-function ItemView({ item, retry, botName, sessionId, working, streaming, pending, onReply, onAsk }: ThreadProps & { item: Item; retry: string | undefined }) {
+function ItemView({ item, retry, botName, sessionId, working, streaming, pending, onReply, onAsk, heldNote }: ThreadProps & { item: Item; retry: string | undefined; heldNote: number | undefined }) {
   switch (item.type) {
     case "message":
       return (
         <>
-          <Message item={item} botName={botName} />
-          {item.chips.length > 0 && <ReplyChips chips={item.chips} shown={pending === undefined} onPick={onReply} />}
+          <Message item={item} botName={botName} note={item.seq === heldNote ? pages.chat.bubble.queued : undefined} />
+          {item.chips.length > 0 && <ReplyChips chips={item.chips} shown={pending.length === 0} onPick={onReply} />}
         </>
       );
     case "thinking":

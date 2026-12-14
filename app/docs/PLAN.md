@@ -508,12 +508,69 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Tests first: Send and Stop side by side (Stop never replaces Send, colour never changes; S04's header Stop goes, its "Stop this reply" name and Ctrl+. come along); the context meter from `context.budget`, `context.meter` and `context.compacted` (S04 hands it over); Queue label while running; the outbox bubble states; image paste/pick → chip and the "can't see images" notice from `models.capabilities`; the `/` menu from `ui.manifest.commands`, skills and agents; intent ghost chips with Tab; Ctrl . stops the turn; no paste-chord bindings; `time_zone` sent.
 - Live test: e2e `@live`: send while a turn runs → queued, then delivered after; plan mode `plan.enter` → status restricted; image send accepted.
 - DoD: the composer works with the keyboard alone, and IME composition is safe (no send on Enter while composing).
+- **Build notes (2026-12-14), from Core's real answers (probed on a live jarvisd):**
+  - **Composer** (`Composer.tsx`; hooks in `services/composer.ts`): an e3 well, radius `r3` (18), the field grows to 8 lines. Enter sends and Shift+Enter is a new line. Nothing sends while an IME is composing (`isComposing`, or key 229). The draft is kept per session in localStorage (`cindro.composer.drafts`), so it survives leaving, coming back and a restart (MOTION §4); Up in an empty field brings back your last message. The field is labelled "Message <bot>". The app binds no paste chord: images come from the DOM `paste` event, so the OS paste key works as it always does.
+  - **Send** goes through F06's outbox (`link.send`), which already stamps `request_id`, `client_message_id` and `time_zone`. Pending bubbles come from the outbox, not local state: "Sending…", "Waiting to send · will send when cindro-core is back" while offline, and "Didn't send · <why>" with Retry and Delete when Core refused it. A sent bubble stays until Core echoes the user's message (a user row newer than the seq it was sent at; admin `session.send` drops `client_message_id`, so matching is by order and text). A reply chip (S04) uses the same path.
+  - **Send, Queue and Stop:** Send is always there. While a turn runs its label is **Queue** and its icon is a clock; the colour never changes. The bubble of a message sent while a turn runs says "Will send after this step". **Stop** sits beside Send only while a turn runs, and never replaces it. The chat's Stop moves here from S04's header. Ctrl+. stops the turn, and so does `/stop`.
+  - **Images:** pasted (clipboard image items) or picked (the attach button opens a file input that takes images only). Each is downscaled to 1600 px on its longest side as JPEG q82 (a canvas; a smaller image is kept as it is) and shown as a chip with its name and Remove. Sent as `images:[{mime,b64}]`. At most 4 per message. The "can't see images" hint uses `models.capabilities` (`{models:[{id,provider,vision,tools}]}`): when the running model (S04's model chip) is listed with `vision:false`, the composer says "<Bot>'s brain can't see images" with **Switch**, which opens the `/` menu on Brains. A model it doesn't list gets no hint. Native clipboard reads (when a webview hands over no image) are N07's.
+  - **Mode pill** (left of the composer): **Chat · Plan**, plus **Co-worker** on desktop. Plan is per chat: `plan.enter` / `plan.exit`, and the pill shows `plan.status{session_id}` (`{restricted, source}`). When `source` is `parent`, the note says "Plan mode comes from the chat that started this one"; for any other source but `self` (`settings`, `approved`), "Plan mode is on for every chat" with **Open Safety** (the Cindro sheet's Safety tile). Either way the pill shows Plan and Chat is disabled. **Build** is not a per-chat mode in Core (`agent_mode` is one global setting), so the pill doesn't show it. Build is what L04's PlanCard "Approve & build" does, and the global mode is P06's (DESIGN §12). Co-worker calls `session.create{profile:"coworker",target:"agent"}` and opens that session in the bot's space. L01 shows its desktop.
+  - **`/` menu** (`SlashMenu.tsx`): opens when `/` is typed into an empty field, or from the Commands button. It is a `combobox` field with a `listbox`, and ↑/↓/Enter/Esc work. The text after `/` filters it. Groups, from cached queries:
+    - **Commands:** `ui.manifest.get` `commands[]` of kind `session` (`stop`, `goal`) and `navigate` (to a page this app has), plus custom commands from `command.list`. `new`/`clear` are left out, because each bot has one chat (B3). `y`/`n` are left out because approvals are S06's. Other kinds (`verb`, `help`) are L08's.
+    - **Skills** (`skills.list`), **Agents** (`agents.list`), **Bots** (open their chat), and **Brains** (`model.list` → `{brain, models[]}`).
+  - **What a pick does:** a command, skill or agent puts `/name ` into the field, and sending runs it:
+    - `command.invoke{name,args}` answers `{prompt}`, and the prompt is sent as the message;
+    - `skills.invoke{name,args}` answers `{message}`, sent the same way;
+    - `agents.dispatch{agent,task,parent_session_id}`;
+    - `/goal x` → `session.set_goals`;
+    - `/stop` → `session.cancel`.
+    A brain pick calls `session.switch_brain{session_id,brain,model}` at once. A bot pick opens its chat. A `/word` that matches nothing is sent as plain text.
+  - **Intent ghost chips:** `src/copy/intents.ts` is a fixed local table, never the model. It matches phrases in the field to an app place (for example "open my inbox" → Inbox, "pair my phone"/"set up my phone" → the Cindro sheet's Connected tile). One chip shows above the composer. Tab (with the caret at the end) or a tap opens it and keeps the draft. S11 and S06 add their card intents to the same table.
+  - **Haptics hook:** `services/haptics.ts` `haptic("send" | "error")`. It does nothing on web and desktop; A03 wires the native plugin on Android.
+  - **Core's queue rules** (daemon `sendToSession`, `queueTalkerUserMessage`), which the app follows: an idle chat starts a turn at once. A talker's standing chat records text sent mid-turn at once and reads it in its next turn. Otherwise (a talker's picture message too) a busy chat holds ONE message until the turn ends: a busy non-talker standing chat refuses a second ("This conversation already has a queued message.") and any other chat keeps only the newest. So the app sends the next message only after the one before is echoed, and holds the rest itself.
+  - **Not in S05:** the paste guard (a key pasted into the field becomes a vault card; S11); the mic and dictation (N05, L05); approving from `/y` and `/n` (S06); the StatusLine above the composer (S07).
+- **Outcome (2026-12-14):**
+  - Built as the build notes say: `Composer.tsx`, `SlashMenu.tsx` and `AttachmentChips.tsx`, with the hooks in `services/composer.ts`. The methods are typed in `protocol/contractA/methods/composer.ts`. BotSpace renders the composer under the thread; the header's Stop is gone.
+  - **No `QueueChip.tsx`:** the queued state is the "Will send after this step" note on the pending bubble (`Message.tsx` `PendingBubble`), with the other outbox states.
+  - **Reply chips and the composer share one send path** (`useSendMessage`); bubbles come from `useBubbles(sid, rows)`, which reads the outbox and the connection.
+  - **Intent chip:** opening a place keeps the draft. Tab opens it only with the caret at the end, so Tab mid-edit still leaves the field. `IntentChip` shows a label's leading ↵ once.
+  - **IME:** `slash.ts` `isImeEnter` reads `isComposing`, `key === "Process"`, and keyCode 229 (read by name, since keyCode is deprecated but is the only signal right after composition ends).
+  - **Haptics:** `haptic()` calls `navigator.vibrate` where the webview has it (Android), a no-op elsewhere; the A units may swap in the native plugin.
+  - **Glossary:** "Co-worker" is an allowed phrase (`glossary.json`, DESIGN §9); "worker" alone still fails. The safety intent's phrase is "stop settings" (the glossary bans "emergency stop").
+  - **Cassette:** `app-chat-turn.json` was re-recorded, because the composer's reads (`ui.manifest.get`, `command.list`, `skills.list`, `agents.list`, `model.list`, `models.capabilities`, `plan.status`) are now part of the chat's connect. The recorder now also scrubs bare model aliases (`opus`, `sonnet`, `haiku`, `fable`), which Core's capability list names as ids (test in `cassettes.test.ts`).
+  - **Checks:**
+
+    | Check | Result |
+    |---|---|
+    | lint, typecheck, tokens:check | clean |
+    | unit | 118 files, 1631 passed |
+    | e2e | 52 passed |
+    | visual | 20 passed |
+    | live | 11 passed (chat.live 6, incl. queued-after-turn, Plan on Core, image to the brain) |
+    | contract (turn suite excluded) | 9 files, 39 passed |
+
+- **Review fixes (2026-12-14):** three reviews (code, UI, plan); every finding is fixed or recorded, red first (712c0cef → f56e3b42, b50b7746 → bd5b71a4, bfa927f3 → this fix).
+  - **Bubbles and sending:** one sender (`services/sender.ts`, `bubbles.ts`) follows each message from the outbox to Core's echo: Sending…, Sent ✓ (Hide), Will send after this step, Waiting to send, Didn't send (Retry, Delete, an error haptic). It holds the next message in the app while the one before isn't echoed (Core's queue rules above). A message Core records mid-turn keeps "Will send after this step" until Core starts the turn that reads it (`thread.ts` `heldAfter`); a run of waiting or queued messages says it once, under the last. Core pushes no live event for a user message in a chat that isn't a talker's: the store marks the seq hole and `services/holes.ts` fills it from `session.history`.
+  - **Composer:** drafts in localStorage per chat; Up recalls your last message; images by paste, picker or drop, with thumbnails (a fitting PNG/JPEG/WebP/GIF as it is, anything else JPEG q82 on white); "Stopping…" (`useStopping`: the caret freezes, Stop is disabled, one cancel, back to Stop after `stopWait` 10 s); the plan note per source with Open Safety; the model chip and hint follow a brain switch at once; the pill refetches `plan.status` when a turn ends; skills and agents refetch when the menu opens, commands on `ui.manifest.changed`; the brain picker says Now and Sees images / No images, vision first from Switch.
+  - **Look and motion (MOTION §2):** one focus ring (the well's); Send and Stop never apart, and in a compact window they are round icons so the toolbar keeps one row; the well has room under it and the thread keeps its end in view as it grows; the field grows from script where `field-sizing` is missing (WebKitGTK); the menu ≤ min(60dvh, 420) with centred rows, group icons, a visible highlight (`pick`) kept in view; the hint is one row; Send has a hover; the pressed mode in light is `modeOn`; the Commands button is an icon; the intent chip shows a Tab keycap; coarse pointers get 44 px targets; the menu rises (card), chips land and leave (tap), Stop pops, Send cross-fades to Queue, a pending bubble rises; under reduced motion all only fade. On compact the floating ask bar is gone from a bot's chat.
+  - **Tests added in the green step without a red one** (recorded per review): the draft-after-a-place test and the cassette alias scrub (dba60a24); the IntentChip has its own test now.
+  - **Deferred, with owners:** mic and dictation → N05/L05; the paste guard → S11; `/y` `/n` and S06's card intents → S06; the StatusLine → S07; manifest `verb`/`help` in the menu → L08; native clipboard reads → N07; the global plan/build mode → P06; custom agents and other brains' models → P02; the folder for this chat → S08; `replace_task_scope`, `jobs.message` and the Steering pill (with Core C1) → L02; camera/photo picker → A07; native haptics → A03; device-channel tiers for the pill, menu and brain picks → A02; the 2 s / 3 s targets → V03.
+  - **Core gaps:** admin `session.send` drops `client_message_id`; Build is not a per-chat mode (`agent_mode` is global); Core keeps one held message per busy chat; no `session.event` for a non-talker chat's user messages; no `plan.changed`, and no events for skills or agents. All in FEATURES' Core gaps table.
+  - **Checks after the fixes:**
+
+    | Check | Result |
+    |---|---|
+    | lint, typecheck, tokens:check | clean |
+    | unit (with component) | 123 files, 1699 passed |
+    | e2e | 65 passed (composer.spec 13: keyboard only, layout, phone touch, motion) |
+    | visual | 36 passed (composer 16, dark and light, compact and expanded) |
+    | live | 12 passed (chat.live 7, incl. a chat that isn't a talker's) |
+    | contract (the whole project) | 10 files, 44 passed |
 
 **S06 Card registry, approvals and questions**
 - Features: A.approvals-actions, P.approval-fingerprint (UI), P.question-cards, N.approvals-and-questions, C.signed-approvals (UI), C.jobs-questions-coding (questions), P.setup-card-kinds (registry), X5 (inline fix).
 - Files: `src/cards/{registry.ts,NoticeCard,ApprovalCard,QuestionCard,GhostApprovalCard,GhostQuestionCard}.tsx`, `src/screens/overlays/ApprovalSheet.tsx`.
 - Deps: F08 F04.
-- Tests first: `?intent=hire` on the executive's chat starts the `bots.propose` card (S03's Hire → S04's chat); registry fallback to NoticeCard; plain-words rendering (no ids or JSON in Simple); scope choices limited to the card's offered scopes; the "If you approve…" preview; Approve → "Waiting for your phone" pill on desktop (`forwarded_to_phone`); recovery PIN (3 tries → locked-until time; `bad_pin`, `locked_out`); `independent_authorization_required` → Set a recovery PIN in place; Deny with note (8000 characters or fewer); stale or answered-elsewhere collapse; `approval.withdrawn`; ghost approval from `action.updated` checking_permissions; ghost question from job `needs_input`; question replay on connect; the first answer wins (`stale`).
+- Tests first: `?intent=hire` on the executive's chat starts the `bots.propose` card (S03's Hire → S04's chat); registry fallback to NoticeCard; plain-words rendering (no ids or JSON in Simple); scope choices limited to the card's offered scopes; the "If you approve…" preview; Approve → "Waiting for your phone" pill on desktop (`forwarded_to_phone`); recovery PIN (3 tries → locked-until time; `bad_pin`, `locked_out`); `independent_authorization_required` → Set a recovery PIN in place; Deny with note (8000 characters or fewer); stale or answered-elsewhere collapse; `approval.withdrawn`; ghost approval from `action.updated` checking_permissions; ghost question from job `needs_input`; question replay on connect; the first answer wins (`stale`); from S05: `/y` and `/n` in the composer's `/` menu approve or deny the pending card (S05 leaves them out of the Commands group); S06's card intents ("show what needs me") join `src/copy/intents.ts`.
 - Live test: e2e `@live`: the mock brain triggers an approval → card → respond with a recovery PIN set via `recovery_pin.set` in the harness → resolved on two clients; a question answered on one client closes on the other.
 - DoD: approvals are never optimistic (a test asserts no state change before `approval.resolved`).
 - From S03 (review): Team's Hire a bot lands on `/team/exec/s/<sid>?intent=hire`; this unit reads `intent=hire` and starts the `bots.propose` card in that chat (A.bots-team), with a test.
@@ -531,7 +588,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Features: P.bot-panel, A.notes, C.action-history, C.mobile-workspace (Files UI), A.files-workspaces (library), A.memory (per-bot list), C.tasks-queue-schedules (Tasks tab), A.bots-team (holds, suggestions), C.memory-skills-agents-notes (library part).
 - Files: `src/screens/panel/{BotPanel,ActivityTab,TasksTab,LibraryTab,FilesBrowser,NotesList,ActionHistory}.tsx`, the bot page's chat-list column (large ≥1440, F09 layout math), the chat header's `⋯` menu (`src/screens/chat/ChatMenu.tsx`).
 - Deps: S04 F08.
-- Tests first: the chat-list column beside the chat on large windows, its row growing into the chat header (`row:<sid>`, DESIGN §7.4 #3); the chat's `⋯` menu (Replay, folder for this chat with `session.workspace.get/set`, switch Brain `session.switch_brain`, goals `session.set_goals`, delete `session.delete`, diagnostics `session.diagnostics`, Detail level: S04's header pill moves here); New chat with `session.create` (brain, model, profile, folder, a custom agent) and `session.wake`; diff card actions `diff.stage/revert/commit/open_pr` (host-only, hidden for client and phone roles; P05 adds the folder side); tabs and the head; suggestions hide (`bots.suggestion.hide`); the computer thumbnail placeholder state (stream in L01); action history states and cancel; the files browser (workspace and mobile roots; paging `after`; upload limits; sha256 verify); notes CRUD optimistic with rollback; queue a task now or later (`task.queue`); a sheet on compact.
+- Tests first: the chat-list column beside the chat on large windows, its row growing into the chat header (`row:<sid>`, DESIGN §7.4 #3); the chat's `⋯` menu (Replay, folder for this chat with `session.workspace.get/set`, switch Brain `session.switch_brain`, goals `session.set_goals`, delete `session.delete`, diagnostics `session.diagnostics`, Detail level: S04's header pill moves here); New chat with `session.create` (brain, model, profile, folder, a custom agent) and `session.wake`; diff card actions `diff.stage/revert/commit/open_pr` (host-only, hidden for client and phone roles; P05 adds the folder side); tabs and the head; suggestions hide (`bots.suggestion.hide`); the computer thumbnail placeholder state (stream in L01); action history states and cancel; the files browser (workspace and mobile roots; paging `after`; upload limits; sha256 verify); notes CRUD optimistic with rollback; queue a task now or later (`task.queue`); a sheet on compact; from S05: the folder for this chat (`session.workspace.get/set`) in the header `⋯`.
 - Live test: e2e `@live`: `notes.put` → `notes.changed` → list updates on a second client; workspace write/read round trip.
 - DoD: every Library list has search and an empty state with an action.
 - From S03 (review): the 400 ms face peek and the long-press / right-click quick menu on a bot face or row (MOTION §4).
@@ -557,7 +614,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Features: A.onboarding, P.first-chat-setup, P.setup-card-kinds, P.pick-brain-signin, P.secure-key-cards, P.connector-cards (cards), A.models-signin (sign-in), A.vault-browser-profiles (secure card), A.connectors (cards), N.google-oauth-loopback (UI).
 - Files: `src/cards/SetupCard/*` (every kind), `src/screens/chat/SetupProgress.tsx` (the chat's progress dots, DESIGN §6.5; from S04), `src/cards/{BrainPickerCard,DeviceCodeCard,SecureFieldCard,ConnectorCard}.tsx`, `src/ui/SecureField.tsx`, the `/setup` route (F09 made it, bars hidden; S11 replaces `SetupPage` in `routes/pages.tsx`; no `routes/onboarding.tsx`).
 - Deps: S06 S04 F02.
-- Tests first: the DESIGN.md §10.2 stage table, each row's RPC verified against `daemon/src/ControlServerOnboarding.cpp` (contract cases); Stage mode hides the nav until `onboarding.finish`; the device code card (15:00 ring, Copy and open, exact error, success pill); SecureField (value only in a ref, never in store, logs, outbox or cassettes; zeroed; a spy-logger test plus a Playwright frame and storage scan); scope ticks (read on, write off); skip grants nothing; "You're set" summary with "Do it now" per skipped item; intent "set up my phone" re-presents the pair card; raw `CINDRO_CARD` never rendered.
+- Tests first: the DESIGN.md §10.2 stage table, each row's RPC verified against `daemon/src/ControlServerOnboarding.cpp` (contract cases); Stage mode hides the nav until `onboarding.finish`; the device code card (15:00 ring, Copy and open, exact error, success pill); SecureField (value only in a ref, never in store, logs, outbox or cassettes; zeroed; a spy-logger test plus a Playwright frame and storage scan); scope ticks (read on, write off); skip grants nothing; "You're set" summary with "Do it now" per skipped item; intent "set up my phone" re-presents the pair card; raw `CINDRO_CARD` never rendered; from S05: the paste guard in the composer (a key pasted into the field becomes a vault card through SecureField; never sent, never in the outbox or a draft).
 - Live test: e2e `@live`: `onboarding.start` → answer the identity and names cards → `vault.add` through the secure card (verify the key is stored and the transcript has no value) → `onboarding.finish` → nav appears.
 - DoD: red-team reviewer signs off on secret handling specifically.
 
@@ -583,7 +640,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Features: P.bot-studio, P.per-bot-models, A.models-signin (profiles), A.schedules-checkins, M.workflows, A.proactive (Chief of staff), A.jobs-workers (Queue board), A.bots-team (Teammates, custom agents, architecture, stage), C.tasks-queue-schedules, C.team-proactive-modes-connectors, C.models-auth-usage (profiles).
 - Files: `src/screens/settings/bots/*`.
 - Deps: S12 F03.
-- Tests first: Bot Studio live preview of every state; Chat/Work/Phone tabs with "Use default"; `profile.test` result event; Routines (cron or natural language, time zones, enable, run now, webhook URL shown once on host); the Chief of staff panel (rules, quiet hours, VIPs, open loops, standing orders approved with exact text and re-approval on edit); the stage raise needing approval.
+- Tests first: Bot Studio live preview of every state; Chat/Work/Phone tabs with "Use default"; `profile.test` result event; Routines (cron or natural language, time zones, enable, run now, webhook URL shown once on host); the Chief of staff panel (rules, quiet hours, VIPs, open loops, standing orders approved with exact text and re-approval on edit); the stage raise needing approval; from S05: start a chat as a custom agent (`session.create{agent}`); other brains' models (`model.list{brain}`) for the `/` menu's Brains group.
 - Live test: e2e `@live`: `profile.set` for the Work role → `profile.changed`; create a Routine → Coming up shows it.
 - DoD: biometric-tier calls go through TierGate on phone builds (FakeLink test with the phone role).
 
@@ -615,7 +672,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Features: A.policy-autonomy, A.security-reviewer, A.security-center (panels), C.security-policy, P.security-permissions, C.emergency-stop (Off switches, domains, Restore points), N.lock-gate-security (Off switches).
 - Files: `src/screens/settings/permissions/*`.
 - Deps: S12 S06.
-- Tests first: Overview first with each problem paired with a fix; mode picker per bot with inheritance; rules in plain language; Standing OKs revoke; Safety reviewer set/test/eval/activate; House rules preview/propose/rollback; Off switches set (no fingerprint) and clear (fingerprint tier); Restore points; Activity record list/verify/export (save dialog); incidents; domains.
+- Tests first: Overview first with each problem paired with a fix; mode picker per bot with inheritance; rules in plain language; Standing OKs revoke; Safety reviewer set/test/eval/activate; House rules preview/propose/rollback; Off switches set (no fingerprint) and clear (fingerprint tier); Restore points; Activity record list/verify/export (save dialog); incidents; domains; from S05: the global plan/build mode (`settings.set agent_mode`), also sayable in chat; the composer's pill has no Build (DESIGN §12).
 - Live test: e2e `@live`: `policy.mode.set` loosen → needs_approval path; `audit.verify` ok; `killswitch.set` → `killswitch.list`.
 - DoD: the glossary holds (House rules, Off switch, Restore point, Activity record, Standing OK, Safety reviewer).
 
@@ -657,7 +714,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Features: P.coding-workers (ST.Code), N.in-app-browser, A.jobs-workers (`jobs.message`).
 - Files: `src/screens/stage/{CodeView,BrowserView}.tsx`.
 - Deps: L01 S07.
-- Tests first: the job tail → xterm shared element; "Tell Claude Code something…" → `jobs.message`; Allow/Deny; session tabs; browser operations each mapped to `desktop.browser`; base64 PNG render.
+- Tests first: the job tail → xterm shared element; "Tell Claude Code something…" → `jobs.message`; Allow/Deny; session tabs; browser operations each mapped to `desktop.browser`; base64 PNG render; from S05: `replace_task_scope` on `session.send` for a new coding task; the Steering pill once Core ships cut-in (MOTION C1; until then Queue, DESIGN §12).
 - Live test: e2e `@live`: a coding job via `coding-workers` smoke conditions (self-hosted) or a mock job stream → message round trip.
 - DoD: xterm loads lazily and stays outside the main bundle.
 
@@ -705,7 +762,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Features: M.manifest-custom-pages, A.connection-status (status segments, `tui.layout.*`).
 - Files: `src/screens/manifest/{ManifestPage,TableRenderer}.tsx`.
 - Deps: S10 S12.
-- Tests first: `ui.manifest.get` page rendering (table, markdown, list, log); invoking only declared verbs (an undeclared verb is refused); refetch on `ui.manifest.changed` and `tui.layout.changed`; custom page add/edit/reorder/remove.
+- Tests first: `ui.manifest.get` page rendering (table, markdown, list, log); invoking only declared verbs (an undeclared verb is refused); refetch on `ui.manifest.changed` and `tui.layout.changed`; custom page add/edit/reorder/remove; from S05: manifest commands of kind `verb` and `help` in the composer's `/` menu (S05 shows only `session` and `navigate`).
 - Live test: e2e `@live`: `tui.layout.add` → page appears → remove.
 - DoD: unknown page kinds render a NoticeCard with an action.
 - From S03 (review): the Detailed-only "Pages" list of manifest pages on Team (M.manifest-custom-pages).
@@ -794,7 +851,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Features: C.signed-approvals, C.approval-key-enrolment, C.lockscreen-approval (activity), C.capability-tiers (native), P.approval-fingerprint (phone).
 - Files: `plugins/tauri-plugin-cindro-approvals/*`.
 - Deps: A01 S06.
-- Tests first: JCS vectors identical to `core/src/ApprovalProof.cpp` expectations; key properties (StrongBox when available, invalidated on enrollment); enrolment signature format per slot; KeyPermanentlyInvalidated → re-enrol prompt; deny without biometric.
+- Tests first: JCS vectors identical to `core/src/ApprovalProof.cpp` expectations; key properties (StrongBox when available, invalidated on enrollment); enrolment signature format per slot; KeyPermanentlyInvalidated → re-enrol prompt; deny without biometric; from S05: on the device channel `session.switch_brain` and `agents.dispatch` are biometric-tier and `plan.*`, `ui.manifest.get` and `command.*` are not in the read tier; gate or hide the mode pill, `/` menu picks and brain picks per `device.capabilities` (FakeLink test with the phone role).
 - Live test: emulator with an enrolled fingerprint: `device.approval_key.register` accepted within 15 minutes of pairing → a mock-brain approval → `approval.respond{proof}` accepted by jarvisd (not `bad_proof`).
 - DoD: the red team signs off. The proof is never built in JS.
 
@@ -802,7 +859,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - Features: C.bg-connection-service, C.fcm-push, C.routed-notifications, C.lockscreen-approval (notification), C.deep-links, C.emergency-stop (Stop all), P.notifications.
 - Files: `plugins/tauri-plugin-cindro-{service,push}/*`.
 - Deps: A01.
-- Tests first: `session.opened` focuses that chat (C.chat-sessions; from S04); a notification when a reply lands while the app is in the background; channel set; routing by `kind`; seen-set dedupe across live, FCM and replay; Later / Not important receivers; Stop all → `estop.trigger`; deep-link extras and referrer check; the ongoing notification text from `selectActivity`.
+- Tests first: `session.opened` focuses that chat (C.chat-sessions; from S04); a notification when a reply lands while the app is in the background; channel set; routing by `kind`; seen-set dedupe across live, FCM and replay; Later / Not important receivers; Stop all → `estop.trigger`; deep-link extras and referrer check; the ongoing notification text from `selectActivity`; from S05: the haptics plugin behind `services/haptics.ts` `haptic("send" | "error")` (a light tick on send, an error buzz on Didn't send; the chat's Stop has none, DESIGN §8.4); until then `navigator.vibrate`.
 - Live test: emulator: background the app → jarvisd `notify.send` → notification posted → tap → the right chat. An approval while locked → full-screen heads-up → Deny from the shade.
 - DoD: works with the FCM backend absent (logging stub), through the foreground service.
 
@@ -832,7 +889,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 **A07 Files, sharing and captures**
 - Features: C.file-offers (native), C.mobile-workspace (native), P.inbox-capture (share target).
 - Files: `plugins/tauri-plugin-cindro-files/*`.
-- Tests first: Save and Share on S04's FileOfferCard, and open a non-image attachment; name sanitization; 12 MiB inline vs `file.get`; SAF upload limits (11 MiB); sha256 verify; share intent parsing (text, URL, image, PDF).
+- Tests first: Save and Share on S04's FileOfferCard, and open a non-image attachment; name sanitization; 12 MiB inline vs `file.get`; SAF upload limits (11 MiB); sha256 verify; share intent parsing (text, URL, image, PDF); from S05: the camera or photo picker behind the composer's image button (C.chat-sessions native), same 1600 px / JPEG q82 rule as `services/images.ts`.
 - Live test: emulator: `file.push{name,b64}` from the harness → offer → open; share a URL into Cindro → appears in Captures → sent to the chosen bot.
 - DoD: FileProvider paths are scoped to cache/downloads only.
 - From S03 (review): dropping or sharing files onto a bot face on Android, as N06 does on the desktop.
@@ -857,7 +914,7 @@ Each unit has its id, the FEATURES.md items it covers, its files, the tests to w
 - DoD: 5 consecutive green nights.
 
 **V03 Performance, accessibility and visual baselines**
-- Work: enforce the ARCHITECTURE.md §6.5 budgets in CI. Thread scroll at 2,000 messages (handed over by S04): `tests/e2e/chat.perf.spec.ts` against a 2,000-message scripted Core (S04's `tests/e2e/chatCore.ts`) or a recorded `app-chat-2000.json` cassette, scrolled top to bottom with a Playwright trace, no frame over 16 ms on the Linux reference runner; and the cached chat-open ≤ 100 ms budget in CI (S04 measures it only in `@live`); full axe pass; keyboard-only walkthrough; screen reader passes (Orca on Linux, Narrator on Windows, TalkBack on Android); visual baselines locked.
+- Work: enforce the ARCHITECTURE.md §6.5 budgets in CI. Thread scroll at 2,000 messages (handed over by S04): `tests/e2e/chat.perf.spec.ts` against a 2,000-message scripted Core (S04's `tests/e2e/chatCore.ts`) or a recorded `app-chat-2000.json` cassette, scrolled top to bottom with a Playwright trace, no frame over 16 ms on the Linux reference runner; and the cached chat-open ≤ 100 ms budget in CI (S04 measures it only in `@live`); full axe pass; keyboard-only walkthrough; screen reader passes (Orca on Linux, Narrator on Windows, TalkBack on Android); visual baselines locked; from S05: assert P.talk-while-working's targets (activity line within 2 s, "On it" within 3 s) in `@live`.
 - DoD: zero serious a11y violations, budgets met on the reference hardware.
 
 **V04 Beta and migration**

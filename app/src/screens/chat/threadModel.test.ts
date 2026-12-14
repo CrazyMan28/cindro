@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { pages } from "../../copy/strings";
-import { anchorKey, historyParams, MAX_SHOWN, restoreAnchor, runningModel, threadItems, thinkingLabel, type Row } from "./threadModel";
+import { anchorKey, heldAfter, historyParams, MAX_SHOWN, restoreAnchor, runningModel, threadItems, thinkingLabel, type Row } from "./threadModel";
 
 let seq = 0;
 const row = (ev: Record<string, unknown>, ts = 1_000 + seq * 1_000): Row => ({ seq: seq++, ts, ev });
@@ -194,6 +194,27 @@ describe("the scroll anchor across Simple and Detailed", () => {
     expect(restoreAnchor(simple, "s1")).toBe(0);
     expect(restoreAnchor(simple, "s2")).toBe(1);
     expect(restoreAnchor(detailed, "s0")).toBe(0);
+  });
+});
+
+describe("heldAfter (S05: a message sent mid-turn waits for the running turn)", () => {
+  const turn = (...evs: Record<string, unknown>[]) => { reset(); return evs.map((ev) => row(ev)); };
+  const user = (text: string) => ({ kind: "message", role: "user", text });
+
+  it("is the running turn's start: user rows after it are held until the next turn starts", () => {
+    const rows = turn(user("go"), { kind: "turn_started" }, user("and this"));
+    expect(heldAfter(rows, true)).toBe(1);
+  });
+
+  it("is undefined once the turn has ended, when nothing runs, or before any turn started", () => {
+    expect(heldAfter(turn(user("go"), { kind: "turn_started" }, user("and this"), { kind: "final" }), true)).toBeUndefined();
+    expect(heldAfter(turn(user("go"), { kind: "turn_started" }, user("and this")), false)).toBeUndefined();
+    expect(heldAfter(turn(user("go")), true)).toBeUndefined();
+  });
+
+  it("moves to the next turn's start once Core starts the turn that reads the held message", () => {
+    const rows = turn(user("go"), { kind: "turn_started" }, user("and this"), { kind: "final" }, { kind: "turn_started" });
+    expect(heldAfter(rows, true)).toBe(4);
   });
 });
 

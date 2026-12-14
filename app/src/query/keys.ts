@@ -17,6 +17,18 @@ export const qk = {
   devices: () => ["devices"] as const,
   policy: () => ["policy"] as const,
   models: () => ["models"] as const,
+  /** The default brain's models (`model.list`) for the / menu's Brains (S05). */
+  brains: () => ["models", "list"] as const,
+  /** What each model can do (`models.capabilities`): the "can't see images" hint (S05). */
+  capabilities: () => ["models", "capabilities"] as const,
+  /** Custom commands (`command.list`) for the / menu (S05). */
+  commands: () => ["commands"] as const,
+  /** Skills (`skills.list`) for the / menu (S05). */
+  skills: () => ["skills"] as const,
+  /** Custom agent definitions (`agents.list`) for the / menu (S05); not the running subagents. */
+  agentDefs: () => ["agentDefs"] as const,
+  /** A chat's plan mode (`plan.status`) for the mode pill (S05). */
+  plan: (sid: string) => ["plan", sid] as const,
   memory: () => ["memory"] as const,
   notes: () => ["notes"] as const,
   prefs: () => ["prefs"] as const,
